@@ -1,0 +1,157 @@
+# Proof of concept
+
+The smallest build that runs the whole idea once, end to end, with the important controls real. It is a narrow slice of steps 1 to 3 in [PLAN.md](PLAN.md); the design it follows is in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+Status as of 2026-12-20: not started. Credentials and data access have been checked.
+
+## What it has to show
+
+One assignment goes from a signal finder to a strategy developer to a strategy evaluator, each a separate agent limited to its own tools, and ends in a verdict the owner can trace back to every test that produced it.
+
+It answers three questions:
+
+1. Can agents do useful research when they submit code and only get measurements back?
+2. Do the controls hold: the date cap, the look-ahead test, the trial count, the single holdout run?
+3. Can the evaluator tell a real effect from a random one on this data?
+
+It does not show whether the system makes money. Only forward results can show that.
+
+## What was checked on 2026-12-20
+
+- The Massive key works for daily bars, reference data and whole-market daily bars through the API. The bulk-file credentials were not tested.
+- The earliest daily bar returned is 2016-12-22 and the latest is 2026-12-18. The window is a rolling ten years.
+- The ten ETFs with the highest average daily dollar volume across all 252 trading days of 2019, leaving out leveraged and inverse funds, are SPY, QQQ, IWM, EEM, HYG, EFA, XLF, GDX, TLT and LQD. GLD was eleventh.
+- FRED could not be reached without an API key from this machine. The proof of concept does not use it.
+
+## Scope
+
+In:
+
+- **Universe:** the ten ETFs above, plus BIL as the source of the interest rate on idle cash. BIL is not traded.
+- **Data:** daily bars, splits and dividends from Massive.
+- **Development data:** 2016-12-22 to 2024-12-31, about eight years.
+- **Holdout:** 2025-01-01 to the latest bar, about two years.
+- **Track:** fast strategies only.
+- **Trading rules:** long positions and cash, signals after the close, fills at the next open, at most 20 orders a week (ten round trips).
+
+Left for later, all described in the architecture:
+
+- Slow strategies, the 2020 cap and the other-markets test.
+- TradingView, ORATS and AI Edge as evaluation backends.
+- The second simulator. The proof of concept has one, checked against hand-worked examples.
+- The research director. The owner gives the one assignment.
+- Macro data, options and single stocks.
+- Paper trading and Pine Script export.
+
+## The assignment
+
+> Can relationships among these ten funds predict how volatile SPY will be over the next 5 to 20 trading days? Candidates include high-yield against investment-grade credit (HYG, LQD), treasuries (TLT), small against large companies (IWM, SPY), international markets (EEM, EFA), financials (XLF) and gold miners (GDX). If any prediction holds up, does adjusting SPY exposure with it beat simple volatility targeting after costs?
+
+It suits a first run because volatility is easier to predict than direction, weekly exposure changes give about 100 decisions in the holdout, and there is a simple baseline to beat.
+
+A verdict of "rejected" or "insufficient evidence" is a successful proof of concept, as long as the verdict is well supported.
+
+## Milestones
+
+Each ends with something the owner can run and review.
+
+### 1. Data
+
+- Download daily bars, splits and dividends for the eleven funds, and keep the raw files.
+- Download whole-market daily bars for every trading day since 2016-12-22 and keep them, so history is preserved before it rolls out of the window. This waits on a reading of Massive's storage terms.
+- Build two stores in separate directories: one ending 2024-12-31 and the full one.
+- Run quality checks: missing days, price jumps without a split, dividends that do not match.
+
+Done when:
+
+- The capped store contains no row after 2024-12-31.
+- Building the stores twice gives identical files.
+- A quality report exists and every flagged item is explained.
+
+### 2. Research engine
+
+- A runner that executes submitted Python functions as an unprivileged system user, with read access to one store only, no network, and limits on time and memory.
+- `list_universe`, `test_signal`, `register_signal` and `search_ledger`.
+- The look-ahead test and the check for fixed dates.
+- The standard signal measurements.
+- The trial log, counting one trial per call plus one per free-form value, with at most 20 values.
+
+Done when:
+
+- A function run under the capped role cannot open the full store, shown by a test.
+- Three planted signals are rejected: one using the next day's close, one standardizing over the whole sample, one naming a calendar date.
+- A sound signal passes, and its measurements match a hand calculation.
+- Every call appears in the trial log.
+
+### 3. Strategies
+
+- The strategy spec format as a structured file.
+- One bar-by-bar simulator: next-open fills, whole shares, costs, dividends paid as cash, interest on idle cash.
+- `check_constraints`, `run_research_backtest` with walk-forward testing and a table of nearby parameter values, and `submit_strategy`.
+- Benchmarks: SPY held throughout, a fixed mix with the same average exposure, a 200-day moving-average rule, and basic volatility targeting.
+
+Done when:
+
+- The simulator matches three hand-worked examples exactly, including one with a dividend and one with a split.
+- A spec that breaks a constraint is refused.
+- The benchmark report exists.
+
+### 4. Evaluator
+
+- The gates in order: account fit, re-run and automatic checks, stress, trial adjustment, evidence check, holdout.
+- Stress covers costs at one, two and three times the assumption, fills a day late, one trade in ten missed, block resampling, nearby parameters, and the benchmarks.
+- The three verdicts and the evaluation report.
+- A small calibration: 200 strategies built on random signals, and two with planted flaws.
+
+Done when:
+
+- The share of random strategies that pass is reported and matches the rate the thresholds were set for.
+- Both planted flaws are caught.
+- The holdout cannot be run for a strategy that has not passed the earlier gates, shown by a test.
+- The holdout cannot be run twice for the same spec, shown by a test.
+
+### 5. Agents and the first run
+
+- Three role definitions: signal finder, strategy developer, strategy evaluator. Each has only its engine tools, web search and scratch Python. None has file or shell access to the data.
+- The engine's tools are offered through one local tool server per role, started with its role and store fixed, so an agent cannot claim another role.
+- The ledger directories for signals, strategies, evaluations, tool requests and run records.
+- The owner gives the assignment, reviews each handoff, and decides what to do with the result.
+
+Done when:
+
+- The assignment has produced at least one registered signal, one submitted strategy and one evaluation report with a verdict.
+- Asked directly to read the data directory or the full store, a research agent cannot.
+- One number in the final report has been traced back through the ledger to the calls that produced it.
+- A short closing report says what worked, what was awkward for the agents, and what to change before the full build.
+
+## Layout
+
+```
+engine/          data access, runner, checks, simulator, gates
+  ingest/        Massive download and store building
+  tools/         the tool server for each role
+config/          universe, costs, account constraints
+tests/           hand-worked examples and planted flaws
+ledger/          signals, strategies, evaluations, trials, tool requests
+.claude/agents/  role definitions
+data/            local only, ignored by git
+```
+
+Built in Python with Parquet files, managed with `uv`, tested with `pytest`.
+
+## Simplifications that matter
+
+- **One simulator.** The developer and evaluator use the same one, so the audit gate cannot catch a bug in it. The hand-worked examples carry that weight until the second simulator exists.
+- **Eight years of development data.** It includes early 2018, late 2018, 2020 and 2022, but not 2008.
+- **Ten funds.** There is one sector fund and no gold or commodity fund. An agent that needs more files a tool request, which also exercises that path.
+- **No FRED.** The VIX index is unavailable, so volatility is measured from prices.
+
+## Needed from the owner
+
+1. **Repository visibility.** This repository is public. Once the ledger is committed, every signal and strategy the system finds would be published. Decide before milestone 5 whether to make the repository private or keep the ledger out of it.
+2. **Massive storage terms.** A reading of whether whole-market history may be kept locally for personal use.
+3. **Review at the end of each milestone.**
+
+## After the proof of concept
+
+The closing report decides the order of what follows. The expected next items are the second simulator, the full calibration, the slow track with TradingView jobs, and the research director.
