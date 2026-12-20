@@ -34,6 +34,17 @@ Everything in the second list lives in an instance directory outside the reposit
 
 A check in the repository refuses any commit that contains data, ledger or credential files.
 
+### Data licence
+
+These points come from a reading of Massive's terms on 2026-12-20. Other vendors will differ, and the terms themselves are the authority.
+
+- **Storing.** Data may be downloaded and stored for personal research while the subscription that includes it is active.
+- **Deleting.** When a subscription ends, its data and caches must be deleted within 30 days. Each instance therefore has a command that deletes its data stores. The ledger can stay, because it holds measurements and not data rows.
+- **Sharing.** Raw data may not be passed to anyone else. Each instance downloads its own, and the repository's tests use synthetic data.
+- **AI tools.** They may process data only on the subscriber's behalf. Keeping data rows out of the model's context fits this.
+
+Two points in the terms are ambiguous: whether history that rolls out of the plan's window may be kept during an active subscription, and whether a clause against training machine-learning models covers fitting statistical models for personal research. The owner of the first instance has decided to take the permissive reading of both, for private personal use with nothing published. Anyone setting up their own instance should read the terms and decide for themselves.
+
 ## Design principles
 
 1. **The evaluator decides what the system is worth.** Generating ideas is cheap. Telling a real edge from an overfit one is the hard part, so the evaluator is built first and held to a fixed standard.
@@ -400,6 +411,7 @@ A small trading portion earns little in absolute terms even when it works, so it
 - The first ETF list is the ten funds with the highest 2019 dollar volume, excluding leveraged and inverse funds.
 - At most ten round trips a week.
 - USD trading is enabled on the accounts.
+- Where Massive's terms are ambiguous, the first instance takes the permissive reading, for private personal use.
 - This repository holds only the base system. Data, credentials, the ledger and all results stay in a separate instance directory, so that someone else can set up their own.
 
 ## Sources for broker constraints

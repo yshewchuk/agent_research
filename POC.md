@@ -60,7 +60,8 @@ Each ends with something the owner can run and review.
 - A setup command that creates an instance directory outside the repository from templates, and a check that refuses commits containing data, ledger or credential files.
 - A README with the setup steps someone else would follow.
 - Download daily bars, splits and dividends for the eleven funds, and keep the raw files in the instance.
-- Download whole-market daily bars for every trading day since 2016-12-22 and keep them, so history is preserved before it rolls out of the window. This waits on a reading of Massive's storage terms.
+- Download whole-market daily bars for every trading day since 2016-12-22 and keep them, so history is preserved before it rolls out of the window. The terms were read on 2026-12-20; the architecture has the result.
+- A command that deletes an instance's data stores, for when a subscription ends.
 - Build two stores in separate directories: one ending 2024-12-31 and the full one.
 - Run quality checks: missing days, price jumps without a split, dividends that do not match.
 
@@ -162,10 +163,9 @@ Built in Python with Parquet files, managed with `uv`, tested with `pytest`.
 
 ## Needed from the owner
 
-1. **Massive storage terms.** A reading of whether whole-market history may be kept locally for personal use.
-2. **Review at the end of each milestone.**
+1. **Review at the end of each milestone.**
 
-Decided: this repository holds only the base system. The ledger, data, credentials and results stay in the instance.
+Decided: this repository holds only the base system. The ledger, data, credentials and results stay in the instance. Where Massive's terms are ambiguous, the first instance takes the permissive reading.
 
 ## After the proof of concept
 
