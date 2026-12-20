@@ -2,11 +2,11 @@
 
 A multi-agent research system that finds, develops, evaluates and sizes trading strategies for registered Canadian accounts (RRSP and TFSA) held at Wealthsimple. The intended portfolio is mostly long-term holdings that need little management, plus a smaller short-term trading portion, with the split between them set by a tested rule.
 
-Status as of 2026-12-20: design only, nothing is built. Revised the same day after two further design reviews. Items marked **(proposed)** have been suggested but not yet confirmed by the account owner. See [PLAN.md](PLAN.md) for the build order.
+Status as of 2026-12-20: design only, nothing is built. Revised the same day after two further design reviews and the owner's decisions on the open items. Items marked **(proposed)** have been suggested but not yet confirmed by the account owner. See [PLAN.md](PLAN.md) for the build order.
 
 ## Scope of the first version
 
-- 15 to 25 liquid, unleveraged US-listed ETFs covering equities, sectors, bonds, credit, gold, commodities and cash equivalents.
+- The ten US-listed ETFs with the highest dollar volume in 2019, excluding leveraged and inverse funds: SPY, QQQ, IWM, EEM, EFA, HYG, LQD, TLT, XLF and GDX. More are added on request when an assignment needs them.
 - Daily bars. Signals are computed after the close and acted on at the next open.
 - Long positions and cash only, placed by hand.
 
@@ -71,10 +71,10 @@ A two-year holdout says a lot about a strategy that decides every few days and v
 | Data seen through | 2024-12-31 | 2020-12-31 |
 | Holdout | 2025–2026 | 2021–2026 |
 | Main further evidence | Forward paper trading | The same rule, unchanged, on markets it was not developed on |
-| Extra requirement | None | Very few parameters |
+| Extra requirement | None | At most four tunable parameters |
 | Going live | After months on paper | At a small, bounded size, because paper trading would take years |
 
-The exact horizons and dates are an open decision.
+The slow cap of 2020-12-31 is decided. Which horizons count as slow is still open; the suggestion is anything beyond about 20 trading days.
 
 Rules:
 
@@ -85,7 +85,7 @@ Rules:
 - **Ledger visibility follows the cap.** A run sees the titles of all past work, so it avoids repeats. It sees measurements only for work whose seen-through date is no later than its own cap.
 - **Prefer frequent decisions.** Where a slow question can be restated as many small decisions, such as weekly exposure adjustments from a volatility forecast, it is tested as a fast strategy.
 
-Slow strategies depend on long history. The engine's own data begins around late 2016, so a 2020 cap leaves about four years. Longer history comes either from loading more into the engine's store or from external tools (see evaluation backends).
+Slow strategies depend on long history. The engine's own data begins on 2016-12-22, so a 2020 cap leaves about four years. Longer history comes either from loading more into the engine's store or from external tools (see evaluation backends).
 
 ## Access model
 
@@ -122,9 +122,16 @@ Data rows are never returned. A run that fails returns its error and is not coun
 
 ### Counting trials
 
-Every call is logged with the submitted code, the role, the run and the signal it relates to. The evaluator's pass bar uses the total.
+Every call is logged with the submitted code, the role, the run and the signal it relates to.
 
-A single function could test many variants internally and report them all through the free-form result. To keep the count honest, each value in a free-form result is counted as one trial, and the result has a size limit **(both proposed)**.
+A single function could test many variants internally and report them all through the free-form result. For example, it could score 200 lookback lengths and return all 200 scores, and the best would then be submitted as one signal. To keep the count honest, each value in a free-form result is counted as one trial, and a result may hold at most 20 values.
+
+Two counts are used, and they answer different questions:
+
+- **Trials behind a strategy.** Every test of its signals and every variant of its spec, traced through the ledger's ancestry records. This sets how far its development results are discounted.
+- **Holdout runs.** How many strategies have been run on the holdout, and how many of those were built on the same signal.
+
+The bar does not depend on every attempt the system has ever made. If it did, it would rise until nothing could pass.
 
 ### Automatic checks on submitted code
 
@@ -202,7 +209,7 @@ TradingView strategies trade one symbol per chart. They can check a timing rule 
 
 ### Scratch Python
 
-Each run has its own Python environment for drafting functions and working with returned measurements. It has no market data. It includes a small synthetic dataset with the same layout as the real one, so functions can be debugged before they are submitted. It has no network access **(proposed)**: otherwise an agent could download prices from the web and run uncounted tests on any dates.
+Each run has its own Python environment for drafting functions and working with returned measurements. It has no market data. It includes a small synthetic dataset with the same layout as the real one, so functions can be debugged before they are submitted. Network access is not blocked. Agents are instructed to take market data only from the engine, and scratch code is logged so that any use of outside data is visible. Whatever an agent brings back still has to pass counted tests on the engine's data, the gates, the holdout and paper trading.
 
 ## Web research
 
@@ -231,7 +238,7 @@ Each agent can describe, in free text, a tool it needs. The system attaches the 
 | OQuants | Unknown | Second opinion on options strategies | When options enter scope |
 | Macrotrends | No official API known | Owner's manual checks only; not fed into automated tests, because the figures are restated | Manual |
 
-Reported by a design review and still to verify in step 1: Massive Stocks Developer covers a rolling ten years and Options Developer four years, and neither includes historical quotes. Without quotes, bid-ask spreads are assumed and stressed, not measured.
+Checked on 2026-12-20: the Massive stocks key works, and the earliest daily bar it returns is 2016-12-22, which confirms a rolling ten-year window. Reported by a design review and still to verify: Options Developer covers four years, and neither plan includes historical quotes. Without quotes, bid-ask spreads are assumed and stressed, not measured.
 
 ## Research ledger
 
@@ -247,7 +254,7 @@ The ledger is a directory under version control. It holds every signal, strategy
 | Topic summary | Research director | For each topic: what was tried, what failed and why, what remains unexplored |
 | Tool request | Any agent | Free-text request with attached context and its outcome |
 | Trial log | Research engine | Append-only record of every signal test, backtest, external job and holdout run |
-| Run record | System | Instruction version, model version and cost of each run |
+| Run record | System | Instruction version, model version, cost and scratch code of each run |
 | Index | Generated | One line per signal and strategy with its status |
 | Coverage map | Generated | Attempts and results for each territory |
 
@@ -293,9 +300,13 @@ The evaluator sees the strategy spec and nothing else from the developer. The ga
    - Resampling of returns in blocks to estimate the range of outcomes and drawdowns.
    - Results at nearby parameter values.
    - Comparison, after costs, with the long-term holdings, a fixed mix with the same average exposure, a simple moving-average rule and basic volatility targeting.
-   - For slow strategies: the parameter limit, and the same rule run unchanged on markets it was not developed on.
-4. **Trial adjustment.** The bar is raised according to the total number of trials in the log.
-5. **Evidence check.** The holdout must be long enough to contain a minimum number of decisions at the strategy's usual frequency. This is judged before the holdout is run.
+   - For slow strategies: at most four tunable parameters, and the same rule run unchanged on markets it was not developed on.
+4. **Trial adjustment.** The bar is raised according to the number of trials behind the strategy.
+5. **Evidence check.** Judged before the holdout is run, in two parts:
+   - The holdout must contain at least 100 independent decisions at the strategy's usual frequency. Overlapping holding periods count once.
+   - It must be long enough that the edge shown on development data, cut in half, would be likely to show up.
+
+   For slow strategies the count is taken across the other markets, since their own holdout cannot reach 100.
 6. **Holdout.** One logged run on the period after the strategy's seen-through date.
 
 The comparison with a fixed mix of the same average exposure matters because a strategy that often sits in cash will show smaller drawdowns for that reason alone.
@@ -312,7 +323,9 @@ Thresholds are set during calibration in step 2 and then frozen.
 
 - The holdout run happens once per fixed spec, and only after every other gate has passed.
 - The developer receives a verdict and a failure category, not holdout results.
-- Each signal has a small, fixed number of strategy submissions.
+- A strategy that fails before the holdout can be reworked and resubmitted without limit. Those gates use only development data, so failing them reveals nothing about the holdout.
+- There is no fixed limit on holdout runs per signal. Each further holdout run on the same signal must clear a higher bar.
+- The holdout grows. Data arriving after a strategy's seen-through date extends it, so a parked or failed idea can be tested again later on data nobody has used.
 - Every holdout run is logged, including any change the owner asks for after seeing a result.
 
 ## Portfolio and execution
@@ -320,10 +333,10 @@ Thresholds are set during calibration in step 2 and then frozen.
 Constraints as checked on 2026-12-20. They are stored in a constraints file that the developer's `check_constraints` tool and the evaluator's first gate both enforce.
 
 - **Order placement is manual.** No official Wealthsimple trading API was found.
-- **Execution rules.** Signals are computed after the close and orders are placed at the next open. There is a cap on trades per week so that execution takes minutes, not hours. The value is set in step 1.
+- **Execution rules.** Signals are computed after the close and orders are placed at the next open. At most ten round trips a week, a round trip being an entry and its exit, so that execution takes minutes, not hours.
 - **No shorting or margin** in registered accounts.
 - **Options.** The owner reports that the accounts support long calls, long puts, covered calls and cash-secured puts. Wealthsimple's options page also lists credit spreads for registered accounts; that is not confirmed for these accounts. The first version does not use options.
-- **Currency.** Trading US securities from a CAD account costs 1.5% per conversion; from a USD account it costs nothing. The trading portion should be held in USD accounts, and whether these are enabled needs confirming. The portfolio report shows total exposure to each currency.
+- **Currency.** Trading US securities from a CAD account costs 1.5% per conversion; from a USD account it costs nothing. The trading portion is held in USD; the owner has confirmed USD trading is enabled. The portfolio report shows total exposure to each currency.
 - **Account placement.** Active strategies belong mainly in the RRSP and the low-turnover holdings in the TFSA. Frequent trading in a TFSA may be treated as business income. US-listed funds held in an RRSP are exempt from the 15% US withholding on dividends, and in a TFSA they are not. These points need confirming with an accountant.
 - **Losses** in a registered account permanently reduce contribution room.
 - **Limits on size.** The trading portion has a ceiling, and slow strategies go live only as small, bounded adjustments to the long-term allocation. Neither value is set yet; both must be set before any live capital.
@@ -344,21 +357,27 @@ A small trading portion earns little in absolute terms even when it works, so it
 - **The owner knows the holdout periods too.** Steering after seeing a result is logged as a trial.
 - **The holdout wears out.** Each use makes it less independent. Running it last and once slows this; it does not stop it.
 - **Counting is exact for calls, not for what happens inside one.** Submitted code can test variants internally. Counting free-form values as trials and keeping the submitted code in the log reduce this without removing it.
-- **The engine's own history is short.** It begins around late 2016 and excludes the 2008 crisis.
-- **Choosing the ETF list uses hindsight.** Today's most liquid funds are the ones that succeeded. The list should be limited to funds that were already liquid at the start of the sample.
+- **The engine's own history is short.** It begins on 2016-12-22 and excludes the 2008 crisis.
+- **The ETF list is narrow.** It is chosen on 2019 volume, before both caps, so it uses nothing from either holdout. But ten funds give one sector fund and no gold or commodity fund, so some assignments will need additions.
 - **The two simulators share an author.** A misunderstanding could be built into both. Hand-worked examples are the check.
 
 ## Open decisions
 
-1. Scratch Python has no network access (proposed).
-2. Count each free-form value as a trial, and the size limit for free-form results (proposed).
-3. The horizon-to-cap table: which horizons count as slow, and the slow cap date (suggested: 2020-12-31).
-4. Minimum number of decisions for the evidence check.
-5. Parameter limit for slow strategies.
-6. Number of strategy submissions allowed per signal (suggested: two).
-7. The ETF list for the first version.
-8. Cap on trades per week.
-9. Ceiling on the trading portion and the bound on slow adjustments (deferred until before live capital).
+1. Which horizons count as slow (suggested: beyond about 20 trading days).
+2. How much the bar rises for each further holdout run on the same signal (to be set during calibration in step 2).
+3. Ceiling on the trading portion and the bound on slow adjustments (deferred until before live capital).
+
+## Decided on 2026-12-20
+
+- The data cap for slow strategies is 2020-12-31.
+- Scratch Python network access is not blocked; it is covered by instruction and logging.
+- Each free-form value counts as one trial, with at most 20 values per result.
+- The evidence check needs at least 100 independent decisions, and enough data to show half the development edge.
+- Slow strategies may have at most four tunable parameters.
+- There is no fixed limit on submissions. Resubmission before the holdout is free, and repeated holdout runs face a rising bar.
+- The first ETF list is the ten funds with the highest 2019 dollar volume, excluding leveraged and inverse funds.
+- At most ten round trips a week.
+- USD trading is enabled on the accounts.
 
 ## Sources for broker constraints
 

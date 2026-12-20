@@ -2,7 +2,7 @@
 
 How the system described in [ARCHITECTURE.md](ARCHITECTURE.md) gets built, in an order where each step is useful on its own.
 
-Status as of 2026-12-20: nothing is built. Step 1 has not started. Revised the same day after two further design reviews.
+Status as of 2026-12-20: nothing is built. The open design decisions have been settled and the Massive credentials have been checked. A narrower first build, the proof of concept, is specified in [POC.md](POC.md) and comes before the steps below are completed in full.
 
 ## Goal
 
@@ -18,7 +18,7 @@ Steps 1 to 3 are the first working prototype.
 
 ## Scope of the prototype
 
-- 15 to 25 liquid, unleveraged US-listed ETFs across equities, sectors, bonds, credit, gold, commodities and cash equivalents.
+- The ten US-listed ETFs with the highest dollar volume in 2019, excluding leveraged and inverse funds: SPY, QQQ, IWM, EEM, EFA, HYG, LQD, TLT, XLF and GDX. More are added on request.
 - Daily bars, long positions and cash only, orders placed by hand.
 - Data from Massive, plus macro series from FRED.
 - TradingView for long-history checks, run by the owner.
@@ -29,21 +29,20 @@ This scope is permitted in both account types, avoids most data-quality problems
 
 Do first, because it is time-sensitive:
 
-- **Ingest Massive history.** The plan is reported to cover a rolling ten years, so each month of delay loses the oldest month. Confirm the storage terms, then download.
+- **Ingest Massive history.** The plan covers a rolling ten years: on 2026-12-20 the earliest daily bar was 2016-12-22. Each day of delay loses the oldest day. Confirm the storage terms, then download.
 
 Build:
 
 - **Tool audit.** Answer these questions:
-  - How much history do the Massive plans include, and what are the rate limits and storage terms?
+  - What are the Massive rate limits and storage terms, and how much options history is included?
   - Can long daily history for a few core series be loaded into the engine's own store from another source?
   - Does FRED's archive supply first-release values and release dates for the series needed?
   - Can TradingView export a strategy's list of trades on the current plan?
   - Can ORATS, AI Edge and OQuants be driven by a program?
-- **ETF list.** Chosen from funds that were already liquid at the start of the sample.
 - **Data stores.** One ingestion job writing a separate store per cap (2020-12-31 and 2024-12-31) and the full store. Every value carries the date it became known. Quality checks run at ingestion.
 - **Research engine, first version.** The restricted runner for submitted code, `list_universe`, `test_signal` with the standard measurements, the automatic checks, the horizon-to-cap table and the trial log.
 - **Scratch environment** with a synthetic dataset for debugging functions.
-- **Constraints file.** Permitted instruments, cost and slippage assumptions, execution rules and the trades-per-week cap.
+- **Constraints file.** Permitted instruments, cost and slippage assumptions, execution rules and the limit of ten round trips a week.
 - **Benchmarks.** Returns, drawdowns and costs of simple index allocations, a simple moving-average rule and basic volatility targeting.
 
 What it delivers: the results of the simple approaches every strategy must beat after costs, and a way to test any single signal honestly.
@@ -70,7 +69,7 @@ Build:
   - well-documented textbook effects, which should give results close to the published ones;
   - strategies with planted flaws (future data, over-tuned parameters, ignored costs), which should be caught.
 - **External-tool calibration.** One reference strategy run in the engine and in TradingView over the years both cover, with the differences explained.
-- **Frozen thresholds** and the evaluation report format.
+- **Frozen thresholds,** including how much the bar rises for each further holdout run on the same signal, and the evaluation report format.
 
 What it delivers: a judge that can be used on any strategy idea from any source, including ideas that never came from this system.
 
@@ -157,20 +156,25 @@ In rough order, each added only after the step before it is working:
 
 ## Needed from the owner
 
-Before step 1:
+Done:
 
-1. A Massive API key in a local `.env` file that is excluded from version control. This is the most urgent item because of the rolling history window.
-2. Confirmation that USD accounts are enabled for the RRSP and TFSA at Wealthsimple.
+- Credentials for Massive, ORATS and OQuants are in a local `.env` file that is excluded from version control.
+- USD trading is confirmed as enabled at Wealthsimple.
+- The open design decisions of 2026-12-20 are recorded in the architecture.
+
+Before step 1 is complete:
+
+1. A free FRED API key added to `.env`. It is needed for macro series with release dates. The proof of concept does not depend on it.
 
 Before step 3:
 
-3. Decisions on the open items in the architecture: scratch network access, trial counting for free-form results, the horizon-to-cap table, the minimum for the evidence check, the parameter limit for slow strategies, submissions per signal.
-4. Time to run external jobs in TradingView.
+2. A decision on which horizons count as slow.
+3. Time to run external jobs in TradingView.
 
 Before step 5:
 
-5. Confirmation from an accountant on frequent trading in a TFSA and on account placement.
-6. The ceiling on the trading portion and the bound on slow adjustments.
+4. Confirmation from an accountant on frequent trading in a TFSA and on account placement.
+5. The ceiling on the trading portion and the bound on slow adjustments.
 
 ## Expectations
 

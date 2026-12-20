@@ -1,0 +1,14 @@
+# Credentials: never commit
+.env
+.env.*
+!.env.example
+
+# Local market data and stores
+data/
+*.duckdb
+*.parquet
+
+# Python
+__pycache__/
+*.pyc
+.venv/
