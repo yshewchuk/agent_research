@@ -1,14 +1,14 @@
 # Architecture
 
-A multi-agent research system that finds, develops, evaluates and sizes trading strategies for registered Canadian accounts (RRSP and TFSA) held at Wealthsimple. The intended portfolio is mostly long-term holdings that need little management, plus a smaller short-term trading portion, with the split between them set by a tested regime rule.
+A multi-agent research system that finds, develops, evaluates and sizes trading strategies for registered Canadian accounts (RRSP and TFSA) held at Wealthsimple. The intended portfolio is mostly long-term holdings that need little management, plus a smaller short-term trading portion, with the split between them set by a tested rule.
 
-Status as of 2026-12-20: design only, nothing is built. Revised the same day after a second design review. Items marked **(proposed)** have been suggested but not yet confirmed by the account owner. See [PLAN.md](PLAN.md) for the build order.
+Status as of 2026-12-20: design only, nothing is built. Revised the same day after two further design reviews. Items marked **(proposed)** have been suggested but not yet confirmed by the account owner. See [PLAN.md](PLAN.md) for the build order.
 
 ## Scope of the first version
 
-- 15 to 25 liquid US-listed ETFs covering equities, sectors, bonds, gold, commodities and cash equivalents.
+- 15 to 25 liquid, unleveraged US-listed ETFs covering equities, sectors, bonds, credit, gold, commodities and cash equivalents.
 - Daily bars. Signals are computed after the close and acted on at the next open.
-- Long positions only, placed by hand.
+- Long positions and cash only, placed by hand.
 
 Options, single stocks and volatility-surface data come after the first version works end to end.
 
@@ -26,7 +26,8 @@ Options, single stocks and volatility-surface data come after the first version 
 
 ```mermaid
 flowchart LR
-    Q["Assignment queue"] --> F["Signal finder runs"]
+    R["Research director"] --> Q["Assignment queue"]
+    Q --> F["Signal finder runs"]
     F -->|"signal card"| L[("Research ledger")]
     L -->|"signal card"| D["Strategy developer runs"]
     D -->|"strategy spec"| L
@@ -34,39 +35,67 @@ flowchart LR
     E -->|"evaluation report"| L
     L -->|"passed strategies"| M["Investment manager"]
     M -->|"portfolio report, trade list"| H["Owner: decide, place orders"]
+    L --> R
     F & D & E & M -->|"code in, measurements out"| S["Research engine"]
     F & D & E & M -->|"tool requests"| T["Tool request queue"]
     T --> B["Builder session, owner approval"]
     B --> S
     V["Massive, FRED, later ORATS"] --> S
+    S <-->|"jobs run by the owner"| X["TradingView, ORATS backtester, AI Edge"]
 ```
 
 ## Roles
 
 | Role | Job | Produces |
 |---|---|---|
+| Research director | Decides what gets investigated next: turns gaps in the portfolio and in past coverage into assignments, and keeps a summary of what is known on each topic. | Assignments, topic summaries, weekly report |
 | Signal finder | Searches for predictors of future market states: price direction, volatility, volume, relationships between assets, reactions to events. Does not decide how to trade them. | Signal card |
-| Strategy developer | Turns one or more registered signals into a tradeable strategy: which tickers, which vehicle, entry, exit and sizing rules. Works only on data up to the end of 2024. | Strategy spec |
-| Strategy evaluator | Audits the strategy from the spec alone, stresses it, and runs it once on the 2025–2026 holdout if everything else passes. | Evaluation report |
-| Investment manager | Sizes passed strategies, combines them with the long-term holdings, checks diversification and account constraints, applies the regime rule. | Portfolio report and trade list |
+| Strategy developer | Turns one or more registered signals into a tradeable strategy: which tickers, which vehicle, entry, exit and sizing rules. | Strategy spec |
+| Strategy evaluator | Audits the strategy from the spec alone, stresses it, and runs it once on the holdout if everything else passes. | Evaluation report |
+| Investment manager | Sizes passed strategies, combines them with the long-term holdings, checks diversification and account constraints. May give a passed strategy no allocation. | Portfolio report and trade list |
 
-In the first version the investment manager is a fixed report, not an agent, and the owner makes the allocation decision from it. It becomes an agent once there are several passed strategies to combine.
+In the first version the investment manager is a fixed report, not an agent, and the owner makes the allocation decision from it. The research director is added when the agents are automated; before that the owner writes the assignments.
 
 Two supporting roles are not research agents:
 
 - **Builder.** A separate session that implements tools requested by the agents. A research agent never builds its own tools, because that would let it rewrite the controls that apply to it.
 - **Owner.** Reviews handoffs, approves new tools, runs the tools that have no API, decides allocations and places orders.
 
+## Fast and slow strategies
+
+A two-year holdout says a lot about a strategy that decides every few days and very little about one that changes position a few times a decade. The cut-off between development data and holdout therefore depends on the prediction horizon.
+
+| | Fast | Slow |
+|---|---|---|
+| Prediction horizon | Days to a few weeks | Months to years |
+| Data seen through | 2024-12-31 | 2020-12-31 |
+| Holdout | 2025–2026 | 2021–2026 |
+| Main further evidence | Forward paper trading | The same rule, unchanged, on markets it was not developed on |
+| Extra requirement | None | Very few parameters |
+| Going live | After months on paper | At a small, bounded size, because paper trading would take years |
+
+The exact horizons and dates are an open decision.
+
+Rules:
+
+- **The assignment sets the horizon.** A fixed table in the engine maps horizon to cap. No agent chooses its own cap.
+- **Every signal has a "seen through" date.** It is the latest of three dates: the data cap of the run that found it, the publication date of any source it drew on, and the seen-through date of any idea it descends from.
+- **A strategy's holdout starts after the latest seen-through date** among its signals and its own development run. A slow strategy therefore cannot quietly use a signal found on 2021–2024 data.
+- **Ideas outside a run's horizon go to the queue.** A fast run that notices a slow pattern files it as an idea. The idea keeps that run's date.
+- **Ledger visibility follows the cap.** A run sees the titles of all past work, so it avoids repeats. It sees measurements only for work whose seen-through date is no later than its own cap.
+- **Prefer frequent decisions.** Where a slow question can be restated as many small decisions, such as weekly exposure adjustments from a volatility forecast, it is tested as a fast strategy.
+
+Slow strategies depend on long history. The engine's own data begins around late 2016, so a 2020 cap leaves about four years. Longer history comes either from loading more into the engine's store or from external tools (see evaluation backends).
+
 ## Access model
 
 | Role | Data its submitted code can reach | Web reading | Scratch Python |
 |---|---|---|---|
-| Signal finder | Research store, ending 2024-12-31 **(cap proposed)** | Yes | Yes |
-| Strategy developer | Research store, ending 2024-12-31 | Yes | Yes |
-| Strategy evaluator | Research store; the holdout only through one gated run | Yes | Yes |
+| Signal finder | The research store for the assignment's horizon | Yes | Yes |
+| Strategy developer | The research store for the strategy's speed | Yes | Yes |
+| Strategy evaluator | The same research store; the holdout only through one gated run | Yes | Yes |
 | Investment manager | Evaluation reports, return series of passed strategies, current market data | Yes | Yes |
-
-The finder cap is proposed because a signal selected using 2025–2026 data contaminates the holdout before the developer starts. A second, independent design review recommended the same cap.
+| Research director | No market data. Ledger, coverage map, portfolio reports, costs | Yes | Yes |
 
 ## Research engine
 
@@ -74,10 +103,13 @@ The research engine is the fixed core of the system: the data stores, the runner
 
 ### Data stores
 
-- **Two physically separate stores.** The research store ends on 2024-12-31. The full store runs to the snapshot date. Runs for capped roles have only the research store available, so a bug in a date filter cannot expose later data.
+- **One store per cap, physically separate.** A store ending 2020-12-31, a store ending 2024-12-31, and the full store. A run has only its own store available, so a bug in a date filter cannot expose later data.
 - **Keys stay with ingestion.** Only the ingestion job holds vendor API keys. No agent does.
-- **Corrections are made once.** Split and dividend adjustments, delisted tickers, and fundamentals as originally reported are handled at ingestion.
+- **Every value carries the date it became known.** Economic series are published late and revised afterwards. The store holds the figure as first released, against its release date, so code cannot use a number before it existed. The same applies to fundamentals.
+- **Corrections are made once.** Split and dividend adjustments and delisted tickers are handled at ingestion.
+- **Quality checks at ingestion.** Gaps, outliers and corporate actions are checked, and each snapshot has a version that is recorded on every result.
 - **Snapshots are fixed.** The same call returns the same result every time.
+- **Ingest early.** The Massive plan is reported to cover a rolling ten years, so the oldest month of history is lost for each month ingestion is delayed.
 
 ### Submitting code
 
@@ -94,9 +126,10 @@ Every call is logged with the submitted code, the role, the run and the signal i
 
 A single function could test many variants internally and report them all through the free-form result. To keep the count honest, each value in a free-form result is counted as one trial, and the result has a size limit **(both proposed)**.
 
-### Automatic look-ahead test
+### Automatic checks on submitted code
 
-Every submitted signal function is re-run on history cut off at several random dates. The outputs up to each cut-off must be identical to the outputs from the full run. If they differ, the function used information from the future, and the submission is rejected. This catches the most common backtest error without relying on anyone noticing it.
+- **Look-ahead test.** Every signal function is re-run on history cut off at several random dates. The outputs up to each cut-off must be identical to the outputs from the full run. If they differ, the function used information from the future and is rejected.
+- **No fixed dates.** Code that names specific calendar dates or periods is rejected. This stops a rule being shaped around remembered events.
 
 ### Tools by role
 
@@ -105,29 +138,30 @@ Names may change during the build.
 | Role | Tool | What it does |
 |---|---|---|
 | Signal finder | `list_universe` | Tickers, asset classes, date coverage, available fields |
-| | `search_ledger` | Past signals and strategies, including failures |
-| | `test_signal` | Runs a signal function against a chosen outcome; applies the look-ahead test; returns the standard measurements and the free-form result |
+| | `search_ledger` | Past signals and strategies, including failures, within the visibility rule |
+| | `test_signal` | Runs a signal function against a chosen outcome; applies the automatic checks; returns the standard measurements and the free-form result |
 | | `register_signal` | Records a signal card in the ledger |
-| Strategy developer | `list_signals` | Registered signals and their measurements |
+| Strategy developer | `list_signals` | Registered signals, their measurements and seen-through dates |
 | | `check_constraints` | Confirms a spec is permitted in the accounts and can be executed by hand |
-| | `run_research_backtest` | Runs a spec on data to the end of 2024 with walk-forward testing; returns results and a table of nearby parameter values |
+| | `run_research_backtest` | Runs a spec on development data with walk-forward testing; returns results and a table of nearby parameter values |
 | | `submit_strategy` | Fixes the spec and hands it to the evaluator |
 | Strategy evaluator | `run_audit` | Runs the spec through the second simulator and compares with the developer's results |
-| | `run_stress` | Cost, delay, resampling, parameter and benchmark checks |
-| | `run_holdout` | One logged run on 2025–2026; available only after the other gates pass |
-| Investment manager | `combine_portfolio` | Correlations, each strategy's effect on return and drawdown, account placement, trade list |
+| | `run_stress` | Cost, delay, missed-trade, resampling, parameter and benchmark checks |
+| | `run_holdout` | One logged run on the holdout; available only after the other gates pass |
+| Investment manager | `combine_portfolio` | Correlations, each strategy's effect on return and drawdown, currency exposure, account placement, trade list |
 | All | `request_tool` | Free-text request for a new tool |
 
 ### Standard signal measurements
 
-- Rank correlation between the signal and the later outcome.
+- Rank correlation between the signal and the later outcome, with its range of uncertainty.
+- Strength compared with a simple baseline predictor.
 - Difference in outcome between the highest and lowest signal groups.
 - Turnover implied by trading the signal.
 - Stability across sub-periods, as far back as the data goes.
-- Correlation with signals already registered.
+- Correlation with signals already registered, and whether the signal adds information beyond them.
 - Gaps and missing data.
 
-The correlation with registered signals is how duplicates are recognized. Several agents reaching the same signal count as one finding.
+The comparison with registered signals is how duplicates are recognized. Several agents reaching the same signal count as one finding.
 
 ### Strategy specs and the two simulators
 
@@ -138,9 +172,33 @@ Two separately written simulators run specs:
 - **Fast simulator**, used by the developer for walk-forward testing.
 - **Bar-by-bar simulator**, used by the evaluator. It keeps an explicit cash balance, sizes in whole shares, fills at the next open and applies the fee model.
 
+Both include dividends and interest on idle cash. Leaving out cash interest would make defensive strategies look worse than they are.
+
 A mismatch between the two on the same spec indicates a bug in one of them or an ambiguity in the spec. Both are also tested against hand-worked examples, because the same builder writes both.
 
 A strategy the spec format cannot express is handled by requesting an extension to the format, not by falling back to free-form code.
+
+### Evaluation backends
+
+The engine's own simulators are the default. They are the only backend that enforces date caps in code, applies the automatic checks and counts trials without anyone's help.
+
+External tools extend what can be tested:
+
+- **TradingView strategy tester.** Daily history back to the 1990s, and many markets.
+- **ORATS backtester.** Options history back to 2007.
+- **AI Edge.** Maps of results across parameter values.
+
+An agent calls the same tool either way, and the engine decides how the request is carried out. A request that needs an external tool becomes a job the owner runs, and the result arrives later.
+
+Rules for external runs:
+
+- **Calibrate on the overlap first.** The same reference strategy is run in the engine and in the external tool over the years both cover. Differences in dividends, cash interest and fills must be understood before the tool's earlier years are trusted.
+- **Fixed date window.** The exported script carries a fixed window, and only numbers inside the role's window are returned to the agent.
+- **Logged as trials.** Each job is recorded like any other test.
+- **For confirmation, not search.** The owner's time limits the number of runs, which also keeps the long history from being overused.
+- **Reuse the engine's checks where possible.** If the tool can export its list of trades, the engine applies its own cost and resampling checks to them.
+
+TradingView strategies trade one symbol per chart. They can check a timing rule on one market but not rotation across several funds.
 
 ### Scratch Python
 
@@ -150,7 +208,7 @@ Each run has its own Python environment for drafting functions and working with 
 
 Agents can search and read the web. Other people's published work is a main source of ideas, especially early on. Web reading returns text to the agent, not files to code.
 
-Anything published in 2025–2026 was partly selected because it worked in those years. Each signal card therefore records its source and publication date **(proposed)**. A signal from a post-2024 source gets less credit for passing the 2025–2026 test and must prove itself in forward paper trading.
+Anything published after a run's cap carries later information. The source's publication date therefore feeds the signal's seen-through date, which moves the start of the holdout for any strategy built on it.
 
 ## Tool requests
 
@@ -159,77 +217,96 @@ Each agent can describe, in free text, a tool it needs. The system attaches the 
 - The review question for every request is whether the new tool could leak future information. A function that returns today's index members when asked about 2015 is a typical example.
 - An agent that lacks a tool files the request and moves to other work. It does not improvise the data from the web.
 - Extensions to the strategy spec format, new outcome types and new datasets go through the same queue.
-- Tools without an API are served through the queue too: the agent files a job and the owner runs it and returns the results.
+- Jobs for external tools are served through the queue too.
 
 ## Data sources and tools
 
 | Tool | Access | Use | When |
 |---|---|---|---|
 | Massive (Stocks Developer, Options Developer) | API and bulk files | Daily ETF bars and corporate actions; later single stocks and option chains | First version |
-| FRED **(proposed addition, free)** | API | Macro series: rates, credit spreads, employment, the VIX index | First version |
-| ORATS | API and backtester | Implied volatility, skew and term structure as signal inputs; options backtests | After the first version |
-| TradingView Essential | No official data API known | Owner's visual checks; later, charts and alerts from exported Pine Script | Checks now; export in step 5 |
+| FRED **(proposed addition, free)** | API | Macro series with release dates: rates, credit spreads, employment, the VIX index, short-term interest rates for cash | First version |
+| TradingView Essential | No official data API known | Long-history and other-market checks as owner-run jobs; visual checks; later, charts and alerts from exported Pine Script | First version for jobs; export in step 5 |
+| ORATS | API and backtester | Implied volatility, skew and term structure as signal inputs; options backtests to 2007 | After the first version |
 | AI Edge | Unknown | Mapping the range of parameter values over which a strategy holds up, not searching for the best single value | After the first version |
 | OQuants | Unknown | Second opinion on options strategies | When options enter scope |
 | Macrotrends | No official API known | Owner's manual checks only; not fed into automated tests, because the figures are restated | Manual |
 
-To verify in step 1: history depth on the Massive plans, rate limits, and terms for local storage.
+Reported by a design review and still to verify in step 1: Massive Stocks Developer covers a rolling ten years and Options Developer four years, and neither includes historical quotes. Without quotes, bid-ask spreads are assumed and stressed, not measured.
 
 ## Research ledger
 
-The ledger is a directory under version control. It holds every signal, strategy, evaluation and decision, including the failures.
+The ledger is a directory under version control. It holds every signal, strategy, evaluation and decision, including the failures. Every item has an identifier and records what it descends from, so any strategy can be traced back to its signals, trials and sources.
 
 | Item | Written by | Contents |
 |---|---|---|
-| Assignment | Queue | Territory, starting material and method for one run; instruction version |
-| Signal card | Signal finder | The signal function, what it predicts and over which horizon, the standard measurements, the proposed economic reason, source and publication date, working notes |
+| Assignment | Research director | Horizon, territory, starting material and method for one run |
+| Signal card | Signal finder | The signal function, what it predicts and over which horizon, the standard measurements, the proposed economic reason, sources, seen-through date, working notes |
 | Strategy spec | Strategy developer | Structured trading rules; fixed once submitted |
-| Evaluation report | Strategy evaluator | Result of each gate, a verdict, and a failure category if rejected |
-| Portfolio report | Investment manager | Sizes, reasons, trade list |
+| Evaluation report | Strategy evaluator | Result of each gate, results by market condition, a verdict, and a failure category if rejected |
+| Portfolio report | Investment manager | Sizes, reasons, currency exposure, trade list |
+| Topic summary | Research director | For each topic: what was tried, what failed and why, what remains unexplored |
 | Tool request | Any agent | Free-text request with attached context and its outcome |
-| Trial log | Research engine | Append-only record of every signal test, backtest and holdout run |
+| Trial log | Research engine | Append-only record of every signal test, backtest, external job and holdout run |
+| Run record | System | Instruction version, model version and cost of each run |
 | Index | Generated | One line per signal and strategy with its status |
-| Coverage map | Generated | Attempts and survivors for each territory |
+| Coverage map | Generated | Attempts and results for each territory |
 
-A strategy moves through these states: drafted, submitted, evaluated (rejected or passed), paper trading, small live size, full size, retired.
+A strategy moves through these states: drafted, submitted, evaluated (rejected, insufficient evidence, or passed), paper trading, small live size, full size, retired.
 
 ## Agent runs
 
-- **One run, one assignment, fresh context.** A run ends by writing its output to the ledger. There are no long-lived conversations to drift toward one cluster of ideas.
-- **Diversity comes from the assignment.** The base instructions for each role are fixed and versioned. Assignments vary the territory (asset class, data type, horizon, what is predicted), the starting material (a paper, a dataset, a past result) and the method (from the literature, from measurements, from an economic reason, from a past failure).
-- **Avoiding repeats without narrowing.** Each run receives the one-line index of everything already tried, and full detail only for items related to its assignment.
-- **Steering.** The coverage map directs most new assignments to under-explored territory and some to territory that has produced survivors.
+- **One run, one assignment, fresh context.** A run ends by writing its output to the ledger. There are no long-lived conversations to drift toward one cluster of ideas. This applies to the research director too.
+- **Diversity comes from the assignment.** The base instructions for each role are fixed and versioned. Assignments vary the horizon, the territory (asset class, data type, what is predicted), the starting material (a paper, a dataset, a past result) and the method (from the literature, from measurements, from an economic reason, from a past failure).
+- **Avoiding repeats without narrowing.** Each run receives the index of past work and the topic summary for its assignment.
 - **Continuity attaches to the signal.** Notes live on the signal card, so any fresh run can continue the work.
 
 | Role | Runs | What varies | What stays fixed |
 |---|---|---|---|
-| Signal finder | Several in parallel | Territory, starting material, method | Base instructions, card format |
-| Strategy developer | One per signal, sometimes two or three | Trade vehicle | Date cap, spec format |
+| Research director | One, on a schedule | Nothing | Reads the ledger each run |
+| Signal finder | Several in parallel | Horizon, territory, starting material, method | Base instructions, card format |
+| Strategy developer | One per signal, sometimes two or three | Trade vehicle | Spec format |
 | Strategy evaluator | One per strategy | Nothing | The gates and the pass bar |
 | Investment manager | One, on a schedule | Nothing | Reads portfolio state from files |
+
+### How the research director steers
+
+- **Portfolio gaps.** If the passed strategies all depend on the same market condition, it assigns work on something that would diversify them.
+- **Coverage.** A fixed share of assignments is drawn from under-explored territory without the director's choice, so one agent's taste cannot narrow the search.
+- **No steering by holdout results.** The coverage map counts strategies that passed the gates before the holdout. Otherwise holdout outcomes would be directing the search.
+- **Weekly report to the owner.** What was tried, what passed and failed and why, open tool requests, and operating costs.
 
 ## Evaluation
 
 ### Before submission
 
-The developer must show walk-forward results inside the data to the end of 2024: tune on one period, test on the next, then roll forward, with a gap between the two so that outcomes spanning the boundary cannot leak. The developer must also show that nearby parameter values give similar results. Strategies that fail here never reach the evaluator.
+The developer must show walk-forward results inside the development data: tune on one period, test on the next, then roll forward, with a gap between the two so that outcomes spanning the boundary cannot leak. The developer must also show that nearby parameter values give similar results. Strategies that fail here never reach the evaluator.
 
 ### Gates
 
 The evaluator sees the strategy spec and nothing else from the developer. The gates are fixed code, applied in this order, and a strategy stops at the first one it fails.
 
 1. **Account fit.** Every trade is permitted in the accounts and can be placed by hand within the trade limits.
-2. **Audit.** The bar-by-bar simulator reproduces the developer's results on data to the end of 2024, and the look-ahead test is repeated.
+2. **Audit.** The bar-by-bar simulator reproduces the developer's results on development data, and the automatic checks are repeated.
 3. **Stress.**
    - Costs at one, two and three times the assumed spread and slippage.
-   - Fills one day late, since orders are placed by hand.
+   - Fills one day late, and a share of trades missed entirely, since orders are placed by hand.
    - Resampling of returns in blocks to estimate the range of outcomes and drawdowns.
    - Results at nearby parameter values.
-   - Comparison with the long-term holdings and simple index mixes, after costs.
+   - Comparison, after costs, with the long-term holdings, a fixed mix with the same average exposure, a simple moving-average rule and basic volatility targeting.
+   - For slow strategies: the parameter limit, and the same rule run unchanged on markets it was not developed on.
 4. **Trial adjustment.** The bar is raised according to the total number of trials in the log.
-5. **Holdout.** One logged run on 2025–2026.
+5. **Evidence check.** The holdout must be long enough to contain a minimum number of decisions at the strategy's usual frequency. This is judged before the holdout is run.
+6. **Holdout.** One logged run on the period after the strategy's seen-through date.
 
-A strategy that passes all five goes to forward paper trading. Thresholds are set during calibration in step 2 and then frozen.
+The comparison with a fixed mix of the same average exposure matters because a strategy that often sits in cash will show smaller drawdowns for that reason alone.
+
+Thresholds are set during calibration in step 2 and then frozen.
+
+### Verdicts
+
+- **Rejected**, with a failure category.
+- **Insufficient evidence.** The strategy passed the earlier gates but its holdout cannot say enough. It is parked, the holdout is not run, and it can be evaluated again once more data has accumulated.
+- **Passed.** The strategy goes to forward paper trading.
 
 ### Protecting the holdout
 
@@ -246,32 +323,42 @@ Constraints as checked on 2026-12-20. They are stored in a constraints file that
 - **Execution rules.** Signals are computed after the close and orders are placed at the next open. There is a cap on trades per week so that execution takes minutes, not hours. The value is set in step 1.
 - **No shorting or margin** in registered accounts.
 - **Options.** The owner reports that the accounts support long calls, long puts, covered calls and cash-secured puts. Wealthsimple's options page also lists credit spreads for registered accounts; that is not confirmed for these accounts. The first version does not use options.
-- **Currency.** Trading US securities from a CAD account costs 1.5% per conversion; from a USD account it costs nothing. The trading portion should be held in USD accounts, and whether these are enabled needs confirming.
+- **Currency.** Trading US securities from a CAD account costs 1.5% per conversion; from a USD account it costs nothing. The trading portion should be held in USD accounts, and whether these are enabled needs confirming. The portfolio report shows total exposure to each currency.
 - **Account placement.** Active strategies belong mainly in the RRSP and the low-turnover holdings in the TFSA. Frequent trading in a TFSA may be treated as business income. US-listed funds held in an RRSP are exempt from the 15% US withholding on dividends, and in a TFSA they are not. These points need confirming with an accountant.
 - **Losses** in a registered account permanently reduce contribution room.
-- **Regime rule.** The split between long-term holdings and trading is a rule that goes through the evaluator like any strategy, within a fixed ceiling. It is the first strategy to go through the pipeline. The ceiling is not yet set and must be set before any live capital.
+- **Limits on size.** The trading portion has a ceiling, and slow strategies go live only as small, bounded adjustments to the long-term allocation. Neither value is set yet; both must be set before any live capital.
+
+## Operating costs
+
+The system has running costs: data subscriptions and the compute for agent runs. These are tracked and shown in the weekly report beside an estimate of the value the system has added.
+
+A small trading portion earns little in absolute terms even when it works, so it can easily cost more to research than it returns. Research that improves decisions across the whole portfolio, such as exposure and risk management, is worth far more than research that only serves the trading portion.
 
 ## Known limits
 
-- **The model knows the holdout period.** The language model's own knowledge extends to mid-2026, so 2025–2026 is a filter, not a truly unseen test. Only forward results are clean.
-- **Web access lets later information in.** Handled by recording sources and weighting forward results.
-- **The owner knows the holdout period too.** Steering after seeing a result is logged as a trial.
+- **The model knows the holdout periods.** Its knowledge extends to mid-2026, and it knows 2021–2024 especially well. The holdouts are filters, not truly unseen tests, and the slow holdout is the weaker of the two.
+- **Forward tests depend on the model version.** A later model will know more recent history, so a forward test is clean only for dates after the knowledge cut-off of the model that developed the strategy. Each run records its model version.
+- **Slow strategies cannot be validated as strongly as fast ones.** Other markets and a parameter limit substitute for the statistics a short holdout cannot supply.
+- **External tools cannot enforce caps in code.** The owner sees their full results, and the date window depends on the exported script.
+- **Web access lets later information in.** Handled through the seen-through date.
+- **The owner knows the holdout periods too.** Steering after seeing a result is logged as a trial.
 - **The holdout wears out.** Each use makes it less independent. Running it last and once slows this; it does not stop it.
 - **Counting is exact for calls, not for what happens inside one.** Submitted code can test variants internally. Counting free-form values as trials and keeping the submitted code in the log reduce this without removing it.
-- **History may be short.** If the Massive plan covers about ten years, development data starts around 2015 and excludes the 2008 crisis. Stability across market conditions is then tested on fewer episodes unless more history is obtained.
+- **The engine's own history is short.** It begins around late 2016 and excludes the 2008 crisis.
 - **Choosing the ETF list uses hindsight.** Today's most liquid funds are the ones that succeeded. The list should be limited to funds that were already liquid at the start of the sample.
 - **The two simulators share an author.** A misunderstanding could be built into both. Hand-worked examples are the check.
 
 ## Open decisions
 
-1. Cap the signal finder at 2024-12-31 (proposed).
-2. Scratch Python has no network access (proposed).
-3. Record source and publication date on signal cards (proposed).
-4. Count each free-form value as a trial, and the size limit for free-form results (proposed).
-5. Number of strategy submissions allowed per signal (suggested: two).
-6. The ETF list for the first version.
-7. Cap on trades per week.
-8. Ceiling on the trading portion (deferred until before live capital).
+1. Scratch Python has no network access (proposed).
+2. Count each free-form value as a trial, and the size limit for free-form results (proposed).
+3. The horizon-to-cap table: which horizons count as slow, and the slow cap date (suggested: 2020-12-31).
+4. Minimum number of decisions for the evidence check.
+5. Parameter limit for slow strategies.
+6. Number of strategy submissions allowed per signal (suggested: two).
+7. The ETF list for the first version.
+8. Cap on trades per week.
+9. Ceiling on the trading portion and the bound on slow adjustments (deferred until before live capital).
 
 ## Sources for broker constraints
 
