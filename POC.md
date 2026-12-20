@@ -57,13 +57,17 @@ Each ends with something the owner can run and review.
 
 ### 1. Data
 
-- Download daily bars, splits and dividends for the eleven funds, and keep the raw files.
+- A setup command that creates an instance directory outside the repository from templates, and a check that refuses commits containing data, ledger or credential files.
+- A README with the setup steps someone else would follow.
+- Download daily bars, splits and dividends for the eleven funds, and keep the raw files in the instance.
 - Download whole-market daily bars for every trading day since 2016-12-22 and keep them, so history is preserved before it rolls out of the window. This waits on a reading of Massive's storage terms.
 - Build two stores in separate directories: one ending 2024-12-31 and the full one.
 - Run quality checks: missing days, price jumps without a split, dividends that do not match.
 
 Done when:
 
+- Following the README on a clean clone produces a working empty instance.
+- The repository check refuses a staged data file, shown by a test.
 - The capped store contains no row after 2024-12-31.
 - Building the stores twice gives identical files.
 - A quality report exists and every flagged item is explained.
@@ -114,7 +118,7 @@ Done when:
 
 - Three role definitions: signal finder, strategy developer, strategy evaluator. Each has only its engine tools, web search and scratch Python. None has file or shell access to the data.
 - The engine's tools are offered through one local tool server per role, started with its role and store fixed, so an agent cannot claim another role.
-- The ledger directories for signals, strategies, evaluations, tool requests and run records.
+- The ledger directories for signals, strategies, evaluations, tool requests and run records, created in the instance.
 - The owner gives the assignment, reviews each handoff, and decides what to do with the result.
 
 Done when:
@@ -126,15 +130,25 @@ Done when:
 
 ## Layout
 
+In the repository:
+
 ```
 engine/          data access, runner, checks, simulator, gates
   ingest/        Massive download and store building
   tools/         the tool server for each role
-config/          universe, costs, account constraints
-tests/           hand-worked examples and planted flaws
-ledger/          signals, strategies, evaluations, trials, tool requests
+templates/       example configuration and an empty instance
+tests/           hand-worked examples and planted flaws, on synthetic data
 .claude/agents/  role definitions
-data/            local only, ignored by git
+```
+
+In the instance directory, outside the repository:
+
+```
+.env             credentials
+config/          universe, costs, account constraints
+data/            raw downloads and the stores
+ledger/          signals, strategies, evaluations, trials, tool requests
+reports/         benchmark, quality and evaluation reports
 ```
 
 Built in Python with Parquet files, managed with `uv`, tested with `pytest`.
@@ -148,9 +162,10 @@ Built in Python with Parquet files, managed with `uv`, tested with `pytest`.
 
 ## Needed from the owner
 
-1. **Repository visibility.** This repository is public. Once the ledger is committed, every signal and strategy the system finds would be published. Decide before milestone 5 whether to make the repository private or keep the ledger out of it.
-2. **Massive storage terms.** A reading of whether whole-market history may be kept locally for personal use.
-3. **Review at the end of each milestone.**
+1. **Massive storage terms.** A reading of whether whole-market history may be kept locally for personal use.
+2. **Review at the end of each milestone.**
+
+Decided: this repository holds only the base system. The ledger, data, credentials and results stay in the instance.
 
 ## After the proof of concept
 

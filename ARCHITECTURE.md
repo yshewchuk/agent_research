@@ -1,6 +1,6 @@
 # Architecture
 
-A multi-agent research system that finds, develops, evaluates and sizes trading strategies for registered Canadian accounts (RRSP and TFSA) held at Wealthsimple. The intended portfolio is mostly long-term holdings that need little management, plus a smaller short-term trading portion, with the split between them set by a tested rule.
+A multi-agent research system that finds, develops, evaluates and sizes trading strategies. The first instance is for registered Canadian accounts (RRSP and TFSA) held at Wealthsimple, and the account rules described here are that instance's. The intended portfolio is mostly long-term holdings that need little management, plus a smaller short-term trading portion, with the split between them set by a tested rule.
 
 Status as of 2026-12-20: design only, nothing is built. Revised the same day after two further design reviews and the owner's decisions on the open items. Items marked **(proposed)** have been suggested but not yet confirmed by the account owner. See [PLAN.md](PLAN.md) for the build order.
 
@@ -12,13 +12,35 @@ Status as of 2026-12-20: design only, nothing is built. Revised the same day aft
 
 Options, single stocks and volatility-surface data come after the first version works end to end.
 
+## Repository and instance
+
+This repository holds only the base system, so that anyone can set up and run their own copy.
+
+In the repository:
+
+- Engine code, role instructions and file formats.
+- Example configuration with no personal values.
+- Tests that run on synthetic data.
+- Documentation.
+
+Never in the repository:
+
+- Credentials.
+- Market data of any kind.
+- The research ledger: signals, strategies, trials, evaluations.
+- Trades, portfolio reports or any other results.
+
+Everything in the second list lives in an instance directory outside the repository. A setup command creates an instance from templates, and each person supplies their own data subscriptions, credentials and account constraints. The instance keeps its own private version history for the ledger, so the record of what was tried stays auditable without being published.
+
+A check in the repository refuses any commit that contains data, ledger or credential files.
+
 ## Design principles
 
 1. **The evaluator decides what the system is worth.** Generating ideas is cheap. Telling a real edge from an overfit one is the hard part, so the evaluator is built first and held to a fixed standard.
 2. **Code goes to the data.** Agents never hold market data. They submit code, the research engine runs it, and measurements come back.
 3. **Rules are enforced in code, not in instructions.** Date caps, account constraints and logging live in the research engine. An agent cannot talk its way past them.
 4. **Everything tried is counted.** More attempts mean more results that look good by chance. Every test is a logged call, and the pass bar depends on the total across all agents.
-5. **Agents are disposable; the ledger is the memory.** No conversation outlives its task. Everything the system learns is written to files under version control.
+5. **Agents are disposable; the ledger is the memory.** No conversation outlives its task. Everything the system learns is written to the instance's ledger.
 6. **Backtests filter; forward results decide.** No strategy gets capital on historical results alone.
 7. **A person places every order.** The system produces a trade list. It never has access to the brokerage account.
 
@@ -242,7 +264,7 @@ Checked on 2026-12-20: the Massive stocks key works, and the earliest daily bar 
 
 ## Research ledger
 
-The ledger is a directory under version control. It holds every signal, strategy, evaluation and decision, including the failures. Every item has an identifier and records what it descends from, so any strategy can be traced back to its signals, trials and sources.
+The ledger is a directory in the instance, outside this repository, with its own private version history. It holds every signal, strategy, evaluation and decision, including the failures. Every item has an identifier and records what it descends from, so any strategy can be traced back to its signals, trials and sources.
 
 | Item | Written by | Contents |
 |---|---|---|
@@ -330,7 +352,7 @@ Thresholds are set during calibration in step 2 and then frozen.
 
 ## Portfolio and execution
 
-Constraints as checked on 2026-12-20. They are stored in a constraints file that the developer's `check_constraints` tool and the evaluator's first gate both enforce.
+Constraints as checked on 2026-12-20. They are stored in a constraints file that the developer's `check_constraints` tool and the evaluator's first gate both enforce. The file belongs to the instance. The rules below are the first instance's, and a copy without personal values ships as an example.
 
 - **Order placement is manual.** No official Wealthsimple trading API was found.
 - **Execution rules.** Signals are computed after the close and orders are placed at the next open. At most ten round trips a week, a round trip being an entry and its exit, so that execution takes minutes, not hours.
@@ -378,6 +400,7 @@ A small trading portion earns little in absolute terms even when it works, so it
 - The first ETF list is the ten funds with the highest 2019 dollar volume, excluding leveraged and inverse funds.
 - At most ten round trips a week.
 - USD trading is enabled on the accounts.
+- This repository holds only the base system. Data, credentials, the ledger and all results stay in a separate instance directory, so that someone else can set up their own.
 
 ## Sources for broker constraints
 

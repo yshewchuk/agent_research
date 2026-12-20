@@ -12,3 +12,10 @@ data/
 __pycache__/
 *.pyc
 .venv/
+
+# Instance material: never in this repository
+instance/
+ledger/
+reports/
+results/
+*.csv

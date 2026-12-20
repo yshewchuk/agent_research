@@ -8,6 +8,10 @@ Status as of 2026-12-20: nothing is built. The open design decisions have been s
 
 Grow registered retirement savings (RRSP and TFSA) to the point where retirement income is not a worry. Most of the money stays in long-term holdings that need little management. A smaller portion is traded short-term, and the split shifts with market conditions according to a tested rule.
 
+## Repository and instance
+
+This repository holds only code, role instructions, example configuration, tests on synthetic data and documentation. Credentials, market data, the research ledger and every result live in a separate instance directory, so that someone else can set up and run their own. The architecture has the full rule.
+
 ## Build order
 
 The system is built in the opposite order from how the pipeline runs. The research engine and the evaluator come first, two strategies go through all the roles by hand second, and the agents are automated third.
@@ -39,6 +43,7 @@ Build:
   - Does FRED's archive supply first-release values and release dates for the series needed?
   - Can TradingView export a strategy's list of trades on the current plan?
   - Can ORATS, AI Edge and OQuants be driven by a program?
+- **Instance setup.** A command that creates an instance directory from templates: credentials file, configuration, empty stores and an empty ledger with its own version history. A check that refuses commits containing data, ledger or credential files.
 - **Data stores.** One ingestion job writing a separate store per cap (2020-12-31 and 2024-12-31) and the full store. Every value carries the date it became known. Quality checks run at ingestion.
 - **Research engine, first version.** The restricted runner for submitted code, `list_universe`, `test_signal` with the standard measurements, the automatic checks, the horizon-to-cap table and the trial log.
 - **Scratch environment** with a synthetic dataset for debugging functions.
@@ -148,7 +153,7 @@ In rough order, each added only after the step before it is working:
 
 ## What builds value over time
 
-- **The ledger.** Every signal and trial, including why each failure failed, so nothing is rediscovered and the pass bar stays honest.
+- **The ledger.** Every signal and trial, including why each failure failed, so nothing is rediscovered and the pass bar stays honest. It is kept in the instance, not in this repository.
 - **Topic summaries.** What is known on each subject and what remains unexplored.
 - **The evaluator.** Reusable on any idea, and more trustworthy as its verdicts are compared with forward results.
 - **Forward records.** They accumulate only with time, so starting them early matters.
