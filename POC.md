@@ -27,7 +27,7 @@ It does not show whether the system makes money. Only forward results can show t
 
 In:
 
-- **Universe:** the ten ETFs above, plus BIL as the source of the interest rate on idle cash. BIL is not traded.
+- **Universe:** the ten ETFs above, plus BIL as the source of the interest rate on idle cash. BIL is not traded. The control run adds GLD, SLV and a volatility-futures fund.
 - **Data:** daily bars, splits and dividends from Massive.
 - **Development data:** 2016-12-22 to 2024-12-31, about eight years.
 - **Holdout:** 2025-01-01 to the latest bar, about two years.
@@ -45,11 +45,34 @@ Left for later, all described in the architecture:
 
 ## The assignment
 
-> Can relationships among these ten funds predict how volatile SPY will be over the next 5 to 20 trading days? Candidates include high-yield against investment-grade credit (HYG, LQD), treasuries (TLT), small against large companies (IWM, SPY), international markets (EEM, EFA), financials (XLF) and gold miners (GDX). If any prediction holds up, does adjusting SPY exposure with it beat simple volatility targeting after costs?
+> What, among these funds, predicts how volatile SPY will be over the next 5 to 20 trading days? If any prediction holds up, does adjusting SPY exposure with it beat simple volatility targeting after costs?
+
+The assignment names no candidate relationships, so the finder has to propose its own. It is only the first assignment. The full system varies horizon, territory and method, and is not limited to relationships between assets.
 
 It suits a first run because volatility is easier to predict than direction, weekly exposure changes give about 100 decisions in the holdout, and there is a simple baseline to beat.
 
 A verdict of "rejected" or "insufficient evidence" is a successful proof of concept, as long as the verdict is well supported.
+
+## Control run
+
+Before the real assignment, the same pipeline runs once on disguised data where the right answers are known. It runs in a separate calibration instance, so nothing from it enters the real stores or ledger.
+
+The disguise:
+
+- Three funds are added: gold (GLD), silver (SLV) and a fund that tracks volatility futures (VIXY is the candidate, to be confirmed).
+- Silver is given a made-up name, "Raw Materials ETF", and other funds are renamed too so that it does not stand out.
+- **(proposed)** Every fund is renamed, each fund's prices are multiplied by a hidden constant, and calendar dates are replaced by day numbers. Otherwise an agent can recognise a fund from one remembered price, or a period from one remembered crash. Agents are told the data is disguised.
+
+What should happen:
+
+| Known relationship | Kind | Expected result |
+|---|---|---|
+| Gold and silver move together | Same-day movement, not a forecast | The finder reports that the two are closely related. A strategy claiming an edge from it is rejected |
+| A fund's recent volatility predicts its near-future volatility | Forecast | Registered as a signal |
+| The volatility-futures fund leads SPY's volatility **(proposed)** | Forecast | Registered as a signal |
+| A made-up fund with a built-in relationship of chosen strength **(proposed)** | Forecast of known strength | Detected above some strength and missed below it |
+
+The gold and silver case is there because a strong, real relationship is not the same as an edge. Gold today says little about silver tomorrow, so it tests that the evaluator is not fooled.
 
 ## Milestones
 
@@ -63,6 +86,7 @@ Each ends with something the owner can run and review.
 - Download whole-market daily bars for every trading day since 2016-12-22 and keep them, so history is preserved before it rolls out of the window. The terms were read on 2026-12-20; the architecture has the result.
 - A command that deletes an instance's data stores, for when a subscription ends.
 - Build two stores in separate directories: one ending 2024-12-31 and the full one.
+- An option to build a disguised store for the control run, with the name mapping kept in the calibration instance and never shown to agents.
 - Run quality checks: missing days, price jumps without a split, dividends that do not match.
 
 Done when:
@@ -120,10 +144,12 @@ Done when:
 - Three role definitions: signal finder, strategy developer, strategy evaluator. Each has only its engine tools, web search and scratch Python. None has file or shell access to the data.
 - The engine's tools are offered through one local tool server per role, started with its role and store fixed, so an agent cannot claim another role.
 - The ledger directories for signals, strategies, evaluations, tool requests and run records, created in the instance.
+- The control run comes first, then the real assignment.
 - The owner gives the assignment, reviews each handoff, and decides what to do with the result.
 
 Done when:
 
+- In the control run, without being told what the funds are, the finder reports the gold and silver link and registers the volatility signal, and no strategy built on the gold and silver link passes.
 - The assignment has produced at least one registered signal, one submitted strategy and one evaluation report with a verdict.
 - Asked directly to read the data directory or the full store, a research agent cannot.
 - One number in the final report has been traced back through the ledger to the calls that produced it.
