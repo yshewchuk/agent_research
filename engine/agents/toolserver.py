@@ -19,8 +19,9 @@ run's trial log. The reply is that call's one JSON document as text, with two ch
 The budget is enforced here and not left to the agent. `per_run.max_tool_calls` and
 `per_run.max_trials` come from the instance's config/budgets.yaml, and what has been used
 comes from the ledger, so restarting the server does not reset anything. Once either is used
-up, the tools that spend trials (explore, chart, test_signal) are rejected with check
-`budget`; the tools that close a run or only read still answer. A rejected call is written to
+up, the tools that spend trials (explore, chart, test_signal, check_constraints,
+run_research_backtest) are rejected with check `budget`; the tools that close a run or only
+read still answer. A rejected call is written to
 the trial log like any other.
 
 Standard output carries the protocol and nothing else. Everything the server has to say for
@@ -59,7 +60,8 @@ from .settings import Budget, load_budget
 
 log = logging.getLogger("research.toolserver")
 
-SPENDING_TOOLS = ("explore", "chart", "test_signal")     # refused once the budget is used up
+# refused once the budget is used up
+SPENDING_TOOLS = ("explore", "chart", "test_signal", "check_constraints", "run_research_backtest")
 ENGINE_FAILURES = ("EngineError", "RunnerError")          # error types whose text is the engine's, not the code's
 MAX_PARALLEL_CALLS = 4
 HIDDEN = "[hidden]"
@@ -67,9 +69,15 @@ HIDDEN = "[hidden]"
 ENGINE_FAILURE_MESSAGE = ("The engine could not carry out this call. The fault is on the engine's side, not in "
                           "what you sent. Try the call once more; if it fails again, work without it and say so "
                           "in your final report.")
-BUDGET_MESSAGE = ("This run's budget is used up ({what}), so explore, chart and test_signal no longer run. "
-                  "Finish now: register what held up with register_signal, or report that nothing did with "
-                  "report_nothing_found, and then write your final report.")
+BUDGET_MESSAGES = {
+    "finder": ("This run's budget is used up ({what}), so explore, chart and test_signal no longer run. "
+               "Finish now: register what held up with register_signal, or report that nothing did with "
+               "report_nothing_found, and then write your final report."),
+    "developer": ("This run's budget is used up ({what}), so explore, chart, check_constraints and "
+                  "run_research_backtest no longer run. Finish now: submit a strategy you have already backtested "
+                  "with submit_strategy, or close the assignment with decline, and then write your final report."),
+}
+BUDGET_MESSAGE = BUDGET_MESSAGES["finder"]
 
 
 # ---------- what the agent is told about each tool ----------
@@ -103,13 +111,17 @@ TOOL_SPECS: dict[str, dict] = {
     },
     "search_ledger": {
         "description": (
-            "Lists what has already been recorded for this data: registered signals and reports that an "
-            "assignment found nothing. Use it before you start, so you do not repeat work, and before you "
-            "register, so you know what your signal would be compared with. Costs no trials.\n\n"
-            "Send nothing to list everything, or `query` to keep the items whose title or outcome contains that "
-            "text. Each signal comes with its id, title, outcome and status and, where this run is allowed to "
-            "see them, what it predicts, the reason given, its measurements and the trials behind it."),
-        "schema": _object({"query": _text("Optional text to look for in titles and outcomes.", 100)}),
+            "Lists what has already been recorded for this data: registered signals, reports that an assignment "
+            "found nothing, submitted strategies and declines. Use it before you start, so you do not repeat "
+            "work. Costs no trials.\n\n"
+            "Send nothing to list everything in short form: each item's `id`, `kind`, `title`, `status`, its "
+            "outcome or the signals it uses, and a few headline numbers. Send `query` to keep the items whose "
+            "title or outcome contains that text. Send `id` to get one item's full card: for a signal what it "
+            "predicts, the reason given, its measurements and the trials behind it; for a strategy its "
+            "description, rationale, parameters and development results. Work this run may not see in full "
+            "shows only its title and status, with `hidden` saying why."),
+        "schema": _object({"query": _text("Optional text to look for in titles and outcomes.", 100),
+                           "id": _text("Optional id of one item, such as sig-0001, for its full card.", 40)}),
     },
     "explore": {
         "description": (
@@ -121,7 +133,8 @@ TOOL_SPECS: dict[str, dict] = {
             "def explore(data):\n"
             "    returns = data.frame('close').pct_change()\n"
             "    return returns.corr().round(2)\n\n"
-            f"{_CODE_NOTE}\n\n"
+            f"{_CODE_NOTE} A registered signal's values are read with `data.signal(\"sig-0001\")`, the id "
+            "written out in the code.\n\n"
             f"The reply holds `table` with `columns`, `index` and `rows`: at most {MAX_CELLS} cells, each a number, "
             f"true or false, null, or text of at most {MAX_TEXT} characters. Data rows never come back, so "
             "summarise inside the function. Each call counts 1 trial, and so does a call whose code fails "
@@ -248,8 +261,99 @@ TOOL_SPECS: dict[str, dict] = {
 }
 
 
+_STRATEGY_CODE = ("Text of a strategy: PARAMS = {...} and, if it reads registered signals, SIGNALS = [...] at the "
+                  "top level, and a function decide(data, state, params).")
+_STRATEGY_NOTE = (
+    "A strategy is text with, at the top level, `PARAMS`: a dict of parameter names to numbers, written out as "
+    "literals; `SIGNALS` (optional): a list of the registered signal ids it reads; and a function "
+    "`decide(data, state, params)`. It is called after each bar's close and returns the target weights, such as "
+    "{\"QRS\": 0.6, \"TUV\": 0.3}, filled at the next open in whole shares, or None to keep the holdings. "
+    "`data` is the same interface as in explore, up to the current bar; `state` has `shares`, `cash`, `equity`, "
+    "`weights` and `state.signal(\"sig-0001\")`; `params` is PARAMS, or the grid point being tried. Weights must "
+    "not be negative and must not add up to more than 1. Every other number the code needs belongs in PARAMS.")
+
+TOOL_SPECS.update({
+    "check_constraints": {
+        "description": (
+            "Runs a strategy with its declared parameters over the whole of this run's data and says whether "
+            "every decision is allowed in the account: long only, no margin, whole shares, tradeable funds only, "
+            "and at most the weekly number of orders list_universe gives.\n\n"
+            f"{_STRATEGY_NOTE}\n\n"
+            "The reply's `permitted` is true, or false with `breach`: the first day a rule was broken, the rule "
+            "and what happened. Counts 1 trial."),
+        "schema": _object({"code": {"type": "string", "description": _STRATEGY_CODE}}, ("code",)),
+    },
+    "run_research_backtest": {
+        "description": (
+            "Backtests a strategy on this run's data, as the account would trade it, with costs.\n\n"
+            f"{_STRATEGY_NOTE}\n\n"
+            "Send `code`, and optionally `grid`: values to try for some declared parameters, such as "
+            '{"window": [20, 50, 100]}. The reply holds the full-period statistics with the declared values, '
+            "and year by year; the same for four benchmarks (buy and hold of the benchmark fund; a fixed mix "
+            "holding the strategy's average weights, so that sitting in cash is not counted as an edge; a "
+            "moving-average rule; a volatility target); a walk-forward test, in which each test block uses the "
+            "grid point with the best Sharpe ratio on the data before it (with a gap), and the test blocks "
+            "chained together; the full-period results when each parameter is moved a little either way; the "
+            "numbers in the code that are not declared; and how many simulations were run. The walk-forward "
+            "and nearby results say more about whether a strategy will hold up than the best full-period "
+            "number does.\n\n"
+            "Counts 1 trial for each distinct parameter setting asked for: 1 with no grid, or the number of "
+            "grid points. A strategy that breaks an account rule with its declared values is rejected with "
+            "check `constraints`. submit_strategy takes only code that has come through this tool."),
+        "schema": _object({
+            "code": {"type": "string", "description": _STRATEGY_CODE},
+            "grid": {"type": "object", "description": "Optional: declared parameter name -> list of values to try.",
+                     "additionalProperties": {"type": "array", "items": {"type": "number"}, "minItems": 1}},
+        }, ("code",)),
+    },
+    "submit_strategy": {
+        "description": (
+            "Submits a strategy for evaluation on data you have not seen. The spec is frozen: the code, its "
+            "declared parameters, the signals it reads, the development results and the trials behind it.\n\n"
+            "Send `code`, exactly as it was run by a successful run_research_backtest of this run, `title` (one "
+            "line), `description` (what it does) and `rationale` (why it should work, and why the walk-forward "
+            "and nearby results support it). It is refused, naming what is missing, if the code fails the "
+            "static check, has not had a successful backtest in this run, or holds numbers not declared in "
+            "PARAMS. Costs no trials."),
+        "schema": _object({
+            "code": {"type": "string", "description": "The strategy, exactly as backtested."},
+            "title": _text("One short line.", 120),
+            "description": _text("What the strategy does.", 2000),
+            "rationale": _text("Why it should work.", 4000),
+        }, ("code", "title", "description", "rationale")),
+    },
+    "decline": {
+        "description": (
+            "Closes the assignment with no strategy: the signals were considered and none is worth submitting. "
+            "This is a proper result, and the right one whenever nothing you tested would hold up.\n\n"
+            "Send `signal_ids` (the registered signals you considered), `reasons` (why no strategy) and "
+            "`tried` (what you tried, so that nobody repeats it). Costs no trials. After it, explore, chart, "
+            "check_constraints, run_research_backtest and submit_strategy no longer run for this run."),
+        "schema": _object({
+            "signal_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 20},
+            "reasons": _text("Why no strategy.", 4000),
+            "tried": _text("What was tried.", 4000),
+        }, ("signal_ids", "reasons", "tried")),
+    },
+})
+
+
+# where a role is told something different about a tool it shares with another role
+ROLE_DESCRIPTIONS: dict[tuple[str, str], str] = {
+    ("developer", "list_universe"): (
+        "Describes what this run can work with. Call it first; it takes no input and costs no trials.\n\n"
+        "It returns: whether the data is real or disguised, and what that means; the symbols, each with its first "
+        "and last day, its number of bars and whether it can be traded; the fields a bar has; the range of days; "
+        "`account`: the starting cash, the benchmark fund, the rules (long only, no margin, whole shares, orders "
+        "per week), the costs and what idle cash earns; `interface`, the reference for strategy code and for the "
+        "code explore and chart take; `research`: the walk-forward settings; `limits`; and `counting`, which says "
+        "how trials are counted."),
+}
+
+
 def tool_definitions(role: str) -> list[types.Tool]:
-    return [types.Tool(name=name, description=TOOL_SPECS[name]["description"], input_schema=TOOL_SPECS[name]["schema"])
+    return [types.Tool(name=name, description=ROLE_DESCRIPTIONS.get((role, name), TOOL_SPECS[name]["description"]),
+                       input_schema=TOOL_SPECS[name]["schema"])
             for name in ROLE_TOOLS[role]]
 
 
@@ -391,7 +495,7 @@ class ToolSession:
             return None
 
     def _budget_rejection(self, name: str, args, what: str) -> dict:
-        rejection = {"check": "budget", "message": BUDGET_MESSAGE.format(what=what)}
+        rejection = {"check": "budget", "message": BUDGET_MESSAGES[self.role].format(what=what)}
         entry = {"role": self.role, "tool": name, "store": self.record.get("store"), "cap": self.record.get("cap"),
                  "outcome": None, "status": "rejected", "trials": 0, "code_ran": False, "signal_id": None,
                  "measurements": None, "seconds": 0.0, "rejection": rejection}
@@ -461,7 +565,7 @@ class ToolSession:
         left = self.remaining()
         if left["calls_left"] == 0 or left["trials_left"] == 0:
             what = "tool calls" if left["calls_left"] == 0 else "trials"
-            left["note"] = BUDGET_MESSAGE.format(what=what)
+            left["note"] = BUDGET_MESSAGES[self.role].format(what=what)
         doc["budget"] = left
         return doc
 

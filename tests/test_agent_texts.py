@@ -19,15 +19,16 @@ TEXTS = sorted((TEMPLATES / "roles").glob("*.md")) + sorted((TEMPLATES / "assign
 
 
 def test_the_texts_exist():
-    assert [f.name for f in TEXTS] == ["finder.md", "finder_method_a.md", "finder_method_b.md", "finder_method_c.md",
-                                       "finder_open.md"]
+    assert [f.name for f in TEXTS] == ["developer.md", "finder.md", "developer_open.md", "finder_method_a.md",
+                                       "finder_method_b.md", "finder_method_c.md", "finder_open.md"]
 
 
 @pytest.mark.parametrize("file", TEXTS, ids=lambda f: f.name)
 def test_role_and_assignment_texts_give_nothing_away(file):
     text = file.read_text()
     assert GIVEAWAYS.search(text) is None, GIVEAWAYS.search(text)
-    assert not re.search(r"\b[A-Z]{4,}\b", text), "no capital-letter commands"
+    # the two names a strategy declares are the only capitals allowed
+    assert not re.search(r"\b(?!PARAMS\b|SIGNALS\b)[A-Z]{4,}\b", text), "no capital-letter commands"
     assert "http" not in text and not re.search(r"(^|\s)/\w", text), "no links and no file paths"
 
 
@@ -50,17 +51,44 @@ def test_the_role_text_covers_what_a_finder_has_to_know():
     assert "1 to 20 bars" in assignment and "No candidate is given" in assignment
 
 
+def test_the_role_text_covers_what_a_developer_has_to_know():
+    text = (TEMPLATES / "roles" / "developer.md").read_text()
+    for name in agent_tool_names("developer"):
+        assert f"`{name.split('__')[-1]}`" in text
+    for phrase in ("You work alone", "nobody will answer", "counted as a trial", "discount", "fixed mix",
+                   "invested, on average, as much as the strategy", "long only", "whole shares", "orders per week",
+                   "walk-forward", "moved a little either way", "Declining is a normal and useful result",
+                   "disguised", "final report", "how many backtests", "looked familiar", "data.signal(\"sig-0001\")"):
+        assert phrase in text, phrase
+    # nothing about how the system is built or how the agent is tested
+    for word in ("repository", "sandbox", "evaluator agent", "test the agent", "scor"):
+        assert word not in text.lower(), word
+    assignment = (TEMPLATES / "assignments" / "developer_open.md").read_text()
+    assert "search_ledger" in assignment and "decline" in assignment
+
+
+def test_the_example_strategy_in_the_role_text_passes_every_check():
+    from engine.sim.declared import read_declarations, undeclared_numbers
+    from engine.staticcheck import check_code
+    code = re.search(r"```python\n(.*?)```", (TEMPLATES / "roles" / "developer.md").read_text(), re.S).group(1)
+    assert read_declarations(code) == ({"threshold": 0.5, "weight": 0.9}, ["sig-0001"])
+    assert undeclared_numbers(code) == [] and check_code(code, None) == []
+
+
 def test_init_gives_an_instance_its_texts_and_agent_settings(tmp_path):
     inst = Instance(init_instance(tmp_path / "cal", "calibration"))
     assert (inst.path / "roles" / "finder.md").read_text() == (TEMPLATES / "roles" / "finder.md").read_text()
     assert sorted(f.name for f in (inst.path / "assignments").iterdir()) == [
-        "finder_method_a.md", "finder_method_b.md", "finder_method_c.md", "finder_open.md"]
+        "developer_open.md", "finder_method_a.md", "finder_method_b.md", "finder_method_c.md", "finder_open.md"]
+    assert (inst.path / "roles" / "developer.md").read_text() == (TEMPLATES / "roles" / "developer.md").read_text()
     assert (inst.config_dir / "known_answers.example.yaml").is_file()
     assert load_agents_config(inst) == AgentsConfig() and str(AgentsConfig().work_dir) == "/var/tmp/agent-work"
     assert load_budget(inst) == Budget(max_tool_calls=400, max_trials=300, max_turns=150, max_minutes=90.0, max_usd=None)
     with pytest.raises(AgentError, match=r"set models.signal_finder in .*budgets.yaml or pass --model"):
         model_for(inst, "finder")
     assert model_for(inst, "finder", "some-model") == "some-model"
+    with pytest.raises(AgentError, match=r"set models.strategy_developer in .*budgets.yaml or pass --model"):
+        model_for(inst, "developer")
     research = Instance(init_instance(tmp_path / "res", "research"))
     assert not (research.config_dir / "known_answers.example.yaml").exists() and (research.path / "roles").is_dir()
 

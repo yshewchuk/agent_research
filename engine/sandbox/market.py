@@ -99,7 +99,8 @@ class MarketData:
     ever gets a `DataView` of it."""
 
     def __init__(self, keys: np.ndarray, calendar: bool, symbols: list[str],
-                 arrays: dict[str, np.ndarray], store_kind: str = "real"):
+                 arrays: dict[str, np.ndarray], store_kind: str = "real",
+                 signals: dict[str, np.ndarray] | None = None):
         if store_kind not in STORE_KINDS:
             raise ValueError(f"store_kind must be one of {STORE_KINDS}")
         self.keys = np.asarray(keys, dtype=np.int64)
@@ -107,6 +108,8 @@ class MarketData:
         self.symbols = list(symbols)
         self.arrays = arrays
         self.store_kind = store_kind
+        # values of registered signals, one per bar, that the code was given (by id)
+        self.signals = dict(signals or {})
         self._col = {s: i for i, s in enumerate(self.symbols)}
 
     def __len__(self) -> int:
@@ -168,6 +171,7 @@ class DataView:
         data.series(symbol, field="close", bars=None)   -> Series, the last `bars` values up to now
         data.price(symbol, field="close", back=0)       -> one value, `back` bars ago
         data.frame(field="close", symbols=None, bars=None) -> DataFrame, one column per symbol
+        data.signal(signal_id, bars=None)               -> Series, a registered signal's values up to now
 
     Day labels are calendar dates in a real store and whole numbers in a disguised one.
     """
@@ -239,6 +243,25 @@ class DataView:
         start = stop - _check_bars(bars, stop)
         values = np.array(self._m.arrays[_check_field(field)][start:stop][:, cols], dtype=np.float64)
         return pd.DataFrame(values, index=self._m.index(stop, start), columns=names)
+
+
+    @property
+    def signal_ids(self) -> list[str]:
+        """The registered signals this code was given."""
+        return sorted(self._m.signals)
+
+    def signal(self, signal_id: str, bars: int | None = None) -> pd.Series:
+        """A registered signal's values, the last `bars` of them up to now, indexed by day."""
+        try:
+            values = self._m.signals[signal_id]
+        except (KeyError, TypeError):
+            given = ", ".join(sorted(self._m.signals)) or "none"
+            raise KeyError(f"signal {str(signal_id)[:40]!r} was not given to this code (given: {given}); name a "
+                           "registered signal by its id, written out in the code") from None
+        stop = self._asof + 1
+        start = stop - _check_bars(bars, stop)
+        return pd.Series(np.array(values[start:stop], dtype=np.float64), index=self._m.index(stop, start),
+                         name=signal_id)
 
 
 def _numeric(frame, name: str) -> np.ndarray:
@@ -337,7 +360,7 @@ def build_market(bars, splits=None, dividends=None, store_kind: str = "real",
 
 
 def market_from_columns(symbols: list[str], calendar: bool, store_kind: str, bars: dict, splits: dict,
-                        dividends: dict) -> MarketData:
+                        dividends: dict, signals: dict | None = None) -> MarketData:
     """Build the market from plain column arrays, the form in which a job's input tables travel.
 
     In every table `ticker` holds positions in `symbols` and the day column holds int64 day keys
@@ -356,5 +379,11 @@ def market_from_columns(symbols: list[str], calendar: bool, store_kind: str, bar
 
     # every symbol the job was given, whether or not it has a bar in these tables: the same code
     # run on shortened history must find the same symbols
-    return build_market(frame(bars, "date"), frame(splits, "known_date"), frame(dividends, "known_date"),
-                        store_kind=store_kind, symbols=list(symbols))
+    market = build_market(frame(bars, "date"), frame(splits, "known_date"), frame(dividends, "known_date"),
+                          store_kind=store_kind, symbols=list(symbols))
+    for name, values in (signals or {}).items():
+        values = np.asarray(values, dtype=np.float64)
+        if values.shape != (len(market),):
+            raise ValueError(f"signal {name!r} must have one value per bar")
+        market.signals[name] = values
+    return market

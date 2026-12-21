@@ -46,7 +46,7 @@ from .storage import Storage
 from .util import parse_date
 from .workingcopy import DEFAULT_DATASETS, STORE_ROOTS, build_working_copy
 
-ROLES = ("finder",)
+ROLES = ("finder", "developer")
 MAX_ASSIGNMENT_BYTES = 100_000
 REGISTERED_DIR = "_registered"     # inside the working copy: recomputed values of registered signals
 MAX_LOOKAHEAD_BANDS = 200          # each band is one more run of the submitted code
@@ -63,6 +63,10 @@ DEFAULT_SETTINGS = {
     "bootstrap_seed": measure.BOOTSTRAP_SEED,
     "lookahead_bands": DEFAULT_BANDS,
     "lookahead_bands_at_registration": DEFAULT_REGISTRATION_BANDS,
+    "walk_forward_train_bars": 756,     # a developer's backtest: bars of the first training window (it then expands)
+    "walk_forward_test_bars": 252,      # bars in each test block
+    "walk_forward_gap": 5,              # bars left out between the end of training and the start of a test
+    "max_strategies_per_signal": None,  # strategies that may be submitted on one signal; none: no limit
 }
 # the settings that are whole numbers, with the range each may take (None: no upper end)
 WHOLE_NUMBER_SETTINGS = {
@@ -71,7 +75,12 @@ WHOLE_NUMBER_SETTINGS = {
     "bootstrap_seed": (0, 2**63 - 1),
     "lookahead_bands": (1, MAX_LOOKAHEAD_BANDS),
     "lookahead_bands_at_registration": (1, MAX_LOOKAHEAD_BANDS),
+    "walk_forward_train_bars": (2, None),
+    "walk_forward_test_bars": (1, None),
+    "walk_forward_gap": (0, None),
+    "max_strategies_per_signal": (1, None),     # or null
 }
+OPTIONAL_SETTINGS = ("max_strategies_per_signal",)     # null means none
 # the instance config files a run depends on; those that exist are hashed into the run record
 CONFIG_FILES = ("research", "runner", "universe", "costs", "constraints", "budgets")
 
@@ -94,6 +103,9 @@ def check_settings(given, where: str) -> dict:
         if key not in given:
             continue
         value = given[key]
+        if value is None and key in OPTIONAL_SETTINGS:
+            out[key] = None
+            continue
         allowed = f"{low} or more" if high is None else f"from {low} to {high}"
         if isinstance(value, bool) or not isinstance(value, int):
             problems.append(f"{key} must be a whole number, {allowed}, not {value!r}")
@@ -108,6 +120,8 @@ def check_settings(given, where: str) -> dict:
             problems.append(f"duplicate_threshold must be a number above 0 and at most 1, not {value!r}")
         else:
             out["duplicate_threshold"] = float(value)
+    if not problems and out["walk_forward_gap"] >= out["walk_forward_train_bars"]:
+        problems.append("walk_forward_gap must be smaller than walk_forward_train_bars")
     if problems:
         raise ConfigError(f"{where}: " + "; ".join(problems))
     return out
@@ -219,6 +233,9 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
         raise RunError(f"role must be one of: {', '.join(ROLES)}")
     cap, day_range = store_cap(inst, storage, store)
     frozen = measured_with(inst)             # checks config/research.yaml before anything is built
+    if role == "developer":
+        from .simconfig import simulator_settings
+        frozen["simulator"] = simulator_settings(inst)      # the account a developer's strategies are run in
     assignment = None
     if assignment_file is not None:
         f = Path(assignment_file)
@@ -337,6 +354,19 @@ class RunContext:
         self.code_ran = False                         # whether such code has run on data in this call
         self.workdir = _working_copy_path(inst, record)
         self._data: JobData | None = None
+        self.cache: dict = {}                         # what tools of this call work out once (the account, signals)
+
+    @property
+    def simulator(self) -> dict:
+        """The account settings a developer's run started with (see engine/simconfig.py)."""
+        frozen = (self.record.get("measured_with") or {}).get("simulator")
+        if not isinstance(frozen, dict):
+            raise RunError(f"run {self.run_id} was not started with the settings of a strategy simulation; "
+                           "start a developer run")
+        return frozen
+
+    def table(self, dataset: str) -> pd.DataFrame:
+        return self._table(dataset)
 
     def _table(self, dataset: str) -> pd.DataFrame:
         files = sorted((self.workdir / dataset).glob("*.parquet"))

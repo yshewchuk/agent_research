@@ -285,6 +285,20 @@ def _ledger_view(inst: Instance, run_id: str, budget: Budget) -> dict:
                 "outcome": c.get("outcome"), "trial_id": c.get("trial_id"), "duplicate_of": c.get("duplicate_of")}
                for c in ledger.signals() if c.get("run") == run_id]
     reports = [r["report_id"] for r in ledger.nothing_found() if r.get("run") == run_id]
+    strategies = []
+    for spec in ledger.strategies():
+        if spec.get("run") != run_id:
+            continue
+        dev = spec.get("development") or {}
+        full, fixed = dev.get("full_period") or {}, (dev.get("benchmarks") or {}).get("fixed_mix") or {}
+        strategies.append({"strategy_id": spec["strategy_id"], "title": spec.get("title"), "signals": spec.get("signals"),
+                           "params": spec.get("params"), "headline": {
+                               "sharpe": full.get("sharpe"), "annualised_return": full.get("annualised_return"),
+                               "max_drawdown": full.get("max_drawdown"),
+                               "walk_forward_sharpe": ((dev.get("walk_forward") or {}).get("chained") or {}).get("sharpe"),
+                               "fixed_mix_sharpe": fixed.get("sharpe")}})
+    declines = [{"decline_id": d["decline_id"], "signal_ids": d.get("signal_ids")}
+                for d in ledger.declines() if d.get("run") == run_id]
     return {
         "tool_calls": {"total": totals["calls"], "by_tool": by_tool, "by_status": totals["by_status"]},
         "trials": totals["trials"],
@@ -293,6 +307,9 @@ def _ledger_view(inst: Instance, run_id: str, budget: Budget) -> dict:
         "signals_registered": signals,
         "nothing_found_reported": bool(reports),
         "nothing_found_reports": reports,
+        "backtests": by_tool.get("run_research_backtest", {}).get("ok", 0),
+        "strategies_submitted": strategies,
+        "declines": declines,
     }
 
 

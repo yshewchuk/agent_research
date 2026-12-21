@@ -143,7 +143,11 @@ def test_a_trial_refuses_folders_in_the_repository_and_checks_before_it_makes_an
     (source.config_dir / "budgets.yaml").write_text(yaml.safe_dump(budgets))
     with pytest.raises(AgentError, match="set models.signal_finder"):
         run_trial(source, tmp_path / "out", "disguised")
-    assert not (tmp_path / "out").exists() and not (REPO_ROOT / "trial-out").exists()
+    assert not (tmp_path / "out").exists()
+    seed = make_instance(tmp_path / "seed")
+    with pytest.raises(AgentError, match="must be outside the instance directory"):
+        run_trial(source, seed.path / "ledger" / "trial-out", "disguised", seed_ledger=seed.path)
+    assert not (seed.ledger_dir / "trial-out").exists() and not (REPO_ROOT / "trial-out").exists()
 
 
 def test_one_run_that_cannot_start_does_not_stop_the_others(source, tmp_path):
@@ -153,3 +157,54 @@ def test_one_run_that_cannot_start_does_not_stop_the_others(source, tmp_path):
     assert all("could not be started" in r["detail"] and r["run"] is None for r in manifest["runs"])
     assert "run: not started" in (tmp_path / "out" / "report.txt").read_text()
     assert main(["agent", "trial", "--instance", str(source.path), "--store", "noise", "--out", str(tmp_path / "out2")]) == 1
+
+
+DEVELOPER_SESSION = {"mode": "tools", "calls": [
+    ["list_universe", {}], ["search_ledger", {}],
+    ["decline", {"signal_ids": ["sig-0001"], "reasons": "a stub tried nothing", "tried": "nothing"}],
+], "final_text": "Final report: declined."}
+
+
+def test_a_developer_trial_starts_every_run_from_a_copy_of_the_seed_ledger(tmp_path):
+    seed = make_instance(tmp_path / "seed")
+    cap = Ledger(seed.ledger_dir)
+    cap.write_signal({"title": "Seeded signal", "store": "disguised", "seen_through": 0, "status": "registered",
+                      "run": "run-seed", "outcome": {"kind": "forward_return", "symbol": "AAA", "horizon": 5}},
+                     "def signal(data):\n    return data.series('AAA')\n")
+    source = make_instance(tmp_path / "source")
+    use_stub(source, tmp_path / "stub", DEVELOPER_SESSION, tmp_path / "agent-work")
+    budgets = source.load_config("budgets")
+    budgets["models"]["strategy_developer"] = MODEL
+    (source.config_dir / "budgets.yaml").write_text(yaml.safe_dump(budgets))
+    out = tmp_path / "trial-out"
+    manifest = run_trial(source, out, "disguised", "developer_open.md", "developer", runs=2, parallel=2,
+                         say=lambda text: None, seed_ledger=seed.path)
+    assert manifest["seed_ledger"] == str(seed.path) and manifest["role"] == "developer"
+    for r in manifest["runs"]:
+        assert r["ended"] == "finished", r
+        ledger = Ledger(Instance(r["instance"]).ledger_dir)
+        assert [c["title"] for c in ledger.signals()] == ["Seeded signal"]     # the seed's work, in every copy
+        (dec,) = ledger.declines()
+        assert dec["run"] == r["run"] and dec["signal_ids"] == ["sig-0001"]
+        assert r["summary"]["declines"] == [{"decline_id": "dc-0001", "signal_ids": ["sig-0001"]}]
+        assert r["summary"]["strategies_submitted"] == [] and r["summary"]["backtests"] == 0
+    assert Ledger(seed.ledger_dir).declines() == []                              # the seed itself is untouched
+    report = (out / "report.txt").read_text()
+    assert f"Each instance started with a copy of the ledger of {seed.path}" in report
+    assert "backtests: 0; strategies submitted: 0; declined: 1" in report and "dc-0001: declined sig-0001" in report
+
+
+def test_a_trial_refuses_a_seed_that_is_not_an_instance_with_a_ledger(source, tmp_path):
+    (tmp_path / "empty").mkdir()
+    with pytest.raises(ConfigError, match="is not an instance"):
+        run_trial(source, tmp_path / "out", "disguised", seed_ledger=tmp_path / "empty")
+    other = make_instance(tmp_path / "other")
+    import shutil
+    shutil.rmtree(other.ledger_dir / ".git")
+    with pytest.raises(AgentError, match="holds no ledger"):
+        run_trial(source, tmp_path / "out", "disguised", seed_ledger=other.path)
+    assert not (tmp_path / "out").exists()
+    seed = make_instance(tmp_path / "seed")
+    with pytest.raises(AgentError, match="must be outside the instance directory"):
+        run_trial(source, seed.path / "ledger" / "trial-out", "disguised", seed_ledger=seed.path)
+    assert not (seed.ledger_dir / "trial-out").exists()

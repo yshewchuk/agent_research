@@ -6,10 +6,38 @@ no instance, ledger, runner or trial log inside the simulator.
 
 ## Running a strategy
 
-Use `InProcessSource` only with trusted Python. It executes the text in this process with
-the caller's permissions. The text defines a dict called `PARAMS` and a function
-`decide(data, state, params)`. It can use `np`, `pd`, `math` and `ta`. For tests and
-benchmarks the source can also take a function directly.
+A strategy is text that defines, at the top level, a dict called `PARAMS` (names to numbers,
+written as literals), optionally a list called `SIGNALS` of the registered signal ids it reads
+(`["sig-0001"]`), and a function `decide(data, state, params)`. It can use `np`, `pd`, `math`
+and `ta`. `read_declarations(text)` in `engine.sim.declared` reads `PARAMS` and `SIGNALS`
+from the syntax tree without running anything, and refuses anything that is not a plain
+literal of finite numbers or of signal ids.
+
+There are two decision sources. They give a strategy the same view, and a test
+(`tests/test_sim_sandboxed.py`) holds them to identical fills, cash and equity on random
+made-up markets with splits, dividends and missing bars.
+
+- `SandboxedSource` (`engine.sim.sandboxed`) is for text that is not trusted, which is all
+  strategy text that comes from an agent. It runs the text in the runner's locked-down child
+  (Landlock, seccomp, resource limits, a separate user where configured), one fresh child per
+  simulation, and never in the calling process. The child is given the history up to its first
+  decision bar, then exactly one more bar per decision over a pipe, and that bar only once it
+  has answered for the one before. It never holds a later bar, and nothing it is given says how
+  many bars remain. Its answers are parsed strictly: at most 64 KiB, `null` or pairs of fund
+  and weight, rebuilt so that the account applies the same rules as in process. A per-decision
+  and a per-simulation time limit (`decision_seconds`, `simulation_seconds` in
+  config/runner.yaml) and the runner's memory limit apply; a child that dies, hangs or answers
+  out of form raises `StrategyError` and leaves no process or folder behind.
+  `sandbox_factory(runner, text, market, signals)` returns `(make_source, declared)`.
+- `InProcessSource` (`engine.sim.decisions`) executes the text in this process with the
+  caller's permissions: use it only with trusted Python, such as the engine's own benchmarks
+  and tests. `trusted_factory(market, text, signals)` returns `(make_source, declared)`. For
+  tests and benchmarks the source can also take a function directly.
+
+Registered signal values are computed once over the run's whole capped history, by the
+engine, from the signal's stored code. The strategy is given them one bar at a time like
+prices, but whether a value for a bar depends only on that bar and earlier ones rests on the
+look-ahead test the signal passed when it was registered, not on how the strategy is run.
 
 ```python
 from engine.sim.accounting import build_inputs, simulate
@@ -20,8 +48,9 @@ from engine.sim.stats import stats
 
 text = """
 PARAMS = {"weight": 0.5}
+SIGNALS = ["sig-0001"]
 def decide(data, state, params):
-    if state.signal("example").iloc[-1] > 0:
+    if state.signal("sig-0001").iloc[-1] > 0:
         return {"A": params["weight"]}
     return {}
 """
@@ -30,7 +59,7 @@ inputs = build_inputs(bars, splits, dividends, tradeable=["A", "B"],
                       costs=cost_settings, cash_returns=rates)
 
 def source():
-    return InProcessSource(inputs.market, text, signals={"example": values})
+    return InProcessSource(inputs.market, text, signals={"sig-0001": values})
 
 warnings = undeclared_numbers(text)
 check = check_constraints(inputs, source(), constraint_settings, starting_cash=10_000)
@@ -134,14 +163,20 @@ of statistics. For example, `report["fixed_mix"]["breach"]["bar"]` gives the bar
 the fixed mix broke the rule.
 
 ```python
+from engine.sim.sandboxed import sandbox_factory
 from engine.sim.walkforward import nearby_parameters, walk_forward
 
-options = dict(starting_cash=10_000, signals={"example": values},
-               max_orders_per_week=constraint_settings["max_orders_per_week"])
-tests = walk_forward(inputs, text, train_bars=252, test_bars=63, gap=5,
+make_source, declared = sandbox_factory(runner, text, inputs.market, {"sig-0001": values})
+options = dict(starting_cash=10_000, max_orders_per_week=constraint_settings["max_orders_per_week"],
+               parallel=4)
+tests = walk_forward(inputs, make_source, declared, train_bars=252, test_bars=63, gap=5,
                      grid={"weight": [0.25, 0.5, 0.75]}, **options)
-nearby = nearby_parameters(inputs, text, **options)
+nearby = nearby_parameters(inputs, make_source, declared, **options)
 ```
+
+`make_source(params)` gives a fresh source for one simulation, and each simulation closes
+its source when it ends. `parallel` runs up to that many simulations at once (each sandboxed
+one in its own process); the results do not depend on it.
 
 The first test begins at `train_bars`. For each test, fit on all preceding bars except
 the last `gap`. The grid can be a mapping of names to choices or a list of parameter
@@ -158,3 +193,24 @@ all blocks and `simulations` includes those runs and the tests.
 `nearby.rows` gives full-period results with one parameter at a time multiplied by 0.8,
 0.9, 1.1 and 1.2. Integer declarations use Python's nearest-integer rounding. Repeats
 and unchanged values are skipped. Each row counts as one simulation and no grid trials.
+A value that breaks an account rule gets `breach` (bar, rule, detail) and no statistics.
+
+## The developer's tools
+
+`engine/tools/strategies.py` puts this together for the strategy developer. The account
+comes from the run's settings, frozen when the run started (`engine/simconfig.py`): costs
+from config/costs.yaml, idle cash earning the daily total return of `cash_rate_source` (or
+`cash_rate_flat_annual` when that fund is not in the store), the rules and `starting_cash`
+from config/constraints.yaml, and `benchmark_fund` and the tradeable funds from
+config/universe.yaml. Fund names in configuration are translated to the store's own names
+through the instance's mapping before they meet a disguised store.
+
+`run_research_backtest` runs the strategy over the run's data with its declared values and
+the four benchmarks, the walk-forward test with the lengths in config/research.yaml
+(`walk_forward_train_bars`, `walk_forward_test_bars`, `walk_forward_gap`), and the nearby
+values, with up to `parallel_simulations` (config/runner.yaml) at once. It counts one trial
+per distinct parameter setting asked for (1 without a grid, else the grid's distinct points);
+its trial-log entry also records the simulations run and the grid points tried.
+`submit_strategy` freezes a strategy only when this exact code had a successful backtest in
+the run (so its declared values keep the account's rules over the run's data), it passes the
+static check and it holds no undeclared numbers.

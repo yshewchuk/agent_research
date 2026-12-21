@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 from engine.sim.accounting import RuleBreach, build_inputs
+from engine.sim.decisions import trusted_factory
 from engine.sim.walkforward import nearby_parameters, walk_forward
 from tests.synth import bars_frame
 
@@ -25,7 +26,7 @@ def market():
 
 def test_pick_by_expanding_history_excluding_the_gap_then_chain_fresh_accounts():
     inputs = market()
-    result = walk_forward(inputs, CHOICE, starting_cash=100, train_bars=5, test_bars=3, gap=1,
+    result = walk_forward(inputs, *trusted_factory(inputs.market, CHOICE), starting_cash=100, train_bars=5, test_bars=3, gap=1,
                           grid={"choice": [1, 0, 1]})
     assert [(b.train_stop, b.start, b.stop) for b in result.blocks] == [(4, 5, 8), (7, 8, 11), (10, 11, 12)]
     first, second, last = result.blocks
@@ -39,7 +40,7 @@ def test_pick_by_expanding_history_excluding_the_gap_then_chain_fresh_accounts()
     assert result.stats["orders"] == 2
     assert result.stats["turnover"] == pytest.approx(250 / result.equity.mean())
     assert result.grid_points == 2 and result.grid_points_tried == 6 and result.simulations == 9
-    without_gap = walk_forward(inputs, CHOICE, starting_cash=100, train_bars=5, test_bars=3,
+    without_gap = walk_forward(inputs, *trusted_factory(inputs.market, CHOICE), starting_cash=100, train_bars=5, test_bars=3,
                                grid=[{"choice": 1}, {"choice": 0}])
     assert without_gap.blocks[0].params == {"choice": 1}
 
@@ -53,8 +54,8 @@ def decide(data, state, params):
     if state.shares["A"] == 0 and np.isfinite(data.price("A", back=4)):
         return {"A": params["allocation"]}
 """
-    result = walk_forward(inputs, strategy, starting_cash=100, train_bars=4, test_bars=4, gap=2,
-                          signals={"past": np.arange(12)})
+    result = walk_forward(inputs, *trusted_factory(inputs.market, strategy, {"past": np.arange(12)}),
+                          starting_cash=100, train_bars=4, test_bars=4, gap=2)
     assert result.simulations == 2 and result.grid_points == result.grid_points_tried == 0
     assert [b.params for b in result.blocks] == [{"allocation": 0.5}] * 2
     assert [b.run.fills[0].shares for b in result.blocks] == [50, 12]
@@ -63,7 +64,7 @@ def decide(data, state, params):
 
 def test_ties_and_undefined_ratios_keep_first_point_and_trial_count_includes_tests():
     inputs = build_inputs(bars_frame({"A": [10] * 6, "B": [10] * 6}))
-    result = walk_forward(inputs, CHOICE, starting_cash=100, train_bars=2, test_bars=4, grid={"choice": [0, 1]})
+    result = walk_forward(inputs, *trusted_factory(inputs.market, CHOICE), starting_cash=100, train_bars=2, test_bars=4, grid={"choice": [0, 1]})
     assert result.blocks[0].params == {"choice": 0}
     assert result.blocks[0].train_sharpe is None and result.simulations == 3
 
@@ -75,7 +76,7 @@ def decide(data, state, params):
         return {"A": params["weight"]}
 """
     inputs = build_inputs(bars_frame({"A": [10] * 5 + [11] * 3}))
-    result = nearby_parameters(inputs, strategy, starting_cash=100)
+    result = nearby_parameters(inputs, *trusted_factory(inputs.market, strategy), starting_cash=100)
     assert result.simulations == 6 and result.grid_points_tried == 0
     assert [(r["parameter"], r["value"]) for r in result.rows] == [
         ("length", 3), ("length", 5), ("weight", 0.4), ("weight", 0.45), ("weight", 0.55), ("weight", 0.6)]
@@ -88,8 +89,8 @@ def decide(data, state, params):
 
 def test_invalid_windows_and_grids_are_refused_and_limits_apply_in_tests():
     with pytest.raises(ValueError, match="gap"):
-        walk_forward(market(), CHOICE, starting_cash=100, train_bars=5, test_bars=3, gap=5)
+        walk_forward(market(), *trusted_factory(market().market, CHOICE), starting_cash=100, train_bars=5, test_bars=3, gap=5)
     with pytest.raises(ValueError, match="undeclared"):
-        walk_forward(market(), CHOICE, starting_cash=100, train_bars=5, test_bars=3, grid={"other": [2]})
+        walk_forward(market(), *trusted_factory(market().market, CHOICE), starting_cash=100, train_bars=5, test_bars=3, grid={"other": [2]})
     with pytest.raises(RuleBreach, match="bar 6: max_orders_per_week"):
-        walk_forward(market(), CHOICE, starting_cash=100, train_bars=5, test_bars=3, max_orders_per_week=0)
+        walk_forward(market(), *trusted_factory(market().market, CHOICE), starting_cash=100, train_bars=5, test_bars=3, max_orders_per_week=0)

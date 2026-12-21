@@ -9,7 +9,9 @@ record of what was tried has a history that cannot be quietly rewritten.
     code/<sha256>.py               submitted code, stored once by content hash
     signals/<signal id>/card.json  one folder per signal card, with code.py beside it
     nothing_found/<id>.json        reports that an assignment produced no signal
-    index.jsonl                    generated: one line per signal
+    strategies/<id>/spec.json      one folder per submitted strategy spec, with code.py beside it
+    declines/<id>.json             signals a developer closed with no strategy, and why
+    index.jsonl                    generated: one line per signal, then one per strategy
 
 Counting trials: a successful `test_signal` call counts 1 plus one per free-form value, and
 `explore` and `chart` count 1 each; other tools count 0 when they succeed. A rejected or
@@ -40,6 +42,14 @@ _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,80}")
 
 class LedgerError(Exception):
     pass
+
+
+class AssignmentClosed(LedgerError):
+    """A write that needs the run's assignment open found it closed."""
+
+    def __init__(self, by: str):
+        super().__init__(f"this run's assignment was closed by {by}")
+        self.by = by
 
 
 class AlreadyRegistered(LedgerError):
@@ -251,7 +261,71 @@ class Ledger:
             "outcome": c.get("outcome"), "seen_through": c.get("seen_through"), "run": c.get("run"),
             "duplicate_of": c.get("duplicate_of"),
         }, sort_keys=True) for c in self.signals()]
+        lines += [json.dumps({
+            "strategy_id": s["strategy_id"], "status": s.get("status"), "title": s.get("title"),
+            "store": s.get("store"), "signals": s.get("signals"), "seen_through": s.get("seen_through"),
+            "run": s.get("run"),
+        }, sort_keys=True) for s in self.strategies()]
         (self.path / "index.jsonl").write_text("".join(line + "\n" for line in lines))
+
+    # ----- strategy specs -----
+
+    def strategies(self) -> list[dict]:
+        d = self.path / "strategies"
+        if not d.is_dir():
+            return []
+        return [json.loads((p / "spec.json").read_text()) for p in sorted(d.iterdir()) if (p / "spec.json").is_file()]
+
+    def read_strategy(self, strategy_id: str) -> dict:
+        f = self.path / "strategies" / _check_id(strategy_id) / "spec.json"
+        if not f.is_file():
+            raise LedgerError(f"no such strategy: {strategy_id}")
+        return json.loads(f.read_text())
+
+    def write_strategy(self, spec: dict, code: str, check=None) -> dict:
+        """Freeze a strategy spec in its own folder under the next id, with its code, and rebuild
+        the index. `check(existing specs)` runs with the lock held, before anything is written,
+        and may raise to refuse the write (the limit on strategies per signal is applied there,
+        so two submissions at the same moment cannot both slip under it)."""
+        with self._writing(f"strategy: {spec.get('title', '')[:60]}"):
+            if check is not None:
+                check(self.strategies())
+            base = self.path / "strategies"
+            base.mkdir(exist_ok=True)
+            number = 1 + max([int(p.name.split("-")[1]) for p in base.iterdir()
+                              if re.fullmatch(r"str-\d{4,}", p.name)] or [0])
+            spec = dict(spec, strategy_id=f"str-{number:04d}", submitted=now_utc(), code_sha256=self.store_code(code))
+            folder = base / spec["strategy_id"]
+            folder.mkdir()
+            (folder / "spec.json").write_text(_dump(spec))
+            (folder / "code.py").write_text(code)
+            self._write_index()
+        return spec
+
+    # ----- declines -----
+
+    def write_decline(self, decline: dict) -> tuple[dict, dict]:
+        """Record a decline and close its run's assignment, in one write. Refused with
+        AssignmentClosed, and nothing written, when the run's assignment is closed already.
+        Returns the decline and the run's new record."""
+        run_id = _check_id(decline["run"])
+        with self._writing(f"run {run_id}: assignment closed, declined"):
+            record = self.read_run(run_id)
+            if record.get("assignment_closed"):
+                raise AssignmentClosed(record["assignment_closed"].get("by") or "an earlier call")
+            base = self.path / "declines"
+            base.mkdir(exist_ok=True)
+            number = 1 + max([int(p.stem.split("-")[1]) for p in base.glob("dc-*.json")] or [0])
+            decline = dict(decline, decline_id=f"dc-{number:04d}", time=now_utc())
+            (base / f"{decline['decline_id']}.json").write_text(_dump(decline))
+            record = dict(record, assignment_closed={"by": "decline", "decline_id": decline["decline_id"],
+                                                     "time": decline["time"]})
+            (self.path / "runs" / f"{run_id}.json").write_text(_dump(record))
+        return decline, record
+
+    def declines(self) -> list[dict]:
+        d = self.path / "declines"
+        return [json.loads(f.read_text()) for f in sorted(d.glob("dc-*.json"))] if d.is_dir() else []
 
     def index(self) -> list[dict]:
         f = self.path / "index.jsonl"

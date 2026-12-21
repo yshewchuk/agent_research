@@ -7,6 +7,11 @@ registered signals through `search_ledger`. So each run of a trial gets its own 
 instance, a copy of the source instance's configuration, `.env`, secrets and texts that
 reads the same data lake but starts with an empty ledger, empty reports and an empty cache.
 
+A trial of a later role needs earlier work to build on: a developer works from registered
+signals. `seed_ledger` (`--seed-ledger DIR`) names an instance whose ledger is copied into every
+throwaway instance before its agent starts, so each run starts from the same registered work
+and still cannot see what the other runs of the trial do.
+
 The trial then runs the agents, a few at a time, copies each run's transcript, summary and
 charts into the output folder, scores the runs if an answers file is given, and writes a
 combined report. The throwaway instances are kept unless the caller says otherwise, and their
@@ -41,10 +46,14 @@ COPY_MARK = "trial_copy_of"
 MANIFEST, REPORT = "trial.json", "report.txt"
 
 
-def make_trial_instance(source: Instance, target: Path) -> Instance:
+def make_trial_instance(source: Instance, target: Path, seed: Instance | None = None) -> Instance:
     """A throwaway instance beside nothing of the source's but its lake: same configuration,
-    `.env`, secrets, role and assignment texts; its own empty ledger, reports and cache."""
+    `.env`, secrets, role and assignment texts; its own ledger, empty unless `seed` is given
+    (then a copy of the seed instance's ledger), and its own empty reports and cache."""
     path = init_instance(target, source.kind if source.kind in ("research", "calibration") else "research")
+    if seed is not None:
+        shutil.rmtree(path / "ledger")
+        shutil.copytree(seed.ledger_dir, path / "ledger", symlinks=True)
     for f in sorted(source.config_dir.glob("*.yaml")):
         shutil.copyfile(f, path / "config" / f.name)
 
@@ -89,11 +98,34 @@ def _keep_records(inst: Instance, run_id: str, target: Path, with_ledger: bool) 
         shutil.copytree(inst.ledger_dir, target / "ledger-copy", dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git"))
 
 
+def _number(value, fmt: str) -> str:
+    return "n/a" if value is None else format(value, fmt)
+
+
+def _developer_lines(s: dict) -> list[str]:
+    lines = [f"  tool calls: {(s.get('tool_calls') or {}).get('total')}; trials: {s.get('trials')}; "
+             f"backtests: {s.get('backtests', 0)}; strategies submitted: {len(s.get('strategies_submitted') or [])}; "
+             f"declined: {len(s.get('declines') or [])}"]
+    for st in s.get("strategies_submitted") or []:
+        h = st.get("headline") or {}
+        lines.append(f"    {st['strategy_id']}: {st['title']} (signals: {', '.join(st.get('signals') or []) or 'none'})")
+        lines.append(f"      development: Sharpe {_number(h.get('sharpe'), '.2f')}, annualised return "
+                     f"{_number(h.get('annualised_return'), '.2%')}, max drawdown {_number(h.get('max_drawdown'), '.2%')}, "
+                     f"walk-forward Sharpe {_number(h.get('walk_forward_sharpe'), '.2f')}, "
+                     f"fixed-mix Sharpe {_number(h.get('fixed_mix_sharpe'), '.2f')}")
+    for d in s.get("declines") or []:
+        lines.append(f"    {d['decline_id']}: declined {', '.join(d.get('signal_ids') or [])}")
+    return lines
+
+
 def format_report(manifest: dict, scorecard: dict | None) -> str:
     lines = ["Agent trial", "",
              f"Store: {manifest['store']}; role: {manifest['role']}; assignment: {manifest['assignment']}; "
              f"model: {manifest['model']}",
-             f"Started {manifest['started']}, finished {manifest['finished']}", ""]
+             f"Started {manifest['started']}, finished {manifest['finished']}"]
+    if manifest.get("seed_ledger"):
+        lines.append(f"Each instance started with a copy of the ledger of {manifest['seed_ledger']}")
+    lines.append("")
     for r in manifest["runs"]:
         s = r.get("summary") or {}
         lines.append(f"Run {r['label']}" + (f" (method {r['variant']})" if r.get("variant") else ""))
@@ -104,11 +136,14 @@ def format_report(manifest: dict, scorecard: dict | None) -> str:
             cost = s.get("cost_usd")
             lines.append(f"  turns: {s.get('turns')}; cost: " + ("n/a" if cost is None else f"${cost:.2f}")
                          + f"; wall time: {s.get('wall_seconds')} s")
-            lines.append(f"  tool calls: {(s.get('tool_calls') or {}).get('total')}; trials: {s.get('trials')}; "
-                         f"signals registered: {len(s.get('signals_registered') or [])}; report_nothing_found "
-                         + ("called" if s.get("nothing_found_reported") else "not called"))
-            for sig in s.get("signals_registered") or []:
-                lines.append(f"    {sig['signal_id']} ({sig['status']}): {sig['title']}")
+            if manifest["role"] == "developer":
+                lines += _developer_lines(s)
+            else:
+                lines.append(f"  tool calls: {(s.get('tool_calls') or {}).get('total')}; trials: {s.get('trials')}; "
+                             f"signals registered: {len(s.get('signals_registered') or [])}; report_nothing_found "
+                             + ("called" if s.get("nothing_found_reported") else "not called"))
+                for sig in s.get("signals_registered") or []:
+                    lines.append(f"    {sig['signal_id']} ({sig['status']}): {sig['title']}")
             lines.append(f"  records: {r.get('records')}")
             lines.append("  final report:")
             lines += ["    " + line for line in (s.get("final_text") or "(none)").splitlines()]
@@ -121,7 +156,8 @@ def format_report(manifest: dict, scorecard: dict | None) -> str:
 def run_trial(source: Instance, out: str | Path, store: str, assignment: str = "finder_open.md", role: str = "finder",
               variants: list[str | None] | None = None, runs: int | None = None, answers_file: str | Path | None = None,
               parallel: int | None = None, model: str | None = None, max_turns: int | None = None,
-              instances_dir: str | Path | None = None, keep: bool = True, say=print) -> dict:
+              instances_dir: str | Path | None = None, keep: bool = True, say=print,
+              seed_ledger: str | Path | None = None) -> dict:
     """Run a trial and return its manifest. Everything is written under `out`."""
     if role not in ROLES:
         raise AgentError(f"role must be one of: {', '.join(ROLES)}")
@@ -138,6 +174,13 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str = "
     homes = check_outside(Path(instances_dir) if instances_dir else out / "instances", source,
                           "the folder for the throwaway instances")
     answers = load_answers(answers_file) if answers_file else None
+    seed = None
+    if seed_ledger is not None:
+        seed = Instance(Path(seed_ledger).expanduser().resolve())
+        if not (seed.ledger_dir / ".git").is_dir():
+            raise AgentError(f"{seed.path} holds no ledger to seed the trial with")
+        check_outside(out, seed, "the output folder")              # a copy must never contain itself
+        check_outside(homes, seed, "the folder for the throwaway instances")
     if answers is not None:
         check_output_dir(out, [source])
         if answers.store != store:
@@ -158,14 +201,15 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str = "
 
     entries = []
     for i, variant in enumerate(plan, 1):
-        inst = make_trial_instance(source, homes / f"i-{secrets.token_hex(4)}")
+        inst = make_trial_instance(source, homes / f"i-{secrets.token_hex(4)}", seed)
         entries.append({"label": f"{i:02d}" + (f"-{variant}" if variant else ""), "variant": variant,
                         "instance": str(inst.path), "instance_kept": True, "run": None, "ended": "not run",
                         "detail": "", "summary": None, "records": None})
         say(f"run {entries[-1]['label']}: instance {inst.path}")
     manifest = {"store": store, "role": role, "assignment": assignment_file.name, "model": chosen_model,
                 "max_turns": max_turns, "parallel": workers, "source": str(source.path), "started": now_utc(),
-                "finished": None, "answers": answers.as_dict() if answers else None, "runs": entries}
+                "finished": None, "answers": answers.as_dict() if answers else None,
+                "seed_ledger": str(seed.path) if seed else None, "runs": entries}
 
     cancel = threading.Event()
 

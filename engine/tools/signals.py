@@ -5,7 +5,7 @@ import io
 
 import numpy as np
 
-from ..ledger import AlreadyRegistered
+from ..ledger import AlreadyRegistered, LedgerError
 from ..lookahead import registration_bands, run_lookahead_test, test_bands
 from ..measure import measure_signal, spearman
 from ..outcomes import BASELINE_NAMES, baseline_values, outcome_values, parse_outcome
@@ -72,6 +72,48 @@ def registered_values(ctx: RunContext) -> tuple[list[dict], list[str]]:
             found.append({"signal_id": sid, "title": card.get("title"), "outcome_key": card.get("outcome_key"),
                           "values": values})
     return found, failed
+
+
+def values_of(ctx: RunContext, ids: list[str]) -> dict[str, np.ndarray]:
+    """The values of these registered signals on the run's own capped data, one per bar, for
+    code that reads them (a strategy, explore, chart). Each must be a signal of the run's store
+    seen through no later than the run's cap. The values are recomputed from the signal's stored
+    code by the engine, once per run. Raises Rejected("signals") naming every problem; nothing
+    submitted in the call has run at that point.
+
+    The values are trusted to be free of look-ahead on the strength of the look-ahead test the
+    signal passed when it was registered: they are computed once over the whole capped history,
+    not bar by bar."""
+    if "signal_values" not in ctx.cache:
+        ctx.cache["signal_values"] = {}
+    known: dict = ctx.cache["signal_values"]
+    bars, problems = len(ctx.market), []
+    for sid in ids:
+        if sid in known:
+            continue
+        try:
+            card = ctx.ledger.read_signal(sid)
+        except LedgerError:
+            problems.append(f"there is no registered signal {sid}")
+            continue
+        if card.get("store") != ctx.store:
+            problems.append(f"{sid} was registered on other data and cannot be used here")
+            continue
+        if not no_later(card.get("seen_through"), ctx.cap):
+            problems.append(f"{sid} was found on data seen through a later date than this run's cap")
+            continue
+        values = _cached(ctx, sid, bars)
+        if values is None and not (ctx.registered_dir / f"{sid}.failed").exists():
+            run = ctx.runner.run("signal", ctx.ledger.read_code(card["code_sha256"]), ctx.data, tag=ctx.run_id)
+            values = run.arrays["signal"] if run.ok else None
+            _cache(ctx, sid, values)
+        if values is None:
+            problems.append(f"{sid} could not be recomputed on this data")
+            continue
+        known[sid] = values
+    if problems:
+        raise Rejected("signals", "; ".join(problems))
+    return {sid: known[sid] for sid in ids}
 
 
 # ---------- test_signal ----------

@@ -3,56 +3,125 @@ from __future__ import annotations
 
 from ..ledger import now_utc
 from ..runs import RunContext
-from .common import Inputs, Reply, no_later
+from .common import Inputs, Rejected, Reply, no_later
 
 VISIBILITY_RULE = ("Titles, outcomes and statuses of all past work in this store are shown. Measurements and "
                    "details are shown only for work whose seen-through date is no later than this run's cap.")
 HIDDEN = "seen through a later date than this run's cap"
 
 
-def search_ledger(ctx: RunContext, args: dict) -> Reply:
-    """Input: {"query": optional text; keeps items whose title or outcome contains it}.
+def _signal_headline(card: dict) -> dict | None:
+    m = card.get("measurements") or {}
+    base = m.get("baseline") or {}
+    if not m:
+        return None
+    return {"rank_correlation": m.get("rank_correlation"), "partial_rank_correlation":
+            base.get("partial_rank_correlation"), "usable_bars": m.get("usable_bars")}
 
-    Output: {"cap", "rule", "signals": [...], "nothing_found": [...]} for the run's own store.
-    Every signal shows signal_id, title, outcome and status. Work seen through a date no later
-    than the run's cap also shows seen_through, predicts, reason, sources, notes, duplicate_of,
-    trials_behind, measurements and free_form; for later work those are withheld and "hidden"
-    says why. Nothing-found reports show report_id, title and status, and their reasons and
-    what was tried under the same rule.
-    """
-    inp = Inputs(args, "query")
-    query = (inp.text("query", 100, required=False) or "").lower()
-    inp.check()
-    signals, reports = [], []
+
+def _strategy_headline(spec: dict) -> dict | None:
+    dev = spec.get("development") or {}
+    full = dev.get("full_period") or {}
+    chained = (dev.get("walk_forward") or {}).get("chained") or {}
+    if not dev:
+        return None
+    return {"sharpe": full.get("sharpe"), "annualised_return": full.get("annualised_return"),
+            "max_drawdown": full.get("max_drawdown"), "walk_forward_sharpe": chained.get("sharpe")}
+
+
+def _entries(ctx: RunContext) -> list[tuple[str, str, dict]]:
+    """(kind, id, record) for every item of the run's own store, in ledger order."""
+    out = []
     for card in ctx.ledger.signals():
-        if card.get("store") != ctx.store:
-            continue
-        item = {"signal_id": card["signal_id"], "title": card.get("title"), "outcome": card.get("outcome"),
-                "status": card.get("status")}
-        if query and query not in f"{item['title']} {card.get('outcome_key')}".lower():
-            continue
-        if no_later(card.get("seen_through"), ctx.cap):
-            behind = ctx.ledger.trials_behind_signal(card["signal_id"])
-            item.update(seen_through=card.get("seen_through"), predicts=card.get("predicts"), reason=card.get("reason"),
-                        sources=card.get("sources"), notes=card.get("notes"), duplicate_of=card.get("duplicate_of"),
-                        trials_behind=behind["trials"], measurements=card.get("measurements"),
-                        free_form=card.get("free_form"))
-        else:
-            item.update(measurements=None, hidden=HIDDEN)
-        signals.append(item)
+        if card.get("store") == ctx.store:
+            out.append(("signal", card["signal_id"], card))
     for rep in ctx.ledger.nothing_found():
-        if rep.get("store") != ctx.store:
+        if rep.get("store") == ctx.store:
+            out.append(("nothing_found", rep["report_id"], rep))
+    for spec in ctx.ledger.strategies():
+        if spec.get("store") == ctx.store:
+            out.append(("strategy", spec["strategy_id"], spec))
+    for dec in ctx.ledger.declines():
+        if dec.get("store") == ctx.store:
+            out.append(("decline", dec["decline_id"], dec))
+    return out
+
+
+ID_KEYS = {"signal": "signal_id", "nothing_found": "report_id", "strategy": "strategy_id", "decline": "decline_id"}
+GROUPS = {"signal": "signals", "nothing_found": "nothing_found", "strategy": "strategies", "decline": "declines"}
+
+
+def _compact(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
+    seen = no_later(rec.get("seen_through"), ctx.cap)
+    item = {ID_KEYS[kind]: ident}
+    if kind == "signal":
+        item.update(title=rec.get("title"), outcome=rec.get("outcome"), status=rec.get("status"),
+                    duplicate_of=rec.get("duplicate_of") if seen else None,
+                    headline=_signal_headline(rec) if seen else None)
+    elif kind == "nothing_found":
+        item.update(title=rec.get("summary"), status="nothing_found")
+    elif kind == "strategy":
+        item.update(title=rec.get("title"), signals=rec.get("signals") if seen else None, status=rec.get("status"),
+                    headline=_strategy_headline(rec) if seen else None)
+    elif seen:
+        item.update(title=f"declined {', '.join(rec.get('signal_ids') or [])}", signals=rec.get("signal_ids"),
+                    status="declined")
+    else:
+        item.update(title="declined", signals=None, status="declined")
+    if not seen:
+        item["hidden"] = HIDDEN
+    return item
+
+
+def _full(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
+    item = _compact(ctx, kind, ident, rec)
+    if "hidden" in item:
+        return item
+    item["seen_through"] = rec.get("seen_through")
+    if kind == "signal":
+        behind = ctx.ledger.trials_behind_signal(ident)
+        item.update(predicts=rec.get("predicts"), reason=rec.get("reason"), sources=rec.get("sources"),
+                    notes=rec.get("notes"), trials_behind=behind["trials"], measurements=rec.get("measurements"),
+                    free_form=rec.get("free_form"))
+    elif kind == "nothing_found":
+        item.update(reasons=rec.get("reasons"), tried=rec.get("tried"), trials=rec.get("trials"))
+    elif kind == "strategy":
+        item.update(description=rec.get("description"), rationale=rec.get("rationale"), params=rec.get("params"),
+                    development=rec.get("development"), trials_behind=rec.get("trials"))
+    else:
+        item.update(reasons=rec.get("reasons"), tried=rec.get("tried"), trials=rec.get("trials"),
+                    backtests=rec.get("backtests"))
+    return item
+
+
+def search_ledger(ctx: RunContext, args: dict) -> Reply:
+    """Input: {"query": optional text; keeps items whose title or outcome contains it,
+    "id": optional; one item's full card}.
+
+    Output without `id`: {"cap", "rule", "signals", "nothing_found", "strategies", "declines"}
+    for the run's own store: a short entry for every registered signal, nothing-found report,
+    submitted strategy and decline: its id, title, status, the outcome or the signals used, and
+    a few headline numbers. With `id`: {"cap", "rule", "item"}, that item's full card. Work seen through a later date than the run's cap
+    shows only its id, kind, title, outcome and status, and "hidden" says why.
+    """
+    inp = Inputs(args, "query", "id")
+    query = (inp.text("query", 100, required=False) or "").lower()
+    wanted = inp.text("id", 40, required=False)
+    inp.check()
+    entries = _entries(ctx)
+    if wanted:
+        for kind, ident, rec in entries:
+            if ident == wanted:
+                return Reply(result={"cap": ctx.cap, "rule": VISIBILITY_RULE, "item": _full(ctx, kind, ident, rec)})
+        raise Rejected("id", f"nothing in this store's ledger has the id {wanted!r}; send no id to list everything")
+    result = {"cap": ctx.cap, "rule": VISIBILITY_RULE, **{g: [] for g in GROUPS.values()}}
+    for kind, ident, rec in entries:
+        item = _compact(ctx, kind, ident, rec)
+        if query and query not in f"{item['title']} {rec.get('outcome_key', '')}".lower():
             continue
-        item = {"report_id": rep["report_id"], "title": rep.get("summary"), "status": "nothing_found"}
-        if query and query not in str(item["title"]).lower():
-            continue
-        if no_later(rep.get("seen_through"), ctx.cap):
-            item.update(seen_through=rep.get("seen_through"), reasons=rep.get("reasons"), tried=rep.get("tried"),
-                        trials=rep.get("trials"))
-        else:
-            item.update(hidden=HIDDEN)
-        reports.append(item)
-    return Reply(result={"cap": ctx.cap, "rule": VISIBILITY_RULE, "signals": signals, "nothing_found": reports})
+        result[GROUPS[kind]].append(item)
+    result["detail"] = "send an id, such as the first signal's, for one item's full card"
+    return Reply(result=result)
 
 
 def report_nothing_found(ctx: RunContext, args: dict) -> Reply:

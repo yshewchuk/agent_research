@@ -2,31 +2,27 @@
 
 InProcessSource executes trusted Python only. It is for tests and for the engine's own
 strategies. It provides the same data interface as a signal, but no process isolation.
+Strategy text written by an agent goes to `engine.sim.sandboxed.SandboxedSource`, which runs
+it in the runner's locked-down child one bar at a time and gives it the same view.
 """
 from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 from numbers import Real
 from typing import Protocol
 
 import numpy as np
-import pandas as pd
 
-from engine.sandbox import ta
 from engine.sandbox.market import DataView, MarketData
+from engine.sandbox.strategy import Holdings, State, namespace
+from .declared import read_declarations
 
 Decision = Mapping[str, float] | None
 Params = dict[str, int | float]
 
-
-@dataclass(frozen=True)
-class Holdings:
-    shares: dict[str, int]
-    cash: float
-    equity: float
-    weights: dict[str, float]
+__all__ = ["Decision", "DecisionSource", "Holdings", "InProcessSource", "Params", "SourceFactory", "State",
+           "Strategy", "close_source", "load_strategy", "trusted_factory"]
 
 
 class DecisionSource(Protocol):
@@ -35,30 +31,29 @@ class DecisionSource(Protocol):
         ...
 
 
-@dataclass(frozen=True)
-class State(Holdings):
-    _days: pd.Index
-    _signals: dict[str, np.ndarray]
-
-    def signal(self, signal_id: str) -> pd.Series:
-        """A fresh copy of a registered signal, on the same days as the market view."""
-        return pd.Series(self._signals[signal_id].copy(), index=self._days.copy(deep=True), name=signal_id)
-
-
+SourceFactory = Callable[[Params], DecisionSource]   # a fresh source, with fresh strategy state, for these values
 Strategy = Callable[[DataView, State, Params], Decision]
+
+
+def close_source(source) -> None:
+    """Release whatever a source holds (a sandboxed one has a process). Sources without
+    anything to release have no `close`."""
+    close = getattr(source, "close", None)
+    if callable(close):
+        close()
 
 
 def load_strategy(text: str) -> tuple[Strategy, Params]:
     """Load trusted strategy text in its own namespace, fresh for each simulation."""
-    namespace = {"np": np, "pd": pd, "math": math, "ta": ta}
-    exec(compile(text, "<strategy>", "exec"), namespace)
-    if not callable(namespace.get("decide")):
+    names = namespace()
+    exec(compile(text, "<strategy>", "exec"), names)
+    if not callable(names.get("decide")):
         raise ValueError("strategy must define decide(data, state, params)")
-    params = namespace.get("PARAMS")
+    params = names.get("PARAMS")
     if not isinstance(params, dict):
         raise ValueError("strategy must declare a PARAMS dict")
     _check_params(params)
-    return namespace["decide"], params.copy()
+    return names["decide"], params.copy()
 
 
 def _check_params(params):
@@ -66,6 +61,16 @@ def _check_params(params):
         if (not isinstance(key, str) or isinstance(value, bool)
                 or not isinstance(value, Real) or not math.isfinite(value)):
             raise ValueError("PARAMS must map names to finite numbers")
+
+
+def check_signals(market: MarketData, signals: Mapping[str, np.ndarray] | None) -> dict[str, np.ndarray]:
+    out = {}
+    for name, values in (signals or {}).items():
+        values = np.asarray(values, dtype=float)
+        if values.shape != (len(market),):
+            raise ValueError(f"signal {name!r} must have one value per bar")
+        out[name] = values
+    return out
 
 
 class InProcessSource:
@@ -80,12 +85,7 @@ class InProcessSource:
             self.function, declared = strategy, {}
         self.params = {**declared, **(params or {})}
         _check_params(self.params)
-        self.signals = {}
-        for name, values in (signals or {}).items():
-            values = np.asarray(values, dtype=float)
-            if values.shape != (len(market),):
-                raise ValueError(f"signal {name!r} must have one value per bar")
-            self.signals[name] = values
+        self.signals = check_signals(market, signals)
 
     def decide(self, bar: int, holdings: Holdings) -> Decision:
         m = self.market
@@ -94,8 +94,21 @@ class InProcessSource:
         # Even the market behind the view ends here. A slice alone would leave the
         # rest of the history accessible through the numpy array's base.
         end = bar + 1
+        signals = {k: v[:end].copy() for k, v in self.signals.items()}
         past = MarketData(m.keys[:end].copy(), m.calendar, m.symbols,
-                          {k: v[:end].copy() for k, v in m.arrays.items()}, m.store_kind)
+                          {k: v[:end].copy() for k, v in m.arrays.items()}, m.store_kind, signals)
         state = State(holdings.shares.copy(), holdings.cash, holdings.equity, holdings.weights.copy(),
-                      past.days, {k: v[:end].copy() for k, v in self.signals.items()})
+                      past.days, {k: v.copy() for k, v in signals.items()})
         return self.function(past.view(), state, self.params.copy())
+
+
+def trusted_factory(market: MarketData, text: str,
+                    signals: Mapping[str, np.ndarray] | None = None) -> tuple[SourceFactory, Params]:
+    """(make_source, declared) for trusted text: each call of make_source loads it afresh."""
+    declared, _ = read_declarations(text)
+    signals = check_signals(market, signals)
+
+    def make_source(params: Params) -> InProcessSource:
+        return InProcessSource(market, text, signals, params)
+
+    return make_source, declared

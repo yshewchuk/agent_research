@@ -114,8 +114,8 @@ def test_run_start_takes_the_cap_from_the_store_and_materialises_one_capped_work
     copies = [p for p in cal.cache_dir.iterdir() if p.name.startswith("workingcopy-")]
     assert [p.name for p in copies] == [record["working_copy"]]
     assert [r["id"] for r in list_runs(cal)] == [run]
-    with pytest.raises(RunError):
-        start_run(cal, open_storage(cal), "developer", "disguised")
+    with pytest.raises(RunError, match="role must be one of: finder, developer"):
+        start_run(cal, open_storage(cal), "evaluator", "disguised")
     with pytest.raises(RunError, match="store.json"):
         start_run(cal, open_storage(cal), "finder", "noise")          # no such store was built
 
@@ -404,7 +404,7 @@ def test_one_rejection_names_every_missing_or_invalid_field(cal, run):
         "unknown input field(s): more, other; this tool takes: code", "code is longer than 50000 bytes"]
     assert problems("list_universe", {"a": 1}) == ["unknown input field(s): a; this tool takes: no input"]
     assert problems("search_ledger", {"query": 5, "limit": 3}) == [
-        "unknown input field(s): limit; this tool takes: query", "query is optional, and must be text when given"]
+        "unknown input field(s): limit; this tool takes: query, id", "query is optional, and must be text when given"]
 
 
 def test_a_blank_optional_text_field_is_the_same_as_leaving_it_out():
@@ -1052,8 +1052,10 @@ def test_search_ledger_hides_measurements_of_work_seen_through_a_later_date(real
     seen = tools.search_ledger(real, early_run)["result"]
     assert seen["cap"] == early.isoformat()
     assert seen["signals"] == [{"signal_id": "sig-0001", "title": "Five-bar rate of change", "outcome": outcome,
-                                "status": "registered", "measurements": None,
+                                "status": "registered", "duplicate_of": None, "headline": None,
                                 "hidden": "seen through a later date than this run's cap"}]
+    assert tools.search_ledger(real, early_run, {"id": "sig-0001"})["result"]["item"] == seen["signals"][0]
+    assert tools.search_ledger(real, early_run, {"id": "nf-0001"})["result"]["item"] == seen["nothing_found"][0]
     assert seen["nothing_found"] == [{"report_id": "nf-0001", "title": "Nothing else in SPY", "status": "nothing_found",
                                       "hidden": "seen through a later date than this run's cap"}]
     text = json.dumps(seen)
@@ -1082,12 +1084,19 @@ def test_search_ledger_hides_measurements_of_work_seen_through_a_later_date(real
         set_cap(real, cap)
         rid = start_run(real, storage, "finder", "curated")["id"]
         seen = tools.search_ledger(real, rid)["result"]
-        item = seen["signals"][0]
+        short = seen["signals"][0]
+        assert short["headline"]["rank_correlation"] == trial["result"]["measurements"]["rank_correlation"]
+        assert "hidden" not in short and "measurements" not in short and "notes" not in short
+        item = tools.search_ledger(real, rid, {"id": "sig-0001"})["result"]["item"]
         assert item["measurements"]["rank_correlation"] == trial["result"]["measurements"]["rank_correlation"]
         assert item["seen_through"] == late.isoformat() and item["notes"] == "private notes" and "hidden" not in item
         assert item["trials_behind"] == 1
-        assert seen["signals"][1]["signal_id"] == "sig-0002" and seen["signals"][1]["seen_through"] == early.isoformat()
-        assert seen["nothing_found"][0]["reasons"] == "secret reasons" and seen["nothing_found"][0]["trials"] == 1
+        second = tools.search_ledger(real, rid, {"id": "sig-0002"})["result"]["item"]
+        assert seen["signals"][1]["signal_id"] == "sig-0002" and second["seen_through"] == early.isoformat()
+        report = tools.search_ledger(real, rid, {"id": "nf-0001"})["result"]["item"]
+        assert report["reasons"] == "secret reasons" and report["trials"] == 1
+        missing = tools.search_ledger(real, rid, {"id": "sig-0099"})
+        assert missing["status"] == "rejected" and missing["rejection"]["check"] == "id"
         later = tools.test_signal(real, rid, {"code": code, "outcome": outcome})["result"]["measurements"]["registered"]
         assert later["compared"] == 2 and later["same_outcome_signals"] == ["sig-0001", "sig-0002"]
         assert later["most_similar"]["rank_correlation"] == pytest.approx(1.0)
