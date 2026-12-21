@@ -82,3 +82,34 @@ def test_lengths_must_be_whole_numbers_of_one_or_more():
                 fn(s, bad)                     # a negative length would read ahead
     with pytest.raises(TypeError):
         ta.sma([1, 2, 3], 2)
+
+
+def test_wilder_averages_start_from_the_mean_of_the_first_n_values():
+    """Wilder's own definition, by hand. For closes 10, 11, 10, 12 and n = 3 the changes are
+    +1, -1, +2: average gain (1 + 0 + 2) / 3 = 1, average loss (0 + 1 + 0) / 3 = 1/3, so the
+    relative strength is 3 and the index is 100 - 100 / (1 + 3) = 75."""
+    out = ta.rsi(series([10, 11, 10, 12]), 3)
+    assert np.isnan(out.iloc[:3]).all() and out.iloc[3] == pytest.approx(75.0)
+    # one more bar: the averages move 1/3 of the way to the new change, a fall of 3
+    longer = ta.rsi(series([10, 11, 10, 12, 9]), 3)
+    gain, loss = 1.0 + (0.0 - 1.0) / 3, 1 / 3 + (3.0 - 1 / 3) / 3
+    assert longer.iloc[3] == pytest.approx(75.0) and longer.iloc[4] == pytest.approx(100 * gain / (gain + loss))
+
+    # atr: true ranges 2, 4, 6 and n = 3 give (2 + 4 + 6) / 3 = 4, then 4 + (9 - 4) / 3
+    high, low = series([12, 14, 16, 19]), series([10, 10, 10, 10])
+    close = series([11, 11, 11, 11])
+    assert ta.true_range(high, low, close).tolist() == [2.0, 4.0, 6.0, 9.0]
+    atr = ta.atr(high, low, close, 3)
+    assert np.isnan(atr.iloc[:2]).all() and atr.iloc[2] == pytest.approx(4.0)
+    assert atr.iloc[3] == pytest.approx(4.0 + (9.0 - 4.0) / 3)
+
+    # a series that starts late: the first n values counted are the first n that exist
+    late = ta.atr(series([np.nan, np.nan, 12, 14, 16]), series([np.nan, np.nan, 10, 10, 10]),
+                  series([np.nan, np.nan, 11, 11, 11]), 3)
+    assert np.isnan(late.iloc[:4]).all() and late.iloc[4] == pytest.approx(4.0)
+    assert np.isnan(ta.rsi(series([1, 2, 3]), 3)).all()                  # three closes are two changes: not enough
+    # no value depends on later bars: a shorter history gives the same values
+    full = ta.rsi(series([10, 11, 10, 12, 9, 13, 12, 15]), 3)
+    assert ta.rsi(series([10, 11, 10, 12, 9, 13]), 3).tolist()[3:] == pytest.approx(full.tolist()[3:6])
+    # ema keeps its own, documented start: the first value
+    assert ta.ema(series([1, 2, 4, 7, 11]), 3).tolist()[2:] == pytest.approx([2.75, 4.875, 7.9375])

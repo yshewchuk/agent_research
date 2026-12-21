@@ -546,19 +546,17 @@ def test_later_signals_are_compared_with_the_registered_one_and_duplicates_are_m
     doc = tools.test_signal(cal, run, {"code": other_code, "outcome": other_outcome})
     reg = doc["result"]["measurements"]["registered"]
     assert reg["compared"] == 1 and reg["same_outcome_signals"] == [] and reg["partial_rank_correlation"] is None
-    # hand check of the similarity: RSI by Wilder's smoothing, written out
+    # hand check of the similarity: RSI by Wilder's smoothing, written out. The averages start as
+    # the plain means of the first six changes, then move a sixth of the way to each new one.
     close_b = PRICES["BBB"]["close"][:CAPPED]
     gains = [max(close_b[t] - close_b[t - 1], 0.0) for t in range(1, CAPPED)]
     losses = [max(close_b[t - 1] - close_b[t], 0.0) for t in range(1, CAPPED)]
     rsi = [NAN] * CAPPED
-    avg_gain = avg_loss = None
-    for k in range(len(gains)):                                    # k is the change into bar k + 1
-        if k == 0:
-            avg_gain, avg_loss = gains[0], losses[0]
-        else:
+    avg_gain, avg_loss = sum(gains[:6]) / 6, sum(losses[:6]) / 6
+    for k in range(5, len(gains)):                                 # k is the change into bar k + 1
+        if k > 5:
             avg_gain, avg_loss = avg_gain + (gains[k] - avg_gain) / 6, avg_loss + (losses[k] - avg_loss) / 6
-        if k >= 5:
-            rsi[k + 1] = 100.0 if avg_loss == 0 else 100 - 100 / (1 + avg_gain / avg_loss)
+        rsi[k + 1] = 100.0 if avg_loss == 0 else 100 - 100 / (1 + avg_gain / avg_loss)
     both = [t for t in range(CAPPED) if not math.isnan(signal[t]) and not math.isnan(rsi[t])]
     expected = handcalc.rank_correlation([signal[t] for t in both], [rsi[t] for t in both])
     assert reg["most_similar"]["signal_id"] == "sig-0001"
