@@ -167,7 +167,7 @@
      {
       "name": "nearby_parameters",
       "passed": true,
-      "rule": "edge positive at every neighbour \u00b110% and median neighbour edge at least 0.5 of the base edge",
+      "rule": "edge positive at every permitted neighbour \u00b110%, median permitted neighbour edge at least 0.5 of the base edge, and every parameter with neighbours has at least one the account permits",
       "numbers": {
        "neighbours": [
         {
@@ -177,6 +177,7 @@
           -0.2
          ],
          "positive_required": false,
+         "permitted": true,
          "annual_edge": 0.3791066562079096,
          "annual_edge_volatility": 0.07770929955867097,
          "edge_ratio": 4.878523656254061,
@@ -191,6 +192,7 @@
           0.2
          ],
          "positive_required": false,
+         "permitted": true,
          "annual_edge": 0.353102883958555,
          "annual_edge_volatility": 0.07631845821517086,
          "edge_ratio": 4.6267035814982425,
@@ -205,6 +207,7 @@
           -0.2
          ],
          "positive_required": false,
+         "permitted": true,
          "annual_edge": 0.29123403082954286,
          "annual_edge_volatility": 0.062030358001260374,
          "edge_ratio": 4.695024181927587,
@@ -219,6 +222,7 @@
           -0.1
          ],
          "positive_required": true,
+         "permitted": true,
          "annual_edge": 0.3267650171771267,
          "annual_edge_volatility": 0.06955278221967434,
          "edge_ratio": 4.698086931232708,
@@ -233,6 +237,7 @@
           0.1
          ],
          "positive_required": true,
+         "permitted": true,
          "annual_edge": 0.3972363938611934,
          "annual_edge_volatility": 0.08445331137523049,
          "edge_ratio": 4.703621295513817,
@@ -247,6 +252,7 @@
           0.2
          ],
          "positive_required": false,
+         "permitted": true,
          "annual_edge": 0.43219626042402504,
          "annual_edge_volatility": 0.09183247697005761,
          "edge_ratio": 4.706355253435498,
@@ -255,6 +261,9 @@
          "block_bars": 10
         }
        ],
+       "tried": 6,
+       "not_permitted": 0,
+       "parameters_without_permitted_neighbour": [],
        "median_annual_edge": 0.3661047700832323,
        "base_annual_edge": 0.3621129760121752
       }
@@ -640,7 +649,7 @@
      {
       "name": "nearby_parameters",
       "passed": true,
-      "rule": "edge positive at every neighbour \u00b110% and median neighbour edge at least 0.5 of the base edge",
+      "rule": "edge positive at every permitted neighbour \u00b110%, median permitted neighbour edge at least 0.5 of the base edge, and every parameter with neighbours has at least one the account permits",
       "numbers": {
        "neighbours": [
         {
@@ -650,6 +659,7 @@
           -0.2
          ],
          "positive_required": false,
+         "permitted": true,
          "annual_edge": 0.40101350667023533,
          "annual_edge_volatility": 0.07697625401269591,
          "edge_ratio": 5.209574196791845,
@@ -664,6 +674,7 @@
           0.2
          ],
          "positive_required": false,
+         "permitted": true,
          "annual_edge": 0.38102049283071565,
          "annual_edge_volatility": 0.07577987073634257,
          "edge_ratio": 5.027990799250408,
@@ -678,6 +689,7 @@
           -0.2
          ],
          "positive_required": false,
+         "permitted": true,
          "annual_edge": 0.3121439776985971,
          "annual_edge_volatility": 0.06131121193577627,
          "edge_ratio": 5.091140231016296,
@@ -692,6 +704,7 @@
           -0.1
          ],
          "positive_required": true,
+         "permitted": true,
          "annual_edge": 0.3502056923062074,
          "annual_edge_volatility": 0.06876120576706951,
          "edge_ratio": 5.09307084422776,
@@ -706,6 +719,7 @@
           0.1
          ],
          "positive_required": true,
+         "permitted": true,
          "annual_edge": 0.4258453747188359,
          "annual_edge_volatility": 0.08353034877920644,
          "edge_ratio": 5.098091663000973,
@@ -720,6 +734,7 @@
           0.2
          ],
          "positive_required": false,
+         "permitted": true,
          "annual_edge": 0.463361914488856,
          "annual_edge_volatility": 0.09085413087440887,
          "edge_ratio": 5.100064356230305,
@@ -728,6 +743,9 @@
          "block_bars": 10
         }
        ],
+       "tried": 6,
+       "not_permitted": 0,
+       "parameters_without_permitted_neighbour": [],
        "median_annual_edge": 0.3910169997504755,
        "base_annual_edge": 0.388141720306932
       }
@@ -1078,7 +1096,7 @@
      {
       "name": "nearby_parameters",
       "passed": true,
-      "rule": "edge positive at every neighbour \u00b110% and median neighbour edge at least 0.5 of the base edge",
+      "rule": "edge positive at every permitted neighbour \u00b110%, median permitted neighbour edge at least 0.5 of the base edge, and every parameter with neighbours has at least one the account permits",
       "numbers": {
        "neighbours": [
         {
@@ -1088,6 +1106,7 @@
           -0.2
          ],
          "positive_required": false,
+         "permitted": true,
          "annual_edge": 0.16403544781901194,
          "annual_edge_volatility": 0.07250780973870219,
          "edge_ratio": 2.2623142032582377,
@@ -1102,6 +1121,7 @@
           0.2
          ],
          "positive_required": false,
+         "permitted": true,
          "annual_edge": 0.163682473981048,
          "annual_edge_volatility": 0.07065693837554739,
          "edge_ratio": 2.316580335126641,
@@ -1116,6 +1136,7 @@
           -0.2
          ],
          "positive_required": false,
+         "permitted": true,
          "annual_edge": 0.12971150919368693,
          "annual_edge_volatility": 0.05731230613756195,
          "edge_ratio": 2.2632400951089147,
@@ -1130,6 +1151,7 @@
           -0.1
          ],
          "positive_required": true,
+         "permitted": true,
          "annual_edge": 0.1459824707028646,
          "annual_edge_volatility": 0.06441262550452291,
          "edge_ratio": 2.2663642346423845,
@@ -1144,6 +1166,7 @@
           0.1
          ],
          "positive_required": true,
+         "permitted": true,
          "annual_edge": 0.178525596945516,
          "annual_edge_volatility": 0.07855021434487874,
          "edge_ratio": 2.272757603966429,
@@ -1158,6 +1181,7 @@
           0.2
          ],
          "positive_required": false,
+         "permitted": true,
          "annual_edge": 0.19481495168168217,
          "annual_edge_volatility": 0.085603769773155,
          "edge_ratio": 2.2757753799620093,
@@ -1166,6 +1190,9 @@
          "block_bars": 10
         }
        ],
+       "tried": 6,
+       "not_permitted": 0,
+       "parameters_without_permitted_neighbour": [],
        "median_annual_edge": 0.16385896090002997,
        "base_annual_edge": 0.16227094927792418
       }
@@ -1516,7 +1543,7 @@
      {
       "name": "nearby_parameters",
       "passed": true,
-      "rule": "edge positive at every neighbour \u00b110% and median neighbour edge at least 0.5 of the base edge",
+      "rule": "edge positive at every permitted neighbour \u00b110%, median permitted neighbour edge at least 0.5 of the base edge, and every parameter with neighbours has at least one the account permits",
       "numbers": {
        "neighbours": [
         {
@@ -1526,6 +1553,7 @@
           -0.2
          ],
          "positive_required": false,
+         "permitted": true,
          "annual_edge": 0.16403544781901194,
          "annual_edge_volatility": 0.07250780973870219,
          "edge_ratio": 2.2623142032582377,
@@ -1540,6 +1568,7 @@
           0.2
          ],
          "positive_required": false,
+         "permitted": true,
          "annual_edge": 0.163682473981048,
          "annual_edge_volatility": 0.07065693837554739,
          "edge_ratio": 2.316580335126641,
@@ -1554,6 +1583,7 @@
           -0.2
          ],
          "positive_required": false,
+         "permitted": true,
          "annual_edge": 0.12971150919368693,
          "annual_edge_volatility": 0.05731230613756195,
          "edge_ratio": 2.2632400951089147,
@@ -1568,6 +1598,7 @@
           -0.1
          ],
          "positive_required": true,
+         "permitted": true,
          "annual_edge": 0.1459824707028646,
          "annual_edge_volatility": 0.06441262550452291,
          "edge_ratio": 2.2663642346423845,
@@ -1582,6 +1613,7 @@
           0.1
          ],
          "positive_required": true,
+         "permitted": true,
          "annual_edge": 0.178525596945516,
          "annual_edge_volatility": 0.07855021434487874,
          "edge_ratio": 2.272757603966429,
@@ -1596,6 +1628,7 @@
           0.2
          ],
          "positive_required": false,
+         "permitted": true,
          "annual_edge": 0.19481495168168217,
          "annual_edge_volatility": 0.085603769773155,
          "edge_ratio": 2.2757753799620093,
@@ -1604,6 +1637,9 @@
          "block_bars": 10
         }
        ],
+       "tried": 6,
+       "not_permitted": 0,
+       "parameters_without_permitted_neighbour": [],
        "median_annual_edge": 0.16385896090002997,
        "base_annual_edge": 0.16227094927792418
       }

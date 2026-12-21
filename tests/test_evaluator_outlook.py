@@ -2,7 +2,8 @@
 
 The pinned reports were computed on the gates as they stood before that function was
 factored out of them (engine/gates/core.py at the milestone-4-wiring branch's commit
-e83b8c3). Every number, check and verdict must still come out the same, so that the
+f49032a; first at e83b8c3, and recomputed when that branch changed the nearby-parameter
+check). Every number, check and verdict must still come out the same, so that the
 refactoring cannot have changed any verdict or random stream.
 """
 import json
