@@ -31,6 +31,25 @@ def test_measures_and_the_move_over_new_year():
     assert second["max_drawdown"] == pytest.approx(2 / 11)
 
 
+def test_annualised_return_overflow_leaves_other_measures_intact():
+    inputs = build_inputs(bars_frame({"A": [1, 20]}))
+    source = InProcessSource(inputs.market, lambda *_: {"A": 1})
+    result = stats(simulate(inputs, source, starting_cash=100))
+    assert result["annualised_return"] is None
+    assert result["total_return"] == 19 and result["orders"] == 1
+    assert result["max_drawdown"] == 0 and result["average_invested"] == 0.5
+
+
+def test_overflow_in_a_single_year_preserves_full_period_annualisation():
+    inputs = build_inputs(bars_frame({"A": [1, 1, 20]}, start=date(2020, 12, 30)))
+    source = InProcessSource(inputs.market, lambda *_: {"A": 1})
+    result = stats(simulate(inputs, source, starting_cash=100))
+    assert result["by_year"][2021]["annualised_return"] is None
+    assert result["by_year"][2021]["total_return"] == 19
+    assert result["by_year"][2020]["annualised_return"] == 0
+    assert result["annualised_return"] == pytest.approx(20.0 ** 126 - 1)
+
+
 def test_day_numbers_use_252_bar_years_and_cash_alone_has_no_ratio():
     rates = np.linspace(0.0001, 0.0003, 253)
     inputs = build_inputs(bars_frame({"A": [10] * 253}, calendar=False), cash_returns=rates)

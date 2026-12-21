@@ -34,7 +34,11 @@ def _period(frame, start, stop):
     total = float(equity[-1] / equity[0] - 1) if equity[0] else 0.0
     annual = volatility = sharpe = None
     if len(returns):
-        annual = (1 + total) ** (BARS_PER_YEAR / len(returns)) - 1
+        try:
+            annual = (1 + total) ** (BARS_PER_YEAR / len(returns)) - 1
+        except OverflowError:
+            # A large gain over a short period can exceed the float range when compounded.
+            annual = None
     if len(returns) >= 2:
         volatility = float(returns.std(ddof=1) * math.sqrt(BARS_PER_YEAR))
         # An all-cash account can differ from its cash rate by a few rounding bits.

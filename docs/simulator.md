@@ -112,7 +112,9 @@ The first return of a year is measured from the preceding close when available.
 | `turnover` | Sum of absolute traded values at execution prices, buys and sells together, divided by mean closing equity. |
 
 Annualisation needs a return and sample volatility needs two. Missing measures and a
-ratio with no measurable variation in excess returns are `None`.
+ratio with no measurable variation in excess returns are `None`. If compounding a large
+gain over 252 bars exceeds the floating-point range, only that period's
+`annualised_return` is `None`. Its total return and other measures are still available.
 
 ## Comparisons and parameter choices
 
