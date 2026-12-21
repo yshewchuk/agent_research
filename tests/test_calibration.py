@@ -70,6 +70,33 @@ def test_mapping_only_in_secrets_with_mode_600_and_not_printed(setup, capsys):
     assert not any(n in out.out + out.err for n in names)
 
 
+def test_day_numbers_are_trading_days_without_gaps(setup):
+    src_inst, cal, src, tgt = setup
+    for mode in ("disguised", "noise"):
+        t = LocalStorage(tgt.root.parent / f"gaps-{mode}")
+        build_calibration_store(cal, src_inst, src, t, mode, seed=2)
+        bars, splits, divs = tables(t, f"{mode}/curated")
+        days = np.array(sorted(set(bars["date"])))
+        assert (np.diff(days) == 1).all()  # no weekend or holiday gaps
+        assert (bars["known_date"] == bars["date"]).all()
+        for ev in (splits, divs):
+            assert set(ev["known_date"]) <= set(days)
+        mapping = json.loads((cal.secrets_dir / f"{mode}_mapping.json").read_text())
+        assert days.min() == mapping["day_offset"]
+        assert "calendar" in mapping and len(mapping["calendar"]) == len(days)
+
+
+def test_trades_not_kept(setup):
+    src_inst, cal, src, tgt = setup
+    real = set(read_dataset(src, "bars_daily")["trades"])
+    assert real  # the source does carry real counts
+    for mode in ("disguised", "noise"):
+        t = LocalStorage(tgt.root.parent / f"tr-{mode}")
+        build_calibration_store(cal, src_inst, src, t, mode, seed=2)
+        bars = tables(t, f"{mode}/curated")[0]
+        assert "trades" in bars.columns and bars["trades"].isna().all()
+
+
 def test_reverse_mapping_reproduces_source(setup):
     src_inst, cal, src, tgt = setup
     build_calibration_store(cal, src_inst, src, tgt, "disguised", seed=11)
@@ -78,12 +105,26 @@ def test_reverse_mapping_reproduces_source(setup):
     cols = ["ticker", "date"]
     real = read_dataset(src, "bars_daily").sort_values(cols).reset_index(drop=True)
     got = b.sort_values(cols).reset_index(drop=True)[list(real.columns)]
-    pd.testing.assert_frame_equal(got, real, check_dtype=False, rtol=1e-9)
+    assert list(got["date"]) == list(real["date"]) and list(got["ticker"]) == list(real["ticker"])
+    assert list(got["known_date"]) == list(real["known_date"])
+    keep = [c for c in real.columns if c != "trades"]  # trade counts are dropped by design
+    pd.testing.assert_frame_equal(got[keep], real[keep], check_dtype=False, rtol=1e-9)
+    # events that fall on trading days inside the bar window come back exactly
+    trading = set(real["date"])
+    lo, hi = real["date"].min(), real["date"].max()
     rs = read_dataset(src, "splits")
-    pd.testing.assert_frame_equal(s.reset_index(drop=True)[list(rs.columns)], rs, check_dtype=False)
-    rd = read_dataset(src, "dividends").sort_values(["ticker", "known_date"]).reset_index(drop=True)
+    rs = rs[rs["known_date"].isin(trading)]
+    pd.testing.assert_frame_equal(s.reset_index(drop=True)[list(rs.columns)], rs.reset_index(drop=True), check_dtype=False)
+    rd = read_dataset(src, "dividends")
+    on_trading = rd[rd["known_date"].isin(trading)].sort_values(["ticker", "known_date"]).reset_index(drop=True)
     gd = d.sort_values(["ticker", "known_date"]).reset_index(drop=True)[list(rd.columns)]
-    pd.testing.assert_frame_equal(gd, rd, check_dtype=False, rtol=1e-9)
+    got_exact = gd[gd["known_date"].isin(set(on_trading["known_date"]))].reset_index(drop=True)
+    pd.testing.assert_frame_equal(got_exact, on_trading, check_dtype=False, rtol=1e-9)
+    # off-day events inside the window move to the next trading day, never earlier
+    moved = rd[(rd["known_date"] >= lo) & (rd["known_date"] <= hi) & ~rd["known_date"].isin(trading)]
+    assert len(moved) > 0 and len(gd) == len(rd[(rd["known_date"] >= lo) & (rd["known_date"] <= hi)])
+    for orig in moved["known_date"]:
+        assert min(t for t in trading if t >= orig) in set(gd["known_date"])
 
 
 def test_disguise_deterministic_given_seed(setup, tmp_path):

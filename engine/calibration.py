@@ -8,9 +8,10 @@ The mapping lives only in <calibration instance>/secrets/ (mode 600). It is neve
 """
 from __future__ import annotations
 
+import bisect
 import json
 import os
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -23,7 +24,7 @@ from .util import sha256_hex
 
 PRICE_COLS = ["open", "high", "low", "close", "vwap"]
 STORE_ROOTS = {"disguised": "disguised/curated", "noise": "noise/curated"}
-DAYS_PER_PARTITION = 365
+DAYS_PER_PARTITION = 250
 
 
 # ---------- disguise ----------
@@ -34,7 +35,9 @@ def _multiplier(rng: np.random.Generator, lo: float, hi: float) -> float:
     return round(m, 6)
 
 
-def make_mapping(tickers: list[str], earliest: date, seed: int, mode: str) -> dict:
+def make_mapping(tickers: list[str], calendar: list[date], seed: int, mode: str) -> dict:
+    """Hidden constants, names and the trading-day calendar. `calendar` is the sorted union of
+    bar dates; day numbers are offset + position in it, so they have no weekend or holiday gaps."""
     rng = np.random.default_rng([seed, 0 if mode == "disguised" else 1])
     real = set(tickers)
     names: dict[str, str] = {}
@@ -57,42 +60,58 @@ def make_mapping(tickers: list[str], earliest: date, seed: int, mode: str) -> di
             if abs(vm - 1) > 0.25 and abs(vm - pm) > 0.1:
                 break
         funds[t] = {"name": names[t], "price_multiplier": pm, "volume_multiplier": vm}
-    origin = earliest - timedelta(days=int(rng.integers(500, 5000)))
-    return {"seed": seed, "mode": mode, "date_origin": origin.isoformat(), "funds": funds}
+    offset = int(rng.integers(1000, 100000))
+    return {"seed": seed, "mode": mode, "day_offset": offset,
+            "calendar": [d.isoformat() for d in calendar], "funds": funds}
 
 
-def _day_number(series: pd.Series, origin: date) -> pd.Series:
-    return pd.Series([(d - origin).days for d in series], index=series.index, dtype="int64")
+def _trading_calendar(bars: pd.DataFrame) -> list[date]:
+    return sorted(set(bars["date"]))
+
+
+def _to_day_numbers(series: pd.Series, mapping: dict) -> pd.Series:
+    """Position in the calendar plus the offset. Events on a non-trading day move to the first trading
+    day on or after it (never earlier); dates outside the calendar give -1 (caller drops them)."""
+    cal = [date.fromisoformat(d) for d in mapping["calendar"]]
+    out = []
+    for d in series:
+        i = bisect.bisect_left(cal, d)
+        out.append(mapping["day_offset"] + i if i < len(cal) and d >= cal[0] else -1)
+    return pd.Series(out, index=series.index, dtype="int64")
 
 
 def apply_disguise(bars: pd.DataFrame, splits: pd.DataFrame, dividends: pd.DataFrame, mapping: dict):
-    origin = date.fromisoformat(mapping["date_origin"])
     f = mapping["funds"]
     b = bars.copy()
     pm = b["ticker"].map(lambda t: f[t]["price_multiplier"])
     for c in PRICE_COLS:
         b[c] = b[c] * pm
     b["volume"] = b["volume"] * b["ticker"].map(lambda t: f[t]["volume_multiplier"])
+    b["trades"] = pd.Series([pd.NA] * len(b), index=b.index, dtype="Int64")  # a real level: not kept
     b["ticker"] = b["ticker"].map(lambda t: f[t]["name"])
     for c in ("date", "known_date"):
-        b[c] = _day_number(b[c], origin)
+        b[c] = _to_day_numbers(b[c], mapping)
     s = splits.copy()
+    s["known_date"] = _to_day_numbers(s["known_date"], mapping)
+    s = s[s["known_date"] >= 0].copy()
     s["ticker"] = s["ticker"].map(lambda t: f[t]["name"])
-    s["known_date"] = _day_number(s["known_date"], origin)
     d = dividends.copy()
+    d["known_date"] = _to_day_numbers(d["known_date"], mapping)
+    d = d[d["known_date"] >= 0].copy()
     d["cash_amount"] = d["cash_amount"] * pd.Series([f[t]["price_multiplier"] for t in d["ticker"]], index=d.index, dtype=float)
     d["ticker"] = d["ticker"].map(lambda t: f[t]["name"])
-    d["known_date"] = _day_number(d["known_date"], origin)
     return b, s, d
 
 
 def reverse_disguise(bars: pd.DataFrame, splits: pd.DataFrame, dividends: pd.DataFrame, mapping: dict):
-    """Apply the mapping backwards (used to prove the disguise loses nothing)."""
-    origin = date.fromisoformat(mapping["date_origin"])
+    """Apply the mapping backwards (used to prove the disguise loses nothing it should keep).
+    Trade counts are gone by design; events that were moved to a later trading day come back on that day."""
+    cal = [date.fromisoformat(d) for d in mapping["calendar"]]
+    off = mapping["day_offset"]
     inv = {v["name"]: (k, v) for k, v in mapping["funds"].items()}
 
     def day(series):
-        return pd.Series([origin + timedelta(days=int(n)) for n in series], index=series.index, dtype="object")
+        return pd.Series([cal[int(n) - off] for n in series], index=series.index, dtype="object")
 
     b = bars.copy()
     for c in PRICE_COLS:
@@ -171,13 +190,12 @@ def build_calibration_store(
     if mode == "noise":
         bars = shuffle_returns(bars, seed)
         splits, divs = empty_frame("splits"), empty_frame("dividends")
-    dates = list(bars["date"]) + list(divs["known_date"]) + list(splits["known_date"])
-    mapping = make_mapping(present, min(dates), seed, mode)
+    mapping = make_mapping(present, _trading_calendar(bars), seed, mode)
     b, s, d = apply_disguise(bars, splits, divs, mapping)
 
     index = {"build_version": "1", "files": [], "store": mode}
     inputs = sha256_hex(f"{mode}:{seed}:{sidx_fingerprint(sidx)}".encode())
-    part = lambda df: "year=" + (df["known_date"] // DAYS_PER_PARTITION).astype(str).str.zfill(3)  # noqa: E731
+    part = lambda df: "block=" + (df["known_date"] // DAYS_PER_PARTITION).astype(str).str.zfill(4)  # noqa: E731
     for name, df in (("bars_daily", b), ("splits", s), ("dividends", d)):
         write_dataset(target_storage, index, root, name, df, part, inputs, day_numbers=True, source=f"calibration:{mode}")
     save_index(target_storage, index, root)
