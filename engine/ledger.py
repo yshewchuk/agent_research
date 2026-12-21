@@ -52,6 +52,12 @@ def _check_id(value: str) -> str:
     return value
 
 
+def _run_of_trial(trial_id) -> str | None:
+    """The run a trial id belongs to (`<run id>-t0001`), or None when it is not a trial id."""
+    m = re.fullmatch(r"(.+)-t(\d{4,})", trial_id if isinstance(trial_id, str) else "")
+    return m.group(1) if m and _ID.fullmatch(m.group(1)) else None
+
+
 def _dump(obj) -> str:
     return json.dumps(obj, sort_keys=True, indent=2, allow_nan=False) + "\n"
 
@@ -185,10 +191,10 @@ class Ledger:
         return [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
 
     def find_trial(self, trial_id: str) -> dict | None:
-        m = re.fullmatch(r"(.+)-t(\d{4,})", trial_id if isinstance(trial_id, str) else "")
-        if not m or not _ID.fullmatch(m.group(1)):
+        run_id = _run_of_trial(trial_id)
+        if run_id is None:
             return None
-        for t in self.trials(m.group(1)):
+        for t in self.trials(run_id):
             if t["id"] == trial_id:
                 return t
         return None
@@ -268,8 +274,12 @@ class Ledger:
         """Trials behind a signal, through its ancestry: every trial the card descends from."""
         card = self.read_signal(signal_id)
         ids, total, missing = list(card.get("ancestry") or []), 0, []
+        logs: dict[str, dict[str, dict]] = {}              # each run's trial log is read once
         for trial_id in ids:
-            t = self.find_trial(trial_id)
+            run_id = _run_of_trial(trial_id)
+            if run_id is not None and run_id not in logs:
+                logs[run_id] = {t["id"]: t for t in self.trials(run_id)}
+            t = logs.get(run_id, {}).get(trial_id)
             if t is None:
                 missing.append(trial_id)
             else:

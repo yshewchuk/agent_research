@@ -226,3 +226,21 @@ def test_a_failed_first_write_leaves_an_empty_ledger(ledger, monkeypatch):
     assert git(ledger, "status", "--porcelain") == ""
     ledger.write_run({"id": "run-a", "status": "open"})
     assert last_commit_files(ledger) == ["runs/run-a.json"] and ledger.commit_count() == 1
+
+
+def test_trials_behind_a_signal_reads_each_runs_log_once(ledger, monkeypatch):
+    a = [ledger.append_trial("run-a", trial(trials=n))["id"] for n in (1, 2, 3, 0, 4)]
+    b = [ledger.append_trial("run-b", trial(trials=n))["id"] for n in (5, 6)]
+    ancestry = [a[0], b[1], a[2], "run-zzz-t0001", a[4], b[0], "not a trial id", "run-a-t0099", a[1], None]
+    card = ledger.write_signal({"title": "T", "status": "registered", "ancestry": ancestry}, "x = 1\n")
+    read, real = [], ledger.trials
+
+    def counting(run_id):
+        read.append(run_id)
+        return real(run_id)
+
+    monkeypatch.setattr(ledger, "trials", counting)
+    behind = ledger.trials_behind_signal(card["signal_id"])
+    assert behind == {"signal_id": "sig-0001", "trial_ids": ancestry, "trials": 1 + 6 + 3 + 4 + 5 + 2,
+                      "missing": ["run-zzz-t0001", "not a trial id", "run-a-t0099", None]}
+    assert sorted(read) == ["run-a", "run-b", "run-zzz"]              # once each, for ten ids
