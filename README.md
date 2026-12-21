@@ -125,6 +125,8 @@ uv run research check-runner
 
 A run is one assignment for one role, with one capped working copy. The cap is not chosen by the caller: for the real store it is `cap_date` in `config/data.yaml`, and for a disguised or noise store it is the `cap_day` that `build-calibration` wrote into the store.
 
+A run is measured with what was there when it started. `run start` checks `config/research.yaml` first: a key that is not a setting, or a value of the wrong kind (a whole-number setting takes a whole number, not `5.0` or `"5"`), stops it with every problem named, before the working copy is made. The run record then keeps, under `measured_with`: the research settings, the engine's git commit (and whether tracked engine files differed from it; null when the engine is not a git checkout), the SHA-256 of the store's index document, the SHA-256 of each of `research.yaml`, `runner.yaml`, `universe.yaml`, `costs.yaml`, `constraints.yaml` and `budgets.yaml` that exists, and the versions of Python, numpy, pandas and pyarrow. Every tool call of the run takes its settings from the record, so editing `config/research.yaml` while a run is open changes nothing for that run. The runner's limits are not frozen: they are read from `config/runner.yaml` at each call, and the record holds the file's hash as it was at the start.
+
 ```sh
 RUN=$(uv run research run start --role finder --store disguised)
 

@@ -79,11 +79,18 @@ def index_key(root: str = CURATED_ROOT) -> str:
     return f"{root}/index.json"
 
 
-def load_index(storage: Storage, root: str = CURATED_ROOT) -> dict:
+def load_index_document(storage: Storage, root: str = CURATED_ROOT) -> tuple[dict, str | None]:
+    """The index, and the SHA-256 of the document it was read from (None when the store has no
+    index yet). The hash says which state of the store something was built from."""
     k = index_key(root)
     if storage.exists(k):
-        return json.loads(storage.get(k))
-    return {"build_version": BUILD_VERSION, "files": []}
+        raw = storage.get(k)
+        return json.loads(raw), sha256_hex(raw)
+    return {"build_version": BUILD_VERSION, "files": []}, None
+
+
+def load_index(storage: Storage, root: str = CURATED_ROOT) -> dict:
+    return load_index_document(storage, root)[0]
 
 
 def save_index(storage: Storage, index: dict, root: str = CURATED_ROOT) -> None:

@@ -11,8 +11,13 @@ record of what was tried has a history that cannot be quietly rewritten.
     nothing_found/<id>.json        reports that an assignment produced no signal
     index.jsonl                    generated: one line per signal
 
-Counting trials: a `test_signal` call counts 1 plus one per free-form value; `explore` and
-`chart` count 1 each; other tools count 0; rejected and failed calls count 0. All are logged.
+Counting trials: a successful `test_signal` call counts 1 plus one per free-form value, and
+`explore` and `chart` count 1 each; other tools count 0 when they succeed. A rejected or
+failed call counts 1 if the code submitted in it ran on the data (an exception, refused
+output, a limit, a look-ahead or free-form rejection) and 0 if it did not (bad input, the
+static check, a closed assignment, a sandbox that did not start). The tools decide the number
+(`engine/tools/common.py`, `trials_counted`); the ledger stores it in each line of the trial
+log and adds the lines up. Every call is logged, whatever it counts.
 """
 from __future__ import annotations
 
@@ -47,6 +52,12 @@ def _check_id(value: str) -> str:
     return value
 
 
+def _run_of_trial(trial_id) -> str | None:
+    """The run a trial id belongs to (`<run id>-t0001`), or None when it is not a trial id."""
+    m = re.fullmatch(r"(.+)-t(\d{4,})", trial_id if isinstance(trial_id, str) else "")
+    return m.group(1) if m and _ID.fullmatch(m.group(1)) else None
+
+
 def _dump(obj) -> str:
     return json.dumps(obj, sort_keys=True, indent=2, allow_nan=False) + "\n"
 
@@ -70,16 +81,43 @@ class Ledger:
 
     @contextlib.contextmanager
     def _writing(self, message: str) -> Iterator[None]:
-        """Hold the ledger's lock for a write, then commit it."""
+        """Hold the ledger's lock for a write, then commit it.
+
+        All or nothing: if the write or the commit fails, the folder is put back to the last
+        commit before the lock is let go, so a half-made write is never swept into the next
+        commit under another write's message."""
         lock = os.open(self.path / ".git" / "research-engine.lock", os.O_CREAT | os.O_RDWR, 0o600)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            yield
-            self._git("add", "-A")
-            if self._git("status", "--porcelain").strip():
-                self._git("commit", "-q", "-m", message)
+            try:
+                yield
+                self._git("add", "-A")
+                if self._git("status", "--porcelain").strip():
+                    self._git("commit", "-q", "-m", message)
+            except BaseException:
+                self._discard_uncommitted()
+                raise
         finally:
             os.close(lock)
+
+    def _discard_uncommitted(self) -> None:
+        """Put the folder back to the last commit (to empty, before the first). Called with the
+        lock held, after a failed write. A failure here must not hide the error that led to it."""
+        try:
+            if self._has_commits():
+                self._git("reset", "-q", "--hard", "HEAD")
+            else:
+                self._git("rm", "-r", "-q", "--cached", "--ignore-unmatch", ".")
+            self._git("clean", "-q", "-fd")
+        except LedgerError:
+            pass
+
+    def _has_commits(self) -> bool:
+        try:
+            self._git("rev-parse", "-q", "--verify", "HEAD")
+            return True
+        except LedgerError:
+            return False
 
     def commit_messages(self) -> list[str]:
         """Subjects of the ledger's commits, newest first (empty before the first write)."""
@@ -112,7 +150,8 @@ class Ledger:
     # ----- submitted code -----
 
     def store_code(self, code: str) -> str:
-        """Keep submitted code once, under its content hash. Committed with the next write."""
+        """Keep submitted code once, under its content hash. Call it inside a write (the lock
+        held): the file is committed with that write, and removed again if the write fails."""
         sha = hashlib.sha256(code.encode("utf-8")).hexdigest()
         f = self.path / "code" / f"{sha}.py"
         if not f.exists():
@@ -152,10 +191,10 @@ class Ledger:
         return [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
 
     def find_trial(self, trial_id: str) -> dict | None:
-        m = re.fullmatch(r"(.+)-t(\d{4,})", trial_id if isinstance(trial_id, str) else "")
-        if not m or not _ID.fullmatch(m.group(1)):
+        run_id = _run_of_trial(trial_id)
+        if run_id is None:
             return None
-        for t in self.trials(m.group(1)):
+        for t in self.trials(run_id):
             if t["id"] == trial_id:
                 return t
         return None
@@ -235,8 +274,12 @@ class Ledger:
         """Trials behind a signal, through its ancestry: every trial the card descends from."""
         card = self.read_signal(signal_id)
         ids, total, missing = list(card.get("ancestry") or []), 0, []
+        logs: dict[str, dict[str, dict]] = {}              # each run's trial log is read once
         for trial_id in ids:
-            t = self.find_trial(trial_id)
+            run_id = _run_of_trial(trial_id)
+            if run_id is not None and run_id not in logs:
+                logs[run_id] = {t["id"]: t for t in self.trials(run_id)}
+            t = logs.get(run_id, {}).get(trial_id)
             if t is None:
                 missing.append(trial_id)
             else:

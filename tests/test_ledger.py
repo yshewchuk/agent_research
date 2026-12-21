@@ -130,7 +130,141 @@ def test_bad_identifiers_and_entries_are_refused(ledger):
         ledger.read_run("run-none")
     with pytest.raises(LedgerError):
         ledger.read_signal("sig-9999")
-    with pytest.raises(ValueError):
-        ledger.append_trial("run-a", trial(measurements={"x": float("nan")}))     # strict JSON only
     assert ledger.trials("run-a") == [] and ledger.commit_count() == 0
-    assert not (ledger.path / "trials" / "run-a.jsonl").exists() and not (ledger.path / "code").exists()
+    assert not (ledger.path / "trials").exists() and not (ledger.path / "code").exists()
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_a_trial_that_is_not_strict_json_is_refused_and_leaves_nothing_behind(ledger, value):
+    """NaN and infinity are not JSON. Such an entry is refused before anything is written: no
+    line in the log, no stored code (although code came with it), no commit."""
+    code = "def signal(data):\n    return data.series('AAA')\n"
+    with pytest.raises(ValueError, match="Out of range float values are not JSON compliant"):
+        ledger.append_trial("run-a", trial(measurements={"rank_correlation": value}), code=code)
+    assert ledger.trials("run-a") == [] and ledger.commit_count() == 0
+    assert not (ledger.path / "trials").exists() and not (ledger.path / "code").exists()
+    assert git(ledger, "status", "--porcelain") == ""
+    # the same on a ledger that has history: the log keeps its one line, and the code is not stored
+    kept = ledger.append_trial("run-a", trial(measurements={"rank_correlation": 0.1}), code="x = 1\n")
+    with pytest.raises(ValueError, match="Out of range float values are not JSON compliant"):
+        ledger.append_trial("run-a", trial(measurements={"nested": [1.0, {"deep": value}]}), code=code)
+    assert ledger.trials("run-a") == [kept] and ledger.commit_count() == 1
+    assert [f.name for f in (ledger.path / "code").iterdir()] == [hashlib.sha256(b"x = 1\n").hexdigest() + ".py"]
+    assert git(ledger, "status", "--porcelain") == ""
+    for writer in (lambda: ledger.write_run({"id": "run-a", "score": value}),
+                   lambda: ledger.write_signal({"title": "T", "measurements": {"x": value}}, code),
+                   lambda: ledger.write_nothing_found({"run": "run-a", "numbers": [value]})):
+        with pytest.raises(ValueError, match="Out of range float values are not JSON compliant"):
+            writer()
+        assert git(ledger, "status", "--porcelain") == "" and ledger.commit_count() == 1
+    assert ledger.signals() == [] and ledger.nothing_found() == [] and ledger.runs() == []
+
+
+# ---------- a failed write leaves nothing behind ----------
+
+def files(ledger) -> list[str]:
+    return sorted(str(f.relative_to(ledger.path)) for f in ledger.path.rglob("*")
+                  if f.is_file() and ".git" not in f.relative_to(ledger.path).parts)
+
+
+def last_commit_files(ledger) -> list[str]:
+    return sorted(git(ledger, "show", "--name-only", "--format=", "HEAD").split())
+
+
+def test_a_write_that_fails_part_way_is_undone_before_the_lock_is_let_go(ledger, monkeypatch):
+    """write_signal makes a folder, a card, a code file and the index. If it fails after some of
+    that, none of it stays: the next write's commit holds the next write only."""
+    first = ledger.append_trial("run-a", trial(), code="x = 1\n")
+    before, commits = files(ledger), ledger.commit_count()
+    log_text = (ledger.path / "trials" / "run-a.jsonl").read_text()
+
+    def broken_index():
+        (ledger.path / "index.jsonl").write_text("half written")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ledger, "_write_index", broken_index)
+    with pytest.raises(OSError, match="disk full"):
+        ledger.write_signal({"title": "T", "status": "registered", "ancestry": [first["id"]]}, "y = 2\n")
+    assert files(ledger) == before and ledger.commit_count() == commits
+    assert not (ledger.path / "signals").exists() and git(ledger, "status", "--porcelain") == ""
+    monkeypatch.undo()
+
+    # the same when the body changed a file that is already in the ledger
+    def then_fail(code):
+        with open(ledger.path / "trials" / "run-a.jsonl", "a") as fh:
+            fh.write("a line that must not stay\n")
+        raise RuntimeError("stopped")
+
+    monkeypatch.setattr(ledger, "store_code", then_fail)
+    with pytest.raises(RuntimeError, match="stopped"):
+        ledger.append_trial("run-a", trial(), code="z = 3\n")
+    monkeypatch.undo()
+    assert (ledger.path / "trials" / "run-a.jsonl").read_text() == log_text
+    assert files(ledger) == before and git(ledger, "status", "--porcelain") == ""
+
+    second = ledger.append_trial("run-a", trial("explore"), code="w = 4\n")
+    assert second["id"] == "run-a-t0002" and ledger.commit_count() == commits + 1
+    assert last_commit_files(ledger) == sorted([f"code/{second['code_sha256']}.py", "trials/run-a.jsonl"])
+    card = ledger.write_signal({"title": "T", "status": "registered", "ancestry": [first["id"]]}, "y = 2\n")
+    assert card["signal_id"] == "sig-0001"                       # the failed attempt used up no number
+    assert last_commit_files(ledger) == sorted([f"code/{card['code_sha256']}.py", "index.jsonl",
+                                                "signals/sig-0001/card.json", "signals/sig-0001/code.py"])
+
+
+def test_a_commit_that_fails_is_undone_too(ledger, monkeypatch):
+    kept = ledger.append_trial("run-a", trial(), code="x = 1\n")
+    before, commits = files(ledger), ledger.commit_count()
+    real_git = ledger._git
+
+    def failing_commit(*args):
+        if args[0] == "commit":
+            raise LedgerError("git commit failed in the ledger: no space left")
+        return real_git(*args)
+
+    monkeypatch.setattr(ledger, "_git", failing_commit)
+    with pytest.raises(LedgerError, match="no space left"):
+        ledger.append_trial("run-a", trial(), code="lost = 1\n")
+    with pytest.raises(LedgerError, match="no space left"):
+        ledger.write_run({"id": "run-a", "status": "open"})
+    monkeypatch.undo()
+    assert files(ledger) == before and ledger.commit_count() == commits and ledger.trials("run-a") == [kept]
+    assert git(ledger, "status", "--porcelain") == "" and git(ledger, "diff", "--cached", "--name-only") == ""
+    nxt = ledger.write_nothing_found({"run": "run-a", "summary": "nothing"})
+    assert last_commit_files(ledger) == [f"nothing_found/{nxt['report_id']}.json"]
+    assert ledger.commit_messages()[0] == "nothing found in run-a"
+
+
+def test_a_failed_first_write_leaves_an_empty_ledger(ledger, monkeypatch):
+    real_git = ledger._git
+
+    def failing_commit(*args):
+        if args[0] == "commit":
+            raise LedgerError("git commit failed in the ledger")
+        return real_git(*args)
+
+    monkeypatch.setattr(ledger, "_git", failing_commit)
+    with pytest.raises(LedgerError):
+        ledger.append_trial("run-a", trial(), code="x = 1\n")
+    monkeypatch.undo()
+    assert files(ledger) == [] and ledger.commit_count() == 0
+    assert git(ledger, "status", "--porcelain") == ""
+    ledger.write_run({"id": "run-a", "status": "open"})
+    assert last_commit_files(ledger) == ["runs/run-a.json"] and ledger.commit_count() == 1
+
+
+def test_trials_behind_a_signal_reads_each_runs_log_once(ledger, monkeypatch):
+    a = [ledger.append_trial("run-a", trial(trials=n))["id"] for n in (1, 2, 3, 0, 4)]
+    b = [ledger.append_trial("run-b", trial(trials=n))["id"] for n in (5, 6)]
+    ancestry = [a[0], b[1], a[2], "run-zzz-t0001", a[4], b[0], "not a trial id", "run-a-t0099", a[1], None]
+    card = ledger.write_signal({"title": "T", "status": "registered", "ancestry": ancestry}, "x = 1\n")
+    read, real = [], ledger.trials
+
+    def counting(run_id):
+        read.append(run_id)
+        return real(run_id)
+
+    monkeypatch.setattr(ledger, "trials", counting)
+    behind = ledger.trials_behind_signal(card["signal_id"])
+    assert behind == {"signal_id": "sig-0001", "trial_ids": ancestry, "trials": 1 + 6 + 3 + 4 + 5 + 2,
+                      "missing": ["run-zzz-t0001", "not a trial id", "run-a-t0099", None]}
+    assert sorted(read) == ["run-a", "run-b", "run-zzz"]              # once each, for ten ids

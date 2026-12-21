@@ -15,7 +15,7 @@ import pyarrow.parquet as pq
 
 from .cache import Cache
 from .config import Instance
-from .curated import load_index, schema_for
+from .curated import load_index_document, schema_for
 from .storage import Storage
 
 DEFAULT_DATASETS = ("bars_daily", "splits", "dividends")
@@ -37,6 +37,7 @@ class WorkingCopy:
     store: str
     files: dict[str, list[Path]] = field(default_factory=dict)
     rows: dict[str, int] = field(default_factory=dict)
+    index_sha256: str | None = None        # of the store's index document this copy was built from
 
     def table(self, dataset: str) -> pd.DataFrame:
         files = self.files.get(dataset, [])
@@ -71,10 +72,10 @@ def build_working_copy(
     tickers: list[str] | None = None,
 ) -> WorkingCopy:
     root = STORE_ROOTS[store]
-    index = load_index(storage, root)
+    index, index_sha256 = load_index_document(storage, root)
     cache.check()
     path = cache.new_workdir()
-    wc = WorkingCopy(path=path, cap=cap, store=store)
+    wc = WorkingCopy(path=path, cap=cap, store=store, index_sha256=index_sha256)
     try:
         for ds in datasets:
             wc.files[ds], wc.rows[ds] = [], 0

@@ -70,7 +70,7 @@ The cut-offs are spread over the whole history. One is drawn at random inside ea
 
 `register_signal` repeats the test on the trial's code before it writes anything, with a denser set from another fresh seed: one cut-off in each of sixteen equal bands between 5% and 99% of the bars, plus the second-to-last bar and the repeat of the full run. If it fails, the registration is rejected with check `look_ahead` and no signal card is written.
 
-The two numbers of bands are `lookahead_bands` and `lookahead_bands_at_registration` in `config/research.yaml`. With another number than five, the bands of `test_signal` divide 10% to 98% equally.
+The two numbers of bands are `lookahead_bands` and `lookahead_bands_at_registration` in `config/research.yaml` (like every research setting, as the file stood when the run started: the run record holds them under `measured_with.settings`). With another number than five, the bands of `test_signal` divide 10% to 98% equally.
 
 ## Known limits of the checks
 

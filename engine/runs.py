@@ -5,17 +5,31 @@ dividends, with the cap applied; for the real store, only the funds of the insta
 universe). The cap is not chosen by the caller: for the real store it is `cap_date` in
 config/data.yaml, and for a disguised or noise store it is `cap_day` in the store's own
 `store.json`. `end_run` deletes the working copy and closes the record.
+
+A run is measured with what was there when it started. `start_run` checks config/research.yaml
+(an unknown key or a value of the wrong kind stops it before the working copy is made) and
+writes into the run record, under `measured_with`: the engine's git commit, the SHA-256 of the
+store's index document and of the instance's config files, the versions of Python, numpy,
+pandas and pyarrow, and the research settings themselves. Every tool call of the run then
+takes the settings from the record, so editing config/research.yaml while a run is open
+changes nothing for that run.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import math
+import os
+import platform
 import secrets
 import shutil
+import subprocess
 from datetime import date, datetime, timezone
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pyarrow.parquet as pq
 import yaml
 
@@ -50,28 +64,124 @@ DEFAULT_SETTINGS = {
     "lookahead_bands": DEFAULT_BANDS,
     "lookahead_bands_at_registration": DEFAULT_REGISTRATION_BANDS,
 }
+# the settings that are whole numbers, with the range each may take (None: no upper end)
+WHOLE_NUMBER_SETTINGS = {
+    "max_horizon": (1, None),
+    "bootstrap_samples": (1, None),
+    "bootstrap_seed": (0, 2**63 - 1),
+    "lookahead_bands": (1, MAX_LOOKAHEAD_BANDS),
+    "lookahead_bands_at_registration": (1, MAX_LOOKAHEAD_BANDS),
+}
+# the instance config files a run depends on; those that exist are hashed into the run record
+CONFIG_FILES = ("research", "runner", "universe", "costs", "constraints", "budgets")
+
+
+def check_settings(given, where: str) -> dict:
+    """The research settings in `given` over the defaults. Every problem is named in one
+    ConfigError: a key that is not a setting, a value of the wrong kind (a whole-number setting
+    takes a whole number and nothing else: not 5.0, not "5", not true), a value out of range."""
+    if given is None:
+        given = {}
+    if not isinstance(given, dict):
+        raise ConfigError(f"{where} must hold settings as `name: value` lines")
+    problems = []
+    unknown = sorted(str(k) for k in given if k not in DEFAULT_SETTINGS)
+    if unknown:
+        problems.append(f"unknown setting{'s' if len(unknown) > 1 else ''} {', '.join(unknown)} "
+                        f"(the settings are: {', '.join(DEFAULT_SETTINGS)})")
+    out = dict(DEFAULT_SETTINGS)
+    for key, (low, high) in WHOLE_NUMBER_SETTINGS.items():
+        if key not in given:
+            continue
+        value = given[key]
+        allowed = f"{low} or more" if high is None else f"from {low} to {high}"
+        if isinstance(value, bool) or not isinstance(value, int):
+            problems.append(f"{key} must be a whole number, {allowed}, not {value!r}")
+        elif value < low or (high is not None and value > high):
+            problems.append(f"{key} must be {allowed}, not {value}")
+        else:
+            out[key] = value
+    if "duplicate_threshold" in given:
+        value = given["duplicate_threshold"]
+        if (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+                or not 0 < value <= 1):
+            problems.append(f"duplicate_threshold must be a number above 0 and at most 1, not {value!r}")
+        else:
+            out["duplicate_threshold"] = float(value)
+    if problems:
+        raise ConfigError(f"{where}: " + "; ".join(problems))
+    return out
+
+
+def _research_file(inst: Instance) -> tuple[dict, bytes | None]:
+    """The checked settings of config/research.yaml, and the bytes they were read from (None
+    when there is no such file: it is optional, and the defaults apply)."""
+    f = inst.config_dir / "research.yaml"
+    if not f.is_file():
+        return dict(DEFAULT_SETTINGS), None
+    try:
+        raw = f.read_bytes()
+        given = yaml.safe_load(raw)
+    except OSError as e:
+        raise ConfigError(f"cannot read {f}: {e.strerror or e}") from None
+    except (yaml.YAMLError, UnicodeDecodeError) as e:
+        raise ConfigError(f"{f} is not valid YAML: {' '.join(str(e).split())[:200]}") from None
+    return check_settings(given, str(f)), raw
 
 
 def research_settings(inst: Instance) -> dict:
-    """config/research.yaml over the defaults (the file is optional)."""
-    f = inst.config_dir / "research.yaml"
-    given = (yaml.safe_load(f.read_text()) or {}) if f.is_file() else {}
-    if not isinstance(given, dict):
-        raise ConfigError(f"{f} must hold a mapping")
-    out = dict(DEFAULT_SETTINGS)
-    out.update({k: v for k, v in given.items() if k in DEFAULT_SETTINGS and v is not None})
-    out["max_horizon"] = int(out["max_horizon"])
-    out["bootstrap_samples"] = int(out["bootstrap_samples"])
-    out["bootstrap_seed"] = int(out["bootstrap_seed"])
-    out["lookahead_bands"] = int(out["lookahead_bands"])
-    out["lookahead_bands_at_registration"] = int(out["lookahead_bands_at_registration"])
-    out["duplicate_threshold"] = float(out["duplicate_threshold"])
-    if out["max_horizon"] < 1 or out["bootstrap_samples"] < 1 or not 0 < out["duplicate_threshold"] <= 1:
-        raise ConfigError(f"{f}: max_horizon and bootstrap_samples must be at least 1, duplicate_threshold in (0, 1]")
-    for key in ("lookahead_bands", "lookahead_bands_at_registration"):
-        if not 1 <= out[key] <= MAX_LOOKAHEAD_BANDS:
-            raise ConfigError(f"{f}: {key} must be between 1 and {MAX_LOOKAHEAD_BANDS}")
-    return out
+    """config/research.yaml over the defaults, checked (the file is optional). An open run does
+    not use this: it uses the settings stored in its record when it started."""
+    return _research_file(inst)[0]
+
+
+def engine_commit() -> tuple[str | None, bool | None]:
+    """The git commit of the engine's own checkout, and whether tracked engine files differ
+    from it. (None, None) when the engine is not a git checkout, or git cannot say."""
+    root = Path(__file__).resolve().parent.parent
+    if not (root / ".git").exists():
+        return None, None
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+    def git(*args: str) -> str | None:
+        try:
+            r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, env=env, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return r.stdout if r.returncode == 0 else None
+
+    head = (git("rev-parse", "--verify", "HEAD") or "").strip()
+    if not head:
+        return None, None
+    changed = git("status", "--porcelain", "--untracked-files=no", "--", "engine")
+    return head, None if changed is None else bool(changed.strip())
+
+
+def measured_with(inst: Instance) -> dict:
+    """What a run starting now is measured with, apart from the store (see the module text).
+    Raises ConfigError when config/research.yaml does not pass its check."""
+    settings, research = _research_file(inst)
+    hashes = {}
+    for name in CONFIG_FILES:
+        f = inst.config_dir / f"{name}.yaml"
+        if name == "research":
+            raw = research                      # the very bytes the settings were read from
+        else:
+            try:
+                raw = f.read_bytes() if f.is_file() else None
+            except OSError as e:
+                raise ConfigError(f"cannot read {f}: {e.strerror or e}") from None
+        if raw is not None:
+            hashes[name] = hashlib.sha256(raw).hexdigest()
+    commit, modified = engine_commit()
+    return {
+        "engine_commit": commit, "engine_modified": modified,
+        "store_index_sha256": None,             # filled in once the working copy has read the index
+        "config_sha256": hashes,
+        "versions": {"python": platform.python_version(), "numpy": np.__version__, "pandas": pd.__version__,
+                     "pyarrow": pa.__version__},
+        "settings": settings,
+    }
 
 
 def store_cap(inst: Instance, storage: Storage, store: str) -> tuple[date | int, list[int] | None]:
@@ -108,6 +218,7 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
     if role not in ROLES:
         raise RunError(f"role must be one of: {', '.join(ROLES)}")
     cap, day_range = store_cap(inst, storage, store)
+    frozen = measured_with(inst)             # checks config/research.yaml before anything is built
     assignment = None
     if assignment_file is not None:
         f = Path(assignment_file)
@@ -129,12 +240,13 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
     try:
         if wc.rows.get("bars_daily", 0) == 0:
             raise RunError(f"the {store} store holds no bars up to its cap")
+        frozen["store_index_sha256"] = wc.index_sha256
         record = {
             "id": new_run_id(), "role": role, "store": store,
             "store_kind": "real" if store == "curated" else "disguised",
             "cap": _cap_text(cap), "day_range": day_range, "status": "open", "started": now_utc(), "ended": None,
             "assignment": assignment, "assignment_closed": None, "working_copy": wc.path.name,
-            "rows": wc.rows, "engine_version": __version__,
+            "rows": wc.rows, "engine_version": __version__, "measured_with": frozen,
         }
         ledger.write_run(record, f"run {record['id']}: started ({role}, {store})")
     except BaseException:
@@ -175,6 +287,21 @@ def list_runs(inst: Instance) -> list[dict]:
     return Ledger(inst.ledger_dir).runs()
 
 
+def _run_settings(inst: Instance, record: dict) -> dict:
+    """The research settings a run was started with, from its record: the file is not read
+    again, so editing it cannot change an open run's measurements. Only a record written before
+    settings were stored (it has no `measured_with`) falls back to the file."""
+    frozen = record.get("measured_with")
+    if frozen is None:
+        return research_settings(inst)
+    if not isinstance(frozen, dict) or not isinstance(frozen.get("settings"), dict):
+        raise RunError(f"the record of run {record.get('id')} holds no usable research settings; start a new run")
+    try:
+        return check_settings(frozen["settings"], f"the record of run {record.get('id')}")
+    except ConfigError as e:
+        raise RunError(f"{e}; start a new run") from None
+
+
 class SubmittedRunner:
     """The runner, as the tools use it for the code submitted in the current call. It notes on
     the run context that such code has run on data. From that moment the call counts a trial
@@ -204,7 +331,7 @@ class RunContext:
         self.store_kind: str = record["store_kind"]
         self.cap = record["cap"]                      # 'YYYY-MM-DD' or a day number
         self.day_range = tuple(record["day_range"]) if record.get("day_range") else None
-        self.settings = research_settings(inst)
+        self.settings = _run_settings(inst, record)
         self.runner = Runner(RunnerConfig.from_instance(inst))
         self.submitted = SubmittedRunner(self)        # for code submitted in this call
         self.code_ran = False                         # whether such code has run on data in this call
