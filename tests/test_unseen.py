@@ -161,6 +161,15 @@ def test_a_finder_run_ends_the_held_back_bars_before_the_store_cap_and_a_develop
         end_run(inst, developer["id"])
 
 
+def test_an_evaluator_run_is_not_held_back(inst):
+    evaluator = start(inst, "evaluator")
+    try:
+        assert evaluator["cap"] == STORE_CAP and evaluator["unseen_through"] is None
+        assert len(open_run(inst, evaluator["id"]).market) == DEV
+    finally:
+        end_run(inst, evaluator["id"])
+
+
 def test_no_finder_tool_reply_holds_a_bar_after_the_finders_cap(inst):
     rid = start(inst)["id"]
     try:
