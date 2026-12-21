@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from engine.sim.accounting import build_inputs, simulate
+from engine.sim.accounting import RuleBreach, build_inputs, simulate
 from engine.sim.benchmarks import benchmark_report, buy_and_hold, fixed_mix, moving_average, volatility_target
 from engine.sim.decisions import InProcessSource
 from tests.synth import bars_frame, day_labels, splits_frame
@@ -26,6 +26,27 @@ def test_report_uses_the_same_costs_and_strategy_average_including_cash_days(cal
     assert report["moving_average"]["orders"] == report["volatility_target"]["orders"] == 0
     with pytest.raises(ValueError, match="tradeable"):
         benchmark_report(inputs, strategy, benchmark_fund="REF", starting_cash=10_000)
+
+
+def test_comparison_breach_keeps_strategy_and_other_benchmarks():
+    inputs = build_inputs(bars_frame({"A": [10] * 8, "B": [10] * 8}))
+    # The strategy buys five bars apart. Its average mix buys both funds on bar 1.
+    targets = {0: {"A": 0.5}, 5: {"A": 0.5, "B": 0.5}}
+    source = InProcessSource(inputs.market, lambda data, *_: targets.get(len(data.days) - 1))
+    report = benchmark_report(inputs, source, benchmark_fund="A", starting_cash=10_000, max_orders_per_week=1)
+    assert report["strategy"]["orders"] == 2
+    assert report["buy_and_hold"]["orders"] == 1
+    breach = report["fixed_mix"]["breach"]
+    assert (breach["bar"], breach["rule"]) == (1, "max_orders_per_week")
+    assert breach["detail"]
+    assert report["moving_average"]["orders"] == report["volatility_target"]["orders"] == 0
+
+
+def test_strategy_breach_still_stops_the_report():
+    inputs = build_inputs(bars_frame({"A": [10, 10]}))
+    source = InProcessSource(inputs.market, buy_and_hold("A"))
+    with pytest.raises(RuleBreach, match="bar 1: max_orders_per_week"):
+        benchmark_report(inputs, source, benchmark_fund="A", starting_cash=100, max_orders_per_week=0)
 
 
 def test_fixed_mix_rebalances_every_21_closes():

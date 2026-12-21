@@ -125,6 +125,12 @@ closing weights on bar 0 and every 21 bars after it. The trend rule enters above
 on 20 adjusted log returns. Both indicators wait for a full window and leave positions
 alone when the window has missing prices.
 
+If the strategy breaks an account rule, `benchmark_report` raises `RuleBreach`.
+If a benchmark breaks a rule, the report keeps the strategy and the other comparisons.
+The failed benchmark's entry contains a `breach` with the bar, rule and detail in place
+of statistics. For example, `report["fixed_mix"]["breach"]["bar"]` gives the bar where
+the fixed mix broke the rule.
+
 ```python
 from engine.sim.walkforward import nearby_parameters, walk_forward
 

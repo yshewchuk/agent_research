@@ -5,7 +5,7 @@ import math
 from collections.abc import Mapping
 
 from engine.sandbox import ta
-from .accounting import Inputs, simulate
+from .accounting import Inputs, RuleBreach, simulate
 from .decisions import DecisionSource, InProcessSource, Strategy
 from .stats import stats
 
@@ -56,7 +56,7 @@ def volatility_target(fund: str) -> Strategy:
 
 def benchmark_report(inputs: Inputs, source: DecisionSource, *, benchmark_fund: str,
                      starting_cash: float, max_orders_per_week: int | None = None) -> dict:
-    """Compare the strategy with four full-period runs on the same tradeable funds."""
+    """A strategy breach stops the report. A benchmark breach replaces only its own statistics."""
     if benchmark_fund not in inputs.tradeable:
         raise ValueError("the benchmark fund must be tradeable")
 
@@ -72,5 +72,10 @@ def benchmark_report(inputs: Inputs, source: DecisionSource, *, benchmark_fund: 
     }
     report = {"strategy": stats(strategy)}
     for name, function in comparisons.items():
-        report[name] = stats(run(InProcessSource(inputs.market, function)))
+        try:
+            comparison = run(InProcessSource(inputs.market, function))
+        except RuleBreach as exc:
+            report[name] = {"breach": {"bar": exc.bar, "rule": exc.rule, "detail": exc.detail}}
+        else:
+            report[name] = stats(comparison)
     return report
