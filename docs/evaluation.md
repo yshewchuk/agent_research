@@ -186,6 +186,33 @@ failure lists all the checks that failed.
    the holdout edge's t-statistic, with the development block length, reaches the holdout
    bar from gate 5.
 
+## The shared function: `engine.gates.outlook`
+
+Gates 4 and 5 see only the development run, its fair benchmark, the trial count, the earlier
+holdout runs on the same signals and the holdout's length. Their numbers are worked out in
+`engine/gates/outlook.py`, which the gates call and the developer's backtest calls too (its
+`outlook`, see `docs/simulator.md`), so what the developer is shown and what the evaluator
+judges by cannot drift apart:
+
+- `development_edge(run, inputs, *, starting_cash, settings)`: the average weights, holding
+  period, block length and edge the audit gate records and every later gate uses.
+- `trial_adjustment(edge, trials, settings)`: gate 4's `t`, `trials`, `alpha`, `bar` and
+  whether it passes.
+- `holdout_bar(prior_holdout_runs, settings)`: the holdout bar and k, used by gates 5 and 6.
+- `evidence(edge, run, holdout_bars, prior_holdout_runs, settings)`: gate 5's two checks with
+  their numbers. With `quick_search=True` (the backtest only, never the gate) the length that
+  would be enough is searched with at most 500 resamples to within 5%, which is several times
+  faster; every other number is the same.
+- `expected_result(trials, evidence)`: rejected at the trial adjustment, insufficient
+  evidence, or on to the holdout, judged by gates 4 and 5 alone.
+- `outlook(run, inputs, *, starting_cash, trials, prior_holdout_runs, holdout_bars, settings)`:
+  all of it as plain data.
+
+On the wiring side, `trials_behind` combines the run's trials with `signal_trials` through
+`combined_trials`, which the backtest's outlook uses as well. `tests/test_evaluator_outlook.py`
+pins four full `evaluate` reports computed before the gates were factored this way; they
+must come out the same.
+
 ## Verdicts and the report
 
 - `rejected`, with `failure = {"gate": name, "checks": [failed checks]}`.

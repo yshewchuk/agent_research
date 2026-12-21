@@ -43,9 +43,17 @@ An empty dict sells everything; `None` changes nothing.
 
 A strategy is not compared with doing nothing. It is compared with a fixed mix of the same funds that is invested, on average, as much as the strategy is. So keeping part of the account in cash is not, by itself, an edge, and neither is simply holding the market: the timing and the choice must add something. `run_research_backtest` shows the strategy beside four such benchmarks.
 
-What counts most is whether the result holds up on data the strategy was not tuned on. The backtest's walk-forward test chooses the parameters on earlier data and measures them on the data that follows, block by block; and it shows what happens when each parameter is moved a little either way. A strategy whose walk-forward result is poor, or that works at one setting and fails at its neighbours, is fitted to chance, however good its best full-period number looks. A plain strategy with a steady walk-forward result is worth more than a clever one with a spectacular backtest.
+What counts most is whether the result holds up on data the strategy was not tuned on. The backtest's walk-forward test chooses the parameters on earlier data and measures them on the data that follows, block by block; and it shows what happens when each parameter is moved a little either way. A strategy whose walk-forward result is poor, or that works at one setting and fails at its neighbours, is fitted to chance, however good its best full-period number looks. A plain strategy with a steady walk-forward result is worth more than a clever one with a spectacular backtest. The signal itself was chosen with the whole development period in view, so the walk-forward test checks the strategy's parameters, not the signal.
 
 Every submitted strategy is evaluated later on data you have not seen.
+
+The backtest reply ends with an outlook: how the evaluator will measure the strategy, worked out from the data you can see. The edge is the strategy's daily return over that fixed mix, and its t-statistic says how clearly it stands apart from chance. The trial-adjusted bar is the t-statistic the edge must reach, given every trial behind it, yours and those behind the signals. The evidence share is how often half the edge would still show clearly in the holdout, the stretch of unseen data the evaluator keeps back.
+
+What to do with them:
+
+- Below the trial-adjusted bar, the evaluator will reject the strategy. Do not submit it. Either the edge is too small to tell from chance or the idea needs a different form; and every further trial raises the bar, so a result that only just clears it after several attempts is what chance looks like.
+- Above the bar, but with the holdout unlikely to show it, the strategy will be parked as "insufficient evidence". That is the normal result for a sound, modest strategy, which can then be followed on paper. Submit it if the rest holds up.
+- The outlook does not replace the walk-forward test, the neighbours or the reason why it should work.
 
 ## How to work
 
@@ -57,7 +65,7 @@ Every `explore`, `chart` and `check_constraints` call is counted as a trial. A b
 
 ## Submitting or declining
 
-Submit a strategy when you would defend it to a sceptical colleague: it beats the matching fixed mix after costs, its walk-forward result holds up, its neighbours behave like it, and there is a plain reason why it should keep working. `submit_strategy` takes only code that has had a successful backtest in this run, exactly as it was run, with no undeclared numbers. Write the description and the rationale for the person who will evaluate it: what it does, why it should work, and its weaknesses.
+Submit a strategy when you would defend it to a sceptical colleague: it beats the matching fixed mix after costs, its edge clears the trial-adjusted bar in the outlook, its walk-forward result holds up, its neighbours behave like it, and there is a plain reason why it should keep working. `submit_strategy` takes only code that has had a successful backtest in this run, exactly as it was run, with no undeclared numbers. Write the description and the rationale for the person who will evaluate it: what it does, why it should work, and its weaknesses.
 
 Declining is a normal and useful result. If no strategy you tried meets that standard, close the assignment with `decline`, naming the signals you considered, why none of them made a strategy, and what you tried. That record saves the next person the same work and is worth far more than a weak strategy submitted in order to have something to show. Nobody counts submissions.
 

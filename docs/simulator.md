@@ -240,3 +240,48 @@ its trial-log entry also records the simulations run and the grid points tried.
 `submit_strategy` freezes a strategy only when this exact code had a successful backtest in
 the run (so its declared values keep the account's rules over the run's data), it passes the
 static check and it holds no undeclared numbers.
+
+### The outlook
+
+The backtest's reply ends with `outlook` (`engine/tools/outlook.py`): how the evaluator will
+measure the full-period run at the declared values at its trial adjustment and evidence check
+(gates 4 and 5 in `docs/evaluation.md`). It is worked out on the trusted side from the
+simulation the backtest already made, by the functions the gates themselves call
+(`engine.gates.outlook`), so it runs no strategy code, counts no trial and reads no bar after
+the run's cap. Grid points, walk-forward blocks and neighbours get none.
+
+- `edge`: the annual edge over the fair benchmark (the fixed mix at the run's own average
+  weights, as the evaluator builds it), its yearly volatility, their ratio, the t-statistic,
+  the number of returns, the block length, the holding period and the benchmark's weights.
+- `trial_adjustment`: `trials_this_run` (the run's counted trials so far, this call
+  included), `trials_behind_signals` (through each signal's ancestry), `trials` (the two
+  combined as `trials_behind` combines them at submission), `alpha`, the `bar`
+  z(1 − alpha / trials), `t` and `reaches_bar`.
+- `evidence`: `holdout_bars`, counted as the evaluator would count it now (`holdout_span`,
+  from the store's calendar and `holdout_last_day`, never from prices); `prior_holdout_runs`
+  on strategies sharing a signal (`prior_holdout_runs`) and the `holdout_bar` they give; the
+  `share` of resampled holdouts in which `edge_share` of the edge reaches that bar, the
+  `threshold` and `edge_shows`; `holdout_bars_needed`, the length that would be enough, up
+  to `searched_up_to_bars`; `expected_position_changes` against `min_position_changes`, the
+  `development_fill_rate` and the length that would give enough. The search for
+  `holdout_bars_needed` is the one thing coarser than the evaluator's: at most 500 resamples
+  and to within 5% (`QUICK_SEARCH` in `engine/gates/outlook.py`), where the evaluator uses
+  `evidence.samples` (2,000) and 1%, because the full search alone can take several seconds.
+  `holdout_bars_needed_is` says so. The share at the holdout's own length is never coarsened.
+- `expected_result`: `result` (`rejected_at_trial_adjustment`, `insufficient_evidence` or
+  `holdout`), the same in words, and what it assumes: that the account, audit and stress
+  checks pass, and that the trial count at submission may be higher.
+
+Settings come from the instance's `config/evaluation.yaml` through `evaluation_config`, the
+evaluator's own loader. A part that cannot be worked out is `{"unavailable": reason}`: no
+t-statistic (a run that never trades, or one shorter than two blocks), no bars after the
+cap, a store calendar that cannot be read, trials behind a signal the ledger cannot trace, or
+a missing settings file (the whole outlook). An error inside the outlook never fails the
+backtest. The trial-log entry records `outlook_seconds`. For the same strategy submitted
+straight after the backtest, every number but `holdout_bars_needed` equals what
+`research evaluate --no-holdout` reports at gates 2, 4 and 5 (a test checks it field by field).
+
+`submit_strategy` freezes the backtest it relied on, outlook included, as the spec's
+`development` block. The outlook there is a record only: the checksum is over code,
+parameters and signals, and the audit compares only the full-period figures.
+`search_ledger` leaves it out of a strategy's card.

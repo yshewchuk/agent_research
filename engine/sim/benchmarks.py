@@ -5,7 +5,7 @@ import math
 from collections.abc import Mapping
 
 from engine.sandbox import ta
-from .accounting import Inputs, RuleBreach, simulate
+from .accounting import Inputs, RuleBreach, Simulation, simulate
 from .decisions import DecisionSource, InProcessSource, Strategy
 from .stats import stats
 
@@ -59,11 +59,21 @@ def benchmark_report(inputs: Inputs, source: DecisionSource, *, benchmark_fund: 
     """A strategy breach stops the report. A benchmark breach replaces only its own statistics."""
     if benchmark_fund not in inputs.tradeable:
         raise ValueError("the benchmark fund must be tradeable")
+    strategy = simulate(inputs, source, starting_cash=starting_cash, max_orders_per_week=max_orders_per_week)
+    return compare_with_benchmarks(inputs, strategy, benchmark_fund=benchmark_fund, starting_cash=starting_cash,
+                                   max_orders_per_week=max_orders_per_week)
+
+
+def compare_with_benchmarks(inputs: Inputs, strategy: Simulation, *, benchmark_fund: str, starting_cash: float,
+                            max_orders_per_week: int | None = None) -> dict:
+    """benchmark_report for a strategy that has already run, from bar 0 of `inputs`, with the
+    same starting cash and weekly limit."""
+    if benchmark_fund not in inputs.tradeable:
+        raise ValueError("the benchmark fund must be tradeable")
 
     def run(decisions):
         return simulate(inputs, decisions, starting_cash=starting_cash, max_orders_per_week=max_orders_per_week)
 
-    strategy = run(source)
     comparisons = {
         "buy_and_hold": buy_and_hold(benchmark_fund),
         "fixed_mix": fixed_mix(strategy.weights.mean().to_dict()),

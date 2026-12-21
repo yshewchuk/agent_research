@@ -10,9 +10,12 @@ import math
 from functools import lru_cache
 from pathlib import Path
 
-from engine.gates import Subject, cut_inputs, evaluate
+import pytest
+
+from engine.gates import Subject, cut_inputs, development_edge, evaluate, evidence, outlook, resolve_settings
 from engine.gates.calibration import known_good
 from engine.gates.market import Planted
+from engine.sim.accounting import simulate
 
 PINNED = Path(__file__).parent / "pinned_evaluation_reports.json"
 CONSTRAINTS = {"long_only": True, "allow_shorting": False, "allow_margin": False, "max_orders_per_week": 20}
@@ -57,7 +60,8 @@ def _same(expected, actual, path="report") -> list[str]:
             return [f"{path}: {expected!r} != {actual!r}"]
         return [d for i, (a, b) in enumerate(zip(expected, actual)) for d in _same(a, b, f"{path}[{i}]")]
     if isinstance(expected, float) and isinstance(actual, float):
-        return [] if math.isclose(expected, actual, rel_tol=1e-12, abs_tol=1e-15) else [f"{path}: {expected!r} != {actual!r}"]
+        close = math.isclose(expected, actual, rel_tol=1e-12, abs_tol=1e-15)
+        return [] if close else [f"{path}: {expected!r} != {actual!r}"]
     return [] if type(expected) is type(actual) and expected == actual else [f"{path}: {expected!r} != {actual!r}"]
 
 
@@ -71,6 +75,61 @@ def test_the_evaluation_reports_are_the_same_as_before_the_shared_function():
     verdicts = {name: report["verdict"] for name, report in pinned.items()}
     assert verdicts == {"passed": "passed", "insufficient_short_holdout": "insufficient_evidence",
                         "insufficient_weak": "insufficient_evidence", "rejected_at_trials": "rejected"}
+
+
+@pytest.mark.parametrize("name, strength, holdout, trials, prior", [
+    ("passed", 0.5, 504, 7, 1), ("insufficient_short_holdout", 0.5, 60, 1, 0),
+    ("rejected_at_trials", 0.25, 504, 10**9, 0),
+])
+def test_the_shared_function_gives_the_gates_numbers(name, strength, holdout, trials, prior):
+    pinned = json.loads(PINNED.read_text())[name]
+    gates = {g["name"]: g for g in pinned["gates"]}
+    inputs, subject = market(strength)
+    development = cut_inputs(inputs, len(inputs.market) - holdout)
+    run = simulate(development, subject.make_source(subject.declared, development.market), starting_cash=100_000,
+                   max_orders_per_week=CONSTRAINTS["max_orders_per_week"])
+    found = json.loads(json.dumps(outlook(run, development, starting_cash=100_000, trials=trials,
+                                          prior_holdout_runs=prior, holdout_bars=holdout,
+                                          settings=resolve_settings(FAST))))
+    audit = gates["audit"]["numbers"]
+    assert {k: found["edge"][k] for k in audit["edge"]} == audit["edge"]
+    assert found["edge"]["holding_period_bars"] == audit["holding_period_bars"]
+    assert found["edge"]["fair_benchmark_weights"] == audit["average_weights"]
+    (t4,) = gates["trial_adjustment"]["checks"]
+    assert found["trial_adjustment"] == {"passed": t4["passed"], **t4["numbers"]}
+    if "evidence" in gates:
+        for check in gates["evidence"]["checks"]:
+            assert found["evidence"][check["name"]] == {"passed": check["passed"], **check["numbers"]}
+    expected = {"passed": "holdout", "insufficient_short_holdout": "insufficient_evidence",
+                "rejected_at_trials": "rejected_at_trial_adjustment"}[name]
+    assert found["expected"] == expected
+    assert outlook(run, development, starting_cash=100_000, trials=trials, prior_holdout_runs=prior,
+                   holdout_bars=None, settings=resolve_settings(FAST))["evidence"] is None
+
+
+@pytest.mark.parametrize("name, strength, holdout", [("insufficient_short_holdout", 0.5, 60),
+                                                     ("insufficient_weak", 0.25, 504)])
+def test_the_quick_search_for_the_backtest_changes_only_the_length_needed(name, strength, holdout):
+    pinned = json.loads(PINNED.read_text())[name]
+    shows, changes = next(g for g in pinned["gates"] if g["name"] == "evidence")["checks"]
+    inputs, subject = market(strength)
+    development = cut_inputs(inputs, len(inputs.market) - holdout)
+    run = simulate(development, subject.make_source(subject.declared, development.market), starting_cash=100_000,
+                   max_orders_per_week=CONSTRAINTS["max_orders_per_week"])
+    for samples in (500, 2000):
+        settings = resolve_settings({**FAST, "evidence": {"samples": samples}})
+        edge = development_edge(run, development, starting_cash=100_000, settings=settings).edge
+        full = evidence(edge, run, holdout, 0, settings)
+        quick = evidence(edge, run, holdout, 0, settings, quick_search=True)
+        assert quick["position_changes"] == full["position_changes"] == {"passed": changes["passed"],
+                                                                           **changes["numbers"]}
+        exact = full["edge_shows"].pop("holdout_bars_needed")
+        approximate = quick["edge_shows"].pop("holdout_bars_needed")
+        assert quick["edge_shows"] == full["edge_shows"]
+        assert exact > holdout and approximate > holdout
+        assert abs(approximate - exact) <= exact // 10, (exact, approximate)
+        if samples == 500:
+            assert exact == shows["numbers"]["holdout_bars_needed"]
 
 
 if __name__ == "__main__":       # writes the pinned reports: run only on the code they pin
