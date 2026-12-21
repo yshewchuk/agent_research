@@ -17,7 +17,9 @@ A signal value for bar *t* is computed after that bar's close. Every outcome sta
 | `forward_return` | `open[t+1+h] / open[t+1] - 1` | trailing return `close[t] / close[t-h] - 1` |
 | `forward_relative_return` | `forward_return` of `symbol` minus `forward_return` of `symbol_b` | the same difference of trailing returns |
 | `forward_volatility` | sample standard deviation of the daily log returns `ln(close[i] / close[i-1])` for *i* = *t+1* .. *t+h*, times √252. For *h* = 1: the absolute value of the one return, times √252 | the same standard deviation over the last 20 returns, *i* = *t-19* .. *t* |
-| `forward_volume` | mean volume over *t+1* .. *t+h*, divided by mean volume over *t-19* .. *t* | mean volume over the last 5 bars divided by mean volume over the last 20 |
+| `forward_volume` | mean split-adjusted volume over *t+1* .. *t+h* | mean volume over the last 20 bars, *t-19* .. *t* |
+
+No outcome holds a quantity that is already known at bar *t*: each is made only of what happens after it. An outcome that divided by a trailing average, for example, could be predicted from that average by arithmetic alone, and any signal built from trailing data would appear to work on pure noise. What is known at *t* belongs in the baseline instead. Volume and volatility persist, so their baselines are strong, and the partial rank correlation after removing the baseline is what shows whether a signal adds anything. A test (`tests/test_outcomes.py`) holds every outcome in the menu to this on data whose bars are independent draws.
 
 ## Rank correlation
 
