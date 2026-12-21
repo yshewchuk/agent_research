@@ -293,3 +293,26 @@ def test_failed_rebuild_keeps_previous_store_and_mapping_usable(setup):
     for e in load_index(tgt, "disguised/curated")["files"]:
         assert tgt.exists(e["key"])
     tables(tgt, "disguised/curated")
+
+
+def test_sweep_removes_unreferenced_parquet_files(setup):
+    src_inst, cal, src, tgt = setup
+    build_calibration_store(cal, src_inst, src, tgt, "disguised", seed=1)
+    tgt.put("disguised/curated/bars_daily/block=0001/part.parquet", b"left by an older build")
+    tgt.put("disguised/curated/old/x.parquet", b"x")
+    tgt.put("noise/curated/untouched.parquet", b"other store")
+    build_calibration_store(cal, src_inst, src, tgt, "disguised", seed=1)
+    listed = {e["key"] for e in load_index(tgt, "disguised/curated")["files"]}
+    assert {k for k in tgt.list("disguised/curated") if k.endswith(".parquet")} == listed
+    assert tgt.exists("noise/curated/untouched.parquet")
+
+
+def test_mapping_directory_is_synced_after_rename(setup, monkeypatch):
+    import os
+    import stat as st
+    src_inst, cal, src, tgt = setup
+    synced = []
+    real = os.fsync
+    monkeypatch.setattr(os, "fsync", lambda fd: (synced.append(st.S_ISDIR(os.fstat(fd).st_mode)), real(fd))[1])
+    build_calibration_store(cal, src_inst, src, tgt, "disguised", seed=1)
+    assert True in synced and synced.index(True) > synced.index(False)

@@ -122,12 +122,11 @@ def check_repo(repo: str | Path, instance: str | Path | None = None) -> list[str
             blob = subprocess.run(["git", "-C", str(top), "show", f":{path}"], capture_output=True, env=_env(top)).stdout
         except RepoCheckError:
             continue
-        if b"\0" in blob[:4096]:
-            continue  # binary: judged by name only
         if len(blob) > MAX_SCAN_BYTES:
-            problems.append(f"{path}: text file too large to scan for credentials")
+            problems.append(f"{path}: file too large to scan for credentials")
             continue
-        text = blob.decode("utf-8", errors="ignore")
+        # every file is scanned, NUL bytes or not; latin-1 maps bytes one to one so nothing is lost
+        text = blob.decode("latin-1")
         for pat, why in CONTENT_PATTERNS:
             if pat.search(text):
                 problems.append(f"{path}: {why}")

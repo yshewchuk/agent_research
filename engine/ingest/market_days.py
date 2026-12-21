@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 
@@ -39,7 +40,7 @@ def _recover_missing(storage: Storage, manifest: Manifest, start: date, end: dat
         gz = storage.get(key)
         try:
             rows = len(json.loads(gzip.decompress(gz)).get("results") or [])
-        except (OSError, EOFError, ValueError, AttributeError):
+        except (OSError, EOFError, zlib.error, ValueError, AttributeError):
             continue  # unreadable orphan: the day is simply downloaded again
         days[ds] = {"status": "ok", "rows": rows, "sha256": sha256_hex(gz), "key": key}
 

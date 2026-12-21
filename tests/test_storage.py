@@ -158,7 +158,7 @@ def test_s3_without_sha256_detects_corruption_and_ignores_etag():
         # an encrypted object's ETag is not the MD5: verification must not depend on it
         client.head_object = lambda **k: {**orig(**k), "ETag": '"not-an-md5"'}
         s.put("a", b"data")
-        s._put = lambda key, data, sha: client.put_object(Bucket="test-bucket", Key=s._full(key), Body=b"other!")
+        s._put = lambda key, data, sha: client.put_object(Bucket="test-bucket", Key=s._full(key), Body=b"dat!")  # same length
         with pytest.raises(ChecksumMismatch):
             s.put("b", b"data")
 

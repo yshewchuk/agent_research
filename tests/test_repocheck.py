@@ -162,3 +162,22 @@ def test_bucket_name_in_s3_hostname_flagged_but_near_match_not(repo, tmp_path):
     assert "h.md: contains this instance's bucket name" in problems
     assert "e.md: contains this instance's bucket name" in problems
     assert not any(p.startswith("n.md") for p in problems)
+
+
+def test_nul_byte_does_not_hide_credentials_or_identifiers(repo, tmp_path):
+    fake = "AK" + "IA" + "ABCDEFGHIJKLMNOP"
+    stage(repo, "a.bin.txt", b"\x00" + f"{fake}".encode())
+    stage(repo, "b.dat", b"\x00\x01 madeup-lake-bucket-x1 \x00")
+    problems = check_repo(repo, _instance(tmp_path))
+    assert "a.bin.txt: looks like an AWS access key id" in problems
+    assert "b.dat: contains this instance's bucket name" in problems
+
+
+def test_size_limit_rejects_above_not_at_the_limit(repo, monkeypatch):
+    import engine.repocheck as rc
+    monkeypatch.setattr(rc, "MAX_SCAN_BYTES", 100)
+    stage(repo, "at.txt", b"a" * 100)
+    stage(repo, "over.txt", b"a" * 101)
+    problems = check_repo(repo)
+    assert "over.txt: file too large to scan for credentials" in problems
+    assert not any(p.startswith("at.txt") for p in problems)

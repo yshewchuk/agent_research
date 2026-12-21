@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import zlib
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
@@ -43,7 +44,7 @@ def _recover(storage: Storage, key: str) -> tuple[str, int] | None:
     try:
         pages = json.loads(gzip.decompress(gz))["pages"]
         return sha256_hex(gz), count_results(pages)
-    except (OSError, EOFError, ValueError, KeyError, TypeError):
+    except (OSError, EOFError, zlib.error, ValueError, KeyError, TypeError):
         return None
 
 

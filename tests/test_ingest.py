@@ -195,23 +195,27 @@ def test_zero_concurrency_rejected(research_instance, tmp_path):
         cli.make_client(Instance(research_instance.path))
 
 
-def test_cache_capacity_check_and_write_are_one_step(research_instance, tmp_path):
+def test_cache_capacity_check_and_write_are_one_step(research_instance, tmp_path, monkeypatch):
     import threading
+    import time
     cfg = research_instance.config_dir / "data.yaml"
     cfg.write_text(cfg.read_text().replace("cache_limit_mb: 2048", "cache_limit_mb: 0.001"))  # ~1 KiB
     from engine.config import Instance
     cache = Cache(Instance(research_instance.path))
     storage = LocalStorage(tmp_path / "lake")
     release = threading.Event()
-    entered = threading.Event()
-    real_put = storage.put_file
+    real_put, real_check = storage.put_file, cache.check
 
     def slow_put(key, path):
-        entered.set()
-        release.wait(5)
+        release.wait(5)  # the staged file stays on disk until released
         return real_put(key, path)
 
+    def slow_check(extra=0):
+        real_check(extra)
+        time.sleep(0.3)  # widen the window between the check and the write
+
     storage.put_file = slow_put
+    monkeypatch.setattr(cache, "check", slow_check)
     results = []
 
     def go(name):
@@ -221,16 +225,27 @@ def test_cache_capacity_check_and_write_are_one_step(research_instance, tmp_path
         except CacheLimitExceeded:
             results.append("refused")
 
-    t1 = threading.Thread(target=go, args=("a",))
-    t1.start()
-    entered.wait(5)
-    t2 = threading.Thread(target=go, args=("b",))
-    t2.start()
-    t2.join(5)
+    threads = [threading.Thread(target=go, args=(n,)) for n in ("a", "b")]
+    for t in threads:
+        t.start()
+    time.sleep(1.0)
     release.set()
-    t1.join(5)
-    assert sorted(results) == ["ok", "refused"]
+    for t in threads:
+        t.join(5)
+    assert sorted(results) == ["ok", "refused"]  # without the lock both pass the check
     assert staged_files(research_instance) == []
+
+
+def test_corrupt_gzip_orphans_do_not_block(research_instance, tmp_path):
+    import gzip
+    corrupt = gzip.compress(b"x" * 5000)[:-30] + b"\x00" * 30  # valid header, damaged body
+    fake = FakeMassive()
+    client, storage, cache, _ = make(research_instance, fake, tmp_path)
+    storage.put("raw/market_days/2022/2022-01-03.json.gz", corrupt)
+    storage.put("raw/funds/bars/AAA/2020-01-01_2020-03-31.json.gz", corrupt)
+    ingest_market_days(client, storage, cache, date(2022, 1, 3), date(2022, 1, 3), today=TODAY)
+    ingest_funds(client, storage, cache, ["AAA"], date(2020, 1, 1), date(2020, 3, 31), today=TODAY)
+    assert gzip.decompress(storage.get("raw/funds/bars/AAA/2020-01-01_2020-03-31.json.gz"))
 
 
 def test_transport_does_not_follow_redirects():

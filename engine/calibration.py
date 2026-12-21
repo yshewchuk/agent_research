@@ -189,6 +189,11 @@ def _write_secret(path: Path, mapping: dict) -> None:
             os.fsync(fh.fileno())
         os.chmod(tmp, 0o600)
         os.replace(tmp, path)
+        dfd = os.open(path.parent, os.O_RDONLY)  # make the rename itself durable
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -251,6 +256,10 @@ def build_calibration_store(
         if e["key"] not in keep and target_storage.exists(e["key"]):
             target_storage.delete(e["key"])
     prev.unlink(missing_ok=True)
+    # 5. sweep: parquet files under the store that the index does not reference (crashed or older builds)
+    for k in target_storage.list(root):
+        if k.endswith(".parquet") and k not in keep:
+            target_storage.delete(k)
     return {"funds": len(present), "missing_in_source": missing,
             "rows": {"bars_daily": len(b), "splits": len(s), "dividends": len(d)}}
 
