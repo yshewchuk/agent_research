@@ -66,6 +66,11 @@ def _same(expected, actual, path="report") -> list[str]:
     return [] if type(expected) is type(actual) and expected == actual else [f"{path}: {expected!r} != {actual!r}"]
 
 
+def _assert_same(expected, actual, path):
+    differences = _same(expected, actual, path)
+    assert not differences, "\n".join(differences[:20])
+
+
 def test_the_evaluation_reports_are_the_same_as_before_the_shared_function():
     pinned = json.loads(PINNED.read_text())
     assert list(pinned) == list(CASES)
@@ -93,14 +98,15 @@ def test_the_shared_function_gives_the_gates_numbers(name, strength, holdout, tr
                                           prior_holdout_runs=prior, holdout_bars=holdout,
                                           settings=resolve_settings(FAST))))
     audit = gates["audit"]["numbers"]
-    assert {k: found["edge"][k] for k in audit["edge"]} == audit["edge"]
-    assert found["edge"]["holding_period_bars"] == audit["holding_period_bars"]
-    assert found["edge"]["fair_benchmark_weights"] == audit["average_weights"]
+    _assert_same(audit["edge"], {k: found["edge"][k] for k in audit["edge"]}, "edge")
+    _assert_same(audit["holding_period_bars"], found["edge"]["holding_period_bars"], "holding_period_bars")
+    _assert_same(audit["average_weights"], found["edge"]["fair_benchmark_weights"], "fair_benchmark_weights")
     (t4,) = gates["trial_adjustment"]["checks"]
-    assert found["trial_adjustment"] == {"passed": t4["passed"], **t4["numbers"]}
+    _assert_same({"passed": t4["passed"], **t4["numbers"]}, found["trial_adjustment"], "trial_adjustment")
     if "evidence" in gates:
         for check in gates["evidence"]["checks"]:
-            assert found["evidence"][check["name"]] == {"passed": check["passed"], **check["numbers"]}
+            _assert_same({"passed": check["passed"], **check["numbers"]}, found["evidence"][check["name"]],
+                         check["name"])
     expected = {"passed": "holdout", "insufficient_short_holdout": "insufficient_evidence",
                 "rejected_at_trials": "rejected_at_trial_adjustment"}[name]
     assert found["expected"] == expected
@@ -122,8 +128,9 @@ def test_the_quick_search_for_the_backtest_changes_only_the_length_needed(name, 
         edge = development_edge(run, development, starting_cash=100_000, settings=settings).edge
         full = evidence(edge, run, holdout, 0, settings)
         quick = evidence(edge, run, holdout, 0, settings, quick_search=True)
-        assert quick["position_changes"] == full["position_changes"] == {"passed": changes["passed"],
-                                                                           **changes["numbers"]}
+        assert quick["position_changes"] == full["position_changes"]
+        _assert_same({"passed": changes["passed"], **changes["numbers"]}, quick["position_changes"],
+                     "position_changes")
         exact = full["edge_shows"].pop("holdout_bars_needed")
         approximate = quick["edge_shows"].pop("holdout_bars_needed")
         assert quick["edge_shows"] == full["edge_shows"]
