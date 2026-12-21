@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import fcntl
+import io
 import re
+import tokenize
 from contextlib import contextmanager
 
 from ..ledger import HoldoutCountChanged, LedgerError, now_utc
 from .common import Inputs, Rejected, Reply, no_later
+from .redaction import HIDDEN, Scrubber
 
 CATEGORIES = ("history", "hidden_number", "special_case", "neighbours", "description", "signal_use", "other")
 
@@ -69,25 +72,54 @@ def read_submission(ctx, args):
     return Reply(result=result, record={"strategy_id": sid})
 
 
-def _evidence(pieces, code, reject):
+def _source_view(code: str, scrubber: Scrubber) -> str:
+    """Mask only text in comments and string literals. Preserve every other
+    character, including spacing and division operators, at its original line."""
+    offsets = [0] + [m.end() for m in re.finditer("\n", code)]
+    parts, end = [], 0
+    for token in tokenize.generate_tokens(io.StringIO(code).readline):
+        # Python 3.12 and later separate the literal parts of formatted strings.
+        if tokenize.tok_name[token.type] not in ("COMMENT", "STRING", "FSTRING_MIDDLE", "TSTRING_MIDDLE"):
+            continue
+        start = offsets[token.start[0] - 1] + token.start[1]
+        parts.append(code[end:start])
+        end = offsets[token.end[0] - 1] + token.end[1]
+        parts.append(scrubber.text(code[start:end]))
+    return "".join(parts) + code[end:]
+
+
+def _evidence(pieces, code, reject, scrubber):
     if not isinstance(pieces, list) or len(pieces) > 10 or (reject and not pieces):
         raise Rejected("evidence", "send a list of at most ten quotes, at least one for a rejection")
-    checked = []
+    checked, visible = [], {}
     for piece in pieces:
         if not isinstance(piece, dict):
             raise Rejected("evidence", "each piece of evidence needs a source, quote and why")
-        inp = Inputs(piece, "source", "quote", "why")
+        inp = Inputs(piece, "source", "quote", "why", "start_line")
         source = inp.text("source", 40)
         why = inp.text("why", 1000)
         inp.text("quote", 4000)
+        first = piece.get("start_line")
+        if "start_line" in piece and (type(first) is not int or first < 1):
+            inp.problem("start_line must be a positive integer")
         inp.check()
         quote = piece["quote"]  # keep indentation
         if source not in code:
             raise Rejected("evidence", "source must be strategy or an id of a signal this strategy reads")
-        lines, part = code[source].splitlines(), quote.splitlines()
+        if source not in visible:
+            visible[source] = _source_view(code[source], scrubber).splitlines()
+        lines, part = visible[source], quote.splitlines()
         starts = [i + 1 for i in range(len(lines)) if lines[i:i + len(part)] == part]
+        if first is not None:
+            starts = [first] if first in starts else []
         if not starts:
             raise Rejected("evidence", "quote must match one or more entire lines of the named code, including spaces")
+        if len(starts) > 1 and HIDDEN in quote:
+            frozen = code[source].splitlines()
+            originals = {tuple(frozen[i - 1:i - 1 + len(part)]) for i in starts}
+            if len(originals) > 1:
+                raise Rejected("evidence", "masking makes several lines look the same. Give the first line number "
+                               "in start_line (counting from 1), or quote more context.")
         checked.append(dict(source=source, quote=quote, why=why, start_lines=starts))
     return checked
 
@@ -119,7 +151,7 @@ def review_code(ctx, args):
     inp.check()
     with _changing(ctx):
         spec, codes = _submission(ctx, sid)
-        evidence = _evidence(args.get("evidence", []), codes, finding == "reject")
+        evidence = _evidence(args.get("evidence", []), codes, finding == "reject", _scrubber(ctx))
         review = dict(run=ctx.run_id, strategy_id=sid, checksum=spec["checksum"], finding=finding,
                       category=category, evidence=evidence, notes=notes, time=now_utc())
         ctx.record["reviews"][sid] = review
@@ -171,12 +203,10 @@ def nothing_to_evaluate(ctx, args):
     return Reply(result={"assignment": "closed"})
 
 
-def public_reply(ctx, doc):
-    """Keep diagnostics from the engine and from submitted code on the trusted side."""
-    if doc["status"] == "error":
-        doc["error"] = {"type": "EngineError", "message": "The engine could not complete this call.", "line": None}
-    # Keep traceback filtering confined to the error above and gate diagnostics
-    # below. A traceback heading can also be an ordinary comment in source code.
+def _scrubber(ctx):
+    """Use the same privacy rules when publishing source and verifying evidence."""
+    if "review_scrubber" in ctx.cache:
+        return ctx.cache["review_scrubber"]
     patterns = [r"(?<![\w.])(?:~|\.\.?)?/[\w.-]+(?:/[\w.-]*)+",
                 r"(?<![\w.])/(?:root|home|tmp|var|opt|etc|usr|dev|proc|sys)\b"]
     private = set()
@@ -186,14 +216,30 @@ def public_reply(ctx, doc):
         private = (set(ctx.inst.all_tickers) | set(names)) - set(names.values())
     if private:
         patterns.append(r"(?<!\w)(?:" + "|".join(map(re.escape, private)) + r")(?!\w)")
-    hidden = re.compile("|".join(patterns))
+    scrubber = Scrubber(ctx.inst, extra_patterns=patterns)
+    ctx.cache["review_scrubber"] = scrubber
+    return scrubber
+
+
+def public_reply(ctx, doc):
+    """Keep diagnostics from the engine and from submitted code on the trusted side."""
+    if doc["status"] == "error":
+        doc["error"] = {"type": "EngineError", "message": "The engine could not complete this call.", "line": None}
+    scrubber = _scrubber(ctx)
 
     def clean(value, *, report=False):
         if isinstance(value, str):
-            return hidden.sub("[hidden]", value)
+            return scrubber.text(value)
         if isinstance(value, dict):
-            return {clean(k): "[hidden]" if report and k in ("error", "detail") and v
-                    else clean(v, report=report or k == "report") for k, v in value.items()}
+            result = {}
+            for k, v in value.items():
+                if doc["tool"] == "read_submission" and k == "code" and isinstance(v, str):
+                    result[k] = _source_view(v, scrubber)
+                elif report and k in ("error", "detail") and v:
+                    result[k] = HIDDEN
+                else:
+                    result[clean(k)] = clean(v, report=report or k == "report")
+            return result
         if isinstance(value, list):
             return [clean(v, report=report) for v in value]
         return value

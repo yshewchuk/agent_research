@@ -163,6 +163,67 @@ def test_traceback_comments_preserve_the_rest_of_both_sources_but_errors_stay_pr
     assert "Traceback" not in failure.text() and "private diagnostic" not in failure.text()
 
 
+def test_every_displayed_strategy_and_signal_line_can_be_quoted(inst):
+    ledger = Ledger(inst.ledger_dir)
+    signal = ('def signal(data):\n    x = data.series("AAA")\n'
+              '    y = x.mean()\n    z = x.std()\n    return x.iloc[0]/y/z + x\n')
+    card = ledger.write_signal(dict(store="disguised", seen_through=5019, status="registered", title="Ratio",
+                                    predicts="Demand", reason="Growth"), signal)
+    signal_id = card["signal_id"]
+    code = CODE.replace("sig-0001", signal_id).replace(
+        "    if state", '    x = state.signal("' + signal_id + '")\n'
+        '    y = x.mean()\n    z = x.std()\n    r = x[0]/y/z  # ratio\n    if state')
+    args = {"strategy_id": submit(ledger, code=code, signal_id=signal_id)}
+    rid = start(inst)
+    server = ToolSession(inst, rid)
+    item = server.call("read_submission", args).document["result"]
+    assert item["code"] == code and item["signals"][0]["code"] == signal
+    for name, text in (("strategy", item["code"]), (signal_id, item["signals"][0]["code"])):
+        for number, quote in enumerate(text.splitlines(), 1):
+            piece = dict(source=name, quote=quote, why="This line forms part of the ratio rule.")
+            reply = server.call("review_code", dict(args, finding="reject", category="other", evidence=[piece]))
+            assert reply.document["status"] == "ok", reply.document
+            recorded, = ledger.read_run(rid)["reviews"][args["strategy_id"]]["evidence"]
+            assert recorded == dict(piece, start_lines=[number])
+
+
+def test_masked_quotes_must_identify_the_right_frozen_lines(inst):
+    ledger = Ledger(inst.ledger_dir)
+    symbol = inst.all_tickers[0]
+    signal = SIGNAL + f'# {symbol} in {inst.path.name}\n'
+    card = ledger.write_signal(dict(store="disguised", seen_through=5019, status="registered", title="Flow",
+                                    predicts="Demand", reason="Growth"), signal)
+    signal_id = card["signal_id"]
+    private = '    label = "/tmp/private/first"\n    label = "/tmp/private/second"\n'
+    code = CODE.replace("sig-0001", signal_id).replace("    if state", private + "    if state")
+    args = {"strategy_id": submit(ledger, code=code, signal_id=signal_id)}
+    rid = start(inst)
+    server = ToolSession(inst, rid)
+    item = server.call("read_submission", args).document["result"]
+    assert item == call_tool(inst, rid, "read_submission", args)["result"]
+    lines = item["code"].splitlines()
+    assert lines[3] == lines[4] == '    label = "[hidden]"'
+    signal_quote = item["signals"][0]["code"].splitlines()[2]
+    assert signal_quote == "# [hidden] in [hidden]"
+
+    def submit_quote(source, quote, **extra):
+        evidence = [dict(source=source, quote=quote, why="This changes the rule.", **extra)]
+        return server.call("review_code", dict(args, finding="reject", category="other", evidence=evidence)).document
+
+    # Guessing an undisclosed value must not be a way of testing which name or path it was.
+    for source, quote in (("strategy", private.splitlines()[0]), (signal_id, signal.splitlines()[2])):
+        assert submit_quote(source, quote)["status"] == "rejected"
+    assert "start_line" in submit_quote("strategy", lines[3])["rejection"]["message"]
+    for first in (0, -1, True, "4", 3, 6):
+        assert submit_quote("strategy", lines[3], start_line=first)["status"] == "rejected"
+    assert submit_quote("strategy", lines[4], start_line=5)["status"] == "ok"
+    assert ledger.read_run(rid)["reviews"][args["strategy_id"]]["evidence"][0]["start_lines"] == [5]
+    assert submit_quote("strategy", "\n".join(lines[4:6]))["status"] == "ok"
+    assert submit_quote(signal_id, signal_quote)["status"] == "ok"
+    recorded, = ledger.read_run(rid)["reviews"][args["strategy_id"]]["evidence"]
+    assert recorded["start_lines"] == [3] and recorded["quote"] == signal_quote
+
+
 def test_review_must_quote_whole_lines_and_reject_stops_before_loading(inst, monkeypatch):
     def forbidden(*args, **kwargs):
         pytest.fail("a rejection must not run the gates or load the store")

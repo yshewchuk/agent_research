@@ -43,18 +43,17 @@ from pathlib import Path
 import anyio
 import anyio.to_thread
 import mcp_types as types
-import yaml
 from mcp.server.lowlevel.server import Server
 from mcp.server.stdio import stdio_server
 
 from .. import __version__
 from ..config import Instance
-from ..instance import REPO_ROOT
 from ..ledger import Ledger
 from ..outcomes import OUTCOME_KINDS
-from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT, RunnerConfig
+from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
 from ..tools import MAX_FREE_FORM, call_tool
 from ..tools.common import json_safe, submitted_code
+from ..tools.redaction import Scrubber
 from ..tools.review import CATEGORIES
 from . import ROLE_TOOLS, SERVER_NAME, AgentError
 from .settings import Budget, load_budget
@@ -65,7 +64,6 @@ log = logging.getLogger("research.toolserver")
 SPENDING_TOOLS = ("explore", "chart", "test_signal", "check_constraints", "run_research_backtest", "evaluate")
 ENGINE_FAILURES = ("EngineError", "RunnerError")          # error types whose text is the engine's, not the code's
 MAX_PARALLEL_CALLS = 4
-HIDDEN = "[hidden]"
 
 ENGINE_FAILURE_MESSAGE = ("The engine could not carry out this call. The fault is on the engine's side, not in "
                           "what you sent. Try the call once more; if it fails again, work without it and say so "
@@ -356,14 +354,17 @@ TOOL_SPECS.update({
     "review_code": {
         "description": "Record or replace a finding before evaluate. Reject only with a category and evidence. "
                        "For each quote give the source (strategy or a signal id), exact whole lines including "
-                       "indentation, and why they matter. For clean, omit category and record any doubts in notes.",
+                       "indentation, and why they matter. If masking makes two quotes identical, include start_line. "
+                       "For clean, omit category and record any doubts in notes.",
         "schema": _object({
             "strategy_id": _STRATEGY_ID,
             "finding": {"type": "string", "enum": ["clean", "reject"]},
             "category": {"type": "string", "enum": list(CATEGORIES)},
             "evidence": {"type": "array", "maxItems": 10, "items": _object({
                 "source": _text("strategy or a signal id.", 40),
-                "quote": _text("One or more consecutive lines of code.", 4000),
+                "quote": _text("Consecutive whole lines as shown by read_submission, including any [hidden] text.", 4000),
+                "start_line": {"type": "integer", "minimum": 1,
+                               "description": "First quoted line in the named source, counting from 1."},
                 "why": _text("Explain what the quoted code does and why it matters.", 1000),
             }, ("source", "quote", "why"))},
             "notes": _text("Additional observations or doubts.", 4000),
@@ -399,69 +400,6 @@ def tool_definitions(role: str) -> list[types.Tool]:
     return [types.Tool(name=name, description=ROLE_DESCRIPTIONS.get((role, name), TOOL_SPECS[name]["description"]),
                        input_schema=TOOL_SPECS[name]["schema"])
             for name in ROLE_TOOLS[role]]
-
-
-# ---------- keeping the agent from learning where it is ----------
-
-def hidden_strings(inst: Instance) -> list[str]:
-    """Every string that would tell an agent where the engine, the instance or the data live.
-    Longest first, so a path is replaced before a shorter path inside it."""
-    found: set[str] = set()
-
-    def add(value) -> None:
-        text = str(value or "").strip()
-        if len(text) > 1:
-            found.add(text)
-
-    for p in (inst.path, REPO_ROOT, Path(sys.prefix), Path(sys.base_prefix), Path(sys.executable).parent, Path.home()):
-        add(p)
-        with contextlib.suppress(OSError):
-            add(Path(p).resolve())
-    with contextlib.suppress(Exception):
-        runner = RunnerConfig.from_instance(inst)
-        add(runner.jobs_dir)
-        add(runner.runtime_dir)
-    with contextlib.suppress(Exception):
-        storage = yaml.safe_load((inst.config_dir / "storage.yaml").read_text()) or {}
-        lake = str((storage.get("local") or {}).get("lake_path") or "")
-        if lake:
-            add(lake if Path(lake).is_absolute() else inst.path / lake)
-        for key in ("bucket", "lake_folder", "role_arn", "endpoint_url"):
-            value = str((storage.get("s3") or {}).get(key) or "")
-            if value and not value.startswith("REPLACE_WITH"):
-                add(value)
-    found.discard("/")
-    return sorted(found, key=len, reverse=True)
-
-
-class Scrubber:
-    """Removes the hidden strings from everything in a reply. A hidden path goes together with
-    whatever follows it inside the same path, so nothing below it shows either. The instance
-    directory's own name is also removed where it stands as a word (so an instance should not
-    be named after a word the tools use)."""
-
-    _REST_OF_PATH = r"(?:/[^\s\"'<>|,;:()\[\]{}]*)?"
-
-    def __init__(self, inst: Instance):
-        # a path is hidden where it starts: "/root" inside "square/root" is not one
-        parts = [(r"(?<![A-Za-z0-9_])" + re.escape(s) + self._REST_OF_PATH) if s.startswith("/") else re.escape(s)
-                 for s in hidden_strings(inst)]
-        name = inst.path.name
-        if len(name) >= 3:
-            parts.append(r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])")
-        self._pattern = re.compile("|".join(parts)) if parts else None
-
-    def text(self, value: str) -> str:
-        return self._pattern.sub(HIDDEN, value) if self._pattern is not None else value
-
-    def clean(self, obj):
-        if isinstance(obj, str):
-            return self.text(obj)
-        if isinstance(obj, dict):
-            return {self.text(k) if isinstance(k, str) else k: self.clean(v) for k, v in obj.items()}
-        if isinstance(obj, list):
-            return [self.clean(v) for v in obj]
-        return obj
 
 
 # ---------- one run's tools ----------
@@ -608,7 +546,10 @@ class ToolSession:
             doc["error"] = {"type": "EngineFailure", "message": ENGINE_FAILURE_MESSAGE, "line": None}
         if isinstance(doc.get("result"), dict):
             doc["result"].pop("path", None)
-        doc = self.scrubber.clean(doc)
+        # The evaluator has applied this same scrubber to the submission, taking
+        # care to preserve Python expressions. A second text pass could alter them.
+        if doc.get("tool") != "read_submission" or doc.get("status") != "ok":
+            doc = self.scrubber.clean(doc)
         left = self.remaining()
         if left["calls_left"] == 0 or left["trials_left"] == 0:
             what = "tool calls" if left["calls_left"] == 0 else "trials"

@@ -70,7 +70,10 @@ research calibrate-evaluator --store disguised [--n 200] [--seed S] [--workers W
 5. Runs `evaluate`. Only after gates 1 to 5 pass does it call the release function, which
    exists only inside this evaluation. That function first commits `holdouts/<checksum>.json`
    to the ledger (refused if one exists, under whatever strategy id), and only then loads the
-   bars up to the holdout's last day. A crash after that commit leaves the holdout used. The
+   bars up to the holdout's last day. The ledger rechecks the count of earlier releases
+   sharing a signal while it holds the write lock. If the count changed during evaluation,
+   it refuses the release before writing or loading any holdout bars. The owner can run the
+   gates again, or start a new evaluator run. A crash after the commit leaves the holdout used. The
    signals are then recomputed on the longer history; if any value on the development bars
    changes, the signal read later data and the strategy is rejected at the holdout gate with
    the check `signals_unchanged` and the failure category `signal_used_later_data`.
@@ -124,7 +127,11 @@ towards the call budget. They add zero trials.
 For a rejection choose `history`, `hidden_number`, `special_case`, `neighbours`, `signal_use`,
 `description` or `other`. Each item of evidence names a `source` (`strategy` or a signal id),
 a `quote` of consecutive whole lines including indentation and a sentence explaining `why`.
-The tool checks the quote and records its line numbers. A rejection writes a `code_review`
+Copy the lines exactly as `read_submission` shows them, including indentation and any
+`[hidden]` markers for sensitive text in comments or strings. When masking makes different
+lines look the same, include `start_line` (counting from 1 in that source) or quote more
+context. The tool checks the displayed text against the same view of the frozen source and
+records the matching line numbers. A rejection writes a `code_review`
 failure without running a simulation. A clean finding runs the gates. Both records include
 the review, and the run summary records whether the assignment finished.
 
