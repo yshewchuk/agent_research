@@ -692,6 +692,64 @@ def test_two_calls_registering_the_same_trial_at_once_make_one_card(tmp_path, mo
         end_run(inst, rid)
 
 
+def test_a_signal_that_could_not_be_compared_with_everything_is_not_stored_as_registered(tmp_path):
+    """sig-0001's code refuses to run on more than 70 bars. A later run, on a store whose cap
+    has moved on, cannot recompute it: what that run registers was not compared with sig-0001,
+    and its card and reply say so in place of a plain "registered"."""
+    inst = Instance(init_instance(tmp_path / "inst", "calibration"))
+    bars, splits, dividends, _days = _frames(calendar=False)
+    write_store(inst, "disguised", bars, splits, dividends, cap=CAP_DAY)
+    set_config(inst, "research", bootstrap_samples=50, lookahead_bands=2, lookahead_bands_at_registration=2)
+    storage = open_storage(inst)
+
+    def register(rid, code, title):
+        trial = tools.test_signal(inst, rid, {"code": code, "outcome": OUTCOME})
+        assert trial["status"] == "ok", trial
+        done = tools.register_signal(inst, rid, {"trial_id": trial["trial_id"], "title": title, "predicts": "p", "reason": "r"})
+        assert done["status"] == "ok", done
+        return trial["result"]["measurements"]["registered"], done["result"]
+
+    fragile = ("def signal(data):\n    if len(data.days) > %d:\n        raise ValueError('written for a shorter history')\n"
+               "    return ta.roc(data.series('AAA'), 3)\n" % CAPPED)
+    first = start_run(inst, storage, "finder", "disguised")["id"]
+    _seen, card = register(first, fragile, "Fragile")
+    assert (card["signal_id"], card["status"], card["not_compared_with"]) == ("sig-0001", "registered", [])
+    end_run(inst, first)
+
+    write_store(inst, "disguised", bars, splits, dividends, cap=CAP_DAY + 10)         # the store's cap moves on
+    rid = start_run(inst, storage, "finder", "disguised")["id"]
+    ledger = Ledger(inst.ledger_dir)
+    try:
+        momentum = "def signal(data):\n    return ta.roc(data.series('BBB'), 5)\n"
+        seen, card = register(rid, momentum, "Momentum")
+        assert seen["compared"] == 0 and seen["could_not_recompute"] == ["sig-0001"]
+        assert (card["signal_id"], card["status"], card["duplicate_of"]) == ("sig-0002", "registered_unchecked", None)
+        assert card["not_compared_with"] == ["sig-0001"] and card["most_similar"] is None
+        stored = ledger.read_signal("sig-0002")
+        assert stored["status"] == "registered_unchecked" and stored["not_compared_with"] == ["sig-0001"]
+
+        # later work is compared with an unchecked signal as with any registered one: its mirror is a duplicate
+        seen, card = register(rid, "def signal(data):\n    return -3 * ta.roc(data.series('BBB'), 5)\n", "Mirror")
+        assert seen["compared"] == 1 and seen["most_similar"]["signal_id"] == "sig-0002"
+        assert seen["could_not_recompute"] == ["sig-0001"]
+        assert (card["status"], card["duplicate_of"], card["not_compared_with"]) == ("duplicate", "sig-0002", ["sig-0001"])
+        assert ledger.read_signal("sig-0003")["not_compared_with"] == ["sig-0001"]
+
+        # something else again: new against sig-0002, still unchecked against sig-0001
+        seen, card = register(rid, "def signal(data):\n    return ta.realized_vol(data.series('AAA'), 6)\n", "Volatility")
+        assert seen["compared"] == 1 and abs(seen["most_similar"]["rank_correlation"]) < 0.9
+        assert (card["status"], card["duplicate_of"], card["not_compared_with"]) == ("registered_unchecked", None, ["sig-0001"])
+        assert card["most_similar"]["signal_id"] == "sig-0002"
+
+        assert [(e["signal_id"], e["status"]) for e in ledger.index()] == [
+            ("sig-0001", "registered"), ("sig-0002", "registered_unchecked"), ("sig-0003", "duplicate"),
+            ("sig-0004", "registered_unchecked")]
+        shown = tools.search_ledger(inst, rid)["result"]["signals"]
+        assert [s["status"] for s in shown] == ["registered", "registered_unchecked", "duplicate", "registered_unchecked"]
+    finally:
+        end_run(inst, rid)
+
+
 def test_a_sound_signal_that_uses_a_fund_with_a_later_first_bar_passes_test_signal(tmp_path):
     """BBB starts 30% of the way into the history. The look-ahead test re-runs the code on
     history that ends before BBB's first bar; there BBB is still a symbol, with no values yet."""
