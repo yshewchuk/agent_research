@@ -223,6 +223,8 @@ Done when:
 - The holdout cannot be run for a strategy that has not passed the earlier gates, shown by a test.
 - The holdout cannot be run twice for the same strategy, shown by a test.
 
+Built and checked on 2026-12-21. On 200 strategies with no edge, run on the control data's development period, none reached the holdout and none passed; the three planted flaws were caught where intended and the known-good strategy passed. The five strategies that developer agents submitted in the developer trial were then evaluated: four were rejected at the trial adjustment, and the one built on the planted empty signal was parked as insufficient evidence with its holdout unused. The first run of those five showed a defect the calibration set could not: every one was rejected because a weight near 1, moved up 10%, breaks the no-borrowing rule. The nearby-parameter check now leaves out values the account refuses.
+
 ### 5. Agents, one at a time
 
 - Three role definitions. Each agent has only its engine tools and scratch Python, plus web search in real runs. None has file or shell access. The finder's instructions, tool server and launcher exist from milestone 2b.
