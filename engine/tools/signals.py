@@ -6,11 +6,12 @@ import io
 import numpy as np
 
 from ..ledger import AlreadyRegistered, LedgerError
-from ..lookahead import registration_bands, run_lookahead_test, test_bands
+from ..lookahead import registration_bands, run_lookahead_test, same_values, test_bands
 from ..measure import measure_signal, spearman
 from ..outcomes import BASELINE_NAMES, baseline_values, outcome_values, parse_outcome
-from ..runs import RunContext
-from .common import MAX_FREE_FORM, Inputs, Rejected, Reply, no_later, static_check
+from ..runner import RunnerError
+from ..runs import RunContext, UnseenUnavailable
+from .common import MAX_FREE_FORM, Inputs, Rejected, Reply, json_safe, no_later, static_check
 
 MAX_SOURCES = 20
 # the statuses of a signal card. New work is compared with the first two; a duplicate is left
@@ -164,6 +165,74 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
                  trials=counted, outcome=outcome, measurements=m, record=record)
 
 
+# ---------- the stretch a finder never sees ----------
+
+READ_LATER_DATA = "read_later_data"       # the rejection of a signal whose values change on a longer history
+READ_LATER_MESSAGE = (
+    "the signal's values on this run's data changed when the engine computed it on a longer history, so they depend "
+    "on data after the last bar this run can see. A value for a bar may use that bar and earlier bars only. No card "
+    "was written.")
+
+
+def unseen_note(bars: int) -> str:
+    """All a finder is told about the measurement on the bars it never sees."""
+    return (f"The engine measures every signal registered in this run on the {bars} bars after the last bar this run "
+            "can see, and records the result on the signal card for the strategy developer. The result is not "
+            "shown to you, here or in search_ledger.")
+
+
+def measure_unseen(ctx: RunContext, code: str, outcome: dict, values: np.ndarray) -> tuple[dict, dict]:
+    """The signal measured on the bars a finder run holds back: (the card's `unseen` block, what
+    the trial log records of it, which holds no measurement).
+
+    The code runs through the run's submitted-code runner on the store's data through
+    `unseen_through`, as the look-ahead test's full run does on the run's own data. Its values on
+    the run's own bars must be the same as `values` (the comparison the evaluator applies when
+    it recomputes signals on a longer history); if not, the signal read later data and
+    Rejected(read_later_data) is raised. The measurements are the standard set, on the bars
+    after the run's cap only, with signal values and outcomes from the longer history. When the
+    measurement cannot be made for any other reason, the block is {"unavailable": reason}."""
+    def unavailable(reason: str, **more) -> tuple[dict, dict]:
+        return {"unavailable": reason}, {"unavailable": reason, **more}
+
+    try:
+        data = ctx.unseen_data()
+    except UnseenUnavailable as e:
+        return unavailable(str(e))
+    except Exception as e:  # noqa: BLE001 - recorded, and the signal registered without it
+        return unavailable("the store's data after this run's cap could not be prepared", error=type(e).__name__)
+    try:
+        run = ctx.submitted.run("signal", code, data, tag=ctx.run_id)
+    except RunnerError:
+        return unavailable("the sandbox could not run the code on the longer history")
+    if not run.ok:
+        error = run.error or {}
+        return unavailable(f"the signal's code did not run to the end on the longer history "
+                           f"({str(error.get('type') or 'error')[:60]})", error=error)
+    longer = np.asarray(run.arrays["signal"], dtype=np.float64)
+    n = len(values)
+    same = same_values(values, longer[:n])
+    if not same.all():
+        differing = np.flatnonzero(~same)
+        raise Rejected(READ_LATER_DATA, READ_LATER_MESSAGE, outcome=outcome, code=code, record={
+            "read_later_data": {"bars_differing": int(len(differing)),
+                                "first_day_differing": ctx.market.label(int(differing[0]))}})
+    market = data.market()
+    try:
+        spec = parse_outcome(outcome, market.symbols, ctx.settings["max_horizon"])
+        labels = market.labels()[n:]
+        m = measure_signal(longer[n:], outcome_values(market, spec)[n:], baseline_values(market, spec)[n:],
+                           labels, market.calendar, spec.horizon, seed=ctx.settings["bootstrap_seed"],
+                           samples=ctx.settings["bootstrap_samples"])
+    except Exception as e:  # noqa: BLE001
+        return unavailable("the measurements could not be computed on the later bars", error=type(e).__name__)
+    # the new signal is not compared with registered ones there: that would mean recomputing each
+    # of them on the longer history, and it says nothing about whether this one holds up
+    m.pop("registered", None)
+    block = {"first_day": labels[0], "last_day": labels[-1], "bars": len(labels), "measurements": json_safe(m)}
+    return block, {"bars": len(labels), "measured": True}
+
+
 # ---------- register_signal ----------
 
 def _sources(args: dict) -> list[str]:
@@ -186,6 +255,13 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     card is written. Output: {"signal_id", "status", "duplicate_of", "most_similar" ({signal_id,
     title, rank_correlation} or null), "not_compared_with", "seen_through" (the run's cap),
     "trials_behind", "outcome", "measurements"}.
+
+    In a run that holds bars back (`unseen_through` in its record), the engine then runs the
+    code on the longer history through `unseen_through` (measure_unseen). If its values on the
+    run's own bars change there, the call is rejected with check `read_later_data` (counting one
+    trial) and no card is written. Otherwise the card gains `unseen`, the measurements on the
+    held-back bars, and the reply gains `unseen`: {"bars", "note"}, which says only that the
+    signal is measured there and how many bars that is.
 
     "status" is "duplicate" when the signal is too close to a registered one, else "registered".
     If some registered signals could not be recomputed for the comparison, their ids are in
@@ -227,6 +303,13 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     if not test.passed:
         raise Rejected("look_ahead", test.message, outcome=trial["outcome"], record=record, code=code)
     values = test.full.arrays["signal"]
+    unseen = None
+    if ctx.unseen_through is not None:
+        try:
+            unseen, record["unseen"] = measure_unseen(ctx, code, trial["outcome"], values)
+        except Rejected as r:
+            r.record = dict(record, **r.record)
+            raise
     have = np.isfinite(values)
     registered, not_compared = registered_values(ctx)
     most = None
@@ -251,6 +334,8 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
         "run": ctx.run_id, "role": ctx.role, "trial_id": trial_id, "ancestry": ancestry,
         "measurements": trial["measurements"], "free_form": trial.get("free_form") or {},
     }
+    if unseen is not None:
+        fields["unseen"] = unseen
     try:
         card = ctx.ledger.write_signal(fields, code)
     except AlreadyRegistered as e:
@@ -260,8 +345,12 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     if not duplicate:
         _cache(ctx, card["signal_id"], values)       # later tests in this run are compared with it
     behind = ctx.ledger.trials_behind_signal(card["signal_id"])
-    return Reply(result={"signal_id": card["signal_id"], "status": card["status"], "duplicate_of": card["duplicate_of"],
-                         "most_similar": most, "not_compared_with": not_compared, "seen_through": ctx.cap,
-                         "trials_behind": {"trial_ids": len(behind["trial_ids"]), "trials": behind["trials"]},
-                         "outcome": trial["outcome"], "measurements": trial["measurements"]},
-                 code=code, outcome=trial["outcome"], signal_id=card["signal_id"], record=record)
+    result = {"signal_id": card["signal_id"], "status": card["status"], "duplicate_of": card["duplicate_of"],
+              "most_similar": most, "not_compared_with": not_compared, "seen_through": ctx.cap,
+              "trials_behind": {"trial_ids": len(behind["trial_ids"]), "trials": behind["trials"]},
+              "outcome": trial["outcome"], "measurements": trial["measurements"]}
+    if unseen is not None:
+        # the fact and the length of the stretch, never what was measured there (nor whether it could be)
+        bars = ctx.settings["finder_unseen_bars"]
+        result["unseen"] = {"bars": bars, "note": unseen_note(bars)}
+    return Reply(result=result, code=code, outcome=trial["outcome"], signal_id=card["signal_id"], record=record)

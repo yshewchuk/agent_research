@@ -94,6 +94,16 @@ The two numbers of bands are `lookahead_bands` and `lookahead_bands_at_registrat
 
 A duplicate's card and reply carry `not_compared_with` too, when it applies. The engine never stores `registered` for a signal whose comparison was incomplete.
 
+## The unseen stretch
+
+Every number on a signal card is measured on the data the signal was chosen on. A signal picked as the best of thousands of meaningless candidates therefore looks as good on its card as a real one. To give the card one number a search cannot inflate, a finder can be kept from the last part of the development data: `finder_unseen_bars` in `config/research.yaml` (504 in the template; 0, or no such line, turns it off).
+
+- **The finder's data ends earlier.** A finder run's cap is the store's cap moved back by that many bars of the store's own calendar: day numbers in a disguised or noise store, the market-days calendar for the real store (a run does not start if they cannot be counted that way, or if fewer bars than that would be left to the finder). The run record keeps the finder's cap as `cap` and the store's as `unseen_through`. Every finder tool stops at the finder's cap. A developer run sees through the store's cap as before, and the evaluator's holdout is untouched.
+- **The engine measures the signal there at registration.** Once the denser look-ahead test has passed, `register_signal` runs the signal's code on the store's data through `unseen_through` (built like the run's own working copy, kept beside it and deleted with it). This counts no trial.
+- **Values must not change.** The values on the finder's own bars, computed on the longer history, must be the same as on the finder's data, by the comparison the look-ahead test and the evaluator use (both NaN, or equal to a relative tolerance of 1e-9). If not, the signal read later data: the registration is rejected with check `read_later_data`, no card is written, one trial is counted, and the trial log records how many bars changed. This check lets code learn one bit about the later data per attempt, since it can make itself fail depending on that data; every such rejection is in the trial log for the owner to count.
+- **The measurements.** The standard set above, on the bars after the finder's cap only, with signal values and outcomes from the longer history (so the last bars of the stretch have no outcome, as at any cap). The comparison with registered signals is not repeated there. The card gains `unseen`: `first_day`, `last_day`, `bars` and `measurements`. If the stretch cannot be measured for a reason that is not the signal's fault (the data cannot be read, the store was rebuilt since the run started, the sandbox did not start), or the code stops with an error on the longer history, the signal is registered anyway with `unseen: {"unavailable": reason}`. Nothing gates on the result: a signal that fades there is still registered.
+- **Who sees it.** The finder never does. `register_signal`'s reply says only that the signal is measured on a later stretch and how many bars it has, whether or not the measurement could be made, and the finder's `search_ledger` shows only that the measurements exist. A developer's `search_ledger` shows the whole `unseen` block on the card. A signal that fades or changes sign there was probably fitted to chance.
+
 ## Trial counting
 
 A `test_signal` call counts one trial plus one per value in its free-form result, and a result may hold at most 20 values. `explore` and `chart` count one each. Other tools count none when they succeed.
@@ -106,6 +116,7 @@ A call that does not succeed counts one trial if the code submitted in it ran on
 | The engine refused the code's output (`BadOutput`) | `error` | 1 |
 | The code hit the time, processor, memory or output limit, or the process crashed | `error` | 1 |
 | The look-ahead test failed, in `test_signal` or in `register_signal` | `rejected`, check `look_ahead` | 1 |
+| The signal's values changed on the longer history at registration | `rejected`, check `read_later_data` | 1 |
 | The free-form result held more than 20 values | `rejected`, check `free_form` | 1 |
 | The input was malformed, or named an unknown symbol, outcome or trial | `rejected`, check `input` or `trial` | 0 |
 | The static check refused the code | `rejected`, check `static` | 0 |

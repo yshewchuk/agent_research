@@ -119,7 +119,9 @@ TOOL_SPECS: dict[str, dict] = {
             "title or outcome contains that text. Send `id` to get one item's full card: for a signal what it "
             "predicts, the reason given, its measurements and the trials behind it; for a strategy its "
             "description, rationale, parameters and development results. Work this run may not see in full "
-            "shows only its title and status, with `hidden` saying why."),
+            "shows only its title and status, with `hidden` saying why. A signal's full card may also have "
+            "`unseen`: how it measured on a later stretch of data that its finder never saw. A strategy developer "
+            "is shown those measurements in full; a finder is shown only that they exist."),
         "schema": _object({"query": _text("Optional text to look for in titles and outcomes.", 100),
                            "id": _text("Optional id of one item, such as sig-0001, for its full card.", 40)}),
     },
@@ -234,7 +236,12 @@ TOOL_SPECS: dict[str, dict] = {
             "trials. The reply gives the `signal_id`, the number of trials behind the signal, and `status`: "
             "`registered`; `duplicate` when the signal's values are too close to one already registered, in "
             "which case `duplicate_of` names it; or `registered_unchecked` when some registered signals could "
-            "not be recomputed for the comparison, which `not_compared_with` then lists."),
+            "not be recomputed for the comparison, which `not_compared_with` then lists.\n\n"
+            "Your data may end before the strategy developer's. If it does, the engine then also runs the code on "
+            "the longer history. If the values on your own bars change there, the code used later data: the "
+            "registration is rejected with check `read_later_data`, which counts 1 trial. Otherwise the engine "
+            "measures the signal on that later stretch and records the result on the card; the reply's `unseen` "
+            "gives only the stretch's number of bars. You are never shown the result."),
         "schema": _object({
             "trial_id": _text("trial_id of a passing test_signal call of this run.", 120),
             "title": _text("One short line.", 120),
