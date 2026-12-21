@@ -123,7 +123,8 @@ class Trace(Page):
         file = self.ledger.path / path
         raw = file.read_bytes() if file.is_file() and file.resolve() == file else None
         matches = raw is not None and hashlib.sha256(raw).hexdigest() == sha
-        self.check(f"Code `ledger/{path}` matches {display(sha)}", matches)
+        label = "its filename" if path.startswith("code/") else display(sha)
+        self.check(f"Code `ledger/{path}` matches {label}", matches)
         return raw.decode("utf-8", errors="replace") if raw is not None else None
 
     def blob(self, sha):
@@ -160,7 +161,7 @@ class Trace(Page):
             total += count
             sha = trial.get("code_sha256")
             self.line(f"  - {trial['time']} · {trial['tool']} · {trial['status']} · "
-                      f"{count} trials · code SHA-256 {display(sha)}")
+                      f"trials counted {count} · code SHA-256 {display(sha)}")
             if sha is not None:
                 self.blob(sha)
             if tid == source:
@@ -215,11 +216,11 @@ class Trace(Page):
         for piece in review.get("evidence", []):
             source = piece["source"]
             lines = (self.sources.get(source) or "").splitlines()
-            part = piece["quote"].splitlines()
-            starts = piece["start_lines"]
-            matches = all(isinstance(n, int) and n >= 1 and lines[n-1:n-1+len(part)] == part for n in starts)
+            part = piece.get("quote", "").splitlines()
+            starts = piece.get("start_lines") or []
+            matches = all(type(n) is int and n >= 1 and lines[n - 1:n - 1 + len(part)] == part for n in starts)
             self.check(f"{source} lines {quote_lines(piece)}", starts and part and matches)
-            self.block(piece["quote"], "python")
+            self.block(piece.get("quote"), "python")
             self.field("Why", piece.get("why"))
 
     def release(self, ev, evaluation_commit):
@@ -259,14 +260,16 @@ class Trace(Page):
         self.line(" + ".join(parts) + f" = {developer + sum(signals.values())}. The gate uses at least one trial.\n")
         recorded = ((ev.get("subject") or {}).get("trials") or {}).get("total")
         gates = (ev.get("report") or {}).get("gates", [])
-        gate_counts = [c["numbers"]["trials"] for g in gates if g["name"] == "trial_adjustment"
-                       for c in g["checks"] if "trials" in c["numbers"]]
-        if recorded is None and not gate_counts:
+        adjustment = next((g for g in gates if g["name"] == "trial_adjustment"), None)
+        if recorded is None and adjustment is None:
             self.field("Evaluation trial count", None)
-        else:
-            counts = ([recorded] if recorded is not None else []) + gate_counts
-            self.check(f"Trial count {total} against {', '.join(map(str, counts))} in the evaluation",
-                       self.complete and all(total == n for n in counts))
+            return
+        if recorded is not None:
+            self.check(f"Trial count {total} against the evaluation's {recorded}", self.complete and total == recorded)
+        if adjustment is not None:
+            count = next((c["numbers"]["trials"] for c in adjustment.get("checks", [])
+                          if "trials" in c.get("numbers", {})), None)
+            self.check(f"Trial count {total} against the gate's {display(count)}", self.complete and total == count)
 
 
 def trace(inst: Instance, evaluation_id: str | None, strategy_id: str | None, number: str | None) -> int:
