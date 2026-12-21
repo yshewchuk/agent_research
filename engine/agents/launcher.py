@@ -515,7 +515,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         raise interrupted                       # Ctrl-C and the like: cleaned up, now pass it on
     if run_id is None:
         raise AgentError(f"the run could not be started: {detail}")
-    outcome = (f"{len(summary['evaluations'])} evaluation(s)" if role == "evaluator"
+    outcome = (f"{len(summary.get('evaluations', []))} evaluation(s)" if role == "evaluator"
                else f"{len(summary.get('signals_registered', []))} signal(s) registered")
     say(f"{run_id}: {summary['ended']}" + (f" ({summary['detail']})" if summary["detail"] else "")
         + f"; {summary.get('tool_calls', {}).get('total', 0)} tool calls, {summary.get('trials', 0)} trials, "

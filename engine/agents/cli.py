@@ -1,4 +1,4 @@
-"""The agent commands of the `research` command line: tool-server, agent run, agent score, agent trial."""
+"""The agent commands of the `research` command line, including synthetic controls and trials."""
 from __future__ import annotations
 
 import argparse
@@ -51,10 +51,13 @@ def add_parsers(sub, add_instance) -> None:
     t.add_argument("--role", default="finder", choices=list(ROLES))
     t.add_argument("--store", required=True, choices=STORES)
     t.add_argument("--out", required=True, metavar="DIR", help="output folder, outside the repository and the instance")
-    t.add_argument("--assignment", default="finder_open.md", metavar="FILE")
+    t.add_argument("--assignment", metavar="FILE",
+                   help="default: the role's open assignment, or evaluator_one.md with --each-strategy")
+    t.add_argument("--each-strategy", action="store_true", help="give each pending strategy its own evaluator")
+    t.add_argument("--allow-holdout", action="store_true", help="allow holdout release in evaluator trial copies only")
     t.add_argument("--variants", metavar="LIST", help="method paragraphs to use, one per run in turn, e.g. a,b,c")
     t.add_argument("--runs", type=int, metavar="N", help="number of runs (default: one per variant, or 1)")
-    t.add_argument("--answers", metavar="FILE", help="score the runs against these known relationships")
+    t.add_argument("--answers", metavar="FILE", help="score against finder relationships or evaluator control answers")
     t.add_argument("--parallel", type=int, metavar="K", help="agents at once (default: parallel in config/agents.yaml)")
     t.add_argument("--model", metavar="M")
     t.add_argument("--max-turns", type=int, metavar="N")
@@ -148,7 +151,8 @@ def cmd_agent_trial(args) -> int:
         with terminate_as_interrupt():
             manifest = run_trial(source, args.out, args.store, args.assignment, args.role, variants, args.runs,
                                  args.answers, args.parallel, args.model, args.max_turns, args.instances_dir,
-                                 args.keep, say, args.seed_ledger)
+                                 args.keep, say, args.seed_ledger, each_strategy=args.each_strategy,
+                                 allow_holdout=args.allow_holdout)
     except KeyboardInterrupt:
         print(f"interrupted: the agents were stopped and their runs ended; see {args.out}/{MANIFEST}", file=sys.stderr)
         return 130
