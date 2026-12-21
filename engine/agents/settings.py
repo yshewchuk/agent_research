@@ -13,7 +13,7 @@ from ..instance import REPO_ROOT, TEMPLATES
 from . import AgentError
 
 PLACEHOLDER = "REPLACE_WITH"
-MODEL_KEYS = {"finder": "signal_finder", "developer": "strategy_developer"}         # role -> key under `models` in config/budgets.yaml
+MODEL_KEYS = {"finder": "signal_finder", "developer": "strategy_developer", "evaluator": "strategy_evaluator"}
 AUTH_MODES = ("login", "api_key")
 DEFAULT_WORK_DIR = "/var/tmp/agent-work"
 

@@ -255,4 +255,7 @@ def call(inst, run_id: str, name: str, args, tools: dict[str, Callable[[RunConte
         doc["error"] = reply.error
     totals = ctx.ledger.run_totals(run_id)
     doc["run_totals"] = {"calls": totals["calls"], "trials": totals["trials"]}
+    if ctx.role == "evaluator":
+        from .review import public_reply
+        return public_reply(ctx, doc)
     return doc

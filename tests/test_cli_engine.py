@@ -136,7 +136,7 @@ def test_run_start_reports_a_missing_store_and_a_bad_role(instance, capsys):
     assert main(["run", "start", "--instance", instance, "--role", "finder", "--store", "noise"]) == 2
     assert "store.json" in capsys.readouterr().err
     with pytest.raises(SystemExit):
-        main(["run", "start", "--instance", instance, "--role", "evaluator", "--store", "disguised"])
+        main(["run", "start", "--instance", instance, "--role", "unknown", "--store", "disguised"])
     assert main(["run", "end", "--instance", instance, "run-19990101T000000Z-ffffff"]) == 2
     assert "no such run" in capsys.readouterr().err
     assert Ledger(Instance(instance).ledger_dir).runs() == []

@@ -144,6 +144,14 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
     """
     Inputs(args).check()
     market = ctx.market
+    if ctx.role == "evaluator":
+        view = _developer_universe(ctx)
+        view["interface"].pop("explore_and_chart")
+        view["gates"] = ("The six gates run in order with fixed thresholds. They check account fit, audit, "
+                         "stress, trial adjustment, evidence and finally the one-time holdout. "
+                         "Only the owner's settings can permit a holdout release.")
+        view["counting"] = "Every evaluator call is logged and counts zero trials."
+        return Reply(result=view)
     if ctx.role == "developer":
         return Reply(result=_developer_universe(ctx))
     symbols = _symbols(ctx, tradeable_symbols(ctx))

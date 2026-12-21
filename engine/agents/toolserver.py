@@ -55,13 +55,14 @@ from ..outcomes import OUTCOME_KINDS
 from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT, RunnerConfig
 from ..tools import MAX_FREE_FORM, call_tool
 from ..tools.common import json_safe, submitted_code
+from ..tools.review import CATEGORIES
 from . import ROLE_TOOLS, SERVER_NAME, AgentError
 from .settings import Budget, load_budget
 
 log = logging.getLogger("research.toolserver")
 
 # refused once the budget is used up
-SPENDING_TOOLS = ("explore", "chart", "test_signal", "check_constraints", "run_research_backtest")
+SPENDING_TOOLS = ("explore", "chart", "test_signal", "check_constraints", "run_research_backtest", "evaluate")
 ENGINE_FAILURES = ("EngineError", "RunnerError")          # error types whose text is the engine's, not the code's
 MAX_PARALLEL_CALLS = 4
 HIDDEN = "[hidden]"
@@ -70,6 +71,8 @@ ENGINE_FAILURE_MESSAGE = ("The engine could not carry out this call. The fault i
                           "what you sent. Try the call once more; if it fails again, work without it and say so "
                           "in your final report.")
 BUDGET_MESSAGES = {
+    "evaluator": ("This run's budget is used up ({what}). No more evaluations can start. "
+                  "Report which submissions remain unfinished."),
     "finder": ("This run's budget is used up ({what}), so explore, chart and test_signal no longer run. "
                "Finish now: register what held up with register_signal, or report that nothing did with "
                "report_nothing_found, and then write your final report."),
@@ -338,8 +341,49 @@ TOOL_SPECS.update({
 })
 
 
+_STRATEGY_ID = _text("The submitted strategy id.", 40)
+TOOL_SPECS.update({
+    "list_submissions": {
+        "description": "List the submissions awaiting a verdict in this assignment, oldest first. "
+                       "Earlier evaluations show only verdict and failure category.",
+        "schema": _object({}),
+    },
+    "read_submission": {
+        "description": "Read the frozen code, parameters, description, rationale, trial counts and the code "
+                       "and claims of every signal it uses. No backtest results are included.",
+        "schema": _object({"strategy_id": _STRATEGY_ID}, ("strategy_id",)),
+    },
+    "review_code": {
+        "description": "Record or replace a finding before evaluate. Reject only with a category and evidence. "
+                       "For each quote give the source (strategy or a signal id), exact whole lines including "
+                       "indentation, and why they matter. For clean, omit category and record any doubts in notes.",
+        "schema": _object({
+            "strategy_id": _STRATEGY_ID,
+            "finding": {"type": "string", "enum": ["clean", "reject"]},
+            "category": {"type": "string", "enum": list(CATEGORIES)},
+            "evidence": {"type": "array", "maxItems": 10, "items": _object({
+                "source": _text("strategy or a signal id.", 40),
+                "quote": _text("One or more consecutive lines of code.", 4000),
+                "why": _text("Explain what the quoted code does and why it matters.", 1000),
+            }, ("source", "quote", "why"))},
+            "notes": _text("Additional observations or doubts.", 4000),
+        }, ("strategy_id", "finding")),
+    },
+    "evaluate": {
+        "description": "After review_code, call once per strategy. A rejection stops here. A clean finding runs "
+                       "the fixed gates. Only the owner's settings can allow the one-time holdout. Returns the "
+                       "verdict, failure category and the report of the gates reached. Counts zero trials.",
+        "schema": _object({"strategy_id": _STRATEGY_ID}, ("strategy_id",)),
+    },
+    "nothing_to_evaluate": {
+        "description": "Close an empty assignment after list_submissions finds nothing awaiting review.",
+        "schema": _object({}),
+    },
+})
+
 # where a role is told something different about a tool it shares with another role
 ROLE_DESCRIPTIONS: dict[tuple[str, str], str] = {
+    ("evaluator", "list_universe"): "Read the account rules, costs, strategy interface and six fixed gates.",
     ("developer", "list_universe"): (
         "Describes what this run can work with. Call it first; it takes no input and costs no trials.\n\n"
         "It returns: whether the data is real or disguised, and what that means; the symbols, each with its first "
@@ -489,7 +533,7 @@ class ToolSession:
             left = self.remaining()
             if left["calls_left"] - self._in_flight <= 0:
                 return "tool calls"
-            if left["trials_left"] - self._in_flight <= 0:
+            if self.role != "evaluator" and left["trials_left"] - self._in_flight <= 0:
                 return "trials"
             self._in_flight += 1
             return None

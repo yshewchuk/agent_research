@@ -6,6 +6,9 @@
 # seen-through day to this day. Not a threshold: `research evaluate` reads it.
 holdout_last_day:
 
+# Only an owner may opt in. Even then the first five gates must pass before release.
+agent_may_release_holdout: false
+
 bars_per_year: 252
 
 edge:

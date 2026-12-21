@@ -1,0 +1,154 @@
+"""Only an evidenced code review can stop a submission before the fixed gates."""
+import json
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+from engine import evaluation
+from engine.agents.toolserver import ToolSession
+from engine.config import ConfigError
+from engine.ledger import Ledger
+from engine.runs import start_run
+from engine.storage import open_storage
+from engine.tools import ROLE_TOOLS, ToolError, call_tool
+from engine.tools.strategies import code_checksum
+from tests.agentkit import make_instance, set_budget
+from tests.stores import set_config
+from tests.test_toolserver import with_client
+
+SIGNAL = 'def signal(data):\n    return data.series("AAA")\n'
+CODE = """PARAMS = {"size": 0.5}
+SIGNALS = ["sig-0001"]
+def decide(data, state, params):
+    if state.signal("sig-0001").iloc[-1] > 0:
+        return {"AAA": params["size"]}
+    return {}
+"""
+EVIDENCE = {"source": "signal", "quote": '    return data.series("AAA")', "why": "This reads a price level."}
+REJECT = {"finding": "reject", "category": "description", "evidence": [dict(EVIDENCE, source="sig-0001")],
+          "notes": "private doubts"}
+
+
+def submit(ledger, store="disguised", seen=5019, code=CODE):
+    params, signals = {"size": 0.5}, ["sig-0001"]
+    spec = dict(status="submitted", title="Flow", description="Follow demand", rationale="Momentum",
+                params=params, signals=signals, store=store, seen_through=seen, run=None,
+                checksum=code_checksum(code, params, signals), development={"hidden_backtest": "never shown"})
+    return ledger.write_strategy(spec, code)[0]["strategy_id"]
+
+
+@pytest.fixture
+def inst(tmp_path):
+    inst = make_instance(tmp_path / "inst", n=40, cap_bars=20)
+    ledger = Ledger(inst.ledger_dir)
+    ledger.write_signal(dict(store="disguised", seen_through=5019, title="Activity", predicts="Activity tomorrow",
+                             reason="Demand persists", status="registered"), SIGNAL)
+    submit(ledger)
+    return inst
+
+
+def start(inst, role="evaluator"):
+    return start_run(inst, open_storage(inst), role, "disguised")["id"]
+
+
+def test_offered_tools_and_role_isolation(inst):
+    expected = ["list_universe", "list_submissions", "read_submission", "review_code", "evaluate",
+                "nothing_to_evaluate"]
+    rid = start(inst)
+
+    async def offered(client):
+        return [t.name for t in (await client.list_tools()).tools]
+
+    assert with_client(inst, rid, offered) == expected
+    for role in ("developer", "finder"):
+        other = start(inst, role)
+        for run, denied in ((rid, set(ROLE_TOOLS[role]) - set(expected)), (other, expected[1:])):
+            for name in denied:
+                with pytest.raises(ToolError):
+                    call_tool(inst, run, name)
+                assert ToolSession(inst, run).call(name, {}).failed
+
+
+def test_queue_scope_earlier_verdict_and_submission_fields(inst):
+    ledger = Ledger(inst.ledger_dir)
+    foreign = submit(ledger, "noise")
+    future = submit(ledger, seen=5020)
+    decided = submit(ledger, code=CODE + "# earlier\n")
+    last = submit(ledger, code=CODE + "# next\n")
+    for sid, verdict in (("str-0001", "holdout_not_released"), (decided, "rejected")):
+        ledger.write_evaluation(dict(strategy_id=sid, verdict=verdict, failure_category=None,
+                                     report={"secret_gate_results": 12}))
+    run = start(inst)
+    rows = call_tool(inst, run, "list_submissions")["result"]["submissions"]
+    assert [s["strategy_id"] for s in rows] == ["str-0001", last]
+    assert rows[0]["evaluations"] == [{"verdict": "holdout_not_released", "failure_category": None}]
+    universe = call_tool(inst, run, "list_universe")["result"]
+    assert "fixed" in universe["gates"] and "strategy" in universe["interface"]
+    assert universe["account"]["benchmark_fund"] == "AAA"
+    item = call_tool(inst, run, "read_submission", {"strategy_id": "str-0001"})["result"]
+    assert item["code"] == CODE and item["params"] == {"size": 0.5}
+    assert item["signals"] == [dict(signal_id="sig-0001", code=SIGNAL, predicts="Activity tomorrow",
+                                    reason="Demand persists")]
+    assert item["trials_behind"]["total"] == 1
+    assert not {"development", "report", "measurements", "holdout"} & set(item)
+    assert "hidden_backtest" not in json.dumps(item)
+    for sid in (foreign, future, decided, "str-9999", "../../etc"):
+        for tool in ("read_submission", "review_code", "evaluate"):
+            args = {"strategy_id": sid}
+            if tool == "review_code":
+                args.update(finding="clean")
+            assert call_tool(inst, run, tool, args)["status"] == "rejected"
+    assert not ledger.read_run(run)["reviews"] and not ledger.read_run(run)["evaluations_started"]
+    assert len(ledger.evaluations()) == 2 and not ledger.holdout_releases()
+
+
+def test_review_must_quote_whole_lines_and_reject_stops_before_loading(inst, monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("a rejection must not run the gates or load the store")
+
+    monkeypatch.setattr(evaluation, "_load", forbidden)
+    monkeypatch.setattr(evaluation, "evaluate", forbidden)
+    set_config(inst, "evaluation", agent_may_release_holdout=True)
+    run = start(inst)
+    ledger = Ledger(inst.ledger_dir)
+    sid = {"strategy_id": "str-0001"}
+    assert call_tool(inst, run, "evaluate", sid)["rejection"]["check"] == "review"
+    assert call_tool(inst, run, "nothing_to_evaluate")["status"] == "rejected"
+    for change in ({"category": "invalid"}, {"evidence": []}, {"evidence": [EVIDENCE]},
+                   {"evidence": [dict(EVIDENCE, source="sig-0001", quote="data.series")]},
+                   {"evidence": [dict(EVIDENCE, source="strategy", quote="    return {}", why=" ")]}):
+        assert call_tool(inst, run, "review_code", {**sid, **REJECT, **change})["status"] == "rejected"
+    assert call_tool(inst, run, "review_code", dict(sid, finding="clean"))["status"] == "ok"
+    assert call_tool(inst, run, "review_code", dict(sid, **REJECT))["status"] == "ok"
+    assert call_tool(inst, run, "evaluate", dict(sid, release=True))["status"] == "rejected"
+    with ThreadPoolExecutor(2) as pool:
+        replies = list(pool.map(lambda _: call_tool(inst, run, "evaluate", sid), range(2)))
+    ok, refused = sorted(replies, key=lambda r: r["status"])
+    assert ok["result"]["failure_category"] == "code_review" and ok["result"]["report"]["gates"] == []
+    assert refused["rejection"]["check"] == "evaluated"
+    assert call_tool(inst, run, "review_code", dict(sid, finding="clean"))["status"] == "rejected"
+    record, = ledger.evaluations()
+    assert record["verdict"] == "rejected" and record["review"]["evidence"][0]["start_lines"] == [2]
+    assert ledger.read_run(run)["assignment_closed"]["by"] == "evaluate"
+    assert ledger.holdout_releases() == []
+    assert ledger.run_totals(run)["trials"] == 0 and all(t["trials"] == 0 for t in ledger.trials(run))
+    developer = start(inst, "developer")
+    view = call_tool(inst, developer, "search_ledger", {"id": "str-0001"})["result"]["item"]
+    assert view["evaluations"] == [{"evaluation_id": record["evaluation_id"], "verdict": "rejected",
+                                    "failure_category": "code_review"}]
+    assert "private doubts" not in json.dumps(view) and EVIDENCE["why"] not in json.dumps(view)
+    empty = start(inst)
+    assert call_tool(inst, empty, "nothing_to_evaluate")["status"] == "ok"
+    assert ledger.read_run(empty)["assignment_closed"]["by"] == "nothing_to_evaluate"
+
+
+def test_evaluator_budget_and_setting_are_enforced(inst):
+    set_budget(inst, max_tool_calls=1)
+    server = ToolSession(inst, start(inst))
+    args = {"strategy_id": "str-0001"}
+    assert server.call("review_code", dict(args, finding="clean")).document["status"] == "ok"
+    assert server.call("evaluate", args).document["rejection"]["check"] == "budget"
+    assert server.remaining()["trials_left"] == server.budget.max_trials
+    set_config(inst, "evaluation", agent_may_release_holdout="false")
+    with pytest.raises(ConfigError, match="agent_may_release_holdout"):
+        evaluation.evaluation_config(inst)

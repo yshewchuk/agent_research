@@ -11,7 +11,7 @@ from engine.instance import TEMPLATES
 
 
 # Keys of evaluation.yaml that the wiring (engine/evaluation.py) reads, not the gates.
-NOT_THRESHOLDS = ("holdout_last_day",)
+NOT_THRESHOLDS = ("holdout_last_day", "agent_may_release_holdout")
 
 
 @lru_cache(maxsize=1)

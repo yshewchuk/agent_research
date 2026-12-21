@@ -1,4 +1,4 @@
-"""The tools of the research roles: the signal finder's and the strategy developer's.
+"""The tools of the finder, developer and evaluator.
 
 Each tool is a function of an open run and a JSON object, and gives back one JSON document:
 
@@ -12,6 +12,7 @@ The same call is available as `research tool NAME --run RUN --json TEXT`.
 """
 from __future__ import annotations
 
+from . import review
 from .common import MAX_FREE_FORM, Rejected, Reply, ToolError, call
 from .exploring import chart as _chart
 from .exploring import explore as _explore
@@ -37,6 +38,11 @@ TOOLS = {
     "run_research_backtest": _run_research_backtest,
     "submit_strategy": _submit_strategy,
     "decline": _decline,
+    "list_submissions": review.list_submissions,
+    "read_submission": review.read_submission,
+    "review_code": review.review_code,
+    "evaluate": review.evaluate,
+    "nothing_to_evaluate": review.nothing_to_evaluate,
 }
 TOOL_NAMES = tuple(TOOLS)
 
@@ -46,6 +52,8 @@ ROLE_TOOLS: dict[str, tuple[str, ...]] = {
                "report_nothing_found"),
     "developer": ("list_universe", "search_ledger", "explore", "chart", "check_constraints",
                   "run_research_backtest", "submit_strategy", "decline"),
+    "evaluator": ("list_universe", "list_submissions", "read_submission", "review_code", "evaluate",
+                  "nothing_to_evaluate"),
 }
 
 

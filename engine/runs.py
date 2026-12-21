@@ -46,7 +46,7 @@ from .storage import Storage
 from .util import parse_date
 from .workingcopy import DEFAULT_DATASETS, STORE_ROOTS, build_working_copy
 
-ROLES = ("finder", "developer")
+ROLES = ("finder", "developer", "evaluator")
 MAX_ASSIGNMENT_BYTES = 100_000
 REGISTERED_DIR = "_registered"     # inside the working copy: recomputed values of registered signals
 MAX_LOOKAHEAD_BANDS = 200          # each band is one more run of the submitted code
@@ -228,12 +228,13 @@ def new_run_id() -> str:
     return f"run-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}"
 
 
-def start_run(inst: Instance, storage: Storage, role: str, store: str, assignment_file: str | Path | None = None) -> dict:
+def start_run(inst: Instance, storage: Storage, role: str, store: str, assignment_file: str | Path | None = None,
+              *, strategy_id: str | None = None) -> dict:
     if role not in ROLES:
         raise RunError(f"role must be one of: {', '.join(ROLES)}")
     cap, day_range = store_cap(inst, storage, store)
     frozen = measured_with(inst)             # checks config/research.yaml before anything is built
-    if role == "developer":
+    if role in ("developer", "evaluator"):
         from .simconfig import simulator_settings
         frozen["simulator"] = simulator_settings(inst)      # the account a developer's strategies are run in
     assignment = None
@@ -249,6 +250,15 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
             raise RunError(f"cannot read the assignment file {f}: it is not UTF-8 text") from None
         assignment = {"file": f.name, "sha256": hashlib.sha256(text.encode()).hexdigest(), "text": text}
     ledger = Ledger(inst.ledger_dir)
+    if strategy_id is not None and role != "evaluator":
+        raise RunError("a strategy assignment is only for the evaluator")
+    if role == "evaluator":
+        from .evaluation import awaiting
+        targets = [s["strategy_id"] for s in awaiting(ledger, store, _cap_text(cap))]
+        if strategy_id is not None:
+            if strategy_id not in targets:
+                raise RunError("that strategy is not awaiting a verdict in this store at this cap")
+            targets = [strategy_id]
     # the real store may hold more funds than this instance works with (those downloaded for the
     # calibration stores); a run sees the instance's own universe. A disguised store was built
     # from its instance's universe already, under made-up names.
@@ -265,6 +275,8 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
             "assignment": assignment, "assignment_closed": None, "working_copy": wc.path.name,
             "rows": wc.rows, "engine_version": __version__, "measured_with": frozen,
         }
+        if role == "evaluator":
+            record.update(submissions=targets, reviews={}, evaluations_started=[])
         ledger.write_run(record, f"run {record['id']}: started ({role}, {store})")
     except BaseException:
         Cache.remove(wc.path)
