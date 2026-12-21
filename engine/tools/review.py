@@ -206,7 +206,12 @@ def public_reply(ctx, doc):
         if isinstance(value, dict):
             result = {}
             for k, v in value.items():
-                if doc["tool"] == "read_submission" and doc["status"] == "ok" and k == "code" and isinstance(v, str):
+                # Both the field name and the id must survive a hidden string
+                # such as "str". Only ids issued to this run are exempt.
+                if (doc["status"] == "ok" and k == "strategy_id" and isinstance(v, str)
+                        and re.fullmatch(r"str-[0-9]{4,}", v) and v in ctx.record["submissions"]):
+                    result[k] = v
+                elif doc["tool"] == "read_submission" and doc["status"] == "ok" and k == "code" and isinstance(v, str):
                     result[k] = v
                 elif report and k in ("error", "detail") and v:
                     result[k] = HIDDEN

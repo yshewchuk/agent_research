@@ -102,6 +102,20 @@ def test_offered_tools_and_role_isolation(inst):
                 assert ToolSession(inst, run).call(name, {}).failed
 
 
+def test_a_hidden_storage_label_cannot_change_an_assigned_strategy_id(inst):
+    set_config(inst, "storage", s3={"lake_folder": "str"})
+    sid = submit(Ledger(inst.ledger_dir), code=CODE + "# another\n", title="str allocation")
+    rid = start(inst)
+    server = ToolSession(inst, rid)
+    for reply in (call_tool(inst, rid, "list_submissions"), server.call("list_submissions", {}).document):
+        row = reply["result"]["submissions"][-1]
+        assert row["strategy_id"] == sid and row["title"] == "[hidden] allocation"
+    item = server.call("read_submission", {"strategy_id": sid}).document["result"]
+    assert item["strategy_id"] == sid and item["title"] == "[hidden] allocation"
+    review = server.call("review_code", {"strategy_id": sid, "finding": "clean"})
+    assert review.document["result"]["strategy_id"] == sid
+
+
 def test_queue_scope_earlier_verdict_and_submission_fields(inst):
     ledger = Ledger(inst.ledger_dir)
     foreign = submit(ledger, "noise")
