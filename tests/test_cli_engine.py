@@ -43,7 +43,8 @@ def test_init_copies_the_runner_and_research_settings(instance):
                                             "bootstrap_seed": 20240229, "lookahead_bands": 5,
                                             "lookahead_bands_at_registration": 16, "walk_forward_train_bars": 756,
                                             "walk_forward_test_bars": 252, "walk_forward_gap": 5,
-                                            "max_strategies_per_signal": None}
+                                            "max_strategies_per_signal": None,
+                                            "finder_unseen_bars": 0}     # init copies 504; write_store sets 0
 
 
 @needs_sandbox

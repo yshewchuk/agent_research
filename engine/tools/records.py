@@ -8,6 +8,19 @@ from .common import Inputs, Rejected, Reply, no_later
 VISIBILITY_RULE = ("Titles, outcomes and statuses of all past work in this store are shown. Measurements and "
                    "details are shown only for work whose seen-through date is no later than this run's cap.")
 HIDDEN = "seen through a later date than this run's cap"
+UNSEEN_NOTE = ("measured by the engine on a later stretch of data that the finder who registered it never saw; "
+               "the result is shown to strategy developers only")
+
+
+def _unseen(ctx: RunContext, card: dict) -> dict | None:
+    """A card's measurements on the bars its finder never saw: in full for a developer whose cap
+    reaches them, and otherwise only the fact that they exist, so that no finder can select on them."""
+    block = card.get("unseen")
+    if not isinstance(block, dict):
+        return None
+    if ctx.role == "developer" and ("unavailable" in block or no_later(block.get("last_day"), ctx.cap)):
+        return block
+    return {"note": UNSEEN_NOTE}
 
 
 def _signal_headline(card: dict) -> dict | None:
@@ -95,6 +108,8 @@ def _full(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
         item.update(predicts=rec.get("predicts"), reason=rec.get("reason"), sources=rec.get("sources"),
                     notes=rec.get("notes"), trials_behind=behind["trials"], measurements=rec.get("measurements"),
                     free_form=rec.get("free_form"))
+        if "unseen" in rec:
+            item["unseen"] = _unseen(ctx, rec)
     elif kind == "nothing_found":
         item.update(reasons=rec.get("reasons"), tried=rec.get("tried"), trials=rec.get("trials"))
     elif kind == "strategy":
@@ -118,7 +133,9 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
     submitted strategy and decline: its id, title, status, the outcome or the signals used, and
     a few headline numbers; a strategy also lists its evaluations, each with only its verdict and
     failure category. With `id`: {"cap", "rule", "item"}, that item's full card. Work seen through a later date than the run's cap
-    shows only its id, kind, title, outcome and status, and "hidden" says why.
+    shows only its id, kind, title, outcome and status, and "hidden" says why. A signal's full
+    card may hold `unseen`, its measurements on bars its finder never saw: in full for a
+    developer, and for anyone else only a note that they exist.
     """
     inp = Inputs(args, "query", "id")
     query = (inp.text("query", 100, required=False) or "").lower()

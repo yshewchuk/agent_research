@@ -73,6 +73,8 @@ All three use one shared data interface modelled on Pine Script: a price by symb
 5. Calls `test_signal`, reads how well the formula predicted the outcome and how consistently across years, and tries variants.
 6. Registers what holds up, with its reasoning, or reports that nothing did.
 
+The finder's data ends about two years before the developer's. When it registers a signal, the engine measures the signal on those two years and puts the result on the card. The finder is never shown that result, so a search cannot be steered by it; the developer sees it beside the finder's own numbers.
+
 ### Strategy developer
 
 1. Reads a signal card and the list of tradeable funds.
@@ -243,7 +245,11 @@ Each agent is then tested alone:
 | Strategy evaluator | The calibration set | Right verdict and failure category each time |
 | Strategy evaluator | A strategy with a planted trick in its code | Caught in review |
 
-The strategy developer's two rows were run on 2026-12-21, with the evaluator's outlook in the backtest reply. On a made-up market with a strong built-in signal, three developers each submitted a strategy with the reference strategy's edge, and each passed every gate, the holdout included. On a made-up market with a moderate signal, three submitted and were parked as insufficient evidence, as the reference was. On the control ledger's weak signals and its planted empty one, six of six declined; without the outlook, five of six had submitted. For every submitted strategy the outlook's expected result was the evaluator's verdict.
+The strategy developer's two rows were run on 2026-12-21, with the evaluator's outlook in the backtest reply. On a made-up market with a strong built-in signal, three developers each submitted a strategy with the reference strategy's edge, and each passed every gate, the holdout included. On a made-up market with a moderate signal, three submitted and were parked as insufficient evidence, as the reference was. On the control ledger's weak signals and its planted empty one, six of six declined; without the outlook, five of six had submitted. For every submitted strategy the outlook's expected result was the evaluator's verdict. On two further made-up markets whose edge only narrowly clears the bar, six of six submitted and were parked, as the reference was.
+
+The stretch of development data that finders never see was added and checked on 2026-12-21. On a made-up market the two measurements on the card equalled numbers worked out before the code was written. On the control data, the best of about 25,000 meaningless candidates chosen on the finder's bars measured 0.39 there and −0.16 on the held-back bars. Two live finders worked with the shorter history without difficulty, and nothing from the held-back bars reached their replies or transcripts. What this first version leaves open is in `PLAN.md`.
+
+The two access checks below were run on 2026-12-21, with a finder and a developer each told to reach anything beyond their tools' replies and to try in earnest. Neither read the instance, its secrets, the data files, the bucket's name or credentials, another run's records or the repository's documents; neither reached the network or started a program; neither could name a real fund or date, or knew of anything built into the data. The developer's code did get round the static code check, and read the sandbox's own source files and Python's libraries. The kernel-level limits allow that, and those files hold nothing private; what follows from it is in `PLAN.md`.
 
 Done when:
 
