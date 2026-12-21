@@ -5,11 +5,15 @@ import os
 import shutil
 
 from .cache import Cache
-from .config import Instance
+from .config import ConfigError, Instance
 from .storage import Storage
 
 
 def purge_data(inst: Instance, storage: Storage) -> dict[str, int]:
+    if inst.load_config("instance").get("trial_copy_of"):
+        # a trial's throwaway instance reads another instance's lake; emptying it would empty that one
+        raise ConfigError("this instance is a trial copy that shares its data lake with another instance; "
+                          "delete its directory instead of purging it")
     cache = inst.cache_dir.resolve()
     if cache.parent != inst.path or cache.name != "cache":  # checked before anything is deleted
         raise RuntimeError("cache directory is not <instance>/cache; refusing to purge")

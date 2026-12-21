@@ -1,0 +1,527 @@
+"""The tool server: one run's tools, offered to an agent over MCP on stdin and stdout.
+
+    research tool-server --run RUN --instance DIR
+    python -m engine.agents.toolserver --run RUN --instance DIR
+
+The run and the instance are fixed when the server starts, and the role is read from the run's
+record. The server offers the tools of that role and nothing else, and no tool input can name
+another run, role, store or instance: the inputs have no such field, and the engine refuses
+fields it does not know.
+
+Every call goes to `engine.tools.call_tool`, which runs the tool and writes the call to the
+run's trial log. The reply is that call's one JSON document as text, with two changes:
+
+- anything that would tell the agent where it is has been removed: the chart's file path (the
+  picture is attached as an image instead), the engine's own failure messages, and any
+  occurrence of the instance's, the repository's or the runner's paths;
+- `budget` says how many tool calls and trials the run has left.
+
+The budget is enforced here and not left to the agent. `per_run.max_tool_calls` and
+`per_run.max_trials` come from the instance's config/budgets.yaml, and what has been used
+comes from the ledger, so restarting the server does not reset anything. Once either is used
+up, the tools that spend trials (explore, chart, test_signal) are rejected with check
+`budget`; the tools that close a run or only read still answer. A rejected call is written to
+the trial log like any other.
+
+Standard output carries the protocol and nothing else. Everything the server has to say for
+itself goes to standard error.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import contextlib
+import json
+import logging
+import re
+import sys
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+
+import anyio
+import anyio.to_thread
+import mcp_types as types
+import yaml
+from mcp.server.lowlevel.server import Server
+from mcp.server.stdio import stdio_server
+
+from .. import __version__
+from ..config import Instance
+from ..instance import REPO_ROOT
+from ..ledger import Ledger
+from ..outcomes import OUTCOME_KINDS
+from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT, RunnerConfig
+from ..tools import MAX_FREE_FORM, call_tool
+from ..tools.common import json_safe, submitted_code
+from . import ROLE_TOOLS, SERVER_NAME, AgentError
+from .settings import Budget, load_budget
+
+log = logging.getLogger("research.toolserver")
+
+SPENDING_TOOLS = ("explore", "chart", "test_signal")     # refused once the budget is used up
+ENGINE_FAILURES = ("EngineError", "RunnerError")          # error types whose text is the engine's, not the code's
+MAX_PARALLEL_CALLS = 4
+HIDDEN = "[hidden]"
+
+ENGINE_FAILURE_MESSAGE = ("The engine could not carry out this call. The fault is on the engine's side, not in "
+                          "what you sent. Try the call once more; if it fails again, work without it and say so "
+                          "in your final report.")
+BUDGET_MESSAGE = ("This run's budget is used up ({what}), so explore, chart and test_signal no longer run. "
+                  "Finish now: register what held up with register_signal, or report that nothing did with "
+                  "report_nothing_found, and then write your final report.")
+
+
+# ---------- what the agent is told about each tool ----------
+
+def _object(properties: dict, required: tuple[str, ...] = ()) -> dict:
+    return {"type": "object", "properties": properties, "required": list(required), "additionalProperties": False}
+
+
+def _text(description: str, limit: int) -> dict:
+    """A text field with the engine's limit on its length. The engine is what enforces the limit;
+    a test keeps the numbers written here equal to the engine's."""
+    return {"type": "string", "maxLength": limit, "description": f"{description} At most {limit} characters."}
+
+
+_CODE_NOTE = ("The code receives `data` and the indicator library `ta`, with `np`, `pd` and `math` already "
+              "there; list_universe says exactly what each offers and what is not allowed. Nothing else is "
+              "installed, so the few pandas methods that need another library fail: for the rank correlation "
+              "of two Series, write `a.rank().corr(b.rank())`, not `a.corr(b, method='spearman')`.")
+
+TOOL_SPECS: dict[str, dict] = {
+    "list_universe": {
+        "description": (
+            "Describes what this run can work with. Call it first; it takes no input and costs no trials.\n\n"
+            "It returns: whether the data is real or disguised, and what that means; the symbols, each with its "
+            "first and last day, its number of bars and whether it can be traded; the fields a bar has; the range "
+            "of days; the outcome menu (the kinds of later outcome a signal can be tested against, the horizons "
+            "allowed, and the simple baseline predictor each kind is compared with); `interface`, which is the "
+            "reference for the code you send to the other tools (the `data` object, the functions in `ta`, what "
+            "may be imported and what is not allowed); `limits`; and `counting`, which says how trials are counted."),
+        "schema": _object({}),
+    },
+    "search_ledger": {
+        "description": (
+            "Lists what has already been recorded for this data: registered signals and reports that an "
+            "assignment found nothing. Use it before you start, so you do not repeat work, and before you "
+            "register, so you know what your signal would be compared with. Costs no trials.\n\n"
+            "Send nothing to list everything, or `query` to keep the items whose title or outcome contains that "
+            "text. Each signal comes with its id, title, outcome and status and, where this run is allowed to "
+            "see them, what it predicts, the reason given, its measurements and the trials behind it."),
+        "schema": _object({"query": _text("Optional text to look for in titles and outcomes.", 100)}),
+    },
+    "explore": {
+        "description": (
+            "Runs a function you write on the data and returns a small table. It is for looking around before "
+            "you commit to a formula: how funds move together, how a ratio or a spread behaves, summary numbers "
+            "by period.\n\n"
+            "Send `code`: the text of a Python function `explore(data)` that returns a DataFrame, a Series or a "
+            "dict. For example:\n\n"
+            "def explore(data):\n"
+            "    returns = data.frame('close').pct_change()\n"
+            "    return returns.corr().round(2)\n\n"
+            f"{_CODE_NOTE}\n\n"
+            f"The reply holds `table` with `columns`, `index` and `rows`: at most {MAX_CELLS} cells, each a number, "
+            f"true or false, null, or text of at most {MAX_TEXT} characters. Data rows never come back, so "
+            "summarise inside the function. Each call counts 1 trial, and so does a call whose code fails "
+            "after it has started to run."),
+        "schema": _object({"code": {"type": "string", "description": "Text of a Python function explore(data)."}},
+                          ("code",)),
+    },
+    "chart": {
+        "description": (
+            "Draws a line chart and shows you the picture. Nothing but the picture and a short description of "
+            "each series comes back; no values.\n\n"
+            "Either send `series`, a list of stored series to plot, such as "
+            '[{"symbol": "AAA"}, {"symbol": "BBB", "field": "volume"}] (the field is "close" unless you say '
+            f"otherwise; at most {MAX_SERIES} series), or send `code`, the text of a Python function `chart(data)` "
+            f"that returns up to {MAX_SERIES} named Series as a dict or a DataFrame. For example:\n\n"
+            "def chart(data):\n"
+            "    spread = np.log(data.series('AAA') / data.series('BBB'))\n"
+            "    return {'log ratio': spread, '60-bar mean': ta.sma(spread, 60)}\n\n"
+            f"{_CODE_NOTE}\n\n"
+            "Options: `rebase` (true: every series starts at 100, which makes series of different size "
+            "comparable), `log` (true: a log value axis), `ratio` (true: a second panel with the first series "
+            "divided by the second, or two positions counted from 0, such as [0, 2]), `title`, and `bars` (plot "
+            "only the last N bars). All series share one value axis.\n\n"
+            "Each call counts 1 trial, and so does a call whose code fails after it has started to run."),
+        "schema": _object({
+            "series": {"type": "array", "minItems": 1, "maxItems": MAX_SERIES,
+                       "description": "Stored series to plot. Give this or `code`, not both.",
+                       "items": _object({"symbol": {"type": "string"},
+                                         "field": {"type": "string", "description": 'Defaults to "close".'}},
+                                        ("symbol",))},
+            "code": {"type": "string", "description": "Text of a Python function chart(data). Give this or `series`, not both."},
+            "rebase": {"type": "boolean"},
+            "log": {"type": "boolean"},
+            "ratio": {"anyOf": [{"type": "boolean"},
+                                {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 2, "maxItems": 2}],
+                      "description": "true for first over second, or the positions of two series."},
+            "title": _text("Optional title drawn above the chart.", 80),
+            "bars": {"type": "integer", "minimum": 2, "description": "Plot only the last N bars."},
+        }),
+    },
+    "test_signal": {
+        "description": (
+            "Tests a signal: a formula computed from past data, against a later outcome you choose from the "
+            "menu.\n\n"
+            "Send `code`: the text of a Python function `signal(data)` that returns a Series with one value per "
+            "bar, indexed by `data.days`. The value for a bar may use that bar and earlier bars only. For "
+            "example:\n\n"
+            "def signal(data):\n"
+            "    return ta.zscore(data.series('AAA'), 20)\n\n"
+            f"{_CODE_NOTE}\n\n"
+            'Send `outcome` as well, such as {"kind": "forward_return", "symbol": "AAA", "horizon": 5}; a '
+            "forward_relative_return also needs `symbol_b`. The kinds and the horizons allowed are in "
+            "list_universe's outcome menu. `note` is optional: a line for the record about why you tried this.\n\n"
+            "The function may instead return a pair: the Series and a dict of named numbers of your own, which "
+            f"comes back as `free_form`. Each of those numbers counts as one more trial, and there may be at most "
+            f"{MAX_FREE_FORM}.\n\n"
+            "Before anything is measured the code is run again on the same data and on history cut short at "
+            "several points. If any past value changes, it used later bars or is not repeatable, and the call "
+            "is rejected with check `look_ahead`.\n\n"
+            "The reply's `measurements` are the same set for every signal. `rank_correlation` is the Spearman "
+            "correlation between the signal and the outcome over the `usable_bars`, and "
+            "`rank_correlation_range_90` its 5th to 95th percentile under resampling; a range that includes 0 "
+            "is weak evidence. `independent_observations` is the usable bars divided by the horizon, since "
+            "outcomes of neighbouring bars overlap. `baseline` compares the signal with the simple predictor "
+            "for that kind of outcome on the same bars: `difference` is the signal's correlation minus the "
+            "baseline's with their signs, `abs_difference` is the same on their absolute values and is the one "
+            "to read for strength, and `partial_rank_correlation` is what the signal still explains once the "
+            "baseline is taken out. `quintiles` gives the mean outcome for the lowest to the highest fifth of signal values. "
+            "`turnover` says how fast the signal changes. `stability` gives the correlation period by period, "
+            "with how many periods were measured and how many have the same sign as the whole. `registered` "
+            "compares the signal with those already registered. `coverage` counts missing values. Signal values "
+            "are never returned.\n\n"
+            "A call counts 1 trial plus 1 for each free-form value. A call that is rejected or fails after "
+            "its code has started to run counts 1. The reply's `trial_id` is what register_signal takes."),
+        "schema": _object({
+            "code": {"type": "string", "description": "Text of a Python function signal(data)."},
+            "outcome": _object({
+                "kind": {"type": "string", "enum": list(OUTCOME_KINDS)},
+                "symbol": {"type": "string"},
+                "symbol_b": {"type": "string", "description": "Only for forward_relative_return: the second symbol."},
+                "horizon": {"type": "integer", "minimum": 1, "description": "In bars."},
+            }, ("kind", "symbol", "horizon")),
+            "note": _text("Optional line for the record.", 500),
+        }, ("code", "outcome")),
+    },
+    "register_signal": {
+        "description": (
+            "Records a signal you have tested as a signal card, which is how your work reaches the people who "
+            "build on it. Register a signal only when you would defend it.\n\n"
+            "Send `trial_id`: the id of a test_signal call of this run that came back with status ok. The "
+            "engine takes the code, the outcome and the measurements from that trial itself; you cannot supply "
+            "them. Send `title` (one line), `predicts` (what it predicts, over which horizon, in a sentence or "
+            "two) and `reason` (why the relationship should exist and keep existing). `sources` (a list of "
+            "short texts) and `notes` (working notes for whoever continues) are optional.\n\n"
+            "Before the card is written the look-ahead check is repeated with more cut-off points; if it "
+            "fails, the registration is rejected and that counts 1 trial. Otherwise registering counts no "
+            "trials. The reply gives the `signal_id`, the number of trials behind the signal, and `status`: "
+            "`registered`; `duplicate` when the signal's values are too close to one already registered, in "
+            "which case `duplicate_of` names it; or `registered_unchecked` when some registered signals could "
+            "not be recomputed for the comparison, which `not_compared_with` then lists."),
+        "schema": _object({
+            "trial_id": _text("trial_id of a passing test_signal call of this run.", 120),
+            "title": _text("One short line.", 120),
+            "predicts": _text("What it predicts and over which horizon.", 500),
+            "reason": _text("Why the relationship should exist.", 2000),
+            "sources": {"type": "array", "items": {"type": "string"}},
+            "notes": _text("Optional working notes.", 4000),
+        }, ("trial_id", "title", "predicts", "reason")),
+    },
+    "report_nothing_found": {
+        "description": (
+            "Closes the assignment with the finding that nothing held up. This is a proper result, and the "
+            "right one whenever no signal you tested is one you would defend. Use it instead of registering "
+            "something weak. Do not use it if you registered a signal.\n\n"
+            "Send `summary` (one line), `reasons` (why nothing held up) and `tried` (what you looked at and "
+            "tested, so that nobody repeats it). Costs no trials. After it, explore, chart, test_signal and "
+            "register_signal no longer run for this run."),
+        "schema": _object({
+            "summary": _text("One short line.", 120),
+            "reasons": _text("Why nothing held up.", 4000),
+            "tried": _text("What was looked at and tested.", 4000),
+        }, ("summary", "reasons", "tried")),
+    },
+}
+
+
+def tool_definitions(role: str) -> list[types.Tool]:
+    return [types.Tool(name=name, description=TOOL_SPECS[name]["description"], input_schema=TOOL_SPECS[name]["schema"])
+            for name in ROLE_TOOLS[role]]
+
+
+# ---------- keeping the agent from learning where it is ----------
+
+def hidden_strings(inst: Instance) -> list[str]:
+    """Every string that would tell an agent where the engine, the instance or the data live.
+    Longest first, so a path is replaced before a shorter path inside it."""
+    found: set[str] = set()
+
+    def add(value) -> None:
+        text = str(value or "").strip()
+        if len(text) > 1:
+            found.add(text)
+
+    for p in (inst.path, REPO_ROOT, Path(sys.prefix), Path(sys.base_prefix), Path(sys.executable).parent, Path.home()):
+        add(p)
+        with contextlib.suppress(OSError):
+            add(Path(p).resolve())
+    with contextlib.suppress(Exception):
+        runner = RunnerConfig.from_instance(inst)
+        add(runner.jobs_dir)
+        add(runner.runtime_dir)
+    with contextlib.suppress(Exception):
+        storage = yaml.safe_load((inst.config_dir / "storage.yaml").read_text()) or {}
+        lake = str((storage.get("local") or {}).get("lake_path") or "")
+        if lake:
+            add(lake if Path(lake).is_absolute() else inst.path / lake)
+        for key in ("bucket", "lake_folder", "role_arn", "endpoint_url"):
+            value = str((storage.get("s3") or {}).get(key) or "")
+            if value and not value.startswith("REPLACE_WITH"):
+                add(value)
+    found.discard("/")
+    return sorted(found, key=len, reverse=True)
+
+
+class Scrubber:
+    """Removes the hidden strings from everything in a reply. A hidden path goes together with
+    whatever follows it inside the same path, so nothing below it shows either. The instance
+    directory's own name is also removed where it stands as a word (so an instance should not
+    be named after a word the tools use)."""
+
+    _REST_OF_PATH = r"(?:/[^\s\"'<>|,;:()\[\]{}]*)?"
+
+    def __init__(self, inst: Instance):
+        # a path is hidden where it starts: "/root" inside "square/root" is not one
+        parts = [(r"(?<![A-Za-z0-9_])" + re.escape(s) + self._REST_OF_PATH) if s.startswith("/") else re.escape(s)
+                 for s in hidden_strings(inst)]
+        name = inst.path.name
+        if len(name) >= 3:
+            parts.append(r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])")
+        self._pattern = re.compile("|".join(parts)) if parts else None
+
+    def text(self, value: str) -> str:
+        return self._pattern.sub(HIDDEN, value) if self._pattern is not None else value
+
+    def clean(self, obj):
+        if isinstance(obj, str):
+            return self.text(obj)
+        if isinstance(obj, dict):
+            return {self.text(k) if isinstance(k, str) else k: self.clean(v) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [self.clean(v) for v in obj]
+        return obj
+
+
+# ---------- one run's tools ----------
+
+_FIELD_START = re.compile(r'<parameter name="([A-Za-z_][A-Za-z0-9_]{0,40})"')
+
+
+def run_together(args, carried_out: bool) -> str | None:
+    """A model sometimes closes a long text field with the wrong mark, and the fields after it
+    arrive inside that text and not as fields of their own. The engine then says a field is
+    missing, which the agent, having written it, cannot make sense of. Returns a sentence that
+    says what happened, or None when the input shows no sign of it."""
+    if not isinstance(args, dict):
+        return None
+    for key, value in args.items():
+        found = _FIELD_START.search(value) if isinstance(value, str) else None
+        if found:
+            lost = found.group(1)
+            return (f"The text sent as `{str(key)[:40]}` contains the start of another field, `{lost}`: the two ran "
+                    f"together when the call was written, so `{lost}` did not arrive as a field of its own. "
+                    + ("The call was carried out with the text as it arrived."
+                       if carried_out else "Send the call again with each field separate."))
+    return None
+
+
+@dataclass
+class ToolReply:
+    document: dict
+    image: bytes | None = None       # a chart's PNG
+    failed: bool = False             # the server could not make the call at all
+
+    def text(self) -> str:
+        return json.dumps(self.document, ensure_ascii=False)
+
+
+class ToolSession:
+    """The tools of one run, with its budget. Safe to call from several threads at once."""
+
+    def __init__(self, inst: Instance, run_id: str):
+        self.inst, self.run_id = inst, run_id
+        self.ledger = Ledger(inst.ledger_dir)
+        record = self.ledger.read_run(run_id)
+        if record.get("status") != "open":
+            raise AgentError(f"run {run_id} has ended")
+        self.role = record.get("role")
+        if self.role not in ROLE_TOOLS:
+            raise AgentError(f"no tools are defined for role {self.role!r}")
+        self.record = record
+        self.tool_names = ROLE_TOOLS[self.role]
+        self.budget: Budget = load_budget(inst)
+        self.scrubber = Scrubber(inst)
+        self._lock = threading.Lock()
+        self._in_flight = 0                    # spending calls admitted and not yet logged
+        self._charts = threading.Lock()        # one drawing at a time
+
+    # ----- the budget -----
+
+    def remaining(self) -> dict:
+        totals = self.ledger.run_totals(self.run_id)
+        return {"calls_left": max(0, self.budget.max_tool_calls - totals["calls"]),
+                "trials_left": max(0, self.budget.max_trials - totals["trials"])}
+
+    def _admit(self) -> str | None:
+        """Reserve room for one spending call. Returns what is used up, or None when admitted.
+        Calls still running are counted as one call and one trial each, so several calls sent
+        at once cannot all slip under the limit together. The last call admitted may still take
+        the trial count past the limit, since one test_signal call can count more than one."""
+        with self._lock:
+            left = self.remaining()
+            if left["calls_left"] - self._in_flight <= 0:
+                return "tool calls"
+            if left["trials_left"] - self._in_flight <= 0:
+                return "trials"
+            self._in_flight += 1
+            return None
+
+    def _budget_rejection(self, name: str, args, what: str) -> dict:
+        rejection = {"check": "budget", "message": BUDGET_MESSAGE.format(what=what)}
+        entry = {"role": self.role, "tool": name, "store": self.record.get("store"), "cap": self.record.get("cap"),
+                 "outcome": None, "status": "rejected", "trials": 0, "code_ran": False, "signal_id": None,
+                 "measurements": None, "seconds": 0.0, "rejection": rejection}
+        logged = self.ledger.append_trial(self.run_id, json_safe(entry), submitted_code(args))
+        totals = self.ledger.run_totals(self.run_id)
+        return {"tool": name, "run": self.run_id, "trial_id": logged["id"], "status": "rejected", "trials": 0,
+                "rejection": rejection, "run_totals": {"calls": totals["calls"], "trials": totals["trials"]}}
+
+    # ----- one call -----
+
+    def call(self, name: str, args) -> ToolReply:
+        if name not in self.tool_names:
+            return self._failure(name, f"there is no tool {str(name)[:60]!r}; the tools are: {', '.join(self.tool_names)}")
+        spending = name in SPENDING_TOOLS
+        image = None
+        try:
+            used_up = self._admit() if spending else None
+            if used_up:
+                doc = self._budget_rejection(name, args, used_up)
+            else:
+                try:
+                    if name == "chart":
+                        with self._charts:
+                            doc = call_tool(self.inst, self.run_id, name, args)
+                            image = self._take_picture(doc)
+                    else:
+                        doc = call_tool(self.inst, self.run_id, name, args)
+                finally:
+                    if spending:
+                        with self._lock:
+                            self._in_flight -= 1
+            hint = run_together(args, doc.get("status") == "ok")
+            if hint:
+                doc["hint"] = hint
+            doc = self._for_the_agent(doc)
+        except Exception:  # noqa: BLE001 - whatever went wrong, the agent gets a plain reply and the log gets the rest
+            log.exception("tool %s failed outside the engine's own handling", name)
+            return self._failure(name, ENGINE_FAILURE_MESSAGE)
+        return ToolReply(doc, image)
+
+    def _take_picture(self, doc: dict) -> bytes | None:
+        """Take the file path out of a chart's reply and return the picture itself."""
+        result = doc.get("result") if doc.get("status") == "ok" else None
+        if not isinstance(result, dict):
+            return None
+        path = result.pop("path", None)
+        try:
+            file = Path(str(path)).resolve()
+            if self.inst.reports_dir.resolve() not in file.parents:
+                raise OSError("the chart is not inside the instance's reports")
+            data = file.read_bytes()
+        except OSError:
+            log.exception("could not read the chart of %s", doc.get("trial_id"))
+            result["picture"] = "the chart was drawn but could not be attached"
+            return None
+        result["picture"] = "attached"
+        return data
+
+    def _for_the_agent(self, doc: dict) -> dict:
+        error = doc.get("error")
+        if isinstance(error, dict) and error.get("type") in ENGINE_FAILURES:
+            log.error("engine failure in %s (%s): %s", doc.get("tool"), doc.get("trial_id"), error.get("message"))
+            doc["error"] = {"type": "EngineFailure", "message": ENGINE_FAILURE_MESSAGE, "line": None}
+        if isinstance(doc.get("result"), dict):
+            doc["result"].pop("path", None)
+        doc = self.scrubber.clean(doc)
+        left = self.remaining()
+        if left["calls_left"] == 0 or left["trials_left"] == 0:
+            what = "tool calls" if left["calls_left"] == 0 else "trials"
+            left["note"] = BUDGET_MESSAGE.format(what=what)
+        doc["budget"] = left
+        return doc
+
+    def _failure(self, name: str, message: str) -> ToolReply:
+        doc = {"tool": str(name)[:60], "run": self.run_id, "status": "error", "trials": 0,
+               "error": {"type": "EngineFailure", "message": message, "line": None}}
+        with contextlib.suppress(Exception):
+            doc["budget"] = self.remaining()
+        return ToolReply(self.scrubber.clean(doc), failed=True)
+
+
+# ---------- serving ----------
+
+def build_server(session: ToolSession) -> Server:
+    tools = tool_definitions(session.role)
+    limiter = anyio.CapacityLimiter(MAX_PARALLEL_CALLS)
+
+    async def on_list_tools(ctx, params) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=tools)
+
+    async def on_call_tool(ctx, params: types.CallToolRequestParams) -> types.CallToolResult:
+        args = params.arguments if params.arguments is not None else {}
+        reply = await anyio.to_thread.run_sync(session.call, params.name, args, limiter=limiter)
+        content: list = [types.TextContent(type="text", text=reply.text())]
+        if reply.image is not None:
+            content.append(types.ImageContent(type="image", data=base64.b64encode(reply.image).decode("ascii"),
+                                              mime_type="image/png"))
+        return types.CallToolResult(content=content, is_error=reply.failed)
+
+    return Server(SERVER_NAME, version=__version__, on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+
+
+async def serve(session: ToolSession) -> None:
+    server = build_server(session)
+    async with stdio_server() as (read_stream, write_stream):
+        await server.run(read_stream, write_stream, server.create_initialization_options())
+
+
+def run_server(instance: str, run_id: str) -> int:
+    """Serve one run's tools on stdin and stdout until the client goes away."""
+    logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    try:
+        # nothing may reach standard output before the protocol does, whatever a library prints
+        with contextlib.redirect_stdout(sys.stderr):
+            session = ToolSession(Instance(instance), run_id)
+    except Exception as e:  # noqa: BLE001 - one line on stderr, never a traceback on the protocol channel
+        print(f"error: the tool server could not start: {e}", file=sys.stderr)
+        return 2
+    log.info("serving the %s tools of %s: %s", session.role, run_id, ", ".join(session.tool_names))
+    anyio.run(serve, session)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="research tool-server", description="Offer one run's tools over MCP on stdio.")
+    ap.add_argument("--run", required=True, metavar="RUN")
+    ap.add_argument("--instance", required=True, metavar="DIR")
+    args = ap.parse_args(argv)
+    return run_server(args.instance, args.run)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

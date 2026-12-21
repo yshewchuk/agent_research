@@ -1,0 +1,89 @@
+"""The texts an agent is given (role instructions, assignments, tool descriptions) and the
+agent settings an instance starts with. These texts are public, and an agent must be able to
+read them without learning what it is being tested on."""
+import re
+
+import pytest
+
+from engine.agents import AgentError, agent_tool_names
+from engine.agents.settings import AgentsConfig, Budget, load_agents_config, load_budget, model_for
+from engine.agents.toolserver import TOOL_SPECS
+from engine.config import ConfigError, Instance
+from engine.instance import TEMPLATES, init_instance
+from tests.stores import set_config
+
+# what would tell an agent which test it is in, or what the answer is
+GIVEAWAYS = re.compile(r"\b(gold|silver|calibration|control|controls|noise|planted|known answer|mean.reversion|"
+                       r"SPY|QQQ|IWM|EEM|EFA|HYG|LQD|TLT|XLF|GDX|GLD|SLV|BIL|VXX|TBF)\b", re.IGNORECASE)
+TEXTS = sorted((TEMPLATES / "roles").glob("*.md")) + sorted((TEMPLATES / "assignments").glob("*.md"))
+
+
+def test_the_texts_exist():
+    assert [f.name for f in TEXTS] == ["finder.md", "finder_method_a.md", "finder_method_b.md", "finder_method_c.md",
+                                       "finder_open.md"]
+
+
+@pytest.mark.parametrize("file", TEXTS, ids=lambda f: f.name)
+def test_role_and_assignment_texts_give_nothing_away(file):
+    text = file.read_text()
+    assert GIVEAWAYS.search(text) is None, GIVEAWAYS.search(text)
+    assert not re.search(r"\b[A-Z]{4,}\b", text), "no capital-letter commands"
+    assert "http" not in text and not re.search(r"(^|\s)/\w", text), "no links and no file paths"
+
+
+@pytest.mark.parametrize("name", sorted(TOOL_SPECS))
+def test_tool_descriptions_give_nothing_away(name):
+    text = TOOL_SPECS[name]["description"]
+    assert GIVEAWAYS.search(text) is None, GIVEAWAYS.search(text)
+    assert "/root" not in text and "instance" not in text.lower() and "reports/" not in text
+
+
+def test_the_role_text_covers_what_a_finder_has_to_know():
+    text = (TEMPLATES / "roles" / "finder.md").read_text()
+    for name in agent_tool_names("finder"):
+        assert f"`{name.split('__')[-1]}`" in text
+    for phrase in ("You work alone", "nobody will answer", "counted as a trial", "discount", "baseline",
+                   "sub-periods", "near-copy", "Finding nothing is a valid and useful result", "disguised",
+                   "final report", "looked familiar", "someone else's job"):
+        assert phrase in text, phrase
+    assignment = (TEMPLATES / "assignments" / "finder_open.md").read_text()
+    assert "1 to 20 bars" in assignment and "No candidate is given" in assignment
+
+
+def test_init_gives_an_instance_its_texts_and_agent_settings(tmp_path):
+    inst = Instance(init_instance(tmp_path / "cal", "calibration"))
+    assert (inst.path / "roles" / "finder.md").read_text() == (TEMPLATES / "roles" / "finder.md").read_text()
+    assert sorted(f.name for f in (inst.path / "assignments").iterdir()) == [
+        "finder_method_a.md", "finder_method_b.md", "finder_method_c.md", "finder_open.md"]
+    assert (inst.config_dir / "known_answers.example.yaml").is_file()
+    assert load_agents_config(inst) == AgentsConfig() and str(AgentsConfig().work_dir) == "/var/tmp/agent-work"
+    assert load_budget(inst) == Budget(max_tool_calls=400, max_trials=300, max_turns=150, max_minutes=90.0, max_usd=None)
+    with pytest.raises(AgentError, match=r"set models.signal_finder in .*budgets.yaml or pass --model"):
+        model_for(inst, "finder")
+    assert model_for(inst, "finder", "some-model") == "some-model"
+    research = Instance(init_instance(tmp_path / "res", "research"))
+    assert not (research.config_dir / "known_answers.example.yaml").exists() and (research.path / "roles").is_dir()
+
+
+def test_an_instance_made_before_these_settings_existed_gets_the_defaults(tmp_path):
+    inst = Instance(init_instance(tmp_path / "old", "research"))
+    (inst.config_dir / "agents.yaml").unlink()
+    (inst.config_dir / "budgets.yaml").write_text("per_run:\n  max_tool_calls: 40\nmodels:\n  signal_finder: m\n")
+    assert load_agents_config(inst) == AgentsConfig()
+    assert load_budget(inst) == Budget(max_tool_calls=40)
+    assert model_for(inst, "finder") == "m"
+
+
+@pytest.mark.parametrize("name, values, message", [
+    ("agents", {"auth": "password"}, "auth must be one of"),
+    ("agents", {"work_dir": "relative/folder"}, "work_dir must be an absolute path"),
+    ("agents", {"parallel": 0}, "parallel must be a number of at least 1"),
+    ("budgets", {"per_run": {"max_trials": 0}}, "max_trials must be a number of at least 1"),
+    ("budgets", {"per_run": {"max_minutes": "long"}}, "max_minutes must be a number"),
+    ("budgets", {"per_run": ["not", "a", "mapping"]}, "must hold a mapping"),
+])
+def test_bad_agent_settings_are_refused(tmp_path, name, values, message):
+    inst = Instance(init_instance(tmp_path / "inst", "research"))
+    set_config(inst, name, **values)
+    with pytest.raises(ConfigError, match=message):
+        load_agents_config(inst) if name == "agents" else load_budget(inst)

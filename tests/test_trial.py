@@ -1,0 +1,155 @@
+"""The trial helper, with the stub standing in for `claude`: each run gets its own throwaway
+instance with an empty ledger. The stub's calls run no submitted code, so no sandbox is needed."""
+import json
+import stat
+
+import pytest
+import yaml
+
+from engine.agents import AgentError
+from engine.agents.trial import make_trial_instance, run_trial
+from engine.cli import main
+from engine.config import ConfigError, Instance
+from engine.instance import REPO_ROOT
+from engine.ledger import Ledger
+from engine.purge import purge_data
+from engine.storage import open_storage
+from tests.agentkit import MODEL, make_instance, use_stub
+
+SESSION = {"mode": "tools", "calls": [
+    ["list_universe", {}], ["search_ledger", {}],
+    ["report_nothing_found", {"summary": "nothing held up", "reasons": "a stub tested nothing", "tried": "nothing"}],
+], "final_text": "Final report: nothing registered."}
+
+
+def mode(path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+@pytest.fixture
+def source(tmp_path):
+    inst = make_instance(tmp_path / "source")
+    use_stub(inst, tmp_path / "stub", SESSION, tmp_path / "agent-work")
+    (inst.path / ".env").write_text("MASSIVE_API_KEY=" + "test-key-not-real\n")
+    return inst
+
+
+def test_a_throwaway_instance_shares_the_data_and_nothing_else(source, tmp_path):
+    (source.path / "roles" / "finder.md").write_text("the source's own role text\n")
+    copy = make_trial_instance(source, tmp_path / "copies" / "one")
+    assert mode(copy.path) == 0o700 and mode(copy.path / ".env") == 0o600
+    assert (copy.path / ".env").read_text() == (source.path / ".env").read_text()
+    assert mode(copy.secrets_dir) == 0o700 and mode(copy.secrets_dir / "disguised_mapping.json") == 0o600
+    for name in ("data", "universe", "runner", "research", "budgets", "agents"):
+        assert copy.load_config(name) == source.load_config(name), name
+    assert copy.load_config("storage")["local"]["lake_path"] == str(source.path / "lake")
+    assert copy.load_config("instance") == {"kind": "calibration", "trial_copy_of": str(source.path)}
+    assert (copy.path / "roles" / "finder.md").read_text() == "the source's own role text\n"
+    assert (copy.path / "assignments" / "finder_open.md").is_file()
+    # its own empty ledger, reports and cache
+    assert Ledger(copy.ledger_dir).runs() == [] and (copy.ledger_dir / ".git").is_dir()
+    assert list(copy.reports_dir.iterdir()) == [] and list(copy.cache_dir.iterdir()) == []
+    # the same data: the store the source holds can be read through the copy
+    assert open_storage(copy).exists("disguised/curated/store.json")
+    # and it cannot be used to empty the lake it shares
+    with pytest.raises(ConfigError, match="shares its data lake"):
+        purge_data(copy, open_storage(copy))
+    assert main(["purge-data", "--instance", str(copy.path), "--yes"]) == 2
+    assert open_storage(source).exists("disguised/curated/store.json")
+
+
+def test_a_throwaway_instance_cannot_be_made_inside_the_repository(source):
+    from engine.instance import InitError
+    with pytest.raises(InitError, match="outside the repository"):
+        make_trial_instance(source, REPO_ROOT / "instance-copy")
+    assert not (REPO_ROOT / "instance-copy").exists()
+
+
+def test_a_trial_gives_each_run_its_own_ledger_and_writes_a_combined_report(source, tmp_path):
+    answers = tmp_path / "answers.yaml"
+    answers.write_text("store: disguised\nexpect_nothing: true\n")
+    out = tmp_path / "trial-out"
+    said = []
+    manifest = run_trial(source, out, "disguised", variants=["a", "b"], runs=3, answers_file=answers, parallel=2,
+                         say=said.append)
+
+    runs = manifest["runs"]
+    assert [r["label"] for r in runs] == ["01-a", "02-b", "03-a"] and [r["variant"] for r in runs] == ["a", "b", "a"]
+    assert all(r["ended"] == "finished" and r["instance_kept"] for r in runs)
+    assert manifest["model"] == MODEL and manifest["parallel"] == 2 and manifest["store"] == "disguised"
+    instances = [Instance(r["instance"]) for r in runs]
+    assert len({i.path for i in instances}) == 3
+    for r, inst in zip(runs, instances):
+        assert inst.path.parent == out / "instances" and str(source.path) not in str(inst.path)
+        ledger = Ledger(inst.ledger_dir)
+        (record,) = ledger.runs()                                        # one run, and only its own, in each ledger
+        assert record["id"] == r["run"] and record["status"] == "closed"
+        assert len(ledger.nothing_found()) == 1 and len(ledger.trials(r["run"])) == 3
+        searched = json.loads((inst.reports_dir / "runs" / r["run"] / "transcript.jsonl").read_text().splitlines()[4])
+        seen = json.loads(searched["message"]["content"][0]["content"][0]["text"])
+        assert seen["tool"] == "search_ledger" and seen["result"]["signals"] == [] and seen["result"]["nothing_found"] == []
+        records = out / "runs" / r["label"]
+        assert r["records"] == str(records)
+        assert json.loads((records / "agent_summary.json").read_text())["variant"] == r["variant"]
+        assert (records / "transcript.jsonl").is_file() and not (records / "ledger-copy").exists()
+    assert Ledger(source.ledger_dir).runs() == []                        # nothing was written to the source's ledger
+
+    on_disk = json.loads((out / "trial.json").read_text())
+    assert [r["run"] for r in on_disk["runs"]] == [r["run"] for r in runs] and on_disk["finished"]
+    report = (out / "report.txt").read_text()
+    assert "Run 01-a (method a)" in report and "Run 02-b (method b)" in report and "ended: finished" in report
+    assert "Final report: nothing registered." in report and "Result: PASS (3 of 3 runs registered nothing)" in report
+    assert manifest["scorecard"]["summary"]["passed"] is True
+    assert (out / "scorecard.txt").is_file() and (out / "scorecard.json").is_file()
+    assert mode(out) == 0o700 and mode(out / "report.txt") == 0o600
+    assert any(str(instances[0].path) in line for line in said)          # the instances' paths are printed
+
+    with pytest.raises(AgentError, match="already holds a trial"):
+        run_trial(source, out, "disguised", say=said.append)
+
+
+def test_a_trial_without_keep_copies_the_ledgers_and_deletes_the_instances(source, tmp_path, capsys):
+    out = tmp_path / "trial-out"
+    assert main(["agent", "trial", "--instance", str(source.path), "--store", "disguised", "--out", str(out),
+                 "--runs", "2", "--no-keep", "--instances-dir", str(tmp_path / "throwaway")]) == 0
+    printed = capsys.readouterr()
+    manifest = json.loads((out / "trial.json").read_text())
+    assert [r["label"] for r in manifest["runs"]] == ["01", "02"] and manifest["answers"] is None
+    for r in manifest["runs"]:
+        assert r["instance_kept"] is False
+        assert not (tmp_path / "throwaway" / r["instance"].rsplit("/", 1)[1]).exists()
+        copied = out / "runs" / r["label"] / "ledger-copy"
+        assert (copied / "trials" / f"{r['run']}.jsonl").is_file() and (copied / "runs" / f"{r['run']}.json").is_file()
+        assert not (copied / ".git").exists()
+        assert f"run {r['label']}: finished" in printed.out and "(deleted)" in printed.out
+    assert not (out / "scorecard.txt").exists() and "Report:" in printed.out
+
+
+def test_a_trial_refuses_folders_in_the_repository_and_checks_before_it_makes_anything(source, tmp_path):
+    with pytest.raises(AgentError, match="output folder must be outside the repository"):
+        run_trial(source, REPO_ROOT / "trial-out", "disguised")
+    with pytest.raises(AgentError, match="throwaway instances must be outside the repository"):
+        run_trial(source, tmp_path / "out", "disguised", instances_dir=REPO_ROOT / "instances")
+    with pytest.raises(AgentError, match="output folder must be outside the instance"):
+        run_trial(source, source.path / "trial", "disguised")
+    wrong = tmp_path / "answers.yaml"
+    wrong.write_text("store: noise\nexpect_nothing: true\n")
+    with pytest.raises(AgentError, match="for the noise store, not the disguised store"):
+        run_trial(source, tmp_path / "out", "disguised", answers_file=wrong)
+    with pytest.raises(AgentError, match="finder_method_q.md"):
+        run_trial(source, tmp_path / "out", "disguised", variants=["q"])
+    budgets = source.load_config("budgets")
+    budgets["models"]["signal_finder"] = "REPLACE_WITH_MODEL"
+    (source.config_dir / "budgets.yaml").write_text(yaml.safe_dump(budgets))
+    with pytest.raises(AgentError, match="set models.signal_finder"):
+        run_trial(source, tmp_path / "out", "disguised")
+    assert not (tmp_path / "out").exists() and not (REPO_ROOT / "trial-out").exists()
+
+
+def test_one_run_that_cannot_start_does_not_stop_the_others(source, tmp_path):
+    # the noise store was never built in this instance, so every run fails to start: each is reported, none raises
+    manifest = run_trial(source, tmp_path / "out", "noise", runs=2, parallel=2, say=lambda text: None)
+    assert [r["ended"] for r in manifest["runs"]] == ["error", "error"]
+    assert all("could not be started" in r["detail"] and r["run"] is None for r in manifest["runs"])
+    assert "run: not started" in (tmp_path / "out" / "report.txt").read_text()
+    assert main(["agent", "trial", "--instance", str(source.path), "--store", "noise", "--out", str(tmp_path / "out2")]) == 1

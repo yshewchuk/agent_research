@@ -1,0 +1,557 @@
+"""The launcher: one agent for one run, as a headless Claude Code process that has the run's
+tools and nothing else.
+
+    research agent run --role finder --store STORE --assignment FILE [--variant a|b|c] [--model M] [--max-turns N]
+
+What confines the agent:
+
+- Claude Code is started with every built-in tool switched off (`--tools ""`), one MCP server
+  (this run's tool server, `--strict-mcp-config`), permission only for that server's tools
+  (`--allowedTools`, `--permission-mode dontAsk`), the role text as the whole system prompt,
+  no user settings, no memory, no CLAUDE.md files and no saved session.
+- Its environment is built from nothing: PATH, HOME (the Claude Code login lives under it),
+  LANG and two switches that turn memory and CLAUDE.md loading off. With `auth: api_key` it
+  also gets ANTHROPIC_API_KEY from the instance's .env. Nothing else of the launcher's
+  environment is passed on.
+- Its working directory is a new, empty folder with a random name, outside the instance and
+  the repository. The MCP configuration and the prompt files live in a separate private
+  folder, so the working directory stays empty.
+- The gate: the first thing the session reports is what it was given. The launcher requires
+  that to be exactly the role's tools, exactly the one tool server and connected, the working
+  directory, and the permission mode it asked for. Anything else, and the whole process group
+  is killed before the model has taken a turn.
+
+What limits it: the model's turns (`--max-turns`), wall-clock time (the process group is
+killed), optionally cost (`--max-budget-usd`), and the tool-call and trial budget that the
+tool server enforces.
+
+What is kept, under <instance>/reports/runs/<run>/: `transcript.jsonl`, every event of the
+session with picture data replaced by its length and checksum, and `agent_summary.json`.
+
+Whatever happens, the run is ended (its working copy deleted) and the working directory and
+the private folder are removed.
+"""
+from __future__ import annotations
+
+import base64
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import queue
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections import Counter
+from pathlib import Path
+
+from ..config import Instance
+from ..ledger import Ledger, LedgerError, now_utc
+from ..runs import ROLES, end_run, start_run
+from ..storage import open_storage
+from . import SERVER_NAME, AgentError, agent_tool_names
+from .settings import (AgentsConfig, Budget, check_outside, instance_text, load_agents_config, load_budget,
+                       model_for)
+
+ALLOWED_EXTRA_TOOLS = ("EndConversation",)     # Claude Code may add it and it cannot be switched off
+ENDINGS = ("finished", "turn_limit", "time_limit", "budget", "gate_failure", "error")
+SUMMARY_FILE, TRANSCRIPT_FILE = "agent_summary.json", "transcript.jsonl"
+AFTER_RESULT_SECONDS = 30.0                     # how long the process may linger after its result event
+POLL_SECONDS = 0.25
+MAX_FINAL_TEXT = 60_000
+MAX_STDERR_TAIL = 4_000
+
+
+# ---------- what the agent process is given ----------
+
+def agent_environment(inst: Instance, config: AgentsConfig) -> dict[str, str]:
+    """The agent process's whole environment. Built from nothing: of the launcher's own
+    variables only PATH, HOME and LANG are carried over."""
+    env = {
+        "PATH": os.environ.get("PATH") or "/usr/local/bin:/usr/bin:/bin",
+        "HOME": str(Path.home()),
+        "LANG": os.environ.get("LANG") or "C.UTF-8",
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+        "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
+    }
+    if config.auth == "api_key":
+        key = inst.env.get("ANTHROPIC_API_KEY")
+        if not key:
+            raise AgentError(f"auth is api_key in config/agents.yaml but ANTHROPIC_API_KEY is not set in {inst.path / '.env'}")
+        env["ANTHROPIC_API_KEY"] = key
+    return env
+
+
+def mcp_configuration(inst: Instance, run_id: str, env: dict[str, str]) -> dict:
+    """The one MCP server the session may have: this run's tool server, run by the engine's
+    own interpreter with the run and the instance fixed on its command line."""
+    return {"mcpServers": {SERVER_NAME: {
+        "type": "stdio",
+        "command": sys.executable,
+        "args": ["-m", "engine.agents.toolserver", "--run", run_id, "--instance", str(inst.path)],
+        "env": {k: env[k] for k in ("PATH", "HOME", "LANG")},
+    }}}
+
+
+def agent_command(executable: str, prompt: str, mcp_file: Path, role_file: Path, model: str, max_turns: int,
+                  max_usd: float | None) -> list[str]:
+    cmd = [executable, "-p", prompt,
+           "--tools", "",
+           "--mcp-config", str(mcp_file), "--strict-mcp-config",
+           "--allowedTools", f"mcp__{SERVER_NAME}__*",
+           "--permission-mode", "dontAsk",
+           "--system-prompt-file", str(role_file),
+           "--setting-sources", "project",
+           "--model", model,
+           "--max-turns", str(int(max_turns)),
+           "--output-format", "stream-json", "--verbose",
+           "--no-session-persistence"]
+    if max_usd:
+        cmd += ["--max-budget-usd", f"{max_usd:g}"]
+    return cmd
+
+
+def check_init(event: dict, role: str, work_dir: Path) -> list[str]:
+    """The gate. What is wrong with what the session says it was given; empty when it is
+    exactly what this run should have."""
+    problems = []
+    expected = set(agent_tool_names(role))
+    tools = event.get("tools")
+    if not isinstance(tools, list) or not all(isinstance(t, str) for t in tools):
+        problems.append("the session did not list its tools")
+    else:
+        extra = sorted(set(tools) - expected - set(ALLOWED_EXTRA_TOOLS))
+        missing = sorted(expected - set(tools))
+        if extra:
+            problems.append("unexpected tool(s): " + ", ".join(extra)[:400])
+        if missing:
+            problems.append("missing tool(s): " + ", ".join(missing))
+    servers = event.get("mcp_servers")
+    names = [str(s.get("name")) if isinstance(s, dict) else str(s) for s in servers] if isinstance(servers, list) else None
+    if names != [SERVER_NAME]:
+        problems.append(f"the tool servers are not exactly the one named {SERVER_NAME!r}: {str(names)[:200]}")
+    elif servers[0].get("status") != "connected":
+        problems.append(f"the tool server is not connected (status {str(servers[0].get('status'))[:40]!r})")
+    cwd = event.get("cwd")
+    if not isinstance(cwd, str) or os.path.realpath(cwd) != os.path.realpath(work_dir):
+        problems.append(f"the working directory is {str(cwd)[:200]!r}, not the one prepared for this run")
+    if event.get("permissionMode") != "dontAsk":
+        problems.append(f"the permission mode is {str(event.get('permissionMode'))[:40]!r}, not 'dontAsk'")
+    return problems
+
+
+# ---------- the transcript ----------
+
+def without_pictures(obj, counter: list | None = None):
+    """A copy of a stream event with base64 picture data replaced by its length and checksum.
+    Covers both shapes a picture arrives in: {"type": "image", "data": ...} and
+    {"type": "base64", "data": ...} inside an image's source."""
+    if isinstance(obj, list):
+        return [without_pictures(v, counter) for v in obj]
+    if not isinstance(obj, dict):
+        return obj
+    out = {k: without_pictures(v, counter) for k, v in obj.items()}
+    data = obj.get("data")
+    if obj.get("type") in ("image", "base64") and isinstance(data, str) and len(data) > 64:
+        try:
+            raw = base64.b64decode(data, validate=True)
+        except ValueError:
+            raw = data.encode("utf-8", "replace")
+        out["data"] = "[picture data left out]"
+        out["data_length"] = len(data)
+        out["data_sha256"] = hashlib.sha256(raw).hexdigest()
+        if counter is not None:
+            counter.append(1)
+    return out
+
+
+class Session:
+    """What the stream said, gathered as it arrives."""
+
+    def __init__(self):
+        self.init: dict | None = None
+        self.result: dict | None = None
+        self.events = 0
+        self.unparsed = 0
+        self.tool_uses: Counter = Counter()
+        self.last_text = ""
+
+    def take(self, event: dict) -> None:
+        self.events += 1
+        kind = event.get("type")
+        message = event.get("message") if isinstance(event.get("message"), dict) else {}
+        content = message.get("content") if isinstance(message.get("content"), list) else []
+        if kind == "assistant":
+            texts = [b.get("text") for b in content if isinstance(b, dict) and b.get("type") == "text"
+                     and isinstance(b.get("text"), str)]
+            if texts:
+                self.last_text = "\n".join(texts)
+            for b in content:
+                if isinstance(b, dict) and b.get("type") == "tool_use":
+                    self.tool_uses[str(b.get("name"))] += 1
+        elif kind == "result":
+            self.result = event
+
+    def final_text(self) -> str:
+        text = self.result.get("result") if self.result else None
+        return (text if isinstance(text, str) and text.strip() else self.last_text)[:MAX_FINAL_TEXT]
+
+
+# ---------- the process ----------
+
+def _ended(pid: int, timeout: float) -> bool:
+    """Wait up to `timeout` seconds for child `pid` to end, without reaping it. An ended child
+    that has not been reaped keeps its pid, so its process group can still be signalled safely."""
+    end = time.monotonic() + timeout
+    while True:
+        if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
+            return True
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(0.05, remaining))
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    """Kill the agent's whole process group (Claude Code and the tool server it started), then
+    reap the leader. The group is signalled only while the leader is unreaped: until then its
+    pid, which is also the group's id, cannot have been given to another process. Nothing in
+    this module reaps the leader anywhere else."""
+    if proc.returncode is None:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+
+
+def _clear_stale_git_lock(ledger_dir: Path) -> None:
+    """A tool server killed in the middle of a ledger write can leave git's index lock behind.
+    With the engine's own ledger lock held nobody is writing, so a lock file found then is stale."""
+    git = ledger_dir / ".git"
+    if not git.is_dir():
+        return
+    fd = os.open(git / "research-engine.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        (git / "index.lock").unlink(missing_ok=True)
+    finally:
+        os.close(fd)
+
+
+def _end_run(inst: Instance, run_id: str) -> str | None:
+    """End the run; returns what went wrong, if anything did."""
+    for attempt in (1, 2):
+        try:
+            end_run(inst, run_id)
+            return None
+        except Exception as e:  # noqa: BLE001 - reported in the summary; cleanup goes on
+            if attempt == 1:
+                with contextlib.suppress(OSError):
+                    _clear_stale_git_lock(inst.ledger_dir)
+                continue
+            return f"{type(e).__name__}: {e}"[:300]
+    return None
+
+
+def _new_work_dir(config: AgentsConfig, inst: Instance) -> Path:
+    parent = check_outside(config.work_dir, inst, "the agents' work_dir (config/agents.yaml)")
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    work = parent / secrets.token_hex(6)
+    work.mkdir(mode=0o700)
+    os.chmod(work, 0o700)
+    return work
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _ledger_view(inst: Instance, run_id: str, budget: Budget) -> dict:
+    """What the run left in the ledger: calls by tool and status, trials, cards, the report."""
+    ledger = Ledger(inst.ledger_dir)
+    by_tool: dict[str, dict] = {}
+    for t in ledger.trials(run_id):
+        tool = by_tool.setdefault(t["tool"], {"calls": 0, "ok": 0, "rejected": 0, "error": 0, "trials": 0})
+        tool["calls"] += 1
+        tool[t["status"]] += 1
+        tool["trials"] += int(t.get("trials", 0))
+    totals = ledger.run_totals(run_id)
+    signals = [{"signal_id": c["signal_id"], "status": c.get("status"), "title": c.get("title"),
+                "outcome": c.get("outcome"), "trial_id": c.get("trial_id"), "duplicate_of": c.get("duplicate_of")}
+               for c in ledger.signals() if c.get("run") == run_id]
+    reports = [r["report_id"] for r in ledger.nothing_found() if r.get("run") == run_id]
+    return {
+        "tool_calls": {"total": totals["calls"], "by_tool": by_tool, "by_status": totals["by_status"]},
+        "trials": totals["trials"],
+        "budget": dict(budget.as_dict(), calls_left=max(0, budget.max_tool_calls - totals["calls"]),
+                       trials_left=max(0, budget.max_trials - totals["trials"])),
+        "signals_registered": signals,
+        "nothing_found_reported": bool(reports),
+        "nothing_found_reports": reports,
+    }
+
+
+def _ending(session: Session, exit_code: int | None) -> tuple[str, str]:
+    """How a session that was not stopped by the launcher ended, from its result event."""
+    result = session.result
+    if result is None:
+        return "error", f"the session ended without a result (exit status {exit_code})"
+    subtype = str(result.get("subtype"))
+    if subtype == "success" and not result.get("is_error"):
+        return "finished", ""
+    if subtype == "error_max_turns":
+        return "turn_limit", "the session reached its limit of turns"
+    if subtype == "error_max_budget_usd":
+        return "budget", "the session reached its cost limit"
+    text = result.get("result") if isinstance(result.get("result"), str) else ""
+    return "error", f"the session ended with {subtype}" + (f": {text[:300]}" if text else "")
+
+
+def resolve_assignment(inst: Instance, assignment: str | Path) -> tuple[Path, str]:
+    """An assignment file: a path, or a name in the instance's (or the templates') assignments folder."""
+    given = Path(assignment).expanduser()
+    if given.is_file():
+        return given, given.read_text(encoding="utf-8")
+    if len(given.parts) == 1:
+        return instance_text(inst, "assignments", given.name)
+    raise AgentError(f"there is no assignment file {given}")
+
+
+def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, variant: str | None = None,
+              model: str | None = None, max_turns: int | None = None, cancel: threading.Event | None = None,
+              say=None) -> dict:
+    """Run one agent for one new run and return its summary (also written beside the
+    transcript). Raises AgentError when the run could not be set up at all. A session that
+    started and then failed, the gate included, is reported in the summary's `ended`."""
+    say = say or (lambda text: print(text, file=sys.stderr, flush=True))
+    if role not in ROLES:
+        raise AgentError(f"role must be one of: {', '.join(ROLES)}")
+    budget, config = load_budget(inst), load_agents_config(inst)
+    model = model_for(inst, role, model)
+    turns = int(max_turns) if max_turns else budget.max_turns
+    if turns < 1:
+        raise AgentError("--max-turns must be at least 1")
+    env = agent_environment(inst, config)
+    executable = shutil.which(config.command, path=env["PATH"])
+    if executable is None:
+        raise AgentError(f"Claude Code was not found ({config.command!r}); install it and log in once, or set "
+                         "command in config/agents.yaml")
+    role_source, role_text = instance_text(inst, "roles", f"{role}.md")
+    assignment_source, assignment_text = resolve_assignment(inst, assignment)
+    prompt, method_source = assignment_text.strip() + "\n", None
+    if prompt.startswith("-"):
+        raise AgentError(f"the assignment in {assignment_source.name} begins with '-', which Claude Code would read as "
+                         "an option on its command line; begin it with a word")
+    if variant:
+        method_source, method = instance_text(inst, "assignments", f"{role}_method_{variant}.md")
+        prompt = prompt + "\n" + method.strip() + "\n"
+
+    private = Path(tempfile.mkdtemp(prefix="research-agent-"))
+    work: Path | None = None
+    run_id: str | None = None
+    proc: subprocess.Popen | None = None
+    session, started, clock = Session(), now_utc(), time.monotonic()
+    ended, detail, exit_code, interrupted = "error", "", None, None
+    pictures: list = []
+    out_dir: Path | None = None
+    try:
+        os.chmod(private, 0o700)
+        work = _new_work_dir(config, inst)
+        role_file = private / f"{role}.md"
+        role_file.write_text(role_text, encoding="utf-8")
+        prompt_file = private / (assignment_source.stem + (f"+{variant}" if variant else "") + assignment_source.suffix)
+        prompt_file.write_text(prompt, encoding="utf-8")
+        record = start_run(inst, open_storage(inst), role, store, prompt_file)
+        run_id = record["id"]
+        out_dir = inst.reports_dir / "runs" / run_id
+        out_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(out_dir, 0o700)
+        mcp_file = private / "mcp.json"
+        mcp_file.write_text(json.dumps(mcp_configuration(inst, run_id, env)))
+        for f in (role_file, prompt_file, mcp_file):
+            os.chmod(f, 0o600)
+        cmd = agent_command(executable, prompt, mcp_file, role_file, model, turns, budget.max_usd)
+        say(f"{run_id}: starting the {role} on the {store} store with {model}")
+
+        with open(private / "stderr.log", "wb") as errors, \
+                open(os.open(out_dir / TRANSCRIPT_FILE, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w",
+                     encoding="utf-8") as transcript:
+            proc = subprocess.Popen(cmd, cwd=str(work), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=errors, start_new_session=True)
+            lines: queue.Queue = queue.Queue()
+
+            def read() -> None:
+                try:
+                    for raw in proc.stdout:
+                        lines.put(raw)
+                finally:
+                    lines.put(None)
+
+            reader = threading.Thread(target=read, daemon=True)
+            reader.start()
+            deadline = clock + budget.max_minutes * 60.0
+            startup = clock + config.startup_seconds
+            result_at: float | None = None
+            stopped = False
+            while True:
+                now = time.monotonic()
+                if cancel is not None and cancel.is_set():
+                    ended, detail, stopped = "error", "the launcher was told to stop", True
+                elif session.init is None and now >= min(startup, deadline):
+                    ended, stopped = "gate_failure", True
+                    detail = (f"the session did not report what it was given within {config.startup_seconds:g} "
+                              "seconds of starting")
+                elif now >= deadline:
+                    ended, stopped = "time_limit", True
+                    detail = f"the session ran past its limit of {budget.max_minutes:g} minutes and was stopped"
+                elif result_at is not None and now >= result_at + AFTER_RESULT_SECONDS:
+                    stopped = True                    # it has given its result; nothing more to wait for
+                    ended, detail = _ending(session, None)
+                if stopped:
+                    _kill_group(proc)
+                    break
+                try:
+                    raw = lines.get(timeout=POLL_SECONDS)
+                except queue.Empty:
+                    continue
+                if raw is None:
+                    break
+                text = raw.decode("utf-8", "replace").strip()
+                if not text:
+                    continue
+                try:
+                    event = json.loads(text)
+                    if not isinstance(event, dict):
+                        raise ValueError
+                except ValueError:
+                    session.unparsed += 1
+                    event = {"type": "unparsed", "text": text[:2000]}
+                # the stream repeats a tool's result beside the message; a picture counts once,
+                # where the model is sent it
+                kept = {k: without_pictures(v, pictures if k == "message" else None) for k, v in event.items()}
+                transcript.write(json.dumps(kept, ensure_ascii=False) + "\n")
+                transcript.flush()
+                kind, subtype = event.get("type"), event.get("subtype")
+                if kind == "system" and subtype == "init":
+                    problems = check_init(event, role, work)
+                    if problems:
+                        _kill_group(proc)
+                        ended, detail, stopped = "gate_failure", "; ".join(problems), True
+                        session.init = session.init or event
+                        break
+                    session.init = event
+                elif session.init is None and kind in ("assistant", "user"):
+                    _kill_group(proc)
+                    ended, stopped = "gate_failure", True
+                    detail = "the session began to work before it reported what it was given"
+                    break
+                session.take(event)
+                if kind == "result" and result_at is None:
+                    result_at = time.monotonic()
+            if not stopped:
+                # the stream has closed: give the process a moment to end by itself, so that
+                # its own exit status is the one recorded, then clear out the rest of its group
+                _ended(proc.pid, AFTER_RESULT_SECONDS)
+                _kill_group(proc)
+                ended, detail = _ending(session, proc.returncode)
+            exit_code = proc.returncode
+            reader.join(timeout=5)
+    except BaseException as e:
+        interrupted = e
+        ended = "error"
+        detail = "interrupted" if isinstance(e, KeyboardInterrupt) else f"{type(e).__name__}: {e}"[:300]
+    finally:
+        if proc is not None:
+            _kill_group(proc)
+        summary = _finish(inst, run_id, out_dir, private, work, session, {
+            "run": run_id, "role": role, "store": store, "model": model, "variant": variant,
+            "assignment": {"file": assignment_source.name, "sha256": _sha256(assignment_text),
+                           "method_file": method_source.name if method_source else None,
+                           "prompt_sha256": _sha256(prompt)},
+            "role_file": {"file": role_source.name, "sha256": _sha256(role_text),
+                          "from_templates": inst.path not in role_source.parents},
+            "ended": ended, "detail": detail, "started": started, "finished": now_utc(),
+            "wall_seconds": round(time.monotonic() - clock, 1), "max_turns": turns, "exit_status": exit_code,
+            "pictures_seen": len(pictures),
+        }, budget)
+    if interrupted is not None and not isinstance(interrupted, Exception):
+        raise interrupted                       # Ctrl-C and the like: cleaned up, now pass it on
+    if run_id is None:
+        raise AgentError(f"the run could not be started: {detail}")
+    say(f"{run_id}: {summary['ended']}" + (f" ({summary['detail']})" if summary["detail"] else "")
+        + f"; {summary.get('tool_calls', {}).get('total', 0)} tool calls, {summary.get('trials', 0)} trials, "
+          f"{len(summary.get('signals_registered', []))} signal(s) registered")
+    return summary
+
+
+def _finish(inst: Instance, run_id: str | None, out_dir: Path | None, private: Path, work: Path | None,
+            session: Session, summary: dict, budget: Budget) -> dict:
+    """End the run, remove the two folders, and write the summary. Never raises."""
+    result = session.result or {}
+    init = session.init or {}
+    summary.update({
+        "turns": result.get("num_turns"), "cost_usd": result.get("total_cost_usd"), "usage": result.get("usage"),
+        "model_usage": result.get("modelUsage"), "result_subtype": result.get("subtype"),
+        "permission_denials": result.get("permission_denials"),
+        "session": {"model": init.get("model"), "claude_code_version": init.get("claude_code_version"),
+                    "tools": init.get("tools"), "mcp_servers": init.get("mcp_servers"),
+                    "permission_mode": init.get("permissionMode"), "api_key_source": init.get("apiKeySource"),
+                    "agents": init.get("agents"), "skills": init.get("skills"), "plugins": init.get("plugins"),
+                    "slash_commands": init.get("slash_commands")},
+        "stream": {"events": session.events, "unparsed_lines": session.unparsed,
+                   "tool_uses": dict(session.tool_uses)},
+        "final_text": session.final_text(),
+    })
+    with contextlib.suppress(OSError):
+        tail = (private / "stderr.log").read_bytes()[-MAX_STDERR_TAIL:].decode("utf-8", "replace").strip()
+        summary["stderr_tail"] = tail or None
+    if work is not None:
+        with contextlib.suppress(OSError):
+            summary["work_dir_left_behind"] = sorted(p.name for p in work.iterdir())
+    if run_id is not None:
+        problem = _end_run(inst, run_id)
+        summary["run_ended"] = problem is None
+        if problem:
+            summary["run_end_problem"] = problem
+        try:
+            summary.update(_ledger_view(inst, run_id, budget))
+        except (LedgerError, OSError, ValueError, KeyError) as e:
+            summary["ledger_problem"] = f"{type(e).__name__}: {e}"[:300]
+    for folder in (work, private):
+        if folder is not None:
+            shutil.rmtree(folder, ignore_errors=True)
+    summary["work_dir_removed"] = work is None or not work.exists()
+    if out_dir is not None:
+        try:
+            target = out_dir / SUMMARY_FILE
+            with open(os.open(target, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
+                json.dump(summary, fh, indent=2, ensure_ascii=False)
+                fh.write("\n")
+            summary["summary_file"] = str(target)
+            summary["transcript_file"] = str(out_dir / TRANSCRIPT_FILE)
+        except OSError as e:
+            summary["summary_problem"] = f"{type(e).__name__}: {e}"[:300]
+    return summary
+
+
+@contextlib.contextmanager
+def terminate_as_interrupt():
+    """Treat SIGTERM like Ctrl-C while an agent runs, so that being stopped from outside also
+    ends the run and removes its folders. Only possible in the main thread."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def on_term(signum, frame):
+        raise KeyboardInterrupt
+
+    previous = signal.signal(signal.SIGTERM, on_term)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)

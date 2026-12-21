@@ -1,0 +1,131 @@
+"""What an instance's configuration says about agent runs: the budget (config/budgets.yaml)
+and how the agent process is started (config/agents.yaml). Both files are optional, key by
+key: an instance made before a key existed gets the default."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+from ..config import ConfigError, Instance
+from ..instance import REPO_ROOT, TEMPLATES
+from . import AgentError
+
+PLACEHOLDER = "REPLACE_WITH"
+MODEL_KEYS = {"finder": "signal_finder"}          # role -> key under `models` in config/budgets.yaml
+AUTH_MODES = ("login", "api_key")
+DEFAULT_WORK_DIR = "/var/tmp/agent-work"
+
+
+def _mapping(inst: Instance, name: str) -> dict:
+    f = inst.config_dir / f"{name}.yaml"
+    if not f.is_file():
+        return {}
+    data = yaml.safe_load(f.read_text()) or {}
+    if not isinstance(data, dict):
+        raise ConfigError(f"{f} must hold a mapping")
+    return data
+
+
+def _number(section: dict, key: str, default, kind, minimum, where: str):
+    value = section.get(key)
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < minimum:
+        raise ConfigError(f"{where}: {key} must be a number of at least {minimum}")
+    return kind(value)
+
+
+@dataclass(frozen=True)
+class Budget:
+    """Limits for one agent run. The tool server enforces the first two from the ledger's
+    counts; the launcher enforces the rest on the agent process."""
+    max_tool_calls: int = 400
+    max_trials: int = 300
+    max_turns: int = 150
+    max_minutes: float = 90.0
+    max_usd: float | None = None
+
+    def as_dict(self) -> dict:
+        return {"max_tool_calls": self.max_tool_calls, "max_trials": self.max_trials, "max_turns": self.max_turns,
+                "max_minutes": self.max_minutes, "max_usd": self.max_usd}
+
+
+def load_budget(inst: Instance) -> Budget:
+    per_run = _mapping(inst, "budgets").get("per_run") or {}
+    where = "config/budgets.yaml per_run"
+    if not isinstance(per_run, dict):
+        raise ConfigError(f"{where} must hold a mapping")
+    d = Budget()
+    return Budget(
+        max_tool_calls=_number(per_run, "max_tool_calls", d.max_tool_calls, int, 1, where),
+        max_trials=_number(per_run, "max_trials", d.max_trials, int, 1, where),
+        max_turns=_number(per_run, "max_turns", d.max_turns, int, 1, where),
+        max_minutes=_number(per_run, "max_minutes", d.max_minutes, float, 0.01, where),
+        max_usd=_number(per_run, "max_usd", None, float, 0.01, where),
+    )
+
+
+def model_for(inst: Instance, role: str, override: str | None = None) -> str:
+    """The model an agent of this role runs on: `override`, or `models.<key>` in config/budgets.yaml."""
+    if override:
+        return override
+    key = MODEL_KEYS.get(role)
+    if key is None:
+        raise AgentError(f"no model key is defined for role {role!r}")
+    models = _mapping(inst, "budgets").get("models") or {}
+    value = str(models.get(key) or "").strip() if isinstance(models, dict) else ""
+    if not value or value.startswith(PLACEHOLDER):
+        raise AgentError(f"no model is set for the {role}: set models.{key} in "
+                         f"{inst.config_dir / 'budgets.yaml'} or pass --model")
+    return value
+
+
+@dataclass(frozen=True)
+class AgentsConfig:
+    work_dir: Path = Path(DEFAULT_WORK_DIR)      # parent of each run's empty working directory
+    auth: str = "login"                          # login: the machine's Claude Code login; api_key: ANTHROPIC_API_KEY from .env
+    command: str = "claude"                      # the Claude Code executable
+    startup_seconds: float = 120.0               # how long the session may take to report what it was given
+    parallel: int = 3                            # agents a trial runs at once
+
+
+def load_agents_config(inst: Instance) -> AgentsConfig:
+    m = _mapping(inst, "agents")
+    where = "config/agents.yaml"
+    d = AgentsConfig()
+    work = Path(str(m.get("work_dir") or d.work_dir)).expanduser()
+    if not work.is_absolute():
+        raise ConfigError(f"{where}: work_dir must be an absolute path")
+    auth = str(m.get("auth") or d.auth)
+    if auth not in AUTH_MODES:
+        raise ConfigError(f"{where}: auth must be one of: {', '.join(AUTH_MODES)}")
+    command = str(m.get("command") or d.command).strip()
+    return AgentsConfig(work_dir=work, auth=auth, command=command,
+                        startup_seconds=_number(m, "startup_seconds", d.startup_seconds, float, 1, where),
+                        parallel=_number(m, "parallel", d.parallel, int, 1, where))
+
+
+def inside(path: Path, parent: Path) -> bool:
+    path, parent = path.resolve(), parent.resolve()
+    return path == parent or parent in path.parents
+
+
+def check_outside(path: Path, inst: Instance | None, what: str) -> Path:
+    """`path`, resolved, after checking it lies neither in the repository nor in the instance."""
+    path = path.expanduser().resolve()
+    if inside(path, REPO_ROOT):
+        raise AgentError(f"{what} must be outside the repository: {path}")
+    if inst is not None and inside(path, inst.path):
+        raise AgentError(f"{what} must be outside the instance directory: {path}")
+    return path
+
+
+def instance_text(inst: Instance, folder: str, name: str) -> tuple[Path, str]:
+    """A role or assignment text: the instance's own copy, or the template when the instance
+    was made before these texts existed. Returns the file it came from and its text."""
+    for f in (inst.path / folder / name, TEMPLATES / folder / name):
+        if f.is_file():
+            return f, f.read_text(encoding="utf-8")
+    raise AgentError(f"there is no {folder}/{name} in the instance or in the templates")

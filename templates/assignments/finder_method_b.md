@@ -1,0 +1,1 @@
+Method for this run: work through the kinds of outcome one at a time: return, relative return, volatility, volume. For each, ask what in the past data ought to predict it, test your best idea or two, and move on to the next.

@@ -14,6 +14,8 @@ from pathlib import Path
 
 import yaml
 
+from .agents import AgentError
+from .agents.cli import add_parsers as add_agent_parsers
 from .cache import Cache, CacheLimitExceeded
 from .calibration import build_calibration_store
 from .config import ENV_VAR, ConfigError, Instance, resolve_instance
@@ -157,6 +159,8 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--json", dest="json_text", metavar="TEXT", help="the tool's input as a JSON object")
     g.add_argument("--input", metavar="FILE", help="file holding the tool's input as a JSON object ('-' for standard input)")
     p.set_defaults(func=cmd_tool)
+
+    add_agent_parsers(sub, _add_instance)      # tool-server, agent run, agent score, agent trial
     return ap
 
 
@@ -348,7 +352,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return int(args.func(args) or 0)
     except (ConfigError, InitError, RepoCheckError, StorageError, MassiveError, CacheLimitExceeded, RunnerError,
-            RunError, LedgerError, ToolError, SetupError, ValueError) as e:
+            RunError, LedgerError, ToolError, SetupError, AgentError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
 

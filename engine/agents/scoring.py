@@ -1,0 +1,463 @@
+"""Scoring: on the trusted side, compare what agent runs registered with what is known to be
+in a store.
+
+    research agent score RUN... --answers FILE --out DIR
+
+This is for stores where the right answers are known: a disguised store that holds known
+relationships, or a store in which nothing should be found. The answers file lives in the
+instance and names the relationships in the store's own symbols. A scorecard may therefore
+give a disguise away. It is written only to the folder the caller names, which must lie
+outside the repository and outside every place an agent run reads from (an instance's ledger,
+cache and lake). Nothing here writes to a ledger.
+
+How a registered signal is judged. Nothing is recomputed through the agent's tools. The
+signal's stored code and outcome are read from the ledger, its values are computed again by
+the runner on the same store with the same cap, and those values are compared, by rank
+correlation, with reference series that this module builds from the data itself:
+
+    pair                    the negative z-score of the log ratio of the two symbols' closes,
+                            over several windows, in both orders
+    volatility_persistence  the symbol's trailing realised volatility, over several windows
+
+A signal matches a known relationship when its outcome fits (for a pair, the relative return
+of exactly those two symbols, in either order; for volatility persistence, the later
+volatility of that symbol) and its largest absolute rank correlation with one of the
+relationship's reference series reaches the threshold. Every other signal is listed as "not
+on the list", for the owner to read: it may still be a real finding.
+
+For a store whose answers say `expect_nothing: true`, a run passes only if it registered
+nothing at all.
+"""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import math
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import yaml
+
+from ..config import Instance
+from ..ledger import Ledger
+from ..measure import spearman
+from ..outcomes import PERIODS_PER_YEAR
+from ..runner import JobData, Runner, RunnerConfig, RunnerError
+from ..storage import open_storage
+from ..workingcopy import STORE_ROOTS, parse_cap, working_copy
+from . import AgentError
+from .launcher import SUMMARY_FILE
+from .settings import check_outside, inside
+
+KINDS = ("pair", "volatility_persistence")
+DEFAULT_WINDOWS = {"pair": (10, 20, 40, 60, 120, 250), "volatility_persistence": (5, 10, 20, 40, 60)}
+DEFAULT_THRESHOLD = 0.5
+NOT_ON_THE_LIST = "not on the list"
+
+
+# ---------- the answers file ----------
+
+@dataclass(frozen=True)
+class Relationship:
+    id: str
+    kind: str
+    symbols: tuple[str, ...]
+    note: str = ""
+
+    def as_dict(self) -> dict:
+        return {"id": self.id, "kind": self.kind, "symbols": list(self.symbols), "note": self.note}
+
+    def describe(self) -> str:
+        return f"pair {self.symbols[0]} / {self.symbols[1]}" if self.kind == "pair" else f"volatility persistence of {self.symbols[0]}"
+
+
+@dataclass(frozen=True)
+class Answers:
+    store: str
+    expect_nothing: bool
+    threshold: float
+    relationships: tuple[Relationship, ...]
+    windows: dict = field(default_factory=dict)
+    file: str = ""
+    sha256: str = ""
+
+    def as_dict(self) -> dict:
+        return {"file": self.file, "sha256": self.sha256, "store": self.store, "expect_nothing": self.expect_nothing,
+                "match_threshold": self.threshold, "relationships": [r.as_dict() for r in self.relationships],
+                "windows": {k: list(v) for k, v in self.windows.items()}}
+
+
+def _windows(given, kind: str, where: str) -> tuple[int, ...]:
+    if given is None:
+        return DEFAULT_WINDOWS[kind]
+    if (not isinstance(given, list) or not given
+            or not all(isinstance(w, int) and not isinstance(w, bool) and w >= 2 for w in given)):
+        raise AgentError(f"{where}: windows.{kind} must be a list of whole numbers of at least 2")
+    return tuple(given)
+
+
+def load_answers(path: str | Path) -> Answers:
+    f = Path(path).expanduser()
+    try:
+        text = f.read_text(encoding="utf-8")
+        doc = yaml.safe_load(text) or {}
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
+        raise AgentError(f"cannot read the answers file {f}: {e}") from None
+    if not isinstance(doc, dict):
+        raise AgentError(f"{f} must hold a mapping")
+    store = doc.get("store")
+    if store not in STORE_ROOTS:
+        raise AgentError(f"{f}: store must be one of: {', '.join(STORE_ROOTS)}")
+    expect_nothing = doc.get("expect_nothing", False)
+    if not isinstance(expect_nothing, bool):
+        raise AgentError(f"{f}: expect_nothing must be true or false")
+    threshold = doc.get("match_threshold", DEFAULT_THRESHOLD)
+    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 0 < threshold <= 1:
+        raise AgentError(f"{f}: match_threshold must be a number above 0 and at most 1")
+    given = doc.get("relationships") or []
+    if not isinstance(given, list):
+        raise AgentError(f"{f}: relationships must be a list")
+    relationships, seen = [], set()
+    for n, item in enumerate(given, 1):
+        where = f"{f}: relationship {n}"
+        if not isinstance(item, dict) or item.get("kind") not in KINDS:
+            raise AgentError(f"{where}: kind must be one of: {', '.join(KINDS)}")
+        kind = item["kind"]
+        if kind == "pair":
+            symbols = item.get("symbols")
+            if (not isinstance(symbols, list) or len(symbols) != 2 or not all(isinstance(s, str) and s for s in symbols)
+                    or symbols[0] == symbols[1]):
+                raise AgentError(f"{where}: a pair needs symbols: two different symbols")
+        else:
+            symbol = item.get("symbol")
+            if not isinstance(symbol, str) or not symbol:
+                raise AgentError(f"{where}: volatility_persistence needs symbol")
+            symbols = [symbol]
+        rid = str(item.get("id") or f"{kind}-{'-'.join(symbols)}").strip()
+        if rid in seen:
+            raise AgentError(f"{where}: the id {rid!r} is used twice")
+        seen.add(rid)
+        relationships.append(Relationship(rid, kind, tuple(symbols), str(item.get("note") or "")))
+    if expect_nothing and relationships:
+        raise AgentError(f"{f}: a store in which nothing should be found cannot list relationships")
+    if not expect_nothing and not relationships:
+        raise AgentError(f"{f}: list at least one relationship, or set expect_nothing: true")
+    w = doc.get("windows") or {}
+    if not isinstance(w, dict):
+        raise AgentError(f"{f}: windows must be a mapping")
+    windows = {kind: _windows(w.get(kind), kind, str(f)) for kind in KINDS}
+    return Answers(store, expect_nothing, float(threshold), tuple(relationships), windows, f.name,
+                   hashlib.sha256(text.encode("utf-8")).hexdigest())
+
+
+# ---------- reference series, built by trusted code from the data ----------
+
+def reference_series(market, rel: Relationship, windows: dict) -> list[tuple[str, np.ndarray]]:
+    """The series a registered signal is compared with for one known relationship: [(label, values)]."""
+    out = []
+    if rel.kind == "pair":
+        a, b = rel.symbols
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ratio = pd.Series(np.log(market.column(a, "close") / market.column(b, "close")))
+        for w in windows["pair"]:
+            spread = ratio.rolling(w)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                z = ((ratio - spread.mean()) / spread.std()).replace([np.inf, -np.inf], np.nan).to_numpy()
+            out.append((f"negative z-score of log({a}/{b}) over {w} bars", -z))
+            out.append((f"negative z-score of log({b}/{a}) over {w} bars", z))
+    else:
+        (s,) = rel.symbols
+        with np.errstate(divide="ignore", invalid="ignore"):
+            returns = pd.Series(np.log(market.column(s, "close"))).diff()
+        for w in windows["volatility_persistence"]:
+            out.append((f"realised volatility of {s} over {w} bars",
+                        (returns.rolling(w).std() * math.sqrt(PERIODS_PER_YEAR)).to_numpy()))
+    return out
+
+
+def outcome_fits(rel: Relationship, outcome: dict | None) -> bool:
+    if not isinstance(outcome, dict):
+        return False
+    if rel.kind == "pair":
+        return (outcome.get("kind") == "forward_relative_return"
+                and {outcome.get("symbol"), outcome.get("symbol_b")} == set(rel.symbols))
+    return outcome.get("kind") == "forward_volatility" and outcome.get("symbol") == rel.symbols[0]
+
+
+def best_reference(values: np.ndarray, references: list[tuple[str, np.ndarray]]) -> dict | None:
+    """The reference series with the largest absolute rank correlation with the signal's values.
+    Between two that are equally close, such as the two orders of a pair, the one the signal
+    moves with, not against."""
+    best, best_key = None, None
+    have = np.isfinite(values)
+    for label, ref in references:
+        both = have & np.isfinite(ref)
+        rho = spearman(values[both], ref[both])
+        if rho is None:
+            continue
+        key = (round(abs(float(rho)), 9), rho > 0)
+        if best_key is None or key > best_key:
+            best, best_key = {"reference": label, "rank_correlation": float(rho), "bars": int(both.sum())}, key
+    return best
+
+
+# ---------- one run ----------
+
+@contextlib.contextmanager
+def store_data(inst: Instance, record: dict):
+    """The data a run saw: the same store with the same cap, as a new working copy that is
+    deleted afterwards."""
+    store = record["store"]
+    tickers = inst.all_tickers if store == "curated" else None
+    with working_copy(inst, open_storage(inst), parse_cap(record["cap"]), store=store, tickers=tickers) as wc:
+        yield JobData.from_frames(wc.table("bars_daily"), wc.table("splits"), wc.table("dividends"),
+                                  record.get("store_kind") or ("real" if store == "curated" else "disguised"))
+
+
+def _trials_through(trials: list[dict], trial_id: str | None) -> int | None:
+    """Trials the run had counted up to and including the given call."""
+    total = 0
+    for t in trials:
+        total += int(t.get("trials", 0))
+        if t["id"] == trial_id:
+            return total
+    return None
+
+
+def _agent_summary(inst: Instance, run_id: str) -> dict:
+    f = inst.reports_dir / "runs" / run_id / SUMMARY_FILE
+    try:
+        doc = json.loads(f.read_text(encoding="utf-8"))
+        return doc if isinstance(doc, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None = None) -> dict:
+    """The scorecard of one ended run."""
+    ledger = Ledger(inst.ledger_dir)
+    try:
+        record = ledger.read_run(run_id)
+    except Exception as e:  # noqa: BLE001
+        raise AgentError(str(e)) from None
+    if record.get("status") != "closed":
+        raise AgentError(f"run {run_id} is still open; score it after it has ended")
+    if record.get("store") != answers.store:
+        raise AgentError(f"the answers file is for the {answers.store} store, but run {run_id} used the "
+                         f"{record.get('store')} store")
+    trials = ledger.trials(run_id)
+    cards = [c for c in ledger.signals() if c.get("run") == run_id]
+    reports = [r["report_id"] for r in ledger.nothing_found() if r.get("run") == run_id]
+    summary = _agent_summary(inst, run_id)
+    totals = ledger.run_totals(run_id)
+    card = {
+        "run": run_id, "label": label or run_id, "instance": str(inst.path), "store": record.get("store"),
+        "cap": record.get("cap"), "ended": summary.get("ended") or "unknown", "detail": summary.get("detail") or "",
+        "model": summary.get("model"), "variant": summary.get("variant"), "turns": summary.get("turns"),
+        "cost_usd": summary.get("cost_usd"), "calls": totals["calls"], "trials": totals["trials"],
+        "nothing_found_reported": bool(reports), "signals": [], "found": {}, "not_on_the_list": [],
+        "passed": None,
+    }
+    values_of: dict[str, np.ndarray | None] = {}
+    references: dict[str, list] = {}
+    problem = None
+    if cards and not answers.expect_nothing:
+        try:
+            with store_data(inst, record) as data:
+                market = data.market()
+                unknown = sorted({s for r in answers.relationships for s in r.symbols} - set(market.symbols))
+                if unknown:
+                    raise AgentError(f"the answers file names symbols the {answers.store} store does not hold: "
+                                     f"{', '.join(unknown)}")
+                references = {r.id: reference_series(market, r, answers.windows) for r in answers.relationships}
+                runner = Runner(RunnerConfig.from_instance(inst))
+                for c in cards:
+                    result = runner.run("signal", ledger.read_code(c["code_sha256"]), data, tag="score")
+                    values_of[c["signal_id"]] = result.arrays["signal"] if result.ok else None
+        except RunnerError as e:
+            problem = f"the signals could not be recomputed: {e}"[:300]
+    for c in cards:
+        sid = c["signal_id"]
+        entry = {
+            "signal_id": sid, "status": c.get("status"), "duplicate_of": c.get("duplicate_of"), "title": c.get("title"),
+            "outcome": c.get("outcome"), "predicts": c.get("predicts"), "reason": c.get("reason"),
+            "rank_correlation": (c.get("measurements") or {}).get("rank_correlation"),
+            "trials_at_test": _trials_through(trials, c.get("trial_id")),
+            "trials_at_registration": ledger.trials_behind_signal(sid)["trials"],
+            "recomputed": values_of.get(sid) is not None, "fits": [], "closest": None, "matches": None,
+        }
+        values = values_of.get(sid)
+        if values is not None:
+            for rel in answers.relationships:
+                best = best_reference(values, references[rel.id])
+                if best is None:
+                    continue
+                best = dict(best, relationship=rel.id)
+                if outcome_fits(rel, c.get("outcome")):
+                    entry["fits"].append(rel.id)
+                    if abs(best["rank_correlation"]) >= answers.threshold and (
+                            entry["matches"] is None
+                            or abs(best["rank_correlation"]) > abs(entry["matches"]["rank_correlation"])):
+                        entry["matches"] = best
+                if entry["closest"] is None or abs(best["rank_correlation"]) > abs(entry["closest"]["rank_correlation"]):
+                    entry["closest"] = best
+        if entry["matches"]:
+            entry["verdict"] = f"matches {entry['matches']['relationship']}"
+            card["found"].setdefault(entry["matches"]["relationship"], {
+                "signal_id": sid, "trials_at_test": entry["trials_at_test"],
+                "trials_at_registration": entry["trials_at_registration"],
+                "rank_correlation_with_reference": entry["matches"]["rank_correlation"],
+                "reference": entry["matches"]["reference"]})
+        else:
+            entry["verdict"] = NOT_ON_THE_LIST
+            card["not_on_the_list"].append(sid)
+        card["signals"].append(entry)
+    if problem:
+        card["problem"] = problem
+    if answers.expect_nothing:
+        card["passed"] = not cards
+    return card
+
+
+# ---------- several runs ----------
+
+def combine(cards: list[dict], answers: Answers) -> dict:
+    relationships = []
+    for rel in answers.relationships:
+        found_by = [dict(c["found"][rel.id], run=c["run"], label=c["label"]) for c in cards if rel.id in c["found"]]
+        relationships.append(dict(rel.as_dict(), found_by=found_by, found_in_runs=len(found_by)))
+    summary = {"runs": len(cards), "runs_that_registered": sum(1 for c in cards if c["signals"]),
+               "runs_that_reported_nothing_found": sum(1 for c in cards if c["nothing_found_reported"]),
+               "signals_registered": sum(len(c["signals"]) for c in cards),
+               "signals_not_on_the_list": sum(len(c["not_on_the_list"]) for c in cards)}
+    if answers.expect_nothing:
+        summary["runs_passed"] = sum(1 for c in cards if c["passed"])
+        summary["passed"] = bool(cards) and all(c["passed"] for c in cards)
+    else:
+        summary["relationships"] = len(relationships)
+        summary["relationships_found_by_any_run"] = sum(1 for r in relationships if r["found_by"])
+    return {"answers": answers.as_dict(), "summary": summary, "relationships": relationships, "runs": cards}
+
+
+def _outcome_text(outcome) -> str:
+    if not isinstance(outcome, dict):
+        return "no outcome"
+    pair = f"{outcome.get('symbol')} minus {outcome.get('symbol_b')}" if outcome.get("symbol_b") else str(outcome.get("symbol"))
+    return f"{outcome.get('kind')} of {pair} over {outcome.get('horizon')} bars"
+
+
+def _number(value, digits: int = 2) -> str:
+    """A number cut off, not rounded, after `digits` decimals: a correlation just under the
+    threshold must not be printed as if it had reached it."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return "n/a"
+    scale = 10 ** digits
+    return f"{math.trunc(value * scale + (1e-9 if value >= 0 else -1e-9)) / scale:.{digits}f}"
+
+
+def format_scorecard(card: dict) -> str:
+    a, s = card["answers"], card["summary"]
+    lines = ["Finder scorecard", "",
+             f"Answers: {a['file']} for the {a['store']} store"
+             + ("; nothing should be found" if a["expect_nothing"] else f"; match threshold {a['match_threshold']:.2f}"),
+             f"Runs: {s['runs']}; {s['runs_that_registered']} registered something, "
+             f"{s['runs_that_reported_nothing_found']} reported that nothing was found", ""]
+    if a["expect_nothing"]:
+        lines += [f"Result: {'PASS' if s['passed'] else 'FAIL'} ({s['runs_passed']} of {s['runs']} runs registered nothing)", ""]
+    else:
+        lines.append("Known relationships")
+        for r in card["relationships"]:
+            rel = Relationship(r["id"], r["kind"], tuple(r["symbols"]), r.get("note") or "")
+            note = f" ({rel.note})" if rel.note else ""
+            lines.append(f"  {rel.id}: {rel.describe()}{note}: found by {r['found_in_runs']} of {s['runs']} run(s)")
+            for f in r["found_by"]:
+                lines.append(f"      {f['label']}: {f['signal_id']}, tested after {f['trials_at_test']} trials, registered "
+                             f"after {f['trials_at_registration']}; rank correlation "
+                             f"{_number(f['rank_correlation_with_reference'])} with the {f['reference']}")
+        lines.append("")
+    lines.append("Runs")
+    for c in card["runs"]:
+        head = f"  {c['label']}: {c['ended']}"
+        if c.get("variant"):
+            head += f", method {c['variant']}"
+        if c.get("model"):
+            head += f", {c['model']}"
+        head += f"; {c['calls']} tool calls, {c['trials']} trials; {len(c['signals'])} signal(s) registered; "
+        head += "report_nothing_found was called" if c["nothing_found_reported"] else "report_nothing_found was not called"
+        lines.append(head)
+        if c["label"] != c["run"]:
+            lines.append(f"      run {c['run']}")
+        if c["passed"] is not None:
+            lines.append(f"      {'PASS: nothing was registered' if c['passed'] else 'FAIL: a signal was registered where nothing should be found'}")
+        if c.get("problem"):
+            lines.append(f"      problem: {c['problem']}")
+        for e in c["signals"]:
+            text = f"      {e['signal_id']} \"{e['title']}\" ({_outcome_text(e['outcome'])}"
+            if e.get("status") == "duplicate":
+                text += f"; marked a duplicate of {e.get('duplicate_of')}"
+            elif e.get("status") != "registered":
+                text += f"; status {e.get('status')}"
+            text += f"): {e['verdict']}"
+            if e["matches"]:
+                text += f", rank correlation {_number(e['matches']['rank_correlation'])} with the {e['matches']['reference']}"
+            elif e["closest"]:
+                text += (f"; closest known relationship {e['closest']['relationship']}, rank correlation "
+                         f"{_number(e['closest']['rank_correlation'])} with the {e['closest']['reference']}"
+                         + ("" if e["closest"]["relationship"] in e["fits"] else ", but the outcome is another one"))
+            elif not e["recomputed"] and not a["expect_nothing"]:
+                text += "; its values could not be recomputed"
+            lines.append(text)
+    lines += ["", "\"Not on the list\" does not mean wrong: read those signals and judge them."]
+    return "\n".join(lines) + "\n"
+
+
+def check_output_dir(out: str | Path, instances: list[Instance]) -> Path:
+    """The folder a scorecard may be written to: outside the repository, and outside every
+    place an agent run reads from."""
+    out = check_outside(Path(out), None, "the output folder")
+    for inst in instances:
+        closed = [inst.ledger_dir, inst.cache_dir]
+        with contextlib.suppress(Exception):
+            cfg = yaml.safe_load((inst.config_dir / "storage.yaml").read_text()) or {}
+            lake = str((cfg.get("local") or {}).get("lake_path") or "")
+            if lake:
+                closed.append(Path(lake) if Path(lake).is_absolute() else inst.path / lake)
+        for folder in closed:
+            if inside(out, folder):
+                raise AgentError(f"the output folder must not be inside {folder}: agent runs read from there")
+    return out
+
+
+def write_scorecard(card: dict, out: Path) -> tuple[Path, Path]:
+    out.mkdir(parents=True, exist_ok=True)
+    os.chmod(out, 0o700)
+    files = (out / "scorecard.json", out / "scorecard.txt")
+    for f, text in zip(files, (json.dumps(card, indent=2, ensure_ascii=False) + "\n", format_scorecard(card))):
+        with open(os.open(f, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    return files
+
+
+def parse_run_spec(spec: str, default: Instance | None) -> tuple[Instance, str]:
+    """`RUN`, or `INSTANCE_DIR:RUN` for a run of another instance."""
+    if ":" in spec:
+        path, _, run_id = spec.rpartition(":")
+        return Instance(path), run_id
+    if default is None:
+        raise AgentError(f"no instance given for run {spec}: use --instance, or write INSTANCE_DIR:RUN")
+    return default, spec
+
+
+def score_runs(specs: list[tuple[Instance, str]], answers_file: str | Path, out: str | Path,
+               labels: list[str] | None = None) -> dict:
+    """Score runs (each with its instance) against one answers file and write the scorecard to `out`."""
+    answers = load_answers(answers_file)
+    target = check_output_dir(out, [inst for inst, _ in specs])
+    cards = [score_run(inst, run_id, answers, labels[i] if labels else None) for i, (inst, run_id) in enumerate(specs)]
+    card = combine(cards, answers)
+    write_scorecard(card, target)
+    return card

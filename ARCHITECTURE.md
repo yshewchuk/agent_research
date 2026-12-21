@@ -361,10 +361,20 @@ Each agent is tested on its own before it is trusted in the pipeline:
 
 ### Where agents run
 
-- **Runner.** Claude Code subagents to begin with. The engine's tools are offered through a tool server per role, started with its role and working copy fixed, so the runner can be replaced without changing the engine.
-- **Tools only.** An agent has its engine tools, scratch Python and web search. It has no file or shell access.
-- **Its own memory space.** Agents run from the instance directory, not the repository. They see neither the repository's documents nor the assistant's notes, and their only memory between runs is the ledger.
-- **Budgets.** Each run has a limit on tokens and tool calls, and each role has a model, set in the instance's configuration. The limits start loose and are tightened from experience.
+- **Runner.** Each agent is a headless Claude Code process, one per run. The engine's tools reach it through a tool server per run, a local MCP server started with its run fixed and its role read from the run's record, so the runner can be replaced without changing the engine.
+- **Tools only.** An agent has the tools of its role and no file or shell access. The design also gives agents scratch Python and web search. Neither is offered yet: the finder is first tested without them, and on disguised data web access stays off in any case.
+- **How an agent is confined.** Claude Code is started with every built-in tool switched off, with one MCP server and permission for that server's tools only, and with the role's instructions as its whole system prompt. It loads no user settings, no memory and no project instructions, and it keeps no session. Its environment is built from nothing: a search path, the home directory that holds the Claude Code login, a locale and two switches. Its working directory is a new, empty folder with a random name, outside the instance and the repository. Agents therefore see neither the repository's documents nor the assistant's notes, and their only memory between runs is the ledger.
+- **The gate.** Before the model takes a turn, the session reports what it was given. The launcher requires that to be exactly the role's tools, exactly the one tool server and connected, the prepared working directory and the permission mode it asked for. If anything else is present it kills the process group at once, ends the run and fails, naming what was unexpected.
+- **Nothing in a reply says where the agent is.** The tool server takes file paths, the instance's name and the engine's own failure messages out of every reply. A chart comes back as a picture, not as a file.
+- **Budgets.** Each run has a limit on tool calls and on trials, and each role has a model, set in the instance's configuration. The tool server enforces both limits from the ledger's counts, so restarting it resets nothing. Once either is used up, the tools that explore and test are refused and only the tools that register, report and read still answer. The launcher limits the model's turns and the wall-clock time, and optionally the cost. The limits start loose and are tightened from experience.
+- **Records.** Every run leaves a transcript of the whole session and a summary in the instance, and its working copy is deleted when it ends, whatever the reason.
+- **Independent runs.** Agents that share a ledger see each other's registered signals. When agents are tested, each run gets a throwaway instance with the same data and its own empty ledger.
+
+Known limits of this arrangement:
+
+- **The account's email address and today's date are visible to the agent.** Claude Code puts the account's email, the working directory's path, the platform and the date into the model's context, and in this mode that cannot be switched off. The working directory is named so that its path says nothing. The date matters little on real data, where the cap is known anyway, and tells nothing about a disguised store.
+- **Confinement relies on Claude Code's tool restriction.** The agent process runs as the same user as the engine. What keeps it to its tools is Claude Code switching the others off. The gate checks at the start that it did, and nothing checks again later in the session. A session still lists Claude Code's own built-in agents, skills and commands. Those need tools the session does not have, and the gate checks the tools, not those lists.
+- **The tool server trusts the engine.** It runs with the engine's permissions, since it calls the engine directly. Submitted code is still run by the locked-down runner.
 
 ## Evaluation
 
@@ -471,7 +481,7 @@ A small trading portion earns little in absolute terms even when it works, so it
 - Where Massive's terms are ambiguous, the first instance takes the permissive reading, for private personal use.
 - This repository holds only the base system. Data, credentials, the ledger and all results stay in a separate instance directory, so that someone else can set up their own.
 - A strategy is a decision function run bar by bar by the simulator, with a data interface modelled on Pine Script.
-- Agents are Claude Code subagents to begin with, limited to their tools and run from the instance with their own memory space.
+- Agents are Claude Code processes to begin with, one per run, limited to their tools and started in an empty folder with no memory of their own.
 - Data lives in a private S3 bucket on AWS, downloaded from vendors once; local copies are temporary.
 - Computation runs on the owner's machine. The first data is daily bars.
 - Inverse and leveraged funds are allowed as trading vehicles, with no limit on holding period.
