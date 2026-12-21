@@ -33,7 +33,10 @@ def _configure(inst):
     for name, changes in (
         ("universe", universe),
         ("costs", dict(cash_rate_source=None, cash_rate_flat_annual=0.02)),
-        ("research", dict(walk_forward_train_bars=256, walk_forward_test_bars=256, walk_forward_gap=2)),
+        # These scripted signals use all 512 development bars. The planted look-ahead
+        # must first reach later data when the evaluator releases the holdout.
+        ("research", dict(walk_forward_train_bars=256, walk_forward_test_bars=256, walk_forward_gap=2,
+                          finder_unseen_bars=0)),
     ):
         config = inst.load_config(name)
         config.update(changes)
