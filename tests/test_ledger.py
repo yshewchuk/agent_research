@@ -130,10 +130,34 @@ def test_bad_identifiers_and_entries_are_refused(ledger):
         ledger.read_run("run-none")
     with pytest.raises(LedgerError):
         ledger.read_signal("sig-9999")
-    with pytest.raises(ValueError):
-        ledger.append_trial("run-a", trial(measurements={"x": float("nan")}))     # strict JSON only
     assert ledger.trials("run-a") == [] and ledger.commit_count() == 0
-    assert not (ledger.path / "trials" / "run-a.jsonl").exists() and not (ledger.path / "code").exists()
+    assert not (ledger.path / "trials").exists() and not (ledger.path / "code").exists()
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_a_trial_that_is_not_strict_json_is_refused_and_leaves_nothing_behind(ledger, value):
+    """NaN and infinity are not JSON. Such an entry is refused before anything is written: no
+    line in the log, no stored code (although code came with it), no commit."""
+    code = "def signal(data):\n    return data.series('AAA')\n"
+    with pytest.raises(ValueError, match="Out of range float values are not JSON compliant"):
+        ledger.append_trial("run-a", trial(measurements={"rank_correlation": value}), code=code)
+    assert ledger.trials("run-a") == [] and ledger.commit_count() == 0
+    assert not (ledger.path / "trials").exists() and not (ledger.path / "code").exists()
+    assert git(ledger, "status", "--porcelain") == ""
+    # the same on a ledger that has history: the log keeps its one line, and the code is not stored
+    kept = ledger.append_trial("run-a", trial(measurements={"rank_correlation": 0.1}), code="x = 1\n")
+    with pytest.raises(ValueError, match="Out of range float values are not JSON compliant"):
+        ledger.append_trial("run-a", trial(measurements={"nested": [1.0, {"deep": value}]}), code=code)
+    assert ledger.trials("run-a") == [kept] and ledger.commit_count() == 1
+    assert [f.name for f in (ledger.path / "code").iterdir()] == [hashlib.sha256(b"x = 1\n").hexdigest() + ".py"]
+    assert git(ledger, "status", "--porcelain") == ""
+    for writer in (lambda: ledger.write_run({"id": "run-a", "score": value}),
+                   lambda: ledger.write_signal({"title": "T", "measurements": {"x": value}}, code),
+                   lambda: ledger.write_nothing_found({"run": "run-a", "numbers": [value]})):
+        with pytest.raises(ValueError, match="Out of range float values are not JSON compliant"):
+            writer()
+        assert git(ledger, "status", "--porcelain") == "" and ledger.commit_count() == 1
+    assert ledger.signals() == [] and ledger.nothing_found() == [] and ledger.runs() == []
 
 
 # ---------- a failed write leaves nothing behind ----------
