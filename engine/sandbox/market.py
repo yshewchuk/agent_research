@@ -1,0 +1,325 @@
+"""The shared data interface.
+
+Submitted code never opens files. It receives a `data` object (a `DataView`) positioned at an
+"as of" bar, and everything it can read through that object lies at or before that bar. For
+signals, exploration and charts the view sits at the last bar of the data the job was given;
+a strategy simulator moves it forward one bar at a time.
+
+Price adjustment
+----------------
+Curated tables hold prices as traded, plus split and dividend events with the day each became
+known. Adjusted fields are built here, anchored at each symbol's FIRST bar and carried forward:
+
+    adjusted_close[0] = raw_close[0]
+    total_return[t]   = (raw_close[t] + dividend[t]) / (split_ratio[t] * raw_close[t-1])
+    adjusted_close[t] = adjusted_close[t-1] * total_return[t]
+
+`split_ratio[t]` is split_from / split_to for a split executed on bar t, otherwise 1 (a row with
+split_from=4, split_to=1 is followed by a raw close about 4 times higher, so dividing by 4
+undoes it). The other adjusted prices use the same bar's ratio adjusted_close / raw_close.
+Adjusted volume is raw volume put back on the first bar's share basis. Because nothing is
+anchored at the last bar, a value for a past day never changes when later bars, splits or
+dividends arrive.
+
+An event is applied on its known day: on the symbol's bar of that day, or on its first bar after
+it when the symbol has no bar that day. Events on or before a symbol's first bar do not move
+its prices (there is no earlier close to compare with).
+"""
+from __future__ import annotations
+
+from typing import Iterable
+
+import numpy as np
+import pandas as pd
+
+ADJUSTED_PRICE_FIELDS = ("open", "high", "low", "close", "vwap")
+RAW_PRICE_FIELDS = ("raw_open", "raw_high", "raw_low", "raw_close")
+FIELDS = ADJUSTED_PRICE_FIELDS + ("volume",) + RAW_PRICE_FIELDS + ("raw_volume", "dividend")
+
+FIELD_NOTES = {
+    "open": "adjusted for splits and dividends (total return), anchored at the symbol's first bar",
+    "high": "adjusted for splits and dividends (total return), anchored at the symbol's first bar",
+    "low": "adjusted for splits and dividends (total return), anchored at the symbol's first bar",
+    "close": "adjusted for splits and dividends: a total-return index that starts at the first raw close",
+    "vwap": "adjusted for splits and dividends (total return), anchored at the symbol's first bar",
+    "volume": "split-adjusted, on the share basis of the symbol's first bar",
+    "raw_open": "as traded",
+    "raw_high": "as traded",
+    "raw_low": "as traded",
+    "raw_close": "as traded",
+    "raw_volume": "as traded",
+    "dividend": "cash amount per share on its ex-dividend day, otherwise 0",
+}
+
+# What submitted code is told about the store. A pure-noise calibration store is presented as
+# "disguised": telling the code which control it is running on would defeat the control.
+STORE_KINDS = ("real", "disguised")
+
+
+def day_keys(values) -> tuple[np.ndarray, bool]:
+    """Day labels as int64 keys, and whether they are calendar dates.
+
+    Calendar dates (datetime.date objects or datetime64) become days since 1970-01-01; a
+    disguised store's day numbers are used as they are.
+    """
+    arr = values.to_numpy() if hasattr(values, "to_numpy") else np.asarray(values)
+    if arr.dtype.kind in "iu":
+        return arr.astype(np.int64), False
+    if arr.dtype.kind == "M":
+        return arr.astype("datetime64[D]").astype(np.int64), True
+    if arr.dtype.kind == "f":
+        raise ValueError("day labels must be calendar dates or whole day numbers")
+    return np.array(list(arr), dtype="datetime64[D]").astype(np.int64), True
+
+
+def _event_keys(frame, calendar: bool) -> np.ndarray:
+    if frame is None or len(frame) == 0:
+        return np.empty(0, dtype=np.int64)
+    keys, is_calendar = day_keys(frame["known_date"])
+    if is_calendar != calendar:
+        raise ValueError("bars and events disagree on whether days are calendar dates or day numbers")
+    return keys
+
+
+class MarketData:
+    """Every symbol's bars on one shared calendar. Held by trusted code; submitted code only
+    ever gets a `DataView` of it."""
+
+    def __init__(self, keys: np.ndarray, calendar: bool, symbols: list[str],
+                 arrays: dict[str, np.ndarray], store_kind: str = "real"):
+        if store_kind not in STORE_KINDS:
+            raise ValueError(f"store_kind must be one of {STORE_KINDS}")
+        self.keys = np.asarray(keys, dtype=np.int64)
+        self.calendar = bool(calendar)
+        self.symbols = list(symbols)
+        self.arrays = arrays
+        self.store_kind = store_kind
+        self._col = {s: i for i, s in enumerate(self.symbols)}
+
+    def __len__(self) -> int:
+        return int(self.keys.shape[0])
+
+    def index(self, stop: int | None = None, start: int = 0) -> pd.Index:
+        """Day labels for bars start..stop-1, as a new index that shares no memory with the store."""
+        k = np.array(self.keys[start:stop], dtype=np.int64)
+        if self.calendar:
+            return pd.DatetimeIndex(k.astype("datetime64[D]"), name="day")
+        return pd.Index(k, dtype="int64", name="day")
+
+    @property
+    def days(self) -> pd.Index:
+        return self.index()
+
+    def label(self, i: int):
+        """A JSON-friendly label for bar i: 'YYYY-MM-DD' for calendar dates, the number otherwise."""
+        k = int(self.keys[i])
+        return str(np.datetime64(k, "D")) if self.calendar else k
+
+    def labels(self) -> list:
+        return [self.label(i) for i in range(len(self))]
+
+    def column(self, symbol: str, field: str = "close") -> np.ndarray:
+        """One symbol's full history for a field (trusted callers only)."""
+        return self.arrays[_check_field(field)][:, self._column_of(symbol)]
+
+    def _column_of(self, symbol: str) -> int:
+        try:
+            return self._col[symbol]
+        except (KeyError, TypeError):
+            raise KeyError(f"unknown symbol {symbol!r}; data.symbols lists the available ones") from None
+
+    def view(self, asof: int | None = None) -> "DataView":
+        return DataView(self, asof)
+
+
+def _check_field(field: str) -> str:
+    if field not in FIELDS:
+        raise KeyError(f"unknown field {field!r}; data.fields lists the available ones")
+    return field
+
+
+def _check_bars(bars, available: int) -> int:
+    if bars is None:
+        return available
+    if isinstance(bars, bool) or not isinstance(bars, (int, np.integer)) or bars < 1:
+        raise ValueError("bars must be a whole number of 1 or more, or None for all bars")
+    return min(int(bars), available)
+
+
+class DataView:
+    """The `data` object given to submitted code: a market positioned at one bar.
+
+    Nothing after that bar can be read through it. Everything returned is a copy.
+
+        data.symbols, data.fields, data.days, data.now, data.store_kind
+        data.series(symbol, field="close", bars=None)   -> Series, the last `bars` values up to now
+        data.price(symbol, field="close", back=0)       -> one value, `back` bars ago
+        data.frame(field="close", symbols=None, bars=None) -> DataFrame, one column per symbol
+
+    Day labels are calendar dates in a real store and whole numbers in a disguised one.
+    """
+
+    __slots__ = ("_m", "_asof")
+
+    def __init__(self, market: MarketData, asof: int | None = None):
+        n = len(market)
+        if n == 0:
+            raise ValueError("the market holds no bars")
+        if asof is None:
+            asof = n - 1
+        if isinstance(asof, bool) or not isinstance(asof, (int, np.integer)) or not 0 <= asof < n:
+            raise IndexError("asof must be the position of an existing bar")
+        self._m = market
+        self._asof = int(asof)
+
+    def __repr__(self) -> str:
+        return (f"<data: {len(self._m.symbols)} symbols, {self._asof + 1} bars up to {self._m.label(self._asof)}, "
+                f"{self._m.store_kind} store>")
+
+    @property
+    def symbols(self) -> list[str]:
+        return list(self._m.symbols)
+
+    @property
+    def fields(self) -> tuple[str, ...]:
+        return FIELDS
+
+    @property
+    def store_kind(self) -> str:
+        return self._m.store_kind
+
+    @property
+    def days(self) -> pd.Index:
+        """The day labels up to now."""
+        return self._m.index(self._asof + 1)
+
+    @property
+    def now(self):
+        """The label of the current bar."""
+        return self.days[-1]
+
+    def series(self, symbol: str, field: str = "close", bars: int | None = None) -> pd.Series:
+        """The last `bars` values up to now (all of them when bars is None), indexed by day."""
+        col = self._m._column_of(symbol)
+        stop = self._asof + 1
+        start = stop - _check_bars(bars, stop)
+        values = np.array(self._m.arrays[_check_field(field)][start:stop, col], dtype=np.float64)
+        return pd.Series(values, index=self._m.index(stop, start), name=symbol)
+
+    def price(self, symbol: str, field: str = "close", back: int = 0) -> float:
+        """One value, `back` bars ago (0 is the current bar). NaN before the first bar."""
+        if isinstance(back, bool) or not isinstance(back, (int, np.integer)) or back < 0:
+            raise ValueError("back must be 0 or more: later bars are not available")
+        col = self._m._column_of(symbol)
+        _check_field(field)
+        i = self._asof - int(back)
+        if i < 0:
+            return float("nan")
+        return float(self._m.arrays[field][i, col])
+
+    def frame(self, field: str = "close", symbols: Iterable[str] | None = None,
+              bars: int | None = None) -> pd.DataFrame:
+        """One column per symbol (all symbols when None), the last `bars` rows up to now."""
+        names = self.symbols if symbols is None else list(symbols)
+        cols = [self._m._column_of(s) for s in names]
+        stop = self._asof + 1
+        start = stop - _check_bars(bars, stop)
+        values = np.array(self._m.arrays[_check_field(field)][start:stop][:, cols], dtype=np.float64)
+        return pd.DataFrame(values, index=self._m.index(stop, start), columns=names)
+
+
+def _numeric(frame, name: str) -> np.ndarray:
+    return pd.to_numeric(frame[name], errors="coerce").to_numpy(dtype=np.float64, na_value=np.nan)
+
+
+def build_market(bars, splits=None, dividends=None, store_kind: str = "real") -> MarketData:
+    """Build the adjusted market from curated tables (prices as traded plus events).
+
+    bars: ticker, date, open, high, low, close, volume, vwap.
+    splits: ticker, known_date, split_from, split_to.  dividends: ticker, known_date, cash_amount.
+    Rows without a positive close are left out. See the module text for the adjustment rule.
+    """
+    if bars is None or len(bars) == 0:
+        raise ValueError("there are no bars")
+    keys, calendar = day_keys(bars["date"])
+    tickers = bars["ticker"].to_numpy(dtype=object)
+    raw = {f: _numeric(bars, f) for f in ("open", "high", "low", "close", "volume", "vwap")}
+    ok = np.isfinite(raw["close"]) & (raw["close"] > 0)
+    keys, tickers = keys[ok], tickers[ok]
+    raw = {f: v[ok] for f, v in raw.items()}
+    if len(keys) == 0:
+        raise ValueError("there are no bars with a positive close")
+
+    all_days = np.unique(keys)
+    symbols = sorted(set(tickers.tolist()))
+    n, m = len(all_days), len(symbols)
+    arrays = {f: np.full((n, m), np.nan, dtype=np.float64) for f in FIELDS}
+
+    split_keys = _event_keys(splits, calendar)
+    div_keys = _event_keys(dividends, calendar)
+    split_tick = splits["ticker"].to_numpy(dtype=object) if len(split_keys) else np.empty(0, dtype=object)
+    div_tick = dividends["ticker"].to_numpy(dtype=object) if len(div_keys) else np.empty(0, dtype=object)
+    split_from = _numeric(splits, "split_from") if len(split_keys) else np.empty(0)
+    split_to = _numeric(splits, "split_to") if len(split_keys) else np.empty(0)
+    div_cash = _numeric(dividends, "cash_amount") if len(div_keys) else np.empty(0)
+
+    for j, sym in enumerate(symbols):
+        mine = np.flatnonzero(tickers == sym)
+        k = keys[mine]
+        order = np.argsort(k, kind="stable")
+        k, mine = k[order], mine[order]
+        first = np.concatenate(([True], k[1:] != k[:-1]))  # one bar per day: keep the first
+        k, mine = k[first], mine[first]
+        count = len(k)
+        r = {f: raw[f][mine] for f in raw}
+
+        ratio = np.ones(count)   # price ratio of a split executed on this bar
+        div = np.zeros(count)    # cash per share going ex-dividend on this bar
+        for e in np.flatnonzero(split_tick == sym):
+            f_, t_ = split_from[e], split_to[e]
+            i = int(np.searchsorted(k, split_keys[e], side="left"))
+            if 0 < i < count and np.isfinite(f_) and np.isfinite(t_) and f_ > 0 and t_ > 0:
+                ratio[i] *= f_ / t_
+        for e in np.flatnonzero(div_tick == sym):
+            i = int(np.searchsorted(k, div_keys[e], side="left"))
+            first_bar_day = i == 0 and div_keys[e] == k[0]
+            if (0 < i < count or first_bar_day) and np.isfinite(div_cash[e]):
+                div[i] += div_cash[e]
+
+        total_return = np.ones(count)
+        total_return[1:] = (r["close"][1:] + div[1:]) / (ratio[1:] * r["close"][:-1])
+        adj_close = r["close"][0] * np.cumprod(total_return)
+        factor = adj_close / r["close"]
+
+        rows = np.searchsorted(all_days, k)
+        arrays["close"][rows, j] = adj_close
+        for f in ("open", "high", "low", "vwap"):
+            arrays[f][rows, j] = r[f] * factor
+        arrays["volume"][rows, j] = r["volume"] * np.cumprod(ratio)
+        for f in ("open", "high", "low", "close", "volume"):
+            arrays["raw_" + f][rows, j] = r[f]
+        arrays["dividend"][rows, j] = div
+
+    return MarketData(all_days, calendar, symbols, arrays, store_kind)
+
+
+def market_from_columns(symbols: list[str], calendar: bool, store_kind: str, bars: dict, splits: dict,
+                        dividends: dict) -> MarketData:
+    """Build the market from plain column arrays, the form in which a job's input tables travel.
+
+    In every table `ticker` holds positions in `symbols` and the day column holds int64 day keys
+    (days since 1970-01-01 when `calendar` is true, a disguised store's day numbers otherwise).
+    """
+    names = np.array(list(symbols), dtype=object)
+
+    def frame(columns: dict, day_column: str) -> pd.DataFrame:
+        cols = dict(columns)
+        codes = np.asarray(cols.pop("ticker"), dtype=np.int64)
+        days = np.asarray(cols.pop(day_column), dtype=np.int64)
+        out = {"ticker": names[codes] if len(codes) else np.empty(0, dtype=object),
+               day_column: days.astype("datetime64[D]") if calendar else days}
+        out.update({k: np.asarray(v, dtype=np.float64) for k, v in cols.items()})
+        return pd.DataFrame(out)
+
+    return build_market(frame(bars, "date"), frame(splits, "known_date"), frame(dividends, "known_date"),
+                        store_kind=store_kind)
