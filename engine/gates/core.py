@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import dataclasses
 import math
-import statistics
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from numbers import Integral
@@ -21,8 +20,9 @@ from engine.sim.constraints import check_constraints
 from engine.sim.decisions import DecisionSource, InProcessSource, Params
 from engine.sim.declared import undeclared_numbers
 from engine.sim.stats import stats
-from .edge import (Edge, average_weights, block_length, daily_returns, edge_of, evidence_share, fair_benchmark,
-                   holding_period, length_needed, resampled_outcomes)
+from .edge import Edge, average_weights, daily_returns, edge_of, fair_benchmark, resampled_outcomes
+from .outlook import development_edge, evidence, holdout_bar, trial_adjustment
+from .outlook import z_upper  # noqa: F401 - re-exported
 from .settings import resolve_settings
 
 # A fresh decision source, with fresh strategy state, for these parameter values on this market.
@@ -120,12 +120,6 @@ def _extends(full: Inputs, development: Inputs) -> bool:
             or {k: v for k, v in full.splits.items() if k < n} != development.splits):
         return False
     return all(np.array_equal(a.arrays[k][:n], b.arrays[k], equal_nan=True) for k in b.arrays)
-
-
-def z_upper(tail: float) -> float:
-    """z(1 - tail), the standard normal quantile, computed from the tail so that a tail as
-    small as alpha over a very large trial count does not round to z(1)."""
-    return -statistics.NormalDist().inv_cdf(tail)
 
 
 def _constraint_limit(constraints: Mapping) -> int:
@@ -298,10 +292,8 @@ def _audit(r: _Run) -> dict:
                                  "other than 0, 1 and -1", undeclared=found))
 
     r.base = first
-    r.weights = average_weights(first)
-    holding = holding_period(first, s["edge"]["holding_period_bars"])
-    r.block = block_length(holding, s["edge"]["min_block_bars"])
-    r.edge = r.edge_of(first)
+    dev = development_edge(first, r.development, starting_cash=r.starting_cash, settings=s)
+    r.weights, holding, r.block, r.edge = dev.weights, dev.holding_period, dev.block, dev.edge
     fill_bars = len({f.bar for f in first.fills})
     return _gate("audit", checks, final_equity=rerun["final_equity"], total_return=rerun["total_return"],
                  orders=rerun["orders"], bars=len(first.equity), bars_with_fills=fill_bars,
@@ -392,44 +384,32 @@ def _stress(r: _Run) -> dict:
     return _gate("stress", checks)
 
 
+def _numbers(result: dict) -> dict:
+    return {k: v for k, v in result.items() if k != "passed"}
+
+
 def _trial_adjustment(r: _Run) -> dict:
-    alpha = r.settings["trials"]["alpha"]
-    trials = max(1, int(r.subject.trials))
-    bar = z_upper(alpha / trials)
-    t = r.edge.t
-    return _gate("trial_adjustment", [_check("edge_t", t is not None and t >= bar,
-                                             f"development edge t-statistic at least z(1 - {alpha:g} / trials)",
-                                             t=t, trials=trials, alpha=alpha, bar=bar)])
+    # the numbers come from engine.gates.outlook, which the developer's backtest uses too
+    found = trial_adjustment(r.edge, r.subject.trials, r.settings)
+    rule = f"development edge t-statistic at least z(1 - {found['alpha']:g} / trials)"
+    return _gate("trial_adjustment", [_check("edge_t", found["passed"], rule, **_numbers(found))])
 
 
 def _holdout_bar(r: _Run) -> tuple[float, int]:
-    k = max(0, int(r.subject.prior_holdout_runs)) + 1
-    return z_upper(r.settings["evidence"]["alpha_holdout"] / k), k
+    return holdout_bar(r.subject.prior_holdout_runs, r.settings)
 
 
 def _evidence(r: _Run, holdout_bars: int) -> dict:
     ev = r.settings["evidence"]
-    bar, k = _holdout_bar(r)
-    options = dict(share=ev["edge_share"], samples=ev["samples"], seed=ev["seed"])
-    share = evidence_share(r.edge, holdout_bars - 1, bar, **options)
-    needed = None
-    if share < ev["threshold"]:
-        needed = length_needed(r.edge, bar, threshold=ev["threshold"], start=holdout_bars,
-                               limit=ev["max_holdout_bars"], **options)
-    fill_bars = len({f.bar for f in r.base.fills})
-    rate = fill_bars / len(r.base.equity)
-    expected = rate * holdout_bars
-    floor = ev["min_position_changes"]
+    found = evidence(r.edge, r.base, holdout_bars, r.subject.prior_holdout_runs, r.settings)
+    shows, changes = found["edge_shows"], found["position_changes"]
     return _gate("evidence", [
-        _check("edge_shows", share >= ev["threshold"],
+        _check("edge_shows", shows["passed"],
                f"share of resampled holdouts, with {ev['edge_share']:g} of the edge, whose t-statistic reaches "
-               f"z(1 - {ev['alpha_holdout']:g} / {k}) is at least {ev['threshold']:g}",
-               share=share, holdout_bars=holdout_bars, bar=bar, holdout_runs_including_this=k,
-               holdout_bars_needed=needed, searched_up_to_bars=ev["max_holdout_bars"],
-               samples=ev["samples"], block_bars=r.block),
-        _check("position_changes", expected >= floor, f"expected bars with a fill in the holdout at least {floor}",
-               expected=expected, development_rate=rate, holdout_bars=holdout_bars,
-               holdout_bars_needed=math.ceil(floor / rate) if rate > 0 else None),
+               f"z(1 - {ev['alpha_holdout']:g} / {shows['holdout_runs_including_this']}) is at least "
+               f"{ev['threshold']:g}", **_numbers(shows)),
+        _check("position_changes", changes["passed"],
+               f"expected bars with a fill in the holdout at least {ev['min_position_changes']}", **_numbers(changes)),
     ])
 
 

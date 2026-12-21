@@ -187,9 +187,10 @@ def evidence_share(edge: Edge, length: int, bar: float, *, share: float, samples
 
 
 def length_needed(edge: Edge, bar: float, *, share: float, threshold: float, samples: int, seed: int,
-                  start: int, limit: int) -> int | None:
+                  start: int, limit: int, precision: int = 100) -> int | None:
     """The shortest holdout, in bars, whose evidence share reaches the threshold, or None
-    beyond `limit`. Each length uses the same random stream, so the search is repeatable."""
+    beyond `limit`. Each length uses the same random stream, so the search is repeatable. The
+    search stops once the answer is known to within 1/precision of itself (or one bar)."""
     def enough(bars):
         return evidence_share(edge, bars - 1, bar, share=share, samples=samples, seed=seed) >= threshold
 
@@ -198,7 +199,7 @@ def length_needed(edge: Edge, bar: float, *, share: float, threshold: float, sam
     low, high = max(start, 2), limit          # not enough at low (the caller checked), enough at high
     if enough(low):
         return low
-    while high - low > max(1, low // 100):
+    while high - low > max(1, low // precision):
         middle = (low + high) // 2
         if enough(middle):
             high = middle

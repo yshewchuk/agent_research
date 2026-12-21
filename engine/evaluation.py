@@ -270,15 +270,28 @@ def trials_behind(ledger: Ledger, spec: dict) -> dict:
     logged = sum(int(t.get("trials", 0)) for t in ledger.trials(spec["run"]) if t.get("id") in ancestry) \
         if spec.get("run") else 0
     run = max(stated, logged)
+    signals = signal_trials(ledger, spec["signals"])
+    return {"run": run, "run_stated": stated, "run_logged": logged, "signals": signals,
+            "total": combined_trials(run, signals)}
+
+
+def signal_trials(ledger: Ledger, signal_ids: list[str]) -> dict[str, int]:
+    """The trials behind each signal, through its ancestry. Raises EvaluationError when an
+    ancestry names trials the ledger does not hold."""
     signals = {}
-    for sid in spec["signals"]:
+    for sid in signal_ids:
         behind = ledger.trials_behind_signal(sid)
         if behind["missing"]:
             raise EvaluationError(f"{sid}'s ancestry names trials the ledger does not hold ({len(behind['missing'])}); "
                                   "its trial count cannot be trusted")
         signals[sid] = behind["trials"]
-    return {"run": run, "run_stated": stated, "run_logged": logged, "signals": signals,
-            "total": max(1, run + sum(signals.values()))}
+    return signals
+
+
+def combined_trials(run: int, signals: dict[str, int]) -> int:
+    """The trial count gate 4 is given: the developer run's trials plus those behind each
+    signal, and at least 1. The developer's backtest outlook combines them here too."""
+    return max(1, run + sum(signals.values()))
 
 
 def prior_holdout_runs(ledger: Ledger, spec: dict) -> int:
@@ -625,5 +638,6 @@ def calibration_text(report: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-__all__ = ["EvaluationError", "SIGNAL_CHANGED", "calibrate_evaluator", "checked_spec", "evaluate_strategy",
-           "evaluation_config", "holdout_span", "prior_holdout_runs", "report_text", "trials_behind"]
+__all__ = ["EvaluationError", "SIGNAL_CHANGED", "calibrate_evaluator", "checked_spec", "combined_trials",
+           "evaluate_strategy", "evaluation_config", "holdout_span", "prior_holdout_runs", "report_text",
+           "signal_trials", "trials_behind"]

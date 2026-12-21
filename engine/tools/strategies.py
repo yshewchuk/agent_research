@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import time
 from itertools import product
 
 import numpy as np
@@ -28,8 +29,8 @@ import numpy as np
 from ..ledger import AssignmentClosed, LedgerError
 from ..runs import RunContext
 from ..sim.accounting import Inputs as SimInputs
-from ..sim.accounting import RuleBreach, build_inputs
-from ..sim.benchmarks import benchmark_report
+from ..sim.accounting import RuleBreach, build_inputs, simulate
+from ..sim.benchmarks import compare_with_benchmarks
 from ..sim.constraints import check_constraints as run_constraint_check
 from ..sim.declared import DeclarationError, read_declarations, undeclared_numbers
 from ..sim.sandboxed import sandbox_factory
@@ -219,7 +220,9 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     Output: the full-period statistics and by year; the four benchmarks; walk-forward results
     (per test block: its days, the parameters chosen on the training window before it, their
     training Sharpe ratio and the test statistics; and the tests chained); the nearby-parameter
-    table; the undeclared numbers in the code; and the counts of simulations and grid points.
+    table; the undeclared numbers in the code; the counts of simulations and grid points; and
+    the outlook: how the evaluator will measure the full-period run at its trial adjustment and
+    evidence check (engine/tools/outlook.py), which runs no code and counts no trial.
     """
     inp = Inputs(args, "code", "grid")
     code = inp.code("decide", "(data, state, params)")
@@ -242,7 +245,8 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
 
     source = make_source(declared)
     try:
-        report = benchmark_report(inputs, source, benchmark_fund=local["benchmark_fund"], **options)
+        full = simulate(inputs, source, **options)        # kept for the outlook
+        report = compare_with_benchmarks(inputs, full, benchmark_fund=local["benchmark_fund"], **options)
     except RuleBreach as exc:
         raise Rejected("constraints", "the strategy breaks an account rule with its declared parameters: "
                                       f"day {m.label(exc.bar)}: {exc.rule}: {exc.detail[:300]}",
@@ -290,8 +294,12 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     }
     trials = max(1, points)
     result["trials_counted"] = trials
+    from .outlook import backtest_outlook       # here: engine.evaluation imports this module
+    clock = time.perf_counter()
+    result["outlook"] = backtest_outlook(ctx, full, inputs, local, code=code, declared=declared, ids=ids,
+                                         trials_this_call=trials)
     record.update(simulations=simulations, grid_points_tried=wf.grid_points_tried, undeclared_numbers=len(undeclared),
-                  backtest=result)
+                  outlook_seconds=round(time.perf_counter() - clock, 3), backtest=result)
     return Reply(result=result, trials=trials, record=record)
 
 
