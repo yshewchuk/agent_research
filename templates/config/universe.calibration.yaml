@@ -1,0 +1,5 @@
+# Calibration instance: the research funds plus extra funds with known relationships.
+# The research instance must have downloaded these too (research ingest funds --universe FILE).
+tradeable: [SPY, QQQ, IWM, EEM, EFA, HYG, LQD, TLT, XLF, GDX,
+            GLD, SLV, VIXY, GLL, ZSL, SH, PSQ, RWM, TBF]
+non_traded: [BIL]

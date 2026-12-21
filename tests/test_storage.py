@@ -1,0 +1,115 @@
+import boto3
+import pytest
+from moto import mock_aws
+
+from engine.storage import ChecksumMismatch, LocalStorage, OutsideLakeError, S3Storage, build_s3_client
+
+BAD_KEYS = ["../x", "a/../../x", "/etc/passwd", "a//b", "./a", "", "a\\b", "..", "a/./b"]
+
+
+@pytest.fixture(params=["local", "s3"])
+def store(request, tmp_path):
+    if request.param == "local":
+        outside = tmp_path / "outside.txt"
+        outside.write_text("secret")
+        yield LocalStorage(tmp_path / "lake")
+    else:
+        with mock_aws():
+            client = boto3.client("s3", region_name="us-east-1")
+            client.create_bucket(Bucket="test-bucket")
+            client.put_object(Bucket="test-bucket", Key="other/secret.txt", Body=b"secret")
+            client.put_object(Bucket="test-bucket", Key="lake2/neighbour.txt", Body=b"secret")
+            yield S3Storage(client, "test-bucket", "lake")
+
+
+def test_roundtrip_and_list(store):
+    sha = store.put("raw/a.txt", b"hello")
+    assert len(sha) == 64
+    assert store.get("raw/a.txt") == b"hello"
+    assert store.exists("raw/a.txt") and not store.exists("raw/b.txt")
+    assert store.size("raw/a.txt") == 5
+    store.put("curated/x.bin", b"1")
+    assert store.list("raw") == ["raw/a.txt"]
+    assert store.list() == ["curated/x.bin", "raw/a.txt"]
+    store.delete("raw/a.txt")
+    assert store.list() == ["curated/x.bin"]
+
+
+@pytest.mark.parametrize("key", BAD_KEYS)
+def test_guard_refuses_outside_keys(store, key):
+    with pytest.raises(OutsideLakeError):
+        store.put(key, b"x")
+    with pytest.raises(OutsideLakeError):
+        store.get(key)
+    with pytest.raises(OutsideLakeError):
+        store.delete(key)
+    with pytest.raises(OutsideLakeError):
+        store.exists(key)
+    if key:
+        with pytest.raises(OutsideLakeError):
+            store.list(key)
+
+
+def test_neighbour_folder_not_visible(store, tmp_path):
+    store.put("a.txt", b"1")
+    assert store.list() == ["a.txt"]
+    store.delete_all()
+    assert store.list() == []
+    # data outside the lake folder survives a purge
+    if isinstance(store, LocalStorage):
+        assert (tmp_path / "outside.txt").read_text() == "secret"
+    else:
+        keys = [o["Key"] for o in store.client.list_objects_v2(Bucket="test-bucket")["Contents"]]
+        assert sorted(keys) == ["lake2/neighbour.txt", "other/secret.txt"]
+
+
+def test_local_symlink_escape_refused(tmp_path):
+    s = LocalStorage(tmp_path / "lake")
+    (tmp_path / "secret").mkdir()
+    (tmp_path / "secret" / "f").write_text("x")
+    (tmp_path / "lake" / "link").symlink_to(tmp_path / "secret")
+    with pytest.raises(OutsideLakeError):
+        s.get("link/f")
+    with pytest.raises(OutsideLakeError):
+        s.delete("link/f")
+    assert (tmp_path / "secret" / "f").exists()
+
+
+def test_s3_checksum_mismatch_detected():
+    with mock_aws():
+        client = boto3.client("s3", region_name="us-east-1")
+        client.create_bucket(Bucket="test-bucket")
+        s = S3Storage(client, "test-bucket", "lake")
+        # corrupt the object after put by overriding _put
+        orig = s._put
+
+        def corrupting(key, data, sha):
+            client.put_object(Bucket="test-bucket", Key=s._full(key), Body=data + b"!")
+
+        s._put = corrupting
+        with pytest.raises(ChecksumMismatch):
+            s.put("a", b"data")
+        s._put = orig
+
+
+def test_s3_without_sha256_uses_etag():
+    with mock_aws():
+        client = boto3.client("s3", region_name="us-east-1")
+        client.create_bucket(Bucket="test-bucket")
+        s = S3Storage(client, "test-bucket", "lake", use_sha256_checksum=False)
+        s.put("a", b"data")
+        assert s.get("a") == b"data"
+
+
+def test_s3_role_assumption_builds_client():
+    with mock_aws():
+        c = build_s3_client(
+            {"region": "us-east-1", "role_arn": "arn:aws:iam::123456789012:role/test-role"}, "k", "s"
+        )
+        c.create_bucket(Bucket="test-bucket")
+        assert S3Storage(c, "test-bucket", "lake").put("x", b"1")
+
+
+def test_s3_requires_lake_folder():
+    with pytest.raises(Exception):
+        S3Storage(object(), "b", "")

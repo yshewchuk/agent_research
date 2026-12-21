@@ -19,3 +19,11 @@ ledger/
 reports/
 results/
 *.csv
+
+# Anything an instance could produce
+cache/
+secrets/
+lake/
+*.json.gz
+*.gz
+.pytest_cache/

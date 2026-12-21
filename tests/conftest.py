@@ -1,0 +1,31 @@
+import os
+from pathlib import Path
+
+import pytest
+
+from engine.config import Instance
+from engine.instance import init_instance
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_instance(monkeypatch):
+    monkeypatch.delenv("RESEARCH_INSTANCE", raising=False)
+    # fake credentials so nothing can reach a real AWS account; moto intercepts all S3/STS calls
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing-not-real")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing-not-real")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", os.devnull)
+    monkeypatch.setenv("AWS_CONFIG_FILE", os.devnull)
+
+
+@pytest.fixture
+def research_instance(tmp_path) -> Instance:
+    path = init_instance(tmp_path / "inst", "research")
+    (path / ".env").write_text("MASSIVE_API_KEY=test-key-not-real\n")
+    return Instance(path)
+
+
+@pytest.fixture
+def calibration_instance(tmp_path) -> Instance:
+    path = init_instance(tmp_path / "cal", "calibration")
+    return Instance(path)

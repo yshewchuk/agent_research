@@ -1,0 +1,8 @@
+# Loose placeholder limits per agent run. Adjust to taste.
+per_run:
+  max_tokens: 2000000
+  max_tool_calls: 400
+models:
+  signal_finder: REPLACE_WITH_MODEL
+  strategy_developer: REPLACE_WITH_MODEL
+  strategy_evaluator: REPLACE_WITH_MODEL
