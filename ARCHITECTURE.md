@@ -201,7 +201,7 @@ Names may change during the build.
 | | `search_ledger` | A short listing of the registered signals, and one signal's full card when asked for by its identifier |
 | | `explore`, `chart` | As for the signal finder. The code can read a registered signal's values with `data.signal(id)` |
 | | `check_constraints` | Confirms a strategy is permitted in the accounts and can be executed by hand |
-| | `run_research_backtest` | Runs a strategy on development data with walk-forward testing; returns results by year, trade counts, benchmarks and a table of nearby parameter values |
+| | `run_research_backtest` | Runs a strategy on development data with walk-forward testing; returns results by year, trade counts, benchmarks, a table of nearby parameter values, and an outlook: the evaluator's trial-adjusted bar and evidence check, worked out from development data by the evaluator's own code |
 | | `submit_strategy` | Fixes the strategy and hands it to the evaluator |
 | | `decline` | Closes a signal with no strategy, with the reasons |
 | Strategy evaluator | `run_audit` | Runs the strategy through the second simulator and compares with the developer's results |
@@ -445,6 +445,7 @@ Thresholds are set during calibration in step 2 and then frozen.
 - Submitting a strategy identical to one already frozen returns the existing one, so a copy cannot earn a second holdout.
 - When the holdout is released, each signal the strategy reads is recomputed on the longer history. If its values on the development bars have changed, the signal used later data: the strategy is rejected with that as its failure category, and its holdout is spent.
 - The developer receives a verdict and a failure category, not holdout results.
+- Before submitting, the developer's backtest shows how the evaluator will measure the strategy on development data: its edge over the matching fixed mix, the trial-adjusted bar at the current trial count, and how often the edge would show in a holdout of the present length. It also shows that length and the number of earlier holdout runs on the strategy's signals. None of this is read from holdout prices. The evaluator and the backtest work these out with one shared function (`engine/gates/outlook.py`), so they cannot drift apart.
 - A strategy that fails before the holdout can be reworked and resubmitted without limit. Those gates use only development data, so failing them reveals nothing about the holdout.
 - There is no fixed limit on holdout runs per signal. Each further holdout run on the same signal must clear a higher bar.
 - The holdout grows. Data arriving after a strategy's seen-through date extends it, so a parked or failed idea can be tested again later on data nobody has used.

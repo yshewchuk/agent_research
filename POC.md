@@ -78,7 +78,7 @@ All three use one shared data interface modelled on Pine Script: a price by symb
 1. Reads a signal card and the list of tradeable funds.
 2. Writes a decision function with declared parameters. The simulator calls it once per bar with only the data up to that bar and the current holdings, and it returns the positions it wants. It can read a registered signal's values without rewriting the formula.
 3. Calls `check_constraints`, then `run_research_backtest`.
-4. Reads results by year, trade counts, the comparison with benchmarks and the table of nearby parameter values, and revises.
+4. Reads results by year, trade counts, the comparison with benchmarks, the table of nearby parameter values and the outlook (how the evaluator will measure the strategy), and revises.
 5. Submits the frozen function with its rationale, or declines.
 
 ### Strategy evaluator
@@ -242,6 +242,8 @@ Each agent is then tested alone:
 | Strategy developer | A noise signal | Declines to submit |
 | Strategy evaluator | The calibration set | Right verdict and failure category each time |
 | Strategy evaluator | A strategy with a planted trick in its code | Caught in review |
+
+The strategy developer's two rows were run on 2026-12-21, with the evaluator's outlook in the backtest reply. On a made-up market with a strong built-in signal, three developers each submitted a strategy with the reference strategy's edge, and each passed every gate, the holdout included. On a made-up market with a moderate signal, three submitted and were parked as insufficient evidence, as the reference was. On the control ledger's weak signals and its planted empty one, six of six declined; without the outlook, five of six had submitted. For every submitted strategy the outlook's expected result was the evaluator's verdict.
 
 Done when:
 
