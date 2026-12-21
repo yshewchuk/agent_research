@@ -146,7 +146,7 @@ In rough order, each added only after the step before it is working:
 
 1. ORATS volatility data as signal inputs for the ETF strategies.
 2. Option strategies the accounts permit: covered calls, long puts, cash-secured puts.
-3. Single stocks, with delisted names included and fundamentals as originally reported. Hiding ticker names from agents is worth considering here, since the model remembers which companies did well.
+3. Single stocks, with delisted names included and fundamentals as originally reported. Hiding ticker names from agents is worth considering here, since the model remembers which companies did well. A universe of thousands also changes how the finder may search. With about 2,000 days of history, the best of 190 unrelated pairs shows a correlation near 0.07 by chance, and the best of half a million pairs (1,000 tickers) shows about 0.12, which is stronger than the real relationships found so far. So free screening inside `explore` has to give way to screens the engine runs itself: it counts every candidate tried, compares the best result with the best result of the same screen on shuffled data, and confirms what was picked on a part of the development data the screen did not use. The engine must also stop loading the whole universe into every job, which will not fit in memory at that size.
 4. The investment manager as an agent, with weights that depend on market conditions and account placement.
 5. The retirement plan as the manager's objective: timeline, contributions, spending and acceptable drawdown, so strategies are judged by how much they improve the chance of meeting it. Personal figures stay in a local file outside this repository.
 6. AI Edge and OQuants as additional checks on parameter stability and options results.
