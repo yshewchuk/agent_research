@@ -1,0 +1,10 @@
+# Data settings.
+history_start: "2016-12-22"   # first date the Massive plan returns
+cap_date: "2024-12-31"        # development data ends here; later data is the holdout
+cache_limit_mb: 2048          # size limit for <instance>/cache
+massive:
+  base_url: "https://api.massive.com"
+  max_concurrent_requests: 5
+quality:
+  jump_threshold: 0.25        # flag day-to-day close changes beyond this fraction with no split
+  max_listed_items: 25        # items shown per check in the report

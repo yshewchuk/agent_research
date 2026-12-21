@@ -1,0 +1,285 @@
+"""Curated zone: Parquet partitioned by date, plus an index of every file.
+
+Layout (relative to the lake folder):
+    curated/<dataset>/<partition>/part.parquet
+    curated/index.json
+
+Partition grain: bars_daily, splits and dividends by year; market_daily by month.
+Builds are deterministic: no timestamps, fixed row order, fixed Parquet settings.
+"""
+from __future__ import annotations
+
+import gzip
+import io
+import json
+from datetime import date
+from typing import Callable
+
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from .ingest.funds import MANIFEST_KEY as FUNDS_MANIFEST
+from .ingest.market_days import MANIFEST_KEY as MARKET_MANIFEST
+from .storage import Storage
+from .util import pretty_json, sha256_hex
+
+CURATED_ROOT = "curated"
+BUILD_VERSION = "1"
+SOURCE = "massive"
+
+BAR_FIELDS = [("open", "o"), ("high", "h"), ("low", "l"), ("close", "c"), ("volume", "v"), ("vwap", "vw"), ("trades", "n")]
+
+
+def schema_for(dataset: str, day_numbers: bool = False) -> pa.Schema:
+    d = pa.int64() if day_numbers else pa.date32()
+    bars = [("date", d), ("known_date", d), ("open", pa.float64()), ("high", pa.float64()), ("low", pa.float64()),
+            ("close", pa.float64()), ("volume", pa.float64()), ("vwap", pa.float64()), ("trades", pa.int64())]
+    if dataset in ("bars_daily", "market_daily"):
+        return pa.schema([("ticker", pa.string())] + bars)
+    if dataset == "splits":
+        return pa.schema([("ticker", pa.string()), ("known_date", d), ("split_from", pa.float64()),
+                          ("split_to", pa.float64())])
+    if dataset == "dividends":
+        return pa.schema([("ticker", pa.string()), ("known_date", d), ("cash_amount", pa.float64()),
+                          ("currency", pa.string()), ("dividend_type", pa.string()), ("frequency", pa.int64())])
+    raise KeyError(dataset)
+
+
+SORT_KEYS = {
+    "bars_daily": ["ticker", "date"],
+    "market_daily": ["ticker", "date"],
+    "splits": ["ticker", "known_date", "split_from", "split_to"],
+    "dividends": ["ticker", "known_date", "cash_amount"],
+}
+DATASETS = tuple(SORT_KEYS)
+
+
+def to_parquet_bytes(df: pd.DataFrame, schema: pa.Schema) -> bytes:
+    df = df.reindex(columns=schema.names)
+    table = pa.Table.from_pandas(df, schema=schema, preserve_index=False)
+    table = table.replace_schema_metadata(None)
+    buf = io.BytesIO()
+    pq.write_table(table, buf, compression="zstd", compression_level=3, use_dictionary=True,
+                   write_statistics=True, data_page_version="2.0")
+    return buf.getvalue()
+
+
+def read_parquet_bytes(data: bytes) -> pd.DataFrame:
+    return pq.read_table(io.BytesIO(data)).to_pandas()
+
+
+def empty_frame(dataset: str, day_numbers: bool = False) -> pd.DataFrame:
+    return schema_for(dataset, day_numbers).empty_table().to_pandas()
+
+
+# ---------- index ----------
+
+def index_key(root: str = CURATED_ROOT) -> str:
+    return f"{root}/index.json"
+
+
+def load_index(storage: Storage, root: str = CURATED_ROOT) -> dict:
+    k = index_key(root)
+    if storage.exists(k):
+        return json.loads(storage.get(k))
+    return {"build_version": BUILD_VERSION, "files": []}
+
+
+def save_index(storage: Storage, index: dict, root: str = CURATED_ROOT) -> None:
+    index["files"].sort(key=lambda e: (e["dataset"], e["partition"]))
+    storage.put(index_key(root), pretty_json(index))
+
+
+def _bound(v):
+    return v.isoformat() if isinstance(v, date) else int(v)
+
+
+def write_dataset(
+    storage: Storage,
+    index: dict,
+    root: str,
+    dataset: str,
+    df: pd.DataFrame,
+    partition_of: Callable[[pd.DataFrame], pd.Series],
+    inputs_sha256: str,
+    day_numbers: bool = False,
+    source: str = SOURCE,
+    key_tag: str = "",
+) -> int:
+    """Replace every partition of a dataset. Returns the number of files written."""
+    schema = schema_for(dataset, day_numbers)
+    df = df.sort_values(SORT_KEYS[dataset], kind="mergesort").reset_index(drop=True)
+    # drop the dataset's old entries and files
+    old = [e for e in index["files"] if e["dataset"] == dataset]
+    index["files"] = [e for e in index["files"] if e["dataset"] != dataset]
+    written = set()
+    if len(df):
+        parts = partition_of(df)
+        for part, sub in df.groupby(parts, sort=True):
+            key = f"{root}/{dataset}/{part}/part{'-' + key_tag if key_tag else ''}.parquet"
+            data = to_parquet_bytes(sub, schema)
+            sha = storage.put(key, data)
+            kd = sub["known_date"]
+            index["files"].append({
+                "dataset": dataset, "partition": part, "key": key, "rows": int(len(sub)),
+                "date_min": _bound(kd.min()), "date_max": _bound(kd.max()),
+                "source": source, "inputs_sha256": inputs_sha256, "bytes": len(data), "sha256": sha,
+            })
+            written.add(key)
+    for e in old:
+        if e["key"] not in written and storage.exists(e["key"]):
+            storage.delete(e["key"])
+    return len(written)
+
+
+def year_partition(df: pd.DataFrame) -> pd.Series:
+    return "year=" + pd.Series([d.year for d in df["known_date"]], index=df.index).astype(str)
+
+
+def month_partition(df: pd.DataFrame) -> pd.Series:
+    return "month=" + pd.Series([f"{d.year:04d}-{d.month:02d}" for d in df["known_date"]], index=df.index)
+
+
+# ---------- reading ----------
+
+def read_dataset(storage: Storage, dataset: str, root: str = CURATED_ROOT, index: dict | None = None,
+                 day_numbers: bool = False) -> pd.DataFrame:
+    index = index or load_index(storage, root)
+    frames = [read_parquet_bytes(storage.get(e["key"]))
+              for e in sorted(index["files"], key=lambda e: e["partition"]) if e["dataset"] == dataset]
+    if not frames:
+        return empty_frame(dataset, day_numbers)
+    return pd.concat(frames, ignore_index=True)
+
+
+# ---------- raw parsing ----------
+
+def _load_raw(storage: Storage, key: str) -> dict:
+    return json.loads(gzip.decompress(storage.get(key)))
+
+
+def _ms_to_date(series: pd.Series) -> list[date]:
+    return [d.date() for d in pd.to_datetime(series, unit="ms", utc=True)]
+
+
+def bars_frame(rows: list[dict], ticker_field: str | None, ticker: str | None = None,
+               fixed_date: date | None = None) -> pd.DataFrame:
+    if not rows:
+        return empty_frame("bars_daily")
+    raw = pd.DataFrame(rows)
+    out = pd.DataFrame(index=raw.index)
+    out["ticker"] = raw[ticker_field] if ticker_field else ticker
+    out["date"] = [fixed_date] * len(raw) if fixed_date else _ms_to_date(raw["t"])
+    out["known_date"] = out["date"]
+    for name, src in BAR_FIELDS:
+        col = raw[src] if src in raw else pd.Series([None] * len(raw))
+        out[name] = pd.to_numeric(col, errors="coerce")
+    out["trades"] = out["trades"].astype("Int64")
+    return out
+
+
+def _concat(frames: list[pd.DataFrame], dataset: str) -> pd.DataFrame:
+    frames = [f for f in frames if len(f)]
+    return pd.concat(frames, ignore_index=True) if frames else empty_frame(dataset)
+
+
+def _fingerprint(parts: list[str]) -> str:
+    return sha256_hex("\n".join(sorted(parts)).encode())
+
+
+def build_curated(storage: Storage, full: bool = False, root: str = CURATED_ROOT) -> dict:
+    """Build every curated dataset from the raw zone. Datasets and months whose raw inputs
+    are unchanged since the last build are left as they are, unless full=True."""
+    index = load_index(storage, root)
+    if index.get("build_version") != BUILD_VERSION and index["files"]:
+        full = True  # the transformation changed since these files were written
+    index["build_version"] = BUILD_VERSION
+    report: dict[str, int] = {}
+
+    def current(dataset: str) -> dict[str, str]:
+        return {e["partition"]: e["inputs_sha256"] for e in index["files"] if e["dataset"] == dataset}
+
+    # --- fund datasets ---
+    fmk = FUNDS_MANIFEST
+    funds = json.loads(storage.get(fmk)) if storage.exists(fmk) else {"bars": {}, "splits": {}, "dividends": {}}
+
+    bar_files = [(t, f) for t, v in sorted(funds["bars"].items()) for f in v["files"]]
+    fp = _fingerprint([f"{f['key']}:{f['sha256']}" for _, f in bar_files])
+    if full or set(current("bars_daily").values()) != {fp} or not bar_files:
+        frames = []
+        for t, f in bar_files:
+            rows = [r for p in _load_raw(storage, f["key"])["pages"] for r in (p.get("results") or [])]
+            frames.append(bars_frame(rows, None, ticker=t))
+        df = _concat(frames, "bars_daily")
+        report["bars_daily"] = write_dataset(storage, index, root, "bars_daily", df, year_partition, fp)
+
+    for kind in ("splits", "dividends"):
+        latest = [(t, v["files"][-1]) for t, v in sorted(funds[kind].items()) if v["files"]]
+        fp = _fingerprint([f"{f['key']}:{f['sha256']}" for _, f in latest])
+        if not (full or set(current(kind).values()) != {fp} or not latest):
+            continue
+        rows = []
+        for t, f in latest:
+            for p in _load_raw(storage, f["key"])["pages"]:
+                rows.extend(p.get("results") or [])
+        report[kind] = write_dataset(storage, index, root, kind, _reference_frame(kind, rows), year_partition, fp)
+
+    # --- whole-market days, month by month ---
+    mmk = MARKET_MANIFEST
+    days = json.loads(storage.get(mmk))["days"] if storage.exists(mmk) else {}
+    by_month: dict[str, list[tuple[str, dict]]] = {}
+    for ds, e in sorted(days.items()):
+        if e["status"] == "ok":
+            by_month.setdefault(ds[:7], []).append((ds, e))
+    have = {e["partition"]: e for e in index["files"] if e["dataset"] == "market_daily"}
+    built_months = 0
+    kept = [e for e in index["files"] if e["dataset"] != "market_daily"]
+    new_entries = []
+    for month, items in sorted(by_month.items()):
+        part = f"month={month}"
+        fp = _fingerprint([f"{e['key']}:{e['sha256']}" for _, e in items])
+        old = have.get(part)
+        if old and old["inputs_sha256"] == fp and not full:
+            new_entries.append(old)
+            continue
+        frames = [bars_frame(_load_raw(storage, e["key"]).get("results") or [], "T",
+                             fixed_date=date.fromisoformat(ds)) for ds, e in items]
+        df = _concat(frames, "market_daily")
+        sub_index = {"files": []}
+        write_dataset(storage, sub_index, root, "market_daily", df, month_partition, fp)
+        new_entries.extend(sub_index["files"])
+        built_months += 1
+    # drop stale month files no longer backed by raw
+    for part, e in have.items():
+        if part not in {f"month={m}" for m in by_month} and storage.exists(e["key"]):
+            storage.delete(e["key"])
+    index["files"] = kept + new_entries
+    report["market_daily"] = built_months
+
+    save_index(storage, index, root)
+    return report
+
+
+def _reference_frame(kind: str, rows: list[dict]) -> pd.DataFrame:
+    if not rows:
+        return empty_frame(kind)
+    raw = pd.DataFrame(rows)
+    if kind == "splits":
+        out = pd.DataFrame({
+            "ticker": raw["ticker"],
+            "known_date": [date.fromisoformat(x) for x in raw["execution_date"]],
+            "split_from": pd.to_numeric(raw["split_from"]),
+            "split_to": pd.to_numeric(raw["split_to"]),
+        })
+    else:
+        out = pd.DataFrame({
+            "ticker": raw["ticker"],
+            "known_date": [date.fromisoformat(x) for x in raw["ex_dividend_date"]],
+            "cash_amount": pd.to_numeric(raw["cash_amount"]),
+            "currency": raw["currency"] if "currency" in raw else None,
+            "dividend_type": raw["dividend_type"] if "dividend_type" in raw else None,
+            "frequency": pd.to_numeric(raw["frequency"] if "frequency" in raw else pd.Series([None] * len(raw)),
+                                       errors="coerce").astype("Int64"),
+        })
+    return out

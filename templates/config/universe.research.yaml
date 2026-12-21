@@ -1,0 +1,4 @@
+# Funds the research instance downloads and may trade.
+tradeable: [SPY, QQQ, IWM, EEM, EFA, HYG, LQD, TLT, XLF, GDX]
+# Downloaded for reference only, never traded (source of the cash interest rate).
+non_traded: [BIL]

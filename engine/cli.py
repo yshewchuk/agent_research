@@ -1,0 +1,240 @@
+"""Command-line entry point: `research`.
+
+Every command except init, check-repo and install-hook takes the instance from
+--instance PATH or the RESEARCH_INSTANCE environment variable. There is no default.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import yaml
+
+from .cache import Cache, CacheLimitExceeded
+from .calibration import build_calibration_store
+from .config import ENV_VAR, ConfigError, Instance, resolve_instance
+from .curated import build_curated, load_index, read_dataset
+from .ingest.funds import ingest_funds
+from .ingest.market_days import ingest_market_days
+from .ingest.massive import MassiveClient, MassiveError
+from .instance import InitError, init_instance
+from .purge import purge_data
+from .quality import run_checks, write_report
+from .repocheck import RepoCheckError, check_repo, install_hook
+from .storage import OutsideLakeError, StorageError, open_storage
+from .util import parse_date
+from .workingcopy import DEFAULT_DATASETS, STORE_ROOTS, parse_cap, working_copy
+
+
+def make_client(inst: Instance) -> MassiveClient:
+    s = inst.data_settings.get("massive") or {}
+    if int(s.get("max_concurrent_requests", 5)) < 1:
+        raise ConfigError("massive.max_concurrent_requests must be at least 1 in config/data.yaml")
+    return MassiveClient(
+        inst.secret("MASSIVE_API_KEY"),
+        base_url=s.get("base_url", "https://api.massive.com"),
+        max_concurrent=min(int(s.get("max_concurrent_requests", 5)), 5),
+    )
+
+
+def _yesterday() -> date:
+    return (datetime.now(timezone.utc) - timedelta(days=1)).date()
+
+
+def _add_instance(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--instance", metavar="PATH", help="instance directory (default: $RESEARCH_INSTANCE)")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="research", description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    sub = ap.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("init", help="create an instance directory from the templates")
+    p.add_argument("path")
+    p.add_argument("--kind", choices=["research", "calibration"], default="research")
+    p.set_defaults(func=cmd_init)
+
+    p = sub.add_parser("ingest", help="download vendor data into the raw zone")
+    isub = p.add_subparsers(dest="what", required=True)
+    f = isub.add_parser("funds", help="daily bars, splits and dividends for the universe")
+    _add_instance(f)
+    f.add_argument("--universe", metavar="FILE", help="use this universe file instead of config/universe.yaml")
+    f.add_argument("--to", metavar="DATE", help="last bar date (default: yesterday, UTC)")
+    f.add_argument("--refresh-reference", action="store_true", help="fetch splits and dividends again as a new dated file")
+    f.set_defaults(func=cmd_ingest_funds)
+    m = isub.add_parser("market-days", help="whole-market daily bars, one raw file per weekday")
+    _add_instance(m)
+    m.add_argument("--from", dest="start", metavar="DATE", help="first day (default: history_start in config/data.yaml)")
+    m.add_argument("--to", metavar="DATE", help="last day (default: yesterday, UTC)")
+    m.add_argument("--retry-empty", action="store_true", help="ask again for days recorded as holidays")
+    m.set_defaults(func=cmd_ingest_market)
+
+    p = sub.add_parser("build-curated", help="build the curated zone and its index from the raw zone")
+    _add_instance(p)
+    p.add_argument("--full", action="store_true", help="rebuild everything even if inputs are unchanged")
+    p.set_defaults(func=cmd_build_curated)
+
+    p = sub.add_parser("working-copy", help="pull a capped working copy into cache/ (deleted afterwards)")
+    _add_instance(p)
+    p.add_argument("--cap", required=True, help="latest known_date to include: YYYY-MM-DD, or a day number for disguised stores")
+    p.add_argument("--store", choices=sorted(STORE_ROOTS), default="curated")
+    p.add_argument("--dataset", action="append", choices=["bars_daily", "splits", "dividends", "market_daily"],
+                   help="repeatable; default: bars_daily, splits, dividends")
+    p.add_argument("--keep", action="store_true", help="keep the folder for inspection")
+    p.set_defaults(func=cmd_working_copy)
+
+    p = sub.add_parser("build-calibration", help="build a disguised or pure-noise store in a calibration instance")
+    _add_instance(p)
+    p.add_argument("--source", required=True, metavar="PATH", help="research instance whose curated data is the source")
+    p.add_argument("--mode", required=True, choices=["disguised", "noise"])
+    p.add_argument("--seed", required=True, type=int)
+    p.set_defaults(func=cmd_build_calibration)
+
+    p = sub.add_parser("check-data", help="write a data quality report to reports/")
+    _add_instance(p)
+    p.add_argument("--store", choices=sorted(STORE_ROOTS), default="curated")
+    p.set_defaults(func=cmd_check_data)
+
+    p = sub.add_parser("purge-data", help="empty the lake folder and the cache, nothing else")
+    _add_instance(p)
+    p.add_argument("--yes", action="store_true", help="confirm")
+    p.set_defaults(func=cmd_purge)
+
+    p = sub.add_parser("check-repo", help="fail if the repository tracks or stages credentials, data or results")
+    p.add_argument("--repo", default=".", metavar="PATH")
+    p.add_argument("--instance", metavar="PATH",
+                   help="optional (default: $RESEARCH_INSTANCE if set): also refuse this instance's own bucket, role and account id")
+    p.set_defaults(func=cmd_check_repo)
+
+    p = sub.add_parser("install-hook", help="install check-repo as a git pre-commit hook")
+    p.add_argument("--repo", default=".", metavar="PATH")
+    p.set_defaults(func=cmd_install_hook)
+    return ap
+
+
+def cmd_init(args) -> int:
+    target = init_instance(args.path, args.kind)
+    print(f"Created {args.kind} instance at {target}")
+    print("Next: fill in .env, then edit config/storage.yaml, config/universe.yaml and config/data.yaml.")
+    return 0
+
+
+def cmd_ingest_funds(args) -> int:
+    inst = resolve_instance(args.instance)
+    storage = open_storage(inst)
+    if args.universe:
+        u = yaml.safe_load(Path(args.universe).read_text()) or {}
+        tickers = sorted(set(u.get("tradeable") or []) | set(u.get("non_traded") or []))
+    else:
+        tickers = inst.all_tickers
+    if not tickers:
+        raise ConfigError("the universe is empty")
+    start = parse_date(inst.data_settings["history_start"])
+    end = parse_date(args.to) if args.to else _yesterday()
+    s = ingest_funds(make_client(inst), storage, Cache(inst), tickers, start, end,
+                     refresh_reference=args.refresh_reference)
+    print(f"Funds: {len(tickers)} tickers up to {end}; {s['downloaded_files']} raw files downloaded.")
+    return 0
+
+
+def cmd_ingest_market(args) -> int:
+    inst = resolve_instance(args.instance)
+    storage = open_storage(inst)
+    start = parse_date(args.start or inst.data_settings["history_start"])
+    end = parse_date(args.to) if args.to else _yesterday()
+    s = ingest_market_days(make_client(inst), storage, Cache(inst), start, end, retry_empty=args.retry_empty)
+    print(f"Market days {start} to {end}: {s['downloaded']} downloaded, {s['holidays']} holidays recorded, "
+          f"{s['already_done']} already done, {s['pending_recent']} too recent to call.")
+    return 0
+
+
+def cmd_build_curated(args) -> int:
+    inst = resolve_instance(args.instance)
+    report = build_curated(open_storage(inst), full=args.full)
+    idx = load_index(open_storage(inst))
+    print(f"Curated zone built: {len(idx['files'])} files in the index. Rebuilt: {report}")
+    return 0
+
+
+def cmd_working_copy(args) -> int:
+    inst = resolve_instance(args.instance)
+    datasets = tuple(args.dataset) if args.dataset else DEFAULT_DATASETS
+    with working_copy(inst, open_storage(inst), parse_cap(args.cap), store=args.store,
+                      datasets=datasets, keep=args.keep) as wc:
+        print(f"Working copy with cap {args.cap} at {wc.path}")
+        for ds, n in wc.rows.items():
+            print(f"  {ds}: {n} rows")
+    print("Kept for inspection; delete it when done." if args.keep else "Deleted.")
+    return 0
+
+
+def cmd_build_calibration(args) -> int:
+    cal = resolve_instance(args.instance)
+    source = Instance(args.source)
+    info = build_calibration_store(cal, source, open_storage(source), open_storage(cal), args.mode, args.seed)
+    print(f"Built the {args.mode} store: {info['funds']} funds, rows {info['rows']}.")
+    if info["missing_in_source"]:
+        print(f"Not in the source's curated zone (download them first): {', '.join(info['missing_in_source'])}")
+    print(f"The mapping was written to {cal.secrets_dir} (not shown).")
+    return 0
+
+
+def cmd_check_data(args) -> int:
+    inst = resolve_instance(args.instance)
+    storage = open_storage(inst)
+    root = STORE_ROOTS[args.store]
+    idx = load_index(storage, root)
+    dn = args.store != "curated"
+    q = inst.data_settings.get("quality") or {}
+    r = run_checks(read_dataset(storage, "bars_daily", root, idx, dn), read_dataset(storage, "splits", root, idx, dn),
+                   read_dataset(storage, "dividends", root, idx, dn), float(q.get("jump_threshold", 0.25)))
+    path = write_report(r, inst.reports_dir, args.store, int(q.get("max_listed_items", 25)))
+    print(f"Report: {path}")
+    for k, items in r.findings.items():
+        print(f"  {k}: {len(items)}")
+    if r.hard_errors:
+        print(f"{r.hard_errors} hard error(s).", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_purge(args) -> int:
+    inst = resolve_instance(args.instance)
+    if not args.yes:
+        print("This empties the instance's lake folder and cache. Run again with --yes to confirm.", file=sys.stderr)
+        return 2
+    n = purge_data(inst, open_storage(inst))
+    print(f"Removed {n['lake_objects']} lake objects and {n['cache_entries']} cache entries.")
+    return 0
+
+
+def cmd_check_repo(args) -> int:
+    problems = check_repo(args.repo, args.instance or os.environ.get(ENV_VAR))
+    if problems:
+        print("Repository check failed:", file=sys.stderr)
+        for p in problems:
+            print(f"  {p}", file=sys.stderr)
+        return 1
+    print("Repository check passed: no credentials, data, ledger or result files tracked or staged.")
+    return 0
+
+
+def cmd_install_hook(args) -> int:
+    print(f"Installed {install_hook(args.repo)}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return int(args.func(args) or 0)
+    except (ConfigError, InitError, RepoCheckError, StorageError, MassiveError, CacheLimitExceeded, ValueError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

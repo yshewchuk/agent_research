@@ -1,0 +1,15 @@
+# Where the data lake lives. Choose one backend.
+backend: local                # local | s3
+
+local:
+  # Folder holding the lake. Relative paths are relative to the instance directory.
+  lake_path: lake
+
+s3:
+  bucket: REPLACE_WITH_BUCKET_NAME
+  lake_folder: REPLACE_WITH_LAKE_FOLDER      # the only folder the engine may touch
+  region: REPLACE_WITH_REGION
+  role_arn: ""                               # optional: role to assume, e.g. arn:aws:iam::<account>:role/<name>
+  endpoint_url: ""                           # optional: for S3-compatible stores
+  sts_endpoint_url: ""                       # optional: only if you assume a role through a non-AWS STS service
+  use_sha256_checksum: true                  # false for stores without SHA-256 object checksums
