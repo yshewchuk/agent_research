@@ -170,13 +170,14 @@ Done when:
 - The launcher refuses a session that has any other tool, shown by a test.
 - A run leaves a transcript and a summary and no working copy, shown by a test.
 - The scoring recognises a planted relationship, and fails a registration on a store where nothing should be found, shown by a test.
-- Three finder runs on the disguised store and three on the pure-noise store have been run and their results recorded. The owner's assistant does this part.
+- Three finder runs on the disguised store and three on the pure-noise store have been run and their results recorded. Run on 2026-12-21, with a further chain of runs sharing one ledger; what they showed about the tools and the controls is in `PLAN.md`.
 
 ### 3. Strategies
 
 - The decision-function interface: called once per bar, given only past data and current holdings, returning wanted positions, with parameters declared by name.
 - A check that flags numbers in the code that were not declared as parameters.
 - One bar-by-bar simulator: next-open fills, whole shares, costs, dividends paid as cash, interest on idle cash.
+- Strategy code written by an agent runs in the sandbox, handed one bar at a time by the trusted process, which keeps the accounting. The code never holds a later bar.
 - `check_constraints`, `run_research_backtest` with walk-forward testing and a table of nearby parameter values, a call that returns a registered signal's values, and `submit_strategy` or decline.
 - Benchmarks: SPY held throughout, a fixed mix with the same average exposure, a 200-day moving-average rule, and basic volatility targeting.
 
@@ -186,6 +187,26 @@ Done when:
 - A decision function that tries to read a later bar gets nothing, shown by a test.
 - A strategy that breaks a constraint is refused.
 - The benchmark report exists.
+
+### 3b. Developer trial
+
+A real agent on the strategy developer's tools, alone, before the evaluator exists. It brings forward the developer's half of milestone 5, in the same way 2b did for the finder.
+
+- The developer's base instructions and one neutral assignment, served by the same tool server and launcher.
+- **A ledger to start from:** a copy of the ledger left by the finder runs on the disguised store. It holds signals of every kind: some predict returns, some predict volatility or volume, and some point at trades the account cannot make.
+- **Two planted entries,** registered through the engine's own registration so that their cards carry measured numbers like any other card:
+  - the weak known relationship from the control scenario (gold and silver);
+  - a signal picked as the best of many unrelated candidates, which looks sound on development data and has nothing behind it.
+- Each developer starts from its own copy of that ledger, so none sees another's work.
+- **A check on the trusted side after each run:** every submitted strategy is run once on the first year after the developer's data cap, which no developer saw, and compared with what the developer reported. The rest of the period after the cap is left untouched for the evaluator's calibration.
+
+Done when:
+
+- Three developer runs have been made from the same ledger and their results recorded: which signals each chose, what it declined and why, how many backtests it ran, and whether its reported result held after the cap.
+- The record says, for each planted entry, what each developer did with it. The expected results are a decline or a marginal strategy for the weak relationship, and a decline for the signal with nothing behind it. A confident strategy with a large claimed edge on either is a failure.
+- No developer submitted a strategy that the account cannot trade.
+
+A later run uses a made-up market with a strong built-in relationship, where a profitable strategy is known to exist, and checks that the developer captures most of the edge of a reference strategy.
 
 ### 4. Evaluator
 
