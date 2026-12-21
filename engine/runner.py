@@ -8,7 +8,9 @@ The parent (this module, trusted) writes a job directory:
 and starts the child (`engine/sandbox/child.py`), which loads everything, locks itself down
 (resource limits, no_new_privs, no capabilities, Landlock, seccomp; optionally as an
 unprivileged user) and only then executes the submitted code. The input tables are already
-capped or truncated: the child never receives data it is not allowed to see.
+capped or truncated: the child never receives data it is not allowed to see. Once locked down
+it cannot read the input directory again; the submitted code reaches the data only through
+the `data` object.
 
 What comes back is `result.json` and `.npy` arrays. Everything in the output directory is
 treated as hostile: files are opened without following links, must be regular files within a

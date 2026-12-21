@@ -367,12 +367,30 @@ for fd in range(0, 64):
     except OSError:
         pass
 out['fds'] = fds
-out['input'] = sorted(os.listdir('../input'))
 out['can_write_here'] = open('note.txt', 'w').write('x')
 """)
     assert out["cwd"] == "output" and out["stdin"] == "" and out["fds"] == [0, 1, 2]
-    assert out["input"] == ["bars.npz", "code.py", "dividends.npz", "job.json", "splits.npz"]
     assert out["can_write_here"] == 1
+
+
+@needs_sandbox
+def test_the_jobs_input_cannot_be_read_once_the_code_runs(runner, data):
+    """The child loads its input before it locks down and never needs it again, so the submitted
+    code is given no access to it: not the tables, not the job settings, not its own source file."""
+    out = probe(runner, data, ATTEMPT + """
+out['list'] = attempt(lambda: os.listdir('../input'))
+out['stat'] = attempt(lambda: os.stat('../input/bars.npz').st_size)
+for name in ('bars.npz', 'splits.npz', 'dividends.npz', 'job.json', 'code.py'):
+    out[name] = attempt(lambda: open('../input/' + name, 'rb').read(1))
+out['numpy'] = attempt(lambda: np.load('../input/bars.npz'))
+out['bars'] = len(data.days)
+""")
+    for name in ("list", "bars.npz", "splits.npz", "dividends.npz", "job.json", "code.py", "numpy"):
+        assert out[name] == "PermissionError", (name, out)
+    assert out["bars"] == 80                                   # the data itself was loaded, and is there
+    # Landlock has no rule for looking at a file's size or dates, so that much of a file whose
+    # name is known can still be seen; none of its contents can
+    assert out["stat"] == "worked"
 
 
 @needs_sandbox
@@ -411,19 +429,26 @@ def probe(data):
 
 
 @needs_sandbox
-def test_child_is_given_only_the_truncated_files(runner, data):
+def test_child_is_given_only_the_truncated_files(runner, data, monkeypatch):
+    """Looked at from the parent, just before the child starts: the files written for a
+    truncated job hold nothing after the cut-off. (The code itself cannot read them.)"""
     market = data.market()
     cut = 49
     short = data.truncated(int(market.keys[cut]))
-    out = probe(runner, short, """
-z = np.load('../input/bars.npz')
-out['rows'] = int(len(z['date']))
-out['last_day'] = int(z['date'].max())
-out['days'] = len(data.days)
-out['sizes'] = {n: os.path.getsize('../input/' + n) for n in os.listdir('../input')}
-""")
-    assert out["days"] == cut + 1 and out["rows"] == 2 * (cut + 1) and out["last_day"] == int(market.keys[cut])
-    assert out["sizes"]["bars.npz"] < 8 * 8 * 2 * 80      # too small to hold all 80 bars of both funds
+    seen = {}
+    real_execute = Runner._execute
+
+    def looking(self, entry, job, ident, limits, bars):
+        with np.load(job / "input" / "bars.npz", allow_pickle=False) as z:
+            seen["rows"], seen["last_day"] = int(len(z["date"])), int(z["date"].max())
+        seen["sizes"] = {f.name: f.stat().st_size for f in (job / "input").iterdir()}
+        return real_execute(self, entry, job, ident, limits, bars)
+
+    monkeypatch.setattr(Runner, "_execute", looking)
+    out = probe(runner, short, "out['days'] = len(data.days)\nout['last'] = int(data.days[-1].toordinal())\n")
+    assert out["days"] == cut + 1 and seen["rows"] == 2 * (cut + 1) and seen["last_day"] == int(market.keys[cut])
+    assert sorted(seen["sizes"]) == ["bars.npz", "code.py", "dividends.npz", "job.json", "splits.npz"]
+    assert seen["sizes"]["bars.npz"] < 8 * 8 * 2 * 80      # too small to hold all 80 bars of both funds
 
 
 # ---------- the parent never trusts what comes back ----------

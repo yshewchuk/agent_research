@@ -9,7 +9,9 @@ Order of work:
 1. Load everything while still trusted: the job description, the submitted code as text, the
    input tables, numpy and pandas and the modules submitted code may import.
 2. Lock the process down (see `lockdown`). If any layer fails, report it and exit: the
-   submitted code is never run.
+   submitted code is never run. After this the process can read the Python runtime and read and
+   write its output directory, and nothing else: not even the job's own input directory, which
+   step 1 has finished with.
 3. Tell the parent which layers are active through the status descriptor, then close it. From
    here on nothing this process writes is trusted by the parent.
 4. Run the submitted code and write its result into the output directory as `result.json`
@@ -287,7 +289,9 @@ def main(job_dir: str, status_fd: int) -> int:
     limits = job["limits"]
     try:
         report = lockdown.lock_down(
-            read_execute=_runtime_dirs(), read_only=[input_dir], read_write=[output_dir],
+            # nothing is read-only: the job's input was loaded above and is not needed again, so
+            # the submitted code gets no access to it (the code, the job settings, the raw tables)
+            read_execute=_runtime_dirs(), read_only=[], read_write=[output_dir],
             cpu_seconds=int(limits["cpu_seconds"]), memory_bytes=int(limits["memory_mb"]) * 1024 * 1024,
             file_bytes=int(limits["file_size_mb"]) * 1024 * 1024, open_files=int(limits["open_files"]),
         )
