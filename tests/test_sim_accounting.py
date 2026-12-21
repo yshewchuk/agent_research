@@ -124,6 +124,19 @@ def test_flat_commission_can_require_a_further_cut_after_scaling():
     exact(run.cash, [100, 0])
 
 
+@pytest.mark.parametrize("weight,capital,close,price,expected", [
+    (0.29, 100, 1, 1, 29),                  # 0.29 * 100 in binary falls just below 29
+    (0.289999999, 100, 1, 1, 28),           # a genuinely smaller target still rounds down
+    (1, 29, 0.29, 1, 29),                   # cash cuts the order for 100 to exactly 29
+    (1, 0.3, 0.1, 0.1, 3),
+])
+def test_whole_share_boundaries_in_targets_and_cash_cuts(weight, capital, close, price, expected):
+    inputs = build_inputs(bars_frame({"A": [close, price]}, opens={"A": [close, price]}))
+    run = simulate(inputs, Decisions({"A": weight}), starting_cash=capital)
+    assert run.shares.A.iloc[1] == expected
+    assert run.cash.iloc[1] >= 0
+
+
 @pytest.mark.parametrize("target,rule", [
     ({"A": -1e-15}, "long_only"), ({"A": 0.6, "B": 0.400000002}, "no_margin"),
     ({"A": np.nan}, "finite_weight"), ({"A": np.inf}, "finite_weight"), ({"A": "1"}, "finite_weight"),

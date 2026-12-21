@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from decimal import Decimal
 from fractions import Fraction
 from numbers import Real
 
@@ -16,6 +17,13 @@ import pandas as pd
 
 from engine.sandbox.market import MarketData, build_market, day_keys
 from .decisions import Decision, DecisionSource, Holdings
+
+
+def _decimal(value) -> Decimal:
+    """Keep decimal amounts through sizing and settlement. In binary floating point,
+    even floor(0.29 * 100) would lose a share. The public series are floats.
+    """
+    return Decimal(str(value))
 
 
 @dataclass(frozen=True)
@@ -163,44 +171,46 @@ def _orders(bar: int, decision: Decision, inputs: Inputs, closes, shares, equity
     for fund, held in shares.items():
         close = closes[fund][bar]
         if math.isfinite(close):
-            target = math.floor(weights.get(fund, 0.0) * equity / close)
+            target = int(_decimal(weights[fund]) * equity // _decimal(close)) if fund in weights else 0
             if target != held:
                 orders[fund] = target - held
     return orders
 
 
-def _fill(bar: int, fund: str, quantity: int, price: float, cost: Cost) -> tuple[Fill, float]:
+def _fill(bar: int, fund: str, quantity: int, price: float, cost: Cost) -> tuple[Fill, Decimal]:
     """The execution and its signed change to cash."""
-    paid = price * (1 + cost.rate if quantity > 0 else 1 - cost.rate)
-    commission = cost.per_order + abs(quantity) * cost.per_share
-    expense = abs(quantity) * price * cost.rate + commission
-    return Fill(bar, fund, quantity, paid, expense), -quantity * paid - commission
+    raw = _decimal(price)
+    spread = raw * _decimal(cost.rate)
+    paid = raw + spread if quantity > 0 else raw - spread
+    commission = _decimal(cost.per_order) + abs(quantity) * _decimal(cost.per_share)
+    expense = abs(quantity) * spread + commission
+    return Fill(bar, fund, quantity, float(paid), float(expense)), -quantity * paid - commission
 
 
 def _affordable(bar, buys, cash, opens, costs):
     """Cut every buy by the same factor and pay commissions only on actual fills."""
     def basket(factor):
-        fills, amounts = [], []
+        fills, total = [], Decimal(0)
         for fund, requested in buys.items():
             quantity = math.floor(requested * factor)
             if quantity:
                 fill, change = _fill(bar, fund, quantity, opens[fund][bar], costs[fund])
                 fills.append(fill)
-                amounts.append(-change)
-        return fills, math.fsum(amounts)
+                total -= change
+        return fills, total
 
     fills, total = basket(1)
     if total <= cash:
         return fills, total
-    factor = cash / total
+    factor = Fraction(cash) / Fraction(total)
     fills, total = basket(factor)
     if total <= cash:
         return fills, total
 
     # A flat commission doesn't shrink with the order. If the cut still leaves
     # a shortfall, find the largest smaller common factor the cash can cover.
-    low, high = 0.0, factor
-    best = ([], 0.0)
+    low, high = 0.0, float(factor)
+    best = ([], Decimal(0))
     while low < (mid := (low + high) / 2) < high:
         fills, total = basket(mid)
         if total <= cash:
@@ -256,9 +266,9 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
     opens = {s: market.column(s, "raw_open") for s in funds}
     closes = {s: market.column(s, "raw_close") for s in funds}
     dividends = {s: market.column(s, "dividend") for s in funds}
-    cash = float(starting_cash)
+    cash = _decimal(starting_cash)
     shares = dict.fromkeys(funds, 0)
-    last = dict.fromkeys(funds, 0.0)
+    last = dict.fromkeys(funds, Decimal(0))
     orders = {}
     fills, unfilled = [], []
     positions, weights, balances, equities = [], [], [], []
@@ -266,8 +276,8 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
     rates = inputs.cash_returns[start:stop].copy()
     rates[0] = 0.0
     for bar in range(start, stop):
-        earned = cash * float(rates[bar - start])
-        interest.append(earned)
+        earned = cash * _decimal(rates[bar - start])
+        interest.append(float(earned))
         cash += earned
 
         for fund, ratio in inputs.splits.get(bar, {}).items():
@@ -276,12 +286,13 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
             whole, fraction = divmod(shares[fund] * ratio, 1)
             shares[fund] = whole
             if fraction:
-                cash += float(fraction) * opens[fund][bar]
+                cash += _decimal(opens[fund][bar]) * fraction.numerator / fraction.denominator
             if fund in orders:
                 orders[fund] = int(orders[fund] * ratio)   # toward zero, even on a sale
 
-        paid = math.fsum(shares[s] * dividends[s][bar] for s in funds if math.isfinite(closes[s][bar]))
-        income.append(paid)
+        paid = sum(shares[s] * _decimal(dividends[s][bar]) for s in funds
+                   if shares[s] and math.isfinite(closes[s][bar]) and dividends[s][bar])
+        income.append(float(paid))
         cash += paid
         cash = _trade(bar, orders, shares, cash, opens, inputs.costs, fills, unfilled)
         # Fills are in time order. The last limit + 1 all fall in this window
@@ -292,15 +303,15 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
         for fund in funds:
             close = closes[fund][bar]
             if math.isfinite(close):
-                last[fund] = float(close)
+                last[fund] = _decimal(close)
         values = {s: shares[s] * last[s] for s in funds}
-        equity = cash + math.fsum(values.values())
-        weight = {s: value / equity if equity else 0.0 for s, value in values.items()}
+        equity = cash + sum(values.values())
+        weight = {s: float(value / equity) if equity else 0.0 for s, value in values.items()}
         positions.append(shares.copy())
         weights.append(weight)
-        balances.append(cash)
-        equities.append(equity)
-        holdings = Holdings(shares.copy(), cash, equity, weight.copy())
+        balances.append(float(cash))
+        equities.append(float(equity))
+        holdings = Holdings(shares.copy(), float(cash), float(equity), weight.copy())
         orders = _orders(bar, source.decide(bar, holdings), inputs, closes, shares, equity)
 
     days = market.index(stop, start)
