@@ -80,6 +80,7 @@ The two numbers of bands are `lookahead_bands` and `lookahead_bands_at_registrat
 - **A cut-off by position is not detected.** The static check refuses dates and, in a disguised store, day numbers written into the code. It does not notice `np.arange(len(c)) > 800`, which names a fixed day by counting bars from the start. Such code passes the look-ahead test too, since it uses no later data. The trial count and the holdout are what limit rules shaped around remembered periods this way.
 - **Seasonality is allowed on purpose.** Conditions on the month, the weekday or the day of the month (`s.index.month == 1`) are accepted, because calendar effects are a legitimate subject. Only fixed years and dates are refused.
 - **The static check is not the security boundary.** It is there to give a clear message early and to keep honest code honest. It can be worked around, and does not need to hold: what stops code from reading files, reaching the network or leaving its job folder is the kernel (Landlock, seccomp, the resource limits and the separate user), which `research check-runner` tests.
+- **The size of the job's input files can be seen.** Submitted code cannot open or list the job's input folder: it reaches the data only through the `data` object. Landlock has no rule for asking a file's size and dates, though, so code that knows a file's name can still learn how large it is. That tells it nothing the `data` object does not: the files hold exactly the bars the job was given.
 
 ## The status of a registered signal
 
