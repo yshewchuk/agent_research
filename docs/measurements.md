@@ -12,12 +12,16 @@ A signal value for bar *t* is computed after that bar's close. Every outcome sta
 
 *h* is the horizon in bars, from 1 to `max_horizon` (default 20, set in `config/research.yaml`). Prices are adjusted for splits and dividends. A bar whose window would pass the cap has no outcome.
 
+An adjusted price of a bar is carried over from the previous bar's close: `(price + dividend that day) × previous adjusted close / (split ratio × previous raw close)`. For the close this is the usual total-return index. For the open, high, low and vwap it means that nothing of the bar beyond the price itself is used, so a return measured to the open of an ex-dividend day does not depend on where that day goes on to close: bought at an open of 100 and sold at the next open of 99 with 1.00 going ex-dividend that morning is a return of exactly zero.
+
 | Kind | Definition for bar *t* | Baseline predictor |
 |---|---|---|
 | `forward_return` | `open[t+1+h] / open[t+1] - 1` | trailing return `close[t] / close[t-h] - 1` |
 | `forward_relative_return` | `forward_return` of `symbol` minus `forward_return` of `symbol_b` | the same difference of trailing returns |
 | `forward_volatility` | sample standard deviation of the daily log returns `ln(close[i] / close[i-1])` for *i* = *t+1* .. *t+h*, times √252. For *h* = 1: the absolute value of the one return, times √252 | the same standard deviation over the last 20 returns, *i* = *t-19* .. *t* |
-| `forward_volume` | mean volume over *t+1* .. *t+h*, divided by mean volume over *t-19* .. *t* | mean volume over the last 5 bars divided by mean volume over the last 20 |
+| `forward_volume` | mean split-adjusted volume over *t+1* .. *t+h* | mean volume over the last 20 bars, *t-19* .. *t* |
+
+No outcome holds a quantity that is already known at bar *t*: each is made only of what happens after it. An outcome that divided by a trailing average, for example, could be predicted from that average by arithmetic alone, and any signal built from trailing data would appear to work on pure noise. What is known at *t* belongs in the baseline instead. Volume and volatility persist, so their baselines are strong, and the partial rank correlation after removing the baseline is what shows whether a signal adds anything. A test (`tests/test_outcomes.py`) holds every outcome in the menu to this on data whose bars are independent draws.
 
 ## Rank correlation
 
@@ -35,7 +39,8 @@ Every correlation is a Spearman rank correlation: the values are replaced by the
 | `baseline.usable_bars` | Bars where signal, outcome and baseline are all finite. The other `baseline` fields use these bars. |
 | `baseline.rank_correlation`, `baseline.rank_correlation_range_90` | The baseline predictor's rank correlation with the outcome, and its range by the same bootstrap. |
 | `baseline.signal_rank_correlation` | The signal's rank correlation with the outcome on the same bars. |
-| `baseline.difference` | `signal_rank_correlation` minus `baseline.rank_correlation`. |
+| `baseline.difference` | `signal_rank_correlation` minus `baseline.rank_correlation`, signs included. |
+| `baseline.abs_difference` | \|`signal_rank_correlation`\| minus \|`baseline.rank_correlation`\|. This is the one to read for strength, whatever the signs: a signal at −0.10 against a baseline at +0.04 is stronger by 0.06, though the signed difference is −0.14. |
 | `baseline.partial_rank_correlation` | The signal's rank correlation with the outcome after removing the baseline: signal and outcome ranks are each regressed on the baseline's ranks (least squares, with a constant) and the residuals are correlated. |
 | `quintiles.mean_outcome`, `quintiles.counts` | The usable bars are ranked by signal (average ranks *r* = 1 .. *N*). A bar is in quintile min(4, floor(5 (*r* − 1) / *N*)), 0 being the lowest signal values. Mean outcome and number of bars per quintile. |
 | `quintiles.top_minus_bottom` | Mean outcome of quintile 4 minus mean outcome of quintile 0. |
@@ -44,7 +49,7 @@ Every correlation is a Spearman rank correlation: the values are replaced by the
 | `turnover.quintile_change_share` | Quintiles are assigned as above over all bars with a finite signal. The share of consecutive pairs of such bars whose quintile differs. |
 | `stability.periods` | Rank correlation between signal and outcome within each period: a calendar year in a real store, a block of 250 bars (counted from the first bar of the data) in a day-number store. Periods with fewer than 10 usable bars get no value. |
 | `stability.periods_measured`, `stability.periods_same_sign` | How many periods have a value, and how many of those have the same sign as the overall `rank_correlation`. |
-| `registered.compared` | Registered signals of the same store the new signal was compared with. Their values are recomputed by running their stored code through the runner on the run's own capped data. Signals marked as duplicates are left out. |
+| `registered.compared` | Registered signals of the same store the new signal was compared with. Their values are recomputed by running their stored code through the runner on the run's own capped data. Signals marked as duplicates are left out, and so are signals seen through a later date than the run's cap (the rule `search_ledger` applies to measurements): a run with an earlier cap is not compared with later work. |
 | `registered.most_similar` | The registered signal with the largest absolute rank correlation with the new signal, over bars where both are finite, and that correlation. |
 | `registered.same_outcome_signals`, `registered.partial_rank_correlation` | The registered signals that target the same outcome (same kind, symbols and horizon), and the new signal's partial rank correlation with the outcome after removing all of them (residuals of the ranks regressed on their ranks, on bars where everything is finite). `null` when there is none, or when nothing of the signal is left once they are removed. |
 | `registered.could_not_recompute` | Registered signals whose stored code no longer runs on this store. |
@@ -66,6 +71,14 @@ The cut-offs are spread over the whole history. One is drawn at random inside ea
 `register_signal` repeats the test on the trial's code before it writes anything, with a denser set from another fresh seed: one cut-off in each of sixteen equal bands between 5% and 99% of the bars, plus the second-to-last bar and the repeat of the full run. If it fails, the registration is rejected with check `look_ahead` and no signal card is written.
 
 The two numbers of bands are `lookahead_bands` and `lookahead_bands_at_registration` in `config/research.yaml`. With another number than five, the bands of `test_signal` divide 10% to 98% equally.
+
+## Known limits of the checks
+
+- **The look-ahead test is a screen, not a proof.** It catches systematic look-ahead with certainty: a value that depends on the next bar everywhere, a statistic of the whole sample, parameters fitted on a leading window, or any stretch of look-ahead wider than one band of cut-offs. Look-ahead confined to a narrow stretch of bars (say bars 150 to 300 use the next bar) is caught only if a cut-off happens to fall inside that stretch, so by chance. The denser test at registration makes a hit much more likely, not certain. Closing this would take one run per bar. The bar-by-bar strategy simulation, in which a decision is never given a later bar, is the check that cannot be fooled this way.
+- **Look-ahead before the first band is not seen.** Every cut-off keeps at least 10% of the bars (5% at registration), so a value in the first few percent of the history that uses bars from the same early part comes out the same in every run.
+- **A cut-off by position is not detected.** The static check refuses dates and, in a disguised store, day numbers written into the code. It does not notice `np.arange(len(c)) > 800`, which names a fixed day by counting bars from the start. Such code passes the look-ahead test too, since it uses no later data. The trial count and the holdout are what limit rules shaped around remembered periods this way.
+- **Seasonality is allowed on purpose.** Conditions on the month, the weekday or the day of the month (`s.index.month == 1`) are accepted, because calendar effects are a legitimate subject. Only fixed years and dates are refused.
+- **The static check is not the security boundary.** It is there to give a clear message early and to keep honest code honest. It can be worked around, and does not need to hold: what stops code from reading files, reaching the network or leaving its job folder is the kernel (Landlock, seccomp, the resource limits and the separate user), which `research check-runner` tests.
 
 ## Trial counting
 

@@ -16,7 +16,20 @@ known. Adjusted fields are built here, anchored at each symbol's FIRST bar and c
 
 `split_ratio[t]` is split_from / split_to for a split executed on bar t, otherwise 1 (a row with
 split_from=4, split_to=1 is followed by a raw close about 4 times higher, so dividing by 4
-undoes it). The other adjusted prices use the same bar's ratio adjusted_close / raw_close.
+undoes it). Every other price x of bar t (open, high, low, vwap) is adjusted the same way as the
+close, from the previous bar:
+
+    adjusted_x[t] = (raw_x[t] + dividend[t]) * adjusted_close[t-1] / (split_ratio[t] * raw_close[t-1])
+
+For the close this is the adjusted close itself, and on a bar with no dividend it is the price
+times that bar's adjusted_close / raw_close. On an ex-dividend bar the two differ, and the
+difference matters: scaling the open by that bar's adjusted_close / raw_close would make the
+adjusted open depend on where the bar goes on to close, so a return measured to that open would
+change with what happened after it. With the rule above an adjusted price uses nothing of its
+own bar beyond the price itself and the dividend: someone who bought at an open of 100 and sold
+at the next open of 99, with 1.00 going ex-dividend that morning, made exactly nothing, whatever
+the close.
+
 Adjusted volume is raw volume put back on the first bar's share basis. Because nothing is
 anchored at the last bar, a value for a past day never changes when later bars, splits or
 dividends arrive.
@@ -232,12 +245,18 @@ def _numeric(frame, name: str) -> np.ndarray:
     return pd.to_numeric(frame[name], errors="coerce").to_numpy(dtype=np.float64, na_value=np.nan)
 
 
-def build_market(bars, splits=None, dividends=None, store_kind: str = "real") -> MarketData:
+def build_market(bars, splits=None, dividends=None, store_kind: str = "real",
+                 symbols: Iterable[str] | None = None) -> MarketData:
     """Build the adjusted market from curated tables (prices as traded plus events).
 
     bars: ticker, date, open, high, low, close, volume, vwap.
     splits: ticker, known_date, split_from, split_to.  dividends: ticker, known_date, cash_amount.
     Rows without a positive close are left out. See the module text for the adjustment rule.
+
+    symbols: the symbols the market is to have, in that order. Without it they are the symbols
+    that have bars. With it, a symbol that has no bar in `bars` is still there, as a column of
+    NaN: on history cut off before a fund's first bar the fund is known but has no values yet,
+    which is not the same as an unknown symbol.
     """
     if bars is None or len(bars) == 0:
         raise ValueError("there are no bars")
@@ -251,7 +270,13 @@ def build_market(bars, splits=None, dividends=None, store_kind: str = "real") ->
         raise ValueError("there are no bars with a positive close")
 
     all_days = np.unique(keys)
-    symbols = sorted(set(tickers.tolist()))
+    present = sorted(set(tickers.tolist()))
+    if symbols is None:
+        symbols = present
+    else:
+        symbols = list(symbols)
+        if len(set(symbols)) != len(symbols) or not set(present) <= set(symbols):
+            raise ValueError("the list of symbols must name each symbol once and include every symbol that has bars")
     n, m = len(all_days), len(symbols)
     arrays = {f: np.full((n, m), np.nan, dtype=np.float64) for f in FIELDS}
 
@@ -265,6 +290,8 @@ def build_market(bars, splits=None, dividends=None, store_kind: str = "real") ->
 
     for j, sym in enumerate(symbols):
         mine = np.flatnonzero(tickers == sym)
+        if len(mine) == 0:
+            continue                 # no bar yet in this data: the column stays NaN
         k = keys[mine]
         order = np.argsort(k, kind="stable")
         k, mine = k[order], mine[order]
@@ -289,12 +316,18 @@ def build_market(bars, splits=None, dividends=None, store_kind: str = "real") ->
         total_return = np.ones(count)
         total_return[1:] = (r["close"][1:] + div[1:]) / (ratio[1:] * r["close"][:-1])
         adj_close = r["close"][0] * np.cumprod(total_return)
-        factor = adj_close / r["close"]
+        # What carries a price of bar t over from the previous bar's close, and the dividend that
+        # a holder of that price has also received. The bar's own close is in neither, so an
+        # adjusted open (or high, low, vwap) does not depend on where its bar closes.
+        carry = np.ones(count)
+        carry[1:] = adj_close[:-1] / (ratio[1:] * r["close"][:-1])
+        paid = div.copy()
+        paid[0] = 0.0            # an event on the first bar moves nothing: there is no earlier close
 
         rows = np.searchsorted(all_days, k)
         arrays["close"][rows, j] = adj_close
         for f in ("open", "high", "low", "vwap"):
-            arrays[f][rows, j] = r[f] * factor
+            arrays[f][rows, j] = (r[f] + paid) * carry
         arrays["volume"][rows, j] = r["volume"] * np.cumprod(ratio)
         for f in ("open", "high", "low", "close", "volume"):
             arrays["raw_" + f][rows, j] = r[f]
@@ -321,5 +354,7 @@ def market_from_columns(symbols: list[str], calendar: bool, store_kind: str, bar
         out.update({k: np.asarray(v, dtype=np.float64) for k, v in cols.items()})
         return pd.DataFrame(out)
 
+    # every symbol the job was given, whether or not it has a bar in these tables: the same code
+    # run on shortened history must find the same symbols
     return build_market(frame(bars, "date"), frame(splits, "known_date"), frame(dividends, "known_date"),
-                        store_kind=store_kind)
+                        store_kind=store_kind, symbols=list(symbols))

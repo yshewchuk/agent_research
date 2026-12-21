@@ -11,7 +11,7 @@ from ..runs import RunContext
 from ..sandbox import ta
 from ..sandbox.market import FIELD_NOTES, FIELDS
 from ..staticcheck import ALLOWED_IMPORTS
-from .common import MAX_CODE_BYTES, MAX_FREE_FORM, Reply, only
+from .common import MAX_CODE_BYTES, MAX_FREE_FORM, Inputs, Reply
 
 DISGUISE_NOTE = ("This store is disguised: symbols are made-up names, prices and volumes are scaled by hidden "
                  "constants, and days are numbers (one per trading day, no weekends or holidays) instead of "
@@ -40,7 +40,7 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
     bars}]; fields [{field, what}]; days {first, last, count, labels}; cap; outcome_menu;
     interface (how submitted code reaches data); limits; counting (how trials are counted).
     """
-    only(args)
+    Inputs(args).check()
     market = ctx.market
     tradeable = tradeable_symbols(ctx)
     symbols = []

@@ -125,6 +125,7 @@ def expected_measurements(signal, outcome, baseline, labels, calendar: bool, hor
             "rank_correlation_range_90": bootstrap(bs, ys, block, seed, samples),
             "signal_rank_correlation": r_xy,
             "difference": r_xy - r_by,
+            "abs_difference": abs(r_xy) - abs(r_by),
             "partial_rank_correlation": partial(r_xy, r_xb, r_by),
         },
         "quintiles": {"mean_outcome": means, "counts": counts, "top_minus_bottom": means[4] - means[0]},

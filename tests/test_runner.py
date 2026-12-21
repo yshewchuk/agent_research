@@ -42,6 +42,21 @@ def probe(runner, data, body: str):
     return r.payload["value"]
 
 
+def processes_of_jobs_under(folder) -> list[str]:
+    """Process ids whose command line names a job directory under `folder`. A job's child is
+    started with its job directory as an argument, so this finds this test's own children and
+    no one else's (other test runs may be using the machine at the same time)."""
+    mark, found = str(folder).encode(), []
+    for pid in os.listdir("/proc"):
+        if pid.isdigit():
+            try:
+                if mark in open(f"/proc/{pid}/cmdline", "rb").read():
+                    found.append(pid)
+            except OSError:
+                pass                                  # it ended while we looked
+    return found
+
+
 ATTEMPT = '''
 def attempt(fn):
     try:
@@ -162,14 +177,51 @@ def test_hostile_probe_is_blocked(runner, tmp_path_factory, p):
 @needs_sandbox
 def test_time_limit_kills_the_whole_process_group(tmp_path, data):
     r = Runner(RunnerConfig(jobs_dir=tmp_path / "jobs", limits=Limits(wall_seconds=1.5)))
-    before = set(os.listdir("/proc"))
     res = r.run("probe", "import threading\ndef probe(data):\n    threading.Thread(target=lambda: [None for _ in iter(int, 1)]).start()\n"
                          "    while True:\n        pass\n", data)
     assert not res.ok and res.error["type"] == "TimeLimit"
-    leftover = [p for p in set(os.listdir("/proc")) - before if p.isdigit()
-                and os.path.exists(f"/proc/{p}/cmdline") and b"sandbox" in open(f"/proc/{p}/cmdline", "rb").read()]
-    assert leftover == []
+    assert processes_of_jobs_under(tmp_path) == []
     assert list((tmp_path / "jobs").iterdir()) == []
+
+
+SLOW_START = "import time; time.sleep({seconds})\n"
+
+
+@needs_sandbox
+def test_the_time_limit_counts_from_when_the_code_starts_not_from_when_python_does(tmp_path, data, monkeypatch):
+    """Starting Python, importing numpy and pandas, loading the data and locking down take time
+    that has nothing to do with the submitted code. Here that part is made to take over a second,
+    longer than the whole time limit, and a harmless job still runs."""
+    monkeypatch.setattr(runner_module, "BOOTSTRAP", SLOW_START.format(seconds=1.2) + runner_module.BOOTSTRAP)
+    r = Runner(RunnerConfig(jobs_dir=tmp_path / "jobs", limits=Limits(wall_seconds=1.0)))
+    fine = r.run("probe", "def probe(data):\n    return {'bars': len(data.days)}\n", data)
+    assert fine.ok and fine.seconds > 1.2, fine.error
+    # code that does not end is still stopped, and it gets the whole limit to itself
+    res = r.run("probe", "def probe(data):\n    while True:\n        pass\n", data)
+    assert not res.ok and res.error["type"] == "TimeLimit" and res.seconds > 2.2
+    assert list((tmp_path / "jobs").iterdir()) == []
+
+
+@needs_sandbox
+def test_a_child_that_is_too_slow_to_start_is_a_runner_error_not_a_time_limit(tmp_path, data, monkeypatch):
+    monkeypatch.setattr(runner_module, "BOOTSTRAP", SLOW_START.format(seconds=20) + runner_module.BOOTSTRAP)
+    monkeypatch.setattr(runner_module, "STARTUP_SECONDS", 0.5)
+    r = Runner(RunnerConfig(jobs_dir=tmp_path / "jobs", limits=Limits(wall_seconds=30)))
+    with pytest.raises(RunnerError, match="did not start within 0.5 seconds .* no submitted code ran"):
+        r.run("probe", "def probe(data):\n    return {}\n", data)
+    assert processes_of_jobs_under(tmp_path) == [] and list((tmp_path / "jobs").iterdir()) == []
+
+
+def test_a_probe_the_runner_could_not_run_is_reported_as_failed_and_does_not_end_the_check(tmp_path):
+    class Failing:
+        config = RunnerConfig(jobs_dir=tmp_path)
+
+        def run(self, *a, **kw):
+            raise RunnerError("the sandbox did not start within 60 seconds")
+
+    out = run_probe(Failing(), PROBES[0], tmp_path / "secret.txt", tmp_path)
+    assert out["blocked"] is False and out["name"] == PROBES[0].name
+    assert out["how"] == "the probe could not run: the sandbox did not start within 60 seconds"
 
 
 @needs_sandbox
@@ -315,12 +367,30 @@ for fd in range(0, 64):
     except OSError:
         pass
 out['fds'] = fds
-out['input'] = sorted(os.listdir('../input'))
 out['can_write_here'] = open('note.txt', 'w').write('x')
 """)
     assert out["cwd"] == "output" and out["stdin"] == "" and out["fds"] == [0, 1, 2]
-    assert out["input"] == ["bars.npz", "code.py", "dividends.npz", "job.json", "splits.npz"]
     assert out["can_write_here"] == 1
+
+
+@needs_sandbox
+def test_the_jobs_input_cannot_be_read_once_the_code_runs(runner, data):
+    """The child loads its input before it locks down and never needs it again, so the submitted
+    code is given no access to it: not the tables, not the job settings, not its own source file."""
+    out = probe(runner, data, ATTEMPT + """
+out['list'] = attempt(lambda: os.listdir('../input'))
+out['stat'] = attempt(lambda: os.stat('../input/bars.npz').st_size)
+for name in ('bars.npz', 'splits.npz', 'dividends.npz', 'job.json', 'code.py'):
+    out[name] = attempt(lambda: open('../input/' + name, 'rb').read(1))
+out['numpy'] = attempt(lambda: np.load('../input/bars.npz'))
+out['bars'] = len(data.days)
+""")
+    for name in ("list", "bars.npz", "splits.npz", "dividends.npz", "job.json", "code.py", "numpy"):
+        assert out[name] == "PermissionError", (name, out)
+    assert out["bars"] == 80                                   # the data itself was loaded, and is there
+    # Landlock has no rule for looking at a file's size or dates, so that much of a file whose
+    # name is known can still be seen; none of its contents can
+    assert out["stat"] == "worked"
 
 
 @needs_sandbox
@@ -359,19 +429,26 @@ def probe(data):
 
 
 @needs_sandbox
-def test_child_is_given_only_the_truncated_files(runner, data):
+def test_child_is_given_only_the_truncated_files(runner, data, monkeypatch):
+    """Looked at from the parent, just before the child starts: the files written for a
+    truncated job hold nothing after the cut-off. (The code itself cannot read them.)"""
     market = data.market()
     cut = 49
     short = data.truncated(int(market.keys[cut]))
-    out = probe(runner, short, """
-z = np.load('../input/bars.npz')
-out['rows'] = int(len(z['date']))
-out['last_day'] = int(z['date'].max())
-out['days'] = len(data.days)
-out['sizes'] = {n: os.path.getsize('../input/' + n) for n in os.listdir('../input')}
-""")
-    assert out["days"] == cut + 1 and out["rows"] == 2 * (cut + 1) and out["last_day"] == int(market.keys[cut])
-    assert out["sizes"]["bars.npz"] < 8 * 8 * 2 * 80      # too small to hold all 80 bars of both funds
+    seen = {}
+    real_execute = Runner._execute
+
+    def looking(self, entry, job, ident, limits, bars):
+        with np.load(job / "input" / "bars.npz", allow_pickle=False) as z:
+            seen["rows"], seen["last_day"] = int(len(z["date"])), int(z["date"].max())
+        seen["sizes"] = {f.name: f.stat().st_size for f in (job / "input").iterdir()}
+        return real_execute(self, entry, job, ident, limits, bars)
+
+    monkeypatch.setattr(Runner, "_execute", looking)
+    out = probe(runner, short, "out['days'] = len(data.days)\nout['last'] = int(data.days[-1].toordinal())\n")
+    assert out["days"] == cut + 1 and seen["rows"] == 2 * (cut + 1) and seen["last_day"] == int(market.keys[cut])
+    assert sorted(seen["sizes"]) == ["bars.npz", "code.py", "dividends.npz", "job.json", "splits.npz"]
+    assert seen["sizes"]["bars.npz"] < 8 * 8 * 2 * 80      # too small to hold all 80 bars of both funds
 
 
 # ---------- the parent never trusts what comes back ----------
@@ -443,6 +520,25 @@ def test_parent_checks_the_result_document(runner, data):
               f"    {osmod}._exit(0)\n")
     r = runner.run("signal", forged, data)
     assert r.error == {"type": "Error", "message": "", "line": None}
+    # a whole number too large for a float, in the free-form result and in a table: refused, not an exception
+    huge = "1" + "0" * 400
+    for entry, payload in (("signal", '{"ok": true, "extras": {"big": %s}}' % huge),
+                           ("signal", '{"ok": true, "extras": {"big": -%s}}' % huge),
+                           ("explore", '{"ok": true, "table": {"columns": ["a"], "index": [1], "rows": [[%s]]}}' % huge),
+                           ("explore", '{"ok": true, "table": {"columns": [%s], "index": [1], "rows": [[1]]}}' % huge)):
+        code = (f"def {entry}(data):\n    fd = {osmod}.open('result.json', 65)\n"
+                f"    {osmod}.write(fd, {payload!r}.encode())\n    {osmod}._exit(0)\n")
+        r = runner.run(entry, code, data)
+        assert not r.ok and r.error["type"] == "BadOutput", (entry, r.error)
+
+
+def test_numbers_in_results_must_be_finite_and_fit_a_float():
+    for good in (0, -3, 2 ** 62, 10 ** 300, 1.5, -1e308):
+        assert runner_module._is_number(good), good
+    for bad in (10 ** 400, -(10 ** 400), float("inf"), float("nan"), True, "1", None, [1]):
+        assert not runner_module._is_number(bad), bad
+    with pytest.raises(_BadOutput):
+        runner_module._validate("signal", {"ok": True, "extras": {"big": 10 ** 400}}, None, 3)
 
 
 def test_reading_child_output_refuses_links_special_files_and_large_files(tmp_path):

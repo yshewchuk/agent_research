@@ -29,6 +29,8 @@ FORBIDDEN_NAMES = {
     "getattr", "setattr", "delattr",
 }
 
+READABLE_PRIVATE = {"__name__"}      # underscore attributes that may be read (never set)
+
 DATE_CALLS = {
     "date", "datetime", "Timestamp", "to_datetime", "Period", "PeriodIndex", "DatetimeIndex", "datetime64",
     "date_range", "period_range", "bdate_range", "fromisoformat", "strptime", "fromordinal", "fromtimestamp",
@@ -48,9 +50,9 @@ _DATE_PATTERNS = [re.compile(p, re.IGNORECASE) for p in (
     rf"(?<!\d){_YEAR}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?!\d)",   # 20200315
     rf"(?<![a-z])(?:{_MONTHS})\.?,?\s+(?:{_DD}(?:st|nd|rd|th)?,?\s+)?{_YEAR}(?!\d)",   # March 2020, Mar 15, 2020
     rf"(?<!\d){_DD}(?:st|nd|rd|th)?\s+(?:{_MONTHS})\.?,?\s+{_YEAR}(?!\d)",            # 15 March 2020
-    rf"(?<!\d){_YEAR}\s*-?\s*(?:{_MONTHS})(?![a-z])",           # 2020 March, 2020-Mar
-    rf"(?<!\d){_YEAR}\s*-?\s*[qh][1-4](?!\d)",                  # 2020Q1, 2020-H2
-    rf"(?<![a-z0-9])[qh][1-4]\s*-?\s*{_YEAR}(?!\d)",            # Q1 2020
+    rf"(?<!\d){_YEAR}\s*(?:-\s*)?(?:{_MONTHS})(?![a-z])",           # 2020 March, 2020-Mar
+    rf"(?<!\d){_YEAR}\s*(?:-\s*)?[qh][1-4](?!\d)",                  # 2020Q1, 2020-H2
+    rf"(?<![a-z0-9])[qh][1-4]\s*(?:-\s*)?{_YEAR}(?!\d)",            # Q1 2020
 )]
 _YEAR_ONLY = re.compile(rf"\s*{_YEAR}s?\s*")
 _YEAR_MONTH_ONLY = re.compile(rf"\s*{_YEAR}(?:0[1-9]|1[0-2])\s*")
@@ -82,10 +84,42 @@ def _whole_number_in(v, day_range: tuple[int, int]) -> bool:
     return False
 
 
-def _call_name(node: ast.Call) -> str | None:
+def _aliases(tree: ast.AST) -> dict[str, str]:
+    """Other names the code gives to things: {name used in the code: original name}.
+
+    `from pandas import Timestamp as TS` makes TS a name for Timestamp, and so does
+    `TS = pd.Timestamp`. Without this a date constructor could be called under another name.
+    """
+    found: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.asname:
+                    found[alias.asname] = alias.name
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            value = node.value
+            original = value.id if isinstance(value, ast.Name) else value.attr if isinstance(value, ast.Attribute) else None
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if original:
+                for target in targets:
+                    if isinstance(target, ast.Name) and target.id != original:
+                        found[target.id] = original
+    # a name for a name for a constructor: follow the chain, but not round a loop
+    resolved = {}
+    for name in found:
+        seen, current = {name}, found[name]
+        while current in found and current not in seen:
+            seen.add(current)
+            current = found[current]
+        resolved[name] = current
+    return resolved
+
+
+def _call_name(node: ast.Call, aliases: dict[str, str] | None = None) -> str | None:
+    """The name a call is made by: the last part of `a.b.c(...)`, with aliases resolved."""
     f = node.func
     if isinstance(f, ast.Name):
-        return f.id
+        return (aliases or {}).get(f.id, f.id)
     if isinstance(f, ast.Attribute):
         return f.attr
     return None
@@ -127,6 +161,7 @@ def check_code(code: str, day_range: tuple[int, int] | None = None) -> list[Prob
         found.append(Problem(line, rule, f"line {line}: {text}"))
 
     allowed = ", ".join(ALLOWED_IMPORTS)
+    aliases = _aliases(tree)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -141,7 +176,10 @@ def check_code(code: str, day_range: tuple[int, int] | None = None) -> list[Prob
             if node.id in FORBIDDEN_NAMES or (node.id.startswith("__") and node.id.endswith("__")):
                 add(node, "restricted", f"'{node.id}' may not be used in submitted code")
         elif isinstance(node, ast.Attribute):
-            if node.attr.startswith("_"):
+            # one exception: reading `__name__`, as in `type(e).__name__`. It is a plain string
+            # and leads nowhere. Setting or deleting it stays refused, like every other such name.
+            readable = node.attr in READABLE_PRIVATE and isinstance(node.ctx, ast.Load)
+            if node.attr.startswith("_") and not readable:
                 add(node, "restricted", f"attribute '{node.attr}' may not be used: names that begin with an underscore are private")
         elif isinstance(node, ast.Constant):
             v = node.value
@@ -154,14 +192,14 @@ def check_code(code: str, day_range: tuple[int, int] | None = None) -> list[Prob
                 add(node, "fixed_date", f"the number {v} lies inside this store's range of day numbers; "
                                         "code may not refer to specific days")
         elif isinstance(node, ast.Call):
-            name = _call_name(node)
+            name = _call_name(node, aliases)
             if name in DATE_CALLS:
                 args = list(node.args) + [k.value for k in node.keywords]
                 if any(isinstance(a, ast.Constant) or _is_constant_number(a) for a in args):
                     add(node, "fixed_date", f"'{name}' is called with a constant, which names a fixed date; "
                                             "code may not refer to specific dates")
             elif name == "isin" and isinstance(node.func, ast.Attribute) and _mentions_year(node.func.value) \
-                    and any(_has_constant(a) for a in node.args):
+                    and any(_has_constant(a) for a in [*node.args, *(k.value for k in node.keywords)]):
                 add(node, "fixed_date", "'.year' is tested against constants, which names fixed years; "
                                         "code may not refer to specific dates")
         elif isinstance(node, ast.Compare):

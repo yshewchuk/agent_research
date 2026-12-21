@@ -173,7 +173,9 @@ def hand_series():
     close_b = PRICES["BBB"]["close"][:n]                       # BBB pays nothing: adjusted = as traded
     dividend = [DIVIDEND if t == DIVIDEND_BAR else 0.0 for t in range(n)]
     adj_close = total_return_index(close_a, dividend)
-    adj_open = [open_a[t] * adj_close[t] / close_a[t] for t in range(n)]
+    # an open is carried over from the previous close, with the dividend a holder at that open
+    # has also received; the bar's own close is not in it
+    adj_open = [open_a[0]] + [(open_a[t] + dividend[t]) * adj_close[t - 1] / close_a[t - 1] for t in range(1, n)]
     signal = [NAN if t < 5 else (adj_close[t] / adj_close[t - 5] - 1) - (close_b[t] / close_b[t - 5] - 1)
               for t in range(n)]
     # forward return over 3 bars: open of bar t+1 to open of bar t+4; none once t+4 passes the cap
@@ -343,6 +345,68 @@ def test_failed_calls_count_a_trial_and_malformed_calls_are_logged_with_none(cal
         tools.call_tool(cal, "run-19990101T000000Z-ffffff", "list_universe", {})
 
 
+def test_one_rejection_names_every_missing_or_invalid_field(cal, run):
+    def problems(name, args):
+        doc = tools.call_tool(cal, run, name, args)
+        assert doc["status"] == "rejected" and doc["rejection"]["check"] == "input" and doc["trials"] == 0, doc
+        listed = [p["message"] for p in doc["rejection"]["problems"]]
+        message = doc["rejection"]["message"]
+        if len(listed) == 1:
+            assert message == listed[0]
+        else:
+            assert message.startswith(f"{len(listed)} problems with the input: (1) ")
+            assert all(f"({i}) {m}" in message for i, m in enumerate(listed, 1))
+        assert log(cal, run)[-1]["rejection"] == doc["rejection"]
+        return listed
+
+    # everything missing at once, not one field per call
+    assert problems("report_nothing_found", {}) == [
+        "summary is required and must be text", "reasons is required and must be text",
+        "tried is required and must be text"]
+    assert problems("report_nothing_found", {"summary": "s", "tried": ["a", "list"], "extra": 1}) == [
+        "unknown input field(s): extra; this tool takes: summary, reasons, tried",
+        "reasons is required and must be text", "tried is required and must be text"]
+    assert problems("report_nothing_found", {"summary": "s" * 121, "reasons": "r", "tried": "t"}) == [
+        "summary is longer than 120 characters"]
+    assert problems("register_signal", {"title": 5, "sources": "one text", "notes": 7}) == [
+        "trial_id is required and must be text", "title is required and must be text",
+        "predicts is required and must be text", "reason is required and must be text",
+        "notes is required and must be text",
+        "sources must be a list of at most 20 texts of at most 300 characters"]
+    # test_signal: the code and every part of the outcome
+    assert problems("test_signal", {}) == [
+        'outcome is required: an object such as {"kind": "forward_return", "symbol": "...", "horizon": 5}',
+        "code is required: the text of a Python function named signal(data)"]
+    listed = problems("test_signal", {"code": "", "note": 3, "outcome": {"kind": "next_close", "symbol": "ZZZ",
+                                                                        "horizon": 99, "when": "soon"}})
+    assert listed[0] == "note is required and must be text" and listed[2].startswith("code is required")
+    for part in ("outcome.kind must be one of: forward_return", "outcome.horizon must be a whole number of bars from 1 to 20",
+                 "outcome.symbol must be one of the symbols from list_universe", "outcome has unknown field(s): when"):
+        assert part in listed[1]
+    assert problems("test_signal", {"code": SOUND, "outcome": {"kind": "forward_relative_return", "symbol": "AAA",
+                                                               "horizon": 0, "symbol_b": "AAA"}}) == [
+        "outcome.horizon must be a whole number of bars from 1 to 20; "
+        "forward_relative_return needs outcome.symbol_b: a second, different symbol"]
+    # chart: the options and the series together
+    assert problems("chart", {"series": [{"symbol": "ZZZ"}], "rebase": "yes", "log": 1, "bars": 1, "title": "t" * 81,
+                              "ratio": [0, 0]}) == [
+        "rebase must be true or false", "log must be true or false", "title is longer than 80 characters",
+        "bars must be a whole number of at least 2",
+        "ratio must be true (first series over second) or the positions of two different series, counted from 0, "
+        "such as [0, 1]",
+        "unknown symbol 'ZZZ'; list_universe gives the symbols"]
+    assert problems("chart", {"series": [{"symbol": "AAA"}], "ratio": True}) == [
+        "ratio must be true (first series over second) or the positions of two different series, counted from 0, "
+        "such as [0, 1]; there is 1 series"]
+    assert problems("chart", {"rebase": True}) == [
+        "give either series (symbol and field pairs) or code (a chart(data) function), not both"]
+    assert problems("explore", {"code": "x" * 50_001, "more": 1, "other": 2}) == [
+        "unknown input field(s): more, other; this tool takes: code", "code is longer than 50000 bytes"]
+    assert problems("list_universe", {"a": 1}) == ["unknown input field(s): a; this tool takes: no input"]
+    assert problems("search_ledger", {"query": 5, "limit": 3}) == [
+        "unknown input field(s): limit; this tool takes: query", "query is required and must be text"]
+
+
 # ---------- chart ----------
 
 def read_png(path):
@@ -484,19 +548,17 @@ def test_later_signals_are_compared_with_the_registered_one_and_duplicates_are_m
     doc = tools.test_signal(cal, run, {"code": other_code, "outcome": other_outcome})
     reg = doc["result"]["measurements"]["registered"]
     assert reg["compared"] == 1 and reg["same_outcome_signals"] == [] and reg["partial_rank_correlation"] is None
-    # hand check of the similarity: RSI by Wilder's smoothing, written out
+    # hand check of the similarity: RSI by Wilder's smoothing, written out. The averages start as
+    # the plain means of the first six changes, then move a sixth of the way to each new one.
     close_b = PRICES["BBB"]["close"][:CAPPED]
     gains = [max(close_b[t] - close_b[t - 1], 0.0) for t in range(1, CAPPED)]
     losses = [max(close_b[t - 1] - close_b[t], 0.0) for t in range(1, CAPPED)]
     rsi = [NAN] * CAPPED
-    avg_gain = avg_loss = None
-    for k in range(len(gains)):                                    # k is the change into bar k + 1
-        if k == 0:
-            avg_gain, avg_loss = gains[0], losses[0]
-        else:
+    avg_gain, avg_loss = sum(gains[:6]) / 6, sum(losses[:6]) / 6
+    for k in range(5, len(gains)):                                 # k is the change into bar k + 1
+        if k > 5:
             avg_gain, avg_loss = avg_gain + (gains[k] - avg_gain) / 6, avg_loss + (losses[k] - avg_loss) / 6
-        if k >= 5:
-            rsi[k + 1] = 100.0 if avg_loss == 0 else 100 - 100 / (1 + avg_gain / avg_loss)
+        rsi[k + 1] = 100.0 if avg_loss == 0 else 100 - 100 / (1 + avg_gain / avg_loss)
     both = [t for t in range(CAPPED) if not math.isnan(signal[t]) and not math.isnan(rsi[t])]
     expected = handcalc.rank_correlation([signal[t] for t in both], [rsi[t] for t in both])
     assert reg["most_similar"]["signal_id"] == "sig-0001"
@@ -562,6 +624,36 @@ def test_the_numbers_of_look_ahead_bands_come_from_the_research_config(tmp_path)
         second = log(inst, rid)[-1]["lookahead"]
         assert second["cutoffs"] == choose_cutoffs(CAPPED, second["seed"], registration_bands(8))
         assert 8 <= len(second["cutoffs"]) <= 9
+    finally:
+        end_run(inst, rid)
+
+
+def test_a_sound_signal_that_uses_a_fund_with_a_later_first_bar_passes_test_signal(tmp_path):
+    """BBB starts 30% of the way into the history. The look-ahead test re-runs the code on
+    history that ends before BBB's first bar; there BBB is still a symbol, with no values yet."""
+    inst = Instance(init_instance(tmp_path / "inst", "calibration"))
+    bars, splits, dividends, days = _frames(calendar=False)
+    starts = days[int(0.3 * CAPPED)]
+    bars = bars[(bars["ticker"] == "AAA") | (bars["date"] >= starts)]
+    write_store(inst, "disguised", bars, splits, dividends, cap=CAP_DAY)
+    set_config(inst, "research", bootstrap_samples=50)
+    rid = start_run(inst, open_storage(inst), "finder", "disguised")["id"]
+    try:
+        universe = tools.list_universe(inst, rid)["result"]["symbols"]
+        assert [(u["symbol"], u["first_day"], u["bars"]) for u in universe] == [
+            ("AAA", FIRST_DAY, CAPPED), ("BBB", starts, CAPPED - int(0.3 * CAPPED))]
+        code = "def signal(data):\n    return ta.roc(data.series('BBB'), 3) - ta.roc(data.series('AAA'), 3)\n"
+        doc = tools.test_signal(inst, rid, {"code": code, "outcome": {"kind": "forward_return", "symbol": "BBB", "horizon": 2}})
+        assert doc["status"] == "ok", doc
+        entry = log(inst, rid)[-1]
+        assert min(entry["lookahead"]["cutoffs"]) < int(0.3 * CAPPED)          # a run with no bar of BBB at all
+        assert doc["result"]["measurements"]["coverage"]["first_usable_bar"] == starts + 3
+        reg = tools.register_signal(inst, rid, {"trial_id": doc["trial_id"], "title": "t", "predicts": "p", "reason": "r"})
+        assert reg["status"] == "ok", reg
+        # look-ahead on the late fund is still rejected
+        planted = "def signal(data):\n    return data.series('BBB').shift(-1) / data.series('BBB')\n"
+        bad = tools.test_signal(inst, rid, {"code": planted, "outcome": {"kind": "forward_return", "symbol": "BBB", "horizon": 2}})
+        assert bad["status"] == "rejected" and bad["rejection"]["check"] == "look_ahead"
     finally:
         end_run(inst, rid)
 
@@ -660,7 +752,7 @@ def test_a_call_counts_a_trial_once_its_code_has_run_whatever_its_fate(tmp_path,
         with monkeypatch.context() as m:                      # the engine fails before anything runs
             def broken(*a, **kw):
                 raise RuntimeError("a fault in the engine")
-            m.setattr(exploring_module, "checked_code", broken)
+            m.setattr(exploring_module, "static_check", broken)
             check(tools.explore(inst, rid, {"code": "def explore(data):\n    return {}\n"}), "error", 0, "EngineError")
         # ... and after the code has run: counted, since the code did run on the data
         with monkeypatch.context() as m:
@@ -844,15 +936,24 @@ def test_search_ledger_hides_measurements_of_work_seen_through_a_later_date(real
                                       "hidden": "seen through a later date than this run's cap"}]
     text = json.dumps(seen)
     assert "rank_correlation" not in text and "private notes" not in text and "secret reasons" not in text
-    # the comparison with registered signals still works: their code is re-run on this run's own capped data
+    # the same rule holds for the comparison with registered signals: this run is not compared with
+    # work seen through a later date, so the very same code is neither "similar" nor a duplicate here
     again = tools.test_signal(real, early_run, {"code": code, "outcome": outcome})
     assert again["result"]["bars"] == 50
-    assert again["result"]["measurements"]["registered"]["most_similar"]["rank_correlation"] == pytest.approx(1.0)
+    compared = again["result"]["measurements"]["registered"]
+    assert compared["compared"] == 0 and compared["most_similar"] is None and compared["same_outcome_signals"] == []
+    assert compared["partial_rank_correlation"] is None and compared["could_not_recompute"] == []
+    assert not (open_run(real, early_run).registered_dir / "sig-0001.npy").exists()          # it was not even run
+    early_card = tools.register_signal(real, early_run, {"trial_id": again["trial_id"], "title": "The same, seen earlier",
+                                                         "predicts": "SPY over two bars", "reason": "momentum"})["result"]
+    assert early_card["signal_id"] == "sig-0002" and early_card["status"] == "registered"
+    assert early_card["duplicate_of"] is None and early_card["most_similar"] is None
+    assert early_card["seen_through"] == early.isoformat()
     assert tools.search_ledger(real, early_run, {"query": "rate of change"})["result"]["signals"][0]["signal_id"] == "sig-0001"
     assert tools.search_ledger(real, early_run, {"query": "volatility"})["result"]["signals"] == []
     end_run(real, early_run)
 
-    # a run with the same cap, or a later one, sees the measurements
+    # a run with the same cap, or a later one, sees the measurements, and is compared with both signals
     for cap in (late, days[STORED - 1]):
         set_cap(real, cap)
         rid = start_run(real, storage, "finder", "curated")["id"]
@@ -861,7 +962,11 @@ def test_search_ledger_hides_measurements_of_work_seen_through_a_later_date(real
         assert item["measurements"]["rank_correlation"] == trial["result"]["measurements"]["rank_correlation"]
         assert item["seen_through"] == late.isoformat() and item["notes"] == "private notes" and "hidden" not in item
         assert item["trials_behind"] == 1
+        assert seen["signals"][1]["signal_id"] == "sig-0002" and seen["signals"][1]["seen_through"] == early.isoformat()
         assert seen["nothing_found"][0]["reasons"] == "secret reasons" and seen["nothing_found"][0]["trials"] == 1
+        later = tools.test_signal(real, rid, {"code": code, "outcome": outcome})["result"]["measurements"]["registered"]
+        assert later["compared"] == 2 and later["same_outcome_signals"] == ["sig-0001", "sig-0002"]
+        assert later["most_similar"]["rank_correlation"] == pytest.approx(1.0)
         end_run(real, rid)
     assert list(real.cache_dir.iterdir()) == []
 

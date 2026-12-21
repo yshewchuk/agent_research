@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from ..ledger import now_utc
 from ..runs import RunContext
-from .common import Reply, no_later, only, text
+from .common import Inputs, Reply, no_later
 
 VISIBILITY_RULE = ("Titles, outcomes and statuses of all past work in this store are shown. Measurements and "
                    "details are shown only for work whose seen-through date is no later than this run's cap.")
@@ -20,8 +20,9 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
     says why. Nothing-found reports show report_id, title and status, and their reasons and
     what was tried under the same rule.
     """
-    only(args, "query")
-    query = (text(args, "query", 100, required=False) or "").lower()
+    inp = Inputs(args, "query")
+    query = (inp.text("query", 100, required=False) or "").lower()
+    inp.check()
     signals, reports = [], []
     for card in ctx.ledger.signals():
         if card.get("store") != ctx.store:
@@ -60,8 +61,9 @@ def report_nothing_found(ctx: RunContext, args: dict) -> Reply:
     Records the report and closes the run's assignment: after it, only list_universe and
     search_ledger still answer. Output: {"report_id", "assignment": "closed", "trials"}.
     """
-    only(args, "summary", "reasons", "tried")
-    summary, reasons, tried = text(args, "summary", 120), text(args, "reasons", 4000), text(args, "tried", 4000)
+    inp = Inputs(args, "summary", "reasons", "tried")
+    summary, reasons, tried = inp.text("summary", 120), inp.text("reasons", 4000), inp.text("tried", 4000)
+    inp.check()
     totals = ctx.ledger.run_totals(ctx.run_id)
     report = ctx.ledger.write_nothing_found({
         "run": ctx.run_id, "role": ctx.role, "store": ctx.store, "store_kind": ctx.store_kind,

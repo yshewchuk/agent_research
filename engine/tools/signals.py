@@ -9,7 +9,7 @@ from ..lookahead import registration_bands, run_lookahead_test, test_bands
 from ..measure import measure_signal, spearman
 from ..outcomes import BASELINE_NAMES, baseline_values, outcome_values, parse_outcome
 from ..runs import RunContext
-from .common import MAX_FREE_FORM, Rejected, Reply, checked_code, only, text
+from .common import MAX_FREE_FORM, Inputs, Rejected, Reply, no_later, static_check
 
 MAX_SOURCES = 20
 
@@ -38,12 +38,16 @@ def registered_values(ctx: RunContext) -> tuple[list[dict], list[str]]:
     [{"signal_id", "title", "outcome_key", "values"}], and the ids that could not be recomputed.
 
     The values are recomputed by running each card's stored code through the runner, once per
-    run (they are kept beside the working copy and deleted with it). Duplicates are left out.
+    run (they are kept beside the working copy and deleted with it). Duplicates are left out,
+    and so is work seen through a later date than this run's cap: the same rule search_ledger
+    applies, so that a run with an earlier cap learns nothing from being compared with it.
     """
     bars = len(ctx.market)
     found, failed = [], []
     for card in ctx.ledger.signals():
         if card.get("store") != ctx.store or card.get("status") != "registered":
+            continue
+        if not no_later(card.get("seen_through"), ctx.cap):
             continue
         sid = card["signal_id"]
         values = _cached(ctx, sid, bars)
@@ -73,14 +77,13 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
     set, see docs/measurements.md), "free_form" (the dict the function returned, at most 20
     numbers), "trials_counted"}. Signal values are never returned.
     """
-    only(args, "code", "outcome", "note")
-    note = text(args, "note", 500, required=False)
-    try:
-        spec = parse_outcome(args.get("outcome"), ctx.market.symbols, ctx.settings["max_horizon"])
-    except ValueError as e:
-        raise Rejected("input", str(e)) from None
-    outcome = spec.as_dict()
-    code = checked_code(ctx, args, "signal", outcome=outcome)
+    inp = Inputs(args, "code", "outcome", "note")
+    note = inp.text("note", 500, required=False)
+    spec = inp.take(parse_outcome, args.get("outcome"), ctx.market.symbols, ctx.settings["max_horizon"])
+    outcome = spec.as_dict() if spec else None
+    code = inp.code("signal")
+    inp.check(outcome=outcome)
+    static_check(ctx, code, outcome=outcome)
 
     test = run_lookahead_test(ctx.submitted, code, ctx.data, tag=ctx.run_id,
                               edges=test_bands(ctx.settings["lookahead_bands"]))
@@ -133,11 +136,12 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     "duplicate_of", "most_similar" ({signal_id, title, rank_correlation} or null), "seen_through"
     (the run's cap), "trials_behind", "outcome", "measurements"}.
     """
-    only(args, "trial_id", "title", "predicts", "reason", "sources", "notes")
-    trial_id = text(args, "trial_id", 120)
-    title, predicts = text(args, "title", 120), text(args, "predicts", 500)
-    reason, notes = text(args, "reason", 2000), text(args, "notes", 4000, required=False)
-    sources = _sources(args)
+    inp = Inputs(args, "trial_id", "title", "predicts", "reason", "sources", "notes")
+    trial_id = inp.text("trial_id", 120)
+    title, predicts = inp.text("title", 120), inp.text("predicts", 500)
+    reason, notes = inp.text("reason", 2000), inp.text("notes", 4000, required=False)
+    sources = inp.take(_sources, args)
+    inp.check()
 
     trial = ctx.ledger.find_trial(trial_id)
     if trial is None:

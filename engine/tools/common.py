@@ -14,6 +14,7 @@ from ..staticcheck import check_code, rejection_message
 
 MAX_CODE_BYTES = 50_000
 MAX_FREE_FORM = 20
+MAX_NAME = 40              # how much of an unknown field's name is quoted back
 # tools that stop working once the run's assignment has been closed
 ENDED_BY_CLOSING = ("explore", "chart", "test_signal", "register_signal", "report_nothing_found")
 
@@ -57,30 +58,74 @@ class Reply:
 
 # ---------- input validation ----------
 
-def only(args: dict, *allowed: str) -> None:
-    unknown = sorted(set(args) - set(allowed))
-    if unknown:
-        raise Rejected("input", f"unknown input field(s): {', '.join(map(str, unknown))}; "
-                                f"this tool takes: {', '.join(allowed) if allowed else 'no input'}")
+class Inputs:
+    """A tool's input, read field by field. A problem with a field is noted, not raised, and
+    `check` then refuses the call once with every problem in it, so that a caller does not have
+    to find them one call at a time."""
 
+    def __init__(self, args: dict, *allowed: str):
+        self.args, self.problems = args, []
+        unknown = sorted((str(k) for k in set(args) - set(allowed)))
+        if unknown:
+            self.problem(f"unknown input field(s): {', '.join(k[:MAX_NAME] for k in unknown[:10])}"
+                         f"{' and more' if len(unknown) > 10 else ''}; "
+                         f"this tool takes: {', '.join(allowed) if allowed else 'no input'}")
 
-def text(args: dict, key: str, limit: int, required: bool = True) -> str | None:
-    v = args.get(key)
-    if v is None and not required:
+    def problem(self, message: str) -> None:
+        self.problems.append(message)
+
+    def text(self, key: str, limit: int, required: bool = True) -> str | None:
+        v = self.args.get(key)
+        if v is None and not required:
+            return None
+        if not isinstance(v, str) or not v.strip():
+            self.problem(f"{key} is required and must be text")
+            return None
+        v = v.strip()
+        if len(v) > limit:
+            self.problem(f"{key} is longer than {limit} characters")
+            return None
+        return v
+
+    def flag(self, key: str) -> bool:
+        v = self.args.get(key, False)
+        if not isinstance(v, bool):
+            self.problem(f"{key} must be true or false")
+            return False
+        return v
+
+    def code(self, entry: str) -> str | None:
+        """The submitted code as text (before the static check), or None with the problem noted."""
+        code = self.args.get("code")
+        if not isinstance(code, str) or not code.strip():
+            self.problem(f"code is required: the text of a Python function named {entry}(data)")
+            return None
+        if len(code.encode("utf-8", "replace")) > MAX_CODE_BYTES:
+            self.problem(f"code is longer than {MAX_CODE_BYTES} bytes")
+            return None
+        return code
+
+    def take(self, validator: Callable, *args):
+        """Run a validator that raises `Rejected` or `ValueError` for bad input. Its result, or
+        None with the problem noted."""
+        try:
+            return validator(*args)
+        except Rejected as r:
+            self.problem(r.message)
+        except ValueError as e:
+            self.problem(str(e))
         return None
-    if not isinstance(v, str) or not v.strip():
-        raise Rejected("input", f"{key} is required and must be text")
-    v = v.strip()
-    if len(v) > limit:
-        raise Rejected("input", f"{key} is longer than {limit} characters")
-    return v
 
-
-def flag(args: dict, key: str) -> bool:
-    v = args.get(key, False)
-    if not isinstance(v, bool):
-        raise Rejected("input", f"{key} must be true or false")
-    return v
+    def check(self, outcome: dict | None = None) -> None:
+        """Refuse the call if anything was wrong, naming every problem."""
+        if not self.problems:
+            return
+        if len(self.problems) == 1:
+            message = self.problems[0]
+        else:
+            message = f"{len(self.problems)} problems with the input: " + " ".join(
+                f"({i}) {m}" for i, m in enumerate(self.problems, 1))
+        raise Rejected("input", message, [{"message": m} for m in self.problems], outcome=outcome)
 
 
 def submitted_code(args) -> str | None:
@@ -91,13 +136,8 @@ def submitted_code(args) -> str | None:
     return None
 
 
-def checked_code(ctx: RunContext, args: dict, entry: str, outcome: dict | None = None) -> str:
-    """The submitted code, after the static check."""
-    code = args.get("code")
-    if not isinstance(code, str) or not code.strip():
-        raise Rejected("input", f"code is required: the text of a Python function named {entry}(data)", outcome=outcome)
-    if len(code.encode("utf-8", "replace")) > MAX_CODE_BYTES:
-        raise Rejected("input", f"code is longer than {MAX_CODE_BYTES} bytes", outcome=outcome)
+def static_check(ctx: RunContext, code: str, outcome: dict | None = None) -> str:
+    """The code, once the static check has passed it. Nothing has run at this point."""
     problems = check_code(code, ctx.day_range)
     if problems:
         raise Rejected("static", rejection_message(problems), [p.as_dict() for p in problems], outcome=outcome)

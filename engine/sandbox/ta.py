@@ -12,11 +12,12 @@ cannot be used to read ahead. A result is NaN until its window is full.
     change(s, n=1)       s - s[n bars ago]
     roc(s, n=1)          s / s[n bars ago] - 1, as a fraction
     log_return(s, n=1)   ln(s / s[n bars ago])
-    rsi(s, n=14)         Wilder's relative strength index, 0 to 100
+    rsi(s, n=14)         Wilder's relative strength index, 0 to 100. The average gain and loss start
+                         as the plain means of the first n changes, then move 1/n towards each new one
     highest(s, n)        highest of the last n values
     lowest(s, n)         lowest of the last n values
     true_range(high, low, close)   max(high - low, |high - previous close|, |low - previous close|)
-    atr(high, low, close, n=14)    Wilder's average of the true range
+    atr(high, low, close, n=14)    Wilder's average of the true range, started the same way as in rsi
     correlation(a, b, n) Pearson correlation of the last n pairs
     beta(a, b, n)        slope of a on b over the last n pairs: cov(a, b) / var(b)
     percent_rank(s, n)   share of the previous n values that are at or below the current one, 0 to 1
@@ -47,7 +48,17 @@ def _length(n, minimum: int = 1) -> int:
 
 
 def _wilder(s: pd.Series, n: int) -> pd.Series:
-    return s.ewm(alpha=1.0 / n, adjust=False, min_periods=n).mean()
+    """Wilder's smoothing, as he defined it: the first value is the plain mean of the first n
+    inputs, and from then on each value moves 1/n of the way to the new input. NaN until n
+    inputs have been seen."""
+    have = np.flatnonzero(s.notna().to_numpy())
+    if len(have) < n:
+        return pd.Series(np.nan, index=s.index, name=s.name, dtype="float64")
+    start = int(have[n - 1])
+    seeded = s.copy()
+    seeded.iloc[:start] = np.nan
+    seeded.iloc[start] = s.iloc[have[:n]].mean()
+    return seeded.ewm(alpha=1.0 / n, adjust=False).mean()
 
 
 def sma(s, n):

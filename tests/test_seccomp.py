@@ -28,6 +28,7 @@ REQUIRED = [
     "pivot_root", "chroot", "setns", "unshare", "bpf", "perf_event_open", "keyctl", "add_key", "request_key",
     "open_by_handle_at", "name_to_handle_at", "chmod", "fchmod", "fchmodat", "fchmodat2", "chown", "fchown",
     "lchown", "fchownat", "setxattr", "lsetxattr", "fsetxattr", "removexattr", "lremovexattr", "fremovexattr",
+    "setpriority", "sched_setparam", "sched_setscheduler", "sched_setaffinity", "sched_setattr", "ioprio_set",
 ]
 CONDITIONAL = {"clone": lockdown.SYS_CLONE, "clone3": lockdown.SYS_CLONE3, "kill": lockdown.SYS_KILL,
                "tgkill": lockdown.SYS_TGKILL, "rt_sigqueueinfo": lockdown.SYS_RT_SIGQUEUEINFO,
@@ -65,6 +66,8 @@ def test_numbers_of_the_required_calls():
         "open_by_handle_at": 304, "name_to_handle_at": 303, "chmod": 90, "fchmod": 91, "fchmodat": 268,
         "fchmodat2": 452, "chown": 92, "fchown": 93, "lchown": 94, "fchownat": 260, "setxattr": 188,
         "lsetxattr": 189, "fsetxattr": 190, "removexattr": 197, "lremovexattr": 198, "fremovexattr": 199,
+        "setpriority": 141, "sched_setparam": 142, "sched_setscheduler": 144, "sched_setaffinity": 203,
+        "sched_setattr": 314, "ioprio_set": 251,
     }
     assert {k: DENIED_SYSCALLS[k] for k in expected} == expected
 
@@ -126,7 +129,10 @@ def test_filter_checks_the_architecture_of_every_call():
 def test_filter_allows_ordinary_work():
     ordinary = {"read": 0, "write": 1, "close": 3, "mmap": 9, "munmap": 11, "brk": 12, "rt_sigaction": 13,
                 "exit": 60, "futex": 202, "openat": 257, "exit_group": 231, "getrandom": 318, "getpid": 39,
-                "fstat": 5, "lseek": 8, "unlink": 87, "getrlimit": 97}
+                "fstat": 5, "lseek": 8, "unlink": 87, "getrlimit": 97,
+                # reading scheduling settings stays allowed (numpy counts processors with sched_getaffinity)
+                "getpriority": 140, "sched_getparam": 143, "sched_getscheduler": 145, "sched_getaffinity": 204,
+                "sched_yield": 24, "sched_getattr": 315, "ioprio_get": 252}
     assert not set(ordinary.values()) & set(DENIED_SYSCALLS.values())
     for nr in ordinary.values():
         assert run_filter(PROGRAM, nr, args=(7, 7, 7, 7, 7, 7)) == SECCOMP_RET_ALLOW
@@ -210,7 +216,25 @@ def probe(data):
         "kill_self": named(lambda: os.kill(os.getpid(), 0)),
         "raise_signal_self": named(lambda: signal.raise_signal(signal.SIGCHLD)),
         "stat_own_file": named(lambda: os.stat("mine.txt")),
+        "setpriority_self": named(lambda: os.setpriority(os.PRIO_PROCESS, 0, 19)),
+        "setpriority_parent": named(lambda: os.setpriority(os.PRIO_PROCESS, os.getppid(), 19)),
+        "setpriority_user": named(lambda: os.setpriority(os.PRIO_USER, os.getuid(), 19)),
+        "nice": named(lambda: os.nice(1)),
+        "sched_setscheduler": named(lambda: os.sched_setscheduler(0, os.SCHED_BATCH, os.sched_param(0))),
+        "sched_setparam": named(lambda: os.sched_setparam(0, os.sched_param(0))),
+        "sched_setaffinity": named(lambda: os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})),
+        "getpriority": named(lambda: os.getpriority(os.PRIO_PROCESS, 0)),
+        "sched_getaffinity": named(lambda: os.sched_getaffinity(0)),
+        "sched_getscheduler": named(lambda: os.sched_getscheduler(0)),
+        "sched_yield": named(os.sched_yield),
+        "cpu_count": named(lambda: os.process_cpu_count() + os.cpu_count()),
     }
+    # numpy and pandas at work after the lockdown, with the scheduling calls denied
+    frame = pd.DataFrame(np.random.default_rng(0).normal(size=(400, 6)))
+    out["numpy_pandas"] = [float(np.linalg.eigvalsh(frame.cov().to_numpy()).min() > 0),
+                           float(np.linalg.lstsq(frame.to_numpy(), frame[0].to_numpy(), rcond=None)[0][0]),
+                           float(frame.rolling(20).corr(frame[1]).iloc[-1, 1]), int(np.sort(frame.to_numpy(), axis=0).shape[0])]
+    out["priority"] = os.getpriority(os.PRIO_PROCESS, 0)
     out["clone3"] = call(CLONE3)
     out["unshare_user_namespace"] = call(DENIED["unshare"], 0x10000000)
     out["mode"] = oct(os.stat("mine.txt").st_mode & 0o777)
@@ -246,8 +270,16 @@ def test_live_python_level_denials(live):
         assert p[name] == refused, name
     assert p["setrlimit_lower"].startswith(("PermissionError", "ValueError", "OSError"))
     assert p["setrlimit_raise"].startswith(("PermissionError", "ValueError", "OSError"))
-    for name in ("getrlimit", "kill_self", "raise_signal_self", "stat_own_file"):
+    for name in ("setpriority_self", "setpriority_parent", "setpriority_user", "nice", "sched_setscheduler",
+                 "sched_setparam", "sched_setaffinity"):
+        assert p[name] == refused, name
+    for name in ("getrlimit", "kill_self", "raise_signal_self", "stat_own_file", "getpriority", "sched_getaffinity",
+                 "sched_getscheduler", "sched_yield", "cpu_count"):
         assert p[name] == "worked", name                    # ordinary things still work
+    # numpy and pandas need none of the denied scheduling calls: linear algebra, rolling windows and sorting ran
+    assert live["numpy_pandas"][0] == 1.0 and live["numpy_pandas"][1] == pytest.approx(1.0)
+    assert live["numpy_pandas"][2] == pytest.approx(1.0) and live["numpy_pandas"][3] == 400
+    assert live["priority"] == os.getpriority(os.PRIO_PROCESS, 0)      # and the priority really did not change
     assert live["clone3"] == [-1, errno.ENOSYS]
     assert live["unshare_user_namespace"] == [-1, errno.EPERM]
     assert live["mode"] == "0o644"                          # the mode really did not change

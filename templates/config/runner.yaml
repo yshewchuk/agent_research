@@ -18,7 +18,7 @@ user: ""
 jobs_dir: ""
 
 limits:
-  wall_seconds: 60       # the parent kills the whole process group after this long
+  wall_seconds: 60       # the parent kills the whole process group once the submitted code has run this long
   cpu_seconds: 30        # processor time for one job
   memory_mb: 1024        # address space on top of what loading the data and libraries used
   file_size_mb: 64       # largest file a job may write
