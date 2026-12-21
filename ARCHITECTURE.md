@@ -373,7 +373,7 @@ Each agent is tested on its own before it is trusted in the pipeline:
 Known limits of this arrangement:
 
 - **The account's email address and today's date are visible to the agent.** Claude Code puts the account's email, the working directory's path, the platform and the date into the model's context, and in this mode that cannot be switched off. The working directory is named so that its path says nothing. The date matters little on real data, where the cap is known anyway, and tells nothing about a disguised store.
-- **Confinement relies on Claude Code's tool restriction.** The agent process runs as the same user as the engine. What keeps it to its tools is Claude Code switching the others off. The gate checks at the start that it did, and nothing checks again later in the session.
+- **Confinement relies on Claude Code's tool restriction.** The agent process runs as the same user as the engine. What keeps it to its tools is Claude Code switching the others off. The gate checks at the start that it did, and nothing checks again later in the session. A session still lists Claude Code's own built-in agents, skills and commands. Those need tools the session does not have, and the gate checks the tools, not those lists.
 - **The tool server trusts the engine.** It runs with the engine's permissions, since it calls the engine directly. Submitted code is still run by the locked-down runner.
 
 ## Evaluation

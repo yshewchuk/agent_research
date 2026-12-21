@@ -344,6 +344,9 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
     role_source, role_text = instance_text(inst, "roles", f"{role}.md")
     assignment_source, assignment_text = resolve_assignment(inst, assignment)
     prompt, method_source = assignment_text.strip() + "\n", None
+    if prompt.startswith("-"):
+        raise AgentError(f"the assignment in {assignment_source.name} begins with '-', which Claude Code would read as "
+                         "an option on its command line; begin it with a word")
     if variant:
         method_source, method = instance_text(inst, "assignments", f"{role}_method_{variant}.md")
         prompt = prompt + "\n" + method.strip() + "\n"

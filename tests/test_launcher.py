@@ -370,6 +370,9 @@ def test_a_missing_executable_assignment_or_method_is_refused(inst, work, tmp_pa
         run_agent(inst, "finder", "disguised", "missing.md")
     with pytest.raises(AgentError, match="finder_method_z.md"):
         run_agent(inst, "finder", "disguised", "finder_open.md", variant="z")
+    (inst.path / "assignments" / "list.md").write_text("- look at pairs\n- look at volume\n")
+    with pytest.raises(AgentError, match="begins with '-'"):          # it would be read as an option
+        run_agent(inst, "finder", "disguised", "list.md")
     from tests.stores import set_config
     set_config(inst, "agents", command="no-such-claude-executable")
     with pytest.raises(AgentError, match="Claude Code was not found"):
