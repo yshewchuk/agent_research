@@ -1,5 +1,7 @@
 """The run, tool and runner commands of the `research` command line."""
+import io
 import json
+import os
 
 import pytest
 
@@ -83,6 +85,31 @@ def test_run_and_tool_commands(instance, capsys, tmp_path, monkeypatch):
     assert calls == 6
     assert main(["tool", "explore", "--run", rid, "--json", "{not json"]) == 2
     assert "not valid JSON" in capsys.readouterr().err
+    # an input file that is missing, is a folder, cannot be read, is not text or is not JSON: one line each
+    not_json = tmp_path / "not.json"
+    not_json.write_text("{not json")
+    not_text = tmp_path / "binary.json"
+    not_text.write_bytes(b"\xff\xfe\x00{")
+    locked = tmp_path / "locked.json"
+    locked.write_text("{}")
+    locked.chmod(0)
+    cases = [(str(tmp_path / "missing.json"), "cannot read the input file"), (str(tmp_path), "cannot read the input file"),
+             (str(not_json), "is not valid JSON"), (str(not_text), "it is not UTF-8 text")]
+    if os.geteuid() != 0:                                             # root reads a file whatever its mode
+        cases.append((str(locked), "cannot read the input file"))
+    for path, message in cases:
+        assert main(["tool", "explore", "--run", rid, "--input", path]) == 2
+        err = capsys.readouterr().err
+        assert err.startswith("error: ") and message in err and err.count("\n") == 1 and "Traceback" not in err, err
+    monkeypatch.setattr("sys.stdin", io.StringIO("[1, 2"))
+    assert main(["tool", "explore", "--run", rid, "--input", "-"]) == 2
+    assert "standard input is not valid JSON" in capsys.readouterr().err
+    # the same for the assignment file of a run
+    assert main(["run", "start", "--role", "finder", "--store", "disguised", "--assignment", str(not_text)]) == 2
+    err = capsys.readouterr().err
+    assert "cannot read the assignment file" in err and "Traceback" not in err and err.count("\n") == 1
+    assert main(["run", "start", "--role", "finder", "--store", "disguised", "--assignment", str(tmp_path / "none.md")]) == 2
+    assert "is missing" in capsys.readouterr().err
     assert main(["tool", "explore", "--run", "run-19990101T000000Z-ffffff", "--json", "{}"]) == 2
     assert "no such run" in capsys.readouterr().err
     with pytest.raises(SystemExit):
