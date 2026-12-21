@@ -13,6 +13,7 @@ Scenario keys:
     tools        (fake) the tool names the init event lists
     extra_tools  names added to the tool list in either mode, e.g. ["Bash"]
     calls        (tools) [[tool, input], ...]
+    calls_by_strategy  (tools) choose a list of calls by the strategy id in the assignment
     init         fields that replace parts of the init event (e.g. {"permissionMode": "default"})
     extra_events (fake) events, or raw lines, written after the init event
     no_init      true: say nothing at all
@@ -86,7 +87,10 @@ async def play_with_server(argv: list[str], scenario: dict) -> None:
         names = [f"mcp__{SERVER}__{t.name}" for t in (await client.list_tools()).tools]
         emit(init_event(argv, names + list(scenario.get("extra_tools") or []), scenario))
         turns = 0
-        for number, (tool, tool_input) in enumerate(scenario.get("calls") or [], 1):
+        calls = scenario.get("calls") or []
+        if "calls_by_strategy" in scenario:
+            calls, = [steps for sid, steps in scenario["calls_by_strategy"].items() if sid in option(argv, "-p")]
+        for number, (tool, tool_input) in enumerate(calls, 1):
             turns += 1
             use_id = f"toolu_{number:02d}"
             emit({"type": "assistant", "session_id": "stub-session", "message": {
