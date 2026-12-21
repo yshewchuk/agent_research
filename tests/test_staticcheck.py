@@ -102,6 +102,32 @@ def test_date_constructors_called_with_constants_are_rejected(line):
     assert ("fixed_date", 2) in rules(f"def signal(data):\n    {line}\n    return data.series('A')\n"), line
 
 
+@pytest.mark.parametrize("head, line", [
+    ("from pandas import Timestamp as TS", "cutoff = TS(2020, 3, 15)"),
+    ("from pandas import to_datetime as when", "cutoff = when(1584230400)"),
+    ("from numpy import datetime64 as d64", "cutoff = d64(18336, 'D')"),
+    ("from pandas import Timestamp", "cutoff = Timestamp(2020, 3, 15)"),
+    ("TS = pd.Timestamp", "cutoff = TS(2020, 3, 15)"),                      # a name given by assignment
+    ("TS = pd.Timestamp\nT2 = TS", "cutoff = T2(year=2020, month=3, day=15)"),
+    ("import pandas as p", "cutoff = p.Timestamp(2020, 3, 15)"),
+    ("from pandas import Period as P, Timestamp as T", "cutoff = T(2020, 1, 1) if P else None"),
+])
+def test_date_constructors_under_another_name_are_rejected(head, line):
+    code = f"{head}\ndef signal(data):\n    {line}\n    return data.series('A')\n"
+    found = check_code(code)
+    assert [p.rule for p in found] == ["fixed_date"], (head, line, found)
+    assert found[0].line == head.count("\n") + 3 and "names a fixed date" in found[0].message
+
+
+def test_other_names_that_are_not_date_constructors_stay_allowed():
+    code = ("from numpy import log as ln\nfrom pandas import Series as S, Timestamp as TS\nmean = np.mean\n"
+            "def signal(data):\n    s = data.series('A')\n    start = TS(s.index[0]) if data.store_kind == 'real' else None\n"
+            "    return S(ln(s.to_numpy()) - mean([1, 2, 3]), index=s.index) + ta.sma(s, 5) * 0\n")
+    assert check_code(code) == []                    # TS is called with a value from the data, not a constant
+    # names that point at each other do not hang the check
+    assert check_code("a = b\nb = a\ndef signal(data):\n    return data.series('A') * a(3)\n") == []
+
+
 @pytest.mark.parametrize("line", [
     "m = s[s.index.year == 2020]", "m = s[2020 <= s.index.year]", "m = s[s.index.year > 2 * 1009]",
     "m = s[(s.index.year - 2000) >= 20]", "m = s[s.index.year.isin([2008, 2020])]", "m = data.now.year != 2022",

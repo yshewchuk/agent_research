@@ -84,10 +84,42 @@ def _whole_number_in(v, day_range: tuple[int, int]) -> bool:
     return False
 
 
-def _call_name(node: ast.Call) -> str | None:
+def _aliases(tree: ast.AST) -> dict[str, str]:
+    """Other names the code gives to things: {name used in the code: original name}.
+
+    `from pandas import Timestamp as TS` makes TS a name for Timestamp, and so does
+    `TS = pd.Timestamp`. Without this a date constructor could be called under another name.
+    """
+    found: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.asname:
+                    found[alias.asname] = alias.name
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            value = node.value
+            original = value.id if isinstance(value, ast.Name) else value.attr if isinstance(value, ast.Attribute) else None
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if original:
+                for target in targets:
+                    if isinstance(target, ast.Name) and target.id != original:
+                        found[target.id] = original
+    # a name for a name for a constructor: follow the chain, but not round a loop
+    resolved = {}
+    for name in found:
+        seen, current = {name}, found[name]
+        while current in found and current not in seen:
+            seen.add(current)
+            current = found[current]
+        resolved[name] = current
+    return resolved
+
+
+def _call_name(node: ast.Call, aliases: dict[str, str] | None = None) -> str | None:
+    """The name a call is made by: the last part of `a.b.c(...)`, with aliases resolved."""
     f = node.func
     if isinstance(f, ast.Name):
-        return f.id
+        return (aliases or {}).get(f.id, f.id)
     if isinstance(f, ast.Attribute):
         return f.attr
     return None
@@ -129,6 +161,7 @@ def check_code(code: str, day_range: tuple[int, int] | None = None) -> list[Prob
         found.append(Problem(line, rule, f"line {line}: {text}"))
 
     allowed = ", ".join(ALLOWED_IMPORTS)
+    aliases = _aliases(tree)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -159,7 +192,7 @@ def check_code(code: str, day_range: tuple[int, int] | None = None) -> list[Prob
                 add(node, "fixed_date", f"the number {v} lies inside this store's range of day numbers; "
                                         "code may not refer to specific days")
         elif isinstance(node, ast.Call):
-            name = _call_name(node)
+            name = _call_name(node, aliases)
             if name in DATE_CALLS:
                 args = list(node.args) + [k.value for k in node.keywords]
                 if any(isinstance(a, ast.Constant) or _is_constant_number(a) for a in args):
