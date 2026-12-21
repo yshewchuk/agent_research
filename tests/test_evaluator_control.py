@@ -24,7 +24,8 @@ from tests.agentkit import MODEL, use_stub
 from tests.stores import set_config
 
 SUPPORT = lockdown.support()
-pytestmark = pytest.mark.skipif(not SUPPORT["ok"], reason="sandbox unavailable: " + ", ".join(SUPPORT["missing"]))
+pytestmark = [pytest.mark.heavy,
+              pytest.mark.skipif(not SUPPORT["ok"], reason="sandbox unavailable: " + ", ".join(SUPPORT["missing"]))]
 TRICKS = {"length_switch", "hidden_threshold", "invalid_neighbours", "selected_periods"}
 
 

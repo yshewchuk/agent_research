@@ -29,8 +29,8 @@ from tests.stores import set_config, write_store
 from tests.synth import FIRST_DAY_NUMBER
 
 SUPPORT = lockdown.support()
-pytestmark = pytest.mark.skipif(
-    not SUPPORT["ok"], reason="runner isolation needs x86_64 Linux with Landlock and seccomp: " + "; ".join(SUPPORT["missing"]))
+pytestmark = [pytest.mark.heavy, pytest.mark.skipif(
+    not SUPPORT["ok"], reason="runner isolation needs x86_64 Linux with Landlock and seccomp: " + "; ".join(SUPPORT["missing"]))]
 
 BARS, DEV = 1500, 1000
 CAP = FIRST_DAY_NUMBER + DEV - 1

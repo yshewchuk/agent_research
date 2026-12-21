@@ -36,3 +36,6 @@ packages = ["engine"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q -rs"
+markers = [
+    "heavy: a test file that takes minutes in all; it is started first, so a parallel run does not wait on it at the end",
+]

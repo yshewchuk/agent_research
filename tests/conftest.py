@@ -7,6 +7,13 @@ from engine.config import Instance
 from engine.instance import init_instance
 
 
+def pytest_collection_modifyitems(config, items):
+    """Move the files marked `heavy` to the front, keeping every file's tests together and in order.
+    A parallel run hands out whole files in collection order, so a slow file collected late would
+    leave the run waiting on it alone at the end."""
+    items.sort(key=lambda item: item.get_closest_marker("heavy") is None)
+
+
 @pytest.fixture(autouse=True)
 def _no_ambient_instance(monkeypatch):
     monkeypatch.delenv("RESEARCH_INSTANCE", raising=False)

@@ -13,6 +13,7 @@ from tests.synth import two_fund_market
 SUPPORT = lockdown.support()
 needs_sandbox = pytest.mark.skipif(
     not SUPPORT["ok"], reason="runner isolation needs x86_64 Linux with Landlock and seccomp: " + "; ".join(SUPPORT["missing"]))
+pytestmark = pytest.mark.heavy
 
 BARS = 120
 
