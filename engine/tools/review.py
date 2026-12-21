@@ -175,11 +175,10 @@ def public_reply(ctx, doc):
     """Keep diagnostics from the engine and from submitted code on the trusted side."""
     if doc["status"] == "error":
         doc["error"] = {"type": "EngineError", "message": "The engine could not complete this call.", "line": None}
-    # Free text, including code comments, can come from another agent. Do not
-    # echo paths, tracebacks or names from the private mapping through it.
+    # Keep traceback filtering confined to the error above and gate diagnostics
+    # below. A traceback heading can also be an ordinary comment in source code.
     patterns = [r"(?<![\w.])(?:~|\.\.?)?/[\w.-]+(?:/[\w.-]*)+",
-                r"(?<![\w.])/(?:root|home|tmp|var|opt|etc|usr|dev|proc|sys)\b",
-                r"Traceback \(most recent call last\):[\s\S]*"]
+                r"(?<![\w.])/(?:root|home|tmp|var|opt|etc|usr|dev|proc|sys)\b"]
     private = set()
     if ctx.store_kind == "disguised":
         from .universe import disguise_names

@@ -30,8 +30,8 @@ REJECT = {"finding": "reject", "category": "description", "evidence": [dict(EVID
           "notes": "private doubts"}
 
 
-def submit(ledger, store="disguised", seen=5019, code=CODE):
-    params, signals = {"size": 0.5}, ["sig-0001"]
+def submit(ledger, store="disguised", seen=5019, code=CODE, signal_id="sig-0001"):
+    params, signals = {"size": 0.5}, [signal_id]
     spec = dict(status="submitted", title="Flow", description="Follow demand", rationale="Momentum",
                 params=params, signals=signals, store=store, seen_through=seen, run=None,
                 checksum=code_checksum(code, params, signals), development={"hidden_backtest": "never shown"})
@@ -139,6 +139,28 @@ def test_queue_scope_earlier_verdict_and_submission_fields(inst):
             assert call_tool(inst, run, tool, args)["status"] == "rejected"
     assert not ledger.read_run(run)["reviews"] and not ledger.read_run(run)["evaluations_started"]
     assert len(ledger.evaluations()) == 2 and not ledger.holdout_releases()
+
+
+def test_traceback_comments_preserve_the_rest_of_both_sources_but_errors_stay_private(inst, monkeypatch):
+    ledger = Ledger(inst.ledger_dir)
+    header = "# Traceback (most recent call last):\n"
+    card = ledger.write_signal(dict(store="disguised", seen_through=5019, status="registered", title="Flow",
+                                    predicts="Demand", reason="Growth"), header + SIGNAL)
+    signal_id = card["signal_id"]
+    code = header + CODE.replace("sig-0001", signal_id)
+    sid = submit(ledger, code=code, signal_id=signal_id)
+    server = ToolSession(inst, start(inst))
+    args = {"strategy_id": sid}
+    item = server.call("read_submission", args).document["result"]
+    assert item["code"] == code and item["signals"][0]["code"] == header + SIGNAL
+
+    def broken(*args):
+        raise RuntimeError("Traceback (most recent call last):\nprivate diagnostic")
+
+    monkeypatch.setattr(evaluation, "trials_behind", broken)
+    failure = server.call("read_submission", args)
+    assert failure.document["status"] == "error"
+    assert "Traceback" not in failure.text() and "private diagnostic" not in failure.text()
 
 
 def test_review_must_quote_whole_lines_and_reject_stops_before_loading(inst, monkeypatch):
