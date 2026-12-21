@@ -173,6 +173,10 @@ Two counts are used, and they answer different questions:
 - **Trials behind a strategy.** Every test of its signals and every variant of its spec, traced through the ledger's ancestry records. This sets how far its development results are discounted.
 - **Holdout runs.** How many strategies have been run on the holdout, and how many of those were built on the same signal.
 
+A developer's run counts one trial for each `explore` or `chart` call and one for each distinct parameter setting it backtests. The trials behind a strategy are the trials of the run that submitted it plus the trials behind each signal it reads.
+
+The count is only as good as its record. A search made outside the engine leaves no trace in it (see the open decisions).
+
 The bar does not depend on every attempt the system has ever made. If it did, it would rise until nothing could pass.
 
 ### Automatic checks on submitted code
@@ -193,8 +197,9 @@ Names may change during the build.
 | | `test_signal` | Runs a formula against an outcome chosen from a menu; applies the automatic checks; returns the standard measurements and the free-form result |
 | | `register_signal` | Records a signal card in the ledger |
 | | `report_nothing_found` | Closes an assignment with no signal, with the reasons |
-| Strategy developer | `list_signals` | Registered signals, their measurements and seen-through dates |
-| | `get_signal` | A registered signal's values, for use inside a strategy |
+| Strategy developer | `list_universe` | The funds that can be traded, the account's rules and costs, and the strategy interface |
+| | `search_ledger` | A short listing of the registered signals, and one signal's full card when asked for by its identifier |
+| | `explore`, `chart` | As for the signal finder. The code can read a registered signal's values with `data.signal(id)` |
 | | `check_constraints` | Confirms a strategy is permitted in the accounts and can be executed by hand |
 | | `run_research_backtest` | Runs a strategy on development data with walk-forward testing; returns results by year, trade counts, benchmarks and a table of nearby parameter values |
 | | `submit_strategy` | Fixes the strategy and hands it to the evaluator |
@@ -206,6 +211,8 @@ Names may change during the build.
 | All | `request_tool` | Free-text request for a new tool |
 
 The outcome menu for `test_signal` includes a fund's later return, its later volatility and volume, and the later return of one fund relative to another.
+
+Inside a strategy, `state.signal(id)` gives a registered signal's values up to the current bar. The strategy names the signals it reads in a `SIGNALS` list and its tunable values in a `PARAMS` dict. Both are read from the code without running it.
 
 `explore` and `chart` are for forming ideas. Each call is logged and counts as one trial. An explicit way to report that nothing was found matters, because an agent with no such exit tends to force a result.
 
@@ -307,7 +314,8 @@ The ledger is a directory in the instance, outside this repository, with its own
 |---|---|---|
 | Assignment | Research director | Horizon, territory, starting material and method for one run |
 | Signal card | Signal finder | The signal function, what it predicts and over which horizon, the standard measurements, the proposed economic reason, sources, seen-through date, working notes |
-| Strategy spec | Strategy developer | The decision function, its declared parameters and a description; fixed once submitted |
+| Strategy spec | Strategy developer | The decision function, its declared parameters, the signals it reads, a description and rationale, the development results the developer saw, the trial count, the seen-through date and a checksum over code, parameters and signals; fixed once submitted |
+| Decline | Strategy developer | A signal closed with no strategy, with the reasons |
 | Evaluation report | Strategy evaluator | Result of each gate, results by market condition, a verdict, and a failure category if rejected |
 | Portfolio report | Investment manager | Sizes, reasons, currency exposure, trade list |
 | Topic summary | Research director | For each topic: what was tried, what failed and why, what remains unexplored |
@@ -316,6 +324,8 @@ The ledger is a directory in the instance, outside this repository, with its own
 | Run record | System | Instruction version, model version, cost and scratch code of each run |
 | Index | Generated | One line per signal and strategy with its status |
 | Coverage map | Generated | Attempts and results for each territory |
+
+The ledger keeps one folder per item: `signals/`, `strategies/`, `declines/` and `evaluations/`, each with numbered entries, and a signal's or strategy's code beside its record.
 
 A strategy moves through these states: drafted, submitted, evaluated (rejected, insufficient evidence, or passed), paper trading, small live size, full size, retired.
 
@@ -411,6 +421,16 @@ The evaluator sees the strategy spec and nothing else from the developer. The ga
 
 The comparison with a fixed mix of the same average exposure matters because a strategy that often sits in cash will show smaller drawdowns for that reason alone.
 
+How the gates measure, as built (the exact rules and every setting are in `docs/evaluation.md`):
+
+- **Edge and its t-statistic.** The edge is the strategy's daily return minus the fixed mix's. Its t-statistic is the mean over a standard error taken from overlapping block means, so that returns which run together for days do not overstate the evidence. The block is the longer of 10 bars and the strategy's holding period.
+- **Holding period.** Twice the average value invested, divided by the average value traded per bar, kept between 1 and 126 bars.
+- **Stress.** Every stressed run is compared with a fixed mix at its own average weights. The edge must stay positive at twice the costs, with fills a day late, in at least 80% of the runs with one order in ten missed, and at every parameter value 10% away; the median edge over all nearby values must be at least half the original.
+- **Trial adjustment.** The development t-statistic must reach z(1 − 0.05 / N), where N is the trials behind the strategy.
+- **Holdout bar.** The holdout t-statistic must reach z(1 − 0.10 / k), where k counts this and every earlier holdout run on the same signal. With these starting values the rough guide above holds: an edge ratio of 2.5 reaches the 70% threshold at about two years, and a ratio of 1 at about thirteen.
+
+With eight years of development data and a two-year holdout, the evidence check asks for a development t-statistic of about 7. That is far above the trial-adjusted bar for any realistic trial count, so on the fast track it is the evidence check that decides whether a holdout is run, and the trial adjustment mostly decides between rejected and parked.
+
 Thresholds are set during calibration in step 2 and then frozen.
 
 ### Verdicts
@@ -466,6 +486,8 @@ A small trading portion earns little in absolute terms even when it works, so it
 1. Which horizons count as slow (suggested: beyond about 20 trading days).
 2. How much the bar rises for each further holdout run on the same signal (to be set during calibration in step 2).
 3. Ceiling on the trading portion and the bound on slow adjustments (deferred until before live capital).
+4. Whether the holdout should also be checked for consistency with development. Today a strategy passes when its holdout edge clears a one-sided 10% bar. A strategy whose development edge came from a leak can clear that bar by luck: in calibration a planted look-ahead flaw did so on 1 of 36 seeds. A consistency check would also reject a holdout edge far below what the development edge predicts.
+5. How to defend the trial adjustment against a search made outside the engine. In the developer trial of 2026-12-21, a signal chosen as the best of about 25,000 meaningless candidates carried a record of 2 trials, and the strategy built on it cleared the trial-adjusted bar. Two candidates: screens that the engine runs itself, so the count is known; and a check that moves the constants in a signal's formula by 10% and 20%, as the stress gate does for a strategy's parameters. The planted signal changed sign when its lag was moved by 10%.
 
 ## Decided on 2026-12-20
 
