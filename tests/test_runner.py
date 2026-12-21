@@ -12,7 +12,8 @@ import numpy as np
 import pytest
 
 from engine import runner as runner_module
-from engine.runner import JobData, Limits, Runner, RunnerConfig, RunnerError, _BadOutput, _read_limited
+from engine.runner import (JobData, Limits, Runner, RunnerConfig, RunnerError, _BadOutput, _read_limited,
+                           output_problem)
 from engine.runnercheck import PROBES, run_probe
 from engine.sandbox import lockdown, ta
 from tests.synth import two_fund_market
@@ -179,6 +180,77 @@ def test_memory_limit_stops_the_job(tmp_path, data):
     assert res.error["line"] in (2, None)
     fine = r.run("signal", "def signal(data):\n    small = np.ones(50 * 1024 * 1024 // 8)\n    return data.series('AAA')\n", data)
     assert fine.ok
+
+
+MANY_FILES = ("def probe(data):\n    block = b'x' * (1 << 20)\n    for i in range({files}):\n"
+              "        with open('part-%d.bin' % i, 'wb') as fh:\n            for _ in range({mb_each}):\n"
+              "                fh.write(block)\n{then}    return {{'files': {files}}}\n")
+SPIN = "    while True:\n        pass\n"
+
+
+@needs_sandbox
+def test_total_output_is_limited_across_files_and_the_job_is_stopped(tmp_path, data):
+    """Twelve files of 3 MB each: every one is far below the limit on a single file, and
+    together they are over the limit on the folder. The job then spins; it is the parent's
+    watch on the folder that ends it, long before the time limit."""
+    limits = Limits(wall_seconds=30, cpu_seconds=25, file_size_mb=64, output_total_mb=16)
+    r = Runner(RunnerConfig(jobs_dir=tmp_path / "jobs", limits=limits))
+    res = r.run("probe", MANY_FILES.format(files=12, mb_each=3, then=SPIN), data)
+    assert not res.ok and res.error["type"] == "OutputLimit", res.error
+    assert res.error["message"] == ("the code wrote more than 16 MB to its output folder; the job was stopped and "
+                                    "its output discarded")
+    assert res.seconds < 15 and res.lockdown["seccomp"] is True
+    assert list((tmp_path / "jobs").iterdir()) == []
+
+    # the same job under the limit is fine, and so is one file as large as the folder may hold
+    fine = r.run("probe", MANY_FILES.format(files=5, mb_each=3, then=""), data)
+    assert fine.ok and fine.payload["value"] == {"files": 5}
+    # a job that writes too much and ends at once, between two looks, is caught by the last look
+    quick = r.run("probe", MANY_FILES.format(files=9, mb_each=2, then=""), data)
+    assert not quick.ok and quick.error["type"] == "OutputLimit"
+    assert list((tmp_path / "jobs").iterdir()) == []
+
+
+@needs_sandbox
+def test_the_number_of_output_files_is_limited(tmp_path, data):
+    r = Runner(RunnerConfig(jobs_dir=tmp_path / "jobs", limits=Limits(wall_seconds=30, cpu_seconds=25, output_files=20)))
+    code = "def probe(data):\n    for i in range({n}):\n        open('f-%d' % i, 'w').close()\n{then}    return {{}}\n"
+    res = r.run("probe", code.format(n=500, then=SPIN), data)
+    assert not res.ok and res.error["type"] == "OutputLimit" and res.seconds < 15
+    assert res.error["message"].startswith("the code created more than 20 files in its output folder")
+    assert r.run("probe", code.format(n=19, then=""), data).ok                  # with result.json: 20 entries
+    assert r.run("probe", code.format(n=20, then=""), data).error["type"] == "OutputLimit"
+    assert list((tmp_path / "jobs").iterdir()) == []
+
+
+def test_the_output_folder_is_measured_without_following_links_or_descending(tmp_path):
+    limits = Limits(output_total_mb=1, output_files=5)
+    out = tmp_path / "output"
+    out.mkdir()
+    assert output_problem(out, limits) is None
+    (out / "a.bin").write_bytes(b"x" * 600_000)
+    assert output_problem(out, limits) is None
+    # a link to something large elsewhere counts as a link, not as what it points to
+    elsewhere = tmp_path / "elsewhere.bin"
+    elsewhere.write_bytes(b"x" * 3_000_000)
+    (out / "link").symlink_to(elsewhere)
+    (out / "dangling").symlink_to(tmp_path / "nothing-here")
+    assert output_problem(out, limits) is None
+    (out / "b.bin").write_bytes(b"x" * 600_000)
+    assert output_problem(out, limits) == "the code wrote more than 1 MB to its output folder"
+    (out / "b.bin").unlink()
+    # a sparse file counts by its length, although it takes no space
+    with open(out / "sparse.bin", "wb") as fh:
+        fh.truncate(5_000_000)
+    assert output_problem(out, limits) == "the code wrote more than 1 MB to its output folder"
+    (out / "sparse.bin").unlink()
+    # a directory is a violation in itself, whatever is or is not inside it
+    (out / "sub").mkdir()
+    assert output_problem(out, limits) == "the code created a directory in its output folder"
+    (out / "sub").rmdir()
+    for i in range(3):
+        (out / f"small-{i}").write_text("")
+    assert output_problem(out, limits) == "the code created more than 5 files in its output folder"
 
 
 @needs_sandbox
@@ -438,5 +510,12 @@ def test_runner_config_from_mapping_and_defaults(tmp_path):
                                   tmp_path / "jobs")
     assert str(c.runtime_dir) == "/opt/x" and c.user == "u" and str(c.jobs_dir) == "/opt/x/jobs"
     assert c.limits.wall_seconds == 5.0 and c.limits.memory_mb == 99 and c.limits.cpu_seconds == 30
+    assert c.limits.output_total_mb == 256 and c.limits.output_files == 64               # the defaults
+    c = RunnerConfig.from_mapping({"limits": {"output_total_mb": 32, "output_files": 10}}, tmp_path / "jobs")
+    assert c.limits.output_total_mb == 32 and c.limits.output_files == 10
+    assert c.limits.as_dict()["output_total_mb"] == 32 and c.limits.as_dict()["output_files"] == 10
+    for bad in ({"output_total_mb": 0}, {"output_files": 3}):
+        with pytest.raises(RunnerError, match="output_total_mb must be at least 1"):
+            RunnerConfig.from_mapping({"limits": bad}, tmp_path / "jobs")
     c = RunnerConfig.from_mapping({"runtime_dir": "/opt/x", "user": "u", "jobs_dir": "/srv/j"}, tmp_path)
     assert str(c.jobs_dir) == "/srv/j"

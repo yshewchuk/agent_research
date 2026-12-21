@@ -626,6 +626,12 @@ def test_a_call_counts_a_trial_once_its_code_has_run_whatever_its_fate(tmp_path,
         set_config(inst, "runner", limits={"wall_seconds": 30, "cpu_seconds": 1})
         stopped = check(tools.explore(inst, rid, {"code": BUSY}), "error", 1)
         assert stopped["error"]["type"] in ("CpuLimit", "Killed")
+        # ... and the limit on what a job may write in total: eight files of 1 MB against 4 MB
+        set_config(inst, "runner", limits={"output_total_mb": 4})
+        wrote = check(tools.explore(inst, rid, {"code": "def explore(data):\n    for i in range(8):\n"
+                                                        "        np.zeros(131072).tofile('part-%d.bin' % i)\n"
+                                                        "    return {}\n"}), "error", 1, "OutputLimit")
+        assert "more than 4 MB" in wrote["error"]["message"]
         set_config(inst, "runner", limits={})
 
         # --- whatever the runner reports about a job that ran: one trial ---

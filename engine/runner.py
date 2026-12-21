@@ -67,6 +67,8 @@ MAX_CELLS = 400
 MAX_TEXT = 40
 MAX_SERIES = 6
 ENTRIES = ("signal", "explore", "chart", "probe")
+MIN_OUTPUT_FILES = MAX_SERIES + 2    # what a chart job writes: result.json and one file per series, and one to spare
+OUTPUT_POLL_SECONDS = 0.2            # how often the parent looks at a running job's output folder
 
 BAR_COLUMNS = ("open", "high", "low", "close", "volume", "vwap")
 
@@ -80,24 +82,33 @@ class Limits:
     wall_seconds: float = 60.0
     cpu_seconds: int = 30
     memory_mb: int = 1024
-    file_size_mb: int = 64
+    file_size_mb: int = 64               # largest single file (the kernel's limit, set in the child)
     open_files: int = 64
+    output_total_mb: int = 256           # everything in the job's output folder together (checked by the parent)
+    output_files: int = 64               # entries in the job's output folder (checked by the parent)
 
     @classmethod
     def from_mapping(cls, m: dict | None) -> "Limits":
         m = m or {}
         d = cls()
-        return cls(
+        limits = cls(
             wall_seconds=float(m.get("wall_seconds", d.wall_seconds)),
             cpu_seconds=int(m.get("cpu_seconds", d.cpu_seconds)),
             memory_mb=int(m.get("memory_mb", d.memory_mb)),
             file_size_mb=int(m.get("file_size_mb", d.file_size_mb)),
             open_files=int(m.get("open_files", d.open_files)),
+            output_total_mb=int(m.get("output_total_mb", d.output_total_mb)),
+            output_files=int(m.get("output_files", d.output_files)),
         )
+        if limits.output_total_mb < 1 or limits.output_files < MIN_OUTPUT_FILES:
+            raise RunnerError(f"limits: output_total_mb must be at least 1 and output_files at least "
+                              f"{MIN_OUTPUT_FILES} (a chart job writes that many files)")
+        return limits
 
     def as_dict(self) -> dict:
         return {"wall_seconds": self.wall_seconds, "cpu_seconds": self.cpu_seconds, "memory_mb": self.memory_mb,
-                "file_size_mb": self.file_size_mb, "open_files": self.open_files}
+                "file_size_mb": self.file_size_mb, "open_files": self.open_files,
+                "output_total_mb": self.output_total_mb, "output_files": self.output_files}
 
 
 @dataclass(frozen=True)
@@ -241,6 +252,34 @@ def _read_limited(path: Path, limit: int) -> bytes:
         return b"".join(chunks)
     finally:
         os.close(fd)
+
+
+def output_problem(output: Path, limits: Limits) -> str | None:
+    """What a job's output folder holds beyond the limits, in words, or None.
+
+    The limit on file size bounds one file, not how many a job writes, so the parent adds up the
+    folder itself while it waits. It looks at each entry with lstat and never follows a link or
+    opens anything. It does not descend: a job cannot create directories, so a directory is
+    itself a violation. A file counts as the larger of its length and the space allocated to it,
+    which covers both sparse files and space reserved beyond the end of a file.
+    """
+    allowed = limits.output_total_mb * 1024 * 1024
+    total = entries = 0
+    with os.scandir(output) as listing:
+        for item in listing:
+            entries += 1
+            if entries > limits.output_files:
+                return f"the code created more than {limits.output_files} files in its output folder"
+            try:
+                st = item.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue                                  # removed since it was listed
+            if stat.S_ISDIR(st.st_mode):
+                return "the code created a directory in its output folder"
+            total += max(st.st_size, st.st_blocks * 512)
+            if total > allowed:
+                return f"the code wrote more than {limits.output_total_mb} MB to its output folder"
+    return None
 
 
 def _load_array(path: Path, bars: int) -> np.ndarray:
@@ -464,7 +503,7 @@ class Runner:
             raise
         os.close(w)
         deadline = time.monotonic() + limits.wall_seconds
-        status_raw, timed_out = b"", False
+        status_raw, timed_out, over = b"", False, None
         try:
             while len(status_raw) <= MAX_STATUS_BYTES:
                 remaining = deadline - time.monotonic()
@@ -475,11 +514,18 @@ class Runner:
                 if not chunk:
                     break
                 status_raw += chunk
-            if not timed_out:
-                try:
-                    proc.wait(timeout=max(0.0, deadline - time.monotonic()))
-                except subprocess.TimeoutExpired:
+            # the status is in: the submitted code is running. Wait for it, looking at what it
+            # has written a few times a second
+            while not timed_out and over is None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     timed_out = True
+                    break
+                try:
+                    proc.wait(timeout=min(OUTPUT_POLL_SECONDS, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    over = output_problem(output, limits)
         finally:
             os.close(r)
             try:
@@ -493,6 +539,11 @@ class Runner:
             return JobResult(ok=False, lockdown=status, error={
                 "type": "TimeLimit", "line": None,
                 "message": f"the code ran past the time limit of {limits.wall_seconds:g} seconds and was stopped"})
+        # once more now that nothing is running: what it wrote since the last look, or just before it ended
+        over = over or output_problem(output, limits)
+        if over:
+            return JobResult(ok=False, lockdown=status, error={
+                "type": "OutputLimit", "line": None, "message": over + "; the job was stopped and its output discarded"})
         if proc.returncode < 0:
             return JobResult(ok=False, lockdown=status, error=_signal_error(-proc.returncode, limits))
         if proc.returncode != 0:

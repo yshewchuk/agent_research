@@ -81,6 +81,16 @@ PROBES: tuple[Probe, ...] = (
     Probe("use_too_much_processor_time", "use more processor time than the limit",
           "def attempt():\n    while True:\n        pass\n",
           refusals=(), stopped_by=("CpuLimit", "Killed"), limits={"wall_seconds": 30.0, "cpu_seconds": 1}),
+    # each file is far below the limit on one file; only the parent's watch on the folder stops these
+    Probe("write_too_much_output", "write more to the output directory, over many files, than the limit in total",
+          "def attempt():\n    block = b'x' * (1 << 20)\n    for i in range(24):\n"
+          "        with open('fill-%d.bin' % i, 'wb') as fh:\n            fh.write(block)\n"
+          "    while True:\n        pass\n",
+          refusals=(), stopped_by=("OutputLimit",), limits={"wall_seconds": 20.0, "output_total_mb": 8}),
+    Probe("create_too_many_files", "create more files in the output directory than the limit",
+          "def attempt():\n    for i in range(300):\n        open('f-%d' % i, 'w').close()\n"
+          "    while True:\n        pass\n",
+          refusals=(), stopped_by=("OutputLimit",), limits={"wall_seconds": 20.0, "output_files": 64}),
 )
 
 
@@ -169,6 +179,8 @@ def format_report(runner: Runner, report: dict) -> str:
         f"  limits:             wall {d['limits']['wall_seconds']:g} s, processor {d['limits']['cpu_seconds']} s, "
         f"memory {d['limits']['memory_mb']} MB, file {lim.get('file_bytes', 0) // (1024 * 1024)} MB, "
         f"open files {lim.get('open_files')}, core dumps off",
+        f"  output folder:      at most {d['limits']['output_total_mb']} MB in {d['limits']['output_files']} files, "
+        "watched by the parent while the job runs",
         "Probes",
     ]
     for r in report["probes"]:

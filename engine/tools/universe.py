@@ -83,7 +83,8 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
             "test_signal": {"max_free_form_values": MAX_FREE_FORM, "max_horizon": ctx.settings["max_horizon"]},
             "register_signal": {"duplicate_threshold": ctx.settings["duplicate_threshold"]},
             "per_job": {"wall_seconds": limits.wall_seconds, "cpu_seconds": limits.cpu_seconds,
-                        "memory_mb": limits.memory_mb},
+                        "memory_mb": limits.memory_mb, "output_total_mb": limits.output_total_mb,
+                        "output_files": limits.output_files},
         },
         "counting": "test_signal counts 1 trial plus 1 per free-form value; explore and chart count 1 each. A call "
                     "that fails or is rejected after its code has run on the data also counts 1: an error raised "
