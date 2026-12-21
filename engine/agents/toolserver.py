@@ -366,17 +366,14 @@ TOOL_SPECS.update({
     "review_code": {
         "description": "Record or replace a finding before evaluate. Reject only with a category and evidence. "
                        "For each quote give the source (strategy or a signal id), exact whole lines including "
-                       "indentation, and why they matter. If masking makes two quotes identical, include start_line. "
-                       "For clean, omit category and record any doubts in notes.",
+                       "indentation, and why they matter. For clean, omit category and record any doubts in notes.",
         "schema": _object({
             "strategy_id": _STRATEGY_ID,
             "finding": {"type": "string", "enum": ["clean", "reject"]},
             "category": {"type": "string", "enum": list(CATEGORIES)},
             "evidence": {"type": "array", "maxItems": 10, "items": _object({
                 "source": _text("strategy or a signal id.", 40),
-                "quote": _text("Consecutive whole lines as shown by read_submission, including any [hidden] text.", 4000),
-                "start_line": {"type": "integer", "minimum": 1,
-                               "description": "First quoted line in the named source, counting from 1."},
+                "quote": _text("One or more consecutive lines of code.", 4000),
                 "why": _text("Explain what the quoted code does and why it matters.", 1000),
             }, ("source", "quote", "why"))},
             "notes": _text("Additional observations or doubts.", 4000),
@@ -558,8 +555,8 @@ class ToolSession:
             doc["error"] = {"type": "EngineFailure", "message": ENGINE_FAILURE_MESSAGE, "line": None}
         if isinstance(doc.get("result"), dict):
             doc["result"].pop("path", None)
-        # The evaluator has applied this same scrubber to the submission, taking
-        # care to preserve Python expressions. A second text pass could alter them.
+        # public_reply already applied this same scrubber to every non-code field of
+        # read_submission; a second pass here would alter frozen code under review.
         if doc.get("tool") != "read_submission" or doc.get("status") != "ok":
             doc = self.scrubber.clean(doc)
         left = self.remaining()

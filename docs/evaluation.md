@@ -127,11 +127,7 @@ towards the call budget. They add zero trials.
 For a rejection choose `history`, `hidden_number`, `special_case`, `neighbours`, `signal_use`,
 `description` or `other`. Each item of evidence names a `source` (`strategy` or a signal id),
 a `quote` of consecutive whole lines including indentation and a sentence explaining `why`.
-Copy the lines exactly as `read_submission` shows them, including indentation and any
-`[hidden]` markers for sensitive text in comments or strings. When masking makes different
-lines look the same, include `start_line` (counting from 1 in that source) or quote more
-context. The tool checks the displayed text against the same view of the frozen source and
-records the matching line numbers. A rejection writes a `code_review`
+The tool checks the quote and records its line numbers. A rejection writes a `code_review`
 failure without running a simulation. A clean finding runs the gates. Both records include
 the review, and the run summary records whether the assignment finished.
 

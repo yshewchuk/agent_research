@@ -37,8 +37,6 @@ Give no weight to how convincing the rationale sounds, how appealing you find th
 
 Call `review_code` with the strategy id and a finding of `clean` or `reject`. For a rejection give a category and at least one piece of evidence. Give its source as `strategy` or the signal id, quote one or more consecutive whole lines exactly, including indentation, and explain in a sentence why they matter. For a clean finding include any doubts in notes. You can replace the review up to the moment you call `evaluate`.
 
-Copy any `[hidden]` markers exactly as shown. If masking makes two lines look the same, include `start_line` in the evidence, counting from 1 in the strategy or signal you quoted, or quote enough surrounding lines to identify the passage.
-
 Call `evaluate` once for each reviewed strategy, including rejections. A rejection stops the submission at code review. A clean finding leaves the verdict entirely to the gates. Each strategy has one holdout. You never decide whether to release it, never see it early and cannot run it again. A verdict of `holdout_not_released` leaves the decision to the owner.
 
 ## Disguised data

@@ -30,11 +30,12 @@ REJECT = {"finding": "reject", "category": "description", "evidence": [dict(EVID
           "notes": "private doubts"}
 
 
-def submit(ledger, store="disguised", seen=5019, code=CODE, signal_id="sig-0001"):
+def submit(ledger, store="disguised", seen=5019, code=CODE, signal_id="sig-0001", **extra):
     params, signals = {"size": 0.5}, [signal_id]
-    spec = dict(status="submitted", title="Flow", description="Follow demand", rationale="Momentum",
-                params=params, signals=signals, store=store, seen_through=seen, run=None,
-                checksum=code_checksum(code, params, signals), development={"hidden_backtest": "never shown"})
+    spec = {"status": "submitted", "title": "Flow", "description": "Follow demand", "rationale": "Momentum",
+            "params": params, "signals": signals, "store": store, "seen_through": seen, "run": None,
+            "checksum": code_checksum(code, params, signals), "development": {"hidden_backtest": "never shown"},
+            **extra}
     return ledger.write_strategy(spec, code)[0]["strategy_id"]
 
 
@@ -80,6 +81,7 @@ def test_concurrent_owner_release_stops_evaluator_before_loading_holdout(inst, m
     assert loaded == [5019] and not ledger.evaluations()
     assert [r["strategy_id"] for r in ledger.holdout_releases()] == ["str-0002"]
     assert call_tool(inst, rid, "evaluate", args)["rejection"]["check"] == "evaluated"
+    assert call_tool(inst, rid, "nothing_to_evaluate")["rejection"]["check"] == "assignment"
 
 
 def test_offered_tools_and_role_isolation(inst):
@@ -123,10 +125,14 @@ def test_queue_scope_earlier_verdict_and_submission_fields(inst):
     assert item["trials_behind"]["total"] == 1
     assert not {"development", "report", "measurements", "holdout"} & set(item)
     assert "hidden_backtest" not in json.dumps(item)
-    # Comments and unknown input keys also pass through the reply filter.
+    # Developer free text, signal card text, and unknown input keys pass through the reply filter.
     symbol = inst.all_tickers[0]
     private = f"{symbol} /tmp/scratch/private.txt"
-    other = submit(ledger, code=CODE + f"# {private}\n")
+    private_signal = ledger.write_signal(dict(store="disguised", seen_through=5019, title="Card",
+                                              predicts=f"Moves in {private}", reason=f"From {private}",
+                                              status="registered"), SIGNAL)["signal_id"]
+    other = submit(ledger, code=CODE.replace("sig-0001", private_signal), signal_id=private_signal,
+                   title=f"Title {private}", description=f"Desc {private}", rationale=f"Why {private}")
     server = ToolSession(inst, start(inst))
     for reply in (server.call("read_submission", {"strategy_id": other}),
                   server.call("list_submissions", {private: "str-0001"}), server.call(private, {})):
@@ -187,41 +193,34 @@ def test_every_displayed_strategy_and_signal_line_can_be_quoted(inst):
             assert recorded == dict(piece, start_lines=[number])
 
 
-def test_masked_quotes_must_identify_the_right_frozen_lines(inst):
+def test_path_like_strings_and_comments_in_code_come_back_verbatim_and_are_quotable(inst):
     ledger = Ledger(inst.ledger_dir)
     symbol = inst.all_tickers[0]
-    signal = SIGNAL + f'# {symbol} in {inst.path.name}\n'
+    signal = (f'def signal(data):\n    path = "/srv/data/prices"\n    # ~/x/y {symbol} {inst.path.name}\n'
+              '    return data.series("AAA") + len(path)\n')
     card = ledger.write_signal(dict(store="disguised", seen_through=5019, status="registered", title="Flow",
                                     predicts="Demand", reason="Growth"), signal)
     signal_id = card["signal_id"]
-    private = '    label = "/tmp/private/first"\n    label = "/tmp/private/second"\n'
-    code = CODE.replace("sig-0001", signal_id).replace("    if state", private + "    if state")
+    extra = f'    path = "/srv/data/prices"\n    # ~/x/y {symbol} {inst.path.name}\n'
+    code = CODE.replace("sig-0001", signal_id).replace("    if state", extra + "    if state")
     args = {"strategy_id": submit(ledger, code=code, signal_id=signal_id)}
     rid = start(inst)
     server = ToolSession(inst, rid)
     item = server.call("read_submission", args).document["result"]
     assert item == call_tool(inst, rid, "read_submission", args)["result"]
-    lines = item["code"].splitlines()
-    assert lines[3] == lines[4] == '    label = "[hidden]"'
-    signal_quote = item["signals"][0]["code"].splitlines()[2]
-    assert signal_quote == "# [hidden] in [hidden]"
-
-    def submit_quote(source, quote, **extra):
-        evidence = [dict(source=source, quote=quote, why="This changes the rule.", **extra)]
-        return server.call("review_code", dict(args, finding="reject", category="other", evidence=evidence)).document
-
-    # Guessing an undisclosed value must not be a way of testing which name or path it was.
-    for source, quote in (("strategy", private.splitlines()[0]), (signal_id, signal.splitlines()[2])):
-        assert submit_quote(source, quote)["status"] == "rejected"
-    assert "start_line" in submit_quote("strategy", lines[3])["rejection"]["message"]
-    for first in (0, -1, True, "4", 3, 6):
-        assert submit_quote("strategy", lines[3], start_line=first)["status"] == "rejected"
-    assert submit_quote("strategy", lines[4], start_line=5)["status"] == "ok"
-    assert ledger.read_run(rid)["reviews"][args["strategy_id"]]["evidence"][0]["start_lines"] == [5]
-    assert submit_quote("strategy", "\n".join(lines[4:6]))["status"] == "ok"
-    assert submit_quote(signal_id, signal_quote)["status"] == "ok"
-    recorded, = ledger.read_run(rid)["reviews"][args["strategy_id"]]["evidence"]
-    assert recorded["start_lines"] == [3] and recorded["quote"] == signal_quote
+    assert item["code"] == code and item["signals"][0]["code"] == signal
+    for source, line_no, quote in (("strategy", 4, '    path = "/srv/data/prices"'),
+                                   ("strategy", 5, f"    # ~/x/y {symbol} {inst.path.name}"),
+                                   (signal_id, 2, '    path = "/srv/data/prices"'),
+                                   (signal_id, 3, f"    # ~/x/y {symbol} {inst.path.name}")):
+        piece = dict(source=source, quote=quote, why="Path-like text can hide a constant via len().")
+        reply = server.call("review_code", dict(args, finding="reject", category="hidden_number", evidence=[piece]))
+        assert reply.document["status"] == "ok", reply.document
+        recorded, = ledger.read_run(rid)["reviews"][args["strategy_id"]]["evidence"]
+        assert recorded == dict(piece, start_lines=[line_no])
+    bad = dict(source="strategy", quote='    path = "/srv/data/prices"', why="Extra field.", start_line=4)
+    assert server.call("review_code", dict(args, finding="reject", category="other",
+                                           evidence=[bad])).document["status"] == "rejected"
 
 
 def test_review_must_quote_whole_lines_and_reject_stops_before_loading(inst, monkeypatch):
@@ -263,6 +262,17 @@ def test_review_must_quote_whole_lines_and_reject_stops_before_loading(inst, mon
     empty = start(inst)
     assert call_tool(inst, empty, "nothing_to_evaluate")["status"] == "ok"
     assert ledger.read_run(empty)["assignment_closed"]["by"] == "nothing_to_evaluate"
+
+
+def test_nothing_to_evaluate_closes_when_assigned_work_is_decided_elsewhere(inst):
+    ledger = Ledger(inst.ledger_dir)
+    first, second = start(inst), start(inst)
+    assert call_tool(inst, second, "nothing_to_evaluate")["rejection"]["check"] == "assignment"
+    assert call_tool(inst, first, "review_code", dict(strategy_id="str-0001", **REJECT))["status"] == "ok"
+    assert call_tool(inst, first, "evaluate", {"strategy_id": "str-0001"})["status"] == "ok"
+    assert call_tool(inst, second, "list_submissions")["result"]["submissions"] == []
+    assert call_tool(inst, second, "nothing_to_evaluate")["status"] == "ok"
+    assert ledger.read_run(second)["assignment_closed"]["by"] == "nothing_to_evaluate"
 
 
 def test_evaluator_budget_and_setting_are_enforced(inst):
