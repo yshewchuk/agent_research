@@ -29,6 +29,16 @@ def _strategy_headline(spec: dict) -> dict | None:
             "max_drawdown": full.get("max_drawdown"), "walk_forward_sharpe": chained.get("sharpe")}
 
 
+def _verdicts(ctx: RunContext, strategy_id: str) -> list[dict]:
+    """What a developer may see of a strategy's evaluations: the verdict and the failure
+    category of each, never a number from the report (and so nothing from the holdout)."""
+    if "evaluations" not in ctx.cache:
+        ctx.cache["evaluations"] = ctx.ledger.evaluations()
+    return [{"evaluation_id": e.get("evaluation_id"), "verdict": e.get("verdict"),
+             "failure_category": e.get("failure_category")}
+            for e in ctx.cache["evaluations"] if e.get("strategy_id") == strategy_id]
+
+
 def _entries(ctx: RunContext) -> list[tuple[str, str, dict]]:
     """(kind, id, record) for every item of the run's own store, in ledger order."""
     out = []
@@ -63,6 +73,8 @@ def _compact(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
     elif kind == "strategy":
         item.update(title=rec.get("title"), signals=rec.get("signals") if seen else None, status=rec.get("status"),
                     headline=_strategy_headline(rec) if seen else None)
+        if seen:
+            item["evaluations"] = _verdicts(ctx, ident)
     elif seen:
         item.update(title=f"declined {', '.join(rec.get('signal_ids') or [])}", signals=rec.get("signal_ids"),
                     status="declined")
@@ -101,7 +113,8 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
     Output without `id`: {"cap", "rule", "signals", "nothing_found", "strategies", "declines"}
     for the run's own store: a short entry for every registered signal, nothing-found report,
     submitted strategy and decline: its id, title, status, the outcome or the signals used, and
-    a few headline numbers. With `id`: {"cap", "rule", "item"}, that item's full card. Work seen through a later date than the run's cap
+    a few headline numbers; a strategy also lists its evaluations, each with only its verdict and
+    failure category. With `id`: {"cap", "rule", "item"}, that item's full card. Work seen through a later date than the run's cap
     shows only its id, kind, title, outcome and status, and "hidden" says why.
     """
     inp = Inputs(args, "query", "id")

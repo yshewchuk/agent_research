@@ -39,6 +39,63 @@ report = evaluation.as_dict()      # plain data: every gate's numbers, the thres
 - `constraints` is the mapping from `constraints.yaml`. `benchmark_fund` is the fund the
   four standard comparisons use; it defaults to the first tradeable fund.
 
+## From the ledger: `research evaluate` and `research calibrate-evaluator`
+
+`engine/evaluation.py` is the trusted side that joins the gates to the ledger. It is run by
+the owner; no agent tool reaches it.
+
+```
+research evaluate --strategy str-0001 [--no-holdout]
+research calibrate-evaluator --store disguised [--n 200] [--seed S] [--workers W]
+```
+
+`evaluate --strategy` does, in this order:
+
+1. Reads `strategies/<id>/spec.json` and `code.py`, recomputes the checksum over code,
+   parameters and signals, the code's hash and its declarations. Any mismatch stops it before
+   anything runs. So does a holdout release already recorded for that checksum.
+2. Builds the development inputs from the store's bars up to the spec's seen-through day with
+   the instance's simulator settings, by the code the developer's backtest uses
+   (`engine.tools.strategies.build_account`, fund names translated for a disguised store).
+3. Runs the strategy text in the sandbox, one bar at a time, with each registered signal it
+   declares recomputed from the signal's stored code on exactly the bars of that market.
+   `reported` is the spec's backtest result (final equity follows from its total return and
+   the starting cash), `trials` the developer run's trials at submission (from the trial log,
+   or the spec's figure if larger) plus the trials behind each signal, `prior_holdout_runs` the
+   releases already recorded for other strategies that share a signal with it.
+4. Counts the holdout from the store's calendar without loading prices: day numbers for a
+   disguised or noise store, the market-days calendar of the raw zone for the real store (which
+   must match the development bars day for day). The holdout runs to `holdout_last_day` in
+   `config/evaluation.yaml`, or to the store's last day when that is empty.
+5. Runs `evaluate`. Only after gates 1 to 5 pass does it call the release function, which
+   exists only inside this evaluation. That function first commits `holdouts/<checksum>.json`
+   to the ledger (refused if one exists, under whatever strategy id), and only then loads the
+   bars up to the holdout's last day. A crash after that commit leaves the holdout used. The
+   signals are then recomputed on the longer history; if any value on the development bars
+   changes, the signal read later data and the strategy is rejected at the holdout gate with
+   the check `signals_unchanged` and the failure category `signal_used_later_data`.
+6. Writes `evaluations/ev-NNNN.json` to the ledger (strategy id and checksum, verdict, failure
+   category, the full report, the thresholds, `measured_with` as a run records it plus the
+   evaluation file's hash and the simulator settings, whether the holdout was released) and a
+   text report to `reports/evaluations/`. An error after the release is recorded with the
+   verdict `error`, and the holdout stays used.
+
+`--no-holdout` runs gates 1 to 5 and records the result without releasing anything. A strategy
+that stopped before the holdout can be evaluated again as often as wanted; one whose holdout
+was released cannot. Submitting a spec identical to one already frozen (same checksum, store
+and seen-through day) returns the existing strategy instead of a new id.
+
+The developer's `search_ledger` shows, for each strategy, only the verdict and failure
+category of each evaluation. The failure category is the gate the strategy stopped at, or
+`signal_used_later_data`.
+
+`calibrate-evaluator` runs `run_calibration` on the store's development data (its bars up to
+its cap, with the instance's simulator settings and thresholds). The calibration's own holdout
+is the last fifth of those bars, so nothing after the cap is read and no strategy's holdout is
+touched. The known-good strategy runs on its made-up planted market. The report (shares
+stopped at each gate, shares by verdict, measured rates next to their targets, the planted
+flaws) goes to `reports/calibration/` as JSON and text.
+
 ## Definitions
 
 - **Fair benchmark.** A fixed mix at the strategy's average closing weights over the run,

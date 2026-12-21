@@ -380,13 +380,19 @@ def test_the_limit_on_strategies_per_signal_is_applied_when_configured(inst):
                                                "rationale": "r"})["status"] == "ok"
     end_run(inst, first)
     set_config(inst, "research", max_strategies_per_signal=1)
+    other = STRATEGY.replace('"weight": 0.9', '"weight": 0.85')      # a different strategy on the same signal
     try:
         rid = new_run(inst)
-        assert tools.run_research_backtest(inst, rid, {"code": STRATEGY})["status"] == "ok"
+        assert tools.run_research_backtest(inst, rid, {"code": other})["status"] == "ok"
         before = Ledger(inst.ledger_dir).strategies()
-        doc = tools.submit_strategy(inst, rid, {"code": STRATEGY, "title": "t", "description": "d", "rationale": "r"})
+        doc = tools.submit_strategy(inst, rid, {"code": other, "title": "t", "description": "d", "rationale": "r"})
         assert doc["status"] == "rejected" and doc["rejection"]["check"] == "limit" and doc["trials"] == 0
         assert "sig-0001 already has that many" in doc["rejection"]["message"]
+        assert Ledger(inst.ledger_dir).strategies() == before
+        # the identical strategy adds nothing, so the limit does not refuse it: the existing spec stands
+        assert tools.run_research_backtest(inst, rid, {"code": STRATEGY})["status"] == "ok"
+        same = tools.submit_strategy(inst, rid, {"code": STRATEGY, "title": "t", "description": "d", "rationale": "r"})
+        assert same["status"] == "ok" and "already_submitted" in same["result"]
         assert Ledger(inst.ledger_dir).strategies() == before
         end_run(inst, rid)
     finally:

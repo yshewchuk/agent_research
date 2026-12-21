@@ -1,5 +1,11 @@
 # Thresholds for the strategy evaluator (engine/gates). docs/evaluation.md explains each one
 # and the false-pass rates they are meant to give. Freeze them once calibration is done.
+
+# The last day of the holdout: YYYY-MM-DD for the real store, a day number for a disguised or
+# noise store. Empty: the store's last day. A strategy's holdout runs from the day after its
+# seen-through day to this day. Not a threshold: `research evaluate` reads it.
+holdout_last_day:
+
 bars_per_year: 252
 
 edge:

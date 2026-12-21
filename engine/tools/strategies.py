@@ -68,14 +68,12 @@ def cash_returns(market, fund: str | None, flat_annual: float) -> np.ndarray:
     return np.maximum(rates, -1.0)
 
 
-def account(ctx: RunContext) -> tuple[SimInputs, dict]:
-    """The simulator's inputs for this run, and its settings with every fund name translated
-    into the store's own names. Worked out once per call."""
-    if "account" in ctx.cache:
-        return ctx.cache["account"]
-    settings = ctx.simulator
-    names = store_names(ctx)
-    market = ctx.market
+def build_account(settings: dict, names: dict[str, str], table, market, store_kind: str) -> tuple[SimInputs, dict]:
+    """The simulator's inputs for these tables, and the settings with every fund name
+    translated into the store's own names. `settings` are simulator settings
+    (`engine.simconfig`), `names` maps the configuration's fund names to the store's,
+    `table(dataset)` gives a dataset's rows and `market` is the market built from the same rows.
+    The developer's backtest and the evaluator both build their inputs here."""
     allowed = {names[r] for r in settings["tradeable"] if r in names}
     tradeable = [s for s in market.symbols if s in allowed]
     benchmark = names.get(settings["benchmark_fund"])
@@ -85,15 +83,22 @@ def account(ctx: RunContext) -> tuple[SimInputs, dict]:
     costs["spread_bps_by_fund"] = {names[r]: v for r, v in settings["costs"]["spread_bps_by_fund"].items() if r in names}
     cash_fund = names.get(settings["cash_rate_source"]) if settings["cash_rate_source"] else None
     rates = cash_returns(market, cash_fund, settings["cash_rate_flat_annual"])
-    inputs = build_inputs(ctx.table("bars_daily"), ctx.table("splits"), ctx.table("dividends"), tradeable=tradeable,
-                          costs=costs, cash_returns=rates, store_kind=ctx.store_kind, symbols=list(market.symbols))
+    inputs = build_inputs(table("bars_daily"), table("splits"), table("dividends"), tradeable=tradeable,
+                          costs=costs, cash_returns=rates, store_kind=store_kind, symbols=list(market.symbols))
     if not np.array_equal(inputs.market.keys, market.keys):
         raise RuntimeError("the simulator's market does not line up with the run's data")
     local = {"tradeable": tradeable, "benchmark_fund": benchmark, "cash_fund": cash_fund,
              "starting_cash": settings["starting_cash"], "constraints": settings["constraints"],
              "max_orders_per_week": settings["constraints"]["max_orders_per_week"]}
-    ctx.cache["account"] = (inputs, local)
     return inputs, local
+
+
+def account(ctx: RunContext) -> tuple[SimInputs, dict]:
+    """The simulator's inputs for this run, and its settings with every fund name translated
+    into the store's own names. Worked out once per call."""
+    if "account" not in ctx.cache:
+        ctx.cache["account"] = build_account(ctx.simulator, store_names(ctx), ctx.table, ctx.market, ctx.store_kind)
+    return ctx.cache["account"]
 
 
 # ---------- the code ----------
@@ -302,13 +307,14 @@ def _last_backtest(ctx: RunContext, sha: str) -> dict | None:
 
 def _admissible(ctx: RunContext, limit: int | None, ids: list[str], store: str):
     """The check write_strategy makes with the ledger's lock held: the run's assignment is still
-    open (a decline that finished first closes it), and the limit on strategies per signal."""
-    def check(existing: list[dict]) -> None:
+    open (a decline that finished first closes it), and the limit on strategies per signal,
+    which a spec identical to one already frozen does not count against, since none is added."""
+    def check(existing: list[dict], same: dict | None) -> None:
         closed = ctx.ledger.read_run(ctx.run_id).get("assignment_closed")
         if closed:
             raise Rejected("closed", f"this run's assignment was closed by {closed.get('by') or 'an earlier call'}; "
                                      "start a new run")
-        if limit is None:
+        if limit is None or same is not None:
             return
         full = [sid for sid in ids
                 if sum(1 for spec in existing if spec.get("store") == store and sid in (spec.get("signals") or []))
@@ -385,14 +391,18 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
         "ancestry": [t["id"] for t in log],
     }
     try:
-        spec = ctx.ledger.write_strategy(spec, code, _admissible(ctx, ctx.settings["max_strategies_per_signal"], ids,
-                                                                  ctx.store))
+        spec, created = ctx.ledger.write_strategy(spec, code, _admissible(ctx, ctx.settings["max_strategies_per_signal"],
+                                                                           ids, ctx.store))
     except Rejected as r:
         raise Rejected(r.check, r.message, code=code) from None
-    return Reply(result={"strategy_id": spec["strategy_id"], "status": "submitted", "checksum": spec["checksum"],
-                         "seen_through": ctx.cap, "params": declared, "signals": ids,
-                         "trials_behind": spec["trials"]},
-                 code=code, record={"strategy_id": spec["strategy_id"], "checksum": spec["checksum"]})
+    result = {"strategy_id": spec["strategy_id"], "status": "submitted", "checksum": spec["checksum"],
+              "seen_through": ctx.cap, "params": declared, "signals": ids, "trials_behind": spec["trials"]}
+    if not created:
+        # the same code, parameters and signals on the same data were frozen before: that spec stands
+        result["already_submitted"] = (f"this exact strategy was submitted before as {spec['strategy_id']}; "
+                                       "nothing new was written")
+    return Reply(result=result, code=code, record={"strategy_id": spec["strategy_id"], "checksum": spec["checksum"],
+                                                   "already_submitted": not created})
 
 
 # ---------- decline ----------

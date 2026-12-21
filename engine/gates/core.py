@@ -60,6 +60,17 @@ class HoldoutAlreadyReleased(RuntimeError):
     pass
 
 
+class HoldoutRejected(Exception):
+    """Raised by a release function once the holdout counts as released, when what it released
+    shows the strategy cannot be run on it as it was developed (a signal whose values on the
+    development bars changed with later data). `evaluate` rejects at the holdout gate with
+    `check` (made with the same fields as any other check) as its failed check."""
+
+    def __init__(self, check: dict):
+        super().__init__(check.get("rule"))
+        self.check = check
+
+
 def release_once(load: Callable[[], Inputs]) -> Callable[[], Inputs]:
     """Wrap a holdout loader so a second call fails. The wiring layer also marks the ledger."""
     used = False
@@ -421,7 +432,9 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
     `development` must end at the development cap; use cut_inputs. `holdout_bars` is the
     length of the holdout that release_holdout would add; the evidence check needs it before
     the holdout is touched. release_holdout returns the full inputs, development bars first.
-    It is called at most once, and only when gates 1 to 5 have passed.
+    It is called at most once, and only when gates 1 to 5 have passed. If it raises
+    HoldoutRejected, the strategy is rejected at the holdout gate with that check, and the
+    holdout counts as released.
     """
     s = resolve_settings(settings)
     if type(holdout_bars) is not int or holdout_bars < 2:
@@ -453,7 +466,12 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
                       "numbers": {"note": "gates 1 to 5 passed; no holdout release was given, so the holdout "
                                           "was not run"}})
         return finish(NOT_RELEASED)
-    full = release_holdout()
+    try:
+        full = release_holdout()
+    except HoldoutRejected as exc:
+        gate = _gate("holdout", [_check(exc.check["name"], False, exc.check["rule"], **exc.check.get("numbers", {}))])
+        gates.append(gate)
+        return finish(REJECTED, failed(gate), released=True)
     if not _extends(full, development) or len(full.market) - len(development.market) != holdout_bars:
         raise ValueError("the released inputs must be the development inputs followed by holdout_bars more bars")
     gate = _holdout(r, full)

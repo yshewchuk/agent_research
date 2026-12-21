@@ -23,10 +23,15 @@ def store_names(ctx: RunContext) -> dict[str, str]:
     """{fund name in the instance's configuration: its name in this store}, for the funds the
     store holds. In the real store the two are the same. In a disguised or noise store they are
     translated through the instance's private mapping; only the made-up names leave here."""
-    symbols = set(ctx.market.symbols)
-    if ctx.store == "curated":
-        return {s: s for s in ctx.market.symbols}
-    f = ctx.inst.secrets_dir / f"{ctx.store}_mapping.json"
+    return names_in_store(ctx.inst, ctx.store, ctx.market.symbols)
+
+
+def names_in_store(inst, store: str, store_symbols) -> dict[str, str]:
+    """store_names for a store whose symbols are `store_symbols`."""
+    symbols = set(store_symbols)
+    if store == "curated":
+        return {s: s for s in store_symbols}
+    f = inst.secrets_dir / f"{store}_mapping.json"
     if not f.is_file():
         return {}
     funds = json.loads(f.read_text()).get("funds", {})

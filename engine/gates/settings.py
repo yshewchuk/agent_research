@@ -10,9 +10,16 @@ import yaml
 from engine.instance import TEMPLATES
 
 
+# Keys of evaluation.yaml that the wiring (engine/evaluation.py) reads, not the gates.
+NOT_THRESHOLDS = ("holdout_last_day",)
+
+
 @lru_cache(maxsize=1)
 def _defaults() -> dict:
-    return yaml.safe_load((TEMPLATES / "config" / "evaluation.yaml").read_text())
+    settings = yaml.safe_load((TEMPLATES / "config" / "evaluation.yaml").read_text())
+    for key in NOT_THRESHOLDS:
+        settings.pop(key, None)
+    return settings
 
 
 def default_settings() -> dict:
