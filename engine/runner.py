@@ -1,0 +1,549 @@
+"""The runner: executes submitted Python in a separate, locked-down process.
+
+The parent (this module, trusted) writes a job directory:
+
+    <jobs dir>/job-.../input/   job.json, code.py, bars.npz, splits.npz, dividends.npz
+    <jobs dir>/job-.../output/  empty; the child's working directory
+
+and starts the child (`engine/sandbox/child.py`), which loads everything, locks itself down
+(resource limits, no_new_privs, no capabilities, Landlock, seccomp; optionally as an
+unprivileged user) and only then executes the submitted code. The input tables are already
+capped or truncated: the child never receives data it is not allowed to see.
+
+What comes back is `result.json` and `.npy` arrays. Everything in the output directory is
+treated as hostile: files are opened without following links, must be regular files within a
+size limit, arrays are loaded with allow_pickle=False and must have the expected type and
+shape, and the JSON is checked field by field. Nothing is ever unpickled. The job directory
+is deleted afterwards, whatever happened.
+
+The runner fails closed: where the lockdown cannot be applied (another architecture, no
+Landlock, no seccomp) it raises RunnerError and no submitted code runs.
+"""
+from __future__ import annotations
+
+import grp
+import io
+import json
+import os
+import pwd
+import re
+import select
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import yaml
+
+from .sandbox import lockdown
+from .sandbox.market import MarketData, day_keys, market_from_columns
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+ENGINE_MODULE = "engine.sandbox.child"
+RUNTIME_MODULE = "research_sandbox.child"
+RUNTIME_PACKAGE = "research_sandbox"
+
+# pyarrow is blocked before anything is imported: it starts a thread on import, and the child
+# must be single-threaded when it locks down.
+BOOTSTRAP = (
+    "import sys; sys.modules['pyarrow'] = None; "
+    "sys.argv[1] and sys.path.insert(0, sys.argv[1]); "
+    "import importlib; "
+    "sys.exit(importlib.import_module(sys.argv[2]).main(sys.argv[3], int(sys.argv[4])))"
+)
+
+MAX_RESULT_BYTES = 64 * 1024
+MAX_STATUS_BYTES = 16 * 1024
+MAX_MESSAGE = 300
+MAX_EXTRAS = 1000          # hard bound on what is parsed; tools apply their own, lower limit
+MAX_CELLS = 400
+MAX_TEXT = 40
+MAX_SERIES = 6
+ENTRIES = ("signal", "explore", "chart", "probe")
+
+BAR_COLUMNS = ("open", "high", "low", "close", "volume", "vwap")
+
+
+class RunnerError(Exception):
+    """The runner itself could not do its job (not an error in submitted code)."""
+
+
+@dataclass(frozen=True)
+class Limits:
+    wall_seconds: float = 60.0
+    cpu_seconds: int = 30
+    memory_mb: int = 1024
+    file_size_mb: int = 64
+    open_files: int = 64
+
+    @classmethod
+    def from_mapping(cls, m: dict | None) -> "Limits":
+        m = m or {}
+        d = cls()
+        return cls(
+            wall_seconds=float(m.get("wall_seconds", d.wall_seconds)),
+            cpu_seconds=int(m.get("cpu_seconds", d.cpu_seconds)),
+            memory_mb=int(m.get("memory_mb", d.memory_mb)),
+            file_size_mb=int(m.get("file_size_mb", d.file_size_mb)),
+            open_files=int(m.get("open_files", d.open_files)),
+        )
+
+    def as_dict(self) -> dict:
+        return {"wall_seconds": self.wall_seconds, "cpu_seconds": self.cpu_seconds, "memory_mb": self.memory_mb,
+                "file_size_mb": self.file_size_mb, "open_files": self.open_files}
+
+
+@dataclass(frozen=True)
+class RunnerConfig:
+    jobs_dir: Path
+    runtime_dir: Path | None = None
+    user: str | None = None
+    limits: Limits = field(default_factory=Limits)
+
+    @classmethod
+    def from_mapping(cls, m: dict | None, default_jobs_dir: Path) -> "RunnerConfig":
+        m = m or {}
+        runtime = str(m.get("runtime_dir") or "").strip()
+        user = str(m.get("user") or "").strip()
+        jobs = str(m.get("jobs_dir") or "").strip()
+        runtime_dir = Path(runtime).expanduser() if runtime else None
+        if jobs:
+            jobs_dir = Path(jobs).expanduser()
+        elif user and runtime_dir is not None:
+            jobs_dir = runtime_dir / "jobs"
+        else:
+            jobs_dir = default_jobs_dir
+        return cls(jobs_dir=jobs_dir, runtime_dir=runtime_dir, user=user or None,
+                   limits=Limits.from_mapping(m.get("limits")))
+
+    @classmethod
+    def from_instance(cls, inst) -> "RunnerConfig":
+        f = inst.config_dir / "runner.yaml"
+        m = (yaml.safe_load(f.read_text()) or {}) if f.is_file() else {}
+        if not isinstance(m, dict):
+            raise RunnerError(f"{f} must hold a mapping")
+        return cls.from_mapping(m, inst.cache_dir / "jobs")
+
+
+# ---------- the tables a job is given ----------
+
+class JobData:
+    """Input tables as plain columns, ready to be written into a job directory.
+
+    `ticker` columns hold positions in `symbols`; day columns hold int64 day keys. `truncated`
+    gives a copy that ends at a given day, which is how the look-ahead test withholds the future.
+    """
+
+    def __init__(self, symbols: list[str], calendar: bool, store_kind: str, bars: dict, splits: dict,
+                 dividends: dict):
+        self.symbols = list(symbols)
+        self.calendar = bool(calendar)
+        self.store_kind = store_kind
+        self.bars, self.splits, self.dividends = bars, splits, dividends
+        self._market: MarketData | None = None
+
+    @classmethod
+    def from_frames(cls, bars, splits, dividends, store_kind: str) -> "JobData":
+        if bars is None or len(bars) == 0:
+            raise RunnerError("the working copy holds no bars")
+        keys, calendar = day_keys(bars["date"])
+        tickers = bars["ticker"].astype(object).to_numpy()
+        symbols = sorted(set(tickers.tolist()))
+        code = {s: i for i, s in enumerate(symbols)}
+
+        def numbers(frame, name):
+            return np.asarray(frame[name].astype("float64").to_numpy(), dtype=np.float64)
+
+        b = {"ticker": np.array([code[t] for t in tickers], dtype=np.int32), "date": keys}
+        b.update({c: numbers(bars, c) for c in BAR_COLUMNS})
+
+        def events(frame, columns):
+            if frame is None or len(frame) == 0:
+                return {"ticker": np.empty(0, np.int32), "known_date": np.empty(0, np.int64),
+                        **{c: np.empty(0, np.float64) for c in columns}}
+            ek, is_calendar = day_keys(frame["known_date"])
+            if is_calendar != calendar:
+                raise RunnerError("bars and events disagree on whether days are dates or day numbers")
+            et = frame["ticker"].astype(object).to_numpy()
+            keep = np.array([t in code for t in et], dtype=bool)
+            out = {"ticker": np.array([code[t] for t in et[keep]], dtype=np.int32), "known_date": ek[keep]}
+            out.update({c: numbers(frame, c)[keep] for c in columns})
+            return out
+
+        return cls(symbols, calendar, store_kind, b, events(splits, ("split_from", "split_to")),
+                   events(dividends, ("cash_amount",)))
+
+    def market(self) -> MarketData:
+        """The adjusted market, built by the same code the child uses."""
+        if self._market is None:
+            self._market = market_from_columns(self.symbols, self.calendar, self.store_kind, self.bars,
+                                               self.splits, self.dividends)
+        return self._market
+
+    def truncated(self, last_key: int) -> "JobData":
+        def cut(table: dict, day_column: str) -> dict:
+            keep = table[day_column] <= last_key
+            return {k: v[keep] for k, v in table.items()}
+
+        return JobData(self.symbols, self.calendar, self.store_kind, cut(self.bars, "date"),
+                       cut(self.splits, "known_date"), cut(self.dividends, "known_date"))
+
+    def write(self, input_dir: Path) -> None:
+        for name, table in (("bars", self.bars), ("splits", self.splits), ("dividends", self.dividends)):
+            with open(input_dir / f"{name}.npz", "wb") as fh:
+                np.savez(fh, allow_pickle=False, **table)
+
+
+# ---------- results ----------
+
+@dataclass
+class JobResult:
+    ok: bool
+    error: dict | None = None            # {"type", "message", "line"} when not ok
+    payload: dict = field(default_factory=dict)
+    arrays: dict = field(default_factory=dict)
+    lockdown: dict = field(default_factory=dict)
+    seconds: float = 0.0
+
+
+class _BadOutput(Exception):
+    pass
+
+
+def _read_limited(path: Path, limit: int) -> bytes:
+    """Read a file the child wrote: regular files only, no links followed, bounded size."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        raise _BadOutput(f"{path.name} is missing or is not a plain file") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise _BadOutput(f"{path.name} is not a plain file")
+        if st.st_size > limit:
+            raise _BadOutput(f"{path.name} is larger than allowed")
+        chunks, total = [], 0
+        while total <= limit:
+            chunk = os.read(fd, min(1 << 20, limit + 1 - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        if total > limit:
+            raise _BadOutput(f"{path.name} is larger than allowed")
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _load_array(path: Path, bars: int) -> np.ndarray:
+    raw = _read_limited(path, 8 * bars + 4096)
+    try:
+        arr = np.load(io.BytesIO(raw), allow_pickle=False)
+    except Exception:
+        raise _BadOutput(f"{path.name} is not a plain numeric array") from None
+    if not isinstance(arr, np.ndarray) or arr.dtype != np.float64 or arr.shape != (bars,):
+        raise _BadOutput(f"{path.name} must hold one 64-bit float per bar")
+    return arr
+
+
+def _is_number(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and (isinstance(v, int) or np.isfinite(v))
+
+
+def _check_cell(v, what: str):
+    if v is None or isinstance(v, bool) or _is_number(v):
+        return v
+    if isinstance(v, str) and len(v) <= MAX_TEXT:
+        return v
+    raise _BadOutput(f"{what} holds something other than a number or a string of at most {MAX_TEXT} characters")
+
+
+def _check_error(e) -> dict:
+    if not isinstance(e, dict):
+        raise _BadOutput("the error report is malformed")
+    kind = e.get("type")
+    if not isinstance(kind, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,63}", kind):
+        kind = "Error"
+    message = e.get("message")
+    message = message if isinstance(message, str) else ""
+    message = "".join(ch if ch.isprintable() or ch in "\n\t" else " " for ch in message)[:MAX_MESSAGE]
+    line = e.get("line")
+    line = line if isinstance(line, int) and not isinstance(line, bool) and 0 < line < 10 ** 7 else None
+    return {"type": kind, "message": message, "line": line}
+
+
+def _validate(entry: str, doc, output: Path, bars: int) -> JobResult:
+    if not isinstance(doc, dict) or not isinstance(doc.get("ok"), bool):
+        raise _BadOutput("result.json is malformed")
+    if not doc["ok"]:
+        return JobResult(ok=False, error=_check_error(doc.get("error")))
+    if entry == "signal":
+        extras = doc.get("extras", {})
+        if not isinstance(extras, dict) or len(extras) > MAX_EXTRAS:
+            raise _BadOutput("the free-form result is malformed")
+        clean = {}
+        for k, v in extras.items():
+            if not isinstance(k, str) or len(k) > MAX_TEXT or not (v is None or _is_number(v)):
+                raise _BadOutput("the free-form result must map short names to numbers")
+            clean[k] = None if v is None else float(v)
+        return JobResult(ok=True, arrays={"signal": _load_array(output / "signal.npy", bars)},
+                         payload={"extras": clean})
+    if entry == "chart":
+        names = doc.get("names")
+        if not isinstance(names, list) or not 1 <= len(names) <= MAX_SERIES or not all(
+                isinstance(n, str) and len(n) <= MAX_TEXT for n in names):
+            raise _BadOutput("the chart's series names are malformed")
+        arrays = {f"series_{i}": _load_array(output / f"series_{i}.npy", bars) for i in range(len(names))}
+        return JobResult(ok=True, arrays=arrays, payload={"names": list(names)})
+    if entry == "explore":
+        t = doc.get("table")
+        if not isinstance(t, dict) or not all(isinstance(t.get(k), list) for k in ("columns", "index", "rows")):
+            raise _BadOutput("the table is malformed")
+        cols, idx, rows = t["columns"], t["index"], t["rows"]
+        if len(rows) != len(idx) or any(not isinstance(r, list) or len(r) != len(cols) for r in rows):
+            raise _BadOutput("the table's rows do not match its columns and index")
+        if len(rows) * len(cols) > MAX_CELLS or len(rows) > MAX_CELLS or len(cols) > MAX_CELLS:
+            raise _BadOutput(f"the table has more than {MAX_CELLS} cells")
+        table = {"columns": [_check_cell(c, "a column label") for c in cols],
+                 "index": [_check_cell(i, "a row label") for i in idx],
+                 "rows": [[_check_cell(v, "a cell") for v in r] for r in rows]}
+        return JobResult(ok=True, payload={"table": table})
+    if entry == "probe":
+        return JobResult(ok=True, payload={"value": doc.get("value")})
+    raise _BadOutput("unknown entry")
+
+
+def clean_environment(home: Path) -> dict[str, str]:
+    """The child's whole environment. Built from nothing: no variable of the parent's is passed
+    on, so no proxy setting, token or key can travel with it."""
+    return {
+        "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
+        "HOME": str(home), "TMPDIR": str(home),
+        "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1",
+        "NUMEXPR_NUM_THREADS": "1", "VECLIB_MAXIMUM_THREADS": "1", "BLIS_NUM_THREADS": "1",
+        "PYTHONHASHSEED": "0", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1", "PYTHONSAFEPATH": "1",
+    }
+
+
+def _signal_error(sig: int, limits: Limits) -> dict:
+    if sig == signal.SIGXCPU:
+        return {"type": "CpuLimit", "line": None,
+                "message": f"the code used more than {limits.cpu_seconds} seconds of processor time and was stopped"}
+    if sig == signal.SIGKILL:
+        return {"type": "Killed", "line": None,
+                "message": "the process was killed (processor time or memory limit)"}
+    return {"type": "Crashed", "line": None, "message": f"the process ended on signal {sig}"}
+
+
+class Runner:
+    def __init__(self, config: RunnerConfig):
+        self.config = config
+
+    # ----- how the child is started -----
+
+    def support(self) -> dict:
+        return lockdown.support()
+
+    def _identity(self) -> tuple[int, int] | None:
+        """(uid, gid) to switch to, or None when the child runs as the engine's own user."""
+        user = self.config.user
+        if not user:
+            return None
+        try:
+            pw = pwd.getpwnam(user)
+        except KeyError:
+            raise RunnerError(f"runner user {user!r} does not exist; create it with `research setup-runner`") from None
+        if pw.pw_uid == 0:
+            raise RunnerError("the runner user must not be root")
+        if os.geteuid() != 0:
+            if pw.pw_uid == os.geteuid():
+                return None
+            raise RunnerError(f"cannot switch to user {user!r}: the engine is not running as root")
+        if self.config.runtime_dir is None:
+            raise RunnerError("a runner user needs a runtime that user can read: run `research setup-runner` "
+                              "and set runtime_dir in config/runner.yaml")
+        return pw.pw_uid, pw.pw_gid
+
+    def _command(self, job: Path, status_fd: int) -> list[str]:
+        rt = self.config.runtime_dir
+        if rt is None:
+            python, parent, module = sys.executable, str(REPO_ROOT), ENGINE_MODULE
+        else:
+            python, parent, module = str(rt / "venv" / "bin" / "python"), "", RUNTIME_MODULE
+            if not os.path.exists(python):
+                raise RunnerError(f"no runtime at {rt}: run `research setup-runner --dir {rt}`")
+        return [python, "-P", "-s", "-B", "-c", BOOTSTRAP, parent, module, str(job), str(status_fd)]
+
+    def describe(self) -> dict:
+        """The configuration in words, for check-runner."""
+        ident = self._identity()
+        return {
+            "interpreter": str(self.config.runtime_dir / "venv" / "bin" / "python") if self.config.runtime_dir
+            else f"{sys.executable} (the engine's own)",
+            "user": self.config.user if ident else "the engine's own user (no switch)",
+            "jobs_dir": str(self.config.jobs_dir),
+            "limits": self.config.limits.as_dict(),
+        }
+
+    def _make_job_dir(self, tag: str, ident) -> Path:
+        base = self.config.jobs_dir
+        try:
+            base.mkdir(parents=True, exist_ok=True)
+            job = Path(tempfile.mkdtemp(prefix=f"job-{tag}-" if tag else "job-", dir=base))
+            (job / "input").mkdir()
+            (job / "output").mkdir()
+        except OSError as e:
+            raise RunnerError(f"cannot create a job directory under {base}: {e}") from e
+        return job
+
+    @staticmethod
+    def _hand_over(job: Path, ident) -> None:
+        """Permissions for an unprivileged child: it may read input and write output, through
+        its group only. Everything stays owned by root."""
+        if ident is None:
+            return
+        _uid, gid = ident
+        for p, mode in ((job, 0o750), (job / "input", 0o750), (job / "output", 0o770)):
+            os.chown(p, 0, gid)
+            os.chmod(p, mode)
+        for f in (job / "input").iterdir():
+            os.chown(f, 0, gid)
+            os.chmod(f, 0o640)
+
+    # ----- one job -----
+
+    def run(self, entry: str, code: str, data: JobData, tag: str = "", limits: Limits | None = None) -> JobResult:
+        """Run `entry(data)` from the submitted code on exactly the tables in `data`."""
+        if entry not in ENTRIES:
+            raise RunnerError(f"unknown entry {entry!r}")
+        sup = self.support()
+        if not sup["ok"]:
+            raise RunnerError("refusing to run submitted code: " + "; ".join(sup["missing"]))
+        limits = limits or self.config.limits
+        ident = self._identity()
+        bars = len(data.market())
+        job = self._make_job_dir(re.sub(r"[^A-Za-z0-9_.-]", "", tag)[:60], ident)
+        started = time.monotonic()
+        try:
+            data.write(job / "input")
+            (job / "input" / "code.py").write_text(code)
+            (job / "input" / "job.json").write_text(json.dumps({
+                "entry": entry, "symbols": data.symbols, "calendar": data.calendar,
+                "store_kind": data.store_kind, "limits": limits.as_dict(),
+                "max_cells": MAX_CELLS, "max_text": MAX_TEXT, "max_series": MAX_SERIES,
+            }))
+            self._hand_over(job, ident)
+            result = self._execute(entry, job, ident, limits, bars)
+            result.seconds = time.monotonic() - started
+            return result
+        finally:
+            shutil.rmtree(job, ignore_errors=True)
+
+    def _execute(self, entry: str, job: Path, ident, limits: Limits, bars: int) -> JobResult:
+        output = job / "output"
+        r, w = os.pipe()
+        extra: dict[str, Any] = {}
+        if ident is not None:
+            extra = {"user": ident[0], "group": ident[1], "extra_groups": []}
+        try:
+            proc = subprocess.Popen(
+                self._command(job, w), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, cwd=str(output), env=clean_environment(output), close_fds=True,
+                pass_fds=(w,), start_new_session=True, **extra)
+        except BaseException:
+            os.close(r)
+            os.close(w)
+            raise
+        os.close(w)
+        deadline = time.monotonic() + limits.wall_seconds
+        status_raw, timed_out = b"", False
+        try:
+            while len(status_raw) <= MAX_STATUS_BYTES:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([r], [], [], remaining)[0]:
+                    timed_out = True
+                    break
+                chunk = os.read(r, 65536)
+                if not chunk:
+                    break
+                status_raw += chunk
+            if not timed_out:
+                try:
+                    proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+        finally:
+            os.close(r)
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)  # the whole process group, finished or not
+            except (ProcessLookupError, PermissionError):
+                pass
+            proc.wait()
+
+        status = self._check_status(status_raw, timed_out, ident, bars)
+        if timed_out:
+            return JobResult(ok=False, lockdown=status, error={
+                "type": "TimeLimit", "line": None,
+                "message": f"the code ran past the time limit of {limits.wall_seconds:g} seconds and was stopped"})
+        if proc.returncode < 0:
+            return JobResult(ok=False, lockdown=status, error=_signal_error(-proc.returncode, limits))
+        if proc.returncode != 0:
+            return JobResult(ok=False, lockdown=status, error={
+                "type": "Exited", "line": None, "message": f"the process ended early with status {proc.returncode}"})
+        try:
+            doc = json.loads(_read_limited(output / "result.json", MAX_RESULT_BYTES).decode("utf-8"))
+            result = _validate(entry, doc, output, bars)
+        except _BadOutput as e:
+            result = JobResult(ok=False, error={"type": "BadOutput", "message": str(e)[:MAX_MESSAGE], "line": None})
+        except (ValueError, RecursionError):
+            result = JobResult(ok=False, error={"type": "BadOutput", "message": "result.json is not valid JSON",
+                                                "line": None})
+        result.lockdown = status
+        return result
+
+    @staticmethod
+    def _check_status(raw: bytes, timed_out: bool, ident, bars: int) -> dict:
+        """The child's own statement, written before any submitted code ran, of what is active.
+        Without it, or with any required layer missing, the job's output is not used."""
+        try:
+            status = json.loads(raw.decode("utf-8"))
+            if not isinstance(status, dict):
+                raise ValueError
+        except (ValueError, UnicodeDecodeError):
+            if timed_out:
+                raise RunnerError("the sandbox did not start within the time limit") from None
+            raise RunnerError("the sandbox did not start (no status from the child process)") from None
+        if not status.get("ok"):
+            raise RunnerError(f"the sandbox did not start: {status.get('stage')}: {status.get('error')}")
+        for layer in ("no_new_privs", "capabilities_dropped", "landlock_files", "seccomp"):
+            if status.get(layer) is not True:
+                raise RunnerError(f"the sandbox is incomplete: {layer} is not active")
+        if ident is not None and (status.get("uid") != ident[0] or status.get("gid") != ident[1]
+                                  or status.get("groups") not in ([], [ident[1]])):
+            raise RunnerError("the child did not run as the configured user")
+        if status.get("bars") != bars:
+            raise RunnerError("the child loaded a different number of bars than it was given")
+        return status
+
+
+def runner_for(inst) -> Runner:
+    return Runner(RunnerConfig.from_instance(inst))
+
+
+def with_limits(limits: Limits, **changes) -> Limits:
+    return replace(limits, **changes)
+
+
+def group_name(gid: int) -> str:
+    try:
+        return grp.getgrgid(gid).gr_name
+    except KeyError:
+        return str(gid)
