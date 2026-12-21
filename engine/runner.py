@@ -227,7 +227,10 @@ class JobData:
 
     def with_signals(self, signals: dict) -> "JobData":
         """The same tables, with these registered signals' values given to the code as well."""
-        return JobData(self.symbols, self.calendar, self.store_kind, self.bars, self.splits, self.dividends, signals)
+        out = JobData(self.symbols, self.calendar, self.store_kind, self.bars, self.splits, self.dividends, signals)
+        m = self.market()
+        out._market = MarketData(m.keys, m.calendar, m.symbols, m.arrays, m.store_kind, check_signal_values(m, signals))
+        return out
 
     def truncated(self, last_key: int) -> "JobData":
         def cut(table: dict, day_column: str) -> dict:
@@ -247,6 +250,16 @@ class JobData:
             with open(input_dir / "signals.npz", "wb") as fh:
                 np.savez(fh, allow_pickle=False, **{f"signal_{i}": np.asarray(v, dtype=np.float64)
                                                     for i, v in enumerate(self.signals.values())})
+
+
+def check_signal_values(market: MarketData, signals: dict) -> dict:
+    out = {}
+    for name, values in signals.items():
+        values = np.asarray(values, dtype=np.float64)
+        if values.shape != (len(market),):
+            raise RunnerError(f"signal {name!r} must have one value per bar")
+        out[name] = values
+    return out
 
 
 # ---------- results ----------

@@ -8,7 +8,7 @@ import traceback
 from dataclasses import dataclass, field
 from typing import Callable
 
-from ..runner import MAX_MESSAGE, RunnerError
+from ..runner import MAX_MESSAGE, RunnerError, StrategyError
 from ..runs import RunContext, open_run
 from ..staticcheck import check_code, rejection_message
 
@@ -16,7 +16,8 @@ MAX_CODE_BYTES = 50_000
 MAX_FREE_FORM = 20
 MAX_NAME = 40              # how much of an unknown field's name is quoted back
 # tools that stop working once the run's assignment has been closed
-ENDED_BY_CLOSING = ("explore", "chart", "test_signal", "register_signal", "report_nothing_found")
+ENDED_BY_CLOSING = ("explore", "chart", "test_signal", "register_signal", "report_nothing_found",
+                    "check_constraints", "run_research_backtest", "submit_strategy", "decline")
 
 
 class ToolError(Exception):
@@ -100,11 +101,11 @@ class Inputs:
             return False
         return v
 
-    def code(self, entry: str) -> str | None:
+    def code(self, entry: str, signature: str = "(data)") -> str | None:
         """The submitted code as text (before the static check), or None with the problem noted."""
         code = self.args.get("code")
         if not isinstance(code, str) or not code.strip():
-            self.problem(f"code is required: the text of a Python function named {entry}(data)")
+            self.problem(f"code is required: the text of a Python function named {entry}{signature}")
             return None
         if len(code.encode("utf-8", "replace")) > MAX_CODE_BYTES:
             self.problem(f"code is longer than {MAX_CODE_BYTES} bytes")
@@ -197,21 +198,30 @@ def trials_counted(status: str, trials: int, code_ran: bool) -> int:
     return 1 if code_ran else 0
 
 
-def call(inst, run_id: str, name: str, args, tools: dict[str, Callable[[RunContext, dict], Reply]]) -> dict:
+def call(inst, run_id: str, name: str, args, tools: dict[str, Callable[[RunContext, dict], Reply]],
+         role_tools: dict[str, tuple[str, ...]] | None = None) -> dict:
     """Run one tool for a run, write the call to the trial log, and return the tool's one JSON
-    document. Every call is logged, whatever its fate, and `trials_counted` says what it counts."""
+    document. Every call is logged, whatever its fate, and `trials_counted` says what it counts.
+    A tool that is not one of the run's role's tools is refused before anything is logged."""
     if name not in tools:
         raise ToolError(f"unknown tool {name!r}; the tools are: {', '.join(tools)}")
     ctx = open_run(inst, run_id)
+    if role_tools is not None and name not in role_tools.get(ctx.role, ()):
+        raise ToolError(f"{name} is not a tool of the {ctx.role}; its tools are: "
+                        f"{', '.join(role_tools.get(ctx.role, ()))}")
     started = time.monotonic()
     try:
         if not isinstance(args, dict):
             raise Rejected("input", "the tool's input must be a JSON object")
         if ctx.closed and name in ENDED_BY_CLOSING:
-            raise Rejected("closed", "this run's assignment was closed by report_nothing_found; start a new run")
+            by = (ctx.record.get("assignment_closed") or {}).get("by") or "report_nothing_found"
+            raise Rejected("closed", f"this run's assignment was closed by {by}; start a new run")
         reply = tools[name](ctx, args)
     except Rejected as r:
         reply = Reply(status="rejected", rejection=r.as_dict(), outcome=r.outcome, record=r.record, code=r.code)
+    except StrategyError as e:
+        # the strategy's own failure (an exception, a limit, an answer out of form): its code ran
+        reply = Reply(status="error", error=e.error)
     except RunnerError as e:
         reply = Reply(status="error", error={"type": "RunnerError", "message": str(e)[:MAX_MESSAGE], "line": None})
     except Exception as e:  # noqa: BLE001 - a failed call is still a logged call
@@ -219,6 +229,9 @@ def call(inst, run_id: str, name: str, args, tools: dict[str, Callable[[RunConte
                       error={"type": "EngineError", "message": f"{type(e).__name__}: {e}"[:MAX_MESSAGE], "line": None},
                       record={"traceback": traceback.format_exc()[-2000:]})
     counted = trials_counted(reply.status, reply.trials, ctx.code_ran)
+    if ctx.code_ran and reply.status != "ok":
+        # a call that asked for several parameter settings counts them all once its code has run
+        counted = max(counted, int(ctx.cache.get("trials_once_run", 1)))
     entry = {
         "role": ctx.role, "tool": name, "store": ctx.store, "cap": ctx.cap,
         "outcome": reply.outcome, "status": reply.status, "trials": counted, "code_ran": ctx.code_ran,

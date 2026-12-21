@@ -7,3 +7,8 @@ bootstrap_samples: 1000    # resamples behind the 90% range of a rank correlatio
 bootstrap_seed: 20240229   # fixed, so the same signal always gets the same range
 lookahead_bands: 5                     # cut-offs of the look-ahead test in test_signal, one per band of the history
 lookahead_bands_at_registration: 16    # the denser look-ahead test repeated when a signal is registered
+# A developer's research backtest: walk-forward windows, in bars of the run's data.
+walk_forward_train_bars: 756   # the first training window; each later one also includes everything before it
+walk_forward_test_bars: 252    # each test block
+walk_forward_gap: 5            # bars left out between the end of training and the start of its test
+max_strategies_per_signal:     # strategies that may be submitted on one signal; empty: no limit

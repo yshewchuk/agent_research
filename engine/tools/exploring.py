@@ -2,6 +2,7 @@
 that fails after its code has run counts one too; see `common.trials_counted`)."""
 from __future__ import annotations
 
+import ast
 import os
 
 import numpy as np
@@ -10,7 +11,30 @@ from ..charting import ChartError, render_chart
 from ..runner import MAX_SERIES, MAX_TEXT
 from ..runs import RunContext
 from ..sandbox.market import FIELDS
+from ..sim.declared import SIGNAL_ID
 from .common import Inputs, Rejected, Reply, static_check
+from .signals import values_of
+
+MAX_SIGNALS_READ = 10
+
+
+def signals_named(code: str) -> list[str]:
+    """The registered signals a piece of code names, as text written out in it (such as
+    data.signal("sig-0001")). Only those are recomputed and given to it."""
+    found = []
+    for node in ast.walk(ast.parse(code)):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and SIGNAL_ID.fullmatch(node.value):
+            if node.value not in found:
+                found.append(node.value)
+    return found
+
+
+def data_for(ctx: RunContext, code: str):
+    """The run's tables, with the values of the registered signals the code names."""
+    ids = signals_named(code)
+    if len(ids) > MAX_SIGNALS_READ:
+        raise Rejected("signals", f"the code names {len(ids)} signals; at most {MAX_SIGNALS_READ} can be read at once")
+    return ctx.data.with_signals(values_of(ctx, ids)) if ids else ctx.data
 
 
 def explore(ctx: RunContext, args: dict) -> Reply:
@@ -23,7 +47,7 @@ def explore(ctx: RunContext, args: dict) -> Reply:
     code = inp.code("explore")
     inp.check()
     static_check(ctx, code)
-    run = ctx.submitted.run("explore", code, ctx.data, tag=ctx.run_id)
+    run = ctx.submitted.run("explore", code, data_for(ctx, code), tag=ctx.run_id)
     if not run.ok:
         return Reply(status="error", error=run.error)
     return Reply(result={"table": run.payload["table"]}, trials=1)
@@ -111,7 +135,7 @@ def chart(ctx: RunContext, args: dict) -> Reply:
     market = ctx.market
     if code is not None:
         static_check(ctx, code)
-        run = ctx.submitted.run("chart", code, ctx.data, tag=ctx.run_id)
+        run = ctx.submitted.run("chart", code, data_for(ctx, code), tag=ctx.run_id)
         if not run.ok:
             return Reply(status="error", error=run.error)
         named = [(name, run.arrays[f"series_{i}"]) for i, name in enumerate(run.payload["names"])]

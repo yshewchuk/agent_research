@@ -1,4 +1,4 @@
-"""The signal finder's tools.
+"""The tools of the research roles: the signal finder's and the strategy developer's.
 
 Each tool is a function of an open run and a JSON object, and gives back one JSON document:
 
@@ -7,7 +7,8 @@ Each tool is a function of an open run and a JSON object, and gives back one JSO
      "run_totals": {"calls", "trials"}}
 
 `call_tool` is the one way in: it runs the tool and writes the call to the run's trial log,
-whatever its fate. The same call is available as `research tool NAME --run RUN --json TEXT`.
+whatever its fate. A run is offered only its role's tools (ROLE_TOOLS); any other is refused.
+The same call is available as `research tool NAME --run RUN --json TEXT`.
 """
 from __future__ import annotations
 
@@ -18,6 +19,10 @@ from .records import report_nothing_found as _report_nothing_found
 from .records import search_ledger as _search_ledger
 from .signals import register_signal as _register_signal
 from .signals import test_signal as _test_signal
+from .strategies import check_constraints as _check_constraints
+from .strategies import decline as _decline
+from .strategies import run_research_backtest as _run_research_backtest
+from .strategies import submit_strategy as _submit_strategy
 from .universe import list_universe as _list_universe
 
 TOOLS = {
@@ -28,13 +33,25 @@ TOOLS = {
     "register_signal": _register_signal,
     "search_ledger": _search_ledger,
     "report_nothing_found": _report_nothing_found,
+    "check_constraints": _check_constraints,
+    "run_research_backtest": _run_research_backtest,
+    "submit_strategy": _submit_strategy,
+    "decline": _decline,
 }
 TOOL_NAMES = tuple(TOOLS)
+
+# The tools each role is offered. A later role adds a line here.
+ROLE_TOOLS: dict[str, tuple[str, ...]] = {
+    "finder": ("list_universe", "explore", "chart", "test_signal", "register_signal", "search_ledger",
+               "report_nothing_found"),
+    "developer": ("list_universe", "search_ledger", "explore", "chart", "check_constraints",
+                  "run_research_backtest", "submit_strategy", "decline"),
+}
 
 
 def call_tool(inst, run_id: str, name: str, args: dict | None = None) -> dict:
     """Run tool `name` for run `run_id` with the input `args`; returns the tool's JSON document."""
-    return call(inst, run_id, name, {} if args is None else args, TOOLS)
+    return call(inst, run_id, name, {} if args is None else args, TOOLS, ROLE_TOOLS)
 
 
 def list_universe(inst, run_id: str, args: dict | None = None) -> dict:
@@ -65,7 +82,24 @@ def report_nothing_found(inst, run_id: str, args: dict) -> dict:
     return call_tool(inst, run_id, "report_nothing_found", args)
 
 
+def check_constraints(inst, run_id: str, args: dict) -> dict:
+    return call_tool(inst, run_id, "check_constraints", args)
+
+
+def run_research_backtest(inst, run_id: str, args: dict) -> dict:
+    return call_tool(inst, run_id, "run_research_backtest", args)
+
+
+def submit_strategy(inst, run_id: str, args: dict) -> dict:
+    return call_tool(inst, run_id, "submit_strategy", args)
+
+
+def decline(inst, run_id: str, args: dict) -> dict:
+    return call_tool(inst, run_id, "decline", args)
+
+
 test_signal.__test__ = False       # not a pytest test, whatever its name
 
-__all__ = ["TOOLS", "TOOL_NAMES", "MAX_FREE_FORM", "Rejected", "Reply", "ToolError", "call_tool", "list_universe",
-           "explore", "chart", "test_signal", "register_signal", "search_ledger", "report_nothing_found"]
+__all__ = ["TOOLS", "TOOL_NAMES", "ROLE_TOOLS", "MAX_FREE_FORM", "Rejected", "Reply", "ToolError", "call_tool", "list_universe",
+           "explore", "chart", "test_signal", "register_signal", "search_ledger", "report_nothing_found",
+           "check_constraints", "run_research_backtest", "submit_strategy", "decline"]

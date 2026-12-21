@@ -1,6 +1,6 @@
 # agent_research
 
-Base system for agent-driven investment research: a data lake, quality checks, calibration stores, the research engine (a locked-down runner for submitted code, automatic checks, standard measurements, the signal finder's tools and the trial log) and a way to run a signal finder agent on those tools alone, with strategies and the other agents to follow. The design is in [ARCHITECTURE.md](ARCHITECTURE.md), the plan in [PLAN.md](PLAN.md) and the proof of concept in [POC.md](POC.md). This is milestone 2b (the finder trial).
+Base system for agent-driven investment research: a data lake, quality checks, calibration stores, the research engine (a locked-down runner for submitted code, automatic checks, standard measurements, a strategy simulator, the signal finder's and the strategy developer's tools and the trial log) and a way to run a finder or developer agent on those tools alone, with the evaluator to follow. The design is in [ARCHITECTURE.md](ARCHITECTURE.md), the plan in [PLAN.md](PLAN.md) and the proof of concept in [POC.md](POC.md). This is milestone 3 (the simulator and the strategy developer).
 
 ## The repository rule
 
@@ -57,12 +57,12 @@ uv run research install-hook             # optional: run the repository check be
 | `research install-hook [--repo PATH]` | Install `check-repo` as a git pre-commit hook. |
 | `research setup-runner [--dir PATH] [--user NAME] [--python PATH] [--copy-from-engine]` | As root: build the runtime and the system user that submitted code runs as. Safe to repeat. |
 | `research check-runner` | Report the runner's isolation layers, then prove them with hostile probes. Exit 1 if any probe gets through. |
-| `research run start --role finder --store curated\|disguised\|noise [--assignment FILE]` | Create a run with one capped working copy. Prints the run id. |
+| `research run start --role finder\|developer --store curated\|disguised\|noise [--assignment FILE]` | Create a run with one capped working copy. Prints the run id. |
 | `research run end RUN` | Delete the run's working copy and close its record. |
 | `research run list` | List runs. |
 | `research tool NAME --run RUN [--json TEXT \| --input FILE]` | Call one of the run's tools. Prints one JSON document. |
-| `research agent run --role finder --store S --assignment FILE [--variant NAME] [--model M] [--max-turns N]` | Run one agent for one new run, with that run's tools and nothing else. Writes a transcript and a summary. |
-| `research agent trial --store S --out DIR [--runs N] [--variants a,b,c] [--answers FILE] [--parallel K] [--no-keep]` | Run several independent agents, each in a throwaway copy of the instance with its own empty ledger, and write a combined report. |
+| `research agent run --role finder\|developer --store S --assignment FILE [--variant NAME] [--model M] [--max-turns N]` | Run one agent for one new run, with that run's tools and nothing else. Writes a transcript and a summary. |
+| `research agent trial [--role R] --store S --out DIR [--seed-ledger DIR] [--runs N] [--variants a,b,c] [--answers FILE] [--parallel K] [--no-keep]` | Run several independent agents, each in a throwaway copy of the instance with its own empty ledger, and write a combined report. |
 | `research agent score RUN... --answers FILE --out DIR` | Compare what ended runs registered with the relationships known to be in a store. |
 | `research tool-server --run RUN --instance DIR` | Offer one run's tools over MCP on stdin and stdout. Started by the launcher; `--instance` is always given. |
 
@@ -119,7 +119,7 @@ and prove it:
 uv run research check-runner
 ```
 
-`check-runner` lists the active layers, then runs hostile probes through the real runner: read a file outside the job, read the job's own input files, read the parent's environment, list directories outside the job, open TCP, UDP and unix sockets, change a file's mode, write outside the output directory, start a process, signal the parent, change scheduling or input/output priority, exceed the memory, time and processor limits, and write more output than allowed (in total, and in number of files). It fails if any of them succeeds. With a runner user configured, the engine must run as root to switch to it. The limits are in `config/runner.yaml` too.
+`check-runner` lists the active layers, then runs hostile probes through the real runner: read a file outside the job, read the job's own input files, read the parent's environment, list directories outside the job, open TCP, UDP and unix sockets, change a file's mode, write outside the output directory, start a process, signal the parent, change scheduling or input/output priority, exceed the memory, time and processor limits, and write more output than allowed (in total, and in number of files). It then runs a strategy the way a developer's backtest does, one bar at a time, and probes that too: read a file, open a socket, write a file, obtain a later bar through the data interface, find a later bar anywhere in the strategy's process memory, and read ahead from the pipe. It fails if any of them succeeds. With a runner user configured, the engine must run as root to switch to it. The limits are in `config/runner.yaml` too.
 
 ### Runs and tools
 
@@ -167,15 +167,17 @@ The outcome kinds are `forward_return`, `forward_relative_return`, `forward_vola
 
 ## Running an agent
 
-An agent is a language model that works through one run's tools and has nothing else: no files, no shell, no web. For now there is one role, the signal finder. Running it alone, before the other agents exist, shows whether it finds what is in the data and whether it keeps from registering what is not.
+An agent is a language model that works through one run's tools and has nothing else: no files, no shell, no web. There are two roles. The signal finder (`--role finder`) looks for signals and registers them. The strategy developer (`--role developer`) works from registered signals: it backtests strategies whose code runs in the sandbox one bar at a time, and either submits a strategy spec or declines. Running each alone shows whether it finds what is in the data and whether it keeps from recording what is not.
 
 One-time setup:
 
 1. **Log in to Claude Code.** Install [Claude Code](https://code.claude.com/docs) and run `claude` once, as the user the engine runs as, to log in. The launcher uses that login. (`auth: api_key` in `config/agents.yaml` passes `ANTHROPIC_API_KEY` from the instance's `.env` instead. That path is untested.)
-2. **Set the model** in `config/budgets.yaml`, under `models.signal_finder`. Until it is set, `agent run` refuses unless you pass `--model`.
+2. **Set the model** in `config/budgets.yaml`, under `models.signal_finder` and `models.strategy_developer`. Until it is set, `agent run` refuses unless you pass `--model`.
 3. **Review the limits** under `per_run` in `config/budgets.yaml` (tool calls, trials, turns, minutes, optionally cost) and the settings in `config/agents.yaml`.
 
 An instance made before this milestone has no `roles/`, `assignments/` or `config/agents.yaml`. The launcher then uses the repository's templates and the defaults. Copy `templates/roles` and `templates/assignments` into the instance if you want to edit the texts.
+
+A developer run also needs the account a strategy is simulated in: `starting_cash` in `config/constraints.yaml`, `benchmark_fund` in `config/universe.yaml` and `cash_rate_flat_annual` in `config/costs.yaml` (the templates hold placeholders). An instance made before these keys existed is told which ones to add when a developer run starts. The walk-forward lengths (`walk_forward_train_bars`, `walk_forward_test_bars`, `walk_forward_gap`) and an optional `max_strategies_per_signal` are in `config/research.yaml`; `decision_seconds`, `simulation_seconds` and `parallel_simulations` in `config/runner.yaml`. Fund names in configuration are real tickers; for a disguised store they are translated through the instance's mapping, and only the store's names reach the agent.
 
 ### One agent
 
@@ -186,10 +188,10 @@ uv run research agent run --role finder --store disguised --assignment finder_op
 This starts a run (as `research run start` does), starts a headless Claude Code process for it, and ends the run when the process stops, whatever the reason.
 
 - **What the agent is told.** Its whole system prompt is `roles/finder.md`. Its first message is the assignment (`--assignment`: a file, or a name in `assignments/`), followed by an optional method paragraph (`--variant a` appends `assignments/finder_method_a.md`). The run's record in the ledger holds the exact text.
-- **What it has.** The seven finder tools, through the tool server (below). Claude Code is started with every built-in tool switched off, no user settings, no memory and no `CLAUDE.md` files, in a new, empty working directory under `work_dir` (default `/var/tmp/agent-work/<random>`), with an environment that holds only `PATH`, `HOME`, `LANG` and two switches.
-- **The gate.** The first thing a session reports is what it was given. The launcher requires exactly the seven tools, exactly the one tool server and connected, the prepared working directory and the permission mode it asked for. Anything else, and it kills the process at once, ends the run and fails with a message naming what was unexpected.
+- **What it has.** Its role's tools, through the tool server (below): the finder's seven (`list_universe`, `search_ledger`, `explore`, `chart`, `test_signal`, `register_signal`, `report_nothing_found`) or the developer's eight (`list_universe`, `search_ledger`, `explore`, `chart`, `check_constraints`, `run_research_backtest`, `submit_strategy`, `decline`). Claude Code is started with every built-in tool switched off, no user settings, no memory and no `CLAUDE.md` files, in a new, empty working directory under `work_dir` (default `/var/tmp/agent-work/<random>`), with an environment that holds only `PATH`, `HOME`, `LANG` and two switches.
+- **The gate.** The first thing a session reports is what it was given. The launcher requires exactly the role's tools, exactly the one tool server and connected, the prepared working directory and the permission mode it asked for. Anything else, and it kills the process at once, ends the run and fails with a message naming what was unexpected.
 - **Limits.** `per_run.max_turns` (or `--max-turns`), `per_run.max_minutes` of wall-clock time, `per_run.max_usd` if set, and the tool-call and trial budget enforced by the tool server.
-- **What is kept**, in `reports/runs/<run>/`: `transcript.jsonl` (every event of the session; picture data is replaced by its length and checksum), `agent_summary.json` (model, method, checksums of the role and assignment texts, how it ended, turns, cost, token usage, tool calls by tool and status, trials, signals registered, whether nothing-found was reported, wall time and the agent's final report) and the charts.
+- **What is kept**, in `reports/runs/<run>/`: `transcript.jsonl` (every event of the session; picture data is replaced by its length and checksum), `agent_summary.json` (model, method, checksums of the role and assignment texts, how it ended, turns, cost, token usage, tool calls by tool and status, trials, signals registered, whether nothing-found was reported, for a developer the backtests, the strategies submitted with their headline development results and the declines, wall time and the agent's final report) and the charts.
 
 The exit status is 0 when the agent finished by itself, 1 when it was stopped by a limit or failed, and 2 when it was stopped at the gate or could not be started.
 
@@ -200,7 +202,7 @@ The exit status is 0 when the agent finished by itself, 1 when it was stopped by
 - Each call goes to the same `call_tool` as `research tool`, so it is checked and written to the trial log in the same way. The reply is the tool's JSON document; `chart` also returns the picture itself.
 - Replies never say where the agent is: the chart's file path, the engine's own failure messages and every path of the instance, the repository and the runner are taken out.
 - Each tool has an input schema and a description written for the agent. The schema states the engine's limits on text fields; a test keeps the two equal. When a model's call arrives with two text fields run together, which happens with long texts, the reply carries a `hint` that says so.
-- **Budget.** `per_run.max_tool_calls` and `per_run.max_trials` are enforced here, counted from the run's trial log, so restarting the server resets nothing. Every reply says how many calls and trials are left. Once either is used up, `explore`, `chart` and `test_signal` are rejected with check `budget`; `register_signal`, `report_nothing_found`, `search_ledger` and `list_universe` still answer. A rejected call is logged like any other.
+- **Budget.** `per_run.max_tool_calls` and `per_run.max_trials` are enforced here, counted from the run's trial log, so restarting the server resets nothing. Every reply says how many calls and trials are left. Once either is used up, the tools that spend trials (`explore`, `chart`, `test_signal`, `check_constraints`, `run_research_backtest`) are rejected with check `budget`; the tools that only read, record or close still answer. One call that counts several trials (a backtest with a grid) may take the count past the limit. A rejected call is logged like any other.
 
 ### A trial: several independent agents
 
@@ -213,6 +215,8 @@ uv run research agent trial --instance ~/calibration-instance --store disguised 
 ```
 
 For each run this creates an instance under `<out>/instances/` (or `--instances-dir`) with the source's configuration, `.env`, `secrets/`, role and assignment texts, the same data lake, and its own empty ledger, reports and cache. It then runs the agents, `--parallel` at a time (default 3), copies each run's transcript, summary and charts to `<out>/runs/<label>/`, scores the runs if `--answers` is given, and writes `<out>/report.txt` and `<out>/trial.json`. The output folder and the instances must be outside the repository and outside the source instance.
+
+A developer works from registered signals, so a developer trial needs them in every throwaway instance: `--seed-ledger INSTANCE_DIR` copies that instance's ledger into each one before its agent starts. The report then lists, per run, the trials, backtests, strategies submitted with their headline development results, and declines.
 
 The throwaway instances are kept by default and their paths are printed. With `--no-keep` each ledger's files are copied to `<out>/runs/<label>/ledger-copy/` and the instances are deleted. A throwaway instance shares the source's lake: delete its directory when you are done, and never run `purge-data` on it (the command refuses).
 

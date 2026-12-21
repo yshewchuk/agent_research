@@ -1,0 +1,423 @@
+"""The strategy developer's tools: check_constraints, run_research_backtest, submit_strategy
+and decline.
+
+A strategy is text that defines `decide(data, state, params)` and declares, at the top level,
+`PARAMS = {...}` (a literal dict of names to numbers) and optionally `SIGNALS = ["sig-0001",
+...]` (the registered signals it reads). The engine reads both declarations from the text
+without running it, and runs the text only in the runner's locked-down child, one bar at a
+time (`engine.sim.sandboxed`). The account, its costs and its rules are simulated here, in the
+trusted process, with the settings the run started with (`engine.simconfig`).
+
+Counting: check_constraints counts 1 trial once the code has run. run_research_backtest counts
+one trial per distinct parameter setting it was asked to try (the declared values alone, or
+each point of the grid), and at least 1, whether it then succeeds, is rejected or fails, once
+the code has run; its trial-log entry also records the simulations run and the grid points
+tried. The nearby-parameter runs are reported but not counted as trials. A call refused before
+any code runs counts 0. submit_strategy and
+decline run nothing and count 0.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from itertools import product
+
+import numpy as np
+
+from ..ledger import LedgerError, now_utc
+from ..runs import RunContext
+from ..sim.accounting import Inputs as SimInputs
+from ..sim.accounting import RuleBreach, build_inputs
+from ..sim.benchmarks import benchmark_report
+from ..sim.constraints import check_constraints as run_constraint_check
+from ..sim.declared import DeclarationError, read_declarations, undeclared_numbers
+from ..sim.sandboxed import sandbox_factory
+from ..sim.stats import stats as _stats_of
+from ..sim.walkforward import nearby_parameters, walk_forward
+from ..staticcheck import check_code
+from .common import Inputs, Rejected, Reply, no_later, static_check
+from .signals import values_of
+from .universe import store_names
+
+MAX_GRID_POINTS = 20
+MAX_GRID_VALUES = 10
+HEADLINE = ("total_return", "annualised_return", "annualised_volatility", "sharpe", "max_drawdown",
+            "average_invested", "orders", "turnover")
+CHECK_NAMES = {"static": "the static check", "backtest": "a successful run_research_backtest of this exact code",
+               "undeclared": "no undeclared numbers"}
+
+
+# ---------- the account ----------
+
+def cash_returns(market, fund: str | None, flat_annual: float) -> np.ndarray:
+    """One return per bar for idle cash: the fund's daily total return (from its adjusted
+    close), and the flat rate before its first bar or when it is not in the store. A return over
+    bars the fund missed lands on its next bar; the missed bars earn nothing."""
+    n = len(market)
+    daily = (1.0 + flat_annual) ** (1.0 / 252) - 1.0
+    rates = np.full(n, daily)
+    if fund is None or fund not in market.symbols:
+        return rates
+    close = market.column(fund, "close")
+    have = np.flatnonzero(np.isfinite(close) & (close > 0))
+    if len(have) == 0:
+        return rates
+    rates[have[0]:] = 0.0
+    rates[have[1:]] = close[have[1:]] / close[have[:-1]] - 1.0
+    return np.maximum(rates, -1.0)
+
+
+def account(ctx: RunContext) -> tuple[SimInputs, dict]:
+    """The simulator's inputs for this run, and its settings with every fund name translated
+    into the store's own names. Worked out once per call."""
+    if "account" in ctx.cache:
+        return ctx.cache["account"]
+    settings = ctx.simulator
+    names = store_names(ctx)
+    market = ctx.market
+    allowed = {names[r] for r in settings["tradeable"] if r in names}
+    tradeable = [s for s in market.symbols if s in allowed]
+    benchmark = names.get(settings["benchmark_fund"])
+    if benchmark not in allowed:
+        raise RuntimeError("the benchmark fund of the configuration is not a tradeable fund of this store")
+    costs = dict(settings["costs"])
+    costs["spread_bps_by_fund"] = {names[r]: v for r, v in settings["costs"]["spread_bps_by_fund"].items() if r in names}
+    cash_fund = names.get(settings["cash_rate_source"]) if settings["cash_rate_source"] else None
+    rates = cash_returns(market, cash_fund, settings["cash_rate_flat_annual"])
+    inputs = build_inputs(ctx.table("bars_daily"), ctx.table("splits"), ctx.table("dividends"), tradeable=tradeable,
+                          costs=costs, cash_returns=rates, store_kind=ctx.store_kind, symbols=list(market.symbols))
+    if not np.array_equal(inputs.market.keys, market.keys):
+        raise RuntimeError("the simulator's market does not line up with the run's data")
+    local = {"tradeable": tradeable, "benchmark_fund": benchmark, "cash_fund": cash_fund,
+             "starting_cash": settings["starting_cash"], "constraints": settings["constraints"],
+             "max_orders_per_week": settings["constraints"]["max_orders_per_week"]}
+    ctx.cache["account"] = (inputs, local)
+    return inputs, local
+
+
+# ---------- the code ----------
+
+def _declarations(code: str) -> tuple[dict, list[str]]:
+    try:
+        return read_declarations(code)
+    except DeclarationError as e:
+        raise Rejected("declarations", str(e)) from None
+
+
+def prepared(ctx: RunContext, code: str) -> tuple[dict, list[str], dict]:
+    """Checks made before any code runs: the static check, the declarations, the signals.
+    Returns (declared parameters, signal ids, the signals' values)."""
+    static_check(ctx, code)
+    declared, ids = _declarations(code)
+    return declared, ids, values_of(ctx, ids)
+
+
+def _started(ctx: RunContext):
+    def mark() -> None:
+        ctx.code_ran = True
+    return mark
+
+
+def _factory(ctx: RunContext, code: str, inputs: SimInputs, signals: dict):
+    return sandbox_factory(ctx.runner, code, inputs.market, signals, tag=ctx.run_id, on_start=_started(ctx))
+
+
+def _headline(stats: dict | None) -> dict | None:
+    return None if stats is None else {k: stats.get(k) for k in HEADLINE}
+
+
+def _breach(market, exc: RuleBreach) -> dict:
+    return {"day": market.label(exc.bar), "rule": exc.rule, "detail": exc.detail[:300]}
+
+
+def code_checksum(code: str, params: dict, signals: list[str]) -> str:
+    """One checksum over the code, the parameter values and the signals: what the evaluator runs."""
+    canonical = json.dumps({"code": code, "params": params, "signals": signals}, sort_keys=True, allow_nan=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _sha(code: str) -> str:
+    return hashlib.sha256(code.encode("utf-8")).hexdigest()
+
+
+# ---------- check_constraints ----------
+
+def check_constraints(ctx: RunContext, args: dict) -> Reply:
+    """Input: {"code": strategy text}.
+
+    Runs the strategy with its declared parameters over the whole of the run's data and says
+    whether every decision is permitted in the account. Output: {"permitted", "breach" (the first
+    one: {"day", "rule", "detail"}, or null), "bars", "first_day", "last_day"}.
+    """
+    inp = Inputs(args, "code")
+    code = inp.code("decide", "(data, state, params)")
+    inp.check()
+    declared, ids, signals = prepared(ctx, code)
+    inputs, local = account(ctx)
+    make_source, declared = _factory(ctx, code, inputs, signals)
+    source = make_source(declared)
+    try:
+        result = run_constraint_check(inputs, source, local["constraints"], starting_cash=local["starting_cash"])
+    finally:
+        source.close()
+    m = inputs.market
+    breach = None if result.permitted else {"day": m.label(result.bar), "rule": result.rule,
+                                            "detail": (result.detail or "")[:300]}
+    return Reply(result={"permitted": result.permitted, "breach": breach, "bars": len(m), "first_day": m.label(0),
+                         "last_day": m.label(len(m) - 1)},
+                 trials=1, record={"permitted": result.permitted, "breach": breach, "declared": declared,
+                                   "signals": ids})
+
+
+# ---------- run_research_backtest ----------
+
+def _grid(value, declared: dict) -> dict | None:
+    if value is None:
+        return None
+    rule = (f"grid must map declared parameter names to lists of 1 to {MAX_GRID_VALUES} numbers, with at most "
+            f"{MAX_GRID_POINTS} combinations in all, such as {{\"window\": [10, 20, 40]}}")
+    if not isinstance(value, dict) or not value:
+        raise Rejected("input", rule)
+    unknown = sorted(str(k)[:40] for k in value if k not in declared)
+    if unknown:
+        raise Rejected("input", f"grid names parameters that PARAMS does not declare: {', '.join(unknown)}")
+    count = 1
+    for values in value.values():
+        if (not isinstance(values, list) or not 1 <= len(values) <= MAX_GRID_VALUES
+                or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in values)):
+            raise Rejected("input", rule)
+        count *= len(set(values))
+    if count > MAX_GRID_POINTS:
+        raise Rejected("input", f"the grid has {count} combinations; at most {MAX_GRID_POINTS} are allowed")
+    return value
+
+
+def _distinct_points(declared: dict, grid: dict | None) -> int:
+    if not grid:
+        return 1
+    keys = list(grid)
+    return len({tuple({**declared, **dict(zip(keys, combo))}.values()) for combo in product(*(grid[k] for k in keys))})
+
+
+def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
+    """Input: {"code": strategy text, "grid": optional {parameter: [values]}}.
+
+    Output: the full-period statistics and by year; the four benchmarks; walk-forward results
+    (per test block: its days, the parameters chosen on the training window before it, their
+    training Sharpe ratio and the test statistics; and the tests chained); the nearby-parameter
+    table; the undeclared numbers in the code; and the counts of simulations and grid points.
+    """
+    inp = Inputs(args, "code", "grid")
+    code = inp.code("decide", "(data, state, params)")
+    inp.check()
+    declared, ids, signals = prepared(ctx, code)
+    grid = _grid(args.get("grid"), declared)
+    inputs, local = account(ctx)
+    m = inputs.market
+    s = ctx.settings
+    train, test, gap = s["walk_forward_train_bars"], s["walk_forward_test_bars"], s["walk_forward_gap"]
+    if train >= len(m):
+        raise Rejected("walk_forward", f"the run's data has {len(m)} bars, too few for a walk-forward test whose first "
+                                       f"training window is {train} bars")
+    make_source, declared = _factory(ctx, code, inputs, signals)
+    options = dict(starting_cash=local["starting_cash"], max_orders_per_week=local["max_orders_per_week"])
+    parallel = ctx.runner.config.parallel
+    points = _distinct_points(declared, grid)
+    ctx.cache["trials_once_run"] = points          # what the call counts even if it fails after its code has run
+    record = {"declared": declared, "signals": ids, "grid": grid, "grid_points": points}
+
+    source = make_source(declared)
+    try:
+        report = benchmark_report(inputs, source, benchmark_fund=local["benchmark_fund"], **options)
+    except RuleBreach as exc:
+        raise Rejected("constraints", "the strategy breaks an account rule with its declared parameters: "
+                                      f"day {m.label(exc.bar)}: {exc.rule}: {exc.detail[:300]}",
+                       record=dict(record, breach=_breach(m, exc))) from None
+    finally:
+        source.close()
+    try:
+        wf = walk_forward(inputs, make_source, declared, train_bars=train, test_bars=test, gap=gap, grid=grid,
+                          parallel=parallel, **options)
+    except RuleBreach as exc:
+        raise Rejected("constraints", "the strategy breaks an account rule in a walk-forward simulation: "
+                                      f"day {m.label(exc.bar)}: {exc.rule}: {exc.detail[:300]}",
+                       record=dict(record, breach=_breach(m, exc))) from None
+    near = nearby_parameters(inputs, make_source, declared, parallel=parallel, **options)
+    undeclared = [{"line": n.line, "value": n.value} for n in undeclared_numbers(code)]
+
+    benchmarks = {}
+    for name in ("buy_and_hold", "fixed_mix", "moving_average", "volatility_target"):
+        entry = report[name]
+        benchmarks[name] = ({"breach": {"day": m.label(entry["breach"]["bar"]), "rule": entry["breach"]["rule"],
+                                        "detail": entry["breach"]["detail"][:300]}}
+                            if "breach" in entry else _headline(entry))
+    blocks = [{"test_first_day": m.label(b.start), "test_last_day": m.label(b.stop - 1),
+               "train_last_day": m.label(b.train_stop - 1), "params": b.params, "train_sharpe": b.train_sharpe,
+               "test": _headline(_stats_of(b.run))} for b in wf.blocks]
+    nearby = []
+    for row in near.rows:
+        item = {"parameter": row["parameter"], "value": row["value"], "stats": _headline(row["stats"])}
+        if "breach" in row:
+            item["breach"] = {"day": m.label(row["breach"]["bar"]), "rule": row["breach"]["rule"],
+                              "detail": row["breach"]["detail"][:300]}
+        nearby.append(item)
+    simulations = 1 + wf.simulations + near.simulations
+    result = {
+        "bars": len(m), "first_day": m.label(0), "last_day": m.label(len(m) - 1),
+        "parameters": declared, "signals": ids, "benchmark_fund": local["benchmark_fund"],
+        "starting_cash": local["starting_cash"],
+        "full_period": report["strategy"],
+        "benchmarks": benchmarks,
+        "walk_forward": {"train_bars": train, "test_bars": test, "gap": gap, "grid": grid, "blocks": blocks,
+                         "chained": wf.stats},
+        "nearby_parameters": nearby,
+        "undeclared_numbers": undeclared,
+        "simulations": simulations, "grid_points": points, "grid_points_tried": wf.grid_points_tried,
+    }
+    trials = max(1, points)
+    result["trials_counted"] = trials
+    record.update(simulations=simulations, grid_points_tried=wf.grid_points_tried, undeclared_numbers=len(undeclared),
+                  backtest=result)
+    return Reply(result=result, trials=trials, record=record)
+
+
+# ---------- submit_strategy ----------
+
+def _last_backtest(ctx: RunContext, sha: str) -> dict | None:
+    found = None
+    for t in ctx.ledger.trials(ctx.run_id):
+        if t.get("tool") == "run_research_backtest" and t.get("status") == "ok" and t.get("code_sha256") == sha:
+            found = t
+    return found
+
+
+def _per_signal_limit(limit: int | None, ids: list[str], store: str):
+    def check(existing: list[dict]) -> None:
+        if limit is None:
+            return
+        full = [sid for sid in ids
+                if sum(1 for spec in existing if spec.get("store") == store and sid in (spec.get("signals") or []))
+                >= limit]
+        if full:
+            raise Rejected("limit", f"at most {limit} strateg{'y' if limit == 1 else 'ies'} may be submitted on one "
+                                    f"signal, and {', '.join(full)} already {'has' if len(full) == 1 else 'have'} "
+                                    "that many")
+    return check
+
+
+def submit_strategy(ctx: RunContext, args: dict) -> Reply:
+    """Input: {"code", "title", "description" (what it is meant to do), "rationale"}.
+
+    Refused, naming everything missing, unless: the static check passes; this exact code had a
+    successful run_research_backtest in this run (which also means it kept to the account's
+    rules); and the code holds no undeclared numbers. Otherwise the spec is frozen in the
+    ledger for the evaluator. Output: {"strategy_id", "checksum", "seen_through", "signals",
+    "trials_behind"}. Nothing runs, so it counts no trials.
+    """
+    inp = Inputs(args, "code", "title", "description", "rationale")
+    code = inp.code("decide", "(data, state, params)")
+    title, description = inp.text("title", 120), inp.text("description", 2000)
+    rationale = inp.text("rationale", 4000)
+    inp.check()
+    missing, problems = [], []
+    if check_code(code, ctx.day_range):
+        missing.append("static")
+        problems.append("the code does not pass the static check (explore or check_constraints shows why)")
+    try:
+        declared, ids = read_declarations(code)
+    except DeclarationError as e:
+        raise Rejected("submit", f"cannot submit: {e}") from None
+    trial = _last_backtest(ctx, _sha(code))
+    if trial is None:
+        missing.append("backtest")
+        problems.append("this exact code has no successful run_research_backtest in this run")
+    undeclared = undeclared_numbers(code)
+    if undeclared:
+        missing.append("undeclared")
+        shown = ", ".join(f"{n.value!r} on line {n.line}" for n in undeclared[:8])
+        problems.append(f"the code holds numbers that are not declared in PARAMS ({shown}"
+                        f"{' and more' if len(undeclared) > 8 else ''}); move each into PARAMS, or write it as a "
+                        "result of declared values")
+    if problems:
+        raise Rejected("submit", "cannot submit yet: " + "; ".join(problems) + ". Required: "
+                       + ", ".join(CHECK_NAMES[k] for k in missing),
+                       [{"missing": k} for k in missing])
+
+    backtest = trial.get("backtest") or {}
+    totals = ctx.ledger.run_totals(ctx.run_id)
+    log = ctx.ledger.trials(ctx.run_id)
+    behind = {}
+    for sid in ids:
+        try:
+            b = ctx.ledger.trials_behind_signal(sid)
+            behind[sid] = {"trial_ids": len(b["trial_ids"]), "trials": b["trials"]}
+        except LedgerError:
+            behind[sid] = None
+    spec = {
+        "status": "submitted", "title": title, "description": description, "rationale": rationale,
+        "params": declared, "signals": ids, "checksum": code_checksum(code, declared, ids),
+        "store": ctx.store, "store_kind": ctx.store_kind, "seen_through": ctx.cap, "run": ctx.run_id,
+        "role": ctx.role, "backtest_trial_id": trial["id"],
+        "development": backtest,
+        "simulator": ctx.simulator,
+        "research_settings": {k: ctx.settings[k] for k in ("walk_forward_train_bars", "walk_forward_test_bars",
+                                                            "walk_forward_gap")},
+        "trials": {"run": {"calls": totals["calls"], "trials": totals["trials"],
+                           "backtests": totals["by_tool"].get("run_research_backtest", {}).get("calls", 0),
+                           "simulations": sum(int(t.get("simulations") or 0) for t in log),
+                           "grid_points_tried": sum(int(t.get("grid_points_tried") or 0) for t in log)},
+                   "signals": behind},
+        "ancestry": [t["id"] for t in log],
+    }
+    try:
+        spec = ctx.ledger.write_strategy(spec, code, _per_signal_limit(ctx.settings["max_strategies_per_signal"], ids,
+                                                                        ctx.store))
+    except Rejected as r:
+        raise Rejected(r.check, r.message, code=code) from None
+    return Reply(result={"strategy_id": spec["strategy_id"], "status": "submitted", "checksum": spec["checksum"],
+                         "seen_through": ctx.cap, "params": declared, "signals": ids,
+                         "trials_behind": spec["trials"]},
+                 code=code, record={"strategy_id": spec["strategy_id"], "checksum": spec["checksum"]})
+
+
+# ---------- decline ----------
+
+def decline(ctx: RunContext, args: dict) -> Reply:
+    """Input: {"signal_ids": the registered signals considered, "reasons", "tried"}.
+
+    Records that these signals were closed with no strategy, and why, and closes the run's
+    assignment: after it only list_universe and search_ledger still answer. Output:
+    {"decline_id", "signal_ids", "assignment": "closed", "trials"}.
+    """
+    inp = Inputs(args, "signal_ids", "reasons", "tried")
+    reasons, tried = inp.text("reasons", 4000), inp.text("tried", 4000)
+    ids = args.get("signal_ids")
+    if (not isinstance(ids, list) or not 1 <= len(ids) <= 20
+            or not all(isinstance(i, str) and len(i) <= 40 for i in ids) or len(set(ids)) != len(ids)):
+        inp.problem("signal_ids must be a list of 1 to 20 different registered signal ids, such as [\"sig-0001\"]")
+    inp.check()
+    problems = []
+    for sid in ids:
+        try:
+            card = ctx.ledger.read_signal(sid)
+        except LedgerError:
+            problems.append(f"there is no registered signal {sid}")
+            continue
+        if card.get("store") != ctx.store or not no_later(card.get("seen_through"), ctx.cap):
+            problems.append(f"{sid} is not a signal this run can work on")
+    if problems:
+        raise Rejected("signals", "; ".join(problems))
+    totals = ctx.ledger.run_totals(ctx.run_id)
+    entry = ctx.ledger.write_decline({
+        "run": ctx.run_id, "role": ctx.role, "store": ctx.store, "store_kind": ctx.store_kind,
+        "seen_through": ctx.cap, "signal_ids": ids, "reasons": reasons, "tried": tried,
+        "ancestry": [t["id"] for t in ctx.ledger.trials(ctx.run_id)], "trials": totals["trials"],
+        "backtests": totals["by_tool"].get("run_research_backtest", {}).get("calls", 0),
+    })
+    record = dict(ctx.record, assignment_closed={"by": "decline", "decline_id": entry["decline_id"], "time": now_utc()})
+    ctx.ledger.write_run(record, f"run {ctx.run_id}: assignment closed, declined")
+    ctx.record = record
+    return Reply(result={"decline_id": entry["decline_id"], "signal_ids": ids, "assignment": "closed",
+                         "trials": totals["trials"]},
+                 record={"decline_id": entry["decline_id"]})

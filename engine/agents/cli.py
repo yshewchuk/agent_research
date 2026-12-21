@@ -52,6 +52,9 @@ def add_parsers(sub, add_instance) -> None:
     t.add_argument("--model", metavar="M")
     t.add_argument("--max-turns", type=int, metavar="N")
     t.add_argument("--instances-dir", metavar="DIR", help="where the throwaway instances go (default: <out>/instances)")
+    t.add_argument("--seed-ledger", metavar="INSTANCE_DIR",
+                   help="start every throwaway instance with a copy of this instance's ledger (for a developer trial: "
+                        "the registered signals to work from)")
     t.add_argument("--keep", action=argparse.BooleanOptionalAction, default=True,
                    help="keep the throwaway instances afterwards (default); --no-keep copies each ledger's files "
                         "into the output folder and deletes them")
@@ -74,10 +77,14 @@ def cmd_agent_run(args) -> int:
     except KeyboardInterrupt:
         print("interrupted: the agent was stopped, its run ended and its folders removed", file=sys.stderr)
         return 130
-    print(f"Run {summary['run']} {summary['ended']}: {summary.get('turns')} turns, "
-          f"{(summary.get('tool_calls') or {}).get('total', 0)} tool calls, {summary.get('trials', 0)} trials, "
-          f"{len(summary.get('signals_registered') or [])} signal(s) registered, report_nothing_found "
-          + ("called" if summary.get("nothing_found_reported") else "not called") + ".")
+    head = (f"Run {summary['run']} {summary['ended']}: {summary.get('turns')} turns, "
+            f"{(summary.get('tool_calls') or {}).get('total', 0)} tool calls, {summary.get('trials', 0)} trials, ")
+    if args.role == "developer":
+        print(head + f"{summary.get('backtests', 0)} backtest(s), {len(summary.get('strategies_submitted') or [])} "
+              f"strateg(ies) submitted, {len(summary.get('declines') or [])} decline(s).")
+    else:
+        print(head + f"{len(summary.get('signals_registered') or [])} signal(s) registered, report_nothing_found "
+              + ("called" if summary.get("nothing_found_reported") else "not called") + ".")
     print(f"Summary: {summary.get('summary_file')}")
     print(f"Transcript: {summary.get('transcript_file')}")
     if summary["ended"] == "gate_failure":
@@ -119,7 +126,7 @@ def cmd_agent_trial(args) -> int:
         with terminate_as_interrupt():
             manifest = run_trial(source, args.out, args.store, args.assignment, args.role, variants, args.runs,
                                  args.answers, args.parallel, args.model, args.max_turns, args.instances_dir,
-                                 args.keep, say)
+                                 args.keep, say, args.seed_ledger)
     except KeyboardInterrupt:
         print(f"interrupted: the agents were stopped and their runs ended; see {args.out}/{MANIFEST}", file=sys.stderr)
         return 130

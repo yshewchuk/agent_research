@@ -7,3 +7,4 @@ cash_allowed: true
 max_orders_per_week: 20
 signal_timing: after_close
 fill_timing: next_open
+starting_cash: 100000          # placeholder: the account a strategy is simulated in starts with this much cash

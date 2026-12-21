@@ -2,3 +2,5 @@
 tradeable: [SPY, QQQ, IWM, EEM, EFA, HYG, LQD, TLT, XLF, GDX]
 # Downloaded for reference only, never traded (source of the cash interest rate).
 non_traded: [BIL]
+# The fund the benchmarks of a strategy backtest hold (buy and hold, trend, volatility target).
+benchmark_fund: SPY

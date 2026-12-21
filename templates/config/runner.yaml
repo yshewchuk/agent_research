@@ -25,3 +25,8 @@ limits:
   open_files: 64
   output_total_mb: 256   # everything a job writes to its output folder, together; the parent stops the job beyond it
   output_files: 64       # files a job may create in its output folder
+  decision_seconds: 10   # a strategy's answer for one bar, run bar by bar
+  simulation_seconds: 300  # a strategy's answers for one whole simulation (wall clock, and its processor time)
+
+# How many strategy simulations one tool call runs at once (each in its own locked-down process).
+parallel_simulations: 4

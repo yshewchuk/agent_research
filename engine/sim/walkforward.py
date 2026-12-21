@@ -9,7 +9,7 @@ from numbers import Integral
 
 import pandas as pd
 
-from .accounting import Inputs, Simulation, simulate
+from .accounting import Inputs, RuleBreach, Simulation, simulate
 from .decisions import Params, SourceFactory, close_source
 from .stats import performance_frame, stats, summarize
 
@@ -150,7 +150,8 @@ def walk_forward(inputs: Inputs, make_source: SourceFactory, declared: Params, *
 
 def nearby_parameters(inputs: Inputs, make_source: SourceFactory, declared: Params, *, starting_cash: float,
                       max_orders_per_week: int | None = None, parallel: int = 1) -> Nearby:
-    """Full-period results. Skip repeats and changes that round back to the declared value."""
+    """Full-period results. Skip repeats and changes that round back to the declared value.
+    A value that breaks an account rule gets `breach` (bar, rule, detail) and no statistics."""
     rows = []
     for name, original in declared.items():
         seen = {original}
@@ -166,5 +167,10 @@ def nearby_parameters(inputs: Inputs, make_source: SourceFactory, declared: Para
     with _Pool(parallel) as pool:
         futures = [pool.submit(run, row["params"]) for row in rows]
         for row, future in zip(rows, futures):
-            row["stats"] = stats(future.result())
+            try:
+                row["stats"] = stats(future.result())
+            except RuleBreach as exc:
+                # a nearby value that breaks an account rule is a result about the neighbourhood
+                row["stats"] = None
+                row["breach"] = {"bar": exc.bar, "rule": exc.rule, "detail": exc.detail}
     return Nearby(rows, len(rows))

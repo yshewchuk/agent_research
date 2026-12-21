@@ -75,7 +75,7 @@ def test_the_server_offers_exactly_the_finders_seven_tools(inst):
         return await client.list_tools(), client.server_capabilities, client.server_info
 
     listed, capabilities, info = with_client(inst, run_id, work)
-    assert [t.name for t in listed.tools] == SEVEN == list(TOOL_NAMES) == list(ROLE_TOOLS["finder"])
+    assert [t.name for t in listed.tools] == SEVEN == list(ROLE_TOOLS["finder"]) and set(SEVEN) < set(TOOL_NAMES)
     assert info.name == "research"
     assert capabilities.tools is not None and capabilities.resources is None and capabilities.prompts is None
     for tool in listed.tools:
@@ -92,6 +92,31 @@ def test_the_server_offers_exactly_the_finders_seven_tools(inst):
     assert by_name["report_nothing_found"].input_schema["required"] == ["summary", "reasons", "tried"]
     for name in ("explore", "chart", "test_signal"):                              # one short example of the code's shape
         assert f"def {'signal' if name == 'test_signal' else name}(data):" in by_name[name].description
+    end_run(inst, run_id)
+
+
+def test_the_server_offers_exactly_the_developers_tools(inst):
+    run_id = start_run(inst, open_storage(inst), "developer", "disguised")["id"]
+
+    async def work(client):
+        return await client.list_tools()
+
+    listed = with_client(inst, run_id, work)
+    assert [t.name for t in listed.tools] == list(ROLE_TOOLS["developer"]) == [
+        "list_universe", "search_ledger", "explore", "chart", "check_constraints", "run_research_backtest",
+        "submit_strategy", "decline"]
+    by_name = {t.name: t for t in listed.tools}
+    for tool in listed.tools:
+        schema = tool.input_schema
+        assert schema["type"] == "object" and schema["additionalProperties"] is False
+        assert len(tool.description) > 200 and "trial" in tool.description
+        assert not {"run", "run_id", "role", "store", "instance", "path"} & set(schema["properties"])
+    assert "`account`" in by_name["list_universe"].description and "outcome menu" not in by_name["list_universe"].description
+    assert by_name["run_research_backtest"].input_schema["required"] == ["code"]
+    assert by_name["submit_strategy"].input_schema["required"] == ["code", "title", "description", "rationale"]
+    assert by_name["decline"].input_schema["required"] == ["signal_ids", "reasons", "tried"]
+    for name in ("check_constraints", "run_research_backtest"):
+        assert "decide(data, state, params)" in by_name[name].description
     end_run(inst, run_id)
 
 
@@ -113,7 +138,10 @@ VALID = {
     "test_signal": {"code": SPREAD, "outcome": PAIR_OUTCOME},
     "register_signal": {"trial_id": "t", "title": "t", "predicts": "p", "reason": "r"},
     "report_nothing_found": {"summary": "s", "reasons": "r", "tried": "t"},
+    "submit_strategy": {"code": "x", "title": "t", "description": "d", "rationale": "r"},
+    "decline": {"signal_ids": ["sig-0001"], "reasons": "r", "tried": "t"},
 }
+DEVELOPER_ONLY = ("submit_strategy", "decline")
 LIMITED = [(name, field, spec["maxLength"]) for name in sorted(TOOL_SPECS)
            for field, spec in TOOL_SPECS[name]["schema"]["properties"].items() if "maxLength" in spec]
 
@@ -123,13 +151,16 @@ def test_every_text_field_of_the_closing_tools_states_a_limit():
         ("search_ledger", "query"), ("chart", "title"), ("test_signal", "note"),
         ("register_signal", "trial_id"), ("register_signal", "title"), ("register_signal", "predicts"),
         ("register_signal", "reason"), ("register_signal", "notes"),
-        ("report_nothing_found", "summary"), ("report_nothing_found", "reasons"), ("report_nothing_found", "tried")}
+        ("report_nothing_found", "summary"), ("report_nothing_found", "reasons"), ("report_nothing_found", "tried"),
+        ("search_ledger", "id"), ("submit_strategy", "title"), ("submit_strategy", "description"),
+        ("submit_strategy", "rationale"), ("decline", "reasons"), ("decline", "tried")}
 
 
 @pytest.mark.parametrize("name, field, limit", LIMITED, ids=lambda v: str(v))
 def test_the_text_limits_in_the_schemas_are_the_engines(inst, name, field, limit):
     """The schema tells the agent the limit; the engine enforces it. This keeps the two equal."""
-    run_id = new_run(inst)
+    run_id = (start_run(inst, open_storage(inst), "developer", "disguised")["id"] if name in DEVELOPER_ONLY
+              else new_run(inst))
     doc = tools.call_tool(inst, run_id, name, dict(VALID[name], **{field: "x" * (limit + 1)}))
     assert doc["status"] == "rejected" and doc["rejection"]["check"] == "input"
     assert doc["rejection"]["message"] == f"{field} is longer than {limit} characters"
@@ -202,7 +233,7 @@ def test_every_tool_answers_and_no_reply_says_where_the_agent_is(tmp_path):
             "trial_id": tested["trial_id"], "title": "Stretched ratio of AAA to BBB",
             "predicts": "relative return of AAA against BBB over 5 bars", "reason": "the two share one path",
             "notes": f"found while working in {secret_path} of the-instance-name"})
-        ledger, _ = await do("search_ledger", {"query": "ratio"})
+        ledger, _ = await do("search_ledger", {"id": registered["result"]["signal_id"]})
         # the ways a call can go wrong
         await do("explore", {"code": "def explore(data):\n    raise ValueError('went wrong on purpose')\n"})
         await do("explore", {"code": "import os\ndef explore(data):\n    return {'cwd': os.getcwd()}\n"})
@@ -229,7 +260,7 @@ def test_every_tool_answers_and_no_reply_says_where_the_agent_is(tmp_path):
     assert image.mime_type == "image/png" and base64.b64decode(image.data)[:8] == b"\x89PNG\r\n\x1a\n"
     assert tested["status"] == "ok" and tested["trials"] == 1 and tested["result"]["measurements"]["rank_correlation"] > 0.05
     assert registered["status"] == "ok" and registered["result"]["status"] == "registered"
-    assert [s["signal_id"] for s in ledger["result"]["signals"]] == [registered["result"]["signal_id"]]
+    assert ledger["result"]["item"]["signal_id"] == registered["result"]["signal_id"]
     assert closed["status"] == "ok" and closed["result"]["assignment"] == "closed"
     statuses = [(name, doc["status"], (doc.get("rejection") or doc.get("error") or {}).get("check")
                  or (doc.get("error") or {}).get("type")) for name, doc, _ in replies[8:]]
@@ -258,7 +289,7 @@ def test_every_tool_answers_and_no_reply_says_where_the_agent_is(tmp_path):
             text = block.text if block.type == "text" else ""
             for word in forbidden:
                 assert word not in text, f"{name}: the reply contains {word!r}"
-    notes = ledger["result"]["signals"][0]["notes"]
+    notes = ledger["result"]["item"]["notes"]
     assert notes == "found while working in [hidden] of [hidden]"
 
     # and the engine's own log is whole: every call, budget or not, is in it

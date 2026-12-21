@@ -9,14 +9,11 @@ Nothing here is reachable by an agent except the tool server's replies.
 """
 from __future__ import annotations
 
-from ..tools import TOOL_NAMES
+from ..tools import ROLE_TOOLS
 
 SERVER_NAME = "research"           # the MCP server's name, so tools reach the agent as mcp__research__<tool>
 
-# The tools each role is offered. A later role adds a line here.
-ROLE_TOOLS: dict[str, tuple[str, ...]] = {
-    "finder": tuple(TOOL_NAMES),
-}
+# ROLE_TOOLS (engine/tools): the tools each role is offered
 
 
 class AgentError(Exception):

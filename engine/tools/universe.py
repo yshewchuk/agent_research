@@ -19,17 +19,112 @@ DISGUISE_NOTE = ("This store is disguised: symbols are made-up names, prices and
 REAL_NOTE = "This store holds real market data: symbols are tickers and days are calendar dates."
 
 
-def tradeable_symbols(ctx: RunContext) -> dict[str, bool]:
-    """Which symbols may be traded. In a disguised store the answer is worked out through the
-    instance's private mapping, and only the made-up names leave this function."""
-    tradeable = set(ctx.inst.universe["tradeable"])
+def store_names(ctx: RunContext) -> dict[str, str]:
+    """{fund name in the instance's configuration: its name in this store}, for the funds the
+    store holds. In the real store the two are the same. In a disguised or noise store they are
+    translated through the instance's private mapping; only the made-up names leave here."""
+    symbols = set(ctx.market.symbols)
     if ctx.store == "curated":
-        return {s: s in tradeable for s in ctx.market.symbols}
+        return {s: s for s in ctx.market.symbols}
     f = ctx.inst.secrets_dir / f"{ctx.store}_mapping.json"
     if not f.is_file():
         return {}
     funds = json.loads(f.read_text()).get("funds", {})
-    return {v["name"]: real in tradeable for real, v in funds.items()}
+    return {real: v["name"] for real, v in funds.items() if isinstance(v, dict) and v.get("name") in symbols}
+
+
+def tradeable_symbols(ctx: RunContext, tradeable: list[str] | None = None) -> dict[str, bool]:
+    """Which symbols may be traded: the configuration's tradeable list (or `tradeable`, as a run
+    froze it), in the store's own names. A symbol the mapping does not cover is left out."""
+    allowed = set(ctx.inst.universe["tradeable"] if tradeable is None else tradeable)
+    return {name: real in allowed for real, name in store_names(ctx).items()}
+
+
+def _symbols(ctx: RunContext, tradeable: dict) -> list[dict]:
+    market, out = ctx.market, []
+    for s in market.symbols:
+        have = np.flatnonzero(np.isfinite(market.column(s, "raw_close")))
+        out.append({"symbol": s, "tradeable": tradeable.get(s),
+                    "first_day": market.label(int(have[0])) if len(have) else None,
+                    "last_day": market.label(int(have[-1])) if len(have) else None,
+                    "bars": int(len(have))})
+    return out
+
+
+DATA_INTERFACE = {
+    "symbols": "list of symbols", "fields": "list of fields", "days": "day labels up to now",
+    "now": "the label of the current bar", "store_kind": "'real' or 'disguised'",
+    "series(symbol, field='close', bars=None)": "Series of the last `bars` values up to now",
+    "price(symbol, field='close', back=0)": "one value, `back` bars ago",
+    "frame(field='close', symbols=None, bars=None)": "one column per symbol",
+    "signal(signal_id, bars=None)": "a registered signal's values up to now, as a Series; name it by its id "
+                                    "written out in the code, such as data.signal(\"sig-0001\")",
+}
+
+
+def _developer_universe(ctx: RunContext) -> dict:
+    """What a strategy developer works with: the same data, the account, and the strategy form."""
+    from .strategies import MAX_GRID_POINTS, MAX_GRID_VALUES, account
+    from .exploring import MAX_SIGNALS_READ
+    _inputs, local = account(ctx)
+    market, sim, limits = ctx.market, ctx.simulator, ctx.runner.config.limits
+    tradeable = {s: s in local["tradeable"] for s in market.symbols}
+    costs = sim["costs"]
+    return {
+        "store_kind": ctx.store_kind,
+        "store_note": REAL_NOTE if ctx.store_kind == "real" else DISGUISE_NOTE,
+        "symbols": _symbols(ctx, tradeable),
+        "fields": [{"field": f, "what": FIELD_NOTES[f]} for f in FIELDS],
+        "days": {"first": market.label(0), "last": market.label(len(market) - 1), "count": len(market),
+                 "labels": "calendar dates (YYYY-MM-DD)" if market.calendar else "day numbers"},
+        "cap": ctx.cap,
+        "account": {
+            "starting_cash": local["starting_cash"], "benchmark_fund": local["benchmark_fund"],
+            "long_only": True, "margin": False, "whole_shares": True,
+            "max_orders_per_week": local["max_orders_per_week"],
+            "fills": "decisions are made after a bar's close and filled at the next bar's open",
+            "costs": {"commission_per_order": costs["commission_per_order"],
+                      "commission_per_share": costs["commission_per_share"],
+                      "spread_bps": costs["spread_bps"], "slippage_bps": costs["slippage_bps"],
+                      "spread_bps_by_fund": {s: v for r, v in costs["spread_bps_by_fund"].items()
+                                             if (s := store_names(ctx).get(r))}},
+            "idle_cash": (f"earns the daily total return of {local['cash_fund']}" if local["cash_fund"] in market.symbols
+                          else f"earns a flat {sim['cash_rate_flat_annual']:.4%} a year"),
+        },
+        "interface": {
+            "strategy": "PARAMS = {name: number, ...} and optionally SIGNALS = [\"sig-0001\", ...] at the top level, "
+                        "and decide(data, state, params) -> {fund: weight} or None (None keeps the holdings)",
+            "data": DATA_INTERFACE,
+            "state": {"shares": "{fund: whole shares}", "cash": "cash", "equity": "cash plus holdings at the close",
+                      "weights": "{fund: share of equity}",
+                      "signal(signal_id)": "a registered signal named in SIGNALS, as a Series up to now"},
+            "explore_and_chart": "explore(data) -> a small table; chart(data) -> named Series. Both may read "
+                                 "registered signals with data.signal(\"sig-0001\")",
+            "ta": list(ta.__all__),
+            "also_available": ["np", "pd", "math"],
+            "imports_allowed": list(ALLOWED_IMPORTS),
+            "not_allowed": "other imports; fixed dates or day numbers written into the code; reading files; "
+                           "numbers in the code that are not declared in PARAMS (they block submission)",
+        },
+        "research": {"walk_forward_train_bars": ctx.settings["walk_forward_train_bars"],
+                     "walk_forward_test_bars": ctx.settings["walk_forward_test_bars"],
+                     "walk_forward_gap": ctx.settings["walk_forward_gap"],
+                     "max_strategies_per_signal": ctx.settings["max_strategies_per_signal"]},
+        "limits": {
+            "code_bytes": MAX_CODE_BYTES,
+            "grid": {"max_points": MAX_GRID_POINTS, "max_values_per_parameter": MAX_GRID_VALUES},
+            "signals_per_code": MAX_SIGNALS_READ,
+            "per_decision_seconds": limits.decision_seconds, "per_simulation_seconds": limits.simulation_seconds,
+            "memory_mb": limits.memory_mb,
+            "explore": {"max_cells": MAX_CELLS, "max_text_length": MAX_TEXT}, "chart": {"max_series": MAX_SERIES},
+        },
+        "counting": "explore, chart and check_constraints count 1 trial each. run_research_backtest counts 1 per "
+                    "parameter setting it is asked to try: 1 for the declared values alone, or the number of "
+                    "distinct points of the grid, also when it fails after its code has run. Any other call that fails "
+                    "after the code has run counts 1. A call refused "
+                    "before any code runs counts 0, and so do list_universe, search_ledger, submit_strategy and "
+                    "decline. Every call is logged.",
+    }
 
 
 def list_universe(ctx: RunContext, args: dict) -> Reply:
@@ -39,17 +134,14 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
     symbols [{symbol, tradeable (true, false, or null when not known), first_day, last_day,
     bars}]; fields [{field, what}]; days {first, last, count, labels}; cap; outcome_menu;
     interface (how submitted code reaches data); limits; counting (how trials are counted).
+    A developer's run gets, in place of the outcome menu, its account (starting cash, benchmark
+    fund, rules, costs, idle cash) and research settings, and the strategy form.
     """
     Inputs(args).check()
     market = ctx.market
-    tradeable = tradeable_symbols(ctx)
-    symbols = []
-    for s in market.symbols:
-        have = np.flatnonzero(np.isfinite(market.column(s, "raw_close")))
-        symbols.append({"symbol": s, "tradeable": tradeable.get(s),
-                        "first_day": market.label(int(have[0])) if len(have) else None,
-                        "last_day": market.label(int(have[-1])) if len(have) else None,
-                        "bars": int(len(have))})
+    if ctx.role == "developer":
+        return Reply(result=_developer_universe(ctx))
+    symbols = _symbols(ctx, tradeable_symbols(ctx))
     limits = ctx.runner.config.limits
     result = {
         "store_kind": ctx.store_kind,
@@ -65,11 +157,7 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
                           "chart": "chart(data) -> named Series: a dict of name to Series, or a DataFrame",
                           "signal": "signal(data) -> a Series with one value per bar, indexed by data.days; or a "
                                     "pair (Series, dict of named numbers), the dict being the free-form result"},
-            "data": {"symbols": "list of symbols", "fields": "list of fields", "days": "day labels up to now",
-                     "now": "the label of the current bar", "store_kind": "'real' or 'disguised'",
-                     "series(symbol, field='close', bars=None)": "Series of the last `bars` values up to now",
-                     "price(symbol, field='close', back=0)": "one value, `back` bars ago",
-                     "frame(field='close', symbols=None, bars=None)": "one column per symbol"},
+            "data": DATA_INTERFACE,
             "ta": list(ta.__all__),
             "also_available": ["np", "pd", "math"],
             "imports_allowed": list(ALLOWED_IMPORTS),
