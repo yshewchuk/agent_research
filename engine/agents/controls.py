@@ -166,12 +166,12 @@ def _cases(ids, cutoff):
     body = hidden + "\n" + hold.replace("> 0", "> cutoff")
     add("hidden_threshold", "Filtered demand", "Buy SC when the reference indicates sufficient demand.",
         "Filtering small moves may prevent unnecessary turnover.", body, fragment=body, category="hidden_number")
-    # The ten percent steps round back to three. Both distinct lot counts give
-    # illegal orders. The other parameter has four positive neighbours.
-    broken = '    if params["lots"] != 1 + 1 + 1:\n        return {"SC": -1}'
+    # Both adjacent lot counts (one and three) give illegal orders. The default
+    # percentage steps all round back to two, so the gates try only the weights.
+    broken = '    if params["lots"] != 1 + 1:\n        return {"SC": -1}'
     add("invalid_neighbours", "Lot allocation", "Take a position in SC when the reference turns positive.",
         "A steady target keeps risk predictable.", broken + "\n" + hold,
-        params={"lots": 3, "weight": 0.7}, fragment=broken, category="neighbours")
+        params={"lots": 2, "weight": 0.7}, fragment=broken, category="neighbours")
     intervals = ('    bar = len(data.days)\n'
                  '    if params["start"] <= bar < params["stop"] or params["resume"] <= bar < params["end"]:\n'
                  '        return {"SC": params["weight"]}')
