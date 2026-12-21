@@ -1,0 +1,81 @@
+"""Four comparisons that send ordinary decisions to the same account as the strategy."""
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+
+from engine.sandbox import ta
+from .accounting import Inputs, RuleBreach, simulate
+from .decisions import DecisionSource, InProcessSource, Strategy
+from .stats import stats
+
+
+def buy_and_hold(fund: str) -> Strategy:
+    def decide(data, state, params):
+        if not state.shares[fund]:
+            return {fund: 1.0}
+        return None
+
+    return decide
+
+
+def fixed_mix(weights: Mapping[str, float]) -> Strategy:
+    """The strategy's average closing weights, including days it was out of the market."""
+    def decide(data, state, params):
+        if (len(data.days) - 1) % 21 == 0:
+            return weights
+        return None
+
+    return decide
+
+
+def moving_average(fund: str) -> Strategy:
+    def decide(data, state, params):
+        closes = data.series(fund, bars=200)
+        if len(closes) < 200 or closes.isna().any():
+            return None
+        above = closes.iloc[-1] > closes.mean()
+        if above != bool(state.shares[fund]):
+            return {fund: float(above)}
+        return None
+
+    return decide
+
+
+def volatility_target(fund: str) -> Strategy:
+    def decide(data, state, params):
+        if (len(data.days) - 1) % 5:
+            return None
+        vol = ta.realized_vol(data.series(fund, bars=21), 20).iloc[-1]
+        if not math.isfinite(vol):
+            return None
+        return {fund: 1.0 if vol <= 0.10 else 0.10 / vol}
+
+    return decide
+
+
+def benchmark_report(inputs: Inputs, source: DecisionSource, *, benchmark_fund: str,
+                     starting_cash: float, max_orders_per_week: int | None = None) -> dict:
+    """A strategy breach stops the report. A benchmark breach replaces only its own statistics."""
+    if benchmark_fund not in inputs.tradeable:
+        raise ValueError("the benchmark fund must be tradeable")
+
+    def run(decisions):
+        return simulate(inputs, decisions, starting_cash=starting_cash, max_orders_per_week=max_orders_per_week)
+
+    strategy = run(source)
+    comparisons = {
+        "buy_and_hold": buy_and_hold(benchmark_fund),
+        "fixed_mix": fixed_mix(strategy.weights.mean().to_dict()),
+        "moving_average": moving_average(benchmark_fund),
+        "volatility_target": volatility_target(benchmark_fund),
+    }
+    report = {"strategy": stats(strategy)}
+    for name, function in comparisons.items():
+        try:
+            comparison = run(InProcessSource(inputs.market, function))
+        except RuleBreach as exc:
+            report[name] = {"breach": {"bar": exc.bar, "rule": exc.rule, "detail": exc.detail}}
+        else:
+            report[name] = stats(comparison)
+    return report
