@@ -22,5 +22,6 @@ jobs:
           git checkout -q "${GITHUB_SHA}"
       - uses: astral-sh/setup-uv@v5
       - run: uv sync
-      - run: uv run pytest
+      # in parallel, four workers (pytest-xdist; see addopts in pyproject.toml); list the slowest tests
+      - run: uv run pytest --durations=15
       - run: uv run research check-repo

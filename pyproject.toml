@@ -35,7 +35,10 @@ packages = ["engine"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q -rs"
+# In parallel by default (pytest-xdist): four workers, each test file kept whole on one worker so a
+# module-scoped fixture is built once, and files handed out in collection order (files marked
+# `heavy` first; see tests/conftest.py). `-n 0` runs serially in one process; `-n N` sets the count.
+addopts = "-q -rs -n 4 --dist loadfile --no-loadscope-reorder"
 markers = [
     "heavy: a test file that takes minutes in all; it is started first, so a parallel run does not wait on it at the end",
 ]
