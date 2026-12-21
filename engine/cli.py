@@ -311,17 +311,34 @@ def cmd_run_list(args) -> int:
     return 0
 
 
+def read_tool_input(args):
+    """The tool's input from --json, --input FILE or standard input, parsed. Anything that keeps
+    it from being read is a ToolError: one line on stderr and exit status 2, never a traceback."""
+    if args.input == "-":
+        where = "standard input"
+        try:
+            text = sys.stdin.read()
+        except (OSError, UnicodeDecodeError) as e:
+            raise ToolError(f"cannot read the tool's input from standard input: {e}") from None
+    elif args.input:
+        where = f"the input file {args.input}"
+        try:
+            text = Path(args.input).read_text(encoding="utf-8")
+        except OSError as e:
+            raise ToolError(f"cannot read the input file {args.input}: {e.strerror or e}") from None
+        except UnicodeDecodeError:
+            raise ToolError(f"cannot read the input file {args.input}: it is not UTF-8 text") from None
+    else:
+        where, text = "--json", args.json_text if args.json_text is not None else "{}"
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError) as e:
+        raise ToolError(f"the tool's input in {where} is not valid JSON: {e}"[:300]) from None
+
+
 def cmd_tool(args) -> int:
     inst = resolve_instance(args.instance)
-    if args.input:
-        text = sys.stdin.read() if args.input == "-" else Path(args.input).read_text()
-    else:
-        text = args.json_text if args.json_text is not None else "{}"
-    try:
-        tool_input = json.loads(text)
-    except ValueError as e:
-        raise ToolError(f"the tool's input is not valid JSON: {e}") from None
-    doc = call_tool(inst, args.run, args.name, tool_input)
+    doc = call_tool(inst, args.run, args.name, read_tool_input(args))
     print(json.dumps(doc, indent=2))
     return 0 if doc["status"] == "ok" else 1
 

@@ -111,9 +111,14 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
     assignment = None
     if assignment_file is not None:
         f = Path(assignment_file)
-        if not f.is_file() or f.stat().st_size > MAX_ASSIGNMENT_BYTES:
-            raise RunError(f"assignment file {f} is missing or larger than {MAX_ASSIGNMENT_BYTES} bytes")
-        text = f.read_text()
+        try:
+            if not f.is_file() or f.stat().st_size > MAX_ASSIGNMENT_BYTES:
+                raise RunError(f"assignment file {f} is missing or larger than {MAX_ASSIGNMENT_BYTES} bytes")
+            text = f.read_text(encoding="utf-8")
+        except OSError as e:
+            raise RunError(f"cannot read the assignment file {f}: {e.strerror or e}") from None
+        except UnicodeDecodeError:
+            raise RunError(f"cannot read the assignment file {f}: it is not UTF-8 text") from None
         assignment = {"file": f.name, "sha256": hashlib.sha256(text.encode()).hexdigest(), "text": text}
     ledger = Ledger(inst.ledger_dir)
     # the real store may hold more funds than this instance works with (those downloaded for the
