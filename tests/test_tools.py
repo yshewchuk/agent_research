@@ -13,6 +13,7 @@ import subprocess
 from datetime import date
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from engine import tools
@@ -583,6 +584,9 @@ def real(tmp_path_factory) -> Instance:
     bars, splits, dividends, days = _frames(calendar=True)
     bars["ticker"] = bars["ticker"].map({"AAA": "SPY", "BBB": "BIL"})
     dividends["ticker"] = "SPY"
+    # a fund downloaded for the calibration stores, which is not in this instance's universe
+    extra = bars[bars["ticker"] == "BIL"].assign(ticker="GLD")
+    bars = pd.concat([bars, extra], ignore_index=True)
     write_store(inst, "curated", bars, splits, dividends, cap=days[CAPPED - 1])
     set_config(inst, "research", bootstrap_samples=50)
     return inst
@@ -605,7 +609,9 @@ def test_search_ledger_hides_measurements_of_work_seen_through_a_later_date(real
     assert universe["store_kind"] == "real" and universe["cap"] == late.isoformat()
     assert universe["days"] == {"first": days[0].isoformat(), "last": late.isoformat(), "count": CAPPED,
                                 "labels": "calendar dates (YYYY-MM-DD)"}
+    # only the instance's own universe: the store's third fund (GLD) is not offered
     assert [(s["symbol"], s["tradeable"]) for s in universe["symbols"]] == [("BIL", False), ("SPY", True)]
+    assert Ledger(real.ledger_dir).read_run(late_run)["rows"]["bars_daily"] == 2 * CAPPED
     trial = tools.test_signal(real, late_run, {"code": code, "outcome": outcome})
     assert trial["status"] == "ok", trial
     assert trial["result"]["measurements"]["stability"]["period"] == "calendar year"

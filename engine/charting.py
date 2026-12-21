@@ -45,9 +45,15 @@ def prepare(series: list[tuple[str, np.ndarray]], rebase: bool, log: bool) -> li
             v[~(v > 0)] = np.nan
         if rebase:
             v = _rebased(v, positive_only=log)
+        name = _plain(name) or "series"
         seen[name] = seen.get(name, 0) + 1
         out.append((name if seen[name] == 1 else f"{name} ({seen[name]})", v))
     return out
+
+
+def _plain(text) -> str:
+    """A label as one line of printable text (names and titles come from callers)."""
+    return " ".join("".join(ch if ch.isprintable() else " " for ch in str(text)).split())
 
 
 def _tick_text(top: float):
@@ -126,7 +132,7 @@ def _end_labels(fig, ax, ends: list[tuple[float, str, str]]) -> None:
         value, name, colour = ends[i]
         true_y = to_px((0, value))[1]
         x_fig, y_fig = from_px((box.x1 + 20, ys[rank]))
-        fig.text(x_fig, y_fig, name, color=INK, fontsize=9, va="center", ha="left")
+        fig.text(x_fig, y_fig, name, color=INK, fontsize=9, va="center", ha="left", parse_math=False)
         kx, ky = from_px((box.x1 + 7, ys[rank]))
         k2x, _ = from_px((box.x1 + 17, ys[rank]))
         fig.add_artist(_line(fig, [kx, k2x], [ky, ky], colour, 2 * PX))       # a short key in the line's colour
@@ -209,7 +215,8 @@ def render_chart(path: str | Path, keys: np.ndarray, calendar: bool, series: lis
         _style_axis(ax_ratio, calendar)
         ax_ratio.plot(x, r, color=INK_SECONDARY, linewidth=2 * PX, solid_joinstyle="round", zorder=3)
         _value_axis(ax_ratio, [r], log=False, bins=4)
-        ax_ratio.set_title(f"ratio: {drawn[a][0]} / {drawn[b][0]}", loc="left", color=INK_SECONDARY, fontsize=9, pad=4)
+        ax_ratio.set_title(f"ratio: {drawn[a][0]} / {drawn[b][0]}", loc="left", color=INK_SECONDARY, fontsize=9, pad=4,
+                           parse_math=False)
         ax.tick_params(axis="x", labelbottom=False, length=0)
     if calendar:
         locator = mdates.AutoDateLocator(minticks=4, maxticks=9)
@@ -220,9 +227,10 @@ def render_chart(path: str | Path, keys: np.ndarray, calendar: bool, series: lis
         bottom.xaxis.set_major_formatter(ScalarFormatter(useOffset=False))
         bottom.set_xlabel("day number", color=INK_SECONDARY, fontsize=9)
 
-    heading = title or (drawn[0][0] if len(drawn) == 1 else "")
+    heading = _plain(title) if title else (drawn[0][0] if len(drawn) == 1 else "")
     if heading:
-        fig.text(0.075, 0.955, heading, color=INK, fontsize=12, fontweight="bold", ha="left", va="center")
+        fig.text(0.075, 0.955, heading, color=INK, fontsize=12, fontweight="bold", ha="left", va="center",
+                 parse_math=False)
     _end_labels(fig, ax, ends)
 
     path = Path(path)

@@ -1,9 +1,10 @@
 """Runs: one assignment for one role, with one capped working copy that lives as long as the run.
 
 `start_run` writes the run record and materialises the working copy (bars, splits and
-dividends, with the cap applied). The cap is not chosen by the caller: for the real store it
-is `cap_date` in config/data.yaml, and for a disguised or noise store it is `cap_day` in the
-store's own `store.json`. `end_run` deletes the working copy and closes the record.
+dividends, with the cap applied; for the real store, only the funds of the instance's own
+universe). The cap is not chosen by the caller: for the real store it is `cap_date` in
+config/data.yaml, and for a disguised or noise store it is `cap_day` in the store's own
+`store.json`. `end_run` deletes the working copy and closes the record.
 """
 from __future__ import annotations
 
@@ -106,7 +107,11 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
         text = f.read_text()
         assignment = {"file": f.name, "sha256": hashlib.sha256(text.encode()).hexdigest(), "text": text}
     ledger = Ledger(inst.ledger_dir)
-    wc = build_working_copy(storage, Cache(inst), cap, store, DEFAULT_DATASETS)
+    # the real store may hold more funds than this instance works with (those downloaded for the
+    # calibration stores); a run sees the instance's own universe. A disguised store was built
+    # from its instance's universe already, under made-up names.
+    tickers = inst.all_tickers if store == "curated" else None
+    wc = build_working_copy(storage, Cache(inst), cap, store, DEFAULT_DATASETS, tickers)
     try:
         if wc.rows.get("bars_daily", 0) == 0:
             raise RunError(f"the {store} store holds no bars up to its cap")

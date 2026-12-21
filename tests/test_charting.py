@@ -88,3 +88,14 @@ def test_a_single_flat_series_and_large_numbers_still_draw(tmp_path):
     for name in ("flat.png", "big.png", "short.png"):
         image = imread(tmp_path / name)
         assert near(image, SERIES_COLOURS[0]) > 20, name
+
+
+def test_names_and_titles_are_drawn_as_plain_text(tmp_path):
+    """Labels come from callers: markup that the drawing library would try to typeset (and
+    fail on), line breaks and control characters must not break the chart."""
+    series = [("$\\undefinedcommand{$", random_walk(N, 1, 50.0)), ("two\nlines\x07", random_walk(N, 2, 60.0))]
+    render_chart(tmp_path / "c.png", DAY_KEYS, False, series, ratio=(0, 1), title="$\\alsoundefined{$")
+    image = imread(tmp_path / "c.png")
+    assert near(image, SERIES_COLOURS[0]) > 300 and near(image, SERIES_COLOURS[1]) > 300
+    assert [n for n, _v in prepare(series, False, False)] == ["$\\undefinedcommand{$", "two lines"]
+    assert prepare([("\n", series[0][1])], False, False)[0][0] == "series"
