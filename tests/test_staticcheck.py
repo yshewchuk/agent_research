@@ -1,0 +1,124 @@
+"""The static check: syntax, the import allow-list and fixed dates."""
+import pytest
+
+from engine.staticcheck import ALLOWED_IMPORTS, check_code, looks_like_date, rejection_message
+
+SOUND = '''
+import numpy as np
+import pandas as pd
+import math, statistics, itertools, functools, collections
+from collections import deque
+from numpy import log
+
+def signal(data):
+    """Stretch of the ratio between two funds over the last 60 bars."""
+    ratio = data.series("AAA") / data.series("BBB")
+    z = ta.zscore(ratio, 60)
+    weekday = data.days.dayofweek if data.store_kind == "real" else None
+    return -z, {"mean": float(z.mean()), "width": 60, "pi": math.pi}
+'''
+DAYS = (41000, 43500)
+
+
+def rules(code, day_range=None):
+    return [(p.rule, p.line) for p in check_code(code, day_range)]
+
+
+def test_sound_code_passes_in_both_kinds_of_store():
+    assert check_code(SOUND) == [] and check_code(SOUND, DAYS) == []
+    assert ALLOWED_IMPORTS == ("numpy", "pandas", "math", "statistics", "itertools", "functools", "collections")
+
+
+def test_syntax_errors_name_the_line():
+    p = check_code("def signal(data):\n    return data.series('A') +\n")
+    assert [(x.rule, x.line) for x in p] == [("syntax", 2)] and "line 2" in p[0].message
+    assert rules("") == [("syntax", None)] and rules("   \n") == [("syntax", None)]
+
+
+@pytest.mark.parametrize("line", [
+    "import os", "import sys", "import socket", "import subprocess", "import os.path", "from os import path",
+    "import numpy, os", "from . import x", "from .mod import y", "import ctypes", "import pyarrow",
+    "import scipy.stats", "import datetime", "from datetime import date", "import pickle", "import importlib",
+])
+def test_imports_outside_the_allow_list_are_rejected(line):
+    code = f"x = 1\n{line}\ndef signal(data):\n    return data.series('A')\n"
+    found = rules(code)
+    assert ("import", 2) in found, found
+    assert "line 2" in rejection_message(check_code(code)) and "not allowed" in rejection_message(check_code(code))
+
+
+@pytest.mark.parametrize("line", [
+    "m = __import__('os')", "eval('1+1')", "exec('x = 1')", "f = open('/etc/passwd')", "g = globals()",
+    "o = pd.io.common.os", "b = ().__class__.__bases__", "c = data._m", "h = getattr(data, 'x')",
+    "compile('1', 'f', 'eval')", "v = __builtins__",
+])
+def test_ways_round_the_import_check_are_rejected(line):
+    found = rules(f"def signal(data):\n    {line}\n    return data.series('A')\n")
+    assert ("restricted", 2) in found or line.startswith("o = "), found
+    if line.startswith("o = "):
+        assert found == []           # reaching os through pandas is not caught here; the sandbox stops it
+
+
+@pytest.mark.parametrize("text", [
+    "2020-03-15", "2020/03/15", "2020.3.15", "15/03/2020", "03/15/2020", "2020-03", "2020/3", "03/2020",
+    "20200315", "202003", "2020", "1999", "2020s", "March 2020", "mar 2020", "Mar. 15, 2020", "15 March 2020",
+    "2020 March", "2020-Mar", "2020Q1", "2020-Q4", "Q1 2020", "2008H2", "during the 2020-03 crash",
+    "after 2008-09-15 only", "data.loc['2021-12']",
+])
+def test_strings_that_name_dates_or_periods_are_recognised(text):
+    assert looks_like_date(text), text
+    assert ("fixed_date", 2) in rules(f"def signal(data):\n    x = {text!r}\n    return data.series('A')\n")
+
+
+@pytest.mark.parametrize("text", [
+    "close", "raw_close", "AAA", "QWERTY", "20", "252", "0.05", "ratio 1.5", "5-20 bars", "window=60", "3/4",
+    "12/20", "top 2000 names", "v1.2.3", "mean", "may", "march", "decision", "100-200", "%Y", "1e-9", "20201",
+    "120200315", "q1", "h2", "",
+])
+def test_ordinary_strings_are_not_taken_for_dates(text):
+    assert not looks_like_date(text), text
+
+
+@pytest.mark.parametrize("line", [
+    "d = date(2020, 3, 15)", "d = datetime(2020, 3, 15)", "d = datetime.datetime(2020, 3, 15)",
+    "d = pd.Timestamp(2020, 3, 15)", "d = pd.Timestamp(year=2020, month=3, day=1)", "d = pd.to_datetime(1584230400)",
+    "d = pd.Timestamp(1584230400, unit='s')", "d = np.datetime64(18336, 'D')", "d = pd.Period(year=2020, freq='Y')",
+    "r = pd.date_range(periods=5, freq='D', start=0)", "d = date.fromordinal(737500)",
+])
+def test_date_constructors_called_with_constants_are_rejected(line):
+    assert ("fixed_date", 2) in rules(f"def signal(data):\n    {line}\n    return data.series('A')\n"), line
+
+
+@pytest.mark.parametrize("line", [
+    "m = s[s.index.year == 2020]", "m = s[2020 <= s.index.year]", "m = s[s.index.year > 2 * 1009]",
+    "m = s[(s.index.year - 2000) >= 20]", "m = s[s.index.year.isin([2008, 2020])]", "m = data.now.year != 2022",
+    "m = s[s.index.year == '2020']",
+])
+def test_year_compared_with_a_constant_is_rejected(line):
+    assert ("fixed_date", 3) in rules(f"def signal(data):\n    s = data.series('A')\n    {line}\n    return s\n"), line
+
+
+def test_year_used_without_a_constant_is_allowed():
+    code = ("def signal(data):\n    s = data.series('A')\n    y = s.index.year\n"
+            "    first = y == y.min()\n    return s.groupby(y).cumsum() * (y != y.shift(1) if False else 1)\n")
+    assert check_code(code) == []
+
+
+def test_day_numbers_inside_the_stores_range_are_rejected_only_in_a_day_number_store():
+    code = "def signal(data):\n    s = data.series('A')\n    s = s[s.index > 42000]\n    return ta.sma(s, 250) * 40999 + 43501.0\n"
+    assert check_code(code) == []                              # a calendar store has no such range
+    found = check_code(code, DAYS)
+    assert [(p.rule, p.line) for p in found] == [("fixed_date", 3)]
+    assert "42000" in found[0].message and "day numbers" in found[0].message
+    for literal in ("41000", "43500", "42000.0", "-42000", "4.2e4"):
+        assert rules(f"x = {literal}\n", DAYS) == [("fixed_date", 1)], literal
+    for literal in ("40999", "43501", "42000.5", "True", "1e400", "42000j"):
+        assert rules(f"x = {literal}\n", DAYS) == [], literal
+
+
+def test_several_problems_are_all_reported_in_line_order():
+    code = "import os\nx = '2020-01-01'\ndef signal(data):\n    return eval('1')\n"
+    found = check_code(code)
+    assert [(p.rule, p.line) for p in found] == [("import", 1), ("fixed_date", 2), ("restricted", 4)]
+    msg = rejection_message(found)
+    assert msg.startswith("rejected by the static check: line 1:") and "line 2" in msg and "line 4" in msg
