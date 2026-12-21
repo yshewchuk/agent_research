@@ -1,0 +1,157 @@
+"""The standard measurements against hand calculations."""
+import math
+
+import numpy as np
+import pytest
+
+from engine import measure
+from engine.measure import bootstrap_range, measure_signal, partial_spearman, quintile, rank, spearman
+from tests import handcalc
+from tests.synth import day_labels
+
+NAN, INF = float("nan"), float("inf")
+
+
+def test_ranks_share_the_mean_rank_among_ties():
+    assert rank(np.array([10.0, 20.0, 20.0, 30.0])).tolist() == [1.0, 2.5, 2.5, 4.0]
+    assert rank(np.array([5.0, 5.0, 5.0])).tolist() == [2.0, 2.0, 2.0]
+    assert rank(np.array([3.0, 1.0, 2.0])).tolist() == [3.0, 1.0, 2.0]
+    rng = np.random.default_rng(0)
+    v = rng.integers(0, 8, 40).astype(float)
+    assert rank(v).tolist() == handcalc.ranks(v.tolist())
+
+
+def test_rank_correlation_by_the_textbook_formula():
+    # no ties: rho = 1 - 6 sum(d^2) / (n (n^2 - 1)); here d = (-1, 1, -1, 1, 0), so 1 - 24 / 120
+    assert spearman(np.array([1.0, 2, 3, 4, 5]), np.array([2.0, 1, 4, 3, 5])) == pytest.approx(0.8)
+    assert spearman(np.array([1.0, 2, 3, 4]), np.array([8.0, 6, 4, 2])) == pytest.approx(-1.0)
+    assert spearman(np.array([1.0, 2, 3]), np.array([7.0, 7, 7])) is None       # a constant has no ranks to compare
+    assert spearman(np.array([1.0, 2]), np.array([1.0, 2])) is None             # too few pairs
+    rng = np.random.default_rng(1)
+    a, b = rng.integers(0, 6, 30).astype(float), rng.normal(size=30)
+    assert spearman(a, b) == pytest.approx(handcalc.rank_correlation(a.tolist(), b.tolist()), rel=1e-12)
+
+
+def test_quintiles_follow_the_rank_rule():
+    assert quintile(np.arange(10.0)).tolist() == [0, 0, 1, 1, 2, 2, 3, 3, 4, 4]
+    # 7 values: floor(5 (r - 1) / 7) for r = 1 .. 7 -> 0, 0, 1, 2, 2, 3, 4
+    assert quintile(np.array([70.0, 10, 20, 30, 40, 50, 60])).tolist() == [4, 0, 0, 1, 2, 2, 3]
+    # ties share a rank and so a quintile: ranks 1, 3, 3, 3, 5 of 5 -> 0, 2, 2, 2, 4
+    assert quintile(np.array([1.0, 2, 2, 2, 9])).tolist() == [0, 2, 2, 2, 4]
+
+
+def test_partial_rank_correlation_matches_the_first_order_formula():
+    rng = np.random.default_rng(2)
+    z = rng.normal(size=60)
+    x, y = z + rng.normal(size=60), z + rng.normal(size=60)
+    r_xy, r_xz, r_yz = (handcalc.rank_correlation(a.tolist(), b.tolist()) for a, b in ((x, y), (x, z), (y, z)))
+    assert partial_spearman(x, y, [z]) == pytest.approx(handcalc.partial(r_xy, r_xz, r_yz), rel=1e-10)
+    assert abs(partial_spearman(x, y, [z])) < abs(r_xy)        # most of the link ran through z
+    assert partial_spearman(z, y, [z]) is None                  # nothing left of x once z is removed
+
+
+def test_bootstrap_range_follows_the_documented_procedure():
+    rng = np.random.default_rng(3)
+    x = rng.normal(size=45)
+    y = 0.5 * x + rng.normal(size=45)
+    got = bootstrap_range(x, y, block=10, seed=77, samples=150)
+    want = handcalc.bootstrap(x.tolist(), y.tolist(), 10, 77, 150)
+    assert got == pytest.approx(want, rel=1e-10) and got[0] < spearman(x, y) < got[1]
+    assert bootstrap_range(x, y, block=10, seed=77, samples=150) == got            # seeded: the same every time
+    assert bootstrap_range(x, y, block=10, seed=78, samples=150) != got
+    assert bootstrap_range(x[:19], y[:19], block=10) is None                        # fewer than two blocks
+
+
+def series_with_gaps(n=64, seed=5):
+    rng = np.random.default_rng(seed)
+    signal = rng.normal(size=n)
+    outcome = 0.6 * signal + rng.normal(size=n)
+    baseline = 0.3 * outcome + rng.normal(size=n)
+    signal[:4] = NAN
+    signal[20] = INF
+    signal[21] = -INF
+    signal[30:33] = signal[29]            # ties
+    outcome[-3:] = NAN                    # no outcome at the end of the data
+    baseline[:6] = NAN
+    return signal, outcome, baseline
+
+
+@pytest.mark.parametrize("calendar", [True, False])
+def test_every_measurement_matches_the_hand_calculation(calendar):
+    signal, outcome, baseline = series_with_gaps()
+    labels = [str(d) for d in day_labels(64, True, start=__import__("datetime").date(2021, 11, 15))] if calendar \
+        else day_labels(64, False)
+    got = measure_signal(signal, outcome, baseline, labels, calendar, horizon=3, seed=11, samples=120)
+    want = handcalc.expected_measurements(signal, outcome, baseline, labels, calendar, 3, 11, 120)
+    handcalc.assert_same(got, want)
+    # and a few of the numbers written out
+    assert got["bars"] == 64 and got["usable_bars"] == 64 - 4 - 2 - 3 and got["independent_observations"] == 55 / 3
+    assert got["coverage"] == {"first_usable_bar": labels[4], "signal_missing": 4, "signal_non_finite": 2,
+                               "outcome_missing": 3}
+    assert got["baseline"]["usable_bars"] == 53 and sum(got["quintiles"]["counts"]) == 55
+    assert got["bootstrap"] == {"samples": 120, "block_length": 10}
+    if calendar:
+        assert [p["period"] for p in got["stability"]["periods"]] == ["2021", "2022"]
+        assert got["stability"]["periods_measured"] == 2
+    else:
+        assert [p["period"] for p in got["stability"]["periods"]] == ["block 1"]
+
+
+def test_blocks_of_250_bars_in_a_day_number_store():
+    rng = np.random.default_rng(8)
+    n = 520
+    signal = rng.normal(size=n)
+    outcome = np.where(np.arange(n) < 250, 1.0, -1.0) * signal + 0.1 * rng.normal(size=n)   # the link flips
+    got = measure_signal(signal, outcome, np.zeros(n), list(range(9000, 9000 + n)), False, horizon=1, samples=20)
+    periods = got["stability"]["periods"]
+    assert [(p["period"], p["usable_bars"]) for p in periods] == [("block 1", 250), ("block 2", 250), ("block 3", 20)]
+    assert periods[0]["rank_correlation"] > 0.9 and periods[1]["rank_correlation"] < -0.9
+    assert got["stability"]["periods_measured"] == 3
+    overall = got["rank_correlation"]
+    assert got["stability"]["periods_same_sign"] == sum(
+        1 for p in periods if math.copysign(1, p["rank_correlation"]) == math.copysign(1, overall))
+
+
+def test_comparison_with_registered_signals():
+    rng = np.random.default_rng(9)
+    n = 80
+    core = rng.normal(size=n)
+    signal = core + 0.2 * rng.normal(size=n)
+    outcome = core + rng.normal(size=n)
+    twin = core + 0.2 * rng.normal(size=n)          # nearly the same information, same outcome
+    mirror = -signal + 0.01 * rng.normal(size=n)    # the same signal upside down, other outcome
+    noise = rng.normal(size=n)
+    noise[:10] = NAN
+    registered = [{"signal_id": "sig-0001", "title": "twin", "values": twin, "same_outcome": True},
+                  {"signal_id": "sig-0002", "title": "mirror", "values": mirror, "same_outcome": False},
+                  {"signal_id": "sig-0003", "title": "noise", "values": noise, "same_outcome": True}]
+    got = measure_signal(signal, outcome, np.zeros(n), list(range(n)), False, 1, registered, samples=10)["registered"]
+    assert got["compared"] == 3 and got["same_outcome_signals"] == ["sig-0001", "sig-0003"]
+    assert got["most_similar"]["signal_id"] == "sig-0002"                  # by absolute value
+    assert got["most_similar"]["rank_correlation"] == pytest.approx(
+        handcalc.rank_correlation(signal.tolist(), mirror.tolist()), rel=1e-10)
+    assert got["most_similar"]["rank_correlation"] < -0.99
+    # partial correlation after removing both same-outcome signals, on the bars where all exist:
+    # residuals of the ranks after least squares on the two controls' ranks, done here with plain algebra
+    keep = slice(10, n)
+    rx, ry = handcalc.ranks(signal[keep].tolist()), handcalc.ranks(outcome[keep].tolist())
+    design = np.column_stack([np.ones(70), handcalc.ranks(twin[keep].tolist()), handcalc.ranks(noise[keep].tolist())])
+    hat = design @ np.linalg.inv(design.T @ design) @ design.T
+    ex, ey = np.array(rx) - hat @ np.array(rx), np.array(ry) - hat @ np.array(ry)
+    assert got["partial_rank_correlation"] == pytest.approx(handcalc.correlation(ex.tolist(), ey.tolist()), rel=1e-8)
+    none = measure_signal(signal, outcome, np.zeros(n), list(range(n)), False, 1, [], samples=10)["registered"]
+    assert none == {"compared": 0, "most_similar": None, "same_outcome_signals": [], "partial_rank_correlation": None}
+
+
+def test_degenerate_inputs_give_nulls_not_errors():
+    n = 30
+    empty = measure_signal(np.full(n, NAN), np.arange(n, dtype=float), np.zeros(n), list(range(n)), False, 5, samples=10)
+    assert empty["usable_bars"] == 0 and empty["rank_correlation"] is None and empty["rank_correlation_range_90"] is None
+    assert empty["coverage"]["first_usable_bar"] is None and empty["quintiles"]["top_minus_bottom"] is None
+    assert empty["turnover"] == {"rank_autocorrelation_lag1": None, "turnover": None, "quintile_change_share": None}
+    flat = measure_signal(np.ones(n), np.arange(n, dtype=float), np.zeros(n), list(range(n)), False, 5, samples=10)
+    assert flat["rank_correlation"] is None and flat["baseline"]["difference"] is None
+    assert flat["stability"]["periods_same_sign"] == 0
+    with pytest.raises(ValueError):
+        measure_signal(np.ones(3), np.ones(4), np.ones(3), [1, 2, 3], False, 1)
+    assert measure.BOOTSTRAP_SAMPLES == 1000 and measure.MIN_PERIOD_BARS == 10
