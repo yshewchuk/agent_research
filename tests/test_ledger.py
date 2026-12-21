@@ -134,3 +134,95 @@ def test_bad_identifiers_and_entries_are_refused(ledger):
         ledger.append_trial("run-a", trial(measurements={"x": float("nan")}))     # strict JSON only
     assert ledger.trials("run-a") == [] and ledger.commit_count() == 0
     assert not (ledger.path / "trials" / "run-a.jsonl").exists() and not (ledger.path / "code").exists()
+
+
+# ---------- a failed write leaves nothing behind ----------
+
+def files(ledger) -> list[str]:
+    return sorted(str(f.relative_to(ledger.path)) for f in ledger.path.rglob("*")
+                  if f.is_file() and ".git" not in f.relative_to(ledger.path).parts)
+
+
+def last_commit_files(ledger) -> list[str]:
+    return sorted(git(ledger, "show", "--name-only", "--format=", "HEAD").split())
+
+
+def test_a_write_that_fails_part_way_is_undone_before_the_lock_is_let_go(ledger, monkeypatch):
+    """write_signal makes a folder, a card, a code file and the index. If it fails after some of
+    that, none of it stays: the next write's commit holds the next write only."""
+    first = ledger.append_trial("run-a", trial(), code="x = 1\n")
+    before, commits = files(ledger), ledger.commit_count()
+    log_text = (ledger.path / "trials" / "run-a.jsonl").read_text()
+
+    def broken_index():
+        (ledger.path / "index.jsonl").write_text("half written")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ledger, "_write_index", broken_index)
+    with pytest.raises(OSError, match="disk full"):
+        ledger.write_signal({"title": "T", "status": "registered", "ancestry": [first["id"]]}, "y = 2\n")
+    assert files(ledger) == before and ledger.commit_count() == commits
+    assert not (ledger.path / "signals").exists() and git(ledger, "status", "--porcelain") == ""
+    monkeypatch.undo()
+
+    # the same when the body changed a file that is already in the ledger
+    def then_fail(code):
+        with open(ledger.path / "trials" / "run-a.jsonl", "a") as fh:
+            fh.write("a line that must not stay\n")
+        raise RuntimeError("stopped")
+
+    monkeypatch.setattr(ledger, "store_code", then_fail)
+    with pytest.raises(RuntimeError, match="stopped"):
+        ledger.append_trial("run-a", trial(), code="z = 3\n")
+    monkeypatch.undo()
+    assert (ledger.path / "trials" / "run-a.jsonl").read_text() == log_text
+    assert files(ledger) == before and git(ledger, "status", "--porcelain") == ""
+
+    second = ledger.append_trial("run-a", trial("explore"), code="w = 4\n")
+    assert second["id"] == "run-a-t0002" and ledger.commit_count() == commits + 1
+    assert last_commit_files(ledger) == sorted([f"code/{second['code_sha256']}.py", "trials/run-a.jsonl"])
+    card = ledger.write_signal({"title": "T", "status": "registered", "ancestry": [first["id"]]}, "y = 2\n")
+    assert card["signal_id"] == "sig-0001"                       # the failed attempt used up no number
+    assert last_commit_files(ledger) == sorted([f"code/{card['code_sha256']}.py", "index.jsonl",
+                                                "signals/sig-0001/card.json", "signals/sig-0001/code.py"])
+
+
+def test_a_commit_that_fails_is_undone_too(ledger, monkeypatch):
+    kept = ledger.append_trial("run-a", trial(), code="x = 1\n")
+    before, commits = files(ledger), ledger.commit_count()
+    real_git = ledger._git
+
+    def failing_commit(*args):
+        if args[0] == "commit":
+            raise LedgerError("git commit failed in the ledger: no space left")
+        return real_git(*args)
+
+    monkeypatch.setattr(ledger, "_git", failing_commit)
+    with pytest.raises(LedgerError, match="no space left"):
+        ledger.append_trial("run-a", trial(), code="lost = 1\n")
+    with pytest.raises(LedgerError, match="no space left"):
+        ledger.write_run({"id": "run-a", "status": "open"})
+    monkeypatch.undo()
+    assert files(ledger) == before and ledger.commit_count() == commits and ledger.trials("run-a") == [kept]
+    assert git(ledger, "status", "--porcelain") == "" and git(ledger, "diff", "--cached", "--name-only") == ""
+    nxt = ledger.write_nothing_found({"run": "run-a", "summary": "nothing"})
+    assert last_commit_files(ledger) == [f"nothing_found/{nxt['report_id']}.json"]
+    assert ledger.commit_messages()[0] == "nothing found in run-a"
+
+
+def test_a_failed_first_write_leaves_an_empty_ledger(ledger, monkeypatch):
+    real_git = ledger._git
+
+    def failing_commit(*args):
+        if args[0] == "commit":
+            raise LedgerError("git commit failed in the ledger")
+        return real_git(*args)
+
+    monkeypatch.setattr(ledger, "_git", failing_commit)
+    with pytest.raises(LedgerError):
+        ledger.append_trial("run-a", trial(), code="x = 1\n")
+    monkeypatch.undo()
+    assert files(ledger) == [] and ledger.commit_count() == 0
+    assert git(ledger, "status", "--porcelain") == ""
+    ledger.write_run({"id": "run-a", "status": "open"})
+    assert last_commit_files(ledger) == ["runs/run-a.json"] and ledger.commit_count() == 1

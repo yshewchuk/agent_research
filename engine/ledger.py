@@ -75,16 +75,43 @@ class Ledger:
 
     @contextlib.contextmanager
     def _writing(self, message: str) -> Iterator[None]:
-        """Hold the ledger's lock for a write, then commit it."""
+        """Hold the ledger's lock for a write, then commit it.
+
+        All or nothing: if the write or the commit fails, the folder is put back to the last
+        commit before the lock is let go, so a half-made write is never swept into the next
+        commit under another write's message."""
         lock = os.open(self.path / ".git" / "research-engine.lock", os.O_CREAT | os.O_RDWR, 0o600)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            yield
-            self._git("add", "-A")
-            if self._git("status", "--porcelain").strip():
-                self._git("commit", "-q", "-m", message)
+            try:
+                yield
+                self._git("add", "-A")
+                if self._git("status", "--porcelain").strip():
+                    self._git("commit", "-q", "-m", message)
+            except BaseException:
+                self._discard_uncommitted()
+                raise
         finally:
             os.close(lock)
+
+    def _discard_uncommitted(self) -> None:
+        """Put the folder back to the last commit (to empty, before the first). Called with the
+        lock held, after a failed write. A failure here must not hide the error that led to it."""
+        try:
+            if self._has_commits():
+                self._git("reset", "-q", "--hard", "HEAD")
+            else:
+                self._git("rm", "-r", "-q", "--cached", "--ignore-unmatch", ".")
+            self._git("clean", "-q", "-fd")
+        except LedgerError:
+            pass
+
+    def _has_commits(self) -> bool:
+        try:
+            self._git("rev-parse", "-q", "--verify", "HEAD")
+            return True
+        except LedgerError:
+            return False
 
     def commit_messages(self) -> list[str]:
         """Subjects of the ledger's commits, newest first (empty before the first write)."""
@@ -117,7 +144,8 @@ class Ledger:
     # ----- submitted code -----
 
     def store_code(self, code: str) -> str:
-        """Keep submitted code once, under its content hash. Committed with the next write."""
+        """Keep submitted code once, under its content hash. Call it inside a write (the lock
+        held): the file is committed with that write, and removed again if the write fails."""
         sha = hashlib.sha256(code.encode("utf-8")).hexdigest()
         f = self.path / "code" / f"{sha}.py"
         if not f.exists():
