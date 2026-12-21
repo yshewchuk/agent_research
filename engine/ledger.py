@@ -1,0 +1,304 @@
+"""The research ledger: an instance's private record of runs, trials, signals and reports.
+
+It lives in <instance>/ledger, which is its own git repository (created by `research init`).
+Every write is committed, with a fixed engine identity given on the command line, so the
+record of what was tried has a history that cannot be quietly rewritten.
+
+    runs/<run id>.json             one record per run
+    trials/<run id>.jsonl          the trial log: one line per tool call, append-only
+    code/<sha256>.py               submitted code, stored once by content hash
+    signals/<signal id>/card.json  one folder per signal card, with code.py beside it
+    nothing_found/<id>.json        reports that an assignment produced no signal
+    index.jsonl                    generated: one line per signal
+
+Counting trials: a successful `test_signal` call counts 1 plus one per free-form value, and
+`explore` and `chart` count 1 each; other tools count 0 when they succeed. A rejected or
+failed call counts 1 if the code submitted in it ran on the data (an exception, refused
+output, a limit, a look-ahead or free-form rejection) and 0 if it did not (bad input, the
+static check, a closed assignment, a sandbox that did not start). The tools decide the number
+(`engine/tools/common.py`, `trials_counted`); the ledger stores it in each line of the trial
+log and adds the lines up. Every call is logged, whatever it counts.
+"""
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import re
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterator
+
+GIT_IDENTITY = ["-c", "user.name=research-engine", "-c", "user.email=research-engine@localhost",
+                "-c", "commit.gpgsign=false"]
+STATUSES = ("ok", "rejected", "error")
+_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,80}")
+
+
+class LedgerError(Exception):
+    pass
+
+
+class AlreadyRegistered(LedgerError):
+    """The trial a card was to be registered from already has a signal card."""
+
+    def __init__(self, trial_id: str, signal_id: str):
+        super().__init__(f"trial {trial_id} is already registered as {signal_id}")
+        self.trial_id, self.signal_id = trial_id, signal_id
+
+
+def now_utc() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _check_id(value: str) -> str:
+    if not isinstance(value, str) or not _ID.fullmatch(value):
+        raise LedgerError(f"not a valid identifier: {value!r}")
+    return value
+
+
+def _run_of_trial(trial_id) -> str | None:
+    """The run a trial id belongs to (`<run id>-t0001`), or None when it is not a trial id."""
+    m = re.fullmatch(r"(.+)-t(\d{4,})", trial_id if isinstance(trial_id, str) else "")
+    return m.group(1) if m and _ID.fullmatch(m.group(1)) else None
+
+
+def _dump(obj) -> str:
+    return json.dumps(obj, sort_keys=True, indent=2, allow_nan=False) + "\n"
+
+
+class Ledger:
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        if not self.path.is_dir():
+            raise LedgerError(f"{self.path} is not a directory; create the instance with `research init`")
+        if not (self.path / ".git").exists():
+            self._git("init", "-q")
+
+    # ----- git -----
+
+    def _git(self, *args: str) -> str:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        r = subprocess.run(["git", "-C", str(self.path), *GIT_IDENTITY, *args], capture_output=True, text=True, env=env)
+        if r.returncode != 0:
+            raise LedgerError(f"git {args[0]} failed in the ledger: {r.stderr.strip()[:300]}")
+        return r.stdout
+
+    @contextlib.contextmanager
+    def _writing(self, message: str) -> Iterator[None]:
+        """Hold the ledger's lock for a write, then commit it.
+
+        All or nothing: if the write or the commit fails, the folder is put back to the last
+        commit before the lock is let go, so a half-made write is never swept into the next
+        commit under another write's message."""
+        lock = os.open(self.path / ".git" / "research-engine.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                yield
+                self._git("add", "-A")
+                if self._git("status", "--porcelain").strip():
+                    self._git("commit", "-q", "-m", message)
+            except BaseException:
+                self._discard_uncommitted()
+                raise
+        finally:
+            os.close(lock)
+
+    def _discard_uncommitted(self) -> None:
+        """Put the folder back to the last commit (to empty, before the first). Called with the
+        lock held, after a failed write. A failure here must not hide the error that led to it."""
+        try:
+            if self._has_commits():
+                self._git("reset", "-q", "--hard", "HEAD")
+            else:
+                self._git("rm", "-r", "-q", "--cached", "--ignore-unmatch", ".")
+            self._git("clean", "-q", "-fd")
+        except LedgerError:
+            pass
+
+    def _has_commits(self) -> bool:
+        try:
+            self._git("rev-parse", "-q", "--verify", "HEAD")
+            return True
+        except LedgerError:
+            return False
+
+    def commit_messages(self) -> list[str]:
+        """Subjects of the ledger's commits, newest first (empty before the first write)."""
+        try:
+            return self._git("log", "--format=%s").splitlines()
+        except LedgerError:
+            return []
+
+    def commit_count(self) -> int:
+        return len(self.commit_messages())
+
+    # ----- runs -----
+
+    def write_run(self, record: dict, message: str | None = None) -> None:
+        run_id = _check_id(record["id"])
+        with self._writing(message or f"run {run_id}: record"):
+            (self.path / "runs").mkdir(exist_ok=True)
+            (self.path / "runs" / f"{run_id}.json").write_text(_dump(record))
+
+    def read_run(self, run_id: str) -> dict:
+        f = self.path / "runs" / f"{_check_id(run_id)}.json"
+        if not f.is_file():
+            raise LedgerError(f"no such run: {run_id}")
+        return json.loads(f.read_text())
+
+    def runs(self) -> list[dict]:
+        d = self.path / "runs"
+        return [json.loads(f.read_text()) for f in sorted(d.glob("*.json"))] if d.is_dir() else []
+
+    # ----- submitted code -----
+
+    def store_code(self, code: str) -> str:
+        """Keep submitted code once, under its content hash. Call it inside a write (the lock
+        held): the file is committed with that write, and removed again if the write fails."""
+        sha = hashlib.sha256(code.encode("utf-8")).hexdigest()
+        f = self.path / "code" / f"{sha}.py"
+        if not f.exists():
+            f.parent.mkdir(exist_ok=True)
+            f.write_text(code)
+        return sha
+
+    def read_code(self, sha: str) -> str:
+        if not re.fullmatch(r"[0-9a-f]{64}", sha or ""):
+            raise LedgerError("not a code hash")
+        return (self.path / "code" / f"{sha}.py").read_text()
+
+    # ----- the trial log -----
+
+    def append_trial(self, run_id: str, entry: dict, code: str | None = None) -> dict:
+        """Append one line to the run's trial log and commit. Fills in id, time and code hash."""
+        _check_id(run_id)
+        if entry.get("status") not in STATUSES:
+            raise LedgerError("a trial needs a status: ok, rejected or error")
+        with self._writing(f"trial: {entry.get('tool')} ({entry.get('status')}) in {run_id}"):
+            log = self.path / "trials" / f"{run_id}.jsonl"
+            log.parent.mkdir(exist_ok=True)
+            number = (len(log.read_text().splitlines()) if log.exists() else 0) + 1
+            entry = dict(entry, id=f"{run_id}-t{number:04d}", time=now_utc(), run=run_id,
+                         code_sha256=hashlib.sha256(code.encode("utf-8")).hexdigest() if code is not None else None)
+            line = json.dumps(entry, sort_keys=True, allow_nan=False) + "\n"     # fails here, before anything is written
+            if code is not None:
+                self.store_code(code)
+            with open(log, "a") as fh:
+                fh.write(line)
+        return entry
+
+    def trials(self, run_id: str) -> list[dict]:
+        log = self.path / "trials" / f"{_check_id(run_id)}.jsonl"
+        if not log.is_file():
+            return []
+        return [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+
+    def find_trial(self, trial_id: str) -> dict | None:
+        run_id = _run_of_trial(trial_id)
+        if run_id is None:
+            return None
+        for t in self.trials(run_id):
+            if t["id"] == trial_id:
+                return t
+        return None
+
+    # ----- signal cards -----
+
+    def signals(self) -> list[dict]:
+        d = self.path / "signals"
+        if not d.is_dir():
+            return []
+        return [json.loads((p / "card.json").read_text()) for p in sorted(d.iterdir()) if (p / "card.json").is_file()]
+
+    def read_signal(self, signal_id: str) -> dict:
+        f = self.path / "signals" / _check_id(signal_id) / "card.json"
+        if not f.is_file():
+            raise LedgerError(f"no such signal: {signal_id}")
+        return json.loads(f.read_text())
+
+    def write_signal(self, card: dict, code: str) -> dict:
+        """Record a new signal card in its own folder, give it the next id, and rebuild the index.
+
+        A trial is registered once: if a card already names the card's `trial_id`, nothing is
+        written and AlreadyRegistered is raised. The check is made here, with the lock held, so
+        that two callers registering the same trial at the same moment cannot both pass it."""
+        with self._writing(f"signal: {card.get('title', '')[:60]}"):
+            trial_id = card.get("trial_id")
+            if trial_id is not None:
+                for existing in self.signals():
+                    if existing.get("trial_id") == trial_id:
+                        raise AlreadyRegistered(trial_id, existing["signal_id"])
+            base = self.path / "signals"
+            base.mkdir(exist_ok=True)
+            number = 1 + max([int(p.name.split("-")[1]) for p in base.iterdir()
+                              if re.fullmatch(r"sig-\d{4,}", p.name)] or [0])
+            card = dict(card, signal_id=f"sig-{number:04d}", registered=now_utc(), code_sha256=self.store_code(code))
+            folder = base / card["signal_id"]
+            folder.mkdir()
+            (folder / "card.json").write_text(_dump(card))
+            (folder / "code.py").write_text(code)
+            self._write_index()
+        return card
+
+    def _write_index(self) -> None:
+        lines = [json.dumps({
+            "signal_id": c["signal_id"], "status": c.get("status"), "title": c.get("title"), "store": c.get("store"),
+            "outcome": c.get("outcome"), "seen_through": c.get("seen_through"), "run": c.get("run"),
+            "duplicate_of": c.get("duplicate_of"),
+        }, sort_keys=True) for c in self.signals()]
+        (self.path / "index.jsonl").write_text("".join(line + "\n" for line in lines))
+
+    def index(self) -> list[dict]:
+        f = self.path / "index.jsonl"
+        return [json.loads(line) for line in f.read_text().splitlines()] if f.is_file() else []
+
+    # ----- nothing-found reports -----
+
+    def write_nothing_found(self, report: dict) -> dict:
+        with self._writing(f"nothing found in {report.get('run')}"):
+            base = self.path / "nothing_found"
+            base.mkdir(exist_ok=True)
+            number = 1 + max([int(p.stem.split("-")[1]) for p in base.glob("nf-*.json")] or [0])
+            report = dict(report, report_id=f"nf-{number:04d}", time=now_utc())
+            (base / f"{report['report_id']}.json").write_text(_dump(report))
+        return report
+
+    def nothing_found(self) -> list[dict]:
+        d = self.path / "nothing_found"
+        return [json.loads(f.read_text()) for f in sorted(d.glob("nf-*.json"))] if d.is_dir() else []
+
+    # ----- the two counts -----
+
+    def run_totals(self, run_id: str) -> dict:
+        """Totals for one run: calls and counted trials, by tool and by status."""
+        trials = self.trials(run_id)
+        by_tool: dict[str, dict] = {}
+        by_status = {s: 0 for s in STATUSES}
+        for t in trials:
+            tool = by_tool.setdefault(t["tool"], {"calls": 0, "trials": 0})
+            tool["calls"] += 1
+            tool["trials"] += int(t.get("trials", 0))
+            by_status[t["status"]] += 1
+        return {"run": run_id, "calls": len(trials), "trials": sum(int(t.get("trials", 0)) for t in trials),
+                "by_tool": by_tool, "by_status": by_status}
+
+    def trials_behind_signal(self, signal_id: str) -> dict:
+        """Trials behind a signal, through its ancestry: every trial the card descends from."""
+        card = self.read_signal(signal_id)
+        ids, total, missing = list(card.get("ancestry") or []), 0, []
+        logs: dict[str, dict[str, dict]] = {}              # each run's trial log is read once
+        for trial_id in ids:
+            run_id = _run_of_trial(trial_id)
+            if run_id is not None and run_id not in logs:
+                logs[run_id] = {t["id"]: t for t in self.trials(run_id)}
+            t = logs.get(run_id, {}).get(trial_id)
+            if t is None:
+                missing.append(trial_id)
+            else:
+                total += int(t.get("trials", 0))
+        return {"signal_id": signal_id, "trial_ids": ids, "trials": total, "missing": missing}

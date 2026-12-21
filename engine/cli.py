@@ -1,11 +1,12 @@
 """Command-line entry point: `research`.
 
-Every command except init, check-repo and install-hook takes the instance from
+Every command except init, check-repo, install-hook and setup-runner takes the instance from
 --instance PATH or the RESEARCH_INSTANCE environment variable. There is no default.
 """
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from datetime import date, datetime, timedelta, timezone
@@ -21,10 +22,16 @@ from .ingest.funds import ingest_funds
 from .ingest.market_days import ingest_market_days
 from .ingest.massive import MassiveClient, MassiveError
 from .instance import InitError, init_instance
+from .ledger import LedgerError
 from .purge import purge_data
 from .quality import run_checks, write_report
 from .repocheck import RepoCheckError, check_repo, install_hook
+from .runner import RunnerError, runner_for
+from .runner_setup import DEFAULT_DIR, DEFAULT_PYTHON, DEFAULT_USER, SetupError, setup_runner
+from .runnercheck import check_runner, format_report
+from .runs import ROLES, RunError, end_run, list_runs, start_run
 from .storage import OutsideLakeError, StorageError, open_storage
+from .tools import TOOL_NAMES, ToolError, call_tool
 from .util import parse_date
 from .workingcopy import DEFAULT_DATASETS, STORE_ROOTS, parse_cap, working_copy
 
@@ -112,6 +119,44 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("install-hook", help="install check-repo as a git pre-commit hook")
     p.add_argument("--repo", default=".", metavar="PATH")
     p.set_defaults(func=cmd_install_hook)
+
+    p = sub.add_parser("setup-runner", help="build the runtime and the system user that submitted code runs as (as root)")
+    p.add_argument("--dir", default=DEFAULT_DIR, metavar="PATH", help=f"where to build the runtime (default: {DEFAULT_DIR})")
+    p.add_argument("--user", default=DEFAULT_USER, metavar="NAME", help=f"system user to run as (default: {DEFAULT_USER})")
+    p.add_argument("--python", default=DEFAULT_PYTHON, metavar="PATH",
+                   help=f"world-readable interpreter to build from (default: {DEFAULT_PYTHON})")
+    p.add_argument("--copy-from-engine", action="store_true",
+                   help="copy numpy and pandas from the engine's environment instead of downloading them")
+    p.set_defaults(func=cmd_setup_runner)
+
+    p = sub.add_parser("check-runner", help="report the runner's isolation layers and prove them with hostile probes")
+    _add_instance(p)
+    p.set_defaults(func=cmd_check_runner)
+
+    p = sub.add_parser("run", help="start, end and list research runs")
+    rsub = p.add_subparsers(dest="what", required=True)
+    r = rsub.add_parser("start", help="create a run with one capped working copy; prints the run id")
+    _add_instance(r)
+    r.add_argument("--role", required=True, choices=list(ROLES))
+    r.add_argument("--store", required=True, choices=["curated", "disguised", "noise"])
+    r.add_argument("--assignment", metavar="FILE", help="text of the assignment, recorded with the run")
+    r.set_defaults(func=cmd_run_start)
+    r = rsub.add_parser("end", help="delete the run's working copy and close its record")
+    _add_instance(r)
+    r.add_argument("run")
+    r.set_defaults(func=cmd_run_end)
+    r = rsub.add_parser("list", help="list runs")
+    _add_instance(r)
+    r.set_defaults(func=cmd_run_list)
+
+    p = sub.add_parser("tool", help="call one of a run's tools; prints one JSON document")
+    _add_instance(p)
+    p.add_argument("name", choices=list(TOOL_NAMES))
+    p.add_argument("--run", required=True, metavar="RUN")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--json", dest="json_text", metavar="TEXT", help="the tool's input as a JSON object")
+    g.add_argument("--input", metavar="FILE", help="file holding the tool's input as a JSON object ('-' for standard input)")
+    p.set_defaults(func=cmd_tool)
     return ap
 
 
@@ -227,11 +272,83 @@ def cmd_install_hook(args) -> int:
     return 0
 
 
+def cmd_setup_runner(args) -> int:
+    setup_runner(args.dir, args.user, python=args.python, copy_from_engine=args.copy_from_engine)
+    return 0
+
+
+def cmd_check_runner(args) -> int:
+    runner = runner_for(resolve_instance(args.instance))
+    report = check_runner(runner)
+    print(format_report(runner, report))
+    return 0 if report["ok"] else 1
+
+
+def cmd_run_start(args) -> int:
+    inst = resolve_instance(args.instance)
+    record = start_run(inst, open_storage(inst), args.role, args.store, args.assignment)
+    print(record["id"])
+    print(f"Run started: role {record['role']}, store {record['store']}, cap {record['cap']}, "
+          f"{record['rows'].get('bars_daily', 0)} bars in the working copy.", file=sys.stderr)
+    return 0
+
+
+def cmd_run_end(args) -> int:
+    record = end_run(resolve_instance(args.instance), args.run)
+    totals = record.get("totals") or {}
+    print(f"Run {record['id']} ended: {totals.get('calls', 0)} tool calls, {totals.get('trials', 0)} trials counted. "
+          "Its working copy was deleted.")
+    return 0
+
+
+def cmd_run_list(args) -> int:
+    runs = list_runs(resolve_instance(args.instance))
+    if not runs:
+        print("No runs.")
+    for r in runs:
+        print(f"{r['id']}  {r['status']:<6}  {r['role']}  {r['store']}  cap {r['cap']}  started {r['started']}"
+              + (f"  ended {r['ended']}" if r.get("ended") else ""))
+    return 0
+
+
+def read_tool_input(args):
+    """The tool's input from --json, --input FILE or standard input, parsed. Anything that keeps
+    it from being read is a ToolError: one line on stderr and exit status 2, never a traceback."""
+    if args.input == "-":
+        where = "standard input"
+        try:
+            text = sys.stdin.read()
+        except (OSError, UnicodeDecodeError) as e:
+            raise ToolError(f"cannot read the tool's input from standard input: {e}") from None
+    elif args.input:
+        where = f"the input file {args.input}"
+        try:
+            text = Path(args.input).read_text(encoding="utf-8")
+        except OSError as e:
+            raise ToolError(f"cannot read the input file {args.input}: {e.strerror or e}") from None
+        except UnicodeDecodeError:
+            raise ToolError(f"cannot read the input file {args.input}: it is not UTF-8 text") from None
+    else:
+        where, text = "--json", args.json_text if args.json_text is not None else "{}"
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError) as e:
+        raise ToolError(f"the tool's input in {where} is not valid JSON: {e}"[:300]) from None
+
+
+def cmd_tool(args) -> int:
+    inst = resolve_instance(args.instance)
+    doc = call_tool(inst, args.run, args.name, read_tool_input(args))
+    print(json.dumps(doc, indent=2))
+    return 0 if doc["status"] == "ok" else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args) or 0)
-    except (ConfigError, InitError, RepoCheckError, StorageError, MassiveError, CacheLimitExceeded, ValueError) as e:
+    except (ConfigError, InitError, RepoCheckError, StorageError, MassiveError, CacheLimitExceeded, RunnerError,
+            RunError, LedgerError, ToolError, SetupError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
 

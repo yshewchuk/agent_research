@@ -38,7 +38,7 @@ def init_instance(path: str | Path, kind: str = "research") -> Path:
         cfg.mkdir()
         src = TEMPLATES / "config"
         shutil.copyfile(src / f"universe.{kind}.yaml", cfg / "universe.yaml")
-        for name in ("data", "storage", "costs", "budgets", "constraints"):
+        for name in ("data", "storage", "costs", "budgets", "constraints", "runner", "research"):
             shutil.copyfile(src / f"{name}.yaml", cfg / f"{name}.yaml")
         (cfg / "instance.yaml").write_text(yaml.safe_dump({"kind": kind}))
 

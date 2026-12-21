@@ -1,0 +1,115 @@
+# Standard signal measurements
+
+`test_signal` reports the same measurements for every signal. They are computed by the engine in `engine/measure.py` from three series with one value per bar, never by submitted code:
+
+- the **signal**, returned by the submitted `signal(data)`;
+- the **outcome** chosen from the menu, computed by the engine from the capped data (`engine/outcomes.py`);
+- the **baseline predictor** for that kind of outcome.
+
+A signal value for bar *t* is computed after that bar's close. Every outcome starts at bar *t+1*.
+
+## Outcomes
+
+*h* is the horizon in bars, from 1 to `max_horizon` (default 20, set in `config/research.yaml`). Prices are adjusted for splits and dividends. A bar whose window would pass the cap has no outcome.
+
+An adjusted price of a bar is carried over from the previous bar's close: `(price + dividend that day) × previous adjusted close / (split ratio × previous raw close)`. For the close this is the usual total-return index. For the open, high, low and vwap it means that nothing of the bar beyond the price itself is used, so a return measured to the open of an ex-dividend day does not depend on where that day goes on to close: bought at an open of 100 and sold at the next open of 99 with 1.00 going ex-dividend that morning is a return of exactly zero.
+
+| Kind | Definition for bar *t* | Baseline predictor |
+|---|---|---|
+| `forward_return` | `open[t+1+h] / open[t+1] - 1` | trailing return `close[t] / close[t-h] - 1` |
+| `forward_relative_return` | `forward_return` of `symbol` minus `forward_return` of `symbol_b` | the same difference of trailing returns |
+| `forward_volatility` | sample standard deviation of the daily log returns `ln(close[i] / close[i-1])` for *i* = *t+1* .. *t+h*, times √252. For *h* = 1: the absolute value of the one return, times √252 | the same standard deviation over the last 20 returns, *i* = *t-19* .. *t* |
+| `forward_volume` | mean split-adjusted volume over *t+1* .. *t+h* | mean volume over the last 20 bars, *t-19* .. *t* |
+
+No outcome holds a quantity that is already known at bar *t*: each is made only of what happens after it. An outcome that divided by a trailing average, for example, could be predicted from that average by arithmetic alone, and any signal built from trailing data would appear to work on pure noise. What is known at *t* belongs in the baseline instead. Volume and volatility persist, so their baselines are strong, and the partial rank correlation after removing the baseline is what shows whether a signal adds anything. A test (`tests/test_outcomes.py`) holds every outcome in the menu to this on data whose bars are independent draws.
+
+## Rank correlation
+
+Every correlation is a Spearman rank correlation: the values are replaced by their ranks, with tied values sharing the mean of the ranks they span, and the ordinary (Pearson) correlation of the ranks is taken. Fewer than 3 pairs, or a series with no variation, gives no value (`null`).
+
+## The measurements
+
+| Field | Definition |
+|---|---|
+| `bars` | Bars in the capped data. |
+| `usable_bars` | Bars where the signal and the outcome are both finite. Call the count *N*. |
+| `independent_observations` | *N* / *h*. Outcomes of neighbouring bars overlap when *h* > 1. |
+| `rank_correlation` | Between signal and outcome, over the usable bars. |
+| `rank_correlation_range_90` | Moving-block bootstrap over the usable bars in time order. Block length *L* = max(*h*, 10). For each of `bootstrap_samples` resamples (default 1000), draw ceil(*N* / *L*) block starts uniformly from 0 .. *N* − *L*, join the blocks, keep the first *N* observations, and take their rank correlation. The range is the 5th to the 95th percentile of those values (linear interpolation). The draws come from numpy's `default_rng(bootstrap_seed).integers`, one row of starts per resample, so the same signal always gets the same range. Not given when *N* < 2 *L*. |
+| `baseline.usable_bars` | Bars where signal, outcome and baseline are all finite. The other `baseline` fields use these bars. |
+| `baseline.rank_correlation`, `baseline.rank_correlation_range_90` | The baseline predictor's rank correlation with the outcome, and its range by the same bootstrap. |
+| `baseline.signal_rank_correlation` | The signal's rank correlation with the outcome on the same bars. |
+| `baseline.difference` | `signal_rank_correlation` minus `baseline.rank_correlation`, signs included. |
+| `baseline.abs_difference` | \|`signal_rank_correlation`\| minus \|`baseline.rank_correlation`\|. This is the one to read for strength, whatever the signs: a signal at −0.10 against a baseline at +0.04 is stronger by 0.06, though the signed difference is −0.14. |
+| `baseline.partial_rank_correlation` | The signal's rank correlation with the outcome after removing the baseline: signal and outcome ranks are each regressed on the baseline's ranks (least squares, with a constant) and the residuals are correlated. |
+| `quintiles.mean_outcome`, `quintiles.counts` | The usable bars are ranked by signal (average ranks *r* = 1 .. *N*). A bar is in quintile min(4, floor(5 (*r* − 1) / *N*)), 0 being the lowest signal values. Mean outcome and number of bars per quintile. |
+| `quintiles.top_minus_bottom` | Mean outcome of quintile 4 minus mean outcome of quintile 0. |
+| `turnover.rank_autocorrelation_lag1` | Rank correlation between the signal and its value one bar earlier, over consecutive bars where both are finite. |
+| `turnover.turnover` | One minus that. |
+| `turnover.quintile_change_share` | Quintiles are assigned as above over all bars with a finite signal. The share of consecutive pairs of such bars whose quintile differs. |
+| `stability.periods` | Rank correlation between signal and outcome within each period: a calendar year in a real store, a block of 250 bars (counted from the first bar of the data) in a day-number store. Periods with fewer than 10 usable bars get no value. |
+| `stability.periods_measured`, `stability.periods_same_sign` | How many periods have a value, and how many of those have the same sign as the overall `rank_correlation`. |
+| `registered.compared` | Registered signals of the same store the new signal was compared with. Their values are recomputed by running their stored code through the runner on the run's own capped data. Signals marked as duplicates are left out, and so are signals seen through a later date than the run's cap (the rule `search_ledger` applies to measurements): a run with an earlier cap is not compared with later work. |
+| `registered.rank_correlations` | The new signal's rank correlation with each registered signal it was compared with, over bars where both are finite: a list of `{signal_id, title, rank_correlation, same_outcome}`, most similar first by absolute value. At most ten are listed (`compared` says how many there were); a signal with no correlation to speak of (too few bars in common, or no variation) has `null` and comes last. |
+| `registered.most_similar` | The first of that list on its own: the registered signal with the largest absolute rank correlation with the new signal, and that correlation. |
+| `registered.same_outcome_signals`, `registered.partial_rank_correlation` | The registered signals that target the same outcome (same kind, symbols and horizon), and the new signal's partial rank correlation with the outcome after removing all of them (residuals of the ranks regressed on their ranks, on bars where everything is finite). `null` when there is none, or when nothing of the signal is left once they are removed. |
+| `registered.could_not_recompute` | Registered signals whose stored code no longer runs on this store, so the new signal was not compared with them. |
+| `coverage.first_usable_bar` | Day label of the first usable bar. |
+| `coverage.signal_missing`, `coverage.signal_non_finite`, `coverage.outcome_missing` | Signal values that are NaN, signal values that are infinite, and bars with no outcome. |
+
+## The look-ahead test
+
+Before a signal is measured, `test_signal` runs its code several times, each time in a fresh process (`engine/lookahead.py`):
+
+- once on all the capped data, which gives the values that are measured;
+- once more on all the capped data. Every bar, the last one included, must come out the same;
+- once for each cut-off, on data that really ends at the cut-off bar. Every bar up to and including the cut-off must come out the same as in the first run.
+
+Two values are the same when they are both NaN or agree to a relative tolerance of 1e-9. If any bar differs, the call is rejected with check `look_ahead`, and the message says only how many bars changed.
+
+The cut-offs are spread over the whole history. One is drawn at random inside each of five bands of the share of bars kept (10-25%, 25-45%, 45-65%, 65-85% and 85-98%) and the second-to-last bar is always added. A band too narrow to hold a bar is skipped, so a very short history gets fewer runs, down to a single cut-off for two bars. The draw comes from a seed that is fresh for every call. The seed and the cut-offs are written to the trial log and never returned, so code cannot be written around them.
+
+`register_signal` repeats the test on the trial's code before it writes anything, with a denser set from another fresh seed: one cut-off in each of sixteen equal bands between 5% and 99% of the bars, plus the second-to-last bar and the repeat of the full run. If it fails, the registration is rejected with check `look_ahead` and no signal card is written.
+
+The two numbers of bands are `lookahead_bands` and `lookahead_bands_at_registration` in `config/research.yaml` (like every research setting, as the file stood when the run started: the run record holds them under `measured_with.settings`). With another number than five, the bands of `test_signal` divide 10% to 98% equally.
+
+## Known limits of the checks
+
+- **The look-ahead test is a screen, not a proof.** It catches systematic look-ahead with certainty: a value that depends on the next bar everywhere, a statistic of the whole sample, parameters fitted on a leading window. It is also certain to catch look-ahead over a stretch of bars that covers a whole band of cut-offs, since that band's cut-off must fall inside the stretch; give or take a bar, any stretch as long as two neighbouring bands together does (40% of the history in `test_signal`, about 12% at registration). Look-ahead confined to a shorter stretch (say bars 150 to 300 of 1,000 use the next bar) is caught only if a cut-off happens to fall inside that stretch, so by chance, and that holds even for a stretch wider than one band: two neighbouring cut-offs can lie almost two bands apart. The denser test at registration makes a hit much more likely, not certain. Closing this would take one run per bar. The bar-by-bar strategy simulation, in which a decision is never given a later bar, is the check that cannot be fooled this way.
+- **Look-ahead before the first band is not seen.** Every cut-off keeps at least 10% of the bars (5% at registration), so a value in the first few percent of the history that uses bars from the same early part comes out the same in every run.
+- **A cut-off by position is not detected.** The static check refuses dates and, in a disguised store, day numbers written into the code. It does not notice `np.arange(len(c)) > 800`, which names a fixed day by counting bars from the start. Such code passes the look-ahead test too, since it uses no later data. The trial count and the holdout are what limit rules shaped around remembered periods this way.
+- **Seasonality is allowed on purpose.** Conditions on the month, the weekday or the day of the month (`s.index.month == 1`) are accepted, because calendar effects are a legitimate subject. Only fixed years and dates are refused.
+- **The static check is not the security boundary.** It is there to give a clear message early and to keep honest code honest. It can be worked around, and does not need to hold: what stops code from reading files, reaching the network or leaving its job folder is the kernel (Landlock, seccomp, the resource limits and the separate user), which `research check-runner` tests.
+- **The size of the job's input files can be seen.** Submitted code cannot open or list the job's input folder: it reaches the data only through the `data` object. Landlock has no rule for asking a file's size and dates, though, so code that knows a file's name can still learn how large it is. That tells it nothing the `data` object does not: the files hold exactly the bars the job was given.
+
+## The status of a registered signal
+
+`register_signal` compares the new signal with the registered signals of the store, as `test_signal` does, and gives the card one of three statuses:
+
+| Status | Meaning |
+|---|---|
+| `registered` | Compared with every registered signal the run may see, and not too close to any of them. |
+| `duplicate` | Its rank correlation with a registered signal exceeds `duplicate_threshold` in absolute value. `duplicate_of` names that signal. Later work is not compared with a duplicate, since the signal it duplicates is there to compare with. |
+| `registered_unchecked` | Not too close to any signal it was compared with, but some registered signals could not be recomputed (their stored code no longer runs on this store), so nothing says it is new with respect to those. Their ids are in `not_compared_with`, on the card and in the reply. Later work is compared with it like with any registered signal. |
+
+A duplicate's card and reply carry `not_compared_with` too, when it applies. The engine never stores `registered` for a signal whose comparison was incomplete.
+
+## Trial counting
+
+A `test_signal` call counts one trial plus one per value in its free-form result, and a result may hold at most 20 values. `explore` and `chart` count one each. Other tools count none when they succeed.
+
+A call that does not succeed counts one trial if the code submitted in it ran on the data, and none if it did not. A failure is not free once code has run, because the code chooses how it fails: an exception's message can hold numbers, a look-ahead rejection reports how many bars changed, and even whether a call failed is one bit about the data.
+
+| What happened | Status | Trials |
+|---|---|---|
+| The code raised an exception | `error` | 1 |
+| The engine refused the code's output (`BadOutput`) | `error` | 1 |
+| The code hit the time, processor, memory or output limit, or the process crashed | `error` | 1 |
+| The look-ahead test failed, in `test_signal` or in `register_signal` | `rejected`, check `look_ahead` | 1 |
+| The free-form result held more than 20 values | `rejected`, check `free_form` | 1 |
+| The input was malformed, or named an unknown symbol, outcome or trial | `rejected`, check `input` or `trial` | 0 |
+| The static check refused the code | `rejected`, check `static` | 0 |
+| The run's assignment was already closed | `rejected`, check `closed` | 0 |
+| The sandbox did not start (`RunnerError`), or the engine failed before any code ran (`EngineError`) | `error` | 0 |
+
+The rule is whether the code ran, not the name of the check. A `chart` call whose `ratio` names a series its code did not return is refused for its input only after the code has run, so it counts one. If the engine itself fails after the code has run, the call also counts one. A successful `register_signal` counts none, although it runs the trial's code again for the look-ahead test: it returns nothing that the trial did not already return. Every call is written to the trial log with the number of trials it counted and a field `code_ran`. `run_totals` and the trials behind a signal add up those numbers, so failed and rejected attempts are part of both.

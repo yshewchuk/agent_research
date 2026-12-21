@@ -1,0 +1,267 @@
+"""The standard signal measurements: the same set for every signal.
+
+Computed by the engine (never by submitted code) from three series with one value per bar:
+the signal, the outcome it is meant to predict, and the baseline predictor for that outcome.
+The exact definitions are below and, in words, in docs/measurements.md. All correlations
+are Spearman rank correlations: the Pearson correlation of average ranks (ties share the mean
+of the ranks they span).
+
+usable bars            bars where the signal and the outcome are both finite; N of them
+independent obs.       N / horizon (outcomes of neighbouring bars overlap when horizon > 1)
+rank correlation       between signal and outcome over the usable bars
+  90% range            moving-block bootstrap over the usable bars in time order, block length
+                       L = max(horizon, 10): draw ceil(N / L) block starts uniformly from
+                       0 .. N - L with numpy's default_rng(seed).integers, one row of starts per
+                       resample; join the blocks and keep the first N observations; re-rank and
+                       correlate. The range is the 5th to 95th percentile (linear interpolation)
+                       of the resampled correlations. Not given when N < 2 L.
+baseline               on the bars where signal, outcome and baseline are all finite: the
+                       baseline's rank correlation with the outcome (and its 90% range), the
+                       signal's on the same bars, the difference signal minus baseline, the
+                       difference of their absolute values (strength, whatever the sign), and the
+                       signal's partial rank correlation with the outcome after removing the
+                       baseline (correlation of the residuals of the ranks regressed on the
+                       baseline's ranks)
+quintiles              usable bars are ranked by signal (average ranks r = 1 .. N); a bar is in
+                       quintile min(4, floor(5 (r - 1) / N)); mean outcome per quintile, and the
+                       top quintile's mean minus the bottom's
+turnover               over bars with a finite signal: one minus the rank correlation between
+                       the signal and its value one bar earlier; and the share of consecutive
+                       bars on which the signal's quintile (assigned as above, over those bars)
+                       changes
+stability              rank correlation within each period (calendar year, or blocks of 250
+                       bars where days are numbers), for periods with at least 10 usable bars,
+                       and how many of those share the sign of the overall correlation
+registered signals     rank correlation of the new signal with each registered signal of the
+                       same store (over bars where both are finite), listed most similar first
+                       by absolute value (the ten most similar when there are more), the most
+                       similar one on its own, and the signal's partial rank correlation with the
+                       outcome after removing every registered signal that targets the same
+                       outcome
+coverage               first usable bar, and counts of missing (NaN) and non-finite signal values
+"""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+BOOTSTRAP_SAMPLES = 1000
+BOOTSTRAP_SEED = 20240229
+MIN_BLOCK = 10
+MIN_PERIOD_BARS = 10
+BARS_PER_BLOCK = 250
+MIN_PAIRS = 3
+MAX_SIMILAR_LISTED = 10     # registered signals listed with their rank correlation, most similar first
+
+
+def rank(x: np.ndarray) -> np.ndarray:
+    """Average ranks, 1-based: tied values share the mean of the ranks they span."""
+    x = np.asarray(x, dtype=np.float64)
+    n = len(x)
+    order = np.argsort(x, kind="mergesort")
+    xs = x[order]
+    new_group = np.concatenate(([True], xs[1:] != xs[:-1]))
+    group = np.cumsum(new_group) - 1                    # group number of each sorted element
+    starts = np.flatnonzero(new_group)
+    ends = np.concatenate((starts[1:], [n]))
+    mean_rank = (starts + ends + 1) / 2.0               # mean of ranks starts+1 .. ends
+    out = np.empty(n, dtype=np.float64)
+    out[order] = mean_rank[group]
+    return out
+
+
+def pearson(x: np.ndarray, y: np.ndarray) -> float | None:
+    if len(x) < MIN_PAIRS:
+        return None
+    dx, dy = x - x.mean(), y - y.mean()
+    denom = math.sqrt(float(dx @ dx) * float(dy @ dy))
+    if denom == 0.0 or not math.isfinite(denom):
+        return None
+    return float(max(-1.0, min(1.0, float(dx @ dy) / denom)))
+
+
+def spearman(x: np.ndarray, y: np.ndarray) -> float | None:
+    """Rank correlation of two series without missing values. None if undefined."""
+    if len(x) < MIN_PAIRS:
+        return None
+    return pearson(rank(x), rank(y))
+
+
+def bootstrap_range(x: np.ndarray, y: np.ndarray, block: int, seed: int = BOOTSTRAP_SEED,
+                    samples: int = BOOTSTRAP_SAMPLES) -> list[float] | None:
+    """5th and 95th percentile of the rank correlation under a moving-block bootstrap."""
+    n = len(x)
+    if n < 2 * block or samples < 1:
+        return None
+    blocks = math.ceil(n / block)
+    starts = np.random.default_rng(seed).integers(0, n - block + 1, size=(samples, blocks))
+    offsets = np.arange(block)
+    values = []
+    for row in starts:
+        idx = (row[:, None] + offsets[None, :]).ravel()[:n]
+        r = spearman(x[idx], y[idx])
+        if r is not None:
+            values.append(r)
+    if not values:
+        return None
+    lo, hi = np.quantile(np.array(values), [0.05, 0.95])
+    return [float(lo), float(hi)]
+
+
+def partial_spearman(x: np.ndarray, y: np.ndarray, controls: list[np.ndarray]) -> float | None:
+    """Rank correlation of x and y after removing the controls: both are ranked, regressed on
+    the controls' ranks (with a constant) by least squares, and the residuals correlated."""
+    if len(x) < MIN_PAIRS + len(controls):
+        return None
+    design = np.column_stack([np.ones(len(x))] + [rank(c) for c in controls])
+    rx, ry = rank(x), rank(y)
+    ex = rx - design @ np.linalg.lstsq(design, rx, rcond=None)[0]
+    ey = ry - design @ np.linalg.lstsq(design, ry, rcond=None)[0]
+    if float(ex @ ex) < 1e-9 * len(x) or float(ey @ ey) < 1e-9 * len(x):
+        return None                                      # nothing left once the controls are removed
+    return pearson(ex, ey)
+
+
+def quintile(x: np.ndarray) -> np.ndarray:
+    """Quintile 0 (lowest) to 4 (highest) of each value among the values given."""
+    n = len(x)
+    if n == 0:
+        return np.empty(0, dtype=np.int64)
+    return np.minimum(4, np.floor(5.0 * (rank(x) - 1.0) / n)).astype(np.int64)
+
+
+def _sign(v: float | None) -> int:
+    return 0 if v is None or v == 0 else (1 if v > 0 else -1)
+
+
+def period_labels(labels: list, calendar: bool) -> tuple[list[str], str]:
+    """The period each bar belongs to, and what a period is."""
+    if calendar:
+        return [str(lab)[:4] for lab in labels], "calendar year"
+    return [f"block {i // BARS_PER_BLOCK + 1}" for i in range(len(labels))], f"{BARS_PER_BLOCK}-bar block"
+
+
+def measure_signal(signal: np.ndarray, outcome: np.ndarray, baseline: np.ndarray, labels: list, calendar: bool,
+                   horizon: int, registered: list[dict] | None = None, seed: int = BOOTSTRAP_SEED,
+                   samples: int = BOOTSTRAP_SAMPLES) -> dict:
+    """All standard measurements.
+
+    signal, outcome, baseline: one value per bar. labels: the bars' day labels ('YYYY-MM-DD' or
+    numbers). registered: [{"signal_id", "title", "values", "same_outcome"}] for registered
+    signals of the same store, their values recomputed on the same bars.
+    """
+    signal = np.asarray(signal, dtype=np.float64)
+    outcome = np.asarray(outcome, dtype=np.float64)
+    baseline = np.asarray(baseline, dtype=np.float64)
+    n = len(signal)
+    if not (len(outcome) == len(baseline) == len(labels) == n):
+        raise ValueError("signal, outcome, baseline and labels must have one entry per bar")
+    block = max(int(horizon), MIN_BLOCK)
+    finite_signal = np.isfinite(signal)
+    usable = finite_signal & np.isfinite(outcome)
+    count = int(usable.sum())
+    x, y = signal[usable], outcome[usable]
+    rho = spearman(x, y)
+
+    # baseline, on the bars where all three exist
+    common = usable & np.isfinite(baseline)
+    xs, ys, bs = signal[common], outcome[common], baseline[common]
+    base_rho, same_rho = spearman(bs, ys), spearman(xs, ys)
+    base = {
+        "usable_bars": int(common.sum()),
+        "rank_correlation": base_rho,
+        "rank_correlation_range_90": bootstrap_range(bs, ys, block, seed, samples),
+        "signal_rank_correlation": same_rho,
+        "difference": None if base_rho is None or same_rho is None else same_rho - base_rho,
+        # strength whatever the sign: a signal at -0.10 beats a baseline at +0.04 by 0.06
+        "abs_difference": None if base_rho is None or same_rho is None else abs(same_rho) - abs(base_rho),
+        "partial_rank_correlation": partial_spearman(xs, ys, [bs]),
+    }
+
+    # quintiles of the signal over the usable bars
+    q = quintile(x)
+    means = [float(y[q == k].mean()) if (q == k).any() else None for k in range(5)]
+    quintiles = {
+        "mean_outcome": means,
+        "counts": [int((q == k).sum()) for k in range(5)],
+        "top_minus_bottom": None if means[4] is None or means[0] is None else means[4] - means[0],
+    }
+
+    # turnover, over bars with a finite signal
+    pairs = finite_signal[1:] & finite_signal[:-1]
+    auto = spearman(signal[1:][pairs], signal[:-1][pairs])
+    q_all = np.full(n, -1, dtype=np.int64)
+    q_all[finite_signal] = quintile(signal[finite_signal])
+    changes = (q_all[1:] != q_all[:-1])[pairs]
+    turnover = {
+        "rank_autocorrelation_lag1": auto,
+        "turnover": None if auto is None else 1.0 - auto,
+        "quintile_change_share": float(changes.mean()) if len(changes) else None,
+    }
+
+    # stability by period
+    periods, kind = period_labels(labels, calendar)
+    rows, seen = [], []
+    for p in periods:
+        if p not in seen:
+            seen.append(p)
+    period_of = np.array(periods, dtype=object)
+    for p in seen:
+        inside = usable & (period_of == p)
+        k = int(inside.sum())
+        rows.append({"period": p, "usable_bars": k,
+                     "rank_correlation": spearman(signal[inside], outcome[inside]) if k >= MIN_PERIOD_BARS else None})
+    measured = [r for r in rows if r["rank_correlation"] is not None]
+    stability = {
+        "period": kind, "periods": rows, "periods_measured": len(measured),
+        "periods_same_sign": sum(1 for r in measured if _sign(rho) != 0 and _sign(r["rank_correlation"]) == _sign(rho)),
+    }
+
+    # against registered signals
+    registered = registered or []
+    each, controls, control_ids = [], [], []
+    for other in registered:
+        values = np.asarray(other["values"], dtype=np.float64)
+        both = finite_signal & np.isfinite(values)
+        each.append({"signal_id": other["signal_id"], "title": other.get("title"),
+                     "rank_correlation": spearman(signal[both], values[both]),
+                     "same_outcome": bool(other.get("same_outcome"))})
+        if other.get("same_outcome"):
+            controls.append(values)
+            control_ids.append(other["signal_id"])
+    # most similar first, by absolute value; those with no correlation to speak of come last.
+    # The sort keeps the given order among equals, so the first of two equally similar leads.
+    each.sort(key=lambda e: (e["rank_correlation"] is None, -abs(e["rank_correlation"] or 0.0)))
+    most = None
+    if each and each[0]["rank_correlation"] is not None:
+        most = {k: each[0][k] for k in ("signal_id", "title", "rank_correlation")}
+    partial = None
+    if controls:
+        every = usable.copy()
+        for c in controls:
+            every &= np.isfinite(c)
+        partial = partial_spearman(signal[every], outcome[every], [c[every] for c in controls])
+    against = {"compared": len(registered), "most_similar": most, "rank_correlations": each[:MAX_SIMILAR_LISTED],
+               "same_outcome_signals": control_ids, "partial_rank_correlation": partial}
+
+    first = int(np.flatnonzero(usable)[0]) if count else None
+    return {
+        "bars": n,
+        "usable_bars": count,
+        "independent_observations": count / float(horizon),
+        "rank_correlation": rho,
+        "rank_correlation_range_90": bootstrap_range(x, y, block, seed, samples),
+        "bootstrap": {"samples": int(samples), "block_length": block},
+        "baseline": base,
+        "quintiles": quintiles,
+        "turnover": turnover,
+        "stability": stability,
+        "registered": against,
+        "coverage": {
+            "first_usable_bar": None if first is None else labels[first],
+            "signal_missing": int(np.isnan(signal).sum()),
+            "signal_non_finite": int(np.isinf(signal).sum()),
+            "outcome_missing": int((~np.isfinite(outcome)).sum()),
+        },
+    }
