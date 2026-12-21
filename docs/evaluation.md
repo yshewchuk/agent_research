@@ -156,11 +156,21 @@ failure lists all the checks that failed.
      and 20%) up and down, one at a time. Integers are rounded with Python's `round`;
      a value equal to the declared one is skipped, and steps that round to the same value
      share one run, which must be positive if any of those steps requires it (for a
-     lookback of 6, both −20% and −10% give 5). Passes when the edge
-     is positive at every neighbour at `nearby_positive_steps` (±10%) and the median edge
-     over all neighbours is at least `nearby_median_share` (half) of the base edge. A
-     neighbour that fails to run counts as minus infinity. A strategy with no neighbours
-     passes, and the report shows none were tried.
+     lookback of 6, both −20% and −10% give 5). A neighbour whose run stops on a breach of
+     what the account permits (`tradeable`, `long_only`, `no_margin`,
+     `max_orders_per_week`) is recorded with its breach, marked `permitted: false` and left
+     out of both rules: a value the account does not allow is not a neighbour of the
+     strategy (a weight of 0.95 moved up 10% asks for more than the account holds). When
+     steps share one run and it breaches, all of them are left out. Passes when the edge is
+     positive at every permitted neighbour at `nearby_positive_steps` (±10%), the median edge
+     over the permitted neighbours is at least `nearby_median_share` (half) of the base edge,
+     and every parameter that has neighbours has at least one the account permits (otherwise
+     a strategy could empty the check by breaching wherever a parameter moves). Any other
+     failure to run (an error in the code, a malformed decision, an unknown fund, a weight
+     that is not a finite number, a time limit) counts as minus infinity. The check reports
+     how many neighbours were `tried`, how many were `not_permitted`, and any
+     `parameters_without_permitted_neighbour`. A strategy with no neighbours passes, and the
+     report shows none were tried.
    - `benchmarks`: `benchmark_report`, the four comparisons after costs. The check passes
      when the edge over the fair benchmark is positive at one times costs.
    - The slow-strategy rules (at most four parameters, the same rule on other markets)
