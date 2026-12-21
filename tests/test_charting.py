@@ -99,3 +99,20 @@ def test_names_and_titles_are_drawn_as_plain_text(tmp_path):
     assert near(image, SERIES_COLOURS[0]) > 300 and near(image, SERIES_COLOURS[1]) > 300
     assert [n for n, _v in prepare(series, False, False)] == ["$\\undefinedcommand{$", "two lines"]
     assert prepare([("\n", series[0][1])], False, False)[0][0] == "series"
+
+
+@pytest.mark.parametrize("names, labels", [
+    (["x", "x", "y"], ["x", "x (2)", "y"]),                             # as before
+    (["x", "x", "x"], ["x", "x (2)", "x (3)"]),
+    (["x", "x\n", "x (2)"], ["x", "x (3)", "x (2)"]),                   # the same once made plain; (2) is a given name
+    (["x", "x", "x (2)", "x (2)"], ["x", "x (3)", "x (2)", "x (2) (2)"]),
+    (["x (2)", "x", "x"], ["x (2)", "x", "x (3)"]),
+    (["", "\t", "series"], ["series", "series (2)", "series (3)"]),
+    (["a\x07b", "a b", "a  b"], ["a b", "a b (2)", "a b (3)"]),
+])
+def test_every_series_gets_a_label_of_its_own(names, labels):
+    """Endpoint labels and the ratio panel's title name series by label, so two series must
+    never share one, whatever names they were given."""
+    values = np.arange(1.0, 6.0)
+    got = [n for n, _v in prepare([(n, values) for n in names], False, False)]
+    assert got == labels and len(set(got)) == len(got)

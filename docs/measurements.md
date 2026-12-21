@@ -53,7 +53,7 @@ Every correlation is a Spearman rank correlation: the values are replaced by the
 | `registered.rank_correlations` | The new signal's rank correlation with each registered signal it was compared with, over bars where both are finite: a list of `{signal_id, title, rank_correlation, same_outcome}`, most similar first by absolute value. At most ten are listed (`compared` says how many there were); a signal with no correlation to speak of (too few bars in common, or no variation) has `null` and comes last. |
 | `registered.most_similar` | The first of that list on its own: the registered signal with the largest absolute rank correlation with the new signal, and that correlation. |
 | `registered.same_outcome_signals`, `registered.partial_rank_correlation` | The registered signals that target the same outcome (same kind, symbols and horizon), and the new signal's partial rank correlation with the outcome after removing all of them (residuals of the ranks regressed on their ranks, on bars where everything is finite). `null` when there is none, or when nothing of the signal is left once they are removed. |
-| `registered.could_not_recompute` | Registered signals whose stored code no longer runs on this store. |
+| `registered.could_not_recompute` | Registered signals whose stored code no longer runs on this store, so the new signal was not compared with them. |
 | `coverage.first_usable_bar` | Day label of the first usable bar. |
 | `coverage.signal_missing`, `coverage.signal_non_finite`, `coverage.outcome_missing` | Signal values that are NaN, signal values that are infinite, and bars with no outcome. |
 
@@ -80,6 +80,18 @@ The two numbers of bands are `lookahead_bands` and `lookahead_bands_at_registrat
 - **A cut-off by position is not detected.** The static check refuses dates and, in a disguised store, day numbers written into the code. It does not notice `np.arange(len(c)) > 800`, which names a fixed day by counting bars from the start. Such code passes the look-ahead test too, since it uses no later data. The trial count and the holdout are what limit rules shaped around remembered periods this way.
 - **Seasonality is allowed on purpose.** Conditions on the month, the weekday or the day of the month (`s.index.month == 1`) are accepted, because calendar effects are a legitimate subject. Only fixed years and dates are refused.
 - **The static check is not the security boundary.** It is there to give a clear message early and to keep honest code honest. It can be worked around, and does not need to hold: what stops code from reading files, reaching the network or leaving its job folder is the kernel (Landlock, seccomp, the resource limits and the separate user), which `research check-runner` tests.
+
+## The status of a registered signal
+
+`register_signal` compares the new signal with the registered signals of the store, as `test_signal` does, and gives the card one of three statuses:
+
+| Status | Meaning |
+|---|---|
+| `registered` | Compared with every registered signal the run may see, and not too close to any of them. |
+| `duplicate` | Its rank correlation with a registered signal exceeds `duplicate_threshold` in absolute value. `duplicate_of` names that signal. Later work is not compared with a duplicate, since the signal it duplicates is there to compare with. |
+| `registered_unchecked` | Not too close to any signal it was compared with, but some registered signals could not be recomputed (their stored code no longer runs on this store), so nothing says it is new with respect to those. Their ids are in `not_compared_with`, on the card and in the reply. Later work is compared with it like with any registered signal. |
+
+A duplicate's card and reply carry `not_compared_with` too, when it applies. The engine never stores `registered` for a signal whose comparison was incomplete.
 
 ## Trial counting
 

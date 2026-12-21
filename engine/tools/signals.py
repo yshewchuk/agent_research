@@ -13,6 +13,14 @@ from ..runs import RunContext
 from .common import MAX_FREE_FORM, Inputs, Rejected, Reply, no_later, static_check
 
 MAX_SOURCES = 20
+# the statuses of a signal card. New work is compared with the first two; a duplicate is left
+# out, since whatever it duplicates is already there to compare with.
+#   registered            compared with every registered signal it was allowed to see
+#   registered_unchecked  as above, except that some of them could not be recomputed (their
+#                         stored code no longer runs on the store), so it may duplicate one of
+#                         those; the card lists them under `not_compared_with`
+#   duplicate             too close to the signal named in `duplicate_of`
+COMPARED_STATUSES = ("registered", "registered_unchecked")
 
 
 # ---------- values of signals already registered ----------
@@ -46,7 +54,7 @@ def registered_values(ctx: RunContext) -> tuple[list[dict], list[str]]:
     bars = len(ctx.market)
     found, failed = [], []
     for card in ctx.ledger.signals():
-        if card.get("store") != ctx.store or card.get("status") != "registered":
+        if card.get("store") != ctx.store or card.get("status") not in COMPARED_STATUSES:
             continue
         if not no_later(card.get("seen_through"), ctx.cap):
             continue
@@ -133,9 +141,14 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     The engine copies the code, the outcome and the measurements from the trial; the caller
     cannot supply them. Before anything is written the look-ahead test is run again on that code
     with a denser set of cut-offs; if it fails, the call is rejected (counting one trial) and no
-    card is written. Output: {"signal_id", "status" ("registered" or "duplicate"),
-    "duplicate_of", "most_similar" ({signal_id, title, rank_correlation} or null), "seen_through"
-    (the run's cap), "trials_behind", "outcome", "measurements"}.
+    card is written. Output: {"signal_id", "status", "duplicate_of", "most_similar" ({signal_id,
+    title, rank_correlation} or null), "not_compared_with", "seen_through" (the run's cap),
+    "trials_behind", "outcome", "measurements"}.
+
+    "status" is "duplicate" when the signal is too close to a registered one, else "registered".
+    If some registered signals could not be recomputed for the comparison, their ids are in
+    "not_compared_with" and a signal that is not a duplicate of the others gets the status
+    "registered_unchecked" instead: nothing says it is new with respect to those.
     """
     inp = Inputs(args, "trial_id", "title", "predicts", "reason", "sources", "notes")
     trial_id = inp.text("trial_id", 120)
@@ -173,7 +186,7 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
         raise Rejected("look_ahead", test.message, outcome=trial["outcome"], record=record, code=code)
     values = test.full.arrays["signal"]
     have = np.isfinite(values)
-    registered, _failed = registered_values(ctx)
+    registered, not_compared = registered_values(ctx)
     most = None
     for other in registered:
         both = have & np.isfinite(other["values"])
@@ -184,10 +197,12 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     duplicate = most is not None and abs(most["rank_correlation"]) > threshold
 
     ancestry = [t["id"] for t in ctx.ledger.trials(ctx.run_id)]
+    # a signal that could not be compared with everything is not passed off as checked
+    status = "duplicate" if duplicate else "registered_unchecked" if not_compared else "registered"
     fields = {
-        "status": "duplicate" if duplicate else "registered",
+        "status": status,
         "duplicate_of": most["signal_id"] if duplicate else None,
-        "most_similar": most, "duplicate_threshold": threshold,
+        "most_similar": most, "duplicate_threshold": threshold, "not_compared_with": not_compared,
         "title": title, "predicts": predicts, "reason": reason, "sources": sources, "notes": notes,
         "outcome": trial["outcome"], "outcome_key": trial.get("outcome_key"),
         "store": ctx.store, "store_kind": ctx.store_kind, "seen_through": ctx.cap,
@@ -204,7 +219,7 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
         _cache(ctx, card["signal_id"], values)       # later tests in this run are compared with it
     behind = ctx.ledger.trials_behind_signal(card["signal_id"])
     return Reply(result={"signal_id": card["signal_id"], "status": card["status"], "duplicate_of": card["duplicate_of"],
-                         "most_similar": most, "seen_through": ctx.cap,
+                         "most_similar": most, "not_compared_with": not_compared, "seen_through": ctx.cap,
                          "trials_behind": {"trial_ids": len(behind["trial_ids"]), "trials": behind["trials"]},
                          "outcome": trial["outcome"], "measurements": trial["measurements"]},
                  code=code, outcome=trial["outcome"], signal_id=card["signal_id"], record=record)
