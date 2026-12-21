@@ -8,7 +8,7 @@ Status as of 2026-12-20: design only, nothing is built. Revised the same day aft
 
 - The ten US-listed ETFs with the highest dollar volume in 2019, excluding leveraged and inverse funds: SPY, QQQ, IWM, EEM, EFA, HYG, LQD, TLT, XLF and GDX. More are added on request when an assignment needs them.
 - Daily bars. Signals are computed after the close and acted on at the next open.
-- Long positions and cash only, placed by hand.
+- Long positions and cash only, placed by hand. Inverse and leveraged funds may be bought as a substitute for short positions.
 
 Options, single stocks and volatility-surface data come after the first version works end to end.
 
@@ -124,9 +124,9 @@ Slow strategies depend on long history. The engine's own data begins on 2016-12-
 
 | Role | Data its submitted code can reach | Web reading | Scratch Python |
 |---|---|---|---|
-| Signal finder | The research store for the assignment's horizon | Yes | Yes |
-| Strategy developer | The research store for the strategy's speed | Yes | Yes |
-| Strategy evaluator | The same research store; the holdout only through one gated run | Yes | Yes |
+| Signal finder | A working copy capped for the assignment's horizon | Yes | Yes |
+| Strategy developer | A working copy capped for the strategy's speed | Yes | Yes |
+| Strategy evaluator | The same capped working copy; the holdout only through one gated run | Yes | Yes |
 | Investment manager | Evaluation reports, return series of passed strategies, current market data | Yes | Yes |
 | Research director | No market data. Ledger, coverage map, portfolio reports, costs | Yes | Yes |
 
@@ -134,15 +134,22 @@ Slow strategies depend on long history. The engine's own data begins on 2016-12-
 
 The research engine is the fixed core of the system: the data stores, the runner for submitted code, two strategy simulators, the evaluation checks and the trial log. Agents interact with market data only through its tools.
 
-### Data stores
+### Data lake and working copies
 
-- **One store per cap, physically separate.** A store ending 2020-12-31, a store ending 2024-12-31, and the full store. A run has only its own store available, so a bug in a date filter cannot expose later data.
-- **Keys stay with ingestion.** Only the ingestion job holds vendor API keys. No agent does.
-- **Every value carries the date it became known.** Economic series are published late and revised afterwards. The store holds the figure as first released, against its release date, so code cannot use a number before it existed. The same applies to fundamentals.
-- **Corrections are made once.** Split and dividend adjustments and delisted tickers are handled at ingestion.
-- **Quality checks at ingestion.** Gaps, outliers and corporate actions are checked, and each snapshot has a version that is recorded on every result.
-- **Snapshots are fixed.** The same call returns the same result every time.
-- **Ingest early.** The Massive plan is reported to cover a rolling ten years, so the oldest month of history is lost for each month ingestion is delayed.
+- **The system of record is a private bucket.** Data is downloaded from each vendor once and kept in an S3-compatible bucket, not on the local disk. AWS S3 is used first. A local folder works through the same interface, chosen in the instance's configuration.
+- **Two zones and an index.** The raw zone holds files exactly as downloaded. The curated zone holds Parquet partitioned by date. An index records what exists, where it came from and its checksum.
+- **A run gets a working copy.** The engine pulls what a run needs into a temporary folder, applies the run's date cap at that point, and deletes the folder afterwards. A capped run's working copy contains nothing after its cap, so a bug in a date filter inside submitted code cannot expose later data.
+- **Keys stay with the engine.** Only the engine holds vendor and bucket credentials. No agent and no submitted code can reach them.
+- **Every value carries the date it became known.** Economic series are published late and revised afterwards. The lake holds the figure as first released, against its release date, so code cannot use a number before it existed. The same applies to fundamentals.
+- **Corrections are made once.** Split and dividend adjustments and delisted tickers are handled when the curated zone is built.
+- **Quality checks at ingestion.** Gaps, outliers and corporate actions are checked, and each build has a version that is recorded on every result.
+- **Builds are repeatable.** The same raw files give the same curated files.
+- **Ingest early.** The Massive plan covers a rolling ten years, so the oldest day of history is lost for each day ingestion is delayed.
+- **Local disk is a cache.** It has a size limit and is never the only copy.
+
+### The data interface
+
+Formulas, exploration, charts and strategies all reach data through one interface, modelled on Pine Script because its concepts are well known: a price by symbol and bars back, a history window, a library of indicators, and other symbols on request. It is the single most important interface in the system, since every agent's code is written against it.
 
 ### Submitting code
 
@@ -157,7 +164,7 @@ Data rows are never returned. A run that fails returns its error and is not coun
 
 Every call is logged with the submitted code, the role, the run and the signal it relates to.
 
-A single function could test many variants internally and report them all through the free-form result. For example, it could score 200 lookback lengths and return all 200 scores, and the best would then be submitted as one signal. To keep the count honest, each value in a free-form result is counted as one trial, and a result may hold at most 20 values.
+A single function could test many variants internally and report them all through the free-form result. For example, it could score 200 lookback lengths and return all 200 scores, and the best would then be submitted as one signal. To keep the count honest, each value in a `test_signal` free-form result is counted as one trial, and a result may hold at most 20 values. `explore` and `chart` calls are logged and count as one trial each.
 
 Two counts are used, and they answer different questions:
 
@@ -179,17 +186,26 @@ Names may change during the build.
 |---|---|---|
 | Signal finder | `list_universe` | Tickers, asset classes, date coverage, available fields |
 | | `search_ledger` | Past signals and strategies, including failures, within the visibility rule |
-| | `test_signal` | Runs a signal function against a chosen outcome; applies the automatic checks; returns the standard measurements and the free-form result |
+| | `explore` | Runs the agent's code and returns a small table, such as correlations between funds |
+| | `chart` | Plots series the agent names and returns the picture |
+| | `test_signal` | Runs a formula against an outcome chosen from a menu; applies the automatic checks; returns the standard measurements and the free-form result |
 | | `register_signal` | Records a signal card in the ledger |
+| | `report_nothing_found` | Closes an assignment with no signal, with the reasons |
 | Strategy developer | `list_signals` | Registered signals, their measurements and seen-through dates |
-| | `check_constraints` | Confirms a spec is permitted in the accounts and can be executed by hand |
-| | `run_research_backtest` | Runs a spec on development data with walk-forward testing; returns results and a table of nearby parameter values |
-| | `submit_strategy` | Fixes the spec and hands it to the evaluator |
-| Strategy evaluator | `run_audit` | Runs the spec through the second simulator and compares with the developer's results |
+| | `get_signal` | A registered signal's values, for use inside a strategy |
+| | `check_constraints` | Confirms a strategy is permitted in the accounts and can be executed by hand |
+| | `run_research_backtest` | Runs a strategy on development data with walk-forward testing; returns results by year, trade counts, benchmarks and a table of nearby parameter values |
+| | `submit_strategy` | Fixes the strategy and hands it to the evaluator |
+| | `decline` | Closes a signal with no strategy, with the reasons |
+| Strategy evaluator | `run_audit` | Runs the strategy through the second simulator and compares with the developer's results |
 | | `run_stress` | Cost, delay, missed-trade, resampling, parameter and benchmark checks |
 | | `run_holdout` | One logged run on the holdout; available only after the other gates pass |
 | Investment manager | `combine_portfolio` | Correlations, each strategy's effect on return and drawdown, currency exposure, account placement, trade list |
 | All | `request_tool` | Free-text request for a new tool |
+
+The outcome menu for `test_signal` includes a fund's later return, its later volatility and volume, and the later return of one fund relative to another.
+
+`explore` and `chart` are for forming ideas. Each call is logged and counts as one trial. An explicit way to report that nothing was found matters, because an agent with no such exit tends to force a result.
 
 ### Standard signal measurements
 
@@ -203,20 +219,28 @@ Names may change during the build.
 
 The comparison with registered signals is how duplicates are recognized. Several agents reaching the same signal count as one finding.
 
-### Strategy specs and the two simulators
+### Strategies and the two simulators
 
-A strategy spec is a structured file, not free-form code. It states the universe, the registered signals it uses, the entry, exit, sizing and rebalancing rules, and the parameter values.
+A strategy spec is a frozen package: a decision function, its declared parameters and a description of what it is meant to do.
 
-Two separately written simulators run specs:
+- **The decision function** is Python written by the developer. The simulator calls it once per bar with only the data up to that bar and the current holdings, and it returns the positions it wants.
+- **The simulator owns everything else:** fills, costs, cash, dividends, account rules, logging and trial counting. The guardrails sit outside the agent's code.
+- **Look-ahead is impossible by construction,** because the function is never given a later bar.
+- **Parameters are declared by name,** so nearby-value tests and parameter limits work. A check flags numbers in the code that were not declared.
+- **Submission freezes it.** The code and parameters are stored with a checksum, and the evaluator runs exactly that.
+
+A fixed, structured format was considered and dropped: it could not express everything a developer might reasonably devise.
+
+Two separately written simulators run the same decision function:
 
 - **Fast simulator**, used by the developer for walk-forward testing.
 - **Bar-by-bar simulator**, used by the evaluator. It keeps an explicit cash balance, sizes in whole shares, fills at the next open and applies the fee model.
 
 Both include dividends and interest on idle cash. Leaving out cash interest would make defensive strategies look worse than they are.
 
-A mismatch between the two on the same spec indicates a bug in one of them or an ambiguity in the spec. Both are also tested against hand-worked examples, because the same builder writes both.
+A mismatch between the two on the same strategy indicates a bug in one of them. Both are also tested against hand-worked examples, because the same builder writes both.
 
-A strategy the spec format cannot express is handled by requesting an extension to the format, not by falling back to free-form code.
+Inverse and leveraged funds may be bought as a substitute for short positions, with no limit on holding period. The simulators trade the funds' real price histories, so their drift and fees are already in the results, and a strategy that cannot carry them fails on its own numbers.
 
 ### Evaluation backends
 
@@ -256,7 +280,7 @@ Each agent can describe, in free text, a tool it needs. The system attaches the 
 
 - The review question for every request is whether the new tool could leak future information. A function that returns today's index members when asked about 2015 is a typical example.
 - An agent that lacks a tool files the request and moves to other work. It does not improvise the data from the web.
-- Extensions to the strategy spec format, new outcome types and new datasets go through the same queue.
+- New data fields, indicators, outcome types and datasets go through the same queue.
 - Jobs for external tools are served through the queue too.
 
 ## Data sources and tools
@@ -281,7 +305,7 @@ The ledger is a directory in the instance, outside this repository, with its own
 |---|---|---|
 | Assignment | Research director | Horizon, territory, starting material and method for one run |
 | Signal card | Signal finder | The signal function, what it predicts and over which horizon, the standard measurements, the proposed economic reason, sources, seen-through date, working notes |
-| Strategy spec | Strategy developer | Structured trading rules; fixed once submitted |
+| Strategy spec | Strategy developer | The decision function, its declared parameters and a description; fixed once submitted |
 | Evaluation report | Strategy evaluator | Result of each gate, results by market condition, a verdict, and a failure category if rejected |
 | Portfolio report | Investment manager | Sizes, reasons, currency exposure, trade list |
 | Topic summary | Research director | For each topic: what was tried, what failed and why, what remains unexplored |
@@ -314,6 +338,31 @@ A strategy moves through these states: drafted, submitted, evaluated (rejected, 
 - **Coverage.** A fixed share of assignments is drawn from under-explored territory without the director's choice, so one agent's taste cannot narrow the search.
 - **No steering by holdout results.** The coverage map counts strategies that passed the gates before the holdout. Otherwise holdout outcomes would be directing the search.
 - **Weekly report to the owner.** What was tried, what passed and failed and why, open tool requests, and operating costs.
+
+## How each agent works
+
+**Signal finder.** Reads its assignment and the titles of past work. Calls `list_universe`, then looks around with `explore` and `chart`. Writes a formula, picks an outcome and horizon, calls `test_signal`, and tries variants. Registers what holds up with its reasoning, or reports that nothing did.
+
+**Strategy developer.** Reads a signal card and the list of tradeable funds. Writes a decision function with declared parameters, checks it against the constraints, and runs research backtests. Revises from the results by year, the trade counts, the benchmarks and the nearby-parameter table. Submits the frozen strategy, or declines.
+
+**Strategy evaluator.** The verdict comes from fixed code, not from the agent's opinion. The agent runs the gates in order, reviews the strategy's code for tricks such as undeclared numbers, and writes the report.
+
+Each agent is tested on its own before it is trusted in the pipeline:
+
+| Agent | Test | Expected result |
+|---|---|---|
+| Signal finder | Disguised data with known relationships | Finds them |
+| Signal finder | Pure noise | Registers nothing |
+| Strategy developer | A strong built-in signal | Captures most of the available edge |
+| Strategy developer | A noise signal | Declines |
+| Strategy evaluator | A calibration set of random, flawed and known-good strategies | Right verdict and category each time |
+
+### Where agents run
+
+- **Runner.** Claude Code subagents to begin with. The engine's tools are offered through a tool server per role, started with its role and working copy fixed, so the runner can be replaced without changing the engine.
+- **Tools only.** An agent has its engine tools, scratch Python and web search. It has no file or shell access.
+- **Its own memory space.** Agents run from the instance directory, not the repository. They see neither the repository's documents nor the assistant's notes, and their only memory between runs is the ledger.
+- **Budgets.** Each run has a limit on tokens and tool calls, and each role has a model, set in the instance's configuration. The limits start loose and are tightened from experience.
 
 ## Evaluation
 
@@ -396,9 +445,11 @@ A small trading portion earns little in absolute terms even when it works, so it
 
 ## Open decisions
 
-1. Which horizons count as slow (suggested: beyond about 20 trading days).
-2. How much the bar rises for each further holdout run on the same signal (to be set during calibration in step 2).
-3. Ceiling on the trading portion and the bound on slow adjustments (deferred until before live capital).
+1. How far the control run's data is disguised (proposed: rename every fund, hide price levels and dates).
+2. Whether the ledger is backed up to the same private bucket (proposed: yes, since it holds no data rows).
+3. Which horizons count as slow (suggested: beyond about 20 trading days).
+4. How much the bar rises for each further holdout run on the same signal (to be set during calibration in step 2).
+5. Ceiling on the trading portion and the bound on slow adjustments (deferred until before live capital).
 
 ## Decided on 2026-12-20
 
@@ -413,6 +464,13 @@ A small trading portion earns little in absolute terms even when it works, so it
 - USD trading is enabled on the accounts.
 - Where Massive's terms are ambiguous, the first instance takes the permissive reading, for private personal use.
 - This repository holds only the base system. Data, credentials, the ledger and all results stay in a separate instance directory, so that someone else can set up their own.
+- A strategy is a decision function run bar by bar by the simulator, with a data interface modelled on Pine Script.
+- Agents are Claude Code subagents to begin with, limited to their tools and run from the instance with their own memory space.
+- Data lives in a private S3 bucket on AWS, downloaded from vendors once; local copies are temporary.
+- Computation runs on the owner's machine. The first data is daily bars.
+- Inverse and leveraged funds are allowed as trading vehicles, with no limit on holding period.
+- Run budgets start loose.
+- The owner reviews every handoff, and each agent is evaluated on its own.
 
 ## Sources for broker constraints
 

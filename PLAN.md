@@ -44,8 +44,8 @@ Build:
   - Can TradingView export a strategy's list of trades on the current plan?
   - Can ORATS, AI Edge and OQuants be driven by a program?
 - **Instance setup.** A command that creates an instance directory from templates: credentials file, configuration, empty stores and an empty ledger with its own version history. A check that refuses commits containing data, ledger or credential files.
-- **Data stores.** One ingestion job writing a separate store per cap (2020-12-31 and 2024-12-31) and the full store. Every value carries the date it became known. Quality checks run at ingestion.
-- **Research engine, first version.** The restricted runner for submitted code, `list_universe`, `test_signal` with the standard measurements, the automatic checks, the horizon-to-cap table and the trial log.
+- **Data lake.** One ingestion job writing raw files and date-partitioned Parquet to a private S3-compatible bucket, with an index. Every value carries the date it became known. Quality checks run at ingestion. A run gets a temporary working copy with its date cap applied, deleted afterwards.
+- **Research engine, first version.** The shared data interface, the restricted runner for submitted code, `list_universe`, `explore`, `chart`, `test_signal` with the standard measurements, the automatic checks, the horizon-to-cap table and the trial log.
 - **Scratch environment** with a synthetic dataset for debugging functions.
 - **Constraints file.** Permitted instruments, cost and slippage assumptions, execution rules and the limit of ten round trips a week.
 - **Benchmarks.** Returns, drawdowns and costs of simple index allocations, a simple moving-average rule and basic volatility targeting.
@@ -65,7 +65,7 @@ Done when:
 
 Build:
 
-- **Strategy spec format.** A structured file covering universe, signals, entry, exit, sizing, rebalancing and parameters.
+- **Strategy interface.** A decision function called once per bar with only past data and current holdings, with declared parameters and a data interface modelled on Pine Script.
 - **Two simulators.** The fast one for the developer's walk-forward testing and the bar-by-bar one for the evaluator's audit, both including dividends and interest on idle cash. Each is checked against hand-worked examples and against the other.
 - **The gates** in the order given in the architecture: account fit, audit, stress, trial adjustment, evidence check, holdout.
 - **The three verdicts:** rejected, insufficient evidence, passed.
