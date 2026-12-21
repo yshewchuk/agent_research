@@ -20,6 +20,7 @@ research = "engine.cli:main"
 dev = [
     "pytest>=8",
     "moto[s3,sts]>=5",
+    "pytest-xdist>=3.9.0",
 ]
 
 [build-system]
