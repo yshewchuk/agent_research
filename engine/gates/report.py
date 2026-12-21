@@ -57,8 +57,9 @@ def render(evaluation: Evaluation | Mapping) -> str:
                 lines.append("      costs x{}: annual edge {}, t {}".format(
                     _number(row.get("multiple")), _number(row.get("annual_edge")), _number(row.get("t"))))
             for row in numbers.get("neighbours", []):
-                lines.append("      {}={} ({:+.0%}): annual edge {}, t {}".format(
-                    row["parameter"], _number(row["value"]), row["step"], _number(row.get("annual_edge")),
+                lines.append("      {}={} ({}{}): annual edge {}, t {}".format(
+                    row["parameter"], _number(row["value"]), "/".join(f"{s:+.0%}" for s in row["steps"]),
+                    ", must be positive" if row["positive_required"] else "", _number(row.get("annual_edge")),
                     _number(row.get("t"))))
             if "annual_edges" in numbers:
                 edges = [e for e in numbers["annual_edges"] if e is not None]
@@ -67,7 +68,9 @@ def render(evaluation: Evaluation | Mapping) -> str:
                                  f"max {_number(max(edges))}")
             if isinstance(numbers.get("report"), Mapping):
                 for name, result in numbers["report"].items():
-                    lines.append("      {}: {}".format(name, ", ".join(_flat(result))))
+                    # A failed report is a single error or breach record, not a set of comparisons.
+                    shown = ", ".join(_flat(result)) if isinstance(result, Mapping) else _number(result)
+                    lines.append(f"      {name}: {shown}")
             for item in numbers.get("undeclared", []):
                 lines.append(f"      line {item['line']}: {item['value']}")
     lines.append("")

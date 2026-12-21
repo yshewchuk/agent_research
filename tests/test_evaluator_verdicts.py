@@ -6,7 +6,7 @@ import pytest
 
 from engine.gates import (INSUFFICIENT, NOT_RELEASED, PASSED, REJECTED, HoldoutAlreadyReleased, Subject, cut_inputs,
                           evaluate, in_process_factory, release_once, render, resolve_settings)
-from engine.gates.calibration import TargetSource, known_good
+from engine.gates.calibration import Context, TargetSource, factory, known_good
 from engine.gates.market import Planted, synthetic_market
 from engine.sim.accounting import simulate
 from engine.sim.stats import stats
@@ -99,6 +99,27 @@ def test_insufficient_evidence_reports_the_share_and_the_length_needed_without_t
     shows = check(evaluation, "evidence", "edge_shows")["numbers"]
     assert shows["share"] < 0.7
     assert shows["holdout_bars_needed"] is None or shows["holdout_bars_needed"] > HOLDOUT
+
+
+def test_a_slow_strategy_with_a_real_edge_is_parked_without_the_holdout():
+    # A predictor that moves slowly (persistence 0.995) gives a real edge with few trades.
+    inputs, _ = known_good(1512, seed=3, plant=Planted("SC", 0.4, 0.995))
+    ctx = Context.of(inputs, "REF")
+    fund = ctx.funds.index("SC")
+
+    def build(params):
+        level = np.convolve(ctx.reference, np.ones(params["lookback"]) / params["lookback"])[:len(ctx.reference)]
+        level[:params["lookback"] - 1] = np.nan
+        targets = np.zeros((len(level), len(ctx.funds)))
+        targets[:, fund] = np.where(level > np.nanmedian(ctx.reference[:1008]), params["weight"], 0.0)
+        targets[np.isnan(level)] = np.nan
+        return targets
+
+    evaluation, release = run(Subject(factory(ctx, build), {"lookback": 10, "weight": 0.8}), inputs)
+    assert evaluation.verdict == INSUFFICIENT, render(evaluation)
+    assert "position_changes" in evaluation.failure["checks"]
+    assert check(evaluation, "evidence", "position_changes")["numbers"]["expected"] < 30
+    assert release.calls == 0 and not evaluation.holdout_released
 
 
 def test_without_a_release_the_evaluation_stops_before_the_holdout_and_says_so():
@@ -254,3 +275,29 @@ def test_settings_reject_unknown_keys_and_inconsistent_values():
         resolve_settings({"stress": {"cost_pass_multiple": 4}})
     with pytest.raises(ValueError, match="threshold"):
         resolve_settings({"evidence": {"threshold": 1.5}})
+
+
+def test_neighbours_that_round_together_keep_the_stricter_rule():
+    inputs, subject = good()
+    six = Subject(subject.make_source, {"lookback": 6, "weight": 0.8})
+    evaluation, _ = run(six, inputs, release=None)
+    rows = check(evaluation, "stress", "nearby_parameters")["numbers"]["neighbours"]
+    lookback = {row["value"]: row for row in rows if row["parameter"] == "lookback"}
+    assert set(lookback) == {5, 7}                          # 4.8 and 5.4 give 5; 6.6 and 7.2 give 7
+    assert lookback[5]["steps"] == [-0.2, -0.1] and lookback[5]["positive_required"]
+    assert lookback[7]["steps"] == [0.1, 0.2] and lookback[7]["positive_required"]
+    weight = [row for row in rows if row["parameter"] == "weight"]
+    assert [row["positive_required"] for row in weight] == [False, True, True, False]
+
+
+def test_a_failed_benchmark_report_still_renders_and_an_unknown_benchmark_fund_is_refused():
+    inputs, subject = good()
+    with pytest.raises(ValueError, match="benchmark fund"):
+        evaluate(subject, cut_inputs(inputs, 1008), release_holdout=None, settings=FAST, constraints=CONSTRAINTS,
+                 starting_cash=100_000, holdout_bars=HOLDOUT, benchmark_fund="REF")
+    evaluation, _ = run(subject, inputs, release=None)
+    report = evaluation.as_dict()
+    benchmarks = next(c for c in report["gates"][2]["checks"] if c["name"] == "benchmarks")
+    benchmarks["numbers"]["report"] = {"error": "ValueError: something went wrong"}
+    assert "report.error" not in render(report)
+    assert "error: ValueError: something went wrong" in render(report)

@@ -58,6 +58,22 @@ def test_target_source_sends_changes_and_repeats_a_target_the_holdings_do_not_ma
     assert source.decide(4, held) == {}
 
 
+@pytest.mark.parametrize("family", sorted(FAMILIES))
+def test_random_strategy_targets_use_nothing_after_their_bar(family):
+    from engine.gates.calibration import Context, _draw_variant
+    inputs = market().inputs()
+    ctx = Context.of(inputs, REFERENCE)
+    later = Context(ctx.funds, ctx.closes.copy(), ctx.opens.copy(), ctx.reference.copy())
+    later.closes[1500:] *= np.linspace(1, 3, len(ctx.closes) - 1500)[:, None]
+    later.reference[1500:] += np.linspace(0, 40, len(ctx.reference) - 1500)
+    rng = np.random.default_rng(4)
+    for _ in range(5):
+        fixed, params = _draw_variant(rng, family, len(ctx.funds))
+        before = FAMILIES[family](ctx, fixed, params)[:1500]
+        after = FAMILIES[family](later, fixed, params)[:1500]
+        np.testing.assert_array_equal(before, after)
+
+
 def test_random_strategy_is_the_best_of_its_variants_and_records_the_trials():
     m = market()
     inputs = m.inputs()
@@ -124,6 +140,8 @@ def test_run_calibration_reports_shares_by_gate_and_verdict():
     assert rates["reach_holdout"]["target_at_most"] == 0.05
     assert rates["pass_overall"]["target_at_most"] == pytest.approx(0.005)
     assert rates["diagnostics"]["variant_t"]["n"] == sum(r["trials"] for r in result["rows"] if r["kind"] == "random")
+    assert rates["diagnostics"]["trial_adjustment_on_all"]["n"] == 4
+    assert rates["diagnostics"]["trial_adjustment_given_reached"]["target_at_most"] is None
     assert len([r for r in result["rows"] if r["kind"] == "random"]) == 4
 
 

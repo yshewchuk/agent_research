@@ -97,7 +97,9 @@ failure lists all the checks that failed.
      and 95% points of the annual edge and of the maximum drawdown. Reported only.
    - `nearby_parameters`: each declared parameter moved by each of `nearby_steps` (10%
      and 20%) up and down, one at a time. Integers are rounded with Python's `round`;
-     values equal to the declared one or already tried are skipped. Passes when the edge
+     a value equal to the declared one is skipped, and steps that round to the same value
+     share one run, which must be positive if any of those steps requires it (for a
+     lookback of 6, both −20% and −10% give 5). Passes when the edge
      is positive at every neighbour at `nearby_positive_steps` (±10%) and the median edge
      over all neighbours is at least `nearby_median_share` (half) of the base edge. A
      neighbour that fails to run counts as minus infinity. A strategy with no neighbours
@@ -219,33 +221,35 @@ For strategies with no edge and honest trial counts:
 | Reaching the holdout (passing gates 1 to 5) | 5% | the trial adjustment alone; in practice close to 0, because the evidence check needs a development t near 7 |
 | Passing overall | 0.5% | 5% before the holdout times the holdout's 10% |
 | Any single variant's t-statistic above z(0.95) | 5% | the t-statistic's own calibration, before selection |
-| Passing the trial adjustment, given it was reached | 5% | the Bonferroni bound |
+| Trial adjustment applied to every random strategy's chosen variant | 5% | the Bonferroni bound |
 | Holdout t-statistic above z(0.90), for every random strategy | 10% | the holdout bar |
 
 Each target is an upper bound. A measured rate is consistent with it when the lower end
-of its 95% interval is at or below the target.
+of its 95% interval is at or below the target. The report also gives the trial
+adjustment's pass rate among the strategies that reached it, without a target: the stress
+gate chose those strategies on the same development results, so the Bonferroni bound
+does not apply to that conditional rate.
 
 ### Measured on 2026-12-21
 
 `synthetic_calibration(n=200, seed=0)` with the default settings: the made-up market of
 seed 0 with no planted edge, 2,520 bars, development cap at bar 2,016, holdout 504 bars,
 starting cash 100,000, the constraints template (20 orders a week), costs of 2 bps spread
-and 1 bp slippage. It took 9.3 minutes on 12 processes, with another job sharing the
-machine.
+and 1 bp slippage. It took 8.3 minutes on 12 processes.
 
 | Random strategies (n = 200) | Share |
 |---|---|
 | Stopped at account fit | 0% |
 | Stopped at audit | 0% |
-| Stopped at stress | 44% |
-| Stopped at trial adjustment | 56% |
+| Stopped at stress | 43.5% |
+| Stopped at trial adjustment | 56.5% |
 | Stopped at evidence check | 0% |
 | Stopped at holdout | 0% |
 | Passed | 0% |
 | Verdict rejected | 100% |
 
-Failed stress checks (a strategy can fail several): nearby parameters 68, late fills 65,
-costs 52, missed orders 42, benchmarks 34. Mean trials behind a random strategy: 66.5.
+Failed stress checks (a strategy can fail several): nearby parameters 66, late fills 65,
+costs 50, missed orders 41, benchmarks 34. Mean trials behind a random strategy: 66.5.
 The highest development t-statistic of any random strategy was 3.02.
 
 | Rate | Measured | 95% interval | Target (at most) |
@@ -253,23 +257,36 @@ The highest development t-statistic of any random strategy was 3.02.
 | Reaching the holdout | 0 of 200 | 0 to 1.9% | 5% |
 | Passing overall | 0 of 200 | 0 to 1.9% | 0.5% |
 | Single variant t above z(0.95) | 325 of 13,309 (2.4%) | 2.2% to 2.7% | 5% |
-| Trial adjustment passed, given reached | 0 of 112 | 0 to 3.3% | 5% |
-| Holdout t above z(0.90), all random strategies | 9 of 200 (4.5%) | 2.4% to 8.3% | 10% |
+| Trial adjustment applied to every random strategy | 0 of 200 | 0 to 1.9% | 5% |
+| Trial adjustment passed, given reached | 0 of 113 | 0 to 3.3% | none |
+| Holdout t above z(0.90), all random strategies | 10 of 200 (5.0%) | 2.7% to 9.0% | 10% |
 
-The variants' t-statistics have mean −0.53 (costs make random trading lose against the
+With 200 strategies the measurement cannot tell 0 from the 0.5% overall target: the
+upper end of the interval is 1.9%. It does show that nothing comes close to the holdout:
+the evidence check needs a development t near 7, and the best random strategy had 3.0.
+
+The variants' t-statistics have mean −0.52 (costs make random trading lose against the
 fixed mix) and standard deviation 1.01, close to the 1 a calibrated standard error should
 give. All three planted flaws were caught at the gate meant to catch them (look-ahead at
 the holdout, exact parameter at nearby parameters, short-lived at late fills), and the
 known-good strategy passed every gate (development t 8.8, evidence share 0.83).
 
-Robustness checks run while building it, with the default settings:
+Robustness checks, with the default settings:
 
+- `synthetic_calibration(n=200, seed=1)`: 41.5% stopped at stress, 58% at the trial
+  adjustment, 0.5% (one strategy) at the evidence check with a share of 0.32, none passed.
+  Single variants above z(0.95): 112 of 10,884 (1.0%; mean −0.42, standard deviation 0.97).
+  Trial adjustment applied to every random strategy: 2 of 200 (1.0%). Holdout bar on all:
+  12 of 200 (6.0%). Flaws caught where expected and the known-good strategy passed. 9.0
+  minutes.
 - Planted flaws in the calmest fund, made-up markets of seeds 0 to 23: each of the three
-  caught where expected on all 24.
+  caught where expected on all 24 (look-ahead holdout t-statistics from −5.1 to 0.16).
 - The same flaws in the equity fund EQ instead, seeds 0 to 35: look-ahead caught at the
-  holdout on 35 of 36 (holdout t-statistics from −2.4 to 1.58; the one miss was 1.58
-  against the bar of 1.28), short-lived caught on 34 of 36, exact parameter on 36 of 36.
-  This is the holdout's 10% bar at work: a strategy whose development edge is a leak
-  reaches the holdout with a large edge and then has only that bar between it and a pass.
+  holdout on 35 of 36 (holdout t-statistics from −2.4 to 1.60; the one miss was 1.60
+  against the bar of 1.28), exact parameter on 36 of 36, short-lived on 34 of 36. The two
+  short-lived misses kept a positive edge with late fills by chance and then passed the
+  holdout, where their one-day forecast is real. The look-ahead miss is the holdout's 10%
+  bar at work: a strategy whose development edge is a leak reaches the holdout with a large
+  edge and then has only that bar between it and a pass.
 - Known-good strategy on its planted markets of seeds 0 to 23: passed on 23 of 24; the
   other had an evidence share of 0.685 and was parked as insufficient evidence.

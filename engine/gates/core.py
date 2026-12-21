@@ -159,21 +159,21 @@ def _plain(value):
     return value
 
 
-def _neighbours(declared: Params, steps) -> list[tuple[str, int | float, float]]:
-    """Each parameter moved by each step, down and up, one at a time. Integers are rounded;
-    values equal to the declared one or already tried for that parameter are skipped."""
+def _neighbours(declared: Params, steps) -> list[tuple[str, int | float, list[float]]]:
+    """Each parameter moved by each step, down and up, one at a time, with the steps that
+    lead to each distinct value. Integers are rounded; a value equal to the declared one is
+    skipped, and steps that round to the same value share one run."""
     rows = []
     signed = sorted({-s for s in steps} | set(steps))
     for name, original in declared.items():
-        seen = {original}
+        found: dict = {}
         for step in signed:
             value = original * (1 + step)
             if isinstance(original, Integral):
                 value = round(value)
-            if value in seen:
-                continue
-            seen.add(value)
-            rows.append((name, value, step))
+            if value != original:
+                found.setdefault(value, []).append(step)
+        rows.extend((name, value, found[value]) for value in found)
     return rows
 
 
@@ -321,10 +321,12 @@ def _stress(r: _Run) -> dict:
     checks.append(_check("resampling", None, "reported only", **resampled))
 
     rows = []
-    for name, value, step in _neighbours(r.subject.declared, st["nearby_steps"]):
+    for name, value, steps in _neighbours(r.subject.declared, st["nearby_steps"]):
         edge, numbers = r.try_edge(params={**r.subject.declared, name: value})
-        rows.append({"parameter": name, "value": value, "step": step,
-                     "positive_required": abs(step) in st["nearby_positive_steps"], **numbers})
+        # A value reached by a step that requires a positive edge requires it, whatever else reaches it.
+        rows.append({"parameter": name, "value": value, "steps": steps,
+                     "positive_required": any(abs(step) in st["nearby_positive_steps"] for step in steps),
+                     **numbers})
     annual = [row["annual_edge"] if row.get("annual_edge") is not None else -math.inf for row in rows]
     required = [a for a, row in zip(annual, rows) if row["positive_required"]]
     median = float(np.median(annual)) if annual else None
@@ -425,6 +427,8 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
     if type(holdout_bars) is not int or holdout_bars < 2:
         raise ValueError("holdout_bars must be a whole number of at least 2")
     fund = development.tradeable[0] if benchmark_fund is None else benchmark_fund
+    if fund not in development.tradeable:
+        raise ValueError(f"the benchmark fund {fund!r} must be tradeable")
     r = _Run(subject, development, s, constraints, starting_cash, fund, _constraint_limit(constraints))
     gates = []
 

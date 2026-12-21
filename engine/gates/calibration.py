@@ -138,10 +138,24 @@ def _rotation(ctx, fixed, p):
     return targets
 
 
+def _expanding_std(x: np.ndarray, minimum: int = 20) -> np.ndarray:
+    """Standard deviation of the finite values up to each bar, NaN until there are `minimum`."""
+    finite = np.isfinite(x)
+    values = np.where(finite, x, 0.0)
+    count = np.cumsum(finite)
+    mean = np.cumsum(values) / np.maximum(count, 1)
+    variance = np.cumsum(values ** 2) / np.maximum(count, 1) - mean ** 2
+    out = np.sqrt(np.maximum(variance, 0.0))
+    out[count < minimum] = np.nan
+    return out
+
+
 def _reference(ctx, fixed, p):
     series = ctx.reference if ctx.reference is not None else 100 + _noise(fixed["seed"], 0.95, ctx.bars)
     change = _change(series, p["lookback"])
-    scale = np.nanstd(change) or 1.0
+    # Scale by what is known at each bar, so later data cannot change an earlier target.
+    scale = _expanding_std(change)
+    scale[scale == 0] = 1.0
     return _hold(ctx, fixed["fund"], change / scale - p["threshold"], p["weight"])
 
 
@@ -222,13 +236,15 @@ def random_strategy(inputs: Inputs, cap: int, *, seed, settings: Mapping, starti
     return Subject(make, params, trials=m), info
 
 
-def _oracle(ctx: Context, fund: int, horizon: int, noise: float, rng: np.random.Generator) -> np.ndarray:
-    """A noisy forecast of the fund's return from the next open over `horizon` bars: it looks ahead."""
+def _oracle(ctx: Context, fund: int, horizon: int, noise: float, rng: np.random.Generator,
+            cap: int) -> np.ndarray:
+    """A noisy forecast of the fund's return from the next open over `horizon` bars: it looks
+    ahead by design. Its scale comes from the development period only."""
     n = ctx.bars
     forward = np.zeros(n)
     if n > horizon:
         forward[:n - horizon] = ctx.closes[horizon:, fund] / ctx.opens[1:n - horizon + 1, fund] - 1
-    scale = forward.std() or 1.0
+    scale = forward[:max(1, cap - horizon)].std() or 1.0
     return forward / scale + noise * rng.standard_normal(n)
 
 
@@ -255,11 +271,11 @@ def planted_flaws(inputs: Inputs, cap: int, *, seed: int = 0, fund: str | None =
     else:
         index = ctx.funds.index(fund)
     rng = np.random.default_rng([seed, 99])
-    five = _oracle(ctx, index, 5, 0.5, rng)
+    five = _oracle(ctx, index, 5, 0.5, rng, cap)
     noise = rng.standard_normal(ctx.bars)
     inside = np.arange(ctx.bars) < cap - 5            # the forecast's window ends inside development
     lookahead = np.where(inside, five, noise)
-    one = _oracle(ctx, index, 1, 0.7, rng)
+    one = _oracle(ctx, index, 1, 0.7, rng, cap)
     key = 1009
 
     def exact(params):
@@ -463,8 +479,11 @@ def false_pass_report(result: dict) -> dict:
 
     Targets (docs/evaluation.md): before the holdout, at most alpha (trial adjustment); after
     it, at most alpha * alpha_holdout. Both are upper bounds. Diagnostics check the pieces:
-    the t-statistic of every variant tried (no selection), the trial adjustment on the chosen
-    variants that reach it, and the holdout bar applied to every random strategy's holdout.
+    the t-statistic of every variant tried (no selection), the trial adjustment applied to
+    every random strategy's chosen variant (the Bonferroni bound), and the holdout bar
+    applied to every random strategy's holdout. The trial adjustment's pass rate among the
+    strategies that reached it is shown without a target: the stress gate selected them on
+    the same development results, so no bound applies to it.
     """
     s = result["settings"]
     alpha, alpha_hold = s["trials"]["alpha"], s["evidence"]["alpha_holdout"]
@@ -482,6 +501,10 @@ def false_pass_report(result: dict) -> dict:
     one_sided = z_upper(alpha)
     at_trial = [r for r in rows if r["stopped_at"] not in ("account_fit", "audit", "stress")]
     trial_passed = sum(r["stopped_at"] != "trial_adjustment" for r in at_trial)
+    # The chosen variant is the one with the highest t, so this is the trial adjustment applied
+    # to every random strategy, whatever the stress gate decided: the Bonferroni bound's own test.
+    best = [max((t for t in r.get("variant_t", []) if t is not None), default=None) for r in rows]
+    clears_bar = sum(t is not None and t >= z_upper(alpha / max(1, r["trials"])) for t, r in zip(best, rows))
     holdout_t = [r["holdout_t_diagnostic"] for r in rows if r.get("holdout_t_diagnostic") is not None]
     hold_bar = z_upper(alpha_hold)
     return {
@@ -491,7 +514,9 @@ def false_pass_report(result: dict) -> dict:
             "variant_t": {**rate(sum(t >= one_sided for t in variants), len(variants), alpha),
                           "bar": one_sided, "mean": float(np.mean(variants)) if variants else None,
                           "standard_deviation": float(np.std(variants, ddof=1)) if len(variants) > 1 else None},
-            "trial_adjustment_given_reached": rate(trial_passed, len(at_trial), alpha),
+            "trial_adjustment_on_all": rate(clears_bar, n, alpha),
+            "trial_adjustment_given_reached": {**rate(trial_passed, len(at_trial), alpha), "target_at_most": None,
+                                               "consistent": None},
             "holdout_bar_on_all": {**rate(sum(t >= hold_bar for t in holdout_t), len(holdout_t), alpha_hold),
                                    "bar": hold_bar},
         },
