@@ -9,7 +9,7 @@ from engine import evaluation
 from engine.agents.toolserver import ToolSession
 from engine.config import ConfigError
 from engine.ledger import Ledger
-from engine.runs import RunContext, start_run
+from engine.runs import RunContext, end_run, start_run
 from engine.storage import open_storage
 from engine.tools import ROLE_TOOLS, ToolError, call_tool
 from engine.tools.strategies import code_checksum
@@ -84,6 +84,26 @@ def test_concurrent_owner_release_stops_evaluator_before_loading_holdout(inst, m
     assert call_tool(inst, rid, "nothing_to_evaluate")["rejection"]["check"] == "assignment"
 
 
+def test_late_assignment_close_preserves_the_ended_run(inst, monkeypatch):
+    rid = start(inst)
+    args = {"strategy_id": "str-0001"}
+    assert call_tool(inst, rid, "review_code", dict(args, **REJECT))["status"] == "ok"
+    evaluate = evaluation.evaluate_strategy
+    closed = {}
+
+    def finish_while_evaluating(*args, **kwargs):
+        result = evaluate(*args, **kwargs)
+        closed.update(end_run(inst, rid))
+        return result
+
+    monkeypatch.setattr(evaluation, "evaluate_strategy", finish_while_evaluating)
+    assert call_tool(inst, rid, "evaluate", args)["status"] == "ok"
+    record = Ledger(inst.ledger_dir).read_run(rid)
+    assert record["assignment_closed"]["by"] == "evaluate"
+    assert record["status"] == "closed"
+    assert record["ended"] == closed["ended"] and record["totals"] == closed["totals"]
+
+
 def test_offered_tools_and_role_isolation(inst):
     expected = ["list_universe", "list_submissions", "read_submission", "review_code", "evaluate",
                 "nothing_to_evaluate"]
@@ -100,6 +120,20 @@ def test_offered_tools_and_role_isolation(inst):
                 with pytest.raises(ToolError):
                     call_tool(inst, run, name)
                 assert ToolSession(inst, run).call(name, {}).failed
+
+
+def test_a_hidden_storage_label_cannot_change_an_assigned_strategy_id(inst):
+    set_config(inst, "storage", s3={"lake_folder": "str"})
+    sid = submit(Ledger(inst.ledger_dir), code=CODE + "# another\n", title="str allocation")
+    rid = start(inst)
+    server = ToolSession(inst, rid)
+    for reply in (call_tool(inst, rid, "list_submissions"), server.call("list_submissions", {}).document):
+        row = reply["result"]["submissions"][-1]
+        assert row["strategy_id"] == sid and row["title"] == "[hidden] allocation"
+    item = server.call("read_submission", {"strategy_id": sid}).document["result"]
+    assert item["strategy_id"] == sid and item["title"] == "[hidden] allocation"
+    review = server.call("review_code", {"strategy_id": sid, "finding": "clean"})
+    assert review.document["result"]["strategy_id"] == sid
 
 
 def test_queue_scope_earlier_verdict_and_submission_fields(inst):

@@ -348,15 +348,34 @@ def resolve_assignment(inst: Instance, assignment: str | Path) -> tuple[Path, st
     raise AgentError(f"there is no assignment file {given}")
 
 
+def fill_signal(inst: Instance, role: str, store: str, text: str, signal_id: str | None) -> str:
+    """Name the signal in a developer assignment before starting a run."""
+    if signal_id is None:
+        if "{signal_id}" in text:
+            raise AgentError("this assignment needs --signal")
+        return text
+    if role != "developer" or "{signal_id}" not in text:
+        raise AgentError("--signal needs a developer assignment containing {signal_id}")
+    try:
+        card = Ledger(inst.ledger_dir).read_signal(signal_id)
+    except LedgerError:
+        raise AgentError(f"no signal {signal_id!r} in the {store} store") from None
+    if card.get("store") != store:
+        raise AgentError(f"no signal {signal_id!r} in the {store} store")
+    return text.replace("{signal_id}", signal_id)
+
+
 def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, variant: str | None = None,
               model: str | None = None, max_turns: int | None = None, cancel: threading.Event | None = None,
-              say=None, *, strategy_id: str | None = None) -> dict:
+              say=None, *, strategy_id: str | None = None, signal_id: str | None = None) -> dict:
     """Run one agent for one new run and return its summary (also written beside the
     transcript). Raises AgentError when the run could not be set up at all. A session that
     started and then failed, the gate included, is reported in the summary's `ended`."""
     say = say or (lambda text: print(text, file=sys.stderr, flush=True))
     if role not in ROLES:
         raise AgentError(f"role must be one of: {', '.join(ROLES)}")
+    assignment_source, assignment_text = resolve_assignment(inst, assignment)
+    assignment_text = fill_signal(inst, role, store, assignment_text, signal_id)
     budget, config = load_budget(inst), load_agents_config(inst)
     model = model_for(inst, role, model)
     turns = int(max_turns) if max_turns else budget.max_turns
@@ -368,7 +387,6 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         raise AgentError(f"Claude Code was not found ({config.command!r}); install it and log in once, or set "
                          "command in config/agents.yaml")
     role_source, role_text = instance_text(inst, "roles", f"{role}.md")
-    assignment_source, assignment_text = resolve_assignment(inst, assignment)
     if strategy_id is not None:
         if role != "evaluator" or "{strategy_id}" not in assignment_text:
             raise AgentError("a named strategy needs an evaluator assignment containing {strategy_id}")

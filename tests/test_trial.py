@@ -208,3 +208,33 @@ def test_a_trial_refuses_a_seed_that_is_not_an_instance_with_a_ledger(source, tm
     with pytest.raises(AgentError, match="must be outside the instance directory"):
         run_trial(source, seed.path / "ledger" / "trial-out", "disguised", seed_ledger=seed.path)
     assert not (seed.ledger_dir / "trial-out").exists()
+
+
+@pytest.mark.parametrize("each", [False, True])
+def test_evaluator_discovers_and_copies_the_same_submissions(source, tmp_path, monkeypatch, each):
+    from engine import evaluation
+    from engine.agents import trial
+    from tests.test_review import CODE, submit
+
+    ledger = Ledger(source.ledger_dir)
+    original = [submit(ledger), submit(ledger, code=CODE + "# second\n")]
+    awaiting = evaluation.awaiting
+
+    def discover_then_submit(*args):
+        found = awaiting(*args)
+        submit(ledger, code=CODE + "# late\n")
+        return found
+
+    def stand_in(inst, *args, **kwargs):
+        # Inspect what this copy offers without launching a session.
+        cap, _ = trial.store_cap(inst, open_storage(inst), "disguised")
+        queue = awaiting(Ledger(inst.ledger_dir), "disguised", cap)
+        return {"ended": "finished", "available": [s["strategy_id"] for s in queue]}
+
+    monkeypatch.setattr(evaluation, "awaiting", discover_then_submit)
+    monkeypatch.setattr(trial, "run_agent", stand_in)
+    manifest = run_trial(source, tmp_path / "out", "disguised", role="evaluator", model=MODEL, each_strategy=each)
+    assert len(ledger.strategies()) == 3
+    assert [r["submissions"] for r in manifest["runs"]] == ([[sid] for sid in original] if each else [original])
+    for entry in manifest["runs"]:
+        assert entry["summary"]["available"] == original

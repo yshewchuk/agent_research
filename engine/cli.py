@@ -161,6 +161,24 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--input", metavar="FILE", help="file holding the tool's input as a JSON object ('-' for standard input)")
     p.set_defaults(func=cmd_tool)
 
+    p = sub.add_parser("handoff", help="write and print the owner's page for one run")
+    _add_instance(p)
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--run", metavar="RUN_ID")
+    g.add_argument("--latest", action="store_true", help="the run that started most recently")
+    p.add_argument("--role", choices=ROLES, help="limit --latest to one role")
+    p.set_defaults(func=cmd_handoff)
+
+    p = sub.add_parser("trace", help="trace a strategy or evaluation and check its links in the ledger")
+    _add_instance(p)
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--evaluation", metavar="EV_ID")
+    g.add_argument("--strategy", metavar="STRATEGY_ID", help="use the latest evaluation if there is one")
+    p.add_argument("--number", metavar="PATH",
+                   help="a dotted path such as report.gates.stress.checks.late_fills.numbers.t "
+                        "(gate and check names or zero-based positions)")
+    p.set_defaults(func=cmd_trace)
+
     p = sub.add_parser("evaluate", help="evaluate a submitted strategy from the ledger and record the result")
     _add_instance(p)
     p.add_argument("--strategy", required=True, metavar="ID", help="the strategy's id, such as str-0001")
@@ -330,6 +348,22 @@ def cmd_run_list(args) -> int:
         print(f"{r['id']}  {r['status']:<6}  {r['role']}  {r['store']}  cap {r['cap']}  started {r['started']}"
               + (f"  ended {r['ended']}" if r.get("ended") else ""))
     return 0
+
+
+def cmd_handoff(args) -> int:
+    from .handoff import handoff
+
+    if args.role and not args.latest:
+        raise ValueError("--role needs --latest")
+    return handoff(resolve_instance(args.instance), args.run, args.role)
+
+
+def cmd_trace(args) -> int:
+    from .trace import trace
+
+    if args.number is not None and args.evaluation is None:
+        raise ValueError("--number needs --evaluation")
+    return trace(resolve_instance(args.instance), args.evaluation, args.strategy, args.number)
 
 
 def cmd_evaluate(args) -> int:

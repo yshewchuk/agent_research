@@ -100,6 +100,20 @@ def _evaluation_number(path: Path) -> int:
     return int(path.stem.removeprefix("ev-"))
 
 
+@contextlib.contextmanager
+def read_ledger(path: Path) -> Iterator[Ledger]:
+    """Read records and their Git history together, between committed writes."""
+    # Ledger would initialise a new repository if the history were missing.
+    if not (path / ".git").is_dir():
+        raise LedgerError("the instance has no ledger history")
+    lock = os.open(path / ".git" / "research-engine.lock", os.O_CREAT | os.O_RDONLY, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        yield Ledger(path)
+    finally:
+        os.close(lock)
+
+
 class Ledger:
     def __init__(self, path: str | Path):
         self.path = Path(path)
@@ -164,16 +178,23 @@ class Ledger:
         except LedgerError:
             return []
 
-    def first_committed(self, relative: str) -> str | None:
-        """The text of a ledger file as the commit that added it holds it, or None when no
-        commit added it."""
+    def first_commit_id(self, relative: str) -> str | None:
+        """The id of the commit that first added a ledger file."""
         try:
             added = self._git("log", "--diff-filter=A", "--format=%H", "--", relative).split()
         except LedgerError:
             return None
-        if not added:
-            return None
-        return self._git("show", f"{added[-1]}:{relative}")
+        return added[-1] if added else None
+
+    def first_committed(self, relative: str) -> str | None:
+        """The text of a ledger file as the commit that added it holds it, or None when no
+        commit added it."""
+        commit = self.first_commit_id(relative)
+        return self._git("show", f"{commit}:{relative}") if commit else None
+
+    def precedes(self, earlier: str, later: str) -> bool:
+        """Did one commit come strictly before another in the ledger history?"""
+        return earlier != later and self._git("merge-base", earlier, later).strip() == earlier
 
     def commit_count(self) -> int:
         return len(self.commit_messages())
@@ -185,6 +206,14 @@ class Ledger:
         with self._writing(message or f"run {run_id}: record"):
             (self.path / "runs").mkdir(exist_ok=True)
             (self.path / "runs" / f"{run_id}.json").write_text(_dump(record))
+
+    def update_run(self, run_id: str, message: str, **changes) -> dict:
+        """Change only the named fields, keeping anything written while a tool was running."""
+        with self._writing(message):
+            record = self.read_run(run_id)
+            record.update(changes)
+            (self.path / "runs" / f"{run_id}.json").write_text(_dump(record))
+        return record
 
     def read_run(self, run_id: str) -> dict:
         f = self.path / "runs" / f"{_check_id(run_id)}.json"

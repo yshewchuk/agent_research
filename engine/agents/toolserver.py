@@ -562,9 +562,9 @@ class ToolSession:
             doc["error"] = {"type": "EngineFailure", "message": ENGINE_FAILURE_MESSAGE, "line": None}
         if isinstance(doc.get("result"), dict):
             doc["result"].pop("path", None)
-        # public_reply already applied this same scrubber to every non-code field of
-        # read_submission; a second pass here would alter frozen code under review.
-        if doc.get("tool") != "read_submission" or doc.get("status") != "ok":
+        # public_reply has already cleaned successful evaluator replies. A
+        # second pass can alter frozen code or an id the next call needs.
+        if self.role != "evaluator" or doc.get("status") != "ok":
             doc = self.scrubber.clean(doc)
         left = self.remaining()
         if left["calls_left"] == 0 or left["trials_left"] == 0:
