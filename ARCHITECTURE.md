@@ -325,7 +325,7 @@ The ledger is a directory in the instance, outside this repository, with its own
 | Index | Generated | One line per signal and strategy with its status |
 | Coverage map | Generated | Attempts and results for each territory |
 
-The ledger keeps one folder per item: `signals/`, `strategies/`, `declines/` and `evaluations/`, each with numbered entries, and a signal's or strategy's code beside its record.
+The ledger keeps one folder per item: `signals/`, `strategies/`, `declines/`, `evaluations/` and `holdouts/`, each with numbered entries (a holdout release is named by its strategy's checksum), and a signal's or strategy's code beside its record.
 
 A strategy moves through these states: drafted, submitted, evaluated (rejected, insufficient evidence, or passed), paper trading, small live size, full size, retired.
 
@@ -425,7 +425,7 @@ How the gates measure, as built (the exact rules and every setting are in `docs/
 
 - **Edge and its t-statistic.** The edge is the strategy's daily return minus the fixed mix's. Its t-statistic is the mean over a standard error taken from overlapping block means, so that returns which run together for days do not overstate the evidence. The block is the longer of 10 bars and the strategy's holding period.
 - **Holding period.** Twice the average value invested, divided by the average value traded per bar, kept between 1 and 126 bars.
-- **Stress.** Every stressed run is compared with a fixed mix at its own average weights. The edge must stay positive at twice the costs, with fills a day late, in at least 80% of the runs with one order in ten missed, and at every parameter value 10% away; the median edge over all nearby values must be at least half the original.
+- **Stress.** Every stressed run is compared with a fixed mix at its own average weights. The edge must stay positive at twice the costs, with fills a day late, in at least 80% of the runs with one order in ten missed, and at every parameter value 10% away that the account permits; the median edge over the permitted nearby values must be at least half the original. A nearby value that breaks an account rule, such as a weight above 1, is left out, but a parameter must keep at least one permitted neighbour.
 - **Trial adjustment.** The development t-statistic must reach z(1 − 0.05 / N), where N is the trials behind the strategy.
 - **Holdout bar.** The holdout t-statistic must reach z(1 − 0.10 / k), where k counts this and every earlier holdout run on the same signal. With these starting values the rough guide above holds: an edge ratio of 2.5 reaches the 70% threshold at about two years, and a ratio of 1 at about thirteen.
 
@@ -441,7 +441,9 @@ Thresholds are set during calibration in step 2 and then frozen.
 
 ### Protecting the holdout
 
-- The holdout run happens once per fixed spec, and only after every other gate has passed.
+- The holdout run happens once per fixed spec, and only after every other gate has passed. The release is written to the ledger, under the checksum of the strategy's code, parameters and signals, before any holdout bar is loaded. From then on the holdout counts as used, whatever happens to the run.
+- Submitting a strategy identical to one already frozen returns the existing one, so a copy cannot earn a second holdout.
+- When the holdout is released, each signal the strategy reads is recomputed on the longer history. If its values on the development bars have changed, the signal used later data: the strategy is rejected with that as its failure category, and its holdout is spent.
 - The developer receives a verdict and a failure category, not holdout results.
 - A strategy that fails before the holdout can be reworked and resubmitted without limit. Those gates use only development data, so failing them reveals nothing about the holdout.
 - There is no fixed limit on holdout runs per signal. Each further holdout run on the same signal must clear a higher bar.
