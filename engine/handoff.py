@@ -42,8 +42,11 @@ def _run(page, inst, ledger, run):
     page.section("Calls and trials", f"trials/{rid}.jsonl", 3)
     page.field("Calls", counts["calls"])
     page.field("Trials counted", counts["trials"])
+    if counts["by_tool"]:
+        page.line("\n| Tool | Calls | Trials |")
+        page.line("|---|---:|---:|")
     for name, by_tool in counts["by_tool"].items():
-        page.line(f"- `{name}`  {by_tool['calls']} calls, {by_tool['trials']} trials")
+        page.line(f"| `{name}` | {by_tool['calls']} | {by_tool['trials']} |")
 
     relative = f"runs/{rid}/agent_summary.json"
     path = inst.reports_dir / relative
@@ -124,6 +127,25 @@ def _finder(page, ledger, rid):
     return [c["signal_id"] for c in cards if not c.get("duplicate_of") and c.get("status") != "duplicate"]
 
 
+def _development(page, results):
+    page.section("Development results", level=4)
+    if not results:
+        page.line(MISSING)
+        return
+    periods = {"Full period": results.get("full_period"),
+               "Walk forward": (results.get("walk_forward") or {}).get("chained"),
+               **(results.get("benchmarks") or {})}
+    page.line("| Period or benchmark | Annualised return | Sharpe | Max drawdown | Orders |")
+    page.line("|---|---:|---:|---:|---:|")
+    for name, stats in periods.items():
+        if stats and "breach" not in stats:
+            values = [display(stats.get(k)) for k in ("annualised_return", "sharpe", "max_drawdown", "orders")]
+            page.line(f"| {name} | " + " | ".join(values) + " |")
+    page.line("\n<details><summary>All development results</summary>")
+    page.data(results)
+    page.line("</details>")
+
+
 def _developer(page, ledger, rid):
     specs = [s for s in ledger.strategies() if s.get("run") == rid]
     page.section("Strategies")
@@ -139,8 +161,7 @@ def _developer(page, ledger, rid):
         _code(page, ledger, f"strategies/{sid}")
         results = dict(spec.get("development") or {})
         outlook = results.pop("outlook", None)
-        page.section("Development results", level=4)
-        page.data(results or None)
+        _development(page, results)
         page.section("Outlook", level=4)
         expected = (outlook or {}).get("expected_result")
         page.field("Expected result", (expected.get("result") or expected.get("unavailable"))
@@ -191,7 +212,15 @@ def _evaluator(page, ledger, run):
         for gate in gates or []:
             state = {True: "pass", False: "fail", None: "not run"}[gate["passed"]]
             page.section(f"Gate {gate['gate']} · {gate['name']} · {state}", level=5)
-            page.data({"numbers": gate.get("numbers"), "checks": gate.get("checks")})
+            if gate.get("numbers"):
+                page.data(gate["numbers"])
+            for check in gate.get("checks", []):
+                passed = {True: "pass", False: "fail", None: "reported"}[check.get("passed")]
+                page.field(check["name"], passed)
+                if check.get("rule"):
+                    page.line("  " + check["rule"])
+                if check.get("numbers"):
+                    page.data(check["numbers"])
     return [ev["evaluation_id"] for ev in results.values()]
 
 

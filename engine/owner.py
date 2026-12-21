@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import re
 
+import yaml
+
 from .config import Instance
 from .ledger import Ledger, LedgerError, _check_id
 
@@ -38,16 +40,24 @@ def _rounded(value):
 
 
 def quote_lines(piece: dict) -> str:
-    count = len(piece["quote"].splitlines())
-    return ", ".join(str(n) if count == 1 else f"{n}–{n + count - 1}" for n in piece["start_lines"])
+    count = len(piece.get("quote", "").splitlines())
+    starts = piece.get("start_lines") or []
+    if not starts or not all(type(n) is int for n in starts):
+        return MISSING
+    return ", ".join(str(n) if count == 1 else f"{n}–{n + count - 1}" for n in starts)
 
 
 class Page:
     def __init__(self, title: str):
-        self.lines = ["# " + title, ""]
+        self.lines = ["# " + title]
+
+    def blank(self):
+        if self.lines[-1]:
+            self.lines.append("")
 
     def section(self, name: str, path: str | None = None, level: int = 2):
-        self.lines.extend(["", "#" * level + " " + name, ""])
+        self.blank()
+        self.lines.extend(["#" * level + " " + name, ""])
         if path:
             self.lines.extend([f"`ledger/{path}`", ""])
 
@@ -63,13 +73,18 @@ class Page:
             return
         # A submitted program or assignment can itself contain Markdown fences.
         fence = "`" * max([3] + [len(s) + 1 for s in re.findall(r"`+", text)])
-        self.lines.extend(["", fence + language, text.removesuffix("\n"), fence, ""])
+        self.blank()
+        self.lines.extend([fence + language, text.removesuffix("\n"), fence, ""])
 
     def data(self, value, *, exact=False):
         if value is None:
             self.line(MISSING)
+        elif exact:
+            self.block(json.dumps(value, indent=2, ensure_ascii=False), "json")
         else:
-            self.block(json.dumps(value if exact else _rounded(value), indent=2, ensure_ascii=False), "json")
+            # Keep short rows of measurements together, as in the instance's settings.
+            self.block(yaml.safe_dump(_rounded(value), default_flow_style=None, sort_keys=False,
+                                      width=104, allow_unicode=True), "yaml")
 
     def publish(self, inst: Instance, folder: str, ident: str):
         dest = inst.reports_dir / folder / f"{_check_id(ident)}.md"
