@@ -386,11 +386,17 @@ The evaluator sees the strategy spec and nothing else from the developer. The ga
    - Comparison, after costs, with the long-term holdings, a fixed mix with the same average exposure, a simple moving-average rule and basic volatility targeting.
    - For slow strategies: at most four tunable parameters, and the same rule run unchanged on markets it was not developed on.
 4. **Trial adjustment.** The bar is raised according to the number of trials behind the strategy.
-5. **Evidence check.** Judged before the holdout is run, in two parts:
-   - The holdout must contain at least 100 independent decisions at the strategy's usual frequency. Overlapping holding periods count once.
-   - It must be long enough that the edge shown on development data, cut in half, would be likely to show up.
+5. **Evidence check.** Judged before the holdout is run. The question is whether the holdout is long enough that the edge shown on development data, cut in half, would be likely to show up.
+   - The edge is the strategy's daily return over its fair benchmark, the fixed mix with the same average exposure.
+   - The development period is resampled in blocks at least as long as the holding period, into many samples the length of the holdout, with the edge halved. The share of those samples that clear the holdout's pass bar is how likely the edge is to show up.
+   - If that share reaches the threshold, the holdout is run. If not, the verdict is insufficient evidence and the holdout stays unused. The report states the share and how much more data would be needed.
+   - The holdout must also contain about 30 changes of position, so that a handful of trades cannot carry the result.
 
-   For slow strategies the count is taken across the other markets, since their own holdout cannot reach 100.
+   No count of decisions is used. A count stands in for the size of the edge against its noise, and it is poorly defined for a strategy that adjusts its exposure a little each day.
+
+   Unseen data can be added to the holdout: the same rule, run unchanged on funds it was not developed on. This is required for slow strategies and counts for any strategy.
+
+   Two years of holdout can confirm only a strong edge. As a rough guide, at a 70% threshold and before any trial adjustment: a strategy whose yearly return over its benchmark in development is about two and a half times the volatility of that return can be confirmed in two years. One whose return equals its volatility would need about thirteen years. Insufficient evidence is therefore the expected verdict for most sound strategies, and the usual route to paper trading.
 6. **Holdout.** One logged run on the period after the strategy's seen-through date.
 
 The comparison with a fixed mix of the same average exposure matters because a strategy that often sits in cash will show smaller drawdowns for that reason alone.
@@ -400,7 +406,7 @@ Thresholds are set during calibration in step 2 and then frozen.
 ### Verdicts
 
 - **Rejected**, with a failure category.
-- **Insufficient evidence.** The strategy passed the earlier gates but its holdout cannot say enough. It is parked, the holdout is not run, and it can be evaluated again once more data has accumulated.
+- **Insufficient evidence.** The strategy passed the earlier gates but its holdout cannot say enough. It is parked and the holdout is not run. It may be put on paper, which is how new data accumulates, and it is evaluated again once there is enough.
 - **Passed.** The strategy goes to forward paper trading.
 
 ### Protecting the holdout
@@ -456,7 +462,7 @@ A small trading portion earns little in absolute terms even when it works, so it
 - The data cap for slow strategies is 2020-12-31.
 - Scratch Python network access is not blocked; it is covered by instruction and logging.
 - Each free-form value counts as one trial, with at most 20 values per result.
-- The evidence check needs at least 100 independent decisions, and enough data to show half the development edge.
+- The evidence check needs enough data to show half the development edge. A count of at least 100 independent decisions was also required at first; it was dropped on 2026-12-21.
 - Slow strategies may have at most four tunable parameters.
 - There is no fixed limit on submissions. Resubmission before the holdout is free, and repeated holdout runs face a rising bar.
 - The first ETF list is the ten funds with the highest 2019 dollar volume, excluding leveraged and inverse funds.
@@ -474,6 +480,12 @@ A small trading portion earns little in absolute terms even when it works, so it
 - The control run's data is fully disguised: every fund renamed, price levels and dates hidden. If the agents fail, the disguise is relaxed a step at a time.
 - The ledger is backed up to the same private bucket, since it holds no data rows.
 - The lake uses its own folder in the bucket, and the engine's credentials are limited to that folder.
+
+## Decided on 2026-12-21
+
+- The evidence check is one calculation: how likely half the development edge is to show up in the holdout. The fixed count of 100 decisions is dropped. The threshold starts at 70% and is fixed in calibration with the other thresholds.
+- Insufficient evidence is a normal result. The strategy is parked with its holdout unused and can go on paper.
+- Evidence is added with unseen data, not by lowering the bar: the same rule on other funds now, and history from before the engine's own data begins as a later extension.
 
 ## Sources for broker constraints
 

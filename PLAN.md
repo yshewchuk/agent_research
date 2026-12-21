@@ -150,6 +150,7 @@ In rough order, each added only after the step before it is working:
 4. The investment manager as an agent, with weights that depend on market conditions and account placement.
 5. The retirement plan as the manager's objective: timeline, contributions, spending and acceptable drawdown, so strategies are judged by how much they improve the chance of meeting it. Personal figures stay in a local file outside this repository.
 6. AI Edge and OQuants as additional checks on parameter stability and options results.
+7. History from before the engine's own data begins, from another source, as a second holdout. No agent has seen those years, so they add evidence without waiting. It does not apply to ideas taken from published work that used them.
 
 ## Set aside from the reviews of 2026-12-21
 
@@ -164,7 +165,7 @@ Two outside reviews of the first two milestones raised more than the proof of co
 ### Before the evaluator's thresholds are set (milestone 4)
 
 - **The trial count is a lower bound.** One `explore` call can return 400 numbers and counts once, submitted code can try many variants internally, and a new run starts its ancestry from nothing. Decide what the trial adjustment uses. Options: separate counts for tool calls, hypotheses, parameter combinations and related earlier runs; parameter sweeps run by the engine, which then knows how many combinations were tried; ancestry that carries across runs on the same topic.
-- **The evidence gate may be unreachable.** It asks for 100 independent decisions in the holdout. With about 500 holdout days that allows a 5-day holding period and nothing slower: 10 days gives 50 decisions, 20 days gives 25. Replace the fixed count with a calculation of how much data is needed to see the claimed edge. This is the owner's decision.
+- **The evidence check's threshold.** The fixed count of 100 decisions was replaced on 2026-12-21 by a calculation of how likely half the development edge is to show up in the holdout (see the architecture). Calibration sets how likely is likely enough, starting from 70%, and the size of the floor on position changes.
 - **Rebuild the pure-noise store.** Shuffle returns separately on each side of the development cap, so the development part depends on nothing later. Adjust for dividends before shuffling; at present bond and cash funds drift down by their yield. Draw the hidden day-number offset from a range that cannot contain a common constant such as 1,000 or 10,000.
 - **Uncertainty for slow-moving predictors.** The resampling block is the longer of the horizon and 10 bars, which understates the range for something like 20-day volatility predicting 20-day volatility. The figure for independent observations is the bar count divided by the horizon, an approximation.
 - **Mechanical relationships in the calibration set.** The volume outcome once shared a denominator with any signal built from trailing volume, and scored a strong, stable rank correlation on pure noise. That case is now a permanent test of the engine. The evaluator's calibration set should include others of the kind.
