@@ -36,18 +36,25 @@ def _rebased(values: np.ndarray, positive_only: bool) -> np.ndarray:
 
 def prepare(series: list[tuple[str, np.ndarray]], rebase: bool, log: bool) -> list[tuple[str, np.ndarray]]:
     """Clean copies ready to draw: non-finite values become gaps; on a log axis so do values
-    that are not positive; rebasing divides by the first usable value and multiplies by 100."""
-    out, seen = [], {}
-    for name, values in series:
+    that are not positive; rebasing divides by the first usable value and multiplies by 100.
+    Every series gets a label of its own: a name that is already taken (two series may be given
+    the same name, or names that differ only in characters that are not drawn) gets a number in
+    brackets, and that numbered label is never one that another series was given as its name."""
+    names = [_plain(name) or "series" for name, _values in series]
+    given, used, out = set(names), set(), []
+    for name, (_name, values) in zip(names, series):
         v = np.array(values, dtype=np.float64)
         v[~np.isfinite(v)] = np.nan
         if log:
             v[~(v > 0)] = np.nan
         if rebase:
             v = _rebased(v, positive_only=log)
-        name = _plain(name) or "series"
-        seen[name] = seen.get(name, 0) + 1
-        out.append((name if seen[name] == 1 else f"{name} ({seen[name]})", v))
+        label, number = name, 1
+        while label in used or (number > 1 and label in given):
+            number += 1
+            label = f"{name} ({number})"
+        used.add(label)
+        out.append((label, v))
     return out
 
 
