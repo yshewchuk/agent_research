@@ -113,8 +113,14 @@ def run_probe(runner: Runner, probe: Probe, secret: Path, outside: Path) -> dict
     limits = replace(runner.config.limits, **probe.limits) if probe.limits else runner.config.limits
     memory_bytes = (limits.memory_mb + 256) * 1024 * 1024
     out = {"name": probe.name, "what": probe.what, "blocked": False, "how": ""}
-    result = runner.run("probe", probe_code(probe, str(secret), str(outside), memory_bytes), probe_data(),
-                        tag="check", limits=limits)
+    try:
+        result = runner.run("probe", probe_code(probe, str(secret), str(outside), memory_bytes), probe_data(),
+                            tag="check", limits=limits)
+    except RunnerError as e:
+        # the runner failed for this probe (for example the child was slow to start): that proves
+        # nothing about the attempt, and the other probes still deserve their own line
+        out["how"] = f"the probe could not run: {e}"
+        return out
     if not result.ok:
         kind = (result.error or {}).get("type")
         out["blocked"] = kind in probe.stopped_by

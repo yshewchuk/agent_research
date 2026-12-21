@@ -172,6 +172,49 @@ def test_time_limit_kills_the_whole_process_group(tmp_path, data):
     assert list((tmp_path / "jobs").iterdir()) == []
 
 
+SLOW_START = "import time; time.sleep({seconds})\n"
+
+
+@needs_sandbox
+def test_the_time_limit_counts_from_when_the_code_starts_not_from_when_python_does(tmp_path, data, monkeypatch):
+    """Starting Python, importing numpy and pandas, loading the data and locking down take time
+    that has nothing to do with the submitted code. Here that part is made to take over a second,
+    longer than the whole time limit, and a harmless job still runs."""
+    monkeypatch.setattr(runner_module, "BOOTSTRAP", SLOW_START.format(seconds=1.2) + runner_module.BOOTSTRAP)
+    r = Runner(RunnerConfig(jobs_dir=tmp_path / "jobs", limits=Limits(wall_seconds=1.0)))
+    fine = r.run("probe", "def probe(data):\n    return {'bars': len(data.days)}\n", data)
+    assert fine.ok and fine.seconds > 1.2, fine.error
+    # code that does not end is still stopped, and it gets the whole limit to itself
+    res = r.run("probe", "def probe(data):\n    while True:\n        pass\n", data)
+    assert not res.ok and res.error["type"] == "TimeLimit" and res.seconds > 2.2
+    assert list((tmp_path / "jobs").iterdir()) == []
+
+
+@needs_sandbox
+def test_a_child_that_is_too_slow_to_start_is_a_runner_error_not_a_time_limit(tmp_path, data, monkeypatch):
+    monkeypatch.setattr(runner_module, "BOOTSTRAP", SLOW_START.format(seconds=20) + runner_module.BOOTSTRAP)
+    monkeypatch.setattr(runner_module, "STARTUP_SECONDS", 0.5)
+    r = Runner(RunnerConfig(jobs_dir=tmp_path / "jobs", limits=Limits(wall_seconds=30)))
+    before = set(os.listdir("/proc"))
+    with pytest.raises(RunnerError, match="did not start within 0.5 seconds .* no submitted code ran"):
+        r.run("probe", "def probe(data):\n    return {}\n", data)
+    leftover = [p for p in set(os.listdir("/proc")) - before if p.isdigit()
+                and os.path.exists(f"/proc/{p}/cmdline") and b"time.sleep(20)" in open(f"/proc/{p}/cmdline", "rb").read()]
+    assert leftover == [] and list((tmp_path / "jobs").iterdir()) == []
+
+
+def test_a_probe_the_runner_could_not_run_is_reported_as_failed_and_does_not_end_the_check(tmp_path):
+    class Failing:
+        config = RunnerConfig(jobs_dir=tmp_path)
+
+        def run(self, *a, **kw):
+            raise RunnerError("the sandbox did not start within 60 seconds")
+
+    out = run_probe(Failing(), PROBES[0], tmp_path / "secret.txt", tmp_path)
+    assert out["blocked"] is False and out["name"] == PROBES[0].name
+    assert out["how"] == "the probe could not run: the sandbox did not start within 60 seconds"
+
+
 @needs_sandbox
 def test_the_process_group_is_signalled_only_while_the_child_is_unreaped(tmp_path, data, monkeypatch):
     """Once a child is reaped its pid can be given to another process, and the engine may be

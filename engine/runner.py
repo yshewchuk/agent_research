@@ -70,6 +70,7 @@ MAX_SERIES = 6
 ENTRIES = ("signal", "explore", "chart", "probe")
 MIN_OUTPUT_FILES = MAX_SERIES + 2    # what a chart job writes: result.json and one file per series, and one to spare
 OUTPUT_POLL_SECONDS = 0.2            # how often the parent looks at a running job's output folder
+STARTUP_SECONDS = 60.0               # for the child to start, load the data and lock down, before any code runs
 
 BAR_COLUMNS = ("open", "high", "low", "close", "volume", "vwap")
 
@@ -526,21 +527,26 @@ class Runner:
             os.close(w)
             raise
         os.close(w)
-        deadline = time.monotonic() + limits.wall_seconds
-        status_raw, timed_out, over = b"", False, None
+        status_raw, late, timed_out, over = b"", False, False, None
         try:
+            # 1. The child starts its interpreter, imports numpy and pandas, loads the data, locks
+            # itself down and reports. No submitted code runs in this part, so it does not use up
+            # the job's time limit; it has a generous limit of its own.
+            start_by = time.monotonic() + STARTUP_SECONDS
             while len(status_raw) <= MAX_STATUS_BYTES:
-                remaining = deadline - time.monotonic()
+                remaining = start_by - time.monotonic()
                 if remaining <= 0 or not select.select([r], [], [], remaining)[0]:
-                    timed_out = True
+                    late = True
                     break
                 chunk = os.read(r, 65536)
                 if not chunk:
                     break
                 status_raw += chunk
-            # the status is in: the submitted code is running. Wait for it, looking at what it
-            # has written a few times a second
-            while not timed_out and over is None:
+            # 2. The status is in, and the child closes that pipe just before it starts the
+            # submitted code: the time limit counts from here. Wait for the code, looking at
+            # what it has written a few times a second.
+            deadline = time.monotonic() + limits.wall_seconds
+            while not late and not timed_out and over is None:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     timed_out = True
@@ -561,7 +567,10 @@ class Runner:
                     pass
             proc.wait()
 
-        status = self._check_status(status_raw, timed_out, ident, bars)
+        if late:
+            raise RunnerError(f"the sandbox did not start within {STARTUP_SECONDS:g} seconds (starting Python, loading "
+                              "the data and locking down); no submitted code ran")
+        status = self._check_status(status_raw, ident, bars)
         if timed_out:
             return JobResult(ok=False, lockdown=status, error={
                 "type": "TimeLimit", "line": None,
@@ -593,16 +602,14 @@ class Runner:
         return result
 
     @staticmethod
-    def _check_status(raw: bytes, timed_out: bool, ident, bars: int) -> dict:
+    def _check_status(raw: bytes, ident, bars: int) -> dict:
         """The child's own statement, written before any submitted code ran, of what is active.
         Without it, or with any required layer missing, the job's output is not used."""
         try:
             status = json.loads(raw.decode("utf-8"))
             if not isinstance(status, dict):
                 raise ValueError
-        except (ValueError, UnicodeDecodeError):
-            if timed_out:
-                raise RunnerError("the sandbox did not start within the time limit") from None
+        except (ValueError, UnicodeDecodeError, RecursionError):
             raise RunnerError("the sandbox did not start (no status from the child process)") from None
         if not status.get("ok"):
             raise RunnerError(f"the sandbox did not start: {status.get('stage')}: {status.get('error')}")
