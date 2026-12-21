@@ -201,7 +201,7 @@ Names may change during the build.
 | | `search_ledger` | A short listing of the registered signals, and one signal's full card when asked for by its identifier |
 | | `explore`, `chart` | As for the signal finder. The code can read a registered signal's values with `data.signal(id)` |
 | | `check_constraints` | Confirms a strategy is permitted in the accounts and can be executed by hand |
-| | `run_research_backtest` | Runs a strategy on development data with walk-forward testing; returns results by year, trade counts, benchmarks and a table of nearby parameter values |
+| | `run_research_backtest` | Runs a strategy on development data with walk-forward testing; returns results by year, trade counts, benchmarks, a table of nearby parameter values, and an outlook: the evaluator's trial-adjusted bar and evidence check, worked out from development data by the evaluator's own code |
 | | `submit_strategy` | Fixes the strategy and hands it to the evaluator |
 | | `decline` | Closes a signal with no strategy, with the reasons |
 | Strategy evaluator | `run_audit` | Runs the strategy through the second simulator and compares with the developer's results |
@@ -325,7 +325,7 @@ The ledger is a directory in the instance, outside this repository, with its own
 | Index | Generated | One line per signal and strategy with its status |
 | Coverage map | Generated | Attempts and results for each territory |
 
-The ledger keeps one folder per item: `signals/`, `strategies/`, `declines/` and `evaluations/`, each with numbered entries, and a signal's or strategy's code beside its record.
+The ledger keeps one folder per item: `signals/`, `strategies/`, `declines/`, `evaluations/` and `holdouts/`, each with numbered entries (a holdout release is named by its strategy's checksum), and a signal's or strategy's code beside its record.
 
 A strategy moves through these states: drafted, submitted, evaluated (rejected, insufficient evidence, or passed), paper trading, small live size, full size, retired.
 
@@ -425,7 +425,7 @@ How the gates measure, as built (the exact rules and every setting are in `docs/
 
 - **Edge and its t-statistic.** The edge is the strategy's daily return minus the fixed mix's. Its t-statistic is the mean over a standard error taken from overlapping block means, so that returns which run together for days do not overstate the evidence. The block is the longer of 10 bars and the strategy's holding period.
 - **Holding period.** Twice the average value invested, divided by the average value traded per bar, kept between 1 and 126 bars.
-- **Stress.** Every stressed run is compared with a fixed mix at its own average weights. The edge must stay positive at twice the costs, with fills a day late, in at least 80% of the runs with one order in ten missed, and at every parameter value 10% away; the median edge over all nearby values must be at least half the original.
+- **Stress.** Every stressed run is compared with a fixed mix at its own average weights. The edge must stay positive at twice the costs, with fills a day late, in at least 80% of the runs with one order in ten missed, and at every parameter value 10% away that the account permits; the median edge over the permitted nearby values must be at least half the original. A nearby value that breaks an account rule, such as a weight above 1, is left out, but a parameter must keep at least one permitted neighbour.
 - **Trial adjustment.** The development t-statistic must reach z(1 − 0.05 / N), where N is the trials behind the strategy.
 - **Holdout bar.** The holdout t-statistic must reach z(1 − 0.10 / k), where k counts this and every earlier holdout run on the same signal. With these starting values the rough guide above holds: an edge ratio of 2.5 reaches the 70% threshold at about two years, and a ratio of 1 at about thirteen.
 
@@ -441,8 +441,11 @@ Thresholds are set during calibration in step 2 and then frozen.
 
 ### Protecting the holdout
 
-- The holdout run happens once per fixed spec, and only after every other gate has passed.
+- The holdout run happens once per fixed spec, and only after every other gate has passed. The release is written to the ledger, under the checksum of the strategy's code, parameters and signals, before any holdout bar is loaded. From then on the holdout counts as used, whatever happens to the run.
+- Submitting a strategy identical to one already frozen returns the existing one, so a copy cannot earn a second holdout.
+- When the holdout is released, each signal the strategy reads is recomputed on the longer history. If its values on the development bars have changed, the signal used later data: the strategy is rejected with that as its failure category, and its holdout is spent.
 - The developer receives a verdict and a failure category, not holdout results.
+- Before submitting, the developer's backtest shows how the evaluator will measure the strategy on development data: its edge over the matching fixed mix, the trial-adjusted bar at the current trial count, and how often the edge would show in a holdout of the present length. It also shows that length and the number of earlier holdout runs on the strategy's signals. None of this is read from holdout prices. The evaluator and the backtest work these out with one shared function (`engine/gates/outlook.py`), so they cannot drift apart.
 - A strategy that fails before the holdout can be reworked and resubmitted without limit. Those gates use only development data, so failing them reveals nothing about the holdout.
 - There is no fixed limit on holdout runs per signal. Each further holdout run on the same signal must clear a higher bar.
 - The holdout grows. Data arriving after a strategy's seen-through date extends it, so a parked or failed idea can be tested again later on data nobody has used.
@@ -487,7 +490,7 @@ A small trading portion earns little in absolute terms even when it works, so it
 2. How much the bar rises for each further holdout run on the same signal (to be set during calibration in step 2).
 3. Ceiling on the trading portion and the bound on slow adjustments (deferred until before live capital).
 4. Whether the holdout should also be checked for consistency with development. Today a strategy passes when its holdout edge clears a one-sided 10% bar. A strategy whose development edge came from a leak can clear that bar by luck: in calibration a planted look-ahead flaw did so on 1 of 36 seeds. A consistency check would also reject a holdout edge far below what the development edge predicts.
-5. How to defend the trial adjustment against a search made outside the engine. In the developer trial of 2026-12-21, a signal chosen as the best of about 25,000 meaningless candidates carried a record of 2 trials, and the strategy built on it cleared the trial-adjusted bar. Two candidates: screens that the engine runs itself, so the count is known; and a check that moves the constants in a signal's formula by 10% and 20%, as the stress gate does for a strategy's parameters. The planted signal changed sign when its lag was moved by 10%.
+5. How to defend the trial adjustment against a search made outside the engine. In the developer trial of 2026-12-21, a signal chosen as the best of about 25,000 meaningless candidates carried a record of 2 trials, and the strategy built on it cleared the trial-adjusted bar. Two candidates: screens that the engine runs itself, so the count is known; and a check that moves the constants in a signal's formula by 10% and 20%, as the stress gate does for a strategy's parameters. The planted signal changed sign when its lag was moved by 10%. A third candidate, and the preferred one: keep a stretch of development data that the finder never sees. The finder works on the earlier part, for example the first six of eight years; when a signal is registered the engine measures it on the later part and the card shows both. A search cannot inflate a number measured on data it never saw, and none of the evaluator's holdout is used. The cost is that finders work with less data. To decide: whether to do it, and how long the stretch should be on each track.
 
 ## Decided on 2026-12-20
 

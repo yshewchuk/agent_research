@@ -132,3 +132,14 @@ def test_bad_agent_settings_are_refused(tmp_path, name, values, message):
     set_config(inst, name, **values)
     with pytest.raises(ConfigError, match=message):
         load_agents_config(inst) if name == "agents" else load_budget(inst)
+
+
+def test_the_developer_is_told_what_the_outlook_means_and_what_to_do_with_it():
+    text = (TEMPLATES / "roles" / "developer.md").read_text()
+    for phrase in ("ends with an outlook", "trial-adjusted bar", "evidence share", "Do not submit it",
+                   "insufficient evidence", "followed on paper", "does not replace the walk-forward test",
+                   "checks the strategy's parameters, not the signal", "clears the trial-adjusted bar in the outlook"):
+        assert phrase in text, phrase
+    description = TOOL_SPECS["run_research_backtest"]["description"]
+    for phrase in ("`outlook`", "`edge`", "`trial_adjustment`", "`evidence`", "`expected_result`", "counts no trial"):
+        assert phrase in description, phrase
