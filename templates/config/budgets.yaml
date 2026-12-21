@@ -1,7 +1,11 @@
 # Loose placeholder limits per agent run. Adjust to taste.
 per_run:
-  max_tokens: 2000000
-  max_tool_calls: 400
+  max_tokens: 2000000     # recorded only; nothing enforces it yet
+  max_tool_calls: 400     # enforced by the tool server, counted from the run's trial log
+  max_trials: 300         # the same. Once either is used up, only registering and reporting still answer
+  max_turns: 150          # model turns in one session
+  max_minutes: 90         # wall-clock limit for one session; it is stopped when the time is up
+  max_usd:                # optional: cost limit for one session, in US dollars
 models:
   signal_finder: REPLACE_WITH_MODEL
   strategy_developer: REPLACE_WITH_MODEL

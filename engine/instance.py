@@ -12,6 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # From a checkout the templates sit beside the package; an installed wheel carries a copy inside it.
 TEMPLATES = REPO_ROOT / "templates" if (REPO_ROOT / "templates").is_dir() else Path(__file__).resolve().parent / "_templates"
 KINDS = ("research", "calibration")
+TEXT_FOLDERS = ("roles", "assignments")
 
 
 class InitError(Exception):
@@ -38,9 +39,13 @@ def init_instance(path: str | Path, kind: str = "research") -> Path:
         cfg.mkdir()
         src = TEMPLATES / "config"
         shutil.copyfile(src / f"universe.{kind}.yaml", cfg / "universe.yaml")
-        for name in ("data", "storage", "costs", "budgets", "constraints", "runner", "research"):
+        for name in ("data", "storage", "costs", "budgets", "constraints", "runner", "research", "agents"):
             shutil.copyfile(src / f"{name}.yaml", cfg / f"{name}.yaml")
+        if kind == "calibration":
+            shutil.copyfile(src / "known_answers.example.yaml", cfg / "known_answers.example.yaml")
         (cfg / "instance.yaml").write_text(yaml.safe_dump({"kind": kind}))
+        for folder in TEXT_FOLDERS:               # what agents are told: role instructions and assignments
+            shutil.copytree(TEMPLATES / folder, target / folder)
 
         for d in ("cache", "ledger", "reports"):
             (target / d).mkdir()

@@ -1,0 +1,16 @@
+# How agent processes are started by `research agent run` and `research agent trial`.
+
+# Each run gets a new, empty working directory under this folder, named with random characters
+# and removed afterwards. The agent is shown its path, so keep it neutral, and keep it outside
+# the instance and the repository.
+work_dir: /var/tmp/agent-work
+
+# login:   use this machine's Claude Code login (run `claude` once and log in).
+# api_key: pass ANTHROPIC_API_KEY from the instance's .env to the agent process. Untested.
+auth: login
+
+# The Claude Code executable: a name on the PATH, or a full path.
+command: claude
+
+startup_seconds: 120   # how long a session may take to report what it was given before it is stopped
+parallel: 3            # how many agents `research agent trial` runs at once

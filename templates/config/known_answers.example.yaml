@@ -1,0 +1,23 @@
+# Relationships known to be in a store, for `research agent score`.
+#
+# Copy this file into the instance, fill it in with the store's own symbols (for a disguised
+# store, the made-up names), and keep it there. It gives the disguise away, so it must never be
+# committed and never be put where an agent run could read it.
+
+store: disguised          # the store these answers belong to: curated | disguised | noise
+expect_nothing: false     # true for a store in which nothing should be found; then leave relationships empty
+match_threshold: 0.5      # smallest absolute rank correlation with a reference series that counts as a match
+
+relationships:
+  - id: pair-aaa-bbb
+    kind: pair                      # two symbols whose stretched ratio predicts their relative return
+    symbols: [AAA, BBB]
+    note: ""                        # optional, for the owner's eyes: what the pair really is
+  - id: vol-ccc
+    kind: volatility_persistence    # a symbol whose recent volatility predicts its later volatility
+    symbol: CCC
+
+# Optional: the windows, in bars, of the reference series each kind is compared with.
+windows:
+  pair: [10, 20, 40, 60, 120, 250]
+  volatility_persistence: [5, 10, 20, 40, 60]

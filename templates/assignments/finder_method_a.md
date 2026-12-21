@@ -1,0 +1,1 @@
+Method for this run: start with a broad survey of how the funds relate to one another (which move together, which lead or lag, which ratios stay in a range), and only then test what stands out from the survey.

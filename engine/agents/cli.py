@@ -1,0 +1,138 @@
+"""The agent commands of the `research` command line: tool-server, agent run, agent score, agent trial."""
+from __future__ import annotations
+
+import argparse
+import sys
+
+from ..config import resolve_instance
+from ..runs import ROLES
+from ..workingcopy import STORE_ROOTS
+from . import AgentError
+
+STORES = sorted(STORE_ROOTS)
+
+
+def add_parsers(sub, add_instance) -> None:
+    p = sub.add_parser("tool-server", help="offer one run's tools over MCP on stdin and stdout (started by the launcher)")
+    p.add_argument("--run", required=True, metavar="RUN")
+    p.add_argument("--instance", required=True, metavar="DIR", help="instance directory; always given explicitly")
+    p.set_defaults(func=cmd_tool_server)
+
+    p = sub.add_parser("agent", help="run an agent on a role's tools, score runs, run a trial")
+    asub = p.add_subparsers(dest="what", required=True)
+
+    r = asub.add_parser("run", help="run one agent for one new run; writes a transcript and a summary")
+    add_instance(r)
+    r.add_argument("--role", required=True, choices=list(ROLES))
+    r.add_argument("--store", required=True, choices=STORES)
+    r.add_argument("--assignment", required=True, metavar="FILE",
+                   help="the assignment text: a file, or a name in the instance's assignments/ folder")
+    r.add_argument("--variant", metavar="NAME", help="append the method paragraph assignments/<role>_method_<NAME>.md")
+    r.add_argument("--model", metavar="M", help="model to use (default: models.<role> in config/budgets.yaml)")
+    r.add_argument("--max-turns", type=int, metavar="N", help="default: per_run.max_turns in config/budgets.yaml")
+    r.set_defaults(func=cmd_agent_run)
+
+    s = asub.add_parser("score", help="compare what ended runs registered with the relationships known to be in a store")
+    add_instance(s)
+    s.add_argument("runs", nargs="+", metavar="RUN", help="a run id, or INSTANCE_DIR:RUN for a run of another instance")
+    s.add_argument("--answers", required=True, metavar="FILE", help="the known relationships, kept in the instance")
+    s.add_argument("--out", required=True, metavar="DIR", help="folder for scorecard.json and scorecard.txt, outside the repository")
+    s.set_defaults(func=cmd_agent_score)
+
+    t = asub.add_parser("trial", help="run several independent agents, each on its own empty ledger, and report")
+    add_instance(t)
+    t.add_argument("--role", default="finder", choices=list(ROLES))
+    t.add_argument("--store", required=True, choices=STORES)
+    t.add_argument("--out", required=True, metavar="DIR", help="output folder, outside the repository and the instance")
+    t.add_argument("--assignment", default="finder_open.md", metavar="FILE")
+    t.add_argument("--variants", metavar="LIST", help="method paragraphs to use, one per run in turn, e.g. a,b,c")
+    t.add_argument("--runs", type=int, metavar="N", help="number of runs (default: one per variant, or 1)")
+    t.add_argument("--answers", metavar="FILE", help="score the runs against these known relationships")
+    t.add_argument("--parallel", type=int, metavar="K", help="agents at once (default: parallel in config/agents.yaml)")
+    t.add_argument("--model", metavar="M")
+    t.add_argument("--max-turns", type=int, metavar="N")
+    t.add_argument("--instances-dir", metavar="DIR", help="where the throwaway instances go (default: <out>/instances)")
+    t.add_argument("--keep", action=argparse.BooleanOptionalAction, default=True,
+                   help="keep the throwaway instances afterwards (default); --no-keep copies each ledger's files "
+                        "into the output folder and deletes them")
+    t.set_defaults(func=cmd_agent_trial)
+
+
+def cmd_tool_server(args) -> int:
+    from .toolserver import run_server
+
+    return run_server(args.instance, args.run)
+
+
+def cmd_agent_run(args) -> int:
+    from .launcher import run_agent, terminate_as_interrupt
+
+    inst = resolve_instance(args.instance)
+    try:
+        with terminate_as_interrupt():
+            summary = run_agent(inst, args.role, args.store, args.assignment, args.variant, args.model, args.max_turns)
+    except KeyboardInterrupt:
+        print("interrupted: the agent was stopped, its run ended and its folders removed", file=sys.stderr)
+        return 130
+    print(f"Run {summary['run']} {summary['ended']}: {summary.get('turns')} turns, "
+          f"{(summary.get('tool_calls') or {}).get('total', 0)} tool calls, {summary.get('trials', 0)} trials, "
+          f"{len(summary.get('signals_registered') or [])} signal(s) registered, report_nothing_found "
+          + ("called" if summary.get("nothing_found_reported") else "not called") + ".")
+    print(f"Summary: {summary.get('summary_file')}")
+    print(f"Transcript: {summary.get('transcript_file')}")
+    if summary["ended"] == "gate_failure":
+        print(f"error: the session was stopped at the gate: {summary['detail']}", file=sys.stderr)
+        return 2
+    if summary["ended"] != "finished":
+        print(f"The agent did not finish normally: {summary['ended']}"
+              + (f" ({summary['detail']})" if summary.get("detail") else ""), file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_agent_score(args) -> int:
+    from .scoring import format_scorecard, parse_run_spec, score_runs
+
+    default = resolve_instance(args.instance) if any(":" not in spec for spec in args.runs) else None
+    specs = [parse_run_spec(spec, default) for spec in args.runs]
+    card = score_runs(specs, args.answers, args.out)
+    print(format_scorecard(card), end="")
+    print(f"\nWritten to {args.out}")
+    if card["answers"]["expect_nothing"] and not card["summary"]["passed"]:
+        return 1
+    return 0
+
+
+def cmd_agent_trial(args) -> int:
+    from .launcher import terminate_as_interrupt
+    from .trial import MANIFEST, REPORT, run_trial
+
+    source = resolve_instance(args.instance)
+    variants = [v.strip() or None for v in args.variants.split(",")] if args.variants else None
+    if variants:
+        variants = [None if v in (None, "none") else v for v in variants]
+
+    def say(text: str) -> None:
+        print(text, file=sys.stderr, flush=True)
+
+    try:
+        with terminate_as_interrupt():
+            manifest = run_trial(source, args.out, args.store, args.assignment, args.role, variants, args.runs,
+                                 args.answers, args.parallel, args.model, args.max_turns, args.instances_dir,
+                                 args.keep, say)
+    except KeyboardInterrupt:
+        print(f"interrupted: the agents were stopped and their runs ended; see {args.out}/{MANIFEST}", file=sys.stderr)
+        return 130
+    for r in manifest["runs"]:
+        print(f"run {r['label']}: {r['ended']}" + (f" ({r['detail']})" if r.get("detail") else "")
+              + f"  instance: {r['instance']}" + ("" if r["instance_kept"] else " (deleted)"))
+    print(f"Report: {args.out}/{REPORT}")
+    if manifest.get("scorecard") is not None:
+        print(f"Scorecard: {args.out}/scorecard.txt")
+    if args.keep:
+        print("The throwaway instances were kept. They share the source's data lake: delete their directories "
+              "when you are done, and never run purge-data on them.")
+    return 0 if all(r["ended"] == "finished" for r in manifest["runs"]) else 1
+
+
+__all__ = ["add_parsers", "AgentError"]
