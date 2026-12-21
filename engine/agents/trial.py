@@ -23,12 +23,15 @@ config/instance.yaml, and `research purge-data` refuses to run on it: delete its
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import secrets
 import shutil
+import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 import yaml
@@ -49,15 +52,27 @@ COPY_MARK = "trial_copy_of"
 MANIFEST, REPORT = "trial.json", "report.txt"
 
 
-def make_trial_instance(source: Instance, target: Path, seed: Instance | None = None, *,
+@contextmanager
+def _snapshot(seed: Instance):
+    """Copy one complete ledger under the same lock its writers use."""
+    with tempfile.TemporaryDirectory(prefix="research-seed-") as folder:
+        dest = Path(folder) / "ledger"
+        with (seed.ledger_dir / ".git" / "research-engine.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            shutil.copytree(seed.ledger_dir, dest, symlinks=True)
+        yield Ledger(dest)
+
+
+def make_trial_instance(source: Instance, target: Path, seed: Instance | Ledger | None = None, *,
                         evaluator_holdout: bool | None = None) -> Instance:
     """A throwaway instance beside nothing of the source's but its lake: same configuration,
     `.env`, disguise mappings, role and assignment texts; its own ledger, empty unless `seed` is given
-    (then a copy of the seed instance's ledger), and its own empty reports and cache."""
+    (a seed instance or a snapshot of its ledger), and its own empty reports and cache."""
     path = init_instance(target, source.kind if source.kind in ("research", "calibration") else "research")
     if seed is not None:
         shutil.rmtree(path / "ledger")
-        shutil.copytree(seed.ledger_dir, path / "ledger", symlinks=True)
+        ledger_dir = seed.path if isinstance(seed, Ledger) else seed.ledger_dir
+        shutil.copytree(ledger_dir, path / "ledger", symlinks=True)
     for f in sorted(source.config_dir.glob("*.yaml")):
         shutil.copyfile(f, path / "config" / f.name)
     if evaluator_holdout is not None:
@@ -208,18 +223,6 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
             raise AgentError(f"{seed.path} holds no ledger to seed the trial with")
         check_outside(out, seed, "the output folder")              # a copy must never contain itself
         check_outside(homes, seed, "the folder for the throwaway instances")
-    review_answers = None
-    ids = []
-    if evaluator:
-        from ..evaluation import awaiting
-
-        cap, _ = store_cap(source, open_storage(source), store)
-        cap = cap if isinstance(cap, int) else cap.isoformat()
-        ids = [s["strategy_id"] for s in awaiting(Ledger(seed.ledger_dir), store, cap)]
-        if each_strategy:
-            plan = [None] * len(ids)
-        if answers_file:
-            review_answers = load_review_answers(answers_file, store, ids)
     if answers_file:
         check_output_dir(out, [source])
         if answers is not None and answers.store != store:
@@ -235,21 +238,38 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
         raise AgentError("--parallel must be at least 1")
     if (out / MANIFEST).exists():
         raise AgentError(f"{out} already holds a trial; choose another output folder")
-    out.mkdir(parents=True, exist_ok=True)
-    os.chmod(out, 0o700)
-    homes.mkdir(parents=True, exist_ok=True)
-    os.chmod(homes, 0o700)
-
-    entries = []
-    for i, variant in enumerate(plan, 1):
-        inst = make_trial_instance(source, homes / f"i-{secrets.token_hex(4)}", seed,
-                                   evaluator_holdout=allow_holdout if evaluator else None)
-        entries.append({"label": f"{i:02d}" + (f"-{variant}" if variant else ""), "variant": variant,
-                        "instance": str(inst.path), "instance_kept": True, "run": None, "ended": "not run",
-                        "detail": "", "summary": None, "records": None})
+    # Discovery, the queue in each copy and the ids given to the scorer must
+    # all refer to the same submissions, even if the seed changes meanwhile.
+    with _snapshot(seed) if evaluator else nullcontext(seed) as initial:
+        review_answers = None
+        ids = []
         if evaluator:
-            entries[-1]["submissions"] = [ids[i - 1]] if each_strategy else ids
-        say(f"run {entries[-1]['label']}: instance {inst.path}")
+            from ..evaluation import awaiting
+
+            cap, _ = store_cap(source, open_storage(source), store)
+            cap = cap if isinstance(cap, int) else cap.isoformat()
+            ids = [s["strategy_id"] for s in awaiting(initial, store, cap)]
+            if each_strategy:
+                plan = [None] * len(ids)
+            if answers_file:
+                review_answers = load_review_answers(answers_file, store, ids)
+
+        out.mkdir(parents=True, exist_ok=True)
+        os.chmod(out, 0o700)
+        homes.mkdir(parents=True, exist_ok=True)
+        os.chmod(homes, 0o700)
+
+        entries = []
+        for i, variant in enumerate(plan, 1):
+            inst = make_trial_instance(source, homes / f"i-{secrets.token_hex(4)}", initial,
+                                       evaluator_holdout=allow_holdout if evaluator else None)
+            entries.append({"label": f"{i:02d}" + (f"-{variant}" if variant else ""), "variant": variant,
+                            "instance": str(inst.path), "instance_kept": True, "run": None, "ended": "not run",
+                            "detail": "", "summary": None, "records": None})
+            if evaluator:
+                entries[-1]["submissions"] = [ids[i - 1]] if each_strategy else ids
+            say(f"run {entries[-1]['label']}: instance {inst.path}")
+
     manifest = {"store": store, "role": role, "assignment": assignment_file.name, "model": chosen_model,
                 "max_turns": max_turns, "parallel": workers, "source": str(source.path), "started": now_utc(),
                 "finished": None, "answers": answers.as_dict() if answers else None,
