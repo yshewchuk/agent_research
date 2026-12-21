@@ -151,7 +151,26 @@ def test_degenerate_inputs_give_nulls_not_errors():
     assert empty["turnover"] == {"rank_autocorrelation_lag1": None, "turnover": None, "quintile_change_share": None}
     flat = measure_signal(np.ones(n), np.arange(n, dtype=float), np.zeros(n), list(range(n)), False, 5, samples=10)
     assert flat["rank_correlation"] is None and flat["baseline"]["difference"] is None
+    assert flat["baseline"]["abs_difference"] is None
     assert flat["stability"]["periods_same_sign"] == 0
     with pytest.raises(ValueError):
         measure_signal(np.ones(3), np.ones(4), np.ones(3), [1, 2, 3], False, 1)
     assert measure.BOOTSTRAP_SAMPLES == 1000 and measure.MIN_PERIOD_BARS == 10
+
+
+def test_abs_difference_measures_strength_whatever_the_signs():
+    """A signal that predicts with the opposite sign to the baseline: the signed difference says
+    it is far behind, the difference of the absolute values says how much stronger it is."""
+    n = 400
+    rng = np.random.default_rng(3)
+    outcome = rng.normal(size=n)
+    signal = -outcome + rng.normal(scale=2.0, size=n)            # negatively related, fairly strongly
+    baseline = outcome + rng.normal(scale=8.0, size=n)           # positively related, weakly
+    b = measure_signal(signal, outcome, baseline, list(range(n)), False, 1, samples=10)["baseline"]
+    s_rho, b_rho = b["signal_rank_correlation"], b["rank_correlation"]
+    assert s_rho < -0.3 and 0 < b_rho < 0.25
+    assert b["difference"] == pytest.approx(s_rho - b_rho) and b["difference"] < -0.3
+    assert b["abs_difference"] == pytest.approx(abs(s_rho) - abs(b_rho)) and b["abs_difference"] > 0.1
+    # with both the same sign the two agree
+    same = measure_signal(-signal, outcome, baseline, list(range(n)), False, 1, samples=10)["baseline"]
+    assert same["abs_difference"] == pytest.approx(same["difference"])

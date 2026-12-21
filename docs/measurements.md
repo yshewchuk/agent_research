@@ -39,7 +39,8 @@ Every correlation is a Spearman rank correlation: the values are replaced by the
 | `baseline.usable_bars` | Bars where signal, outcome and baseline are all finite. The other `baseline` fields use these bars. |
 | `baseline.rank_correlation`, `baseline.rank_correlation_range_90` | The baseline predictor's rank correlation with the outcome, and its range by the same bootstrap. |
 | `baseline.signal_rank_correlation` | The signal's rank correlation with the outcome on the same bars. |
-| `baseline.difference` | `signal_rank_correlation` minus `baseline.rank_correlation`. |
+| `baseline.difference` | `signal_rank_correlation` minus `baseline.rank_correlation`, signs included. |
+| `baseline.abs_difference` | \|`signal_rank_correlation`\| minus \|`baseline.rank_correlation`\|. This is the one to read for strength, whatever the signs: a signal at −0.10 against a baseline at +0.04 is stronger by 0.06, though the signed difference is −0.14. |
 | `baseline.partial_rank_correlation` | The signal's rank correlation with the outcome after removing the baseline: signal and outcome ranks are each regressed on the baseline's ranks (least squares, with a constant) and the residuals are correlated. |
 | `quintiles.mean_outcome`, `quintiles.counts` | The usable bars are ranked by signal (average ranks *r* = 1 .. *N*). A bar is in quintile min(4, floor(5 (*r* − 1) / *N*)), 0 being the lowest signal values. Mean outcome and number of bars per quintile. |
 | `quintiles.top_minus_bottom` | Mean outcome of quintile 4 minus mean outcome of quintile 0. |

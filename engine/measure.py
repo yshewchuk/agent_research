@@ -17,7 +17,8 @@ rank correlation       between signal and outcome over the usable bars
                        of the resampled correlations. Not given when N < 2 L.
 baseline               on the bars where signal, outcome and baseline are all finite: the
                        baseline's rank correlation with the outcome (and its 90% range), the
-                       signal's on the same bars, the difference signal minus baseline, and the
+                       signal's on the same bars, the difference signal minus baseline, the
+                       difference of their absolute values (strength, whatever the sign), and the
                        signal's partial rank correlation with the outcome after removing the
                        baseline (correlation of the residuals of the ranks regressed on the
                        baseline's ranks)
@@ -171,6 +172,8 @@ def measure_signal(signal: np.ndarray, outcome: np.ndarray, baseline: np.ndarray
         "rank_correlation_range_90": bootstrap_range(bs, ys, block, seed, samples),
         "signal_rank_correlation": same_rho,
         "difference": None if base_rho is None or same_rho is None else same_rho - base_rho,
+        # strength whatever the sign: a signal at -0.10 beats a baseline at +0.04 by 0.06
+        "abs_difference": None if base_rho is None or same_rho is None else abs(same_rho) - abs(base_rho),
         "partial_rank_correlation": partial_spearman(xs, ys, [bs]),
     }
 
