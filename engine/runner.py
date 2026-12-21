@@ -382,6 +382,22 @@ def _signal_error(sig: int, limits: Limits) -> dict:
     return {"type": "Crashed", "line": None, "message": f"the process ended on signal {sig}"}
 
 
+def _ended(pid: int, timeout: float) -> bool:
+    """Wait up to `timeout` seconds for child process `pid` to end, without reaping it. True
+    when it has ended. An ended child that is not reaped keeps its pid, so the pid can still be
+    signalled safely afterwards."""
+    end = time.monotonic() + timeout
+    delay = 0.0005
+    while True:
+        if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
+            return True
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            return False
+        delay = min(delay * 2, remaining, 0.05)
+        time.sleep(delay)
+
+
 class Runner:
     def __init__(self, config: RunnerConfig):
         self.config = config
@@ -521,17 +537,20 @@ class Runner:
                 if remaining <= 0:
                     timed_out = True
                     break
-                try:
-                    proc.wait(timeout=min(OUTPUT_POLL_SECONDS, remaining))
+                if _ended(proc.pid, min(OUTPUT_POLL_SECONDS, remaining)):
                     break
-                except subprocess.TimeoutExpired:
-                    over = output_problem(output, limits)
+                over = output_problem(output, limits)
         finally:
             os.close(r)
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)  # the whole process group, finished or not
-            except (ProcessLookupError, PermissionError):
-                pass
+            # Kill the whole process group, whether or not the child itself has ended. Nothing
+            # above reaps the child, so its pid, which is also the group's id, is still its own
+            # here and cannot have been given to another process. Once it is reaped that no
+            # longer holds, so the group is never signalled after that.
+            if proc.returncode is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
             proc.wait()
 
         status = self._check_status(status_raw, timed_out, ident, bars)

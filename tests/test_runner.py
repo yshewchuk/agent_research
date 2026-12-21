@@ -173,6 +173,42 @@ def test_time_limit_kills_the_whole_process_group(tmp_path, data):
 
 
 @needs_sandbox
+def test_the_process_group_is_signalled_only_while_the_child_is_unreaped(tmp_path, data, monkeypatch):
+    """Once a child is reaped its pid can be given to another process, and the engine may be
+    root. So the group is killed before the child is reaped, never after."""
+    seen = []
+    real_killpg = os.killpg
+
+    def watched(pid, sig):
+        try:
+            os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            seen.append("unreaped")
+        except ChildProcessError:
+            seen.append("reaped")                     # the pid is no longer ours to signal
+        return real_killpg(pid, sig)
+
+    monkeypatch.setattr(os, "killpg", watched)
+    r = Runner(RunnerConfig(jobs_dir=tmp_path / "jobs", limits=Limits(wall_seconds=1.5)))
+    assert r.run("probe", "def probe(data):\n    return {}\n", data).ok                       # ends by itself
+    assert not r.run("probe", "def probe(data):\n    raise ValueError('x')\n", data).ok       # fails by itself
+    assert r.run("probe", "def probe(data):\n    while True:\n        pass\n", data).error["type"] == "TimeLimit"
+    assert seen == ["unreaped", "unreaped", "unreaped"]
+
+
+def test_waiting_for_a_child_does_not_reap_it():
+    child = subprocess.Popen(["/bin/sh", "-c", "exit 7"])
+    assert runner_module._ended(child.pid, 10) is True
+    os.kill(child.pid, 0)                             # still there as an unreaped child: the pid is not free
+    assert child.wait() == 7                          # and its exit status is still to be collected
+    slow = subprocess.Popen(["/bin/sleep", "30"])
+    try:
+        assert runner_module._ended(slow.pid, 0.2) is False
+    finally:
+        slow.kill()
+        slow.wait()
+
+
+@needs_sandbox
 def test_memory_limit_stops_the_job(tmp_path, data):
     r = Runner(RunnerConfig(jobs_dir=tmp_path / "jobs", limits=Limits(wall_seconds=30, memory_mb=256)))
     res = r.run("signal", "def signal(data):\n    big = np.ones(600 * 1024 * 1024 // 8)\n    return data.series('AAA')\n", data)
