@@ -385,8 +385,8 @@ def end_run(inst: Instance, run_id: str) -> dict:
         if jobs.parent == inst.cache_dir and not any(jobs.iterdir()):
             jobs.rmdir()
     if record["status"] != "closed":
-        record.update(status="closed", ended=now_utc(), totals=ledger.run_totals(run_id))
-        ledger.write_run(record, f"run {run_id}: ended")
+        record = ledger.update_run(run_id, f"run {run_id}: ended", status="closed", ended=now_utc(),
+                                   totals=ledger.run_totals(run_id))
     return record
 
 

@@ -129,13 +129,14 @@ def review_code(ctx, args):
         review = dict(run=ctx.run_id, strategy_id=sid, checksum=spec["checksum"], finding=finding,
                       category=category, evidence=evidence, notes=notes, time=now_utc())
         ctx.record["reviews"][sid] = review
-        ctx.ledger.write_run(ctx.record, f"review of {sid} in {ctx.run_id}: {finding}")
+        ctx.record = ctx.ledger.update_run(ctx.run_id, f"review of {sid} in {ctx.run_id}: {finding}",
+                                           reviews=ctx.record["reviews"])
     return Reply(result={"strategy_id": sid, "finding": finding}, record={"strategy_id": sid, "review": review})
 
 
 def _close(ctx, tool):
-    ctx.record["assignment_closed"] = {"by": tool, "time": now_utc()}
-    ctx.ledger.write_run(ctx.record, f"run {ctx.run_id}: assignment closed by {tool}")
+    ctx.record = ctx.ledger.update_run(ctx.run_id, f"run {ctx.run_id}: assignment closed by {tool}",
+                                       assignment_closed={"by": tool, "time": now_utc()})
 
 
 def evaluate(ctx, args):
@@ -152,7 +153,8 @@ def evaluate(ctx, args):
         # Reserve the attempt before starting any gate. Even a crash cannot give
         # this run another attempt or allow it to change its finding afterwards.
         ctx.record["evaluations_started"].append(sid)
-        ctx.ledger.write_run(ctx.record, f"run {ctx.run_id}: evaluating {sid}")
+        ctx.record = ctx.ledger.update_run(ctx.run_id, f"run {ctx.run_id}: evaluating {sid}",
+                                           evaluations_started=ctx.record["evaluations_started"])
         try:
             record = evaluate_strategy(ctx.inst, sid, review=review)
         except HoldoutCountChanged:

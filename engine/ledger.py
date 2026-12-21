@@ -193,6 +193,14 @@ class Ledger:
             (self.path / "runs").mkdir(exist_ok=True)
             (self.path / "runs" / f"{run_id}.json").write_text(_dump(record))
 
+    def update_run(self, run_id: str, message: str, **changes) -> dict:
+        """Change only the named fields, keeping anything written while a tool was running."""
+        with self._writing(message):
+            record = self.read_run(run_id)
+            record.update(changes)
+            (self.path / "runs" / f"{run_id}.json").write_text(_dump(record))
+        return record
+
     def read_run(self, run_id: str) -> dict:
         f = self.path / "runs" / f"{_check_id(run_id)}.json"
         if not f.is_file():
