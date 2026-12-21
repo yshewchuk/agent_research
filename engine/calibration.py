@@ -20,7 +20,7 @@ import pandas as pd
 from .config import ConfigError, Instance
 from .curated import empty_frame, load_index, read_dataset, save_index, write_dataset
 from .storage import Storage
-from .util import sha256_hex
+from .util import pretty_json, sha256_hex
 
 PRICE_COLS = ["open", "high", "low", "close", "vwap"]
 STORE_ROOTS = {"disguised": "disguised/curated", "noise": "noise/curated"}
@@ -176,11 +176,21 @@ def shuffle_returns(bars: pd.DataFrame, seed: int) -> pd.DataFrame:
 # ---------- build ----------
 
 def _write_secret(path: Path, mapping: dict) -> None:
+    """Write the mapping to a fresh 0600 file and move it into place, so an existing file with looser
+    permissions is never reused and a failure leaves the previous mapping intact."""
     path.parent.mkdir(exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as fh:
-        json.dump(mapping, fh, indent=2, sort_keys=True)
-    os.chmod(path, 0o600)
+    tmp = path.with_name(path.name + f".new-{os.getpid()}")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(mapping, fh, indent=2, sort_keys=True)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def build_calibration_store(
@@ -212,10 +222,35 @@ def build_calibration_store(
     index = {"build_version": "1", "files": [], "store": mode}
     inputs = sha256_hex(f"{mode}:{seed}:{sidx_fingerprint(sidx)}".encode())
     part = lambda df: "block=" + (df["known_date"] // DAYS_PER_PARTITION).astype(str).str.zfill(4)  # noqa: E731
+    old = load_index(target_storage, root) if target_storage.exists(f"{root}/index.json") else {"files": []}
+    secret = cal.secrets_dir / f"{mode}_mapping.json"
+
+    # 1. new data goes under new keys, so the previous store stays complete and usable
     for name, df in (("bars_daily", b), ("splits", s), ("dividends", d)):
-        write_dataset(target_storage, index, root, name, df, part, inputs, day_numbers=True, source=f"calibration:{mode}")
+        write_dataset(target_storage, index, root, name, df, part, inputs, day_numbers=True,
+                      source=f"calibration:{mode}", key_tag=inputs[:12])
+    # 2. the matching mapping is made durable (the previous one is kept as .prev until the switch)
+    prev = secret.with_name(secret.name + ".prev")
+    if secret.exists():
+        prev.unlink(missing_ok=True)
+        fd = os.open(prev, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(secret.read_bytes())
+    _write_secret(secret, mapping)
+    # 3. the index and store.json publish the new version
     save_index(target_storage, index, root)
-    _write_secret(cal.secrets_dir / f"{mode}_mapping.json", mapping)
+    cal_dates = [date.fromisoformat(x) for x in mapping["calendar"]]
+    cap = date.fromisoformat(str(source.data_settings["cap_date"]))
+    off = mapping["day_offset"]
+    meta = {"store": mode, "cap_day": off + bisect.bisect_right(cal_dates, cap) - 1,
+            "first_day": off, "last_day": off + len(cal_dates) - 1}
+    target_storage.put(f"{root}/store.json", pretty_json(meta))
+    # 4. superseded files and the previous mapping are removed
+    keep = {e["key"] for e in index["files"]}
+    for e in old["files"]:
+        if e["key"] not in keep and target_storage.exists(e["key"]):
+            target_storage.delete(e["key"])
+    prev.unlink(missing_ok=True)
     return {"funds": len(present), "missing_in_source": missing,
             "rows": {"bars_daily": len(b), "splits": len(s), "dividends": len(d)}}
 

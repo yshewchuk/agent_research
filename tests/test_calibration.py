@@ -207,3 +207,89 @@ def test_cap_as_day_number_on_disguised_store(setup):
     with pytest.raises(ValueError):
         with working_copy(cal, tgt, "2021-06-30", store="disguised"):
             pass
+
+
+def _src_cap(src_inst, text):
+    cfg = src_inst.config_dir / "data.yaml"
+    import re
+    cfg.write_text(re.sub(r'cap_date: "[^"]*"', f'cap_date: "{text}"', cfg.read_text()))
+    from engine.config import Instance
+    return Instance(src_inst.path)
+
+
+def test_store_json_has_day_numbers_only(setup):
+    src_inst, cal, src, tgt = setup
+    src_inst = _src_cap(src_inst, "2021-06-27")  # a Sunday: the cap day is the Friday before
+    for mode in ("disguised", "noise"):
+        t = LocalStorage(tgt.root.parent / f"meta-{mode}")
+        build_calibration_store(cal, src_inst, src, t, mode, seed=9)
+        meta = json.loads(t.get(f"{mode}/curated/store.json"))
+        assert set(meta) == {"store", "cap_day", "first_day", "last_day"} and meta["store"] == mode
+        assert all(isinstance(meta[k], int) for k in ("cap_day", "first_day", "last_day"))
+        mapping = json.loads((cal.secrets_dir / f"{mode}_mapping.json").read_text())
+        calendar = mapping["calendar"]
+        assert meta["first_day"] == mapping["day_offset"]
+        assert meta["last_day"] == meta["first_day"] + len(calendar) - 1
+        assert meta["cap_day"] == meta["first_day"] + calendar.index("2021-06-25")
+        text = t.get(f"{mode}/curated/store.json").decode()
+        assert not __import__("re").search(r"\d{4}-\d{2}-\d{2}", text)
+        assert not any(f["name"] in text for f in mapping["funds"].values())
+        assert not any(str(f["price_multiplier"]) in text for f in mapping["funds"].values())
+        assert "store.json" not in json.dumps(load_index(t, f"{mode}/curated"))
+        with working_copy(cal, t, str(meta["cap_day"]), store=mode) as wc:
+            assert wc.table("bars_daily")["known_date"].max() == meta["cap_day"]
+
+
+def test_store_json_cap_outside_calendar(setup):
+    src_inst, cal, src, tgt = setup
+    early = _src_cap(src_inst, "2019-01-01")
+    build_calibration_store(cal, early, src, tgt, "disguised", seed=9)
+    m = json.loads(tgt.get("disguised/curated/store.json"))
+    assert m["cap_day"] == m["first_day"] - 1
+    late = _src_cap(src_inst, "2030-01-01")
+    build_calibration_store(cal, late, src, tgt, "disguised", seed=9)
+    m = json.loads(tgt.get("disguised/curated/store.json"))
+    assert m["cap_day"] == m["last_day"]
+
+
+def test_existing_loose_mapping_file_is_replaced_with_mode_600(setup):
+    src_inst, cal, src, tgt = setup
+    f = cal.secrets_dir / "disguised_mapping.json"
+    f.write_text("{}")
+    f.chmod(0o644)
+    build_calibration_store(cal, src_inst, src, tgt, "disguised", seed=1)
+    assert stat.S_IMODE(f.stat().st_mode) == 0o600 and "funds" in f.read_text()
+    assert [p.name for p in cal.secrets_dir.iterdir()] == ["disguised_mapping.json"]
+
+
+def test_rebuild_removes_superseded_files(setup):
+    src_inst, cal, src, tgt = setup
+    build_calibration_store(cal, src_inst, src, tgt, "disguised", seed=1)
+    build_calibration_store(cal, src_inst, src, tgt, "disguised", seed=2)
+    listed = {e["key"] for e in load_index(tgt, "disguised/curated")["files"]}
+    on_disk = {k for k in tgt.list("disguised/curated") if k.endswith(".parquet")}
+    assert on_disk == listed and listed
+
+
+def test_failed_rebuild_keeps_previous_store_and_mapping_usable(setup):
+    src_inst, cal, src, tgt = setup
+    build_calibration_store(cal, src_inst, src, tgt, "disguised", seed=1)
+    secret = cal.secrets_dir / "disguised_mapping.json"
+    old_map, old_index = secret.read_bytes(), tgt.get("disguised/curated/index.json")
+    real_put, calls = tgt.put, []
+
+    def flaky(key, data):
+        calls.append(key)
+        if len(calls) == 2:
+            raise OSError("upload failed")
+        return real_put(key, data)
+
+    tgt.put = flaky
+    with pytest.raises(OSError):
+        build_calibration_store(cal, src_inst, src, tgt, "disguised", seed=2)
+    tgt.put = real_put
+    assert secret.read_bytes() == old_map  # the mapping still matches the published store
+    assert tgt.get("disguised/curated/index.json") == old_index
+    for e in load_index(tgt, "disguised/curated")["files"]:
+        assert tgt.exists(e["key"])
+    tables(tgt, "disguised/curated")

@@ -105,6 +105,7 @@ def write_dataset(
     inputs_sha256: str,
     day_numbers: bool = False,
     source: str = SOURCE,
+    key_tag: str = "",
 ) -> int:
     """Replace every partition of a dataset. Returns the number of files written."""
     schema = schema_for(dataset, day_numbers)
@@ -116,7 +117,7 @@ def write_dataset(
     if len(df):
         parts = partition_of(df)
         for part, sub in df.groupby(parts, sort=True):
-            key = f"{root}/{dataset}/{part}/part.parquet"
+            key = f"{root}/{dataset}/{part}/part{'-' + key_tag if key_tag else ''}.parquet"
             data = to_parquet_bytes(sub, schema)
             sha = storage.put(key, data)
             kd = sub["known_date"]
