@@ -9,6 +9,11 @@ from .evaluation import EVALUATION_FILE, _config as _evaluation_config
 from .ledger import LedgerError, _check_id
 from .owner import MISSING, Page, display, existing_ledger, quote_lines
 
+# Lead with the same three measures as search_ledger, then the range and stability.
+HEADLINES = ("rank_correlation", "baseline.partial_rank_correlation", "usable_bars",
+             "rank_correlation_range_90", "independent_observations",
+             "stability.periods_same_sign", "stability.periods_measured")
+
 
 def _latest(ledger, role):
     runs = [r for r in ledger.runs() if role is None or r["role"] == role]
@@ -91,7 +96,10 @@ def _measurements(page, card):
     if own or held:
         page.line("\n| Measurement | Finder | Unseen |")
         page.line("|---|---|---|")
-        for key in dict.fromkeys([*own, *held]):
+        available = dict.fromkeys([*own, *held])
+        ordered = [key for key in HEADLINES if key in available]
+        ordered.extend(key for key in available if key not in HEADLINES)
+        for key in ordered:
             page.line(f"| `{key}` | {own.get(key, '—')} | {held.get(key, '—')} |")
 
 

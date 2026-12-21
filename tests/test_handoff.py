@@ -51,9 +51,11 @@ def test_finder_cards_summary_and_commands(calibration_instance, capsys):
     code = "def signal(data):\n    return data.series('QAX')\n"
     trial = ledger.append_trial("f", dict(tool="test_signal", status="ok", trials=3), code)
     fields = dict(run="f", title="Pressure", predicts="A rise", reason="Slow reaction", notes="Thin history",
-                  outcome={"horizon": 3}, ancestry=[trial["id"]], measurements={"score": 0.456789})
+                  outcome={"horizon": 3}, ancestry=[trial["id"]], measurements={
+                      "bars": 1234, "rank_correlation": 0.456789, "usable_bars": 1200,
+                      "baseline": {"partial_rank_correlation": 0.25}, "turnover": {"turnover": 0.3}})
     ledger.write_signal(dict(fields, trial_id=trial["id"], status="registered",
-                             unseen={"bars": 504, "measurements": {"score": -0.123456}}), code)
+                             unseen={"bars": 504, "measurements": {"rank_correlation": -0.123456}}), code)
     ledger.write_signal(dict(fields, status="duplicate", duplicate_of="sig-0001",
                              most_similar={"signal_id": "sig-0001", "rank_correlation": 0.987654},
                              unseen={"unavailable": "Short history"}), code)
@@ -66,6 +68,11 @@ def test_finder_cards_summary_and_commands(calibration_instance, capsys):
                  "test-model", "0.1235", "17", "unseen_through", "3004", "closed", "later", "trials/f.jsonl"):
         assert part in text
     assert "0.987654" not in text
+    rows = [line for line in text.splitlines() if line.startswith("| `") and " | " in line]
+    first = rows.index("| `rank_correlation` | 0.4568 | -0.1235 |")
+    assert [row.split("`")[1] for row in rows[first:first + 4]] == [
+        "rank_correlation", "baseline.partial_rank_correlation", "usable_bars", "bars"]
+    assert text.index("0.4568") < text.index("| `bars` |") < text.index("| `turnover.turnover` |")
     assert "--signal sig-0001" in text and "--signal sig-0002" not in text
     assert f"--instance {shlex.quote(str(inst.path))} --store disguised" in text
 
