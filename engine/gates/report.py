@@ -57,6 +57,11 @@ def render(evaluation: Evaluation | Mapping) -> str:
                 lines.append("      costs x{}: annual edge {}, t {}".format(
                     _number(row.get("multiple")), _number(row.get("annual_edge")), _number(row.get("t"))))
             for row in numbers.get("neighbours", []):
+                if row.get("permitted") is False:
+                    lines.append("      {}={} ({}): not permitted by the account ({}), left out".format(
+                        row["parameter"], _number(row["value"]), "/".join(f"{s:+.0%}" for s in row["steps"]),
+                        (row.get("breach") or {}).get("rule")))
+                    continue
                 lines.append("      {}={} ({}{}): annual edge {}, t {}".format(
                     row["parameter"], _number(row["value"]), "/".join(f"{s:+.0%}" for s in row["steps"]),
                     ", must be positive" if row["positive_required"] else "", _number(row.get("annual_edge")),
