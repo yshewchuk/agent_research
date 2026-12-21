@@ -83,7 +83,13 @@ class Instance:
     @property
     def universe(self) -> dict[str, list[str]]:
         u = self.load_config("universe")
-        return {"tradeable": list(u.get("tradeable") or []), "non_traded": list(u.get("non_traded") or [])}
+        out = {}
+        for k in ("tradeable", "non_traded"):
+            v = u.get(k) or []
+            if not isinstance(v, list) or not all(isinstance(t, str) for t in v):
+                raise ConfigError(f"universe.yaml: '{k}' must be a list of ticker strings, e.g. [SPY, QQQ]")
+            out[k] = list(v)
+        return out
 
     @property
     def all_tickers(self) -> list[str]:

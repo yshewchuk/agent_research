@@ -121,3 +121,16 @@ def test_purge_does_not_follow_symlink_in_cache(research_instance, tmp_path):
     purge_data(research_instance, LocalStorage(tmp_path / "lake"))
     assert (target / "f").read_text() == "keep"
     assert not (research_instance.cache_dir / "link").exists()
+
+
+def test_purge_checks_cache_path_before_deleting_lake(research_instance, tmp_path):
+    storage = populate(research_instance, tmp_path / "lake")
+    import shutil
+    shutil.rmtree(research_instance.cache_dir)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    research_instance.cache_dir.symlink_to(elsewhere)
+    before = storage.list()
+    with pytest.raises(RuntimeError):
+        purge_data(research_instance, storage)
+    assert storage.list() == before  # the lake was not emptied

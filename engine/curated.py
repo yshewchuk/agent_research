@@ -19,6 +19,8 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from .ingest.funds import MANIFEST_KEY as FUNDS_MANIFEST
+from .ingest.market_days import MANIFEST_KEY as MARKET_MANIFEST
 from .storage import Storage
 from .util import pretty_json, sha256_hex
 
@@ -189,6 +191,8 @@ def build_curated(storage: Storage, full: bool = False, root: str = CURATED_ROOT
     """Build every curated dataset from the raw zone. Datasets and months whose raw inputs
     are unchanged since the last build are left as they are, unless full=True."""
     index = load_index(storage, root)
+    if index.get("build_version") != BUILD_VERSION and index["files"]:
+        full = True  # the transformation changed since these files were written
     index["build_version"] = BUILD_VERSION
     report: dict[str, int] = {}
 
@@ -196,7 +200,7 @@ def build_curated(storage: Storage, full: bool = False, root: str = CURATED_ROOT
         return {e["partition"]: e["inputs_sha256"] for e in index["files"] if e["dataset"] == dataset}
 
     # --- fund datasets ---
-    fmk = "raw/manifests/funds.json"
+    fmk = FUNDS_MANIFEST
     funds = json.loads(storage.get(fmk)) if storage.exists(fmk) else {"bars": {}, "splits": {}, "dividends": {}}
 
     bar_files = [(t, f) for t, v in sorted(funds["bars"].items()) for f in v["files"]]
@@ -221,7 +225,7 @@ def build_curated(storage: Storage, full: bool = False, root: str = CURATED_ROOT
         report[kind] = write_dataset(storage, index, root, kind, _reference_frame(kind, rows), year_partition, fp)
 
     # --- whole-market days, month by month ---
-    mmk = "raw/manifests/market_days.json"
+    mmk = MARKET_MANIFEST
     days = json.loads(storage.get(mmk))["days"] if storage.exists(mmk) else {}
     by_month: dict[str, list[tuple[str, dict]]] = {}
     for ds, e in sorted(days.items()):

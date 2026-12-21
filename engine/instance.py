@@ -9,7 +9,8 @@ from pathlib import Path
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-TEMPLATES = REPO_ROOT / "templates"
+# From a checkout the templates sit beside the package; an installed wheel carries a copy inside it.
+TEMPLATES = REPO_ROOT / "templates" if (REPO_ROOT / "templates").is_dir() else Path(__file__).resolve().parent / "_templates"
 KINDS = ("research", "calibration")
 
 
@@ -25,24 +26,34 @@ def init_instance(path: str | Path, kind: str = "research") -> Path:
         raise InitError(f"{target} already exists and is not empty; refusing to overwrite")
     if target == REPO_ROOT or REPO_ROOT in target.parents:
         raise InitError("an instance must live outside the repository")
-    target.mkdir(parents=True, exist_ok=True)
-    os.chmod(target, 0o700)
+    created = not target.exists()
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        os.chmod(target, 0o700)
 
-    shutil.copyfile(TEMPLATES / ".env.example", target / ".env")
-    os.chmod(target / ".env", 0o600)
+        shutil.copyfile(TEMPLATES / ".env.example", target / ".env")
+        os.chmod(target / ".env", 0o600)
 
-    cfg = target / "config"
-    cfg.mkdir()
-    src = TEMPLATES / "config"
-    shutil.copyfile(src / f"universe.{kind}.yaml", cfg / "universe.yaml")
-    for name in ("data", "storage", "costs", "budgets", "constraints"):
-        shutil.copyfile(src / f"{name}.yaml", cfg / f"{name}.yaml")
-    (cfg / "instance.yaml").write_text(yaml.safe_dump({"kind": kind}))
+        cfg = target / "config"
+        cfg.mkdir()
+        src = TEMPLATES / "config"
+        shutil.copyfile(src / f"universe.{kind}.yaml", cfg / "universe.yaml")
+        for name in ("data", "storage", "costs", "budgets", "constraints"):
+            shutil.copyfile(src / f"{name}.yaml", cfg / f"{name}.yaml")
+        (cfg / "instance.yaml").write_text(yaml.safe_dump({"kind": kind}))
 
-    for d in ("cache", "ledger", "reports"):
-        (target / d).mkdir()
-    if kind == "calibration":
-        (target / "secrets").mkdir()
-        os.chmod(target / "secrets", 0o700)
-    subprocess.run(["git", "init", "-q", str(target / "ledger")], check=True)
-    return target
+        for d in ("cache", "ledger", "reports"):
+            (target / d).mkdir()
+        if kind == "calibration":
+            (target / "secrets").mkdir()
+            os.chmod(target / "secrets", 0o700)
+        subprocess.run(["git", "init", "-q", str(target / "ledger")], check=True)
+        return target
+    except BaseException:
+        # leave nothing half-made behind, so a corrected retry is not refused as "non-empty"
+        if created:
+            shutil.rmtree(target, ignore_errors=True)
+        else:
+            for child in target.iterdir():
+                shutil.rmtree(child, ignore_errors=True) if child.is_dir() else child.unlink(missing_ok=True)
+        raise

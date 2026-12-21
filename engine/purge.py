@@ -10,10 +10,10 @@ from .storage import Storage
 
 
 def purge_data(inst: Instance, storage: Storage) -> dict[str, int]:
-    removed_objects = storage.delete_all()  # the guard confines this to the lake folder
     cache = inst.cache_dir.resolve()
-    if cache.parent != inst.path or cache.name != "cache":
+    if cache.parent != inst.path or cache.name != "cache":  # checked before anything is deleted
         raise RuntimeError("cache directory is not <instance>/cache; refusing to purge")
+    removed_objects = storage.delete_all()  # the guard confines this to the lake folder
     removed_cache = 0
     if cache.is_dir():
         for child in cache.iterdir():  # contents only; symlinks are unlinked, never followed

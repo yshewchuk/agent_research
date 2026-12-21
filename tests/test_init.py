@@ -57,3 +57,37 @@ def test_templates_hold_placeholders_only():
         if "=" in line and not line.startswith("#"):
             assert line.split("=", 1)[1] == ""
     assert "REPLACE_WITH" in (TEMPLATES / "config" / "storage.yaml").read_text()
+
+
+def test_failed_init_leaves_nothing_and_can_be_retried(tmp_path, monkeypatch):
+    import subprocess as sp
+    real = sp.run
+
+    def failing(*a, **k):
+        raise sp.CalledProcessError(1, "git")
+
+    monkeypatch.setattr(sp, "run", failing)
+    with pytest.raises(sp.CalledProcessError):
+        init_instance(tmp_path / "i")
+    assert not (tmp_path / "i").exists()
+    # an existing empty directory is emptied again, not left half-made
+    (tmp_path / "e").mkdir()
+    with pytest.raises(sp.CalledProcessError):
+        init_instance(tmp_path / "e")
+    assert list((tmp_path / "e").iterdir()) == []
+    monkeypatch.setattr(sp, "run", real)
+    assert init_instance(tmp_path / "i").is_dir()
+
+
+def test_scalar_universe_entry_rejected(research_instance):
+    from engine.config import ConfigError, Instance
+    (research_instance.config_dir / "universe.yaml").write_text("tradeable: SPY\nnon_traded: [BIL]\n")
+    with pytest.raises(ConfigError):
+        Instance(research_instance.path).universe
+    (research_instance.config_dir / "universe.yaml").write_text("tradeable: [SPY]\nnon_traded: [BIL]\n")
+    assert Instance(research_instance.path).all_tickers == ["BIL", "SPY"]
+
+
+def test_template_directory_resolves():
+    from engine.instance import TEMPLATES
+    assert (TEMPLATES / ".env.example").is_file()

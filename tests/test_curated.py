@@ -78,3 +78,14 @@ def test_empty_lake_builds_empty_index(research_instance, tmp_path):
     build_curated(s)
     assert load_index(s)["files"] == []
     assert read_dataset(s, "bars_daily").empty
+
+
+def test_build_version_change_forces_rebuild(research_instance, tmp_path):
+    from engine.curated import save_index
+    s = populate(research_instance, tmp_path / "lake")
+    idx = load_index(s)
+    idx["build_version"] = "0"
+    save_index(s, idx)
+    report = build_curated(s)
+    assert "bars_daily" in report and report["market_daily"] > 0
+    assert load_index(s)["build_version"] == "1"
