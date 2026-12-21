@@ -213,12 +213,13 @@ A later run uses a made-up market with a strong built-in relationship, where a p
 - The gates in order: account fit, re-run and automatic checks, stress, trial adjustment, evidence check, holdout.
 - Stress covers costs at one, two and three times the assumption, fills a day late, one trade in ten missed, block resampling, nearby parameters, and the benchmarks.
 - The three verdicts and the evaluation report.
-- A calibration set: 200 strategies built on random signals, two with planted flaws, and one known-good synthetic strategy.
+- A calibration set: 200 strategies with no edge, three with planted flaws, and one known-good strategy on a made-up market with a built-in relationship. Each strategy with no edge is the best of up to 300 random variants of one rule, to imitate a search, and carries that count as its trials. The planted flaws are a signal that reads later data, a result that holds at one exact parameter value only, and an edge that is gone when fills come a day late.
+- Target rates for strategies with no edge: at most 5% reach the holdout and at most 0.5% pass. A set of 200 can show a pass rate below about 2%; confirming 0.5% takes a larger run.
 
 Done when:
 
 - The share of random strategies that pass is reported and matches the rate the thresholds were set for.
-- Both planted flaws are caught and the known-good strategy passes.
+- Every planted flaw is caught at the gate meant to catch it, and the known-good strategy passes.
 - The holdout cannot be run for a strategy that has not passed the earlier gates, shown by a test.
 - The holdout cannot be run twice for the same strategy, shown by a test.
 
