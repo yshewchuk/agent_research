@@ -68,11 +68,13 @@ def test_check_data_exit_code_on_hard_error(tmp_path, fake):
     assert cli.main(["check-data", "--instance", str(tmp_path / "i")]) == 1
 
 
-def test_credentials_never_in_output(tmp_path, fake, capsys):
+def test_credentials_never_in_output(tmp_path, monkeypatch, capsys):
+    # keep make_client (and so credential loading) real; replace only the HTTP transport
+    monkeypatch.setattr("engine.ingest.massive.UrllibTransport", lambda *a, **k: FakeMassive())
     inst = tmp_path / "inst"
     cli.main(["init", str(inst)])
     (inst / ".env").write_text("MASSIVE_API_KEY=" + "sekrit-value-123456\n")
     (inst / "config" / "universe.yaml").write_text("tradeable: [AAA]\nnon_traded: []\n")
-    cli.main(["ingest", "funds", "--instance", str(inst), "--to", "2020-03-31"])
+    assert cli.main(["ingest", "funds", "--instance", str(inst), "--to", "2020-03-31"]) == 0
     out = capsys.readouterr()
     assert "sekrit" not in out.out + out.err

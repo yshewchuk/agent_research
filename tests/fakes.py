@@ -95,6 +95,7 @@ class FakeMassive:
             return HttpResponse(200, json.dumps(body).encode())
         m = re.match(r"/v2/aggs/grouped/locale/us/market/stocks/([\d-]+)$", path)
         if m:
+            assert q.get("adjusted") == "false"
             d = date.fromisoformat(m.group(1))
             if d.weekday() >= 5 or d in self.holidays:
                 body = {"status": "OK", "queryCount": 0, "resultsCount": 0, "adjusted": False}

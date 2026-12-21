@@ -31,6 +31,8 @@ from .workingcopy import DEFAULT_DATASETS, STORE_ROOTS, parse_cap, working_copy
 
 def make_client(inst: Instance) -> MassiveClient:
     s = inst.data_settings.get("massive") or {}
+    if int(s.get("max_concurrent_requests", 5)) < 1:
+        raise ConfigError("massive.max_concurrent_requests must be at least 1 in config/data.yaml")
     return MassiveClient(
         inst.secret("MASSIVE_API_KEY"),
         base_url=s.get("base_url", "https://api.massive.com"),

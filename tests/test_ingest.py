@@ -103,8 +103,12 @@ def test_network_error_is_retried(research_instance, tmp_path):
 
 def test_client_will_not_send_key_to_other_host(research_instance, tmp_path):
     client, *_ = make(research_instance, FakeMassive(), tmp_path)
-    with pytest.raises(MassiveError):
-        client.get("https://evil.example/v3/reference/splits?ticker=AAA")
+    fake = client.transport
+    for bad in ("https://evil.example/v3/reference/splits?ticker=AAA",
+                "http://api.massive.com/v3/reference/splits?ticker=AAA"):
+        with pytest.raises(MassiveError):
+            client.get(bad)
+    assert fake.requests == []  # nothing was sent, so the key never left
 
 
 def test_market_days_holidays_recorded_and_resumable(research_instance, tmp_path):
@@ -154,3 +158,107 @@ def test_cache_limit_blocks_staging(research_instance, tmp_path):
     with pytest.raises(CacheLimitExceeded):
         ingest_funds(client, storage, Cache(inst), ["AAA"], date(2020, 1, 1), date(2021, 12, 31), today=TODAY)
     assert staged_files(inst) == []
+
+
+def test_funds_recover_uploaded_files_when_manifest_was_lost(research_instance, tmp_path):
+    fake = FakeMassive()
+    client, storage, cache, _ = make(research_instance, fake, tmp_path)
+    args = (client, storage, cache, ["AAA"], date(2020, 1, 1), date(2021, 12, 31))
+    ingest_funds(*args, today=TODAY)
+    before = {k: storage.get(k) for k in storage.list("raw/funds")}
+    storage.delete("raw/manifests/funds.json")
+    n = len(fake.requests)
+    ingest_funds(*args, today=TODAY)
+    assert len(fake.requests) == n  # nothing downloaded or rewritten
+    assert {k: storage.get(k) for k in storage.list("raw/funds")} == before
+    import json
+    assert json.loads(storage.get("raw/manifests/funds.json"))["bars"]["AAA"]["covered_to"] == "2021-12-31"
+
+
+def test_market_days_invalid_orphan_does_not_block(research_instance, tmp_path):
+    fake = FakeMassive()
+    client, storage, cache, _ = make(research_instance, fake, tmp_path)
+    storage.put("raw/market_days/2022/2022-01-03.json.gz", b"not gzip")
+    s = ingest_market_days(client, storage, cache, date(2022, 1, 3), date(2022, 1, 4), today=TODAY)
+    assert s["downloaded"] == 2
+    assert storage.get("raw/market_days/2022/2022-01-03.json.gz") != b"not gzip"
+
+
+def test_zero_concurrency_rejected(research_instance, tmp_path):
+    with pytest.raises(MassiveError):
+        MassiveClient("k", FakeMassive(), max_concurrent=0)
+    from engine import cli
+    cfg = research_instance.config_dir / "data.yaml"
+    cfg.write_text(cfg.read_text().replace("max_concurrent_requests: 5", "max_concurrent_requests: 0"))
+    from engine.config import ConfigError, Instance
+    with pytest.raises(ConfigError):
+        cli.make_client(Instance(research_instance.path))
+
+
+def test_cache_capacity_check_and_write_are_one_step(research_instance, tmp_path):
+    import threading
+    cfg = research_instance.config_dir / "data.yaml"
+    cfg.write_text(cfg.read_text().replace("cache_limit_mb: 2048", "cache_limit_mb: 0.001"))  # ~1 KiB
+    from engine.config import Instance
+    cache = Cache(Instance(research_instance.path))
+    storage = LocalStorage(tmp_path / "lake")
+    release = threading.Event()
+    entered = threading.Event()
+    real_put = storage.put_file
+
+    def slow_put(key, path):
+        entered.set()
+        release.wait(5)
+        return real_put(key, path)
+
+    storage.put_file = slow_put
+    results = []
+
+    def go(name):
+        try:
+            cache.stage_and_upload(storage, name, b"x" * 700)
+            results.append("ok")
+        except CacheLimitExceeded:
+            results.append("refused")
+
+    t1 = threading.Thread(target=go, args=("a",))
+    t1.start()
+    entered.wait(5)
+    t2 = threading.Thread(target=go, args=("b",))
+    t2.start()
+    t2.join(5)
+    release.set()
+    t1.join(5)
+    assert sorted(results) == ["ok", "refused"]
+    assert staged_files(research_instance) == []
+
+
+def test_transport_does_not_follow_redirects():
+    import http.server
+    import threading
+    from engine.ingest.massive import UrllibTransport
+
+    seen = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, self.headers.get("Authorization")))
+            if self.path == "/start":
+                self.send_response(302)
+                self.send_header("Location", "/elsewhere")
+                self.end_headers()
+            else:
+                self.send_response(200)
+                self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        r = UrllibTransport().get(f"http://127.0.0.1:{srv.server_port}/start", {"Authorization": "Bearer x"})
+    finally:
+        srv.shutdown()
+    assert r.status == 302
+    assert [p for p, _ in seen] == ["/start"]

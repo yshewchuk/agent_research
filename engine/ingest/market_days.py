@@ -37,7 +37,10 @@ def _recover_missing(storage: Storage, manifest: Manifest, start: date, end: dat
             continue
         import gzip
         gz = storage.get(key)
-        rows = len(json.loads(gzip.decompress(gz)).get("results") or [])
+        try:
+            rows = len(json.loads(gzip.decompress(gz)).get("results") or [])
+        except (OSError, EOFError, ValueError, AttributeError):
+            continue  # unreadable orphan: the day is simply downloaded again
         days[ds] = {"status": "ok", "rows": rows, "sha256": sha256_hex(gz), "key": key}
 
 

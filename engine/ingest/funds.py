@@ -33,6 +33,20 @@ def _fetch_reference(client: MassiveClient, kind: str, ticker: str) -> list[dict
     return client.pages(url)
 
 
+def _recover(storage: Storage, key: str) -> tuple[str, int] | None:
+    """An already-uploaded raw file (a run that died before saving its manifest): (sha256, rows)."""
+    import gzip
+
+    if not storage.exists(key):
+        return None
+    gz = storage.get(key)
+    try:
+        pages = json.loads(gzip.decompress(gz))["pages"]
+        return sha256_hex(gz), count_results(pages)
+    except (OSError, EOFError, ValueError, KeyError, TypeError):
+        return None
+
+
 def count_results(pages: list[dict]) -> int:
     return sum(len(p.get("results") or []) for p in pages)
 
@@ -71,21 +85,27 @@ def ingest_funds(
         covered = manifest.data["bars"].get(ticker, {}).get("covered_to")
         start = date.fromisoformat(covered) + timedelta(days=1) if covered else history_start
         if start <= end:
-            pages = _fetch_bars(client, ticker, start, end)
             key = f"raw/funds/bars/{ticker}/{start.isoformat()}_{end.isoformat()}.json.gz"
-            gz = gzip_bytes(envelope(ticker, "bars", key, pages))
-            cache.stage_and_upload(storage, key, gz)
-            apply("bars", ticker, {"key": key, "sha256": sha256_hex(gz), "rows": count_results(pages),
+            found = _recover(storage, key)
+            if found is None:
+                pages = _fetch_bars(client, ticker, start, end)
+                gz = gzip_bytes(envelope(ticker, "bars", key, pages))
+                cache.stage_and_upload(storage, key, gz)
+                found = (sha256_hex(gz), count_results(pages))
+            apply("bars", ticker, {"key": key, "sha256": found[0], "rows": found[1],
                                    "from": start.isoformat(), "to": end.isoformat()})
         for kind in ("splits", "dividends"):
             have = manifest.data[kind].get(ticker, {}).get("files", [])
             snap = f"raw/funds/{kind}/{ticker}/{today.isoformat()}.json.gz"
             if have and (not refresh_reference or any(f["key"] == snap for f in have)):
                 continue
-            pages = _fetch_reference(client, kind, ticker)
-            gz = gzip_bytes(envelope(ticker, kind, snap, pages))
-            cache.stage_and_upload(storage, snap, gz)
-            apply(kind, ticker, {"key": snap, "sha256": sha256_hex(gz), "rows": count_results(pages),
+            found = _recover(storage, snap)
+            if found is None:
+                pages = _fetch_reference(client, kind, ticker)
+                gz = gzip_bytes(envelope(ticker, kind, snap, pages))
+                cache.stage_and_upload(storage, snap, gz)
+                found = (sha256_hex(gz), count_results(pages))
+            apply(kind, ticker, {"key": snap, "sha256": found[0], "rows": found[1],
                                  "fetched_on": today.isoformat()})
 
     first_error: Exception | None = None

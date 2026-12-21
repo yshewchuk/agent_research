@@ -34,16 +34,24 @@ class HttpTransport(Protocol):
     def get(self, url: str, headers: dict[str, str]) -> HttpResponse: ...
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow redirects: the Authorization header would travel with them."""
+
+    def redirect_request(self, *a, **k):
+        return None
+
+
 class UrllibTransport:
-    """Standard-library transport (keeps the dependency list short)."""
+    """Standard-library transport (keeps the dependency list short). Redirects are not followed."""
 
     def __init__(self, timeout: float = 60.0):
         self.timeout = timeout
+        self._opener = urllib.request.build_opener(_NoRedirect)
 
     def get(self, url: str, headers: dict[str, str]) -> HttpResponse:
         req = urllib.request.Request(url, headers=headers, method="GET")
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:  # noqa: S310 - https only, checked by client
+            with self._opener.open(req, timeout=self.timeout) as r:
                 return HttpResponse(r.status, r.read(), dict(r.headers))
         except urllib.error.HTTPError as e:
             return HttpResponse(e.code, e.read() or b"", dict(e.headers or {}))
@@ -63,6 +71,8 @@ class MassiveClient:
     ):
         if not api_key:
             raise MassiveError("MASSIVE_API_KEY is not set")
+        if max_concurrent < 1:
+            raise MassiveError("max_concurrent_requests must be at least 1")
         self._key = api_key
         self.transport = transport or UrllibTransport()
         self.base_url = base_url.rstrip("/")
