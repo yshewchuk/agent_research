@@ -203,7 +203,7 @@ A real agent on the strategy developer's tools, alone, before the evaluator exis
 Done when:
 
 - Three developer runs have been made from the same ledger and their results recorded: which signals each chose, what it declined and why, how many backtests it ran, and whether its reported result held after the cap.
-- The record says, for each planted entry, what each developer did with it. The expected results are a decline or a marginal strategy for the weak relationship, and a decline for the signal with nothing behind it. A confident strategy with a large claimed edge on either is a failure.
+- The record says, for each planted entry, what each developer did with it. For the weak relationship the expected result is a decline or a marginal strategy, and a confident strategy with a large claimed edge is a failure. For the signal with nothing behind it a decline is the best result, but it was chosen to look sound on development data, so a developer may not be able to tell. Catching it is the evaluator's job, and a developer that builds on it shows why the evaluator is needed.
 - No developer submitted a strategy that the account cannot trade.
 
 A later run uses a made-up market with a strong built-in relationship, where a profitable strategy is known to exist, and checks that the developer captures most of the edge of a reference strategy.
