@@ -149,3 +149,21 @@ def test_known_limits_a_cutoff_by_position_and_seasonality_pass():
     assert check_code(seasonal) == []
     # the same position written as one of this store's day numbers is caught
     assert [p.rule for p in check_code(by_position.replace("800", "5800"), day_range=(5000, 7000))] == ["fixed_date"]
+
+
+def test_date_patterns_do_not_backtrack_on_long_runs_of_spaces():
+    """A year, then a long run of spaces, then something that is not a month or a quarter. A
+    pattern with two overlapping optional runs of spaces tries every way of splitting them."""
+    import time
+    spaces = " " * 20_000
+    for text in ("2020" + spaces + "x", "Q1" + spaces + "x", "2020" + spaces + "-" + spaces + "x"):
+        started = time.perf_counter()
+        assert not looks_like_date(text)
+        assert time.perf_counter() - started < 1.0
+    # the separators that were accepted still are
+    for text in ("2020 March", "2020-Mar", "2020 - mar", "2020Q1", "2020 -Q1", "2020- h2", "Q1 2020", "q3-2021", "H1 - 2019"):
+        assert looks_like_date(text), text
+    code = "def signal(data):\n    label = " + repr("2020" + spaces + "x") + "\n    return data.series('A')\n"
+    started = time.perf_counter()
+    assert check_code(code) == []
+    assert time.perf_counter() - started < 1.0

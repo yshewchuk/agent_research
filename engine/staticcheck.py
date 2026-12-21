@@ -50,9 +50,9 @@ _DATE_PATTERNS = [re.compile(p, re.IGNORECASE) for p in (
     rf"(?<!\d){_YEAR}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?!\d)",   # 20200315
     rf"(?<![a-z])(?:{_MONTHS})\.?,?\s+(?:{_DD}(?:st|nd|rd|th)?,?\s+)?{_YEAR}(?!\d)",   # March 2020, Mar 15, 2020
     rf"(?<!\d){_DD}(?:st|nd|rd|th)?\s+(?:{_MONTHS})\.?,?\s+{_YEAR}(?!\d)",            # 15 March 2020
-    rf"(?<!\d){_YEAR}\s*-?\s*(?:{_MONTHS})(?![a-z])",           # 2020 March, 2020-Mar
-    rf"(?<!\d){_YEAR}\s*-?\s*[qh][1-4](?!\d)",                  # 2020Q1, 2020-H2
-    rf"(?<![a-z0-9])[qh][1-4]\s*-?\s*{_YEAR}(?!\d)",            # Q1 2020
+    rf"(?<!\d){_YEAR}\s*(?:-\s*)?(?:{_MONTHS})(?![a-z])",           # 2020 March, 2020-Mar
+    rf"(?<!\d){_YEAR}\s*(?:-\s*)?[qh][1-4](?!\d)",                  # 2020Q1, 2020-H2
+    rf"(?<![a-z0-9])[qh][1-4]\s*(?:-\s*)?{_YEAR}(?!\d)",            # Q1 2020
 )]
 _YEAR_ONLY = re.compile(rf"\s*{_YEAR}s?\s*")
 _YEAR_MONTH_ONLY = re.compile(rf"\s*{_YEAR}(?:0[1-9]|1[0-2])\s*")
