@@ -26,6 +26,7 @@ import filecmp
 import json
 import os
 import pwd
+import re
 import shutil
 import stat
 import subprocess
@@ -44,13 +45,20 @@ RUNTIME_ROOTS = ("numpy", "pandas")           # what the runtime holds, with wha
 SANDBOX_SOURCE = Path(__file__).resolve().parent / "sandbox"
 JOBS_MODE = 0o710
 
-_REPORT = ("import json, sys, sysconfig\n"
+# What a runtime holds, asked of its own interpreter: the version each package's metadata gives,
+# and whether numpy and pandas can in fact be imported (metadata can be there without the files).
+_REPORT = ("import importlib, json, sys, sysconfig\n"
            "from importlib import metadata\n"
            "def v(n):\n"
            "    try:\n        return metadata.version(n)\n"
            "    except metadata.PackageNotFoundError:\n        return None\n"
+           "def imports(n):\n"
+           "    try:\n        importlib.import_module(n)\n"
+           "    except BaseException as e:\n        return (type(e).__name__ + ': ' + str(e))[:300]\n"
+           "    return None\n"
            "print(json.dumps({'python': '%d.%d' % sys.version_info[:2], 'purelib': sysconfig.get_paths()['purelib'],\n"
-           "                  'packages': {n: v(n) for n in sys.argv[1:]}}))\n")
+           "                  'packages': {n: v(n) for n in sys.argv[1:]},\n"
+           f"                  'imports': {{n: imports(n) for n in {RUNTIME_ROOTS!r}}}}}))\n")
 
 
 class SetupError(Exception):
@@ -177,15 +185,33 @@ def _copy_sandbox(site: Path) -> str:
     return "installed" if not existed else ("updated" if changed else "unchanged")
 
 
+def _project(name: str) -> str:
+    """A package name in the one spelling it is compared in (numpy, python-dateutil)."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _remove_metadata(name: str, site: Path) -> None:
+    """Remove every `<name>-<version>.dist-info` of a package from `site`. With two of them
+    (an old version's left beside the new one) the runtime would report either version."""
+    for found in site.glob("*.dist-info"):
+        project = found.name[:-len(".dist-info")].rsplit("-", 1)[0]
+        if found.is_dir() and _project(project) == _project(name):
+            shutil.rmtree(found)
+
+
 def _copy_from_engine(names: list[str], site: Path) -> list[str]:
-    """Copy installed packages from the engine's own environment (no download)."""
+    """Copy installed packages from the engine's own environment (no download). The metadata of
+    whatever version of a package the runtime held before is removed first."""
     copied = []
     for name in names:
         try:
             dist = metadata.distribution(name)
         except metadata.PackageNotFoundError:
             continue                                   # not needed on this platform
-        for f in dist.files or []:
+        if not dist.files:
+            raise SetupError(f"cannot copy {name}: the engine's environment has no list of its files")
+        _remove_metadata(name, site)
+        for f in dist.files:
             src = Path(dist.locate_file(f))
             rel = Path(str(f))
             if rel.is_absolute() or ".." in rel.parts or rel.parts[0] in ("bin", "share") or "__pycache__" in rel.parts:
@@ -196,6 +222,14 @@ def _copy_from_engine(names: list[str], site: Path) -> list[str]:
                 shutil.copyfile(src, dst)
         copied.append(f"{name} {dist.version}")
     return copied
+
+
+def _not_importable(report: dict) -> str:
+    """Which of numpy and pandas the runtime's interpreter could not import, with the error, as
+    text; empty when both import. (A runtime's metadata can name a version whose files are
+    incomplete: setup would pass on the metadata alone, and every job would then fail to start.)"""
+    failed = {n: e for n, e in (report.get("imports") or {}).items() if e}
+    return "; ".join(f"{n} cannot be imported ({e})" for n, e in sorted(failed.items()))
 
 
 # ---------- the command ----------
@@ -262,24 +296,39 @@ def setup_runner(directory: str | Path = DEFAULT_DIR, user: str = DEFAULT_USER, 
                 engine_versions[name] = metadata.version(name)
             except metadata.PackageNotFoundError:
                 engine_versions[name] = None
-        if before["packages"] == engine_versions:
+        broken = _not_importable(before)
+        if before["packages"] == engine_versions and not broken:
             say("packages: already present (" + ", ".join(f"{n} {v}" for n, v in engine_versions.items() if v) + ")")
         else:
-            say("packages: copied from the engine's environment (" + ", ".join(_copy_from_engine(list(packages), site)) + ")")
+            # also when the versions are right and an import fails: the files are incomplete
+            why = f" again, because {broken} " if before["packages"] == engine_versions else " "
+            say(f"packages: copied from the engine's environment{why}("
+                + ", ".join(_copy_from_engine(list(packages), site)) + ")")
+        after = report()
     else:
         uv = system.which("uv")
         if not uv:
             raise SetupError("uv was not found on PATH; it is needed to install the locked packages")
         requirements = directory / "requirements.txt"
         requirements.write_text("\n".join(requirement_lines(packages)) + "\n")
-        system.run([uv, "pip", "install", "--python", str(venv_python), "--no-deps", "--only-binary", ":all:",
-                    "-r", str(requirements)])
-    after = report()
-    if not all(after["packages"].get(n) for n in RUNTIME_ROOTS):
-        raise SetupError("numpy and pandas are not importable from the runtime after installation")
-    if not copy_from_engine:
+        install = [uv, "pip", "install", "--python", str(venv_python), "--no-deps", "--only-binary", ":all:",
+                   "-r", str(requirements)]
+        system.run(install)
+        after = report()
         shown = ", ".join(f"{n} {v}" for n, v in after["packages"].items() if v)
-        say(f"packages: {'already present' if after['packages'] == before['packages'] else 'installed'} ({shown})")
+        broken = _not_importable(after)
+        if broken and all(after["packages"].get(n) for n in RUNTIME_ROOTS):
+            # the metadata says installed and the files say otherwise, so the installer saw nothing to do
+            system.run(install + ["--reinstall"])
+            after = report()
+            say(f"packages: installed again, because {broken} ({shown})")
+        else:
+            say(f"packages: {'already present' if after['packages'] == before['packages'] else 'installed'} ({shown})")
+    if not all(after["packages"].get(n) for n in RUNTIME_ROOTS):
+        raise SetupError("numpy and pandas are not in the runtime after installation")
+    broken = _not_importable(after)
+    if broken:
+        raise SetupError(f"the runtime holds numpy and pandas, but {broken}; remove {venv} and run setup-runner again")
 
     # 3. the sandbox-side package
     say(f"package {RUNTIME_PACKAGE}: {_copy_sandbox(site)}")

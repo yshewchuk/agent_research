@@ -100,7 +100,7 @@ sudo env "PATH=$PATH" .venv/bin/research setup-runner     # builds /opt/research
 
 (If you already work as root, `uv run research setup-runner` does the same. `uv` must be on the `PATH` the command sees: it installs the packages.)
 
-This creates a virtual environment from `/usr/bin/python3` holding only numpy and pandas at the versions in `uv.lock` plus the engine's sandbox-side package, the system user `research-runner` (no login, no home), and a jobs directory owned by root that only that user's group can enter. It prints what it did, and running it again changes nothing that is already in place. Options: `--dir PATH`, `--user NAME`, `--python PATH` (another world-readable interpreter), `--copy-from-engine` (copy numpy and pandas from the engine's environment instead of downloading them; needs the same Python version).
+This creates a virtual environment from `/usr/bin/python3` holding only numpy and pandas at the versions in `uv.lock` plus the engine's sandbox-side package, the system user `research-runner` (no login, no home), and a jobs directory owned by root that only that user's group can enter. It prints what it did, and running it again changes nothing that is already in place. Before it reports success it asks the runtime's own interpreter to import numpy and pandas; if that fails although the packages are listed as installed, it installs (or copies) them again, and stops with the import error if they still do not import. Options: `--dir PATH`, `--user NAME`, `--python PATH` (another world-readable interpreter), `--copy-from-engine` (copy numpy and pandas from the engine's environment instead of downloading them; needs the same Python version).
 
 Then set, in the instance's `config/runner.yaml`:
 

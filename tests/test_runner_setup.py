@@ -17,8 +17,8 @@ from pathlib import Path
 import pytest
 
 from engine.runner import REPO_ROOT, JobData, Runner, RunnerConfig, RunnerError
-from engine.runner_setup import (SetupError, System, blocked_for_others, requirement_lines, runtime_packages,
-                                 setup_runner)
+from engine.runner_setup import (SetupError, System, _copy_from_engine, blocked_for_others, requirement_lines,
+                                 runtime_packages, setup_runner)
 from engine.runnercheck import check_runner
 from engine.sandbox import lockdown
 from tests.synth import two_fund_market
@@ -35,6 +35,8 @@ class FakeSystem(System):
         self.owners: dict[str, tuple[int, int]] = {}
         self.installed: dict[str, str] = {}
         self.requirements: list[str] = []
+        self.broken: dict[str, str] = {}             # packages whose files are incomplete: name -> the import error
+        self.reinstall_repairs = True
 
     def run(self, cmd):
         self.commands.append([str(c) for c in cmd])
@@ -47,9 +49,14 @@ class FakeSystem(System):
             return ""
         if "-c" in cmd:                                              # the report of what the runtime holds
             venv = Path(cmd[0]).parent.parent
+            imports = {n: self.broken.get(n) if n in self.installed else f"ModuleNotFoundError: No module named '{n}'"
+                       for n in ("numpy", "pandas")}
             return json.dumps({"python": "3.14", "purelib": str(venv / "lib" / "python3.14" / "site-packages"),
-                               "packages": {n: self.installed.get(n) for n in cmd[cmd.index("-c") + 2:]}})
+                               "packages": {n: self.installed.get(n) for n in cmd[cmd.index("-c") + 2:]},
+                               "imports": imports})
         if cmd[1:3] == ["pip", "install"]:
+            if "--reinstall" in cmd and self.reinstall_repairs:
+                self.broken.clear()
             self.requirements = Path(cmd[cmd.index("-r") + 1]).read_text().splitlines()
             for line in self.requirements:
                 name, version = line.split(";")[0].strip().split("==")
@@ -170,6 +177,68 @@ def test_setup_is_idempotent(tmp_path):
     setup_runner(target, "research-runner", system=system, say=third.append)
     assert "package research_sandbox: updated" in third and any("jobs: corrected" in line for line in third)
     assert stat.S_IMODE((target / "jobs").stat().st_mode) == 0o710
+
+
+def test_a_runtime_whose_packages_do_not_import_is_repaired_or_refused(tmp_path):
+    """Metadata can say numpy and pandas are installed while their files are incomplete. Setup
+    asks the runtime's own interpreter to import them, installs again over what is there, and
+    fails if they still do not import: better here than at the start of every job."""
+    system, said = FakeSystem(), []
+    target = tmp_path / "runtime"
+    setup_runner(target, "research-runner", system=system, say=said.append)
+    assert len(started(system, "install")) == 1 and not started(system, "--reinstall")
+
+    system.broken = {"pandas": "ImportError: cannot import name 'lib' from 'pandas._libs'"}
+    again = []
+    info = setup_runner(target, "research-runner", system=system, say=again.append)
+    assert len(started(system, "--reinstall")) == 1 and started(system, "--reinstall")[0][-1] == "--reinstall"
+    line, = [t for t in again if t.startswith("packages:")]
+    assert line.startswith("packages: installed again, because pandas cannot be imported (ImportError: cannot import name 'lib'")
+    assert info["packages"] == system.installed and system.broken == {}
+
+    # an ordinary run afterwards installs nothing again
+    setup_runner(target, "research-runner", system=system, say=lambda _line: None)
+    assert len(started(system, "--reinstall")) == 1
+
+    # still broken after installing again: setup fails and names the import
+    system.broken = {"numpy": "ImportError: libopenblas.so: cannot open shared object file", "pandas": "ImportError: numpy"}
+    system.reinstall_repairs = False
+    with pytest.raises(SetupError) as e:
+        setup_runner(target, "research-runner", system=system, say=lambda _line: None)
+    text = str(e.value)
+    assert "numpy cannot be imported (ImportError: libopenblas.so" in text and "pandas cannot be imported" in text
+    assert f"remove {target / 'venv'} and run setup-runner again" in text
+    assert len(started(system, "--reinstall")) == 2
+    assert not started(system, "useradd")[1:]                    # and it stopped there: no later step ran again
+
+
+def test_copying_a_package_removes_the_metadata_of_the_version_that_was_there(tmp_path):
+    """Copy mode adds the engine's `<name>-<version>.dist-info`. If an older version's stayed
+    beside it, the runtime could report either version. (Tried on two small packages the
+    engine's environment always holds: one the runtime needs, one that comes with pytest.)"""
+    from importlib import metadata
+
+    def stale(folder, name, version):
+        d = site / folder
+        d.mkdir(parents=True)
+        (d / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n")
+        return d
+
+    site = tmp_path / "site-packages"
+    old = stale("iniconfig-0.0.1.dist-info", "iniconfig", "0.0.1")
+    other_spelling = stale("Python.Dateutil-0.1.dist-info", "python-dateutil", "0.1")     # the same project, spelt another way
+    unrelated = stale("iniconfigs-1.0.dist-info", "iniconfigs", "1.0")                    # another project: not touched
+
+    copied = _copy_from_engine(["iniconfig", "python-dateutil", "no-such-package"], site)
+    assert copied == [f"iniconfig {metadata.version('iniconfig')}", f"python-dateutil {metadata.version('python-dateutil')}"]
+    assert not old.exists() and not other_spelling.exists() and unrelated.is_dir()
+    found = sorted((d.metadata["Name"].lower().replace("_", "-"), d.version) for d in metadata.distributions(path=[str(site)]))
+    assert found == [("iniconfig", metadata.version("iniconfig")), ("iniconfigs", "1.0"),
+                     ("python-dateutil", metadata.version("python-dateutil"))]
+    assert (site / "iniconfig" / "__init__.py").is_file() and (site / "dateutil" / "__init__.py").is_file()
+    # copying again changes nothing
+    assert _copy_from_engine(["iniconfig"], site) == copied[:1]
+    assert len(list(site.glob("iniconfig-*.dist-info"))) == 1
 
 
 def test_an_existing_user_is_used_and_never_recreated(tmp_path):
