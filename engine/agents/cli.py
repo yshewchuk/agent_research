@@ -40,7 +40,13 @@ def add_parsers(sub, add_instance) -> None:
     s.add_argument("--out", required=True, metavar="DIR", help="folder for scorecard.json and scorecard.txt, outside the repository")
     s.set_defaults(func=cmd_agent_score)
 
-    t = asub.add_parser("trial", help="run several independent agents, each on its own empty ledger, and report")
+    c = asub.add_parser("control", help="build a synthetic instance with frozen submissions and private answers")
+    c.add_argument("--role", choices=["evaluator"], required=True)
+    c.add_argument("--out", required=True, metavar="DIR")
+    c.add_argument("--seed", type=int, default=0)
+    c.set_defaults(func=cmd_agent_control)
+
+    t = asub.add_parser("trial", help="run independent agents, each on its own ledger, and report")
     add_instance(t)
     t.add_argument("--role", default="finder", choices=list(ROLES))
     t.add_argument("--store", required=True, choices=STORES)
@@ -112,6 +118,17 @@ def cmd_agent_score(args) -> int:
     print(f"\nWritten to {args.out}")
     if card["answers"]["expect_nothing"] and not card["summary"]["passed"]:
         return 1
+    return 0
+
+
+def cmd_agent_control(args) -> int:
+    from .controls import build_control
+
+    if args.seed < 0:
+        raise AgentError("--seed must be non-negative")
+    path = build_control(args.out, args.seed)
+    print(f"Control instance: {path.parent.parent} (store: disguised)")
+    print(f"Private answers: {path}")
     return 0
 
 
