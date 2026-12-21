@@ -131,7 +131,8 @@ def test_other_names_that_are_not_date_constructors_stay_allowed():
 @pytest.mark.parametrize("line", [
     "m = s[s.index.year == 2020]", "m = s[2020 <= s.index.year]", "m = s[s.index.year > 2 * 1009]",
     "m = s[(s.index.year - 2000) >= 20]", "m = s[s.index.year.isin([2008, 2020])]", "m = data.now.year != 2022",
-    "m = s[s.index.year == '2020']",
+    "m = s[s.index.year == '2020']", "m = s[s.index.year.isin(values=[2008, 2020])]",
+    "m = s[s.index.year.isin(values=(2008,))]", "m = s[pd.Series(s.index.year, index=s.index).isin(values={2020})]",
 ])
 def test_year_compared_with_a_constant_is_rejected(line):
     assert ("fixed_date", 3) in rules(f"def signal(data):\n    s = data.series('A')\n    {line}\n    return s\n"), line
@@ -141,6 +142,10 @@ def test_year_used_without_a_constant_is_allowed():
     code = ("def signal(data):\n    s = data.series('A')\n    y = s.index.year\n"
             "    first = y == y.min()\n    return s.groupby(y).cumsum() * (y != y.shift(1) if False else 1)\n")
     assert check_code(code) == []
+    # membership in values that come from the data, positionally or by keyword, is allowed too
+    dynamic = ("def signal(data):\n    s = data.series('A')\n    y = s.index.year\n    recent = y.unique()[-3:]\n"
+               "    return s.where(y.isin(recent) & y.isin(values=recent))\n")
+    assert check_code(dynamic) == []
 
 
 def test_day_numbers_inside_the_stores_range_are_rejected_only_in_a_day_number_store():

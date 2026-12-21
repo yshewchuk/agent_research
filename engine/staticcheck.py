@@ -199,7 +199,7 @@ def check_code(code: str, day_range: tuple[int, int] | None = None) -> list[Prob
                     add(node, "fixed_date", f"'{name}' is called with a constant, which names a fixed date; "
                                             "code may not refer to specific dates")
             elif name == "isin" and isinstance(node.func, ast.Attribute) and _mentions_year(node.func.value) \
-                    and any(_has_constant(a) for a in node.args):
+                    and any(_has_constant(a) for a in [*node.args, *(k.value for k in node.keywords)]):
                 add(node, "fixed_date", "'.year' is tested against constants, which names fixed years; "
                                         "code may not refer to specific dates")
         elif isinstance(node, ast.Compare):
