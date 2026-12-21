@@ -151,6 +151,53 @@ In rough order, each added only after the step before it is working:
 5. The retirement plan as the manager's objective: timeline, contributions, spending and acceptable drawdown, so strategies are judged by how much they improve the chance of meeting it. Personal figures stay in a local file outside this repository.
 6. AI Edge and OQuants as additional checks on parameter stability and options results.
 
+## Set aside from the reviews of 2026-12-21
+
+Two outside reviews of the first two milestones raised more than the proof of concept needs. The points that affect results now were fixed in the research engine. The rest are recorded here by the point at which they start to matter, so the proof of concept stays a thin working slice.
+
+### Before the strategy simulator is trusted (milestone 3)
+
+- The simulator trades on prices as traded, with splits and dividend entitlements handled explicitly. Adjusted prices are for indicators only.
+- Strategy code is handed one bar at a time by the trusted process and never holds a later bar.
+- The cost model takes a spread per fund. Inverse, leveraged and volatility funds trade at wider spreads than the single placeholder figure.
+
+### Before the evaluator's thresholds are set (milestone 4)
+
+- **The trial count is a lower bound.** One `explore` call can return 400 numbers and counts once, submitted code can try many variants internally, and a new run starts its ancestry from nothing. Decide what the trial adjustment uses. Options: separate counts for tool calls, hypotheses, parameter combinations and related earlier runs; parameter sweeps run by the engine, which then knows how many combinations were tried; ancestry that carries across runs on the same topic.
+- **The evidence gate may be unreachable.** It asks for 100 independent decisions in the holdout. With about 500 holdout days that allows a 5-day holding period and nothing slower: 10 days gives 50 decisions, 20 days gives 25. Replace the fixed count with a calculation of how much data is needed to see the claimed edge. This is the owner's decision.
+- **Rebuild the pure-noise store.** Shuffle returns separately on each side of the development cap, so the development part depends on nothing later. Adjust for dividends before shuffling; at present bond and cash funds drift down by their yield. Draw the hidden day-number offset from a range that cannot contain a common constant such as 1,000 or 10,000.
+- **Uncertainty for slow-moving predictors.** The resampling block is the longer of the horizon and 10 bars, which understates the range for something like 20-day volatility predicting 20-day volatility. The figure for independent observations is the bar count divided by the horizon, an approximation.
+- **Mechanical relationships in the calibration set.** The volume outcome once shared a denominator with any signal built from trailing volume, and scored a strong, stable rank correlation on pure noise. That case is now a permanent test of the engine. The evaluator's calibration set should include others of the kind.
+
+### Before agents run unattended (milestone 5)
+
+- **The engine runs as root** so that it can start submitted code as a separate unprivileged user. Move to an unprivileged engine with one narrow way to start the runner, and require the separate user for unattended runs.
+- **What an agent can see about its owner.** An agent run on a Claude Code login has the account's email address and the date in its context. Running on an API key avoids this and is untested.
+- **What "no data rows" means.** `explore` returns a table of at most 400 cells per counted call, and those cells can be prices. Bulk data never leaves the engine. Confirm that small samples are acceptable before agents have web access.
+- **Fixed-date check on harmless text.** A year inside a docstring, such as a citation, is rejected as a fixed date.
+- **A wider calibration suite for the finder.** Made-up data with planted relationships of chosen strength, a correlated pair with no mean reversion, and a relationship that stops halfway. Run each several times with fresh agents and measure how often the right thing is found, how often something false is registered, and the trials and cost per finding.
+
+### Before runs with different data caps share a ledger (the slow track)
+
+- A signal's seen-through date is set to the run's cap. It should be the latest of the cap, the publication dates of its sources and the dates of the work it builds on, which needs sources stored with dates and ancestry that crosses runs.
+- A run with an earlier cap can read the titles and outcomes of signals found with later data. Give each cap its own view of the ledger.
+- Web access during development on historical data can bring in later knowledge.
+
+### Before data is downloaded on a schedule
+
+- The fund download marks a date range as complete even when the vendor returns nothing for it.
+- Splits and dividends are refreshed only when asked for.
+- The missing-day check compares funds with each other, so a day missing for every fund passes. Compare with the list of trading days instead.
+- A reviewer reports that the vendor is replacing the dividends endpoint the download uses. Check before the next download.
+
+### Longer term
+
+- A status ladder for signals: observed, validated, adds information beyond existing predictors, usable in a trade, profitable after costs, improves the portfolio. Research that has not yet found a use is then kept and labelled.
+
+### Not planned
+
+- Further hardening of the code sandbox, such as limits on threads. It already exceeds what a private research setup needs. The larger risks to the money are simulator accounting errors, understated trading costs and overfitting.
+
 ## What builds value over time
 
 - **The ledger.** Every signal and trial, including why each failure failed, so nothing is rediscovered and the pass bar stays honest. It is kept in the instance, not in this repository.
