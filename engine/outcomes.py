@@ -69,27 +69,32 @@ class OutcomeSpec:
 
 
 def parse_outcome(doc, symbols: list[str], max_horizon: int = DEFAULT_MAX_HORIZON) -> OutcomeSpec:
-    """Validate an outcome choice. Raises ValueError with a message for the caller."""
+    """Validate an outcome choice. Raises ValueError with a message for the caller that names
+    everything wrong with it, not only the first thing."""
     if not isinstance(doc, dict):
-        raise ValueError("outcome must be an object such as {\"kind\": \"forward_return\", \"symbol\": \"...\", \"horizon\": 5}")
+        raise ValueError("outcome is required: an object such as "
+                         "{\"kind\": \"forward_return\", \"symbol\": \"...\", \"horizon\": 5}")
+    problems = []
     kind = doc.get("kind")
     if kind not in OUTCOME_KINDS:
-        raise ValueError(f"outcome.kind must be one of: {', '.join(OUTCOME_KINDS)}")
+        problems.append(f"outcome.kind must be one of: {', '.join(OUTCOME_KINDS)}")
     horizon = doc.get("horizon")
     if isinstance(horizon, bool) or not isinstance(horizon, int) or not 1 <= horizon <= max_horizon:
-        raise ValueError(f"outcome.horizon must be a whole number of bars from 1 to {max_horizon}")
+        problems.append(f"outcome.horizon must be a whole number of bars from 1 to {max_horizon}")
     symbol = doc.get("symbol")
     if symbol not in symbols:
-        raise ValueError("outcome.symbol must be one of the symbols from list_universe")
+        problems.append("outcome.symbol must be one of the symbols from list_universe")
     symbol_b = doc.get("symbol_b")
     if kind == "forward_relative_return":
         if symbol_b not in symbols or symbol_b == symbol:
-            raise ValueError("forward_relative_return needs outcome.symbol_b: a second, different symbol")
-    elif symbol_b is not None:
-        raise ValueError("outcome.symbol_b is only used with forward_relative_return")
-    unknown = set(doc) - {"kind", "symbol", "symbol_b", "horizon"}
+            problems.append("forward_relative_return needs outcome.symbol_b: a second, different symbol")
+    elif symbol_b is not None and kind in OUTCOME_KINDS:
+        problems.append("outcome.symbol_b is only used with forward_relative_return")
+    unknown = sorted(str(k)[:40] for k in set(doc) - {"kind", "symbol", "symbol_b", "horizon"})
     if unknown:
-        raise ValueError(f"outcome has unknown field(s): {', '.join(sorted(unknown))}")
+        problems.append(f"outcome has unknown field(s): {', '.join(unknown[:10])}")
+    if problems:
+        raise ValueError("; ".join(problems))
     return OutcomeSpec(kind, symbol, horizon, symbol_b if kind == "forward_relative_return" else None)
 
 

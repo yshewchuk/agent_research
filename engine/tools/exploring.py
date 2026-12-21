@@ -10,7 +10,7 @@ from ..charting import ChartError, render_chart
 from ..runner import MAX_SERIES, MAX_TEXT
 from ..runs import RunContext
 from ..sandbox.market import FIELDS
-from .common import Rejected, Reply, checked_code, flag, only, text
+from .common import Inputs, Rejected, Reply, static_check
 
 
 def explore(ctx: RunContext, args: dict) -> Reply:
@@ -19,8 +19,10 @@ def explore(ctx: RunContext, args: dict) -> Reply:
     Output: {"table": {"columns": [...], "index": [...], "rows": [[...], ...]}}: at most 400
     cells, each a number, true/false, null or a string of at most 40 characters.
     """
-    only(args, "code")
-    code = checked_code(ctx, args, "explore")
+    inp = Inputs(args, "code")
+    code = inp.code("explore")
+    inp.check()
+    static_check(ctx, code)
     run = ctx.submitted.run("explore", code, ctx.data, tag=ctx.run_id)
     if not run.ok:
         return Reply(status="error", error=run.error)
@@ -44,15 +46,26 @@ def _named_pairs(ctx: RunContext, pairs) -> list[tuple[str, np.ndarray]]:
     return out
 
 
-def _ratio(value, count: int) -> tuple[int, int] | None:
+RATIO_RULE = ("ratio must be true (first series over second) or the positions of two different series, counted "
+              "from 0, such as [0, 1]")
+
+
+def _ratio_pair(value) -> tuple[int, int] | None:
+    """The two positions asked for, from the input alone."""
     if value is None or value is False:
         return None
     pair = [0, 1] if value is True else value
     if (not isinstance(pair, list) or len(pair) != 2 or any(isinstance(i, bool) or not isinstance(i, int) for i in pair)
-            or not all(0 <= i < count for i in pair) or pair[0] == pair[1]):
-        raise Rejected("input", "ratio must be true (first series over second) or the positions of two different "
-                                "series, counted from 0, such as [0, 1]")
+            or min(pair) < 0 or pair[0] == pair[1]):
+        raise Rejected("input", RATIO_RULE)
     return pair[0], pair[1]
+
+
+def _ratio_positions(pair: tuple[int, int] | None, count: int) -> tuple[int, int] | None:
+    """The same, once the number of series is known."""
+    if pair is not None and max(pair) >= count:
+        raise Rejected("input", f"{RATIO_RULE}; there {'is' if count == 1 else 'are'} {count} series")
+    return pair
 
 
 def _new_chart_file(ctx: RunContext):
@@ -78,24 +91,33 @@ def chart(ctx: RunContext, args: dict) -> Reply:
     Output: {"path": the PNG file, "width", "height" (pixels), "series": [{name, points,
     first_day, last_day}], "options"}. The picture is drawn by the engine; no values come back.
     """
-    only(args, "series", "code", "rebase", "log", "ratio", "title", "bars")
+    inp = Inputs(args, "series", "code", "rebase", "log", "ratio", "title", "bars")
     if ("series" in args) == ("code" in args):
-        raise Rejected("input", "give either series (symbol and field pairs) or code (a chart(data) function), not both")
-    rebase, log = flag(args, "rebase"), flag(args, "log")
-    title = text(args, "title", 80, required=False)
+        inp.problem("give either series (symbol and field pairs) or code (a chart(data) function), not both")
+    rebase, log = inp.flag("rebase"), inp.flag("log")
+    title = inp.text("title", 80, required=False)
     bars = args.get("bars")
     if bars is not None and (isinstance(bars, bool) or not isinstance(bars, int) or bars < 2):
-        raise Rejected("input", "bars must be a whole number of at least 2")
+        inp.problem("bars must be a whole number of at least 2")
+    ratio = inp.take(_ratio_pair, args.get("ratio"))
+    code = named = None
+    if "code" in args and "series" not in args:
+        code = inp.code("chart")
+    elif "series" in args and "code" not in args:
+        named = inp.take(_named_pairs, ctx, args["series"])
+        if named is not None:
+            inp.take(_ratio_positions, ratio, len(named))
+    inp.check()
     market = ctx.market
-    if "code" in args:
-        code = checked_code(ctx, args, "chart")
+    if code is not None:
+        static_check(ctx, code)
         run = ctx.submitted.run("chart", code, ctx.data, tag=ctx.run_id)
         if not run.ok:
             return Reply(status="error", error=run.error)
         named = [(name, run.arrays[f"series_{i}"]) for i, name in enumerate(run.payload["names"])]
-    else:
-        named = _named_pairs(ctx, args["series"])
-    ratio = _ratio(args.get("ratio"), len(named))
+        # how many series the code returns is known only now; a ratio that names one it did not
+        # return is refused here, after the code has run (so the call counts a trial)
+        _ratio_positions(ratio, len(named))
     keys = market.keys
     start = max(0, len(keys) - bars) if bars else 0
     named = [(name, values[start:]) for name, values in named]

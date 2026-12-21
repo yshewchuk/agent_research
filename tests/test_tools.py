@@ -343,6 +343,68 @@ def test_failed_calls_count_a_trial_and_malformed_calls_are_logged_with_none(cal
         tools.call_tool(cal, "run-19990101T000000Z-ffffff", "list_universe", {})
 
 
+def test_one_rejection_names_every_missing_or_invalid_field(cal, run):
+    def problems(name, args):
+        doc = tools.call_tool(cal, run, name, args)
+        assert doc["status"] == "rejected" and doc["rejection"]["check"] == "input" and doc["trials"] == 0, doc
+        listed = [p["message"] for p in doc["rejection"]["problems"]]
+        message = doc["rejection"]["message"]
+        if len(listed) == 1:
+            assert message == listed[0]
+        else:
+            assert message.startswith(f"{len(listed)} problems with the input: (1) ")
+            assert all(f"({i}) {m}" in message for i, m in enumerate(listed, 1))
+        assert log(cal, run)[-1]["rejection"] == doc["rejection"]
+        return listed
+
+    # everything missing at once, not one field per call
+    assert problems("report_nothing_found", {}) == [
+        "summary is required and must be text", "reasons is required and must be text",
+        "tried is required and must be text"]
+    assert problems("report_nothing_found", {"summary": "s", "tried": ["a", "list"], "extra": 1}) == [
+        "unknown input field(s): extra; this tool takes: summary, reasons, tried",
+        "reasons is required and must be text", "tried is required and must be text"]
+    assert problems("report_nothing_found", {"summary": "s" * 121, "reasons": "r", "tried": "t"}) == [
+        "summary is longer than 120 characters"]
+    assert problems("register_signal", {"title": 5, "sources": "one text", "notes": 7}) == [
+        "trial_id is required and must be text", "title is required and must be text",
+        "predicts is required and must be text", "reason is required and must be text",
+        "notes is required and must be text",
+        "sources must be a list of at most 20 texts of at most 300 characters"]
+    # test_signal: the code and every part of the outcome
+    assert problems("test_signal", {}) == [
+        'outcome is required: an object such as {"kind": "forward_return", "symbol": "...", "horizon": 5}',
+        "code is required: the text of a Python function named signal(data)"]
+    listed = problems("test_signal", {"code": "", "note": 3, "outcome": {"kind": "next_close", "symbol": "ZZZ",
+                                                                        "horizon": 99, "when": "soon"}})
+    assert listed[0] == "note is required and must be text" and listed[2].startswith("code is required")
+    for part in ("outcome.kind must be one of: forward_return", "outcome.horizon must be a whole number of bars from 1 to 20",
+                 "outcome.symbol must be one of the symbols from list_universe", "outcome has unknown field(s): when"):
+        assert part in listed[1]
+    assert problems("test_signal", {"code": SOUND, "outcome": {"kind": "forward_relative_return", "symbol": "AAA",
+                                                               "horizon": 0, "symbol_b": "AAA"}}) == [
+        "outcome.horizon must be a whole number of bars from 1 to 20; "
+        "forward_relative_return needs outcome.symbol_b: a second, different symbol"]
+    # chart: the options and the series together
+    assert problems("chart", {"series": [{"symbol": "ZZZ"}], "rebase": "yes", "log": 1, "bars": 1, "title": "t" * 81,
+                              "ratio": [0, 0]}) == [
+        "rebase must be true or false", "log must be true or false", "title is longer than 80 characters",
+        "bars must be a whole number of at least 2",
+        "ratio must be true (first series over second) or the positions of two different series, counted from 0, "
+        "such as [0, 1]",
+        "unknown symbol 'ZZZ'; list_universe gives the symbols"]
+    assert problems("chart", {"series": [{"symbol": "AAA"}], "ratio": True}) == [
+        "ratio must be true (first series over second) or the positions of two different series, counted from 0, "
+        "such as [0, 1]; there is 1 series"]
+    assert problems("chart", {"rebase": True}) == [
+        "give either series (symbol and field pairs) or code (a chart(data) function), not both"]
+    assert problems("explore", {"code": "x" * 50_001, "more": 1, "other": 2}) == [
+        "unknown input field(s): more, other; this tool takes: code", "code is longer than 50000 bytes"]
+    assert problems("list_universe", {"a": 1}) == ["unknown input field(s): a; this tool takes: no input"]
+    assert problems("search_ledger", {"query": 5, "limit": 3}) == [
+        "unknown input field(s): limit; this tool takes: query", "query is required and must be text"]
+
+
 # ---------- chart ----------
 
 def read_png(path):
@@ -660,7 +722,7 @@ def test_a_call_counts_a_trial_once_its_code_has_run_whatever_its_fate(tmp_path,
         with monkeypatch.context() as m:                      # the engine fails before anything runs
             def broken(*a, **kw):
                 raise RuntimeError("a fault in the engine")
-            m.setattr(exploring_module, "checked_code", broken)
+            m.setattr(exploring_module, "static_check", broken)
             check(tools.explore(inst, rid, {"code": "def explore(data):\n    return {}\n"}), "error", 0, "EngineError")
         # ... and after the code has run: counted, since the code did run on the data
         with monkeypatch.context() as m:
