@@ -283,7 +283,7 @@ Use one instance and store throughout. Set `RESEARCH_INSTANCE` and the shell var
    uv run research trace --evaluation EV_ID
    ```
 
-Use `handoff --run RUN_ID` to select a particular run. To follow one number, add `--number report.gates.3.checks.0.numbers.t` to the trace command for an evaluation that reached the trial adjustment. List positions start at zero. A missing path prints the available paths.
+Use `handoff --run RUN_ID` to select a particular run. To follow one number, add `--number report.gates.trial_adjustment.checks.edge_t.numbers.t` to the trace command for an evaluation that reached the trial adjustment. Gate and check names can also be given as zero-based positions, as in `report.gates.3.checks.0.numbers.t`. A missing path prints the available paths.
 
 ## Tests and checks
 

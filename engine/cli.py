@@ -174,7 +174,9 @@ def build_parser() -> argparse.ArgumentParser:
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--evaluation", metavar="EV_ID")
     g.add_argument("--strategy", metavar="STRATEGY_ID", help="use the latest evaluation if there is one")
-    p.add_argument("--number", metavar="PATH", help="a dotted path in the evaluation, counting list items from zero")
+    p.add_argument("--number", metavar="PATH",
+                   help="a dotted path such as report.gates.stress.checks.late_fills.numbers.t "
+                        "(gate and check names or zero-based positions)")
     p.set_defaults(func=cmd_trace)
 
     p = sub.add_parser("evaluate", help="evaluate a submitted strategy from the ledger and record the result")

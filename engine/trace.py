@@ -13,7 +13,7 @@ from .tools.strategies import code_checksum
 
 
 def _paths(value, prefix="", gate=None):
-    """The record's dotted paths. Lists are numbered from zero."""
+    """Dotted paths with gate and check names or zero-based list positions."""
     if isinstance(value, dict) and value:
         if "gate" in value and "name" in value:
             gate = value["name"]
@@ -21,6 +21,8 @@ def _paths(value, prefix="", gate=None):
             yield from _paths(child, f"{prefix}.{key}" if prefix else key, gate)
     elif isinstance(value, list) and value:
         for i, child in enumerate(value):
+            if (prefix.endswith((".gates", ".checks")) and isinstance(child, dict) and child.get("name")):
+                yield from _paths(child, f"{prefix}.{child['name']}", gate)
             yield from _paths(child, f"{prefix}.{i}", gate)
     else:
         yield prefix, value, gate

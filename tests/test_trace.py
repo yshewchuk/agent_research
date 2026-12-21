@@ -93,6 +93,17 @@ def test_number_and_every_link(chain, capsys):
             assert trial["code_sha256"] in text
     error = trace(inst, capsys, number="nonexistent", status=2)
     assert NUMBER in error and "seen_through" in error and "PrivateName" not in error
+    assert "report.gates.trial_adjustment.checks.edge_t.numbers.t" in error
+
+
+@pytest.mark.parametrize("gate,check", [("trial_adjustment", "edge_t"), ("trial_adjustment", "0"), ("0", "edge_t")])
+def test_gate_and_check_names_can_replace_positions(chain, capsys, gate, check):
+    inst, ledger, ev = chain
+    ledger.write_evaluation(ev)
+    path = f"report.gates.{gate}.checks.{check}.numbers.t"
+    text = trace(inst, capsys, number=path)
+    assert f"`{path}` = 1.23456789" in text
+    assert "**Gate**  trial_adjustment" in text
 
 
 def test_code_review_rejection_has_no_engine_commit_or_trial_adjustment(chain, capsys):
