@@ -11,23 +11,26 @@ from engine.config import Instance
 from engine.instance import init_instance
 from tests import agent_stub
 from tests.stores import set_config, write_store
-from tests.synth import FIRST_DAY_NUMBER, bars_frame, dividends_frame, random_walk, splits_frame
+from tests.synth import FIRST_DAY_NUMBER, bars_frame, dividends_frame, splits_frame
 
 FINDER_TOOLS = agent_tool_names("finder")
 MODEL = "stub-model-1"
 
 
 def planted_market(n: int = 420, seed: int = 11):
-    """Three made-up funds. AAA and BBB follow one common path and differ by a spread that keeps
-    returning to zero, so a stretched ratio between them predicts their relative return. CCC is
-    an unrelated random walk. Returns (bars, splits, dividends)."""
+    """Three made-up funds with two relationships planted in them. AAA and BBB follow one common
+    path and differ by a spread that keeps returning to zero, so a stretched ratio between them
+    predicts their relative return. CCC is unrelated to both, and its volatility moves slowly
+    between calm and wild, so its recent volatility predicts its later volatility.
+    Returns (bars, splits, dividends)."""
     rng = np.random.default_rng(seed)
     common = np.cumsum(rng.normal(0.0, 0.01, n))
-    spread = np.zeros(n)
+    spread, log_vol = np.zeros(n), np.zeros(n)
     for i in range(1, n):
         spread[i] = 0.9 * spread[i - 1] + rng.normal(0.0, 0.012)
+        log_vol[i] = 0.97 * log_vol[i - 1] + rng.normal(0.0, 0.2)
     closes = {"AAA": 40.0 * np.exp(common + spread / 2), "BBB": 25.0 * np.exp(common - spread / 2),
-              "CCC": random_walk(n, seed + 5, start=60.0, vol=0.012)}
+              "CCC": 60.0 * np.exp(np.cumsum(rng.normal(0.0, 1.0, n) * 0.01 * np.exp(log_vol)))}
     return bars_frame(closes, calendar=False), splits_frame(), dividends_frame()
 
 

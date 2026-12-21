@@ -277,21 +277,22 @@ def hidden_strings(inst: Instance) -> list[str]:
 
 
 class Scrubber:
-    """Removes the hidden strings, and the instance directory's own name where it stands as a
-    word, from everything in a reply."""
+    """Removes the hidden strings from everything in a reply. A hidden path goes together with
+    whatever follows it inside the same path, so nothing below it shows either. The instance
+    directory's own name is also removed where it stands as a word (so an instance should not
+    be named after a word the tools use)."""
+
+    _REST_OF_PATH = r"(?:/[^\s\"'<>|,;:()\[\]{}]*)?"
 
     def __init__(self, inst: Instance):
-        self._strings = hidden_strings(inst)
+        parts = [re.escape(s) + (self._REST_OF_PATH if s.startswith("/") else "") for s in hidden_strings(inst)]
         name = inst.path.name
-        self._name = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])") if len(name) >= 3 else None
+        if len(name) >= 3:
+            parts.append(r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])")
+        self._pattern = re.compile("|".join(parts)) if parts else None
 
     def text(self, value: str) -> str:
-        for s in self._strings:
-            if s in value:
-                value = value.replace(s, HIDDEN)
-        if self._name is not None:
-            value = self._name.sub(HIDDEN, value)
-        return value
+        return self._pattern.sub(HIDDEN, value) if self._pattern is not None else value
 
     def clean(self, obj):
         if isinstance(obj, str):

@@ -154,6 +154,24 @@ Done when:
 - A chart of two named series is produced and readable.
 - Every call appears in the trial log.
 
+### 2b. Finder trial
+
+A real agent on the finder's tools, alone, so the signal finder can be tested before the strategy developer and the evaluator exist. It brings forward the finder's half of milestone 5.
+
+- A tool server: a local MCP server over stdio, fixed to one run when it starts, that offers the tools of the run's role and nothing else. It removes file paths from every reply, returns charts as pictures, and enforces the run's budget of tool calls and trials from the ledger's counts.
+- The finder's base instructions and one neutral assignment, with three optional method paragraphs. `research init` copies them into the instance.
+- A launcher that runs one agent for one run as a headless Claude Code process with only the tool server's tools, an environment built from nothing and an empty working directory. It checks what the session reports it was given before the model takes a turn (the gate), limits turns and wall-clock time, records a transcript and a summary, and ends the run whatever happens.
+- Scoring, on the trusted side, for stores where the right answers are known: registered signals are recomputed from their stored code and compared with reference series built from each known relationship. On a store where nothing should be found, any registration fails the run.
+- A trial helper that gives each run a throwaway instance with its own empty ledger, so that finders tested together do not read each other's signals, and writes a combined report.
+
+Done when:
+
+- The tool server offers exactly the finder's seven tools, shown by a test.
+- The launcher refuses a session that has any other tool, shown by a test.
+- A run leaves a transcript and a summary and no working copy, shown by a test.
+- The scoring recognises a planted relationship, and fails a registration on a store where nothing should be found, shown by a test.
+- Three finder runs on the disguised store and three on the pure-noise store have been run and their results recorded. The owner's assistant does this part.
+
 ### 3. Strategies
 
 - The decision-function interface: called once per bar, given only past data and current holdings, returning wanted positions, with parameters declared by name.
@@ -185,9 +203,9 @@ Done when:
 
 ### 5. Agents, one at a time
 
-- Three role definitions. Each agent has only its engine tools and scratch Python, plus web search in real runs. None has file or shell access.
-- Agents run from the instance directory, not the repository. That gives them their own memory space and no view of this repository's documents or the assistant's notes.
-- The engine's tools are offered through one local tool server per role, started with its role and working copy fixed, so an agent cannot claim another role.
+- Three role definitions. Each agent has only its engine tools and scratch Python, plus web search in real runs. None has file or shell access. The finder's instructions, tool server and launcher exist from milestone 2b.
+- Agents run from a new, empty folder, not from the repository or the instance, with memory switched off. They have no view of this repository's documents or the assistant's notes.
+- The engine's tools are offered through one local tool server per run, started with its run fixed and its role read from the run's record, so an agent cannot claim another role.
 - A loose budget per run for tokens and tool calls, and a model per role, both set in the instance's configuration.
 
 Each agent is then tested alone:
@@ -226,8 +244,9 @@ In the repository:
 ```
 engine/          storage, data interface, runner, checks, simulator, gates
   ingest/        vendor download and lake building
-  tools/         the tool server for each role
-templates/       example configuration, role definitions, an empty instance
+  tools/         the tools of each role
+  agents/        the tool server, the launcher, scoring and the trial helper
+templates/       example configuration, role instructions, assignments
 tests/           hand-worked examples and planted flaws, on synthetic data
 ```
 
@@ -238,8 +257,9 @@ In the instance directory, outside the repository:
 config/          universe, costs, account constraints, storage, budgets
 cache/           temporary working copies
 ledger/          signals, strategies, evaluations, trials, tool requests
-reports/         benchmark, quality and evaluation reports
-.claude/agents/  role definitions copied from the templates
+reports/         benchmark, quality and evaluation reports; each agent run's transcript, summary and charts
+roles/           role instructions copied from the templates
+assignments/     assignment texts copied from the templates
 ```
 
 In the bucket: the raw zone, the curated zone and the index.
