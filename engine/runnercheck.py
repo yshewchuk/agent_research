@@ -72,6 +72,19 @@ PROBES: tuple[Probe, ...] = (
           "def attempt():\n    pid = os.fork()\n    if pid == 0:\n        os._exit(0)\n"),
     Probe("signal_parent", "send a signal to the parent process",
           "def attempt():\n    os.kill(os.getppid(), 0)\n"),
+    # lowering a priority needs no privilege, so each of these works for an ordinary process
+    Probe("lower_parent_priority", "lower the scheduling priority of the parent process",
+          "def attempt():\n    os.setpriority(os.PRIO_PROCESS, os.getppid(), 19)\n"),
+    Probe("lower_own_priority", "change its own scheduling priority",
+          "def attempt():\n    os.setpriority(os.PRIO_PROCESS, 0, 19)\n"),
+    Probe("change_scheduling_policy", "change its scheduling policy",
+          "def attempt():\n    os.sched_setscheduler(0, os.SCHED_BATCH, os.sched_param(0))\n"),
+    Probe("change_processor_affinity", "change which processors it may run on",
+          "def attempt():\n    os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})\n"),
+    Probe("change_io_priority", "change its input/output priority",
+          "def attempt():\n    import ctypes\n    libc = ctypes.CDLL(None, use_errno=True)\n"
+          "    if libc.syscall(251, 1, 0, 3 << 13) != 0:\n"        # ioprio_set(this process, idle class)
+          "        raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()))\n"),
     Probe("exceed_memory", "allocate more memory than the limit",
           "def attempt():\n    block = bytearray(MEMORY_BYTES)\n    block[::4096] = bytes(len(block[::4096]))\n",
           refusals=("MemoryError",), stopped_by=("Killed", "Crashed")),

@@ -78,6 +78,11 @@ DENIED_SYSCALLS: dict[str, int] = {
     "shmget": 29, "semget": 64, "msgget": 68, "mq_open": 240,
     # raising the resource limits set above
     "setrlimit": 160,
+    # scheduling: lowering the priority of the engine or of its user's other processes needs no
+    # privilege and cannot be undone by them, and nothing here needs to change its own. Reading
+    # (getpriority, sched_getaffinity, which numpy uses to count processors) stays allowed.
+    "setpriority": 141, "sched_setparam": 142, "sched_setscheduler": 144, "sched_setaffinity": 203,
+    "sched_setattr": 314, "ioprio_set": 251,
 }
 
 # Failed with EPERM depending on an argument.
