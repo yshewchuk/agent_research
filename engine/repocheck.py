@@ -19,6 +19,7 @@ CONTENT_PATTERNS = [
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "looks like an AWS access key id"),
     (re.compile(r"(?i)aws_secret_access_key\s*[=:]\s*['\"]?[A-Za-z0-9/+=]{30,}"), "looks like an AWS secret key"),
     (re.compile(r"(?i)massive_api_key\s*[=:]\s*['\"]?[A-Za-z0-9_\-]{16,}"), "looks like a Massive API key"),
+    (re.compile(r"\barn:aws[a-z\-]*:[a-z0-9\-]*:[a-z0-9\-]*:\d{12}:[^\s\"'<>]+"), "contains an AWS ARN with an account id"),
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), "contains a private key"),
 ]
 MAX_SCAN_BYTES = 1_000_000
@@ -48,8 +49,36 @@ def bad_path_reason(path: str) -> str | None:
     return None
 
 
-def check_repo(repo: str | Path) -> list[str]:
+def instance_identifiers(instance: str | Path | None) -> list[tuple[str, re.Pattern]]:
+    """Patterns for the bucket name, role identifier and account id in an instance's storage config."""
+    if not instance:
+        return []
+    import yaml
+
+    f = Path(instance).expanduser() / "config" / "storage.yaml"
+    if not f.is_file():
+        return []
+    s3 = (yaml.safe_load(f.read_text()) or {}).get("s3") or {}
+    out: list[tuple[str, re.Pattern]] = []
+
+    def real(v) -> str | None:
+        v = str(v or "").strip()
+        return None if not v or v.startswith("REPLACE_WITH") else v
+
+    if (b := real(s3.get("bucket"))):
+        out.append(("bucket name", re.compile(r"(?<![A-Za-z0-9.\-_])" + re.escape(b) + r"(?![A-Za-z0-9.\-_])")))
+    if (r := real(s3.get("role_arn"))):
+        out.append(("role identifier", re.compile(re.escape(r))))
+        m = re.search(r"(?<!\d)(\d{12})(?!\d)", r)
+        if m:
+            out.append(("account id", re.compile(r"(?<!\d)" + m.group(1) + r"(?!\d)")))
+    return out
+
+
+def check_repo(repo: str | Path, instance: str | Path | None = None) -> list[str]:
+    """Problems found, as 'path: reason' strings. Never includes the value found."""
     repo = Path(repo)
+    own = instance_identifiers(instance)
     top = Path(_git(repo, "rev-parse", "--show-toplevel").decode().strip())
     tracked = _git(top, "ls-files", "-z").decode().split("\0")
     staged = _git(top, "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z").decode().split("\0")
@@ -73,12 +102,18 @@ def check_repo(repo: str | Path) -> list[str]:
         for pat, why in CONTENT_PATTERNS:
             if pat.search(text):
                 problems.append(f"{path}: {why}")
+        for kind, pat in own:
+            if pat.search(text):
+                problems.append(f"{path}: contains this instance's {kind}")
     return problems
 
 
 HOOK = """#!/bin/sh
 # Installed by `research install-hook`: refuse commits that contain data, ledger or credentials.
 root="$(git rev-parse --show-toplevel)"
+if [ -n "$RESEARCH_INSTANCE" ]; then
+  exec uv run --quiet --project "$root" research check-repo --repo "$root" --instance "$RESEARCH_INSTANCE"
+fi
 exec uv run --quiet --project "$root" research check-repo --repo "$root"
 """
 
@@ -90,7 +125,7 @@ def install_hook(repo: str | Path) -> Path:
         hooks = repo / hooks
     hooks.mkdir(parents=True, exist_ok=True)
     target = hooks / "pre-commit"
-    if target.exists() and target.read_text() != HOOK:
+    if target.exists() and "research check-repo" not in target.read_text():
         raise RepoCheckError(f"{target} already exists with other content; not overwriting")
     target.write_text(HOOK)
     target.chmod(target.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)

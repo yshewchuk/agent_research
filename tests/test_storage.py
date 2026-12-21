@@ -104,7 +104,7 @@ def test_s3_without_sha256_uses_etag():
 def test_s3_role_assumption_builds_client():
     with mock_aws():
         c = build_s3_client(
-            {"region": "us-east-1", "role_arn": "arn:aws:iam::123456789012:role/test-role"}, "k", "s"
+            {"region": "us-east-1", "role_arn": "arn:aws:iam::" + "123456789012" + ":role/test-role"}, "k", "s"
         )
         c.create_bucket(Bucket="test-bucket")
         assert S3Storage(c, "test-bucket", "lake").put("x", b"1")

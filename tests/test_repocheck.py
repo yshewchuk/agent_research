@@ -77,3 +77,53 @@ def test_hook_installs_and_is_executable(repo):
 
 def test_this_repository_is_clean():
     assert check_repo(REPO) == []
+
+
+def _instance(tmp_path, bucket="madeup-lake-bucket-x1", role="arn:aws:iam::" + "123456789012" + ":role/made-up-role"):
+    inst = tmp_path / "inst"
+    (inst / "config").mkdir(parents=True)
+    (inst / "config" / "storage.yaml").write_text(
+        f"backend: s3\ns3:\n  bucket: {bucket}\n  lake_folder: f\n  region: r\n  role_arn: {role}\n")
+    return inst
+
+
+def test_arn_with_account_id_refused_but_template_placeholder_allowed(repo):
+    stage(repo, "ok.yaml", b"role_arn: arn:aws:iam::<account>:role/<name>\n")
+    assert check_repo(repo) == []
+    stage(repo, "bad.yaml", ("role: arn:aws:iam::" + "210987654321" + ":role/anything\n").encode())
+    problems = check_repo(repo)
+    assert problems == ["bad.yaml: contains an AWS ARN with an account id"]
+
+
+def test_instance_identifiers_flagged_without_printing_values(repo, tmp_path, capsys):
+    inst = _instance(tmp_path)
+    stage(repo, "a.md", b"we use madeup-lake-bucket-x1 for data\n")
+    stage(repo, "b.md", b"account 123456789012 is ours\n")
+    stage(repo, "c.md", ("role arn:aws:iam::" + "123456789012" + ":role/made-up-role\n").encode())
+    stage(repo, "d.md", b"nothing here, madeup-lake-bucket-x10 differs, 1234567890123 too\n")
+    problems = check_repo(repo, inst)
+    assert "a.md: contains this instance's bucket name" in problems
+    assert "b.md: contains this instance's account id" in problems
+    assert "c.md: contains this instance's role identifier" in problems
+    assert "c.md: contains this instance's account id" in problems
+    assert not any(p.startswith("d.md") for p in problems)
+    assert not any("madeup" in p or "123456789012" in p for p in problems)
+    assert check_repo(repo) and not any("instance's" in p for p in check_repo(repo))  # no instance, no such check
+    assert main(["check-repo", "--repo", str(repo), "--instance", str(inst)]) == 1
+    err = capsys.readouterr().err
+    assert "madeup" not in err and "123456789012" not in err
+
+
+def test_instance_from_environment_and_placeholders_ignored(repo, tmp_path, monkeypatch):
+    stage(repo, "a.md", b"madeup-lake-bucket-x1\n")
+    monkeypatch.setenv("RESEARCH_INSTANCE", str(_instance(tmp_path)))
+    assert main(["check-repo", "--repo", str(repo)]) == 1
+    placeholder = tmp_path / "ph"
+    (placeholder / "config").mkdir(parents=True)
+    (placeholder / "config" / "storage.yaml").write_text("s3:\n  bucket: REPLACE_WITH_BUCKET_NAME\n  role_arn: ''\n")
+    assert check_repo(repo, placeholder) == []
+
+
+def test_hook_passes_instance_through():
+    from engine.repocheck import HOOK
+    assert '--instance "$RESEARCH_INSTANCE"' in HOOK

@@ -6,6 +6,7 @@ Every command except init, check-repo and install-hook takes the instance from
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -14,7 +15,7 @@ import yaml
 
 from .cache import Cache, CacheLimitExceeded
 from .calibration import build_calibration_store
-from .config import ConfigError, Instance, resolve_instance
+from .config import ENV_VAR, ConfigError, Instance, resolve_instance
 from .curated import build_curated, load_index, read_dataset
 from .ingest.funds import ingest_funds
 from .ingest.market_days import ingest_market_days
@@ -102,6 +103,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("check-repo", help="fail if the repository tracks or stages credentials, data or results")
     p.add_argument("--repo", default=".", metavar="PATH")
+    p.add_argument("--instance", metavar="PATH",
+                   help="optional (default: $RESEARCH_INSTANCE if set): also refuse this instance's own bucket, role and account id")
     p.set_defaults(func=cmd_check_repo)
 
     p = sub.add_parser("install-hook", help="install check-repo as a git pre-commit hook")
@@ -207,7 +210,7 @@ def cmd_purge(args) -> int:
 
 
 def cmd_check_repo(args) -> int:
-    problems = check_repo(args.repo)
+    problems = check_repo(args.repo, args.instance or os.environ.get(ENV_VAR))
     if problems:
         print("Repository check failed:", file=sys.stderr)
         for p in problems:
