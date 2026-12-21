@@ -28,7 +28,7 @@ from engine.storage import open_storage
 from engine.tools import ToolError
 from engine.tools import exploring as exploring_module
 from engine.tools import signals as signals_module
-from engine.tools.common import trials_counted
+from engine.tools.common import Inputs, trials_counted
 from tests import handcalc
 from tests.stores import set_config, write_store
 from tests.synth import bars_frame, dividends_frame, splits_frame, trading_days
@@ -371,7 +371,7 @@ def test_one_rejection_names_every_missing_or_invalid_field(cal, run):
     assert problems("register_signal", {"title": 5, "sources": "one text", "notes": 7}) == [
         "trial_id is required and must be text", "title is required and must be text",
         "predicts is required and must be text", "reason is required and must be text",
-        "notes is required and must be text",
+        "notes is optional, and must be text when given",
         "sources must be a list of at most 20 texts of at most 300 characters"]
     # test_signal: the code and every part of the outcome
     assert problems("test_signal", {}) == [
@@ -379,7 +379,7 @@ def test_one_rejection_names_every_missing_or_invalid_field(cal, run):
         "code is required: the text of a Python function named signal(data)"]
     listed = problems("test_signal", {"code": "", "note": 3, "outcome": {"kind": "next_close", "symbol": "ZZZ",
                                                                         "horizon": 99, "when": "soon"}})
-    assert listed[0] == "note is required and must be text" and listed[2].startswith("code is required")
+    assert listed[0] == "note is optional, and must be text when given" and listed[2].startswith("code is required")
     for part in ("outcome.kind must be one of: forward_return", "outcome.horizon must be a whole number of bars from 1 to 20",
                  "outcome.symbol must be one of the symbols from list_universe", "outcome has unknown field(s): when"):
         assert part in listed[1]
@@ -404,7 +404,25 @@ def test_one_rejection_names_every_missing_or_invalid_field(cal, run):
         "unknown input field(s): more, other; this tool takes: code", "code is longer than 50000 bytes"]
     assert problems("list_universe", {"a": 1}) == ["unknown input field(s): a; this tool takes: no input"]
     assert problems("search_ledger", {"query": 5, "limit": 3}) == [
-        "unknown input field(s): limit; this tool takes: query", "query is required and must be text"]
+        "unknown input field(s): limit; this tool takes: query", "query is optional, and must be text when given"]
+
+
+def test_a_blank_optional_text_field_is_the_same_as_leaving_it_out():
+    """An optional text that is empty or only spaces is absent, not an error; a required one
+    that is blank is still a problem, and so is an optional one that is not text."""
+    for blank in ("", "   ", "\n\t ", None):
+        inp = Inputs({"note": blank, "title": blank}, "note", "title")
+        assert inp.text("note", 500, required=False) is None and inp.problems == []
+        assert inp.text("title", 80) is None and inp.problems == ["title is required and must be text"]
+    absent = Inputs({}, "note")
+    assert absent.text("note", 500, required=False) is None and absent.problems == []
+    for wrong in (0, False, ["text"], {"a": 1}, 1.5):
+        inp = Inputs({"note": wrong}, "note")
+        assert inp.text("note", 500, required=False) is None
+        assert inp.problems == ["note is optional, and must be text when given"]
+    kept = Inputs({"note": "  kept  ", "long": " " + "x" * 11}, "note", "long")
+    assert kept.text("note", 500, required=False) == "kept" and kept.text("long", 10, required=False) is None
+    assert kept.problems == ["long is longer than 10 characters"]
 
 
 # ---------- chart ----------
@@ -954,6 +972,8 @@ def test_search_ledger_hides_measurements_of_work_seen_through_a_later_date(real
     assert early_card["seen_through"] == early.isoformat()
     assert tools.search_ledger(real, early_run, {"query": "rate of change"})["result"]["signals"][0]["signal_id"] == "sig-0001"
     assert tools.search_ledger(real, early_run, {"query": "volatility"})["result"]["signals"] == []
+    for blank in ("", "   "):                                  # a blank query is no query
+        assert tools.search_ledger(real, early_run, {"query": blank})["result"] == tools.search_ledger(real, early_run)["result"]
     end_run(real, early_run)
 
     # a run with the same cap, or a later one, sees the measurements, and is compared with both signals
