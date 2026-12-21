@@ -24,6 +24,7 @@ def add_parsers(sub, add_instance) -> None:
     r = asub.add_parser("run", help="run one agent for one new run; writes a transcript and a summary")
     add_instance(r)
     r.add_argument("--role", required=True, choices=list(ROLES))
+    r.add_argument("--signal", help="the developer's assigned signal to fill in for {signal_id}")
     r.add_argument("--strategy", help="one evaluator submission to fill in for {strategy_id}")
     r.add_argument("--store", required=True, choices=STORES)
     r.add_argument("--assignment", required=True, metavar="FILE",
@@ -84,7 +85,7 @@ def cmd_agent_run(args) -> int:
     try:
         with terminate_as_interrupt():
             summary = run_agent(inst, args.role, args.store, args.assignment, args.variant, args.model, args.max_turns,
-                                strategy_id=args.strategy)
+                                strategy_id=args.strategy, signal_id=args.signal)
     except KeyboardInterrupt:
         print("interrupted: the agent was stopped, its run ended and its folders removed", file=sys.stderr)
         return 130

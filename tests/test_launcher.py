@@ -405,3 +405,37 @@ def test_picture_data_is_replaced_in_both_shapes_and_nothing_else_is_touched():
         assert holder["data"] == "[picture data left out]" and holder["data_length"] == len(data)
         assert holder["data_sha256"] == hashlib.sha256(raw).hexdigest()
     assert len(counted) == 2 and event["message"]["content"][0]["content"][2]["data"] == data      # the original is untouched
+
+
+@pytest.mark.parametrize("role,assignment,signal_id,reason", [
+    ("developer", "developer_one.md", None, "needs --signal"),
+    ("finder", "finder_open.md", "sig-0001", "developer assignment"),
+    ("evaluator", "evaluator_open.md", "sig-0001", "developer assignment"),
+    ("developer", "developer_open.md", "sig-0001", "{signal_id}"),
+    ("developer", "developer_one.md", "sig-9999", "no signal"),
+    ("developer", "developer_one.md", "sig-0001", "no signal"),
+])
+def test_invalid_signal_assignments_start_no_run(inst, capsys, role, assignment, signal_id, reason):
+    ledger = Ledger(inst.ledger_dir)
+    ledger.write_signal({"store": "noise"}, "def signal(data):\n    return None\n")
+    args = ["agent", "run", "--instance", str(inst.path), "--role", role,
+            "--store", "disguised", "--assignment", assignment]
+    assert main(args + (["--signal", signal_id] if signal_id else [])) == 2
+    assert reason in capsys.readouterr().err
+    assert ledger.runs() == []
+
+
+def test_named_signal_fills_both_places_and_leaves_the_developer_all_its_tools(inst, tmp_path, work):
+    ledger = Ledger(inst.ledger_dir)
+    card = ledger.write_signal({"store": "disguised"}, "def signal(data):\n    return None\n")
+    other = ledger.write_signal({"store": "disguised", "title": "Another signal"}, "# second signal")
+    stub = use_stub(inst, tmp_path / "stub", {"mode": "tools", "calls": [["search_ledger", {}]]}, work)
+    sid = card["signal_id"]
+    assert main(["agent", "run", "--instance", str(inst.path), "--role", "developer", "--store", "disguised",
+                 "--assignment", "developer_one.md", "--signal", sid, "--model", MODEL]) == 0
+    record, = ledger.runs()
+    seen, = agent_stub.observed(stub)
+    expected = (TEMPLATES / "assignments/developer_one.md").read_text().replace("{signal_id}", sid)
+    assert expected.count(sid) == 2 and record["assignment"]["text"] == seen["argv"][1] == expected
+    transcript = inst.reports_dir / "runs" / record["id"] / "transcript.jsonl"
+    assert other["signal_id"] in transcript.read_text()
