@@ -131,6 +131,17 @@ def test_comparison_with_registered_signals():
     assert got["most_similar"]["rank_correlation"] == pytest.approx(
         handcalc.rank_correlation(signal.tolist(), mirror.tolist()), rel=1e-10)
     assert got["most_similar"]["rank_correlation"] < -0.99
+    # and every one of them, most similar first by absolute value
+    by_hand = {"sig-0001": handcalc.rank_correlation(signal.tolist(), twin.tolist()),
+               "sig-0002": handcalc.rank_correlation(signal.tolist(), mirror.tolist()),
+               "sig-0003": handcalc.rank_correlation(signal[10:].tolist(), noise[10:].tolist())}
+    listed = got["rank_correlations"]
+    assert [(e["signal_id"], e["title"], e["same_outcome"]) for e in listed] == [
+        ("sig-0002", "mirror", False), ("sig-0001", "twin", True), ("sig-0003", "noise", True)]
+    for e in listed:
+        assert e["rank_correlation"] == pytest.approx(by_hand[e["signal_id"]], rel=1e-10)
+    assert abs(by_hand["sig-0002"]) > abs(by_hand["sig-0001"]) > 0.8 > 0.3 > abs(by_hand["sig-0003"])
+    assert {k: listed[0][k] for k in ("signal_id", "title", "rank_correlation")} == got["most_similar"]
     # partial correlation after removing both same-outcome signals, on the bars where all exist:
     # residuals of the ranks after least squares on the two controls' ranks, done here with plain algebra
     keep = slice(10, n)
@@ -140,7 +151,44 @@ def test_comparison_with_registered_signals():
     ex, ey = np.array(rx) - hat @ np.array(rx), np.array(ry) - hat @ np.array(ry)
     assert got["partial_rank_correlation"] == pytest.approx(handcalc.correlation(ex.tolist(), ey.tolist()), rel=1e-8)
     none = measure_signal(signal, outcome, np.zeros(n), list(range(n)), False, 1, [], samples=10)["registered"]
-    assert none == {"compared": 0, "most_similar": None, "same_outcome_signals": [], "partial_rank_correlation": None}
+    assert none == {"compared": 0, "most_similar": None, "rank_correlations": [], "same_outcome_signals": [],
+                    "partial_rank_correlation": None}
+
+
+def test_the_list_of_similar_registered_signals_is_bounded_and_ordered():
+    """Fourteen registered signals: the ten most similar are listed, most similar first; one
+    with nothing to compare (all NaN) and one that never varies have no correlation and come
+    after every measured one, so with enough measured ones they fall off the end."""
+    rng = np.random.default_rng(21)
+    n = 120
+    signal = rng.normal(size=n)
+    outcome = rng.normal(size=n)
+    weights = [0.0, 0.1, -0.2, 0.3, -0.45, 0.6, -0.8, 1.0, -1.5, 2.0, -3.0, 5.0]
+    registered = [{"signal_id": "sig-void", "title": None, "values": np.full(n, NAN), "same_outcome": False},
+                  {"signal_id": "sig-flat", "title": "flat", "values": np.ones(n), "same_outcome": True}]
+    registered += [{"signal_id": f"sig-{i:04d}", "title": f"w{w}", "values": w * signal + rng.normal(size=n), "same_outcome": False}
+                   for i, w in enumerate(weights)]
+    got = measure_signal(signal, outcome, np.zeros(n), list(range(n)), False, 1, registered, samples=10)["registered"]
+    assert got["compared"] == 14 and len(got["rank_correlations"]) == 10
+    by_hand = {r["signal_id"]: handcalc.rank_correlation(signal.tolist(), r["values"].tolist()) for r in registered[2:]}
+    order = sorted(by_hand, key=lambda k: -abs(by_hand[k]))
+    assert [e["signal_id"] for e in got["rank_correlations"]] == order[:10]
+    for e in got["rank_correlations"]:
+        assert e["rank_correlation"] == pytest.approx(by_hand[e["signal_id"]], rel=1e-10)
+    strengths = [abs(e["rank_correlation"]) for e in got["rank_correlations"]]
+    assert strengths == sorted(strengths, reverse=True) and got["most_similar"]["signal_id"] == order[0]
+    # with few enough, the ones without a correlation are listed last, with null
+    few = measure_signal(signal, outcome, np.zeros(n), list(range(n)), False, 1, registered[:4], samples=10)["registered"]
+    assert [(e["signal_id"], e["rank_correlation"] is None) for e in few["rank_correlations"]] == [
+        (max(("sig-0000", "sig-0001"), key=lambda k: abs(by_hand[k])), False),
+        (min(("sig-0000", "sig-0001"), key=lambda k: abs(by_hand[k])), False), ("sig-void", True), ("sig-flat", True)]
+    only_void = measure_signal(signal, outcome, np.zeros(n), list(range(n)), False, 1, registered[:2], samples=10)["registered"]
+    assert only_void["most_similar"] is None and len(only_void["rank_correlations"]) == 2 and only_void["compared"] == 2
+    # two equally similar: the first given leads, as before
+    twins = [{"signal_id": "sig-b", "title": "b", "values": signal * 2.0, "same_outcome": False},
+             {"signal_id": "sig-a", "title": "a", "values": signal + 1.0, "same_outcome": False}]
+    tie = measure_signal(signal, outcome, np.zeros(n), list(range(n)), False, 1, twins, samples=10)["registered"]
+    assert [e["signal_id"] for e in tie["rank_correlations"]] == ["sig-b", "sig-a"] and tie["most_similar"]["signal_id"] == "sig-b"
 
 
 def test_degenerate_inputs_give_nulls_not_errors():

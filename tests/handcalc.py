@@ -136,7 +136,8 @@ def expected_measurements(signal, outcome, baseline, labels, calendar: bool, hor
             "periods_measured": len(measured),
             "periods_same_sign": sum(1 for r in measured if (r > 0) == (rho > 0) and r != 0),
         },
-        "registered": {"compared": 0, "most_similar": None, "same_outcome_signals": [], "partial_rank_correlation": None},
+        "registered": {"compared": 0, "most_similar": None, "rank_correlations": [], "same_outcome_signals": [],
+                       "partial_rank_correlation": None},
         "coverage": {
             "first_usable_bar": labels[usable[0]],
             "signal_missing": sum(1 for v in signal if math.isnan(v)),

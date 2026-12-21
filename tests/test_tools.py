@@ -537,6 +537,7 @@ def test_later_signals_are_compared_with_the_registered_one_and_duplicates_are_m
     assert reg["compared"] == 1 and reg["same_outcome_signals"] == ["sig-0001"] and reg["could_not_recompute"] == []
     assert reg["most_similar"] == {"signal_id": "sig-0001", "title": "Relative five-bar momentum",
                                    "rank_correlation": pytest.approx(-1.0)}
+    assert reg["rank_correlations"] == [{**reg["most_similar"], "same_outcome": True}]
     assert reg["partial_rank_correlation"] is None                 # nothing is left once sig-0001 is removed
     dup = tools.register_signal(cal, run, {"trial_id": doc["trial_id"], "title": "Mirror", "predicts": "p", "reason": "r"})
     assert dup["status"] == "ok" and dup["result"]["status"] == "duplicate" and dup["result"]["duplicate_of"] == "sig-0001"
@@ -563,6 +564,8 @@ def test_later_signals_are_compared_with_the_registered_one_and_duplicates_are_m
     expected = handcalc.rank_correlation([signal[t] for t in both], [rsi[t] for t in both])
     assert reg["most_similar"]["signal_id"] == "sig-0001"
     assert reg["most_similar"]["rank_correlation"] == pytest.approx(expected, rel=1e-6)
+    assert reg["rank_correlations"] == [{"signal_id": "sig-0001", "title": "Relative five-bar momentum",
+                                         "rank_correlation": pytest.approx(expected, rel=1e-6), "same_outcome": False}]
     third = tools.register_signal(cal, run, {"trial_id": doc["trial_id"], "title": "BBB RSI", "predicts": "p", "reason": "r"})
     assert third["result"]["status"] == "registered" and third["result"]["signal_id"] == "sig-0003"
     assert [e["signal_id"] for e in ledger.index()] == ["sig-0001", "sig-0002", "sig-0003"]

@@ -33,8 +33,9 @@ stability              rank correlation within each period (calendar year, or bl
                        bars where days are numbers), for periods with at least 10 usable bars,
                        and how many of those share the sign of the overall correlation
 registered signals     rank correlation of the new signal with each registered signal of the
-                       same store (over bars where both are finite), the most similar one by
-                       absolute value, and the signal's partial rank correlation with the
+                       same store (over bars where both are finite), listed most similar first
+                       by absolute value (the ten most similar when there are more), the most
+                       similar one on its own, and the signal's partial rank correlation with the
                        outcome after removing every registered signal that targets the same
                        outcome
 coverage               first usable bar, and counts of missing (NaN) and non-finite signal values
@@ -51,6 +52,7 @@ MIN_BLOCK = 10
 MIN_PERIOD_BARS = 10
 BARS_PER_BLOCK = 250
 MIN_PAIRS = 3
+MAX_SIMILAR_LISTED = 10     # registered signals listed with their rank correlation, most similar first
 
 
 def rank(x: np.ndarray) -> np.ndarray:
@@ -218,23 +220,29 @@ def measure_signal(signal: np.ndarray, outcome: np.ndarray, baseline: np.ndarray
 
     # against registered signals
     registered = registered or []
-    most, controls, control_ids = None, [], []
+    each, controls, control_ids = [], [], []
     for other in registered:
         values = np.asarray(other["values"], dtype=np.float64)
         both = finite_signal & np.isfinite(values)
-        r = spearman(signal[both], values[both])
-        if r is not None and (most is None or abs(r) > abs(most["rank_correlation"])):
-            most = {"signal_id": other["signal_id"], "title": other.get("title"), "rank_correlation": r}
+        each.append({"signal_id": other["signal_id"], "title": other.get("title"),
+                     "rank_correlation": spearman(signal[both], values[both]),
+                     "same_outcome": bool(other.get("same_outcome"))})
         if other.get("same_outcome"):
             controls.append(values)
             control_ids.append(other["signal_id"])
+    # most similar first, by absolute value; those with no correlation to speak of come last.
+    # The sort keeps the given order among equals, so the first of two equally similar leads.
+    each.sort(key=lambda e: (e["rank_correlation"] is None, -abs(e["rank_correlation"] or 0.0)))
+    most = None
+    if each and each[0]["rank_correlation"] is not None:
+        most = {k: each[0][k] for k in ("signal_id", "title", "rank_correlation")}
     partial = None
     if controls:
         every = usable.copy()
         for c in controls:
             every &= np.isfinite(c)
         partial = partial_spearman(signal[every], outcome[every], [c[every] for c in controls])
-    against = {"compared": len(registered), "most_similar": most,
+    against = {"compared": len(registered), "most_similar": most, "rank_correlations": each[:MAX_SIMILAR_LISTED],
                "same_outcome_signals": control_ids, "partial_rank_correlation": partial}
 
     first = int(np.flatnonzero(usable)[0]) if count else None
