@@ -2,6 +2,7 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 
+import numpy as np
 import pytest
 
 from engine import evaluation
@@ -49,6 +50,36 @@ def inst(tmp_path):
 
 def start(inst, role="evaluator"):
     return start_run(inst, open_storage(inst), role, "disguised")["id"]
+
+
+def test_concurrent_owner_release_stops_evaluator_before_loading_holdout(inst, monkeypatch):
+    ledger = Ledger(inst.ledger_dir)
+    set_config(inst, "evaluation", agent_may_release_holdout=True)
+    rid = start(inst)
+    args = {"strategy_id": "str-0001"}
+    assert call_tool(inst, rid, "review_code", dict(args, finding="clean"))["status"] == "ok"
+    loaded = []
+    load = evaluation._load
+
+    def spy(instance, storage, store, cap, symbols=None):
+        loaded.append(cap)
+        return load(instance, storage, store, cap, symbols)
+
+    def raced(subject, development, *, release_holdout, **kwargs):
+        assert subject.prior_holdout_runs == 0
+        ledger.record_holdout_release(dict(checksum="a" * 64, strategy_id="str-0002",
+                                           signals=["sig-0001"], prior_holdout_runs=0))
+        release_holdout()
+        pytest.fail("a stale release should have stopped before loading any holdout bar")
+
+    monkeypatch.setattr(evaluation, "_load", spy)
+    monkeypatch.setattr(evaluation, "evaluate", raced)
+    monkeypatch.setattr(evaluation, "_signal_values", lambda *args: {"sig-0001": np.zeros(20)})
+    reply = call_tool(inst, rid, "evaluate", args)
+    assert reply["status"] == "rejected" and reply["rejection"]["check"] == "holdout", reply
+    assert loaded == [5019] and not ledger.evaluations()
+    assert [r["strategy_id"] for r in ledger.holdout_releases()] == ["str-0002"]
+    assert call_tool(inst, rid, "evaluate", args)["rejection"]["check"] == "evaluated"
 
 
 def test_offered_tools_and_role_isolation(inst):

@@ -5,7 +5,7 @@ import fcntl
 import re
 from contextlib import contextmanager
 
-from ..ledger import LedgerError, now_utc
+from ..ledger import HoldoutCountChanged, LedgerError, now_utc
 from .common import Inputs, Rejected, Reply, no_later
 
 CATEGORIES = ("history", "hidden_number", "special_case", "neighbours", "description", "signal_use", "other")
@@ -147,7 +147,11 @@ def evaluate(ctx, args):
         # this run another attempt or allow it to change its finding afterwards.
         ctx.record["evaluations_started"].append(sid)
         ctx.ledger.write_run(ctx.record, f"run {ctx.run_id}: evaluating {sid}")
-        record = evaluate_strategy(ctx.inst, sid, review=review)
+        try:
+            record = evaluate_strategy(ctx.inst, sid, review=review)
+        except HoldoutCountChanged:
+            raise Rejected("holdout", "Another strategy sharing a signal released its holdout. "
+                           "This holdout is unused. A new run is needed to repeat the gates.") from None
         done = {e["strategy_id"] for e in ctx.ledger.evaluations() if e.get("run") == ctx.run_id}
         if done.issuperset(ctx.record["submissions"]):
             _close(ctx, "evaluate")

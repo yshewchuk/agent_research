@@ -3,10 +3,12 @@ import contextlib
 import hashlib
 import json
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
-from engine.ledger import AlreadyRegistered, Ledger, LedgerError
+from engine.ledger import AlreadyRegistered, HoldoutCountChanged, Ledger, LedgerError
 
 
 @pytest.fixture
@@ -29,6 +31,31 @@ def test_a_missing_folder_is_refused_and_a_plain_folder_becomes_a_repository(tmp
         Ledger(tmp_path / "nowhere")
     assert (ledger.path / ".git").is_dir() and ledger.commit_count() == 0 and ledger.commit_messages() == []
     assert ledger.runs() == [] and ledger.trials("run-a") == [] and ledger.signals() == [] and ledger.index() == []
+
+
+def test_concurrent_releases_must_use_a_current_shared_signal_count(ledger):
+    ready = Barrier(2)
+
+    def release(i):
+        writer = Ledger(ledger.path)
+        request = dict(checksum=str(i) * 64, strategy_id=f"str-{i:04d}", signals=["sig-0001", "sig-0002"])
+        request["prior_holdout_runs"] = writer.prior_holdout_runs(request)
+        ready.wait(timeout=10)
+        try:
+            writer.record_holdout_release(request)
+        except HoldoutCountChanged:
+            return request
+
+    with ThreadPoolExecutor(2) as pool:
+        refused, = [r for r in pool.map(release, (1, 2)) if r]
+    first, = ledger.holdout_releases()
+    assert ledger.commit_count() == 1 and first["prior_holdout_runs"] == 0
+    assert ledger.holdout_release(refused["checksum"]) is None
+    other = dict(checksum="3" * 64, strategy_id="str-0003", signals=["sig-0003"], prior_holdout_runs=0)
+    ledger.record_holdout_release(other)
+    # One release counts once even when two signals overlap. An unrelated release adds nothing.
+    refused["prior_holdout_runs"] = ledger.prior_holdout_runs(refused)
+    assert ledger.record_holdout_release(refused)["prior_holdout_runs"] == 1
 
 
 def test_every_write_is_one_commit_by_the_engine_identity(ledger, monkeypatch):

@@ -64,6 +64,10 @@ class HoldoutUsed(LedgerError):
         self.checksum, self.release = checksum, release
 
 
+class HoldoutCountChanged(LedgerError):
+    """A strategy sharing a signal spent a holdout while the gates were running."""
+
+
 class AlreadyRegistered(LedgerError):
     """The trial a card was to be registered from already has a signal card."""
 
@@ -359,15 +363,29 @@ class Ledger:
         d = self.path / "holdouts"
         return [json.loads(f.read_text()) for f in sorted(d.glob("*.json"))] if d.is_dir() else []
 
+    def prior_holdout_runs(self, spec: dict) -> int:
+        """Count each other release that shares one or more signals with this strategy."""
+        signals = set(spec.get("signals") or [])
+        if not signals:
+            return 0
+        return sum(1 for r in self.holdout_releases()
+                   if r["checksum"] != spec["checksum"] and signals.intersection(r.get("signals") or []))
+
     def record_holdout_release(self, release: dict) -> dict:
         """Record that the holdout of the strategy with `release["checksum"]` is being released,
         and commit, before any holdout bar is loaded. Once this returns, the holdout counts as
         used whatever happens next. Raises HoldoutUsed, writing nothing, if a release is
-        already recorded for that checksum, under whatever strategy id."""
+        already recorded for that checksum, under whatever strategy id. Refuse a stale
+        shared-signal count before writing anything."""
         f = self._holdout_file(release.get("checksum"))
         with self._writing(f"holdout released: {release.get('strategy_id')} ({release['checksum'][:12]})"):
             if f.is_file():
                 raise HoldoutUsed(release["checksum"], json.loads(f.read_text()))
+            # The gates used this count to set the holdout bar. Recheck it under the
+            # same lock as the write, so two releases cannot use the same stale count.
+            if release.get("prior_holdout_runs", 0) != self.prior_holdout_runs(release):
+                raise HoldoutCountChanged("another strategy using the same signals released its holdout during "
+                                          "evaluation. This holdout is unused. Run the evaluation again.")
             f.parent.mkdir(exist_ok=True)
             release = dict(release, time=now_utc())
             f.write_text(_dump(release))

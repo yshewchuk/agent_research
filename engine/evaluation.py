@@ -301,9 +301,7 @@ def trials_behind(ledger: Ledger, spec: dict) -> dict:
 
 def prior_holdout_runs(ledger: Ledger, spec: dict) -> int:
     """Holdout releases already recorded for other strategies that share a signal with this one."""
-    mine = set(spec["signals"])
-    return sum(1 for r in ledger.holdout_releases()
-               if r.get("checksum") != spec["checksum"] and mine & set(r.get("signals") or []))
+    return ledger.prior_holdout_runs(spec)
 
 
 class _ClosingSource:
