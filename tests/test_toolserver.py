@@ -5,6 +5,7 @@ import base64
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import anyio
 import pytest
@@ -123,8 +124,8 @@ def test_the_text_limits_in_the_schemas_are_the_engines(inst, name, field, limit
     """The schema tells the agent the limit; the engine enforces it. This keeps the two equal."""
     run_id = new_run(inst)
     doc = tools.call_tool(inst, run_id, name, dict(VALID[name], **{field: "x" * (limit + 1)}))
-    assert doc["status"] == "rejected" and doc["rejection"] == {
-        "check": "input", "message": f"{field} is longer than {limit} characters"}
+    assert doc["status"] == "rejected" and doc["rejection"]["check"] == "input"
+    assert doc["rejection"]["message"] == f"{field} is longer than {limit} characters"
     assert f"At most {limit} characters." in TOOL_SPECS[name]["schema"]["properties"][field]["description"]
     end_run(inst, run_id)
 
@@ -237,7 +238,9 @@ def test_every_tool_answers_and_no_reply_says_where_the_agent_is(tmp_path):
     for field in ("rank_correlation", "rank_correlation_range_90", "usable_bars", "independent_observations", "baseline",
                   "quintiles", "turnover", "stability", "registered", "coverage"):
         assert field in m and f"`{field}`" in TOOL_SPECS["test_signal"]["description"]
-    assert {"difference", "partial_rank_correlation"} <= set(m["baseline"]) and "free_form" in tested["result"]
+    for field in ("difference", "abs_difference", "partial_rank_correlation"):
+        assert field in m["baseline"] and f"`{field}`" in TOOL_SPECS["test_signal"]["description"]
+    assert "free_form" in tested["result"]
 
     # every reply says what is left, and none says where the agent is or which store this is
     forbidden = [str(inst.path), inst.path.name, str(tmp_path), record["working_copy"], "workingcopy-", str(REPO_ROOT),
@@ -279,11 +282,13 @@ def test_the_scrubber_hides_paths_and_the_instance_name(tmp_path):
     doc = {"a": f"see {inst.path}/cache/workingcopy-1/bars", "b": [f"{REPO_ROOT}/engine/tools/common.py", 3, None, True],
            f"{inst.path}": "key", "c": "the folder my-research-instance holds it", "d": "my-research-instances are plural",
            "e": {"f": str(inst.cache_dir / "jobs" / "job-1")},
-           "g": f"copy ({inst.path}/a b) and '{inst.path}/c', then {inst.path}."}
+           "g": f"copy ({inst.path}/a b) and '{inst.path}/c', then {inst.path}.",
+           "h": f"the square{Path.home()} of it, but file://{Path.home()}/x and ={Path.home()}"}
     clean = scrub.clean(doc)
     assert clean == {"a": "see [hidden]", "b": ["[hidden]", 3, None, True], "[hidden]": "key",
                      "c": "the folder [hidden] holds it", "d": "my-research-instances are plural", "e": {"f": "[hidden]"},
-                     "g": "copy ([hidden] b) and '[hidden]', then [hidden]."}
+                     "g": "copy ([hidden] b) and '[hidden]', then [hidden].",
+                     "h": f"the square{Path.home()} of it, but file://[hidden] and =[hidden]"}
 
 
 # ---------- the budget ----------

@@ -187,8 +187,9 @@ TOOL_SPECS: dict[str, dict] = {
             "is weak evidence. `independent_observations` is the usable bars divided by the horizon, since "
             "outcomes of neighbouring bars overlap. `baseline` compares the signal with the simple predictor "
             "for that kind of outcome on the same bars: `difference` is the signal's correlation minus the "
-            "baseline's, and `partial_rank_correlation` is what the signal still explains once the baseline is "
-            "taken out. `quintiles` gives the mean outcome for the lowest to the highest fifth of signal values. "
+            "baseline's with their signs, `abs_difference` is the same on their absolute values and is the one "
+            "to read for strength, and `partial_rank_correlation` is what the signal still explains once the "
+            "baseline is taken out. `quintiles` gives the mean outcome for the lowest to the highest fifth of signal values. "
             "`turnover` says how fast the signal changes. `stability` gives the correlation period by period, "
             "with how many periods were measured and how many have the same sign as the whole. `registered` "
             "compares the signal with those already registered. `coverage` counts missing values. Signal values "
@@ -293,7 +294,9 @@ class Scrubber:
     _REST_OF_PATH = r"(?:/[^\s\"'<>|,;:()\[\]{}]*)?"
 
     def __init__(self, inst: Instance):
-        parts = [re.escape(s) + (self._REST_OF_PATH if s.startswith("/") else "") for s in hidden_strings(inst)]
+        # a path is hidden where it starts: "/root" inside "square/root" is not one
+        parts = [(r"(?<![A-Za-z0-9_])" + re.escape(s) + self._REST_OF_PATH) if s.startswith("/") else re.escape(s)
+                 for s in hidden_strings(inst)]
         name = inst.path.name
         if len(name) >= 3:
             parts.append(r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])")
