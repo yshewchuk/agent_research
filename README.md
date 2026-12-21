@@ -61,7 +61,9 @@ uv run research install-hook             # optional: run the repository check be
 | `research run end RUN` | Delete the run's working copy and close its record. |
 | `research run list` | List runs. |
 | `research tool NAME --run RUN [--json TEXT \| --input FILE]` | Call one of the run's tools. Prints one JSON document. |
-| `research agent run --role finder\|developer\|evaluator --store S --assignment FILE [--strategy ID] [--variant NAME] [--model M] [--max-turns N]` | Run one agent for one new run, with that run's tools and nothing else. Writes a transcript and a summary. |
+| `research agent run --role finder\|developer\|evaluator --store S --assignment FILE [--signal ID] [--strategy ID] [--variant NAME] [--model M] [--max-turns N]` | Run one agent for one new run, with that run's tools and nothing else. Writes a transcript and a summary. |
+| `research handoff --run RUN_ID` or `research handoff --latest [--role ROLE]` | Show what an open or closed run produced and write the page under `reports/handoffs/`. |
+| `research trace --evaluation EV_ID [--number PATH]` or `research trace --strategy STRATEGY_ID` | Check the links in the ledger and write the page under `reports/traces/`. A strategy uses its latest evaluation if it has one. |
 | `research agent control --role evaluator --out DIR [--seed S]` | Build 17 synthetic submissions and private answers without starting an agent. |
 | `research agent trial [--role R] --store S --out DIR [--seed-ledger DIR] [--runs N] [--variants a,b,c] [--each-strategy] [--allow-holdout] [--answers FILE] [--parallel K] [--no-keep]` | Give each agent its own throwaway instance and write a combined report. |
 | `research agent score RUN... --answers FILE --out DIR` | Compare what ended runs registered with the relationships known to be in a store. |
@@ -247,6 +249,41 @@ uv run research agent score RUN [INSTANCE_DIR:RUN ...] --answers FILE --out DIR
 - **How a signal is judged.** Its stored code is run again by the runner on the same store with the same cap, and its values are compared by rank correlation with reference series built by trusted code: for a pair, the negative z-score of the log ratio over several windows, in both orders; for volatility persistence, trailing realised volatility over several windows. A signal matches a relationship when its outcome fits (the relative return of exactly that pair, or the later volatility of that symbol) and the largest absolute correlation reaches `match_threshold` (default 0.5). Everything else is listed as "not on the list", which does not mean wrong: read it.
 - **A store where nothing should be found.** A run passes only if it registered nothing. The scorecard also says whether `report_nothing_found` was called.
 - **Output:** `scorecard.json` and `scorecard.txt` in `--out`, which must be outside the repository and outside every instance's ledger, cache and lake. Scoring writes nothing to a ledger.
+
+## A full run, step by step
+
+Use one instance and store throughout. Set `RESEARCH_INSTANCE` and the shell variable `STORE` first. Replace `SIGNAL_ID`, `STRATEGY_ID` and `EV_ID` with the ids on the preceding pages. The handoffs and traces are for the owner alone.
+
+1. Start the finder and check that it finished its assignment.
+   ```sh
+   uv run research agent run --role finder --store "$STORE" --assignment finder_open.md
+   ```
+2. Compare each signal's measurements on the finder's bars with the held-back stretch and choose a signal that is not a duplicate.
+   ```sh
+   uv run research handoff --latest --role finder
+   ```
+3. Give that signal to the developer and check whether it submitted a strategy or declined.
+   ```sh
+   uv run research agent run --role developer --store "$STORE" --assignment developer_one.md --signal SIGNAL_ID
+   ```
+4. Read the rationale, walk-forward results and outlook, then check `agent_may_release_holdout` in `config/evaluation.yaml` before sending a submission on.
+   ```sh
+   uv run research handoff --latest --role developer
+   ```
+5. Start the evaluator on the selected strategy and check that it completed the review and evaluation.
+   ```sh
+   uv run research agent run --role evaluator --store "$STORE" --assignment evaluator_one.md --strategy STRATEGY_ID
+   ```
+6. Read the evidence, the gates reached and whether the one-use holdout was released.
+   ```sh
+   uv run research handoff --latest --role evaluator
+   ```
+7. Follow the verdict back to the code and trials and investigate any link marked `BROKEN` (exit 1).
+   ```sh
+   uv run research trace --evaluation EV_ID
+   ```
+
+Use `handoff --run RUN_ID` to select a particular run. To follow one number, add `--number report.gates.3.checks.0.numbers.t` to the trace command for an evaluation that reached the trial adjustment. List positions start at zero. A missing path prints the available paths.
 
 ## Tests and checks
 
