@@ -55,7 +55,8 @@ def research_file(inst) -> Path:
 # ---------- config/research.yaml is checked ----------
 
 def test_the_file_is_optional_and_an_empty_one_gives_the_defaults(inst):
-    assert research_settings(inst) == {**DEFAULT_SETTINGS}            # the file init copies holds the defaults
+    # the file init copies holds the defaults, but for the bars a finder holds back, which write_store sets to 0
+    assert research_settings(inst) == {**DEFAULT_SETTINGS}
     research_file(inst).write_text("# nothing set\n")
     assert research_settings(inst) == DEFAULT_SETTINGS
     research_file(inst).unlink()

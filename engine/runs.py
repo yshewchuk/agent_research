@@ -13,6 +13,13 @@ store's index document and of the instance's config files, the versions of Pytho
 pandas and pyarrow, and the research settings themselves. Every tool call of the run then
 takes the settings from the record, so editing config/research.yaml while a run is open
 changes nothing for that run.
+
+A finder run can be held back from the end of the development data (`finder_unseen_bars` in
+config/research.yaml; 0, the default, turns this off). Its cap is then the store's cap moved back
+by that many bars of the store's own calendar, so its working copy and every finder tool stop
+there; the record keeps the store's cap as `unseen_through`. When the finder registers a signal,
+the engine measures it on the bars in between (engine/tools/signals.py), which the finder never
+sees. A developer run always sees through the store's cap.
 """
 from __future__ import annotations
 
@@ -24,7 +31,7 @@ import platform
 import secrets
 import shutil
 import subprocess
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -37,23 +44,30 @@ from . import __version__, measure
 from .cache import Cache
 from .config import ConfigError, Instance
 from .curated import schema_for
+from .ingest.market_days import MANIFEST_KEY as MARKET_DAYS_KEY
 from .ledger import Ledger, now_utc
 from .lookahead import DEFAULT_BANDS, DEFAULT_REGISTRATION_BANDS
 from .outcomes import DEFAULT_MAX_HORIZON
 from .runner import JobData, Runner, RunnerConfig
-from .sandbox.market import MarketData
-from .storage import Storage
+from .sandbox.market import MarketData, day_keys
+from .storage import Storage, open_storage
 from .util import parse_date
-from .workingcopy import DEFAULT_DATASETS, STORE_ROOTS, build_working_copy
+from .workingcopy import DEFAULT_DATASETS, STORE_ROOTS, build_working_copy, parse_cap
 
 ROLES = ("finder", "developer")
 MAX_ASSIGNMENT_BYTES = 100_000
 REGISTERED_DIR = "_registered"     # inside the working copy: recomputed values of registered signals
+UNSEEN_DIR = "_unseen"             # inside a finder's working copy: the store through its cap, for the engine only
 MAX_LOOKAHEAD_BANDS = 200          # each band is one more run of the submitted code
 
 
 class RunError(Exception):
     pass
+
+
+class UnseenUnavailable(Exception):
+    """The bars a finder run holds back could not be measured, for a reason that is not the
+    signal's fault. The message is a plain reason, free of paths."""
 
 
 DEFAULT_SETTINGS = {
@@ -67,6 +81,7 @@ DEFAULT_SETTINGS = {
     "walk_forward_test_bars": 252,      # bars in each test block
     "walk_forward_gap": 5,              # bars left out between the end of training and the start of a test
     "max_strategies_per_signal": None,  # strategies that may be submitted on one signal; none: no limit
+    "finder_unseen_bars": 0,            # bars at the end of the development data a finder never sees; 0: none
 }
 # the settings that are whole numbers, with the range each may take (None: no upper end)
 WHOLE_NUMBER_SETTINGS = {
@@ -79,6 +94,7 @@ WHOLE_NUMBER_SETTINGS = {
     "walk_forward_test_bars": (1, None),
     "walk_forward_gap": (0, None),
     "max_strategies_per_signal": (1, None),     # or null
+    "finder_unseen_bars": (0, None),
 }
 OPTIONAL_SETTINGS = ("max_strategies_per_signal",)     # null means none
 # the instance config files a run depends on; those that exist are hashed into the run record
@@ -224,6 +240,59 @@ def _cap_text(cap) -> str | int:
     return cap.isoformat() if isinstance(cap, date) else int(cap)
 
 
+def _trading_days(storage: Storage) -> list[date]:
+    """The market-days calendar of the raw zone, read the way engine.evaluation.holdout_span
+    reads it: the days whose download is complete, in order."""
+    if not storage.exists(MARKET_DAYS_KEY):
+        raise RunError("finder_unseen_bars is counted in trading days of the market-days calendar, and the lake has "
+                       "none; run `research ingest market-days` first, or set finder_unseen_bars to 0")
+    days = json.loads(storage.get(MARKET_DAYS_KEY)).get("days", {})
+    return sorted(date.fromisoformat(d) for d, v in days.items() if (v or {}).get("status") == "ok")
+
+
+def _too_few(held: int, left: int) -> RunError:
+    return RunError(f"finder_unseen_bars is {held}, which would leave the finder {left} bar(s), fewer than it holds "
+                    "back; lower it in config/research.yaml, or set it to 0")
+
+
+def finder_cap(storage: Storage, store: str, cap, day_range, held: int):
+    """The cap of a finder run that holds back the last `held` bars before the store's `cap`,
+    counted in the store's own calendar: day numbers for a disguised or noise store (one per
+    trading day), the market-days calendar for the real store. Raises RunError when they cannot
+    be counted, or when fewer bars than are held back would be left before it."""
+    if store != "curated":
+        first = int(day_range[0])
+        if cap - held - first + 1 < held:
+            raise _too_few(held, max(cap - held - first + 1, 0))
+        return cap - held
+    calendar = _trading_days(storage)
+    if not calendar or calendar[-1] < cap:
+        raise RunError(f"the market-days calendar does not reach the cap {cap}, so the bars finder_unseen_bars holds "
+                       "back cannot be counted; complete the market-days download, or set finder_unseen_bars to 0")
+    upto = [d for d in calendar if d <= cap]
+    if len(upto) <= held:
+        raise _too_few(held, max(len(upto) - held, 0))
+    return upto[-held - 1]
+
+
+def _check_held_back(storage: Storage, store: str, cap, held: int, market: MarketData) -> None:
+    """The finder's own bars, as built, against the calendar the held-back bars were counted in:
+    they must match it day for day (as holdout_span requires of development bars), or the count
+    is not trusted. And at least as many bars must be left to the finder as are held back."""
+    keys = market.keys
+    if store == "curated":
+        bars = [date(1970, 1, 1) + timedelta(days=int(k)) for k in keys]
+        if [d for d in _trading_days(storage) if bars[0] <= d <= cap] != bars:
+            raise RunError("the market-days calendar does not match the finder's bars day for day, so it cannot be "
+                           "trusted to count the bars finder_unseen_bars holds back; complete the market-days "
+                           "download, or set finder_unseen_bars to 0")
+    elif int(keys[-1]) != cap or not np.array_equal(keys, np.arange(int(keys[0]), cap + 1)):
+        raise RunError(f"the {store} store's day numbers are not one per bar up to the finder's cap {cap}, so the bars "
+                       "finder_unseen_bars holds back cannot be counted from them")
+    if len(keys) < held:
+        raise _too_few(held, len(keys))
+
+
 def new_run_id() -> str:
     return f"run-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}"
 
@@ -233,6 +302,10 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
         raise RunError(f"role must be one of: {', '.join(ROLES)}")
     cap, day_range = store_cap(inst, storage, store)
     frozen = measured_with(inst)             # checks config/research.yaml before anything is built
+    held = frozen["settings"]["finder_unseen_bars"] if role == "finder" else 0
+    unseen_through = None
+    if held:
+        unseen_through, cap = cap, finder_cap(storage, store, cap, day_range, held)
     if role == "developer":
         from .simconfig import simulator_settings
         frozen["simulator"] = simulator_settings(inst)      # the account a developer's strategies are run in
@@ -257,11 +330,16 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
     try:
         if wc.rows.get("bars_daily", 0) == 0:
             raise RunError(f"the {store} store holds no bars up to its cap")
+        if held:
+            market = JobData.from_frames(wc.table("bars_daily"), wc.table("splits"), wc.table("dividends"),
+                                         "real" if store == "curated" else "disguised").market()
+            _check_held_back(storage, store, cap, held, market)
         frozen["store_index_sha256"] = wc.index_sha256
         record = {
             "id": new_run_id(), "role": role, "store": store,
             "store_kind": "real" if store == "curated" else "disguised",
-            "cap": _cap_text(cap), "day_range": day_range, "status": "open", "started": now_utc(), "ended": None,
+            "cap": _cap_text(cap), "unseen_through": None if unseen_through is None else _cap_text(unseen_through),
+            "day_range": day_range, "status": "open", "started": now_utc(), "ended": None,
             "assignment": assignment, "assignment_closed": None, "working_copy": wc.path.name,
             "rows": wc.rows, "engine_version": __version__, "measured_with": frozen,
         }
@@ -347,6 +425,7 @@ class RunContext:
         self.store: str = record["store"]
         self.store_kind: str = record["store_kind"]
         self.cap = record["cap"]                      # 'YYYY-MM-DD' or a day number
+        self.unseen_through = record.get("unseen_through")   # a finder's held-back bars end here; or None
         self.day_range = tuple(record["day_range"]) if record.get("day_range") else None
         self.settings = _run_settings(inst, record)
         self.runner = Runner(RunnerConfig.from_instance(inst))
@@ -397,6 +476,49 @@ class RunContext:
     @property
     def closed(self) -> bool:
         return bool(self.record.get("assignment_closed"))
+
+    def unseen_data(self) -> JobData:
+        """For the engine, never for a tool's reply: the store's tables through `unseen_through`,
+        built by the same builder and with the same universe as the run's own working copy, and
+        limited to the funds the run's own data holds (so the longer history differs from the
+        run's only by its later bars, all of which it must hold). Built at the first call and
+        kept inside the run's working copy, so `end_run` deletes it with that. Raises
+        UnseenUnavailable with a plain reason."""
+        if self.unseen_through is None:
+            raise UnseenUnavailable("this run holds no bars back")
+        path = self.workdir / UNSEEN_DIR
+        if not path.is_dir():
+            # the real store's universe as the run was started with it: its own funds
+            tickers = list(self.market.symbols) if self.store == "curated" else None
+            try:
+                wc = build_working_copy(open_storage(self.inst), Cache(self.inst), parse_cap(self.unseen_through),
+                                        self.store, DEFAULT_DATASETS, tickers)
+            except Exception:  # noqa: BLE001 - the reason is recorded in plain words, without paths
+                raise UnseenUnavailable("the store's data after this run's cap could not be read") from None
+            try:
+                if wc.index_sha256 != (self.record.get("measured_with") or {}).get("store_index_sha256"):
+                    raise UnseenUnavailable("the store has been rebuilt since this run started")
+                os.replace(wc.path, path)             # whole, or not at all
+            except OSError:
+                if not path.is_dir():                 # not another call of this run that got there first
+                    raise UnseenUnavailable("the longer history could not be kept beside the run's data") from None
+            finally:
+                Cache.remove(wc.path)
+        tables = {}
+        for ds in DEFAULT_DATASETS:
+            files = sorted((path / ds).glob("*.parquet"))
+            table = (pd.concat([pq.read_table(f).to_pandas() for f in files], ignore_index=True) if files
+                     else schema_for(ds, self.day_range is not None).empty_table().to_pandas())
+            tables[ds] = table[table["ticker"].isin(self.market.symbols)].reset_index(drop=True)
+        data = JobData.from_frames(tables["bars_daily"], tables["splits"], tables["dividends"], self.store_kind)
+        longer, n, held = data.market(), len(self.market), self.settings["finder_unseen_bars"]
+        through = day_keys([parse_cap(self.unseen_through)])[0][0]
+        if longer.symbols != self.market.symbols or not np.array_equal(longer.keys[:n], self.market.keys):
+            raise UnseenUnavailable("the longer history does not consist of this run's own bars followed by later ones")
+        if len(longer) - n != held or not self.market.keys[-1] < longer.keys[-1] <= through:
+            raise UnseenUnavailable(f"the store does not hold the {held} bars after this run's cap that were counted "
+                                    "when the run started")
+        return data
 
 
 def open_run(inst: Instance, run_id: str) -> RunContext:

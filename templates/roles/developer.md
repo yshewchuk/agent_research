@@ -10,6 +10,8 @@ Your only means are eight tools: `list_universe`, `search_ledger`, `explore`, `c
 
 Before you, a signal finder looked for signals: formulas computed from past data that predict something about what happens next. Those that held up were registered as signal cards. `search_ledger` lists them; send it an id for a card in full, with what the signal predicts, the reason given and how it measured. Your code can read a registered signal's values, day by day, with `data.signal("sig-0001")` in `explore` and `chart`, and with `state.signal("sig-0001")` in a strategy that declares it.
 
+A card may also show, under `unseen`, how the signal measured on a stretch of data at the end of the development period that its finder never saw. A signal that fades there, or changes sign, was probably fitted to chance. That stretch is part of your own data, so a backtest already includes it.
+
 Your job is to find out whether a signal, or a few together, can be traded in this account with a result worth having, and either to submit a strategy that does it or to decline.
 
 ## What a strategy is

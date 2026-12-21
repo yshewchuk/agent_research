@@ -17,10 +17,14 @@ def _block_partition(df: pd.DataFrame) -> pd.Series:
 
 
 def write_store(inst, store: str, bars: pd.DataFrame, splits: pd.DataFrame, dividends: pd.DataFrame, cap,
-                mapping: dict | None = None):
+                mapping: dict | None = None, finder_unseen_bars: int | None = 0):
     """Write bars, splits and dividends as store `store` of the instance, and set its cap:
     `cap_date` in config/data.yaml for the real store, `store.json` for a disguised or noise one.
-    `mapping` ({real ticker: made-up name}) is written as the calibration mapping, if given."""
+    `mapping` ({real ticker: made-up name}) is written as the calibration mapping, if given.
+
+    `finder_unseen_bars` is written to config/research.yaml unless it is None. It is 0 by
+    default, so that a finder sees the whole store as it did before the setting existed: the
+    template's 504 bars held back are more than most test stores hold."""
     storage = open_storage(inst)
     root = STORE_ROOTS[store]
     numbered = store != "curated"
@@ -44,6 +48,8 @@ def write_store(inst, store: str, bars: pd.DataFrame, splits: pd.DataFrame, divi
         settings = yaml.safe_load(f.read_text())
         settings["cap_date"] = str(cap)
         f.write_text(yaml.safe_dump(settings))
+    if finder_unseen_bars is not None:
+        set_config(inst, "research", finder_unseen_bars=finder_unseen_bars)
     return storage
 
 
