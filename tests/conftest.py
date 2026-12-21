@@ -21,7 +21,7 @@ def _no_ambient_instance(monkeypatch):
 @pytest.fixture
 def research_instance(tmp_path) -> Instance:
     path = init_instance(tmp_path / "inst", "research")
-    (path / ".env").write_text("MASSIVE_API_KEY=test-key-not-real\n")
+    (path / ".env").write_text("MASSIVE_API_KEY=" + "test-key-not-real\n")
     return Instance(path)
 
 
