@@ -39,7 +39,8 @@ def init_instance(path: str | Path, kind: str = "research") -> Path:
         cfg.mkdir()
         src = TEMPLATES / "config"
         shutil.copyfile(src / f"universe.{kind}.yaml", cfg / "universe.yaml")
-        for name in ("data", "storage", "costs", "budgets", "constraints", "runner", "research", "agents"):
+        for name in ("data", "storage", "costs", "budgets", "constraints", "runner", "research", "agents",
+                     "evaluation"):
             shutil.copyfile(src / f"{name}.yaml", cfg / f"{name}.yaml")
         if kind == "calibration":
             shutil.copyfile(src / "known_answers.example.yaml", cfg / "known_answers.example.yaml")

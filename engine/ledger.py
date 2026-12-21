@@ -11,6 +11,9 @@ record of what was tried has a history that cannot be quietly rewritten.
     nothing_found/<id>.json        reports that an assignment produced no signal
     strategies/<id>/spec.json      one folder per submitted strategy spec, with code.py beside it
     declines/<id>.json             signals a developer closed with no strategy, and why
+    holdouts/<checksum>.json       one per holdout release, keyed by the strategy's checksum,
+                                   committed before any holdout bar is loaded
+    evaluations/<id>.json          one per evaluation of a strategy (engine/evaluation.py)
     index.jsonl                    generated: one line per signal, then one per strategy
 
 Counting trials: a successful `test_signal` call counts 1 plus one per free-form value, and
@@ -50,6 +53,15 @@ class AssignmentClosed(LedgerError):
     def __init__(self, by: str):
         super().__init__(f"this run's assignment was closed by {by}")
         self.by = by
+
+
+class HoldoutUsed(LedgerError):
+    """A holdout release is already recorded for this checksum."""
+
+    def __init__(self, checksum: str, release: dict):
+        super().__init__(f"the holdout of the strategy with checksum {checksum[:12]}... was released already, "
+                         f"for {release.get('strategy_id')} at {release.get('time')}")
+        self.checksum, self.release = checksum, release
 
 
 class AlreadyRegistered(LedgerError):
@@ -143,6 +155,17 @@ class Ledger:
             return self._git("log", "--format=%s").splitlines()
         except LedgerError:
             return []
+
+    def first_committed(self, relative: str) -> str | None:
+        """The text of a ledger file as the commit that added it holds it, or None when no
+        commit added it."""
+        try:
+            added = self._git("log", "--diff-filter=A", "--format=%H", "--", relative).split()
+        except LedgerError:
+            return None
+        if not added:
+            return None
+        return self._git("show", f"{added[-1]}:{relative}")
 
     def commit_count(self) -> int:
         return len(self.commit_messages())
@@ -261,10 +284,11 @@ class Ledger:
             "outcome": c.get("outcome"), "seen_through": c.get("seen_through"), "run": c.get("run"),
             "duplicate_of": c.get("duplicate_of"),
         }, sort_keys=True) for c in self.signals()]
+        latest = {e.get("strategy_id"): e.get("verdict") for e in self.evaluations()}
         lines += [json.dumps({
             "strategy_id": s["strategy_id"], "status": s.get("status"), "title": s.get("title"),
             "store": s.get("store"), "signals": s.get("signals"), "seen_through": s.get("seen_through"),
-            "run": s.get("run"),
+            "run": s.get("run"), "latest_verdict": latest.get(s["strategy_id"]),
         }, sort_keys=True) for s in self.strategies()]
         (self.path / "index.jsonl").write_text("".join(line + "\n" for line in lines))
 
@@ -282,14 +306,25 @@ class Ledger:
             raise LedgerError(f"no such strategy: {strategy_id}")
         return json.loads(f.read_text())
 
-    def write_strategy(self, spec: dict, code: str, check=None) -> dict:
+    def write_strategy(self, spec: dict, code: str, check=None) -> tuple[dict, bool]:
         """Freeze a strategy spec in its own folder under the next id, with its code, and rebuild
-        the index. `check(existing specs)` runs with the lock held, before anything is written,
-        and may raise to refuse the write (the limit on strategies per signal is applied there,
-        so two submissions at the same moment cannot both slip under it)."""
+        the index. Returns (spec, True).
+
+        A spec identical to one already frozen (the same checksum over code, parameters and
+        signals, on the same store and seen-through day) is not written again: the existing
+        spec is returned, with False. `check(existing specs, that spec or None)` runs with the
+        lock held, before anything is written, and may raise to refuse the write (the limit on
+        strategies per signal is applied there, so two submissions at the same moment cannot
+        both slip under it)."""
         with self._writing(f"strategy: {spec.get('title', '')[:60]}"):
+            existing = self.strategies()
+            same = next((s for s in existing if s.get("checksum") == spec.get("checksum")
+                         and s.get("store") == spec.get("store") and s.get("seen_through") == spec.get("seen_through")),
+                        None)
             if check is not None:
-                check(self.strategies())
+                check(existing, same)
+            if same is not None:
+                return same, False
             base = self.path / "strategies"
             base.mkdir(exist_ok=True)
             number = 1 + max([int(p.name.split("-")[1]) for p in base.iterdir()
@@ -300,7 +335,66 @@ class Ledger:
             (folder / "spec.json").write_text(_dump(spec))
             (folder / "code.py").write_text(code)
             self._write_index()
-        return spec
+        return spec, True
+
+    def read_strategy_code(self, strategy_id: str) -> str:
+        f = self.path / "strategies" / _check_id(strategy_id) / "code.py"
+        if not f.is_file():
+            raise LedgerError(f"no code for strategy {strategy_id}")
+        return f.read_text()
+
+    # ----- holdout releases -----
+
+    def _holdout_file(self, checksum: str) -> Path:
+        if not isinstance(checksum, str) or not re.fullmatch(r"[0-9a-f]{64}", checksum):
+            raise LedgerError("a holdout release is keyed by a strategy's SHA-256 checksum")
+        return self.path / "holdouts" / f"{checksum}.json"
+
+    def holdout_release(self, checksum: str) -> dict | None:
+        """The recorded holdout release for this checksum, or None."""
+        f = self._holdout_file(checksum)
+        return json.loads(f.read_text()) if f.is_file() else None
+
+    def holdout_releases(self) -> list[dict]:
+        d = self.path / "holdouts"
+        return [json.loads(f.read_text()) for f in sorted(d.glob("*.json"))] if d.is_dir() else []
+
+    def record_holdout_release(self, release: dict) -> dict:
+        """Record that the holdout of the strategy with `release["checksum"]` is being released,
+        and commit, before any holdout bar is loaded. Once this returns, the holdout counts as
+        used whatever happens next. Raises HoldoutUsed, writing nothing, if a release is
+        already recorded for that checksum, under whatever strategy id."""
+        f = self._holdout_file(release.get("checksum"))
+        with self._writing(f"holdout released: {release.get('strategy_id')} ({release['checksum'][:12]})"):
+            if f.is_file():
+                raise HoldoutUsed(release["checksum"], json.loads(f.read_text()))
+            f.parent.mkdir(exist_ok=True)
+            release = dict(release, time=now_utc())
+            f.write_text(_dump(release))
+        return release
+
+    # ----- evaluations -----
+
+    def write_evaluation(self, record: dict) -> dict:
+        with self._writing(f"evaluation of {record.get('strategy_id')}: {record.get('verdict')}"):
+            base = self.path / "evaluations"
+            base.mkdir(exist_ok=True)
+            number = 1 + max([int(p.stem.split("-")[1]) for p in base.glob("ev-*.json")] or [0])
+            record = dict(record, evaluation_id=f"ev-{number:04d}", recorded=now_utc())
+            (base / f"{record['evaluation_id']}.json").write_text(_dump(record))
+            self._write_index()
+        return record
+
+    def evaluations(self, strategy_id: str | None = None) -> list[dict]:
+        d = self.path / "evaluations"
+        found = [json.loads(f.read_text()) for f in sorted(d.glob("ev-*.json"))] if d.is_dir() else []
+        return found if strategy_id is None else [e for e in found if e.get("strategy_id") == strategy_id]
+
+    def read_evaluation(self, evaluation_id: str) -> dict:
+        f = self.path / "evaluations" / f"{_check_id(evaluation_id)}.json"
+        if not f.is_file():
+            raise LedgerError(f"no such evaluation: {evaluation_id}")
+        return json.loads(f.read_text())
 
     # ----- declines -----
 

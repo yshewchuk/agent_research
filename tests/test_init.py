@@ -18,7 +18,7 @@ def test_init_research_layout(tmp_path):
     assert not (p / "secrets").exists()
     assert (p / ".env").is_file() and mode(p / ".env") == 0o600
     assert mode(p) == 0o700
-    for f in ("universe", "costs", "constraints", "data", "storage", "budgets"):
+    for f in ("universe", "costs", "constraints", "data", "storage", "budgets", "evaluation"):
         assert (p / "config" / f"{f}.yaml").is_file()
     assert (p / "ledger" / ".git").is_dir()
     assert subprocess.run(["git", "-C", str(p / "ledger"), "rev-parse", "--git-dir"], capture_output=True).returncode == 0

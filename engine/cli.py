@@ -20,6 +20,7 @@ from .cache import Cache, CacheLimitExceeded
 from .calibration import build_calibration_store
 from .config import ENV_VAR, ConfigError, Instance, resolve_instance
 from .curated import build_curated, load_index, read_dataset
+from .evaluation import EvaluationError, calibrate_evaluator, calibration_text, evaluate_strategy
 from .ingest.funds import ingest_funds
 from .ingest.market_days import ingest_market_days
 from .ingest.massive import MassiveClient, MassiveError
@@ -159,6 +160,22 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--json", dest="json_text", metavar="TEXT", help="the tool's input as a JSON object")
     g.add_argument("--input", metavar="FILE", help="file holding the tool's input as a JSON object ('-' for standard input)")
     p.set_defaults(func=cmd_tool)
+
+    p = sub.add_parser("evaluate", help="evaluate a submitted strategy from the ledger and record the result")
+    _add_instance(p)
+    p.add_argument("--strategy", required=True, metavar="ID", help="the strategy's id, such as str-0001")
+    p.add_argument("--no-holdout", action="store_true",
+                   help="run gates 1 to 5 and report, without releasing the holdout")
+    p.set_defaults(func=cmd_evaluate)
+
+    p = sub.add_parser("calibrate-evaluator",
+                       help="run the evaluator's calibration set on a store's development data; writes a report")
+    _add_instance(p)
+    p.add_argument("--store", required=True, choices=sorted(STORE_ROOTS))
+    p.add_argument("--n", type=int, default=200, help="random strategies (default: 200)")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--workers", type=int, default=None, help="processes (default: one per processor)")
+    p.set_defaults(func=cmd_calibrate_evaluator)
 
     add_agent_parsers(sub, _add_instance)      # tool-server, agent run, agent score, agent trial
     return ap
@@ -315,6 +332,24 @@ def cmd_run_list(args) -> int:
     return 0
 
 
+def cmd_evaluate(args) -> int:
+    inst = resolve_instance(args.instance)
+    record = evaluate_strategy(inst, args.strategy, release=not args.no_holdout)
+    print(open(record["report_path"]).read(), end="")
+    print(f"Recorded as {record['evaluation_id']} in the ledger; report: {record['report_path']}")
+    return 0
+
+
+def cmd_calibrate_evaluator(args) -> int:
+    if args.n < 1 or (args.workers is not None and args.workers < 1):
+        raise ValueError("--n and --workers must be at least 1")
+    inst = resolve_instance(args.instance)
+    report = calibrate_evaluator(inst, args.store, n=args.n, seed=args.seed, workers=args.workers)
+    print(calibration_text(report), end="")
+    print("Reports: " + ", ".join(report["report_paths"]))
+    return 0
+
+
 def read_tool_input(args):
     """The tool's input from --json, --input FILE or standard input, parsed. Anything that keeps
     it from being read is a ToolError: one line on stderr and exit status 2, never a traceback."""
@@ -352,7 +387,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return int(args.func(args) or 0)
     except (ConfigError, InitError, RepoCheckError, StorageError, MassiveError, CacheLimitExceeded, RunnerError,
-            RunError, LedgerError, ToolError, SetupError, AgentError, ValueError) as e:
+            RunError, LedgerError, ToolError, SetupError, AgentError, EvaluationError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
 

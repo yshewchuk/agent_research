@@ -60,6 +60,17 @@ class HoldoutAlreadyReleased(RuntimeError):
     pass
 
 
+class HoldoutRejected(Exception):
+    """Raised by a release function once the holdout counts as released, when what it released
+    shows the strategy cannot be run on it as it was developed (a signal whose values on the
+    development bars changed with later data). `evaluate` rejects at the holdout gate with
+    `check` (made with the same fields as any other check) as its failed check."""
+
+    def __init__(self, check: dict):
+        super().__init__(check.get("rule"))
+        self.check = check
+
+
 def release_once(load: Callable[[], Inputs]) -> Callable[[], Inputs]:
     """Wrap a holdout loader so a second call fails. The wiring layer also marks the ledger."""
     used = False
@@ -215,6 +226,28 @@ class _Run:
         return edge, edge.numbers()
 
 
+# Breaches of what the account permits. A neighbour that stops on one of these is a value the
+# account does not allow; the other breaches (a malformed decision, an unknown fund, a weight
+# that is not a finite number) are failures of the strategy and count against it.
+ACCOUNT_RULES = ("tradeable", "long_only", "no_margin", "max_orders_per_week")
+
+
+def _nearby_edge(r: _Run, params: Params) -> tuple[Edge | None, dict, bool]:
+    """(edge, numbers, permitted) for one neighbour. Only the strategy's own run can be not
+    permitted; a failure of the benchmark or of the edge counts like any other failure."""
+    try:
+        run = r.run(params)
+    except RuleBreach as exc:
+        return None, _error(exc), exc.rule not in ACCOUNT_RULES
+    except Exception as exc:
+        return None, _error(exc), True
+    try:
+        edge = r.edge_of(run)
+    except Exception as exc:
+        return None, _error(exc), True
+    return edge, edge.numbers(), True
+
+
 def _account_fit(r: _Run) -> dict:
     try:
         result = check_constraints(r.development, r.source(), r.constraints, starting_cash=r.starting_cash)
@@ -322,18 +355,27 @@ def _stress(r: _Run) -> dict:
 
     rows = []
     for name, value, steps in _neighbours(r.subject.declared, st["nearby_steps"]):
-        edge, numbers = r.try_edge(params={**r.subject.declared, name: value})
+        edge, numbers, permitted = _nearby_edge(r, {**r.subject.declared, name: value})
         # A value reached by a step that requires a positive edge requires it, whatever else reaches it.
         rows.append({"parameter": name, "value": value, "steps": steps,
                      "positive_required": any(abs(step) in st["nearby_positive_steps"] for step in steps),
-                     **numbers})
-    annual = [row["annual_edge"] if row.get("annual_edge") is not None else -math.inf for row in rows]
-    required = [a for a, row in zip(annual, rows) if row["positive_required"]]
+                     "permitted": permitted, **numbers})
+    # A value the account does not allow is not a neighbour: it is left out of both rules. A
+    # parameter whose every neighbour is left out fails, so that a strategy cannot escape the check
+    # by breaching the account rules wherever its parameters move.
+    kept = [row for row in rows if row["permitted"]]
+    annual = [row["annual_edge"] if row.get("annual_edge") is not None else -math.inf for row in kept]
+    required = [a for a, row in zip(annual, kept) if row["positive_required"]]
     median = float(np.median(annual)) if annual else None
-    ok = not rows or (all(a > 0 for a in required) and median >= st["nearby_median_share"] * base.annual_mean)
-    checks.append(_check("nearby_parameters", ok, "edge positive at every neighbour "
-                         f"{'/'.join(f'±{s:.0%}' for s in st['nearby_positive_steps'])} and median neighbour edge "
-                         f"at least {st['nearby_median_share']:g} of the base edge", neighbours=rows,
+    unchecked = sorted({row["parameter"] for row in rows} - {row["parameter"] for row in kept})
+    ok = not rows or (not unchecked and all(a > 0 for a in required)
+                      and median >= st["nearby_median_share"] * base.annual_mean)
+    checks.append(_check("nearby_parameters", ok, "edge positive at every permitted neighbour "
+                         f"{'/'.join(f'±{s:.0%}' for s in st['nearby_positive_steps'])}, median permitted neighbour "
+                         f"edge at least {st['nearby_median_share']:g} of the base edge, and every parameter with "
+                         "neighbours has at least one the account permits", neighbours=rows,
+                         tried=len(rows), not_permitted=len(rows) - len(kept),
+                         parameters_without_permitted_neighbour=unchecked,
                          median_annual_edge=median if median is None or math.isfinite(median) else None,
                          base_annual_edge=base.annual_mean))
 
@@ -421,7 +463,9 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
     `development` must end at the development cap; use cut_inputs. `holdout_bars` is the
     length of the holdout that release_holdout would add; the evidence check needs it before
     the holdout is touched. release_holdout returns the full inputs, development bars first.
-    It is called at most once, and only when gates 1 to 5 have passed.
+    It is called at most once, and only when gates 1 to 5 have passed. If it raises
+    HoldoutRejected, the strategy is rejected at the holdout gate with that check, and the
+    holdout counts as released.
     """
     s = resolve_settings(settings)
     if type(holdout_bars) is not int or holdout_bars < 2:
@@ -453,7 +497,12 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
                       "numbers": {"note": "gates 1 to 5 passed; no holdout release was given, so the holdout "
                                           "was not run"}})
         return finish(NOT_RELEASED)
-    full = release_holdout()
+    try:
+        full = release_holdout()
+    except HoldoutRejected as exc:
+        gate = _gate("holdout", [_check(exc.check["name"], False, exc.check["rule"], **exc.check.get("numbers", {}))])
+        gates.append(gate)
+        return finish(REJECTED, failed(gate), released=True)
     if not _extends(full, development) or len(full.market) - len(development.market) != holdout_bars:
         raise ValueError("the released inputs must be the development inputs followed by holdout_bars more bars")
     gate = _holdout(r, full)

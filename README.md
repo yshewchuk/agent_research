@@ -165,6 +165,18 @@ A call that fails or is rejected after its code has run on the data counts one t
 
 The outcome kinds are `forward_return`, `forward_relative_return`, `forward_volatility` and `forward_volume`, each for a horizon of 1 to 20 bars. The same functions are available in Python as `engine.tools.call_tool(instance, run_id, name, input)`.
 
+## Evaluating a strategy
+
+The owner evaluates a submitted strategy from the ledger; no agent can:
+
+```sh
+uv run research evaluate --strategy str-0001 --no-holdout   # gates 1 to 5 only, nothing released
+uv run research evaluate --strategy str-0001                # and the holdout, once, if gates 1 to 5 pass
+uv run research calibrate-evaluator --store disguised --n 200
+```
+
+The thresholds and `holdout_last_day` come from `config/evaluation.yaml`. The holdout release is committed to the ledger before any holdout bar is loaded, and a strategy whose holdout was released cannot be evaluated again. Each evaluation is recorded as `evaluations/ev-NNNN.json` in the ledger with a text report under `reports/evaluations/`; `search_ledger` shows a developer only the verdicts and failure categories. [docs/evaluation.md](docs/evaluation.md) has the details.
+
 ## Running an agent
 
 An agent is a language model that works through one run's tools and has nothing else: no files, no shell, no web. There are two roles. The signal finder (`--role finder`) looks for signals and registers them. The strategy developer (`--role developer`) works from registered signals: it backtests strategies whose code runs in the sandbox one bar at a time, and either submits a strategy spec or declines. Running each alone shows whether it finds what is in the data and whether it keeps from recording what is not.

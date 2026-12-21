@@ -1,0 +1,629 @@
+"""The evaluator's trusted side: a submitted strategy evaluated from the ledger, and the
+evaluator calibrated on an instance's own data. Run by the owner (`research evaluate`,
+`research calibrate-evaluator`); no agent tool reaches it.
+
+Evaluating a strategy (`evaluate_strategy`):
+
+1. The frozen spec and its code are read from the ledger and the checksum over code,
+   parameters and signals is recomputed. Any mismatch stops the evaluation before anything runs.
+   So does a holdout release already recorded for that checksum.
+2. The development inputs are the store's bars up to the spec's seen-through day, built with
+   the instance's simulator settings by the same code as the developer's backtest
+   (`engine.tools.strategies.build_account`). Nothing after that day is read.
+3. The strategy runs in the sandbox, one bar at a time. Its registered signals are recomputed
+   from their stored code on exactly the bars of the market it is run on.
+4. The holdout's length is counted from the store's calendar (day numbers for a disguised
+   store, the market-days calendar for the real one) without loading any prices.
+5. `engine.gates.evaluate` runs gates 1 to 5. Only if they all pass does it call the release
+   function, which exists only inside this evaluation: it first commits a holdout record keyed
+   by the spec's checksum to the ledger (refused if one exists), and only then loads the bars
+   up to the holdout's last day. If the process dies after that commit, the holdout still
+   counts as used. The signals are then recomputed on the longer history; if their values on
+   the development bars change, the signal used later data and the strategy is rejected
+   (failure category `signal_used_later_data`), with the holdout counted as used.
+6. The result goes to `evaluations/ev-NNNN.json` in the ledger and a readable report under the
+   instance's reports/evaluations/. A developer sees only the verdict and failure category.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import secrets
+import shutil
+import time
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+
+import numpy as np
+import pandas as pd
+import yaml
+
+from .cache import Cache
+from .config import ConfigError, Instance
+from .gates import (HoldoutRejected, Subject, evaluate, render, resolve_settings)
+from .gates.calibration import run_calibration
+from .ingest.market_days import MANIFEST_KEY as MARKET_DAYS_KEY
+from .ledger import Ledger, LedgerError
+from .lookahead import same_values
+from .runner import JobData, Runner, runner_for
+from .runs import measured_with, store_cap
+from .sim.declared import DeclarationError, read_declarations
+from .sim.decisions import close_source
+from .sim.sandboxed import sandbox_factory
+from .simconfig import simulator_settings
+from .storage import Storage, open_storage
+from .tools.common import no_later
+from .tools.strategies import build_account, code_checksum
+from .tools.universe import names_in_store
+from .util import parse_date
+from .workingcopy import DEFAULT_DATASETS, STORE_ROOTS, build_working_copy, parse_cap
+
+EVALUATION_FILE = "evaluation.yaml"
+SIGNAL_CHANGED = "signal_used_later_data"      # the failure category of a signal that read later data
+ERROR = "error"                                # the verdict recorded when an evaluation fails after its release
+
+
+class EvaluationError(Exception):
+    """The evaluation was refused or could not be prepared; nothing was released."""
+
+
+# ---------- settings ----------
+
+def evaluation_config(inst: Instance) -> tuple[dict, object, bytes]:
+    """(the thresholds in force, holdout_last_day or None, the file's bytes) from the
+    instance's config/evaluation.yaml. The file is required: the thresholds are frozen there."""
+    f = inst.config_dir / EVALUATION_FILE
+    if not f.is_file():
+        raise ConfigError(f"{f} is missing: the evaluator reads its thresholds and holdout_last_day from it. Copy "
+                          "templates/config/evaluation.yaml from the repository to that path and review it")
+    raw = f.read_bytes()
+    try:
+        given = yaml.safe_load(raw)
+    except yaml.YAMLError as e:
+        raise ConfigError(f"{f} is not valid YAML: {' '.join(str(e).split())[:200]}") from None
+    if given is None:
+        given = {}                                   # an empty file: the defaults
+    if not isinstance(given, dict):
+        raise ConfigError(f"{f} must hold settings as `name: value` lines")
+    given = dict(given)
+    last = given.pop("holdout_last_day", None)
+    try:
+        settings = resolve_settings(given)
+    except ValueError as e:
+        raise ConfigError(f"{f}: {e}") from None
+    return settings, last, raw
+
+
+# ---------- data ----------
+
+@dataclass
+class _Loaded:
+    """A store's tables up to a cap, read once into memory (the working copy is deleted)."""
+    tables: dict[str, pd.DataFrame]
+    data: JobData
+    index_sha256: str | None
+
+    def table(self, dataset: str) -> pd.DataFrame:
+        return self.tables[dataset]
+
+    @property
+    def market(self):
+        return self.data.market()
+
+
+def _store_kind(store: str) -> str:
+    return "real" if store == "curated" else "disguised"
+
+
+def _load(inst: Instance, storage: Storage, store: str, cap, symbols: list[str] | None = None) -> _Loaded:
+    """Bars, splits and dividends known by `cap`, built the way a run's working copy is (the real
+    store limited to the instance's universe). With `symbols`, only those symbols are kept, so a
+    longer history has exactly the funds of the shorter one."""
+    tickers = inst.all_tickers if store == "curated" else None
+    wc = build_working_copy(storage, Cache(inst), parse_cap(cap), store, DEFAULT_DATASETS, tickers)
+    try:
+        tables = {ds: wc.table(ds) for ds in DEFAULT_DATASETS}
+    finally:
+        Cache.remove(wc.path)
+    if symbols is not None:
+        tables = {ds: t[t["ticker"].isin(symbols)].reset_index(drop=True) for ds, t in tables.items()}
+    if len(tables["bars_daily"]) == 0:
+        raise EvaluationError(f"the {store} store holds no bars up to {cap}")
+    data = JobData.from_frames(tables["bars_daily"], tables["splits"], tables["dividends"], _store_kind(store))
+    return _Loaded(tables, data, wc.index_sha256)
+
+
+def _account(inst: Instance, store: str, loaded: _Loaded, sim: dict):
+    names = names_in_store(inst, store, loaded.market.symbols)
+    try:
+        return build_account(sim, names, loaded.table, loaded.market, _store_kind(store))
+    except RuntimeError as e:
+        raise EvaluationError(str(e)) from None
+
+
+def holdout_span(inst: Instance, storage: Storage, store: str, seen_through, last_setting, dev_market) -> tuple:
+    """(the holdout's last day, its number of bars): the bars from the day after seen-through to
+    the last day, which is `last_setting` or else the store's last day. Read from the store's
+    calendar, never from its prices: day numbers for a disguised or noise store (one per
+    trading day), the market-days calendar of the raw zone for the real store. The calendar must
+    match the development bars exactly, or the count is not trusted."""
+    keys = dev_market.keys
+    if store == "curated":
+        seen = parse_date(seen_through)
+        if last_setting is None:
+            index = json.loads(storage.get(f"{STORE_ROOTS[store]}/index.json"))
+            ends = [e["date_max"] for e in index["files"] if e["dataset"] == "bars_daily"]
+            if not ends:
+                raise EvaluationError("the real store's index lists no bars")
+            last = parse_date(max(ends))
+        else:
+            try:
+                last = parse_date(last_setting)
+            except (TypeError, ValueError):
+                raise ConfigError("holdout_last_day in config/evaluation.yaml must be a date (YYYY-MM-DD) for the "
+                                  "real store") from None
+        if not storage.exists(MARKET_DAYS_KEY):
+            raise EvaluationError("the holdout's length is counted from the market-days calendar, and the lake has "
+                                  "none; run `research ingest market-days` first")
+        days = json.loads(storage.get(MARKET_DAYS_KEY)).get("days", {})
+        calendar = sorted(date.fromisoformat(d) for d, v in days.items() if (v or {}).get("status") == "ok")
+        dev_days = [date(1970, 1, 1) + timedelta(days=int(k)) for k in keys]
+        if [d for d in calendar if dev_days[0] <= d <= seen] != dev_days:
+            raise EvaluationError("the market-days calendar does not match the development bars day for day, so it "
+                                  "cannot be trusted to count the holdout; complete the market-days download")
+        if not calendar or calendar[-1] < last:
+            raise EvaluationError(f"the market-days calendar does not reach the holdout's last day {last}")
+        if last <= seen:
+            raise EvaluationError(f"the holdout's last day {last} is not after the seen-through day {seen}")
+        return last.isoformat(), sum(1 for d in calendar if seen < d <= last)
+    meta = json.loads(storage.get(f"{STORE_ROOTS[store]}/store.json"))
+    seen, final = int(seen_through), int(meta["last_day"])
+    last = final if last_setting is None else last_setting
+    if isinstance(last, bool) or not isinstance(last, int):
+        raise ConfigError(f"holdout_last_day in config/evaluation.yaml must be a day number for the {store} store")
+    if not seen < last <= final:
+        raise EvaluationError(f"the holdout's last day must lie after the seen-through day {seen} and at or before "
+                              f"the store's last day {final}, not {last}")
+    if int(keys[-1]) != seen or not np.array_equal(keys, np.arange(int(keys[0]), seen + 1)):
+        raise EvaluationError(f"the {store} store's day numbers are not one per bar up to the seen-through day, so "
+                              "the holdout cannot be counted from them")
+    return last, last - seen
+
+
+# ---------- the strategy ----------
+
+def checked_spec(ledger: Ledger, strategy_id: str) -> tuple[dict, str]:
+    """The frozen spec and its code, after checking the checksum over code, parameters and
+    signals, the code's hash and its declarations. Raises EvaluationError on any mismatch."""
+    try:
+        spec = ledger.read_strategy(strategy_id)
+        code = ledger.read_strategy_code(strategy_id)
+    except LedgerError as e:
+        raise EvaluationError(str(e)) from None
+    problems = []
+    params, signals = spec.get("params"), spec.get("signals")
+    if not isinstance(params, dict) or not isinstance(signals, list):
+        raise EvaluationError(f"{strategy_id}'s spec holds no parameters or signals list")
+    try:
+        if code_checksum(code, params, signals) != spec.get("checksum"):
+            problems.append("the checksum does not match the stored code, parameters and signals")
+    except (TypeError, ValueError):
+        problems.append("the parameters cannot be checksummed")
+    if hashlib.sha256(code.encode("utf-8")).hexdigest() != spec.get("code_sha256"):
+        problems.append("the stored code does not match the spec's code hash")
+    try:
+        declared, ids = read_declarations(code)
+        if declared != params or ids != signals:
+            problems.append("the code's declarations differ from the spec's parameters or signals")
+    except DeclarationError as e:
+        problems.append(f"the code's declarations cannot be read: {e}")
+    # every field of the spec (the trial counts and ancestry too, which the checksum does not
+    # cover) and the code must be exactly as committed when the strategy was frozen
+    for name in ("spec.json", "code.py"):
+        frozen = ledger.first_committed(f"strategies/{strategy_id}/{name}")
+        current = (ledger.path / "strategies" / strategy_id / name).read_text()
+        if frozen != current:
+            problems.append(f"{name} differs from the version committed when the strategy was frozen"
+                            if frozen is not None else f"{name} was never committed to the ledger")
+    if problems:
+        raise EvaluationError(f"{strategy_id} fails its integrity check and was not evaluated: " + "; ".join(problems))
+    return spec, code
+
+
+def _signal_codes(ledger: Ledger, spec: dict) -> dict[str, str]:
+    codes = {}
+    for sid in spec["signals"]:
+        try:
+            card = ledger.read_signal(sid)
+        except LedgerError as e:
+            raise EvaluationError(str(e)) from None
+        if card.get("store") != spec.get("store") or not no_later(card.get("seen_through"), spec.get("seen_through")):
+            raise EvaluationError(f"{sid} was not registered on the strategy's own store and data")
+        code = ledger.read_code(card["code_sha256"])
+        if hashlib.sha256(code.encode("utf-8")).hexdigest() != card["code_sha256"]:
+            raise EvaluationError(f"{sid}'s stored code does not match its hash; it was not run")
+        codes[sid] = code
+    return codes
+
+
+def _signal_values(runner: Runner, codes: dict[str, str], data: JobData, tag: str) -> dict[str, np.ndarray]:
+    """Each signal recomputed from its stored code on exactly these bars. Raises ValueError
+    naming a signal that does not run."""
+    out = {}
+    for sid, code in codes.items():
+        result = runner.run("signal", code, data, tag=tag)
+        if not result.ok:
+            raise ValueError(f"{sid} could not be recomputed: {(result.error or {}).get('message', '')}"[:300])
+        out[sid] = np.asarray(result.arrays["signal"], dtype=np.float64)
+    return out
+
+
+def trials_behind(ledger: Ledger, spec: dict) -> dict:
+    """The developer run's trial count at submission plus the trials behind each signal used.
+
+    The run's count is taken from the trial log, as the sum over the trials the spec descends
+    from (every trial of the run up to its submission), and from the spec; the larger is used,
+    since the spec's own figure is not covered by its checksum."""
+    stated = int(((spec.get("trials") or {}).get("run") or {}).get("trials") or 0)
+    ancestry = set(spec.get("ancestry") or [])
+    logged = sum(int(t.get("trials", 0)) for t in ledger.trials(spec["run"]) if t.get("id") in ancestry) \
+        if spec.get("run") else 0
+    run = max(stated, logged)
+    signals = {}
+    for sid in spec["signals"]:
+        behind = ledger.trials_behind_signal(sid)
+        if behind["missing"]:
+            raise EvaluationError(f"{sid}'s ancestry names trials the ledger does not hold ({len(behind['missing'])}); "
+                                  "its trial count cannot be trusted")
+        signals[sid] = behind["trials"]
+    return {"run": run, "run_stated": stated, "run_logged": logged, "signals": signals,
+            "total": max(1, run + sum(signals.values()))}
+
+
+def prior_holdout_runs(ledger: Ledger, spec: dict) -> int:
+    """Holdout releases already recorded for other strategies that share a signal with this one."""
+    mine = set(spec["signals"])
+    return sum(1 for r in ledger.holdout_releases()
+               if r.get("checksum") != spec["checksum"] and mine & set(r.get("signals") or []))
+
+
+class _ClosingSource:
+    """A sandboxed source that stops its child once it has answered for the market's last bar,
+    since the gates run each simulation to the end and never close a source themselves."""
+
+    def __init__(self, source, last_bar: int):
+        self.source, self.last_bar = source, last_bar
+
+    def decide(self, bar, holdings):
+        decision = self.source.decide(bar, holdings)
+        if bar == self.last_bar:
+            self.source.close()
+        return decision
+
+    def close(self) -> None:
+        self.source.close()
+
+
+class _Sources:
+    """make_source for the gates: a sandboxed source on one of the markets this evaluation
+    prepared (development, then the released history), with the signals of that market."""
+
+    def __init__(self, runner: Runner, code: str, tag: str):
+        self.runner, self.code, self.tag = runner, code, tag
+        self.factories: list = []
+        self.made: list = []
+
+    def prepare(self, market, signals: dict[str, np.ndarray]) -> None:
+        make, _ = sandbox_factory(self.runner, self.code, market, signals, tag=self.tag)
+        self.factories.append((market, make))
+
+    def __call__(self, params, market):
+        for prepared, make in self.factories:
+            if prepared is market:
+                source = _ClosingSource(make(dict(params)), len(market) - 1)
+                self.made.append(source)
+                return source
+        raise ValueError("the strategy was asked to run on a market this evaluation did not prepare")
+
+    def close(self) -> None:
+        for source in self.made:
+            close_source(source)
+        self.made.clear()
+
+
+# ---------- evaluating ----------
+
+def _failure_category(failure: dict | None) -> str | None:
+    if not failure:
+        return None
+    if failure["gate"] == "holdout" and "signals_unchanged" in failure["checks"]:
+        return SIGNAL_CHANGED
+    return failure["gate"]
+
+
+def _remove_jobs(runner: Runner, tag: str) -> None:
+    jobs = runner.config.jobs_dir
+    if jobs.is_dir():
+        for left in jobs.glob(f"job-{tag}-*"):
+            shutil.rmtree(left, ignore_errors=True)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True, storage: Storage | None = None,
+                      runner: Runner | None = None) -> dict:
+    """Evaluate a submitted strategy and record the result. Returns the evaluation record
+    (with `report_path`). With release=False, gates 1 to 5 run and nothing is released.
+
+    Raises EvaluationError, writing nothing, when the spec fails its integrity check, its
+    holdout was released before, or the evaluation cannot be prepared."""
+    started, clock = _now(), time.perf_counter()
+    ledger = Ledger(inst.ledger_dir)
+    # a release recorded under the checksum the spec states refuses at once, before any check
+    def refuse(earlier: dict, checksum: str):
+        raise EvaluationError(f"the holdout of {strategy_id} (checksum {checksum[:12]}...) was released already, "
+                              f"for {earlier.get('strategy_id')} at {earlier.get('time')}; a strategy whose holdout "
+                              "was released cannot be evaluated again")
+
+    try:
+        stated = ledger.read_strategy(strategy_id).get("checksum")
+        earlier = ledger.holdout_release(stated)
+    except LedgerError:
+        earlier = None
+    if earlier is not None:
+        refuse(earlier, stated)
+    spec, code = checked_spec(ledger, strategy_id)
+    checksum = spec["checksum"]
+    earlier = ledger.holdout_release(checksum)
+    if earlier is not None:
+        refuse(earlier, checksum)
+    settings, last_setting, raw = evaluation_config(inst)
+    store, seen_through = spec["store"], spec["seen_through"]
+    if store not in STORE_ROOTS:
+        raise EvaluationError(f"{strategy_id} names an unknown store {store!r}")
+    storage = storage or open_storage(inst)
+    runner = runner or runner_for(inst)
+    sim = simulator_settings(inst)
+    frozen = measured_with(inst)
+    frozen["config_sha256"]["evaluation"] = hashlib.sha256(raw).hexdigest()
+    frozen["simulator"] = sim
+    codes = _signal_codes(ledger, spec)
+    trials = trials_behind(ledger, spec)
+    prior = prior_holdout_runs(ledger, spec)
+
+    dev = _load(inst, storage, store, seen_through)
+    frozen["store_index_sha256"] = dev.index_sha256
+    development, local = _account(inst, store, dev, sim)
+    n_dev = len(development.market)
+    last_day, holdout_bars = holdout_span(inst, storage, store, seen_through, last_setting, development.market)
+    if holdout_bars < 2:
+        raise EvaluationError(f"the holdout after {seen_through} has {holdout_bars} bar(s); at least 2 are needed")
+
+    tag = f"evaluate-{strategy_id}-{secrets.token_hex(4)}"     # this evaluation's own jobs, and no other's
+    try:
+        dev_signals = _signal_values(runner, codes, dev.data, tag)
+    except ValueError as e:
+        raise EvaluationError(f"{e}; the strategy cannot be run on its development data") from None
+    sources = _Sources(runner, code, tag)
+    sources.prepare(development.market, dev_signals)
+
+    full_period = (spec.get("development") or {}).get("full_period") or {}
+    total_return, cash = full_period.get("total_return"), (spec.get("simulator") or {}).get("starting_cash")
+    # The backtest reports no final equity. It follows from the total return and the starting cash
+    # the developer's run had: a simulation's first bar earns no interest and fills nothing, so the
+    # first equity is the starting cash. The final-equity comparison therefore checks the starting
+    # cash as well as the total return.
+    final_equity = None
+    if all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in (total_return, cash)):
+        final_equity = float(cash) * (1 + float(total_return))
+    reported = {"total_return": total_return, "orders": full_period.get("orders"), "final_equity": final_equity}
+    subject = Subject(make_source=sources, declared=dict(spec["params"]), code=code, reported=reported,
+                      trials=trials["total"], prior_holdout_runs=prior)
+
+    state: dict = {"released": None, "holdout": None}
+
+    def release_holdout():
+        # Reached only from inside evaluate, after gates 1 to 5 passed, and at most once.
+        if state["released"] is not None:
+            raise RuntimeError("the holdout was released already in this evaluation")
+        state["released"] = ledger.record_holdout_release({
+            "checksum": checksum, "strategy_id": strategy_id, "signals": list(spec["signals"]),
+            "store": store, "seen_through": seen_through, "holdout_last_day": last_day,
+            "holdout_bars": holdout_bars, "prior_holdout_runs": prior})
+        # From here on the holdout counts as used, whatever happens.
+        full = _load(inst, storage, store, last_day, symbols=list(dev.market.symbols))
+        state["holdout"] = {"store_index_sha256": full.index_sha256, "bars_loaded": len(full.market)}
+        inputs, _ = _account(inst, store, full, sim)
+        try:
+            full_signals = _signal_values(runner, codes, full.data, tag)
+        except ValueError as e:
+            raise HoldoutRejected({"name": "signals_recomputed", "rule": "every signal can be recomputed on the "
+                                   "history up to the holdout's last day", "numbers": {"error": str(e)}}) from None
+        changed = {}
+        for sid, values in full_signals.items():
+            same = same_values(dev_signals[sid], values[:n_dev])
+            if not same.all():
+                differing = np.flatnonzero(~same)
+                changed[sid] = {"bars_differing": int(len(differing)),
+                                "first_day_differing": development.market.label(int(differing[0]))}
+        if changed:
+            raise HoldoutRejected({"name": "signals_unchanged", "rule": "each signal's values on the development bars "
+                                   "are the same when it is recomputed on the longer history",
+                                   "numbers": {"changed": changed}})
+        sources.prepare(inputs.market, full_signals)
+        return inputs
+
+    record = {
+        "strategy_id": strategy_id, "checksum": checksum, "title": spec.get("title"), "store": store,
+        "store_kind": spec.get("store_kind"), "seen_through": seen_through, "signals": spec["signals"],
+        "params": spec["params"], "holdout_requested": release,
+        "holdout": {"last_day": last_day, "bars": holdout_bars},
+        "subject": {"trials": trials, "prior_holdout_runs": prior, "reported": reported},
+        "simulator_same_as_submission": spec.get("simulator") == sim, "measured_with": frozen,
+        "started": started,
+    }
+    try:
+        evaluation = evaluate(subject, development, release_holdout=release_holdout if release else None,
+                              settings=settings, constraints=local["constraints"],
+                              starting_cash=local["starting_cash"], holdout_bars=holdout_bars,
+                              benchmark_fund=local["benchmark_fund"])
+    except Exception as exc:
+        if state["released"] is not None:
+            # the holdout is spent: what happened is recorded, then the error goes on
+            record.update(verdict=ERROR, failure_category=ERROR, failure=None, report=None, thresholds=settings,
+                          holdout_released=True, release=state["released"], error=f"{type(exc).__name__}: {exc}"[:500],
+                          finished=_now(), seconds=time.perf_counter() - clock)
+            record["holdout"].update(state["holdout"] or {})
+            _write(inst, ledger, record, None)
+        raise
+    finally:
+        sources.close()
+        _remove_jobs(runner, tag)
+    report = evaluation.as_dict()
+    record.update(verdict=evaluation.verdict, failure_category=_failure_category(evaluation.failure),
+                  failure=evaluation.failure, report=report, thresholds=evaluation.settings,
+                  holdout_released=evaluation.holdout_released, release=state["released"],
+                  finished=_now(), seconds=time.perf_counter() - clock)
+    record["holdout"].update(state["holdout"] or {})
+    return _write(inst, ledger, record, evaluation)
+
+
+def _write(inst: Instance, ledger: Ledger, record: dict, evaluation) -> dict:
+    record = ledger.write_evaluation(record)
+    folder = inst.reports_dir / "evaluations"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{record['evaluation_id']}-{record['strategy_id']}.txt"
+    path.write_text(report_text(record, evaluation))
+    return dict(record, report_path=str(path))
+
+
+def report_text(record: dict, evaluation=None) -> str:
+    """The owner's full report: what was evaluated, on what, and every gate's numbers."""
+    t = record["subject"]["trials"]
+    lines = [
+        f"Evaluation {record.get('evaluation_id')} of {record['strategy_id']}: {record.get('title')}",
+        f"Checksum: {record['checksum']}",
+        f"Store: {record['store']}, seen through {record['seen_through']}; signals: "
+        f"{', '.join(record['signals']) or 'none'}; parameters: {json.dumps(record['params'], sort_keys=True)}",
+        f"Holdout: {record['holdout']['bars']} bars to {record['holdout']['last_day']}"
+        f"{'' if record['holdout_requested'] else ' (not requested: --no-holdout)'}",
+        f"Trials behind it: {t['total']} (developer run {t['run']}, signals "
+        f"{json.dumps(t['signals'], sort_keys=True)}); earlier holdout runs on its signals: "
+        f"{record['subject']['prior_holdout_runs']}",
+        f"Simulator settings the same as at submission: {'yes' if record['simulator_same_as_submission'] else 'NO'}",
+        f"Failure category: {record.get('failure_category') or '-'}",
+        f"Engine commit: {record['measured_with'].get('engine_commit')}"
+        f"{' (modified)' if record['measured_with'].get('engine_modified') else ''}",
+        f"Started {record['started']}, finished {record.get('finished')}, {record.get('seconds', 0):.1f} s",
+        "",
+    ]
+    if record.get("verdict") == ERROR:
+        lines += [f"Verdict: error after the holdout was released: {record.get('error')}",
+                  "The holdout counts as used."]
+    else:
+        lines.append(render(evaluation if evaluation is not None else record["report"]))
+    return "\n".join(lines) + "\n"
+
+
+# ---------- calibration on an instance's own data ----------
+
+def calibrate_evaluator(inst: Instance, store: str, *, n: int = 200, seed: int = 0, workers: int | None = None,
+                        holdout_share: float = 0.2, storage: Storage | None = None) -> dict:
+    """run_calibration on the development part of a store: its bars up to its cap, with the
+    instance's simulator settings and thresholds. The calibration's own holdout is the last
+    `holdout_share` of those development bars, so no bar after the cap is ever read and no
+    strategy's holdout is touched. The known-good strategy runs on its made-up planted market.
+    Writes a JSON and a text report under reports/calibration/ and returns the JSON's content."""
+    if store not in STORE_ROOTS:
+        raise ConfigError(f"store must be one of: {', '.join(STORE_ROOTS)}")
+    if not 0 < holdout_share < 1:
+        raise ValueError("holdout_share must lie between 0 and 1")
+    settings, _last, raw = evaluation_config(inst)
+    storage = storage or open_storage(inst)
+    cap, _ = store_cap(inst, storage, store)
+    sim = simulator_settings(inst)
+    frozen = measured_with(inst)
+    frozen["config_sha256"]["evaluation"] = hashlib.sha256(raw).hexdigest()
+    frozen["simulator"] = sim
+    dev = _load(inst, storage, store, cap)
+    frozen["store_index_sha256"] = dev.index_sha256
+    inputs, local = _account(inst, store, dev, sim)
+    bars = len(inputs.market)
+    inner_cap = bars - int(round(bars * holdout_share))
+    if inner_cap < 2 or bars - inner_cap < 2:
+        raise EvaluationError(f"the store has {bars} development bars, too few to calibrate on")
+    started = _now()
+    result = run_calibration(inputs, inner_cap, n=n, seed=seed, settings=settings, constraints=local["constraints"],
+                             starting_cash=local["starting_cash"], benchmark_fund=local["benchmark_fund"],
+                             holdout_diagnostic=True, workers=workers)
+    report = {
+        "store": store, "store_cap": cap if isinstance(cap, int) else cap.isoformat(), "n": n, "seed": seed,
+        "development_bars": bars, "calibration_cap_bar": inner_cap, "calibration_holdout_bars": bars - inner_cap,
+        "first_day": inputs.market.label(0), "calibration_holdout_first_day": inputs.market.label(inner_cap),
+        "last_day": inputs.market.label(bars - 1), "benchmark_fund": local["benchmark_fund"],
+        "summary": result["summary"], "rows": result["rows"], "seconds": result["seconds"],
+        "thresholds": result["settings"], "measured_with": frozen, "started": started, "finished": _now(),
+    }
+    folder = inst.reports_dir / "calibration"
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    base = folder / f"evaluator-{store}-{stamp}-seed{seed}"
+    base.with_suffix(".json").write_text(json.dumps(report, indent=2, sort_keys=True, allow_nan=False, default=str)
+                                         + "\n")
+    base.with_suffix(".txt").write_text(calibration_text(report))
+    return dict(report, report_paths=[str(base.with_suffix(".json")), str(base.with_suffix(".txt"))])
+
+
+def _share(x) -> str:
+    return "-" if x is None else f"{100 * x:.1f}%"
+
+
+def calibration_text(report: dict) -> str:
+    s = report["summary"]
+    r = s["random"]
+    lines = [
+        f"Evaluator calibration on the {report['store']} store's development data "
+        f"({report['first_day']} to {report['last_day']}, {report['development_bars']} bars)",
+        f"Calibration holdout: the last {report['calibration_holdout_bars']} of those bars, from "
+        f"{report['calibration_holdout_first_day']}; nothing after the store's cap {report['store_cap']} was read.",
+        f"Random strategies: {r['n']}, seed {report['seed']}; {report['seconds']:.0f} s",
+        "",
+        "Share of random strategies stopped at each gate:",
+    ]
+    lines += [f"  {gate}: {_share(share)}" for gate, share in r["stopped_at"].items()]
+    lines += ["", "Share of random strategies by verdict:"]
+    lines += [f"  {verdict}: {_share(share)}" for verdict, share in r["verdicts"].items()]
+    if r["failed_checks"]:
+        lines += ["", "Failed checks (a strategy can fail several): "
+                  + ", ".join(f"{k} {v}" for k, v in sorted(r["failed_checks"].items()))]
+    fp = s["false_pass"]
+    lines += ["", "Measured rates next to their targets (95% Wilson interval):"]
+
+    def rate(name, item):
+        low, high = item["interval_95"]
+        target = "none" if item["target_at_most"] is None else _share(item["target_at_most"])
+        lines.append(f"  {name}: {item['count']} of {item['n']} ({_share(item['share'])}), interval "
+                     f"{_share(low)} to {_share(high)}; target at most {target}"
+                     + ("" if item["consistent"] is None else f"; consistent: {'yes' if item['consistent'] else 'NO'}"))
+
+    rate("reaching the holdout", fp["reach_holdout"])
+    rate("passing overall", fp["pass_overall"])
+    for name, item in fp["diagnostics"].items():
+        rate(name.replace("_", " "), item)
+    lines += ["", "Planted flaws:"]
+    for name, f in s["flaws"].items():
+        lines.append(f"  {name}: {f['verdict']} at {f['stopped_at']} (expected {f['expected_gate']}); caught where "
+                     f"expected: {'yes' if f['caught_where_expected'] else 'NO'}")
+    kg = s["known_good"]
+    if kg:
+        lines += ["", f"Known-good strategy (made-up planted market): {kg['verdict']}"
+                      f"{'' if kg['stopped_at'] is None else ' at ' + kg['stopped_at']}, development t "
+                      f"{kg['development_t']}, evidence share {kg['evidence_share']}"]
+    return "\n".join(lines) + "\n"
+
+
+__all__ = ["EvaluationError", "SIGNAL_CHANGED", "calibrate_evaluator", "checked_spec", "evaluate_strategy",
+           "evaluation_config", "holdout_span", "prior_holdout_runs", "report_text", "trials_behind"]

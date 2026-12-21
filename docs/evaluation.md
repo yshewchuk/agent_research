@@ -39,6 +39,63 @@ report = evaluation.as_dict()      # plain data: every gate's numbers, the thres
 - `constraints` is the mapping from `constraints.yaml`. `benchmark_fund` is the fund the
   four standard comparisons use; it defaults to the first tradeable fund.
 
+## From the ledger: `research evaluate` and `research calibrate-evaluator`
+
+`engine/evaluation.py` is the trusted side that joins the gates to the ledger. It is run by
+the owner; no agent tool reaches it.
+
+```
+research evaluate --strategy str-0001 [--no-holdout]
+research calibrate-evaluator --store disguised [--n 200] [--seed S] [--workers W]
+```
+
+`evaluate --strategy` does, in this order:
+
+1. Reads `strategies/<id>/spec.json` and `code.py`, recomputes the checksum over code,
+   parameters and signals, the code's hash and its declarations. Any mismatch stops it before
+   anything runs. So does a holdout release already recorded for that checksum.
+2. Builds the development inputs from the store's bars up to the spec's seen-through day with
+   the instance's simulator settings, by the code the developer's backtest uses
+   (`engine.tools.strategies.build_account`, fund names translated for a disguised store).
+3. Runs the strategy text in the sandbox, one bar at a time, with each registered signal it
+   declares recomputed from the signal's stored code on exactly the bars of that market.
+   `reported` is the spec's backtest result (final equity follows from its total return and
+   the starting cash), `trials` the developer run's trials at submission (from the trial log,
+   or the spec's figure if larger) plus the trials behind each signal, `prior_holdout_runs` the
+   releases already recorded for other strategies that share a signal with it.
+4. Counts the holdout from the store's calendar without loading prices: day numbers for a
+   disguised or noise store, the market-days calendar of the raw zone for the real store (which
+   must match the development bars day for day). The holdout runs to `holdout_last_day` in
+   `config/evaluation.yaml`, or to the store's last day when that is empty.
+5. Runs `evaluate`. Only after gates 1 to 5 pass does it call the release function, which
+   exists only inside this evaluation. That function first commits `holdouts/<checksum>.json`
+   to the ledger (refused if one exists, under whatever strategy id), and only then loads the
+   bars up to the holdout's last day. A crash after that commit leaves the holdout used. The
+   signals are then recomputed on the longer history; if any value on the development bars
+   changes, the signal read later data and the strategy is rejected at the holdout gate with
+   the check `signals_unchanged` and the failure category `signal_used_later_data`.
+6. Writes `evaluations/ev-NNNN.json` to the ledger (strategy id and checksum, verdict, failure
+   category, the full report, the thresholds, `measured_with` as a run records it plus the
+   evaluation file's hash and the simulator settings, whether the holdout was released) and a
+   text report to `reports/evaluations/`. An error after the release is recorded with the
+   verdict `error`, and the holdout stays used.
+
+`--no-holdout` runs gates 1 to 5 and records the result without releasing anything. A strategy
+that stopped before the holdout can be evaluated again as often as wanted; one whose holdout
+was released cannot. Submitting a spec identical to one already frozen (same checksum, store
+and seen-through day) returns the existing strategy instead of a new id.
+
+The developer's `search_ledger` shows, for each strategy, only the verdict and failure
+category of each evaluation. The failure category is the gate the strategy stopped at, or
+`signal_used_later_data`.
+
+`calibrate-evaluator` runs `run_calibration` on the store's development data (its bars up to
+its cap, with the instance's simulator settings and thresholds). The calibration's own holdout
+is the last fifth of those bars, so nothing after the cap is read and no strategy's holdout is
+touched. The known-good strategy runs on its made-up planted market. The report (shares
+stopped at each gate, shares by verdict, measured rates next to their targets, the planted
+flaws) goes to `reports/calibration/` as JSON and text.
+
 ## Definitions
 
 - **Fair benchmark.** A fixed mix at the strategy's average closing weights over the run,
@@ -99,11 +156,21 @@ failure lists all the checks that failed.
      and 20%) up and down, one at a time. Integers are rounded with Python's `round`;
      a value equal to the declared one is skipped, and steps that round to the same value
      share one run, which must be positive if any of those steps requires it (for a
-     lookback of 6, both −20% and −10% give 5). Passes when the edge
-     is positive at every neighbour at `nearby_positive_steps` (±10%) and the median edge
-     over all neighbours is at least `nearby_median_share` (half) of the base edge. A
-     neighbour that fails to run counts as minus infinity. A strategy with no neighbours
-     passes, and the report shows none were tried.
+     lookback of 6, both −20% and −10% give 5). A neighbour whose run stops on a breach of
+     what the account permits (`tradeable`, `long_only`, `no_margin`,
+     `max_orders_per_week`) is recorded with its breach, marked `permitted: false` and left
+     out of both rules: a value the account does not allow is not a neighbour of the
+     strategy (a weight of 0.95 moved up 10% asks for more than the account holds). When
+     steps share one run and it breaches, all of them are left out. Passes when the edge is
+     positive at every permitted neighbour at `nearby_positive_steps` (±10%), the median edge
+     over the permitted neighbours is at least `nearby_median_share` (half) of the base edge,
+     and every parameter that has neighbours has at least one the account permits (otherwise
+     a strategy could empty the check by breaching wherever a parameter moves). Any other
+     failure to run (an error in the code, a malformed decision, an unknown fund, a weight
+     that is not a finite number, a time limit) counts as minus infinity. The check reports
+     how many neighbours were `tried`, how many were `not_permitted`, and any
+     `parameters_without_permitted_neighbour`. A strategy with no neighbours passes, and the
+     report shows none were tried.
    - `benchmarks`: `benchmark_report`, the four comparisons after costs. The check passes
      when the edge over the fair benchmark is positive at one times costs.
    - The slow-strategy rules (at most four parameters, the same rule on other markets)
