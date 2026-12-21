@@ -552,6 +552,8 @@ class ToolSession:
 
     def call(self, name: str, args) -> ToolReply:
         if name not in self.tool_names:
+            if self.role == "evaluator":
+                return self._failure("unknown", f"unknown tool, choose from {', '.join(self.tool_names)}")
             return self._failure(name, f"there is no tool {str(name)[:60]!r}; the tools are: {', '.join(self.tool_names)}")
         spending = name in SPENDING_TOOLS
         image = None
@@ -571,7 +573,8 @@ class ToolSession:
                     if spending:
                         with self._lock:
                             self._in_flight -= 1
-            hint = run_together(args, doc.get("status") == "ok")
+            # A hint repeats names from the incoming text, bypassing the evaluator's redaction.
+            hint = None if self.role == "evaluator" else run_together(args, doc.get("status") == "ok")
             if hint:
                 doc["hint"] = hint
             doc = self._for_the_agent(doc)

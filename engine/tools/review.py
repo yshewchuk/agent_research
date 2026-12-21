@@ -171,28 +171,28 @@ def public_reply(ctx, doc):
     """Keep diagnostics from the engine and from submitted code on the trusted side."""
     if doc["status"] == "error":
         doc["error"] = {"type": "EngineError", "message": "The engine could not complete this call.", "line": None}
-    private = set(ctx.inst.all_tickers) - set(ctx.market.symbols) if ctx.store_kind == "disguised" else set()
-    patterns = [r"(?<![\w.])/(?:[\w.-]+/)+[\w.-]*", r"Traceback \(most recent call last\):.*"]
+    # Free text, including code comments, can come from another agent. Do not
+    # echo paths, tracebacks or names from the private mapping through it.
+    patterns = [r"(?<![\w.])(?:~|\.\.?)?/[\w.-]+(?:/[\w.-]*)+",
+                r"(?<![\w.])/(?:root|home|tmp|var|opt|etc|usr|dev|proc|sys)\b",
+                r"Traceback \(most recent call last\):[\s\S]*"]
+    private = set()
+    if ctx.store_kind == "disguised":
+        from .universe import disguise_names
+        names = disguise_names(ctx.inst, ctx.store)
+        private = (set(ctx.inst.all_tickers) | set(names)) - set(names.values())
     if private:
         patterns.append(r"(?<!\w)(?:" + "|".join(map(re.escape, private)) + r")(?!\w)")
     hidden = re.compile("|".join(patterns))
 
-    def clean(value):
+    def clean(value, *, report=False):
         if isinstance(value, str):
             return hidden.sub("[hidden]", value)
         if isinstance(value, dict):
-            return {clean(k): clean(v) for k, v in value.items()}
+            return {clean(k): "[hidden]" if report and k in ("error", "detail") and v
+                    else clean(v, report=report or k == "report") for k, v in value.items()}
         if isinstance(value, list):
-            return [clean(v) for v in value]
+            return [clean(v, report=report) for v in value]
         return value
 
-    def gates(value):
-        if isinstance(value, dict):
-            return {k: "[hidden]" if k in ("error", "detail") and v else gates(v) for k, v in value.items()}
-        if isinstance(value, list):
-            return [gates(v) for v in value]
-        return value
-
-    if doc["tool"] == "evaluate" and doc["status"] == "ok":
-        doc["result"]["report"] = gates(doc["result"]["report"])
     return clean(doc)

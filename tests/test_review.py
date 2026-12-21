@@ -8,7 +8,7 @@ from engine import evaluation
 from engine.agents.toolserver import ToolSession
 from engine.config import ConfigError
 from engine.ledger import Ledger
-from engine.runs import start_run
+from engine.runs import RunContext, start_run
 from engine.storage import open_storage
 from engine.tools import ROLE_TOOLS, ToolError, call_tool
 from engine.tools.strategies import code_checksum
@@ -92,6 +92,14 @@ def test_queue_scope_earlier_verdict_and_submission_fields(inst):
     assert item["trials_behind"]["total"] == 1
     assert not {"development", "report", "measurements", "holdout"} & set(item)
     assert "hidden_backtest" not in json.dumps(item)
+    # Comments and unknown input keys also pass through the reply filter.
+    symbol = inst.all_tickers[0]
+    private = f"{symbol} /tmp/scratch/private.txt"
+    other = submit(ledger, code=CODE + f"# {private}\n")
+    server = ToolSession(inst, start(inst))
+    for reply in (server.call("read_submission", {"strategy_id": other}),
+                  server.call("list_submissions", {private: "str-0001"}), server.call(private, {})):
+        assert symbol not in reply.text() and "/tmp/scratch" not in reply.text()
     for sid in (foreign, future, decided, "str-9999", "../../etc"):
         for tool in ("read_submission", "review_code", "evaluate"):
             args = {"strategy_id": sid}
@@ -108,6 +116,7 @@ def test_review_must_quote_whole_lines_and_reject_stops_before_loading(inst, mon
 
     monkeypatch.setattr(evaluation, "_load", forbidden)
     monkeypatch.setattr(evaluation, "evaluate", forbidden)
+    monkeypatch.setattr(RunContext, "_table", forbidden)
     set_config(inst, "evaluation", agent_may_release_holdout=True)
     run = start(inst)
     ledger = Ledger(inst.ledger_dir)

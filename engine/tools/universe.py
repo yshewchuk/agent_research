@@ -31,11 +31,16 @@ def names_in_store(inst, store: str, store_symbols) -> dict[str, str]:
     symbols = set(store_symbols)
     if store == "curated":
         return {s: s for s in store_symbols}
+    return {real: name for real, name in disguise_names(inst, store).items() if name in symbols}
+
+
+def disguise_names(inst, store: str) -> dict[str, str]:
+    """The private mapping alone. Reading it needs no market data."""
     f = inst.secrets_dir / f"{store}_mapping.json"
     if not f.is_file():
         return {}
     funds = json.loads(f.read_text()).get("funds", {})
-    return {real: v["name"] for real, v in funds.items() if isinstance(v, dict) and v.get("name") in symbols}
+    return {real: v["name"] for real, v in funds.items() if isinstance(v, dict) and isinstance(v.get("name"), str)}
 
 
 def tradeable_symbols(ctx: RunContext, tradeable: list[str] | None = None) -> dict[str, bool]:
