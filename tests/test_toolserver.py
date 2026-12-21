@@ -100,6 +100,13 @@ def test_descriptions_are_written_for_every_tool_of_every_role():
         assert set(names) <= set(TOOL_SPECS), role
 
 
+def test_the_statuses_a_card_can_have_are_the_ones_the_agent_is_told_about():
+    from engine.tools.signals import COMPARED_STATUSES
+    for status in (*COMPARED_STATUSES, "duplicate"):
+        assert f"`{status}`" in TOOL_SPECS["register_signal"]["description"], status
+    assert "`not_compared_with`" in TOOL_SPECS["register_signal"]["description"]
+
+
 VALID = {
     "search_ledger": {},
     "chart": {"series": [{"symbol": "AAA"}]},

@@ -399,6 +399,8 @@ def format_scorecard(card: dict) -> str:
             text = f"      {e['signal_id']} \"{e['title']}\" ({_outcome_text(e['outcome'])}"
             if e.get("status") == "duplicate":
                 text += f"; marked a duplicate of {e.get('duplicate_of')}"
+            elif e.get("status") != "registered":
+                text += f"; status {e.get('status')}"
             text += f"): {e['verdict']}"
             if e["matches"]:
                 text += f", rank correlation {_number(e['matches']['rank_correlation'])} with the {e['matches']['reference']}"

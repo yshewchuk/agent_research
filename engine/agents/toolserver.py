@@ -219,8 +219,9 @@ TOOL_SPECS: dict[str, dict] = {
             "Before the card is written the look-ahead check is repeated with more cut-off points; if it "
             "fails, the registration is rejected and that counts 1 trial. Otherwise registering counts no "
             "trials. The reply gives the `signal_id`, the number of trials behind the signal, and `status`: "
-            "`registered`, or `duplicate` when the signal's values are too close to one already registered, in "
-            "which case `duplicate_of` names it."),
+            "`registered`; `duplicate` when the signal's values are too close to one already registered, in "
+            "which case `duplicate_of` names it; or `registered_unchecked` when some registered signals could "
+            "not be recomputed for the comparison, which `not_compared_with` then lists."),
         "schema": _object({
             "trial_id": _text("trial_id of a passing test_signal call of this run.", 120),
             "title": _text("One short line.", 120),
