@@ -1,10 +1,11 @@
-"""What one run produced, from its records alone."""
+"""What one run produced and the current release setting for the next evaluator."""
 from __future__ import annotations
 
 import json
 import shlex
 
-from .config import Instance
+from .config import ConfigError, Instance
+from .evaluation import EVALUATION_FILE, _config as _evaluation_config
 from .ledger import LedgerError, _check_id
 from .owner import MISSING, Page, display, existing_ledger, quote_lines
 
@@ -224,6 +225,26 @@ def _evaluator(page, ledger, run):
     return [ev["evaluation_id"] for ev in results.values()]
 
 
+def _release_setting(page, inst):
+    path = inst.config_dir / EVALUATION_FILE
+    page.line(f"Current setting in `config/{EVALUATION_FILE}`\n")
+    try:
+        if path.resolve() != path:
+            raise ConfigError("the evaluation settings are behind a symbolic link")
+        # The evaluator checks this file again when it runs the gates.
+        _, _, _, allowed = _evaluation_config(inst)
+    except (ConfigError, OSError):
+        page.field("agent_may_release_holdout", "unavailable")
+        page.line("Check the evaluation settings before starting the evaluator.")
+        return
+    page.field("agent_may_release_holdout", "true" if allowed else "false")
+    if allowed:
+        page.line("After a clean review and five passing gates, the evaluator can spend the one-use holdout.")
+    else:
+        page.line("After a clean review and five passing gates, the evaluator stops with "
+                  "`holdout_not_released`. The owner can still release the holdout.")
+
+
 def _next(page, inst, run, ids):
     page.section("What comes next")
     instance = ["--instance", str(inst.path)]
@@ -234,12 +255,7 @@ def _next(page, inst, run, ids):
         commands.extend([*developer, "developer_one.md", "--signal", sid] for sid in ids)
         commands.append([*developer, "developer_open.md"])
     elif run["role"] == "developer":
-        # The next evaluator reads this switch at evaluation time. The developer's
-        # ledger has no snapshot of it, and a handoff never reads configuration.
-        page.field("agent_may_release_holdout", None)
-        page.line("Check `config/evaluation.yaml` before starting the evaluator. With `true`, "
-                  "a clean review and five passing gates allow the one-use holdout. With `false`, "
-                  "the run stops there with `holdout_not_released`.")
+        _release_setting(page, inst)
         commands.extend([*agent, "--role", "evaluator", "--assignment", "evaluator_one.md",
                          "--strategy", sid] for sid in ids)
     else:

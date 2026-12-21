@@ -95,8 +95,22 @@ def test_submission_and_decline(calibration_instance, capsys):
     for part in ("strategies/str-0001/spec.json", "Switch", "Change exposure", "Persistence", "sig-0001",
                  "size", "return None", "orders", "45", "Expected result**  park", "declines/dc-0001.json",
                  "Too costly", "sig-0002", "Backtests run**  1", "evaluator_one.md --strategy str-0001",
-                 "agent_may_release_holdout**  not recorded", "holdout_not_released"):
+                 "agent_may_release_holdout**  false", "holdout_not_released"):
         assert part in text
+
+
+def test_developer_shows_the_current_release_setting_and_flags_invalid_config(calibration_instance, capsys):
+    inst = calibration_instance
+    run(Ledger(inst.ledger_dir), "d", "developer")
+    path = inst.config_dir / "evaluation.yaml"
+    path.write_text("agent_may_release_holdout: true\n")
+    text = page(inst, capsys, "d")
+    assert "Current setting" in text and "agent_may_release_holdout**  true" in text
+    assert "one-use holdout" in text
+    path.write_text("agent_may_release_holdout: 'false'\n")
+    assert "agent_may_release_holdout**  unavailable" in page(inst, capsys, "d")
+    path.write_text("{}\n")
+    assert "agent_may_release_holdout**  false" in page(inst, capsys, "d")
 
 
 def test_review_rejection_unfinished_and_gates(calibration_instance, capsys):

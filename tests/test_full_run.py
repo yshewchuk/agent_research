@@ -175,7 +175,7 @@ def test_owner_pages_need_no_storage_or_working_copy(rehearsal, monkeypatch, cap
     monkeypatch.setattr(Instance, "load_config", forbidden)
     for run, commands in zip(records, [
         ["--role developer --assignment developer_one.md --signal sig-0001", "developer_open.md"],
-        ["--role evaluator --assignment evaluator_one.md --strategy str-0001", "agent_may_release_holdout"],
+        ["--role evaluator --assignment evaluator_one.md --strategy str-0001", "agent_may_release_holdout**  true"],
         ["research trace", "--evaluation ev-0001"],
     ], strict=True):
         assert cli.main(["handoff", "--instance", str(inst.path), "--run", run["id"]]) == 0

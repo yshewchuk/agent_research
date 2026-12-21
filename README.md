@@ -266,7 +266,7 @@ Use one instance and store throughout. Set `RESEARCH_INSTANCE` and the shell var
    ```sh
    uv run research agent run --role developer --store "$STORE" --assignment developer_one.md --signal SIGNAL_ID
    ```
-4. Read the rationale, walk-forward results and outlook, then check `agent_may_release_holdout` in `config/evaluation.yaml` before sending a submission on.
+4. Read the rationale, walk-forward results and outlook, then check the current `agent_may_release_holdout` setting shown on the handoff before sending a submission on.
    ```sh
    uv run research handoff --latest --role developer
    ```
