@@ -4,7 +4,6 @@ These tests need x86_64 Linux with Landlock and seccomp. Elsewhere they are skip
 reason shown (run pytest with -rs), because there the runner refuses to run anything.
 """
 import os
-import pickle
 import platform
 import subprocess
 import threading

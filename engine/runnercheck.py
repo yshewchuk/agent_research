@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .runner import JobData, Limits, Runner, RunnerError
+from .runner import JobData, Runner, RunnerError
 
 PROBE_HEADER = '''
 import os, socket
