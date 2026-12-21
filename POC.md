@@ -271,6 +271,17 @@ Done when:
 - One number in a final report has been traced back through the ledger to the calls that produced it.
 - A short closing report says what worked, what was awkward for the agents, and what to change before the full build.
 
+The control run was made on 2026-12-21, in one instance with one ledger, with two years held back from the finders.
+
+- A finder given related pairs of funds as its territory screened every pair and tested stretched ratios on about ten of them, the gold and silver pair and its inverse funds among them, without knowing what any fund was. It registered nothing: on its data a stretched ratio predicted no more than plain short-term reversal already does.
+- A second finder, on the open assignment, registered a volatility forecast and a volume forecast.
+- A developer was assigned to each signal, and both declined, each quoting the evaluator's bar. One strategy's edge over its fixed mix was negative. The other's t-statistic was 1.8 against a bar of 2.6, and its developer stopped there, saying that more variants would only raise the bar.
+- The evaluator, with nothing submitted, closed its assignment.
+- One number in a decline was traced to the backtest call that produced it, the code that call ran, the signal's card and the finder's trials behind it.
+- No real fund name, date or private path appeared in any transcript.
+
+The verdict on gold and silver was therefore reached at the finder's stage, and no strategy was evaluated in this run. The relationship is too weak on this data to be one the control must find; `PLAN.md` says what follows. The first of the conditions above is met, the third is met for a decline, and the real assignment is still to run.
+
 ## Layout
 
 In the repository:
