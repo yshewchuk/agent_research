@@ -1,4 +1,5 @@
-"""explore and chart: for forming ideas. Each call is logged and counts as one trial."""
+"""explore and chart: for forming ideas. Each call is logged and counts as one trial (a call
+that fails after its code has run counts one too; see `common.trials_counted`)."""
 from __future__ import annotations
 
 import os
@@ -20,7 +21,7 @@ def explore(ctx: RunContext, args: dict) -> Reply:
     """
     only(args, "code")
     code = checked_code(ctx, args, "explore")
-    run = ctx.runner.run("explore", code, ctx.data, tag=ctx.run_id)
+    run = ctx.submitted.run("explore", code, ctx.data, tag=ctx.run_id)
     if not run.ok:
         return Reply(status="error", error=run.error)
     return Reply(result={"table": run.payload["table"]}, trials=1)
@@ -88,7 +89,7 @@ def chart(ctx: RunContext, args: dict) -> Reply:
     market = ctx.market
     if "code" in args:
         code = checked_code(ctx, args, "chart")
-        run = ctx.runner.run("chart", code, ctx.data, tag=ctx.run_id)
+        run = ctx.submitted.run("chart", code, ctx.data, tag=ctx.run_id)
         if not run.ok:
             return Reply(status="error", error=run.error)
         named = [(name, run.arrays[f"series_{i}"]) for i, name in enumerate(run.payload["names"])]

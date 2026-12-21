@@ -160,13 +160,13 @@ Agents submit Python functions. The engine runs them in a restricted runner with
 - **Standard measurements**, the same set for every signal or strategy.
 - **A small free-form result** that the function defines, so an agent can ask a question the standard set does not cover without waiting for a new tool.
 
-Data rows are never returned. A run that fails returns its error and is not counted as a trial.
+Data rows are never returned. A run that fails returns its error. If the submitted code ran on data before it failed, or was rejected by a check that runs it, the call counts as one trial, because an error message or the details of a rejection can carry information about the data out just as a result can. A call refused before any code runs is not counted.
 
 ### Counting trials
 
 Every call is logged with the submitted code, the role, the run and the signal it relates to.
 
-A single function could test many variants internally and report them all through the free-form result. For example, it could score 200 lookback lengths and return all 200 scores, and the best would then be submitted as one signal. To keep the count honest, each value in a `test_signal` free-form result is counted as one trial, and a result may hold at most 20 values. `explore` and `chart` calls are logged and count as one trial each.
+A single function could test many variants internally and report them all through the free-form result. For example, it could score 200 lookback lengths and return all 200 scores, and the best would then be submitted as one signal. To keep the count honest, each value in a `test_signal` free-form result is counted as one trial, and a result may hold at most 20 values. `explore` and `chart` calls are logged and count as one trial each. A failed or rejected call counts one trial once its code has run.
 
 Two counts are used, and they answer different questions:
 

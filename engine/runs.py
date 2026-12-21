@@ -170,8 +170,26 @@ def list_runs(inst: Instance) -> list[dict]:
     return Ledger(inst.ledger_dir).runs()
 
 
+class SubmittedRunner:
+    """The runner, as the tools use it for the code submitted in the current call. It notes on
+    the run context that such code has run on data. From that moment the call counts a trial
+    whatever happens to it afterwards, because an error message or a rejection can carry
+    information about the data out just as a result can."""
+
+    def __init__(self, ctx: "RunContext"):
+        self._ctx = ctx
+
+    def run(self, entry: str, code: str, data: JobData, tag: str = "", limits=None):
+        result = self._ctx.runner.run(entry, code, data, tag=tag, limits=limits)
+        # the runner returns only once the child has locked itself down and begun the code;
+        # if the sandbox did not start it raises RunnerError, and nothing is noted
+        self._ctx.code_ran = True
+        return result
+
+
 class RunContext:
-    """An open run, as the tools see it: its record, its capped data and the runner."""
+    """An open run, as the tools see it: its record, its capped data and the runner. One is
+    made for each tool call."""
 
     def __init__(self, inst: Instance, record: dict, ledger: Ledger):
         self.inst, self.record, self.ledger = inst, record, ledger
@@ -183,6 +201,8 @@ class RunContext:
         self.day_range = tuple(record["day_range"]) if record.get("day_range") else None
         self.settings = research_settings(inst)
         self.runner = Runner(RunnerConfig.from_instance(inst))
+        self.submitted = SubmittedRunner(self)        # for code submitted in this call
+        self.code_ran = False                         # whether such code has run on data in this call
         self.workdir = _working_copy_path(inst, record)
         self._data: JobData | None = None
 

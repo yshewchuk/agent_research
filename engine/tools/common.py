@@ -23,7 +23,10 @@ class ToolError(Exception):
 
 
 class Rejected(Exception):
-    """The call was refused by a check. Logged with status `rejected`; counts no trials."""
+    """The call was refused by a check. Logged with status `rejected`. It counts no trial when
+    it was refused before any submitted code ran (as the checks `input`, `static`, `closed` and
+    `trial` normally are), and one when the code had run (`look_ahead`, `free_form`). What
+    decides is the run context's `code_ran`, not the name of the check: see `trials_counted`."""
 
     def __init__(self, check: str, message: str, problems: list[dict] | None = None, outcome: dict | None = None,
                  record: dict | None = None, code: str | None = None):
@@ -42,7 +45,7 @@ class Rejected(Exception):
 class Reply:
     status: str = "ok"                       # ok | rejected | error
     result: dict = field(default_factory=dict)
-    trials: int = 0                          # counted only when the status is ok
+    trials: int = 0                          # what an ok call counts; other calls are counted by `trials_counted`
     code: str | None = None                  # logged by content hash (defaults to the submitted code)
     outcome: dict | None = None
     signal_id: str | None = None
@@ -129,9 +132,28 @@ def json_safe(obj):
 
 # ---------- one call ----------
 
+def trials_counted(status: str, trials: int, code_ran: bool) -> int:
+    """How many trials a call counts.
+
+    An `ok` call counts what its tool says (test_signal 1 plus 1 per free-form value, explore
+    and chart 1, the others 0). Any other call counts 1 if the code submitted in it ran on data
+    and 0 if it did not. A failure is not free once code has run: an exception's message, the
+    number of bars a look-ahead rejection reports, or simply whether the call failed, is chosen
+    by the code and can carry information about the data out.
+
+    So: an exception raised by the code, output the engine refuses, a time, processor, memory
+    or output limit, a crash, and a `look_ahead` or `free_form` rejection each count 1. A call
+    refused before any code runs (`input`, `static`, `closed`, `trial`), and a call in which the
+    sandbox did not start (`RunnerError`), count 0.
+    """
+    if status == "ok":
+        return int(trials)
+    return 1 if code_ran else 0
+
+
 def call(inst, run_id: str, name: str, args, tools: dict[str, Callable[[RunContext, dict], Reply]]) -> dict:
     """Run one tool for a run, write the call to the trial log, and return the tool's one JSON
-    document. Every call is logged, whatever its fate; only successful ones count trials."""
+    document. Every call is logged, whatever its fate, and `trials_counted` says what it counts."""
     if name not in tools:
         raise ToolError(f"unknown tool {name!r}; the tools are: {', '.join(tools)}")
     ctx = open_run(inst, run_id)
@@ -150,10 +172,10 @@ def call(inst, run_id: str, name: str, args, tools: dict[str, Callable[[RunConte
         reply = Reply(status="error",
                       error={"type": "EngineError", "message": f"{type(e).__name__}: {e}"[:MAX_MESSAGE], "line": None},
                       record={"traceback": traceback.format_exc()[-2000:]})
-    counted = int(reply.trials) if reply.status == "ok" else 0
+    counted = trials_counted(reply.status, reply.trials, ctx.code_ran)
     entry = {
         "role": ctx.role, "tool": name, "store": ctx.store, "cap": ctx.cap,
-        "outcome": reply.outcome, "status": reply.status, "trials": counted,
+        "outcome": reply.outcome, "status": reply.status, "trials": counted, "code_ran": ctx.code_ran,
         "signal_id": reply.signal_id, "measurements": reply.measurements,
         "seconds": round(time.monotonic() - started, 3),
     }

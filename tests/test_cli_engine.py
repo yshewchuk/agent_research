@@ -64,6 +64,7 @@ def test_run_and_tool_commands(instance, capsys, tmp_path, monkeypatch):
     assert main(["tool", "test_signal", "--instance", instance, "--run", rid, "--json", json.dumps(planted)]) == 1
     doc = out_json(capsys)
     assert doc["status"] == "rejected" and doc["rejection"]["check"] == "look_ahead"
+    assert doc["trials"] == 1                                         # rejected, but its code ran
 
     request = tmp_path / "explore.json"
     request.write_text(json.dumps({"code": "def explore(data):\n    return data.frame().corr()\n"}))
@@ -92,7 +93,7 @@ def test_run_and_tool_commands(instance, capsys, tmp_path, monkeypatch):
     listing = capsys.readouterr().out
     assert rid in listing and " open " in listing and "disguised" in listing and f"cap {CAP}" in listing
     assert main(["run", "end", rid]) == 0
-    assert "6 tool calls, 3 trials counted" in capsys.readouterr().out
+    assert "6 tool calls, 4 trials counted" in capsys.readouterr().out
     assert main(["run", "list"]) == 0
     assert " closed " in capsys.readouterr().out
     assert main(["tool", "list_universe", "--run", rid]) == 2

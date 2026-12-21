@@ -21,11 +21,14 @@ from engine.config import Instance
 from engine.instance import init_instance
 from engine.ledger import Ledger
 from engine.lookahead import choose_cutoffs, registration_bands, test_bands
+from engine.runner import JobResult, Runner, RunnerError
 from engine.runs import RunError, end_run, list_runs, open_run, start_run
 from engine.sandbox import lockdown
 from engine.storage import open_storage
 from engine.tools import ToolError
+from engine.tools import exploring as exploring_module
 from engine.tools import signals as signals_module
+from engine.tools.common import trials_counted
 from tests import handcalc
 from tests.stores import set_config, write_store
 from tests.synth import bars_frame, dividends_frame, splits_frame, trading_days
@@ -250,11 +253,13 @@ PLANTED = {
 
 
 @pytest.mark.parametrize("name", list(PLANTED))
-def test_planted_signals_are_rejected_logged_and_not_counted(cal, run, name):
+def test_planted_signals_are_rejected_logged_and_counted_only_if_the_code_ran(cal, run, name):
     check, code = PLANTED[name]
+    # the static check refuses before anything runs; the look-ahead test has to run the code to refuse it
+    counted = 1 if check == "look_ahead" else 0
     totals = Ledger(cal.ledger_dir).run_totals(run)
     doc = tools.test_signal(cal, run, {"code": code, "outcome": OUTCOME})
-    assert doc["status"] == "rejected" and doc["trials"] == 0 and "result" not in doc, doc
+    assert doc["status"] == "rejected" and doc["trials"] == counted and "result" not in doc, doc
     assert doc["rejection"]["check"] == check
     message = doc["rejection"]["message"]
     if check == "look_ahead":
@@ -264,11 +269,13 @@ def test_planted_signals_are_rejected_logged_and_not_counted(cal, run, name):
         assert message.startswith("rejected by the static check: line ")
         assert doc["rejection"]["problems"][0]["line"] in (1, 3, 4)
     entry = log(cal, run)[-1]
-    assert entry["id"] == doc["trial_id"] and entry["status"] == "rejected" and entry["trials"] == 0
+    assert entry["id"] == doc["trial_id"] and entry["status"] == "rejected" and entry["trials"] == counted
+    assert entry["code_ran"] is (check == "look_ahead")
     assert entry["rejection"]["check"] == check and entry["measurements"] is None
     assert Ledger(cal.ledger_dir).read_code(entry["code_sha256"]) == code          # rejected code is kept too
     after = Ledger(cal.ledger_dir).run_totals(run)
-    assert after["calls"] == totals["calls"] + 1 and after["trials"] == totals["trials"]
+    assert after["calls"] == totals["calls"] + 1 and after["trials"] == totals["trials"] + counted
+    assert doc["run_totals"] == {"calls": after["calls"], "trials": after["trials"]}
 
 
 def test_calendar_date_rejection_names_the_line(cal, run):
@@ -281,27 +288,30 @@ def test_more_than_twenty_free_form_values_is_refused_and_twenty_counts_twenty_o
     def code(k):
         return f"def signal(data):\n    return ta.sma(data.series('AAA'), 4), {{'v%d' % i: i for i in range({k})}}\n"
     doc = tools.test_signal(cal, run, {"code": code(21), "outcome": OUTCOME})
-    assert doc["status"] == "rejected" and doc["trials"] == 0 and doc["rejection"]["check"] == "free_form"
+    # refused, but the code ran (and chose how many values to send back), so it counts one trial
+    assert doc["status"] == "rejected" and doc["trials"] == 1 and doc["rejection"]["check"] == "free_form"
     assert "21 values" in doc["rejection"]["message"] and "at most 20" in doc["rejection"]["message"]
-    assert log(cal, run)[-1]["status"] == "rejected" and log(cal, run)[-1]["trials"] == 0
+    assert log(cal, run)[-1]["status"] == "rejected" and log(cal, run)[-1]["trials"] == 1
+    assert "free_form" not in log(cal, run)[-1] and "result" not in doc            # none of the values is kept
     doc = tools.test_signal(cal, run, {"code": code(20), "outcome": OUTCOME})
     assert doc["status"] == "ok" and doc["trials"] == 21 and len(doc["result"]["free_form"]) == 20
     assert log(cal, run)[-1]["trials"] == 21
 
 
-def test_failed_and_malformed_calls_are_logged_with_no_trials(cal, run):
+def test_failed_calls_count_a_trial_and_malformed_calls_are_logged_with_none(cal, run):
     ledger = Ledger(cal.ledger_dir)
     start = ledger.run_totals(run)
     failing = "def signal(data):\n    s = data.series('AAA')\n    return s / (1 // 0)\n"
     doc = tools.test_signal(cal, run, {"code": failing, "outcome": OUTCOME})
-    assert doc["status"] == "error" and doc["trials"] == 0
+    assert doc["status"] == "error" and doc["trials"] == 1                 # the code ran, so the failure is not free
     assert doc["error"] == {"type": "ZeroDivisionError", "message": doc["error"]["message"], "line": 3}
     assert log(cal, run)[-1]["status"] == "error" and log(cal, run)[-1]["error"]["line"] == 3
+    assert log(cal, run)[-1]["trials"] == 1 and log(cal, run)[-1]["code_ran"] is True
 
     fits = tools.explore(cal, run, {"code": "def explore(data):\n    return data.frame(bars=41).T\n"})     # 2 x 41 cells
     assert fits["status"] == "ok" and fits["trials"] == 1 and len(fits["result"]["table"]["columns"]) == 41
     too_big = tools.explore(cal, run, {"code": "def explore(data):\n    return pd.DataFrame(np.zeros((21, 20)))\n"})
-    assert too_big["status"] == "error" and "420 cells" in too_big["error"]["message"] and too_big["trials"] == 0
+    assert too_big["status"] == "error" and "420 cells" in too_big["error"]["message"] and too_big["trials"] == 1
 
     bad = [
         ("test_signal", {"code": SOUND}),                                                  # no outcome
@@ -323,9 +333,10 @@ def test_failed_and_malformed_calls_are_logged_with_no_trials(cal, run):
         assert doc["status"] == "rejected" and doc["trials"] == 0, (name, args, doc)
         entry = log(cal, run)[-1]
         assert entry["tool"] == name and entry["status"] == "rejected" and entry["trials"] == 0
+        assert entry["code_ran"] is False and entry["rejection"]["check"] in ("input", "trial")
     end = ledger.run_totals(run)
-    # 1 failing signal + 2 explores (one fine, one too big) + the malformed calls; only the fine explore counted
-    assert end["calls"] == start["calls"] + 3 + len(bad) and end["trials"] == start["trials"] + 1
+    # 1 failing signal + 2 explores (one fine, one too big), one trial each; the malformed calls count nothing
+    assert end["calls"] == start["calls"] + 3 + len(bad) and end["trials"] == start["trials"] + 3
     with pytest.raises(ToolError):
         tools.call_tool(cal, run, "run_holdout", {})
     with pytest.raises(RunError):
@@ -378,9 +389,9 @@ def test_chart_from_submitted_code_with_log_axis_and_ratio_panel(cal, run):
         image = read_png(doc["result"]["path"])
         assert pixels_near(image, "#00b894") > 100                               # the third series
     bad = tools.chart(cal, run, {"code": "def chart(data):\n    return {'x': data.series('AAA')[::-1].reset_index(drop=True)}\n"})
-    assert bad["status"] == "error" and bad["trials"] == 0
+    assert bad["status"] == "error" and bad["trials"] == 1                           # the code ran
     static = tools.chart(cal, run, {"code": "def chart(data):\n    return {'x': data.series('AAA')['2021-01-01':]}\n"})
-    assert static["status"] == "rejected" and static["rejection"]["check"] == "static"
+    assert static["status"] == "rejected" and static["rejection"]["check"] == "static" and static["trials"] == 0
 
 
 # ---------- register_signal, duplicates, the two counts ----------
@@ -520,6 +531,7 @@ def test_registration_repeats_the_look_ahead_test_with_denser_cutoffs(cal, run, 
     doc = tools.register_signal(cal, run, {"trial_id": trial["trial_id"], "title": "Narrow", "predicts": "p", "reason": "r"})
     assert doc["status"] == "rejected" and doc["rejection"]["check"] == "look_ahead" and "result" not in doc, doc
     assert doc["rejection"]["message"].startswith("look-ahead or non-determinism detected: the output for ")
+    assert doc["trials"] == 1 and log(cal, run)[-1]["trials"] == 1          # the code ran, so the rejection counts
     assert ledger.signals() == signals_before and commits(cal) == commits_before + 1          # the log line only
     assert not (cal.ledger_dir / "signals" / f"sig-{len(signals_before) + 1:04d}").exists()
     entry = log(cal, run)[-1]
@@ -554,6 +566,121 @@ def test_the_numbers_of_look_ahead_bands_come_from_the_research_config(tmp_path)
         end_run(inst, rid)
 
 
+# ---------- what counts as a trial ----------
+
+def test_the_counting_rule():
+    assert trials_counted("ok", 3, True) == 3 and trials_counted("ok", 0, True) == 0      # ok: what the tool says
+    for status in ("error", "rejected"):
+        assert trials_counted(status, 5, True) == 1                    # the code ran: one, whatever the tool said
+        assert trials_counted(status, 5, False) == 0                   # nothing ran: none
+
+
+# an error message is a way out for data: this one carries two numbers computed from the prices
+CARRIES_DATA = ("def explore(data):\n    c = data.series('AAA')\n"
+                "    raise ValueError('mean %.8f last %.4f' % (c.pct_change().mean(), c.iloc[-1]))\n")
+BUSY = "def explore(data):\n    while True:\n        pass\n"
+FINE = "def signal(data):\n    return ta.sma(data.series('AAA'), 4)\n"
+
+
+def test_a_call_counts_a_trial_once_its_code_has_run_whatever_its_fate(tmp_path, monkeypatch):
+    inst = Instance(init_instance(tmp_path / "inst", "calibration"))
+    bars, splits, dividends, _days = _frames(calendar=False)
+    write_store(inst, "disguised", bars, splits, dividends, cap=CAP_DAY)
+    set_config(inst, "research", bootstrap_samples=50)
+    ledger = Ledger(inst.ledger_dir)
+    rid = start_run(inst, open_storage(inst), "finder", "disguised")["id"]
+    expected = []                                             # (status, trials) of every call, in order
+
+    def check(doc, status, trials, kind=None):
+        """The reply, the log line and the running totals all agree."""
+        expected.append((status, trials))
+        assert (doc["status"], doc["trials"]) == (status, trials), doc
+        if kind:
+            assert kind in (doc.get("error", {}).get("type"), doc.get("rejection", {}).get("check")), doc
+        entry = log(inst, rid)[-1]
+        assert (entry["status"], entry["trials"]) == (status, trials) and entry["id"] == doc["trial_id"]
+        if status != "ok":
+            assert entry["code_ran"] is (trials > 0)          # an unsuccessful call counts exactly when its code ran
+        assert doc["run_totals"] == {"calls": len(expected), "trials": sum(t for _s, t in expected)}
+        return doc
+
+    try:
+        # --- the code ran, and failed in a way of its own choosing: one trial each ---
+        leak = check(tools.explore(inst, rid, {"code": CARRIES_DATA}), "error", 1, "ValueError")
+        assert leak["error"]["message"].startswith("mean ") and " last " in leak["error"]["message"]
+        check(tools.explore(inst, rid, {"code": "def explore(data):\n    return np.ones(400_000_000).sum()\n"}),
+              "error", 1, "MemoryError")
+        check(tools.explore(inst, rid, {"code": "def explore(data):\n    raise SystemExit(0)\n"}), "error", 1, "SystemExit")
+        check(tools.chart(inst, rid, {"code": "def chart(data):\n    return {'a': data.series('AAA') / 0}\n", "log": True}),
+              "error", 1, "NothingToPlot")
+        check(tools.chart(inst, rid, {"code": "def chart(data):\n    return {'a': data.series('AAA')}\n", "ratio": [0, 1]}),
+              "rejected", 1, "input")                         # refused for its input, but only after the code had run
+        check(tools.test_signal(inst, rid, {"code": "def signal(data):\n    return data.series('AAA').shift(-1)\n",
+                                            "outcome": OUTCOME}), "rejected", 1, "look_ahead")
+        check(tools.test_signal(inst, rid, {"code": "def signal(data):\n    return 1 / 0\n", "outcome": OUTCOME}),
+              "error", 1, "ZeroDivisionError")
+
+        # --- the limits: time, then processor time ---
+        set_config(inst, "runner", limits={"wall_seconds": 2, "cpu_seconds": 30})
+        check(tools.explore(inst, rid, {"code": BUSY}), "error", 1, "TimeLimit")
+        set_config(inst, "runner", limits={"wall_seconds": 30, "cpu_seconds": 1})
+        stopped = check(tools.explore(inst, rid, {"code": BUSY}), "error", 1)
+        assert stopped["error"]["type"] in ("CpuLimit", "Killed")
+        set_config(inst, "runner", limits={})
+
+        # --- whatever the runner reports about a job that ran: one trial ---
+        for kind in ("BadOutput", "Crashed", "Killed", "Exited", "OutputLimit"):
+            with monkeypatch.context() as m:
+                m.setattr(Runner, "run", lambda self, *a, _k=kind, **kw: JobResult(
+                    ok=False, error={"type": _k, "message": "stand-in", "line": None}))
+                check(tools.explore(inst, rid, {"code": "def explore(data):\n    return {}\n"}), "error", 1, kind)
+                check(tools.test_signal(inst, rid, {"code": FINE, "outcome": OUTCOME}), "error", 1, kind)
+
+        # --- no submitted code ran: nothing counted ---
+        check(tools.explore(inst, rid, {"code": "import os\n\ndef explore(data):\n    return {}\n"}), "rejected", 0, "static")
+        check(tools.explore(inst, rid, {"code": 7}), "rejected", 0, "input")
+        check(tools.test_signal(inst, rid, {"code": FINE}), "rejected", 0, "input")
+        check(tools.chart(inst, rid, {"series": [{"symbol": "ZZZ"}]}), "rejected", 0, "input")
+        check(tools.register_signal(inst, rid, {"trial_id": "nope", "title": "t", "predicts": "p", "reason": "r"}),
+              "rejected", 0, "trial")
+        check(tools.register_signal(inst, rid, {"trial_id": leak["trial_id"], "title": "t", "predicts": "p", "reason": "r"}),
+              "rejected", 0, "trial")
+        with monkeypatch.context() as m:                      # the sandbox does not start: the code never ran
+            def no_sandbox(self, *a, **kw):
+                raise RunnerError("the sandbox did not start (no status from the child process)")
+            m.setattr(Runner, "run", no_sandbox)
+            check(tools.explore(inst, rid, {"code": "def explore(data):\n    return {}\n"}), "error", 0, "RunnerError")
+            check(tools.test_signal(inst, rid, {"code": FINE, "outcome": OUTCOME}), "error", 0, "RunnerError")
+        with monkeypatch.context() as m:                      # the engine fails before anything runs
+            def broken(*a, **kw):
+                raise RuntimeError("a fault in the engine")
+            m.setattr(exploring_module, "checked_code", broken)
+            check(tools.explore(inst, rid, {"code": "def explore(data):\n    return {}\n"}), "error", 0, "EngineError")
+        # ... and after the code has run: counted, since the code did run on the data
+        with monkeypatch.context() as m:
+            m.setattr(signals_module, "measure_signal", broken)
+            check(tools.test_signal(inst, rid, {"code": FINE, "outcome": OUTCOME}), "error", 1, "EngineError")
+
+        # --- the totals and the trials behind a signal include every one of them ---
+        passing = check(tools.test_signal(inst, rid, {"code": FINE, "outcome": OUTCOME}), "ok", 1)
+        before = ledger.run_totals(rid)
+        assert before["trials"] == sum(t for _s, t in expected) and before["calls"] == len(expected)
+        assert before["by_status"]["error"] == sum(1 for st, _t in expected if st == "error")
+        assert sum(t for st, t in expected if st != "ok") == before["trials"] - 1 >= 20
+        registered = check(tools.register_signal(inst, rid, {"trial_id": passing["trial_id"], "title": "t", "predicts": "p",
+                                                              "reason": "r"}), "ok", 0)
+        behind = ledger.trials_behind_signal(registered["result"]["signal_id"])
+        assert behind["trials"] == before["trials"] and len(behind["trial_ids"]) == before["calls"]
+        assert registered["result"]["trials_behind"] == {"trial_ids": before["calls"], "trials": before["trials"]}
+
+        # --- a closed assignment: refused before anything runs ---
+        check(tools.report_nothing_found(inst, rid, {"summary": "s", "reasons": "r", "tried": "t"}), "ok", 0)
+        check(tools.explore(inst, rid, {"code": CARRIES_DATA}), "rejected", 0, "closed")
+        check(tools.test_signal(inst, rid, {"code": FINE, "outcome": OUTCOME}), "rejected", 0, "closed")
+    finally:
+        end_run(inst, rid)
+
+
 # ---------- the trial log as a whole ----------
 
 def test_every_call_is_in_the_trial_log_and_every_write_is_a_commit(cal, run):
@@ -565,7 +692,7 @@ def test_every_call_is_in_the_trial_log_and_every_write_is_a_commit(cal, run):
                           "trials", "signal_id", "measurements"}
         assert e["run"] == run and e["role"] == "finder" and e["status"] in ("ok", "rejected", "error")
         if e["status"] != "ok":
-            assert e["trials"] == 0
+            assert e["trials"] == (1 if e["code_ran"] else 0)
         elif e["tool"] in ("explore", "chart"):
             assert e["trials"] == 1
         elif e["tool"] == "test_signal":
@@ -575,10 +702,13 @@ def test_every_call_is_in_the_trial_log_and_every_write_is_a_commit(cal, run):
         if e["tool"] != "test_signal" or e["status"] != "ok":
             assert e["measurements"] is None
     assert {e["status"] for e in entries} == {"ok", "rejected", "error"}
+    # both kinds of unsuccessful call are in this run: counted (the code ran) and not counted (it did not)
+    assert {(e["status"], e["trials"]) for e in entries if e["status"] != "ok"} == {
+        ("rejected", 0), ("rejected", 1), ("error", 1)}
     totals = ledger.run_totals(run)
     assert totals["calls"] == len(entries) and totals["trials"] == sum(e["trials"] for e in entries)
     assert totals["by_status"] == {s: sum(1 for e in entries if e["status"] == s) for s in ("ok", "rejected", "error")}
-    assert totals["by_tool"]["explore"]["trials"] == sum(1 for e in entries if e["tool"] == "explore" and e["status"] == "ok")
+    assert totals["by_tool"]["explore"]["trials"] == sum(1 for e in entries if e["tool"] == "explore" and e["code_ran"])
 
     # one more call: exactly one more line and one more commit, by the engine's fixed identity, nothing left unstaged
     before = commits(cal)

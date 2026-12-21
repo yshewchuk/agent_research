@@ -69,4 +69,20 @@ The two numbers of bands are `lookahead_bands` and `lookahead_bands_at_registrat
 
 ## Trial counting
 
-A `test_signal` call counts one trial plus one per value in its free-form result, and a result may hold at most 20 values. `explore` and `chart` count one each. Other tools count none. Rejected and failed calls count none. Every call is written to the trial log.
+A `test_signal` call counts one trial plus one per value in its free-form result, and a result may hold at most 20 values. `explore` and `chart` count one each. Other tools count none when they succeed.
+
+A call that does not succeed counts one trial if the code submitted in it ran on the data, and none if it did not. A failure is not free once code has run, because the code chooses how it fails: an exception's message can hold numbers, a look-ahead rejection reports how many bars changed, and even whether a call failed is one bit about the data.
+
+| What happened | Status | Trials |
+|---|---|---|
+| The code raised an exception | `error` | 1 |
+| The engine refused the code's output (`BadOutput`) | `error` | 1 |
+| The code hit the time, processor, memory or output limit, or the process crashed | `error` | 1 |
+| The look-ahead test failed, in `test_signal` or in `register_signal` | `rejected`, check `look_ahead` | 1 |
+| The free-form result held more than 20 values | `rejected`, check `free_form` | 1 |
+| The input was malformed, or named an unknown symbol, outcome or trial | `rejected`, check `input` or `trial` | 0 |
+| The static check refused the code | `rejected`, check `static` | 0 |
+| The run's assignment was already closed | `rejected`, check `closed` | 0 |
+| The sandbox did not start (`RunnerError`), or the engine failed before any code ran (`EngineError`) | `error` | 0 |
+
+The rule is whether the code ran, not the name of the check. A `chart` call whose `ratio` names a series its code did not return is refused for its input only after the code has run, so it counts one. If the engine itself fails after the code has run, the call also counts one. A successful `register_signal` counts none, although it runs the trial's code again for the look-ahead test: it returns nothing that the trial did not already return. Every call is written to the trial log with the number of trials it counted and a field `code_ran`. `run_totals` and the trials behind a signal add up those numbers, so failed and rejected attempts are part of both.

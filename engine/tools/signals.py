@@ -48,6 +48,8 @@ def registered_values(ctx: RunContext) -> tuple[list[dict], list[str]]:
         sid = card["signal_id"]
         values = _cached(ctx, sid, bars)
         if values is None and not (ctx.registered_dir / f"{sid}.failed").exists():
+            # stored code of an earlier, registered signal: not code submitted in this call, so it
+            # goes to the runner directly and does not mark the call as having run code
             run = ctx.runner.run("signal", ctx.ledger.read_code(card["code_sha256"]), ctx.data, tag=ctx.run_id)
             values = run.arrays["signal"] if run.ok else None
             _cache(ctx, sid, values)
@@ -65,7 +67,8 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
     """Input: {"code": text of `signal(data)`, "outcome": {"kind", "symbol", "horizon", and
     "symbol_b" for forward_relative_return}, "note": optional text}.
 
-    The code passes the static check and the look-ahead test, or the call is rejected. Output:
+    The code passes the static check and the look-ahead test, or the call is rejected (a
+    look-ahead rejection counts one trial, since the code ran). Output:
     {"outcome", "baseline" (the baseline predictor's name), "bars", "measurements" (the standard
     set, see docs/measurements.md), "free_form" (the dict the function returned, at most 20
     numbers), "trials_counted"}. Signal values are never returned.
@@ -79,7 +82,7 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
     outcome = spec.as_dict()
     code = checked_code(ctx, args, "signal", outcome=outcome)
 
-    test = run_lookahead_test(ctx.runner, code, ctx.data, tag=ctx.run_id,
+    test = run_lookahead_test(ctx.submitted, code, ctx.data, tag=ctx.run_id,
                               edges=test_bands(ctx.settings["lookahead_bands"]))
     record = {"outcome_key": spec.key(), "lookahead": test.record(), "note": note}
     if test.error:
@@ -125,7 +128,8 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
 
     The engine copies the code, the outcome and the measurements from the trial; the caller
     cannot supply them. Before anything is written the look-ahead test is run again on that code
-    with a denser set of cut-offs; if it fails, the call is rejected and no card is written. Output: {"signal_id", "status" ("registered" or "duplicate"),
+    with a denser set of cut-offs; if it fails, the call is rejected (counting one trial) and no
+    card is written. Output: {"signal_id", "status" ("registered" or "duplicate"),
     "duplicate_of", "most_similar" ({signal_id, title, rank_correlation} or null), "seen_through"
     (the run's cap), "trials_behind", "outcome", "measurements"}.
     """
@@ -153,7 +157,7 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     # a second, denser look-ahead test before anything is written: more cut-offs than test_signal
     # uses, from a fresh hidden seed. Its full run also gives the values to compare with.
     code = ctx.ledger.read_code(trial["code_sha256"])
-    test = run_lookahead_test(ctx.runner, code, ctx.data, tag=ctx.run_id,
+    test = run_lookahead_test(ctx.submitted, code, ctx.data, tag=ctx.run_id,
                               edges=registration_bands(ctx.settings["lookahead_bands_at_registration"]))
     record = {"registered_from": trial_id, "lookahead": test.record()}
     if test.error:

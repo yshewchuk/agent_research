@@ -61,7 +61,6 @@ class LookaheadResult:
     seed: int = 0
     cutoffs: list[int] = field(default_factory=list)   # position of the last bar kept, per run
     bars_differing: int = 0
-    ran_code: bool = False                 # submitted code was run on data (the call then counts a trial)
 
     def record(self) -> dict:
         """What goes into the trial log (never returned to the caller)."""
@@ -126,7 +125,7 @@ def run_lookahead_test(runner: Runner, code: str, data: JobData, tag: str = "", 
         raise ValueError("a cut-off must keep at least one bar and withhold at least one")
 
     full = runner.run("signal", code, data, tag=tag)
-    out.full, out.ran_code = full, True
+    out.full = full
     if not full.ok:
         out.error = full.error
         return out

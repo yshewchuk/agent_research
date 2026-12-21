@@ -85,7 +85,11 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
             "per_job": {"wall_seconds": limits.wall_seconds, "cpu_seconds": limits.cpu_seconds,
                         "memory_mb": limits.memory_mb},
         },
-        "counting": "test_signal counts 1 trial plus 1 per free-form value; explore and chart count 1 each; "
-                    "rejected and failed calls count 0. Every call is logged.",
+        "counting": "test_signal counts 1 trial plus 1 per free-form value; explore and chart count 1 each. A call "
+                    "that fails or is rejected after its code has run on the data also counts 1: an error raised "
+                    "by the code, a time, processor, memory or output limit, output that is refused, more than "
+                    f"{MAX_FREE_FORM} free-form values, or a look-ahead rejection (in test_signal or "
+                    "register_signal). A call refused before any code runs (bad input, the static check) counts "
+                    "0. Every call is logged.",
     }
     return Reply(result=result)

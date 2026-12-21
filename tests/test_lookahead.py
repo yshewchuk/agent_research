@@ -129,7 +129,7 @@ def test_sound_signal_passes(runner, data, name):
     for seed, edges in ((SEEDS[0], test_bands()), (SEEDS[1], registration_bands())):
         out = run_lookahead_test(runner, SOUND[name], data, seed=seed, edges=edges)
         assert out.passed and out.error is None and out.message is None and out.bars_differing == 0, (out.error, out.message)
-        assert out.full.arrays["signal"].shape == (BARS,) and out.ran_code
+        assert out.full.arrays["signal"].shape == (BARS,)
         assert out.cutoffs == choose_cutoffs(BARS, seed, edges) and len(out.cutoffs) == len(edges)
 
 
@@ -140,7 +140,7 @@ def test_planted_signal_is_rejected(runner, data, name):
     shows on the repeat of the full run."""
     for seed in SEEDS:
         out = run_lookahead_test(runner, PLANTED[name], data, seed=seed)
-        assert not out.passed and out.error is None and out.ran_code, out.error
+        assert not out.passed and out.error is None, out.error
         assert out.bars_differing >= 1
         assert out.message.startswith(
             f"look-ahead or non-determinism detected: the output for {out.bars_differing} bar(s) changed")
@@ -221,4 +221,4 @@ def test_tiny_histories_still_work_and_a_single_bar_is_refused(runner):
     assert not run_lookahead_test(runner, PLANTED["next day's close"], two, seed=1).passed
     one = JobData.from_frames(*two_fund_market(1, calendar=False), "disguised")
     out = run_lookahead_test(runner, SOUND["rolling z-score"], one)
-    assert not out.passed and out.error["type"] == "NotEnoughData" and not out.ran_code      # nothing was run
+    assert not out.passed and out.error["type"] == "NotEnoughData" and out.full is None      # nothing was run

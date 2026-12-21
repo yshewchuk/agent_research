@@ -145,6 +145,8 @@ where `request.json` for `test_signal` looks like this (use the symbols `list_un
 
 Each tool prints one JSON document: `tool`, `run`, `trial_id`, `status` (`ok`, `rejected` or `error`), `trials` (how many trials the call counted), then `result`, `rejection` or `error`, and `run_totals`. The exit status is 0 for `ok` and 1 otherwise.
 
+A call that fails or is rejected after its code has run on the data counts one trial: an error message or a look-ahead rejection can carry information out just as a result can. A call refused before any code runs (bad input, the static check) counts none. [docs/measurements.md](docs/measurements.md) has the full table.
+
 | Tool | Input | Result |
 |---|---|---|
 | `list_universe` | none | Symbols and which are tradeable, fields, day coverage, the store kind (saying plainly when names, price levels and dates are disguised), the cap, the outcome menu, the limits. |
