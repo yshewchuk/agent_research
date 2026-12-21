@@ -68,6 +68,10 @@ def good(weight: float) -> str:
     return GOOD.replace('"weight": 0.8', f'"weight": {weight}')
 
 
+FRESH = good(0.9)       # never submitted: the tests after the holdout release use it
+INVERTED = GOOD.replace("s > 0 and", "s <= 0 and").replace("s <= 0 and held", "s > 0 and held")
+
+
 def _evaluation_settings(inst: Instance, **changes) -> None:
     f = inst.config_dir / "evaluation.yaml"
     settings = yaml.safe_load(f.read_text())
@@ -226,14 +230,24 @@ def test_an_earlier_holdout_run_on_the_signal_raises_the_holdout_bar_in_the_outl
     assert outlook["evidence"]["prior_holdout_runs"] == 1 and outlook["evidence"]["holdout_runs_including_this"] == 2
     assert_outlook_matches(outlook, record)
 
+    # the strategy whose holdout was used cannot be evaluated again, and its outlook says so
+    rid = new_run(inst)
+    again = backtest(inst, rid, good(0.8))["result"]["outlook"]
+    end_run(inst, rid)
+    assert again["evidence"]["prior_holdout_runs"] == 0                 # its own release is not an earlier run
+    assert again["trial_adjustment"]["reaches_bar"] is True
+    assert again["expected_result"] == {"unavailable": "this exact strategy (the same code, parameters and signals) "
+                                                       "has had its holdout run already, so the evaluator will not "
+                                                       "evaluate it again"}
+
 
 # ---------- counting ----------
 
 def test_the_trial_count_in_the_outlook_rises_with_each_counted_call_and_the_bar_with_it(inst):
     rid = new_run(inst)
-    first = backtest(inst, rid, good(0.8))["result"]["outlook"]["trial_adjustment"]
-    assert tools.check_constraints(inst, rid, {"code": good(0.8)})["trials"] == 1
-    doc = backtest(inst, rid, good(0.8), grid={"weight": [0.6, 0.7, 0.8]})
+    first = backtest(inst, rid, FRESH)["result"]["outlook"]["trial_adjustment"]
+    assert tools.check_constraints(inst, rid, {"code": FRESH})["trials"] == 1
+    doc = backtest(inst, rid, FRESH, grid={"weight": [0.6, 0.7, 0.8]})
     second = doc["result"]["outlook"]["trial_adjustment"]
     end_run(inst, rid)
     assert first["trials_this_run"] == 1
@@ -262,7 +276,7 @@ def test_the_outlook_loads_no_bar_after_the_cap(inst, monkeypatch):
     monkeypatch.setattr(wiring, "build_working_copy", refuse)
     monkeypatch.setattr(engine.workingcopy, "build_working_copy", refuse)
     monkeypatch.setattr(Storage, "get", get)
-    doc = backtest(inst, rid, good(0.8))
+    doc = backtest(inst, rid, FRESH)
     monkeypatch.undo()
     end_run(inst, rid)
     outlook = doc["result"]["outlook"]
@@ -285,16 +299,12 @@ def test_a_strategy_that_never_trades_has_no_t_statistic_and_would_be_rejected(i
 
 
 def test_rejected_at_the_trial_adjustment_names_the_t_statistic_and_the_bar(inst):
-    _evaluation_settings(inst, trials={"alpha": 1e-12})
-    try:
-        rid = new_run(inst)
-        doc = backtest(inst, rid, good(0.8))
-        end_run(inst, rid)
-    finally:
-        _evaluation_settings(inst, trials={"alpha": 0.05})
+    rid = new_run(inst)
+    doc = backtest(inst, rid, INVERTED)              # trades against the planted relationship
+    end_run(inst, rid)
     outlook = doc["result"]["outlook"]
     t, bar, n = (outlook["trial_adjustment"][k] for k in ("t", "bar", "trials"))
-    assert n > 1 and t < bar and outlook["expected_result"]["result"] == "rejected_at_trial_adjustment"
+    assert n > 1 and t < 0 < bar and outlook["expected_result"]["result"] == "rejected_at_trial_adjustment"
     assert outlook["expected_result"]["text"] == (
         f"Rejected at the trial adjustment: the edge's t-statistic of {t:.2f} is below the bar of {bar:.2f} "
         f"at {n} trials.")
@@ -308,7 +318,7 @@ def test_no_bars_after_the_cap_leaves_the_evidence_unavailable_and_the_backtest_
     _evaluation_settings(inst, holdout_last_day=last_day)
     try:
         rid = new_run(inst)
-        doc = backtest(inst, rid, good(0.8))
+        doc = backtest(inst, rid, FRESH)
         end_run(inst, rid)
     finally:
         _evaluation_settings(inst, holdout_last_day=None)
@@ -326,7 +336,7 @@ def test_a_store_without_its_calendar_leaves_the_evidence_unavailable(inst):
     rid = new_run(inst)
     storage.delete(key)
     try:
-        doc = backtest(inst, rid, good(0.8))
+        doc = backtest(inst, rid, FRESH)
     finally:
         storage.put(key, meta)
     end_run(inst, rid)
@@ -342,7 +352,7 @@ def test_without_the_evaluation_settings_the_outlook_is_unavailable_and_the_back
     f.unlink()
     try:
         rid = new_run(inst)
-        doc = backtest(inst, rid, good(0.8))
+        doc = backtest(inst, rid, FRESH)
         end_run(inst, rid)
     finally:
         f.write_text(kept)
@@ -359,7 +369,7 @@ def test_an_error_inside_the_outlook_never_fails_the_backtest(inst, monkeypatch)
 
     monkeypatch.setattr(tool_outlook, "development_edge", broken)
     rid = new_run(inst)
-    doc = backtest(inst, rid, good(0.8))
+    doc = backtest(inst, rid, FRESH)
     end_run(inst, rid)
     assert doc["trials"] == 1
     assert doc["result"]["outlook"]["unavailable"] == "the outlook could not be worked out (RuntimeError)"

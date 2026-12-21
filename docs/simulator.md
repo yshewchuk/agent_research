@@ -279,7 +279,11 @@ cap, a store calendar that cannot be read, trials behind a signal the ledger can
 a missing settings file (the whole outlook). An error inside the outlook never fails the
 backtest. The trial-log entry records `outlook_seconds`. For the same strategy submitted
 straight after the backtest, every number but `holdout_bars_needed` equals what
-`research evaluate --no-holdout` reports at gates 2, 4 and 5 (a test checks it field by field).
+`research evaluate --no-holdout` reports at gates 2, 4 and 5, when the evaluation reaches them
+(a test checks it field by field). A strategy stopped by the account, audit or stress checks
+gets no gate 4 or 5 numbers from the evaluator, so the outlook assumes those checks pass. If
+this exact strategy's holdout has been run already, `expected_result` says the evaluator will
+not evaluate it again.
 
 `submit_strategy` freezes the backtest it relied on, outlook included, as the spec's
 `development` block. The outlook there is a record only: the checksum is over code,

@@ -82,12 +82,17 @@ def _outlook(ctx, run, inputs, local, *, code, declared, ids, trials_this_call) 
         if gate4["t"] is None:
             trials["t_unavailable"] = NO_T
 
-    gate5, shown = _evidence(ctx, run, inputs, dev, settings, last_setting, code=code, declared=declared, ids=ids)
-    return {"note": NOTE, "edge": edge, "trial_adjustment": trials, "evidence": shown,
-            "expected_result": _expected(gate4, gate5, shown)}
+    checksum = code_checksum(code, declared, ids)
+    gate5, shown = _evidence(ctx, run, inputs, dev, settings, last_setting, checksum=checksum, ids=ids)
+    expected = _expected(gate4, gate5, shown)
+    if ctx.ledger.holdout_release(checksum) is not None:
+        # the evaluator refuses a strategy whose holdout was used, before any gate
+        expected = {"unavailable": "this exact strategy (the same code, parameters and signals) has had its holdout "
+                                   "run already, so the evaluator will not evaluate it again"}
+    return {"note": NOTE, "edge": edge, "trial_adjustment": trials, "evidence": shown, "expected_result": expected}
 
 
-def _evidence(ctx, run, inputs, dev, settings, last_setting, *, code, declared, ids) -> tuple[dict | None, dict]:
+def _evidence(ctx, run, inputs, dev, settings, last_setting, *, checksum, ids) -> tuple[dict | None, dict]:
     ev = settings["evidence"]
     try:
         _last, holdout_bars = holdout_span(ctx.inst, open_storage(ctx.inst), ctx.store, ctx.cap, last_setting,
@@ -98,7 +103,7 @@ def _evidence(ctx, run, inputs, dev, settings, last_setting, *, code, declared, 
     if holdout_bars < 2:
         return None, {"unavailable": f"the holdout after this run's last day has {holdout_bars} bar(s), and the "
                                      "evaluator needs at least 2"}
-    prior = prior_holdout_runs(ctx.ledger, {"signals": ids, "checksum": code_checksum(code, declared, ids)})
+    prior = prior_holdout_runs(ctx.ledger, {"signals": ids, "checksum": checksum})
     gate5 = evidence(dev.edge, run, holdout_bars, prior, settings, quick_search=True)
     shows, changes = gate5["edge_shows"], gate5["position_changes"]
     return gate5, {
@@ -119,6 +124,10 @@ def _evidence(ctx, run, inputs, dev, settings, last_setting, *, code, declared, 
     }
 
 
+def _part(share: float) -> str:
+    return "half the edge" if share == 0.5 else f"{share:.0%} of the edge"
+
+
 def _expected(gate4: dict | None, gate5: dict | None, shown: dict) -> dict:
     if gate4 is None:
         return {"unavailable": "the trial count, and so the trial adjustment, is not known"}
@@ -137,7 +146,7 @@ def _expected(gate4: dict | None, gate5: dict | None, shown: dict) -> dict:
             needed = shown["holdout_bars_needed"]
             enough = (f"a holdout of about {needed} bars would be enough" if needed is not None else
                       f"no holdout of up to {shown['searched_up_to_bars']} bars would be enough")
-            reasons.append(f"half the edge reaches the holdout bar of {shown['holdout_bar']:.2f} in "
+            reasons.append(f"{_part(shown['edge_share'])} reaches the holdout bar of {shown['holdout_bar']:.2f} in "
                            f"{shown['share']:.0%} of resampled {shown['holdout_bars']}-bar holdouts, short of the "
                            f"{shown['threshold']:.0%} required ({enough})")
         if not shown["enough_position_changes"]:
@@ -147,8 +156,8 @@ def _expected(gate4: dict | None, gate5: dict | None, shown: dict) -> dict:
     else:
         assert result == TO_HOLDOUT
         text = (f"Would go to the holdout: the edge's t-statistic of {gate4['t']:.2f} clears the bar of "
-                f"{gate4['bar']:.2f}, half the edge reaches the holdout bar in {shown['share']:.0%} of resampled "
-                f"holdouts (at least {shown['threshold']:.0%} required), and "
+                f"{gate4['bar']:.2f}, {_part(shown['edge_share'])} reaches the holdout bar in {shown['share']:.0%} of "
+                f"resampled holdouts (at least {shown['threshold']:.0%} required), and "
                 f"{shown['expected_position_changes']:.1f} position changes are expected (at least "
                 f"{shown['min_position_changes']}).")
     return {"result": result, "text": text, "assumes": ASSUMES}
