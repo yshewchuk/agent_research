@@ -67,6 +67,14 @@ The cut-offs are spread over the whole history. One is drawn at random inside ea
 
 The two numbers of bands are `lookahead_bands` and `lookahead_bands_at_registration` in `config/research.yaml`. With another number than five, the bands of `test_signal` divide 10% to 98% equally.
 
+## Known limits of the checks
+
+- **The look-ahead test is a screen, not a proof.** It catches systematic look-ahead with certainty: a value that depends on the next bar everywhere, a statistic of the whole sample, parameters fitted on a leading window, or any stretch of look-ahead wider than one band of cut-offs. Look-ahead confined to a narrow stretch of bars (say bars 150 to 300 use the next bar) is caught only if a cut-off happens to fall inside that stretch, so by chance. The denser test at registration makes a hit much more likely, not certain. Closing this would take one run per bar. The bar-by-bar strategy simulation, in which a decision is never given a later bar, is the check that cannot be fooled this way.
+- **Look-ahead before the first band is not seen.** Every cut-off keeps at least 10% of the bars (5% at registration), so a value in the first few percent of the history that uses bars from the same early part comes out the same in every run.
+- **A cut-off by position is not detected.** The static check refuses dates and, in a disguised store, day numbers written into the code. It does not notice `np.arange(len(c)) > 800`, which names a fixed day by counting bars from the start. Such code passes the look-ahead test too, since it uses no later data. The trial count and the holdout are what limit rules shaped around remembered periods this way.
+- **Seasonality is allowed on purpose.** Conditions on the month, the weekday or the day of the month (`s.index.month == 1`) are accepted, because calendar effects are a legitimate subject. Only fixed years and dates are refused.
+- **The static check is not the security boundary.** It is there to give a clear message early and to keep honest code honest. It can be worked around, and does not need to hold: what stops code from reading files, reaching the network or leaving its job folder is the kernel (Landlock, seccomp, the resource limits and the separate user), which `research check-runner` tests.
+
 ## Trial counting
 
 A `test_signal` call counts one trial plus one per value in its free-form result, and a result may hold at most 20 values. `explore` and `chart` count one each. Other tools count none when they succeed.

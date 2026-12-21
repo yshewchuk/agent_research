@@ -135,3 +135,17 @@ def test_several_problems_are_all_reported_in_line_order():
     assert [(p.rule, p.line) for p in found] == [("import", 1), ("fixed_date", 2), ("restricted", 4)]
     msg = rejection_message(found)
     assert msg.startswith("rejected by the static check: line 1:") and "line 2" in msg and "line 4" in msg
+
+
+def test_known_limits_a_cutoff_by_position_and_seasonality_pass():
+    """Recorded on purpose (docs/measurements.md, "Known limits of the checks"). A cut-off by
+    position names a fixed day without a date or a day number, and the check does not see it.
+    Month and weekday conditions are allowed, because calendar effects are a fair subject."""
+    by_position = ("def signal(data):\n    c = data.series('A')\n"
+                   "    late = pd.Series(np.arange(len(c)) > 800, index=c.index)\n    return c.where(late)\n")
+    assert check_code(by_position) == [] and check_code(by_position, day_range=(5000, 7000)) == []
+    seasonal = ("def signal(data):\n    c = data.series('A')\n"
+                "    return c.pct_change().where((c.index.month == 1) | (c.index.dayofweek == 0) | (c.index.day <= 3))\n")
+    assert check_code(seasonal) == []
+    # the same position written as one of this store's day numbers is caught
+    assert [p.rule for p in check_code(by_position.replace("800", "5800"), day_range=(5000, 7000))] == ["fixed_date"]
