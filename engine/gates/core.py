@@ -220,6 +220,28 @@ class _Run:
         return edge, edge.numbers()
 
 
+# Breaches of what the account permits. A neighbour that stops on one of these is a value the
+# account does not allow; the other breaches (a malformed decision, an unknown fund, a weight
+# that is not a finite number) are failures of the strategy and count against it.
+ACCOUNT_RULES = ("tradeable", "long_only", "no_margin", "max_orders_per_week")
+
+
+def _nearby_edge(r: _Run, params: Params) -> tuple[Edge | None, dict, bool]:
+    """(edge, numbers, permitted) for one neighbour. Only the strategy's own run can be not
+    permitted; a failure of the benchmark or of the edge counts like any other failure."""
+    try:
+        run = r.run(params)
+    except RuleBreach as exc:
+        return None, _error(exc), exc.rule not in ACCOUNT_RULES
+    except Exception as exc:
+        return None, _error(exc), True
+    try:
+        edge = r.edge_of(run)
+    except Exception as exc:
+        return None, _error(exc), True
+    return edge, edge.numbers(), True
+
+
 def _account_fit(r: _Run) -> dict:
     try:
         result = check_constraints(r.development, r.source(), r.constraints, starting_cash=r.starting_cash)
@@ -325,18 +347,27 @@ def _stress(r: _Run) -> dict:
 
     rows = []
     for name, value, steps in _neighbours(r.subject.declared, st["nearby_steps"]):
-        edge, numbers = r.try_edge(params={**r.subject.declared, name: value})
+        edge, numbers, permitted = _nearby_edge(r, {**r.subject.declared, name: value})
         # A value reached by a step that requires a positive edge requires it, whatever else reaches it.
         rows.append({"parameter": name, "value": value, "steps": steps,
                      "positive_required": any(abs(step) in st["nearby_positive_steps"] for step in steps),
-                     **numbers})
-    annual = [row["annual_edge"] if row.get("annual_edge") is not None else -math.inf for row in rows]
-    required = [a for a, row in zip(annual, rows) if row["positive_required"]]
+                     "permitted": permitted, **numbers})
+    # A value the account does not allow is not a neighbour: it is left out of both rules. A
+    # parameter whose every neighbour is left out fails, so that a strategy cannot escape the check
+    # by breaching the account rules wherever its parameters move.
+    kept = [row for row in rows if row["permitted"]]
+    annual = [row["annual_edge"] if row.get("annual_edge") is not None else -math.inf for row in kept]
+    required = [a for a, row in zip(annual, kept) if row["positive_required"]]
     median = float(np.median(annual)) if annual else None
-    ok = not rows or (all(a > 0 for a in required) and median >= st["nearby_median_share"] * base.annual_mean)
-    checks.append(_check("nearby_parameters", ok, "edge positive at every neighbour "
-                         f"{'/'.join(f'±{s:.0%}' for s in st['nearby_positive_steps'])} and median neighbour edge "
-                         f"at least {st['nearby_median_share']:g} of the base edge", neighbours=rows,
+    unchecked = sorted({row["parameter"] for row in rows} - {row["parameter"] for row in kept})
+    ok = not rows or (not unchecked and all(a > 0 for a in required)
+                      and median >= st["nearby_median_share"] * base.annual_mean)
+    checks.append(_check("nearby_parameters", ok, "edge positive at every permitted neighbour "
+                         f"{'/'.join(f'±{s:.0%}' for s in st['nearby_positive_steps'])}, median permitted neighbour "
+                         f"edge at least {st['nearby_median_share']:g} of the base edge, and every parameter with "
+                         "neighbours has at least one the account permits", neighbours=rows,
+                         tried=len(rows), not_permitted=len(rows) - len(kept),
+                         parameters_without_permitted_neighbour=unchecked,
                          median_annual_edge=median if median is None or math.isfinite(median) else None,
                          base_annual_edge=base.annual_mean))
 

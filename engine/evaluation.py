@@ -29,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import secrets
 import shutil
 import time
 from dataclasses import dataclass
@@ -78,9 +79,11 @@ def evaluation_config(inst: Instance) -> tuple[dict, object, bytes]:
                           "templates/config/evaluation.yaml from the repository to that path and review it")
     raw = f.read_bytes()
     try:
-        given = yaml.safe_load(raw) or {}
+        given = yaml.safe_load(raw)
     except yaml.YAMLError as e:
         raise ConfigError(f"{f} is not valid YAML: {' '.join(str(e).split())[:200]}") from None
+    if given is None:
+        given = {}                                   # an empty file: the defaults
     if not isinstance(given, dict):
         raise ConfigError(f"{f} must hold settings as `name: value` lines")
     given = dict(given)
@@ -215,6 +218,14 @@ def checked_spec(ledger: Ledger, strategy_id: str) -> tuple[dict, str]:
             problems.append("the code's declarations differ from the spec's parameters or signals")
     except DeclarationError as e:
         problems.append(f"the code's declarations cannot be read: {e}")
+    # every field of the spec (the trial counts and ancestry too, which the checksum does not
+    # cover) and the code must be exactly as committed when the strategy was frozen
+    for name in ("spec.json", "code.py"):
+        frozen = ledger.first_committed(f"strategies/{strategy_id}/{name}")
+        current = (ledger.path / "strategies" / strategy_id / name).read_text()
+        if frozen != current:
+            problems.append(f"{name} differs from the version committed when the strategy was frozen"
+                            if frozen is not None else f"{name} was never committed to the ledger")
     if problems:
         raise EvaluationError(f"{strategy_id} fails its integrity check and was not evaluated: " + "; ".join(problems))
     return spec, code
@@ -229,7 +240,10 @@ def _signal_codes(ledger: Ledger, spec: dict) -> dict[str, str]:
             raise EvaluationError(str(e)) from None
         if card.get("store") != spec.get("store") or not no_later(card.get("seen_through"), spec.get("seen_through")):
             raise EvaluationError(f"{sid} was not registered on the strategy's own store and data")
-        codes[sid] = ledger.read_code(card["code_sha256"])
+        code = ledger.read_code(card["code_sha256"])
+        if hashlib.sha256(code.encode("utf-8")).hexdigest() != card["code_sha256"]:
+            raise EvaluationError(f"{sid}'s stored code does not match its hash; it was not run")
+        codes[sid] = code
     return codes
 
 
@@ -361,13 +375,24 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     holdout was released before, or the evaluation cannot be prepared."""
     started, clock = _now(), time.perf_counter()
     ledger = Ledger(inst.ledger_dir)
+    # a release recorded under the checksum the spec states refuses at once, before any check
+    def refuse(earlier: dict, checksum: str):
+        raise EvaluationError(f"the holdout of {strategy_id} (checksum {checksum[:12]}...) was released already, "
+                              f"for {earlier.get('strategy_id')} at {earlier.get('time')}; a strategy whose holdout "
+                              "was released cannot be evaluated again")
+
+    try:
+        stated = ledger.read_strategy(strategy_id).get("checksum")
+        earlier = ledger.holdout_release(stated)
+    except LedgerError:
+        earlier = None
+    if earlier is not None:
+        refuse(earlier, stated)
     spec, code = checked_spec(ledger, strategy_id)
     checksum = spec["checksum"]
     earlier = ledger.holdout_release(checksum)
     if earlier is not None:
-        raise EvaluationError(f"the holdout of {strategy_id} (checksum {checksum[:12]}...) was released already, "
-                              f"for {earlier.get('strategy_id')} at {earlier.get('time')}; a strategy whose holdout "
-                              "was released cannot be evaluated again")
+        refuse(earlier, checksum)
     settings, last_setting, raw = evaluation_config(inst)
     store, seen_through = spec["store"], spec["seen_through"]
     if store not in STORE_ROOTS:
@@ -390,7 +415,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     if holdout_bars < 2:
         raise EvaluationError(f"the holdout after {seen_through} has {holdout_bars} bar(s); at least 2 are needed")
 
-    tag = f"evaluate-{strategy_id}"
+    tag = f"evaluate-{strategy_id}-{secrets.token_hex(4)}"     # this evaluation's own jobs, and no other's
     try:
         dev_signals = _signal_values(runner, codes, dev.data, tag)
     except ValueError as e:

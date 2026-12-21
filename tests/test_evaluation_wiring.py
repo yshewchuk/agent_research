@@ -162,6 +162,10 @@ def test_init_copies_the_evaluation_settings_and_an_instance_without_them_is_tol
     (inst.config_dir / "evaluation.yaml").unlink()
     with pytest.raises(ConfigError, match="config/evaluation.yaml is missing.*templates/config/evaluation.yaml"):
         evaluation_config(inst)
+    for text in ("[]\n", "false\n", "0\n", "''\n"):
+        (inst.config_dir / "evaluation.yaml").write_text(text)
+        with pytest.raises(ConfigError, match="must hold settings"):
+            evaluation_config(inst)
     (inst.config_dir / "evaluation.yaml").write_text("evidence:\n  threshhold: 0.5\n")
     with pytest.raises(ConfigError, match="unknown evaluation setting 'evidence.threshhold'"):
         evaluation_config(inst)
@@ -189,7 +193,9 @@ def test_a_tampered_spec_is_stopped_before_anything_runs(setup, loads):
     commits = ledger.commit_count()
     for name, change in (("spec.json", lambda t: t.replace('"weight": 0.5', '"weight": 0.45')),
                          ("code.py", lambda t: t.replace('"every": 2', '"every": 3')),
-                         ("spec.json", lambda t: t.replace('"signals": []', '"signals": ["sig-0001"]'))):
+                         ("spec.json", lambda t: t.replace('"signals": []', '"signals": ["sig-0001"]')),
+                         # fields the checksum does not cover: the trials behind it
+                         ("spec.json", lambda t: t.replace('"trials": 4', '"trials": 0'))):
         original = (folder / name).read_text()
         assert change(original) != original
         (folder / name).write_text(change(original))
@@ -198,6 +204,15 @@ def test_a_tampered_spec_is_stopped_before_anything_runs(setup, loads):
                 evaluate_strategy(inst, ids["flip"])
         finally:
             (folder / name).write_text(original)
+    # the stored code of a signal the strategy reads, changed under its hash
+    sig = ledger.path / "code" / f"{ledger.read_signal('sig-0001')['code_sha256']}.py"
+    original = sig.read_text()
+    sig.write_text(original.replace("rolling(3)", "rolling(4)"))
+    try:
+        with pytest.raises(EvaluationError, match="sig-0001's stored code does not match its hash"):
+            evaluate_strategy(inst, ids["good"])
+    finally:
+        sig.write_text(original)
     assert loads == [] and ledger.evaluations() == [] and ledger.commit_count() == commits
 
 

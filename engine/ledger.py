@@ -156,6 +156,17 @@ class Ledger:
         except LedgerError:
             return []
 
+    def first_committed(self, relative: str) -> str | None:
+        """The text of a ledger file as the commit that added it holds it, or None when no
+        commit added it."""
+        try:
+            added = self._git("log", "--diff-filter=A", "--format=%H", "--", relative).split()
+        except LedgerError:
+            return None
+        if not added:
+            return None
+        return self._git("show", f"{added[-1]}:{relative}")
+
     def commit_count(self) -> int:
         return len(self.commit_messages())
 
