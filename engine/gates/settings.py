@@ -1,0 +1,77 @@
+"""The evaluator's thresholds: defaults from templates/config/evaluation.yaml, with overrides."""
+from __future__ import annotations
+
+import copy
+from collections.abc import Mapping
+from functools import lru_cache
+
+import yaml
+
+from engine.instance import TEMPLATES
+
+
+@lru_cache(maxsize=1)
+def _defaults() -> dict:
+    return yaml.safe_load((TEMPLATES / "config" / "evaluation.yaml").read_text())
+
+
+def default_settings() -> dict:
+    return copy.deepcopy(_defaults())
+
+
+def resolve_settings(overrides: Mapping | None = None) -> dict:
+    """The defaults with any overrides applied. An unknown key is an error, not a silent default."""
+    def merge(base, extra, path):
+        for key, value in extra.items():
+            if key not in base:
+                raise ValueError(f"unknown evaluation setting {path + str(key)!r}")
+            if isinstance(base[key], dict):
+                if not isinstance(value, Mapping):
+                    raise ValueError(f"evaluation setting {path + str(key)!r} must be a mapping")
+                merge(base[key], value, f"{path}{key}.")
+            else:
+                base[key] = copy.deepcopy(value)
+
+    settings = default_settings()
+    merge(settings, overrides or {}, "")
+    _check(settings)
+    return settings
+
+
+def _check(s: dict) -> None:
+    def fraction(value, name, low=0.0, high=1.0):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+            raise ValueError(f"evaluation setting {name} must be a number in [{low}, {high}]")
+
+    def count(value, name, low=1):
+        if type(value) is not int or value < low:
+            raise ValueError(f"evaluation setting {name} must be a whole number of at least {low}")
+
+    count(s["bars_per_year"], "bars_per_year")
+    count(s["edge"]["min_block_bars"], "edge.min_block_bars")
+    count(s["edge"]["fixed_mix_every_bars"], "edge.fixed_mix_every_bars")
+    low, high = s["edge"]["holding_period_bars"]
+    if not 1 <= low <= high:
+        raise ValueError("evaluation setting edge.holding_period_bars must be [low, high] with 1 <= low <= high")
+    fraction(s["audit"]["tolerance"], "audit.tolerance")
+    st = s["stress"]
+    if not st["cost_multiples"] or st["cost_pass_multiple"] not in st["cost_multiples"]:
+        raise ValueError("evaluation setting stress.cost_pass_multiple must be one of stress.cost_multiples")
+    count(st["fill_delay_bars"], "stress.fill_delay_bars")
+    fraction(st["missed_order_probability"], "stress.missed_order_probability")
+    count(st["missed_order_seeds"], "stress.missed_order_seeds")
+    fraction(st["missed_order_pass_share"], "stress.missed_order_pass_share")
+    count(st["resampling_samples"], "stress.resampling_samples")
+    if not set(st["nearby_positive_steps"]) <= set(st["nearby_steps"]):
+        raise ValueError("evaluation setting stress.nearby_positive_steps must be among stress.nearby_steps")
+    for step in st["nearby_steps"]:
+        fraction(step, "stress.nearby_steps", 0.0, 0.99)
+    fraction(st["nearby_median_share"], "stress.nearby_median_share", 0.0, 10.0)
+    fraction(s["trials"]["alpha"], "trials.alpha", 1e-12, 0.5)
+    ev = s["evidence"]
+    fraction(ev["alpha_holdout"], "evidence.alpha_holdout", 1e-12, 0.5)
+    fraction(ev["edge_share"], "evidence.edge_share")
+    fraction(ev["threshold"], "evidence.threshold")
+    count(ev["min_position_changes"], "evidence.min_position_changes", 0)
+    count(ev["samples"], "evidence.samples")
+    count(ev["max_holdout_bars"], "evidence.max_holdout_bars", 2)

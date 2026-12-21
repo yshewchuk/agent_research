@@ -1,0 +1,36 @@
+# Thresholds for the strategy evaluator (engine/gates). docs/evaluation.md explains each one
+# and the false-pass rates they are meant to give. Freeze them once calibration is done.
+bars_per_year: 252
+
+edge:
+  min_block_bars: 10               # the resampling block is the longer of this and the holding period
+  holding_period_bars: [1, 126]    # bounds on the estimated holding period
+  fixed_mix_every_bars: 21         # the fair benchmark rebalances this often
+
+audit:
+  tolerance: 1.0e-9                # relative, for final equity and total return; order counts must match
+
+stress:
+  cost_multiples: [1, 2, 3]
+  cost_pass_multiple: 2            # the edge must still be positive at this multiple
+  fill_delay_bars: 1
+  missed_order_probability: 0.1
+  missed_order_seeds: 20
+  missed_order_pass_share: 0.8     # share of seeds with a positive edge
+  resampling_samples: 1000
+  nearby_steps: [0.1, 0.2]         # each declared parameter moved by these fractions, up and down
+  nearby_positive_steps: [0.1]     # the edge must be positive at every neighbour at these steps
+  nearby_median_share: 0.5         # median neighbour edge, as a share of the base edge
+  seed: 0
+
+trials:
+  alpha: 0.05                      # bar for the development edge: z(1 - alpha / trials)
+
+evidence:
+  alpha_holdout: 0.10              # holdout bar: z(1 - alpha_holdout / (prior holdout runs + 1))
+  edge_share: 0.5                  # share of the development edge assumed to carry into the holdout
+  threshold: 0.70                  # share of resampled holdouts that must clear the bar
+  min_position_changes: 30         # expected bars with a fill in the holdout
+  samples: 2000
+  max_holdout_bars: 12600          # longest holdout searched when reporting the length needed
+  seed: 0
