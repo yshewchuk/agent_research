@@ -105,6 +105,7 @@ def test_a_session_leaves_a_transcript_and_a_summary_and_no_working_copy(inst, w
     assert events[0]["subtype"] == "init" and events[-1]["num_turns"] == 4
     picture = events[4]["message"]["content"][0]["content"][1]["source"]
     assert picture["data"] == "[picture data left out]" and picture["data_length"] > 1000
+    assert events[4]["tool_use_result"]["content"][1]["source"] == picture       # the stream's second copy, also left out
     chart = next((folder / "charts").glob("chart-*.png"))
     assert picture["data_sha256"] == hashlib.sha256(chart.read_bytes()).hexdigest()
     assert (folder / "transcript.jsonl").stat().st_size < 60_000 and (folder / "transcript.jsonl").stat().st_mode & 0o077 == 0
@@ -255,6 +256,26 @@ def test_how_a_session_ended_is_taken_from_its_result(inst, work, tmp_path, resu
     summary = run_agent(inst, "finder", "disguised", "finder_open.md", say=lambda text: None)
     assert summary["ended"] == ended and summary["result_subtype"] == result["subtype"]
     assert summary["run_ended"] is True and nothing_left(inst, work)
+
+
+def test_events_the_launcher_does_not_know_are_kept_and_change_nothing(inst, work, tmp_path):
+    # Claude Code's stream also carries events like these between the ones the launcher reads
+    extra = [{"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 50, "session_id": "stub-session"},
+             {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}},
+             "a line that is not JSON", "[1, 2, 3]",
+             {"type": "system", "subtype": "init", "tools": ["Bash"], "note": "a second init is checked like the first"}]
+    use_stub(inst, tmp_path / "stub", {"mode": "fake", "tools": FINDER_TOOLS, "extra_events": extra[:4]}, work)
+    summary = run_agent(inst, "finder", "disguised", "finder_open.md", say=lambda text: None)
+    assert summary["ended"] == "finished" and summary["stream"] == {"events": 7, "unparsed_lines": 2, "tool_uses": {}}
+    lines = (inst.reports_dir / "runs" / summary["run"] / "transcript.jsonl").read_text().splitlines()
+    kinds = [(json.loads(line)["type"], json.loads(line).get("subtype")) for line in lines]
+    assert kinds == [("system", "init"), ("system", "thinking_tokens"), ("rate_limit_event", None), ("unparsed", None),
+                     ("unparsed", None), ("assistant", None), ("result", "success")]
+    assert json.loads(lines[3]) == {"type": "unparsed", "text": "a line that is not JSON"}
+
+    use_stub(inst, tmp_path / "stub", {"mode": "fake", "tools": FINDER_TOOLS, "extra_events": extra[4:]}, work)
+    summary = run_agent(inst, "finder", "disguised", "finder_open.md", say=lambda text: None)
+    assert summary["ended"] == "gate_failure" and "Bash" in summary["detail"] and nothing_left(inst, work)
 
 
 def test_a_session_that_stops_without_a_result_is_an_error(inst, work, tmp_path):

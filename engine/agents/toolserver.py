@@ -78,8 +78,16 @@ def _object(properties: dict, required: tuple[str, ...] = ()) -> dict:
     return {"type": "object", "properties": properties, "required": list(required), "additionalProperties": False}
 
 
+def _text(description: str, limit: int) -> dict:
+    """A text field with the engine's limit on its length. The engine is what enforces the limit;
+    a test keeps the numbers written here equal to the engine's."""
+    return {"type": "string", "maxLength": limit, "description": f"{description} At most {limit} characters."}
+
+
 _CODE_NOTE = ("The code receives `data` and the indicator library `ta`, with `np`, `pd` and `math` already "
-              "there; list_universe says exactly what each offers and what is not allowed.")
+              "there; list_universe says exactly what each offers and what is not allowed. Nothing else is "
+              "installed, so the few pandas methods that need another library fail: for the rank correlation "
+              "of two Series, write `a.rank().corr(b.rank())`, not `a.corr(b, method='spearman')`.")
 
 TOOL_SPECS: dict[str, dict] = {
     "list_universe": {
@@ -101,7 +109,7 @@ TOOL_SPECS: dict[str, dict] = {
             "Send nothing to list everything, or `query` to keep the items whose title or outcome contains that "
             "text. Each signal comes with its id, title, outcome and status and, where this run is allowed to "
             "see them, what it predicts, the reason given, its measurements and the trials behind it."),
-        "schema": _object({"query": {"type": "string", "description": "Optional text to look for in titles and outcomes."}}),
+        "schema": _object({"query": _text("Optional text to look for in titles and outcomes.", 100)}),
     },
     "explore": {
         "description": (
@@ -150,7 +158,7 @@ TOOL_SPECS: dict[str, dict] = {
             "ratio": {"anyOf": [{"type": "boolean"},
                                 {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 2, "maxItems": 2}],
                       "description": "true for first over second, or the positions of two series."},
-            "title": {"type": "string"},
+            "title": _text("Optional title drawn above the chart.", 80),
             "bars": {"type": "integer", "minimum": 2, "description": "Plot only the last N bars."},
         }),
     },
@@ -195,7 +203,7 @@ TOOL_SPECS: dict[str, dict] = {
                 "symbol_b": {"type": "string", "description": "Only for forward_relative_return: the second symbol."},
                 "horizon": {"type": "integer", "minimum": 1, "description": "In bars."},
             }, ("kind", "symbol", "horizon")),
-            "note": {"type": "string", "description": "Optional line for the record."},
+            "note": _text("Optional line for the record.", 500),
         }, ("code", "outcome")),
     },
     "register_signal": {
@@ -213,12 +221,12 @@ TOOL_SPECS: dict[str, dict] = {
             "`registered`, or `duplicate` when the signal's values are too close to one already registered, in "
             "which case `duplicate_of` names it."),
         "schema": _object({
-            "trial_id": {"type": "string", "description": "trial_id of a passing test_signal call of this run."},
-            "title": {"type": "string", "description": "One line."},
-            "predicts": {"type": "string", "description": "What it predicts and over which horizon."},
-            "reason": {"type": "string", "description": "Why the relationship should exist."},
+            "trial_id": _text("trial_id of a passing test_signal call of this run.", 120),
+            "title": _text("One short line.", 120),
+            "predicts": _text("What it predicts and over which horizon.", 500),
+            "reason": _text("Why the relationship should exist.", 2000),
             "sources": {"type": "array", "items": {"type": "string"}},
-            "notes": {"type": "string"},
+            "notes": _text("Optional working notes.", 4000),
         }, ("trial_id", "title", "predicts", "reason")),
     },
     "report_nothing_found": {
@@ -230,9 +238,9 @@ TOOL_SPECS: dict[str, dict] = {
             "tested, so that nobody repeats it). Costs no trials. After it, explore, chart, test_signal and "
             "register_signal no longer run for this run."),
         "schema": _object({
-            "summary": {"type": "string", "description": "One line."},
-            "reasons": {"type": "string", "description": "Why nothing held up."},
-            "tried": {"type": "string", "description": "What was looked at and tested."},
+            "summary": _text("One short line.", 120),
+            "reasons": _text("Why nothing held up.", 4000),
+            "tried": _text("What was looked at and tested.", 4000),
         }, ("summary", "reasons", "tried")),
     },
 }
@@ -305,6 +313,27 @@ class Scrubber:
 
 
 # ---------- one run's tools ----------
+
+_FIELD_START = re.compile(r'<parameter name="([A-Za-z_][A-Za-z0-9_]{0,40})"')
+
+
+def run_together(args, carried_out: bool) -> str | None:
+    """A model sometimes closes a long text field with the wrong mark, and the fields after it
+    arrive inside that text and not as fields of their own. The engine then says a field is
+    missing, which the agent, having written it, cannot make sense of. Returns a sentence that
+    says what happened, or None when the input shows no sign of it."""
+    if not isinstance(args, dict):
+        return None
+    for key, value in args.items():
+        found = _FIELD_START.search(value) if isinstance(value, str) else None
+        if found:
+            lost = found.group(1)
+            return (f"The text sent as `{str(key)[:40]}` contains the start of another field, `{lost}`: the two ran "
+                    f"together when the call was written, so `{lost}` did not arrive as a field of its own. "
+                    + ("The call was carried out with the text as it arrived."
+                       if carried_out else "Send the call again with each field separate."))
+    return None
+
 
 @dataclass
 class ToolReply:
@@ -390,6 +419,9 @@ class ToolSession:
                     if spending:
                         with self._lock:
                             self._in_flight -= 1
+            hint = run_together(args, doc.get("status") == "ok")
+            if hint:
+                doc["hint"] = hint
             doc = self._for_the_agent(doc)
         except Exception:  # noqa: BLE001 - whatever went wrong, the agent gets a plain reply and the log gets the rest
             log.exception("tool %s failed outside the engine's own handling", name)

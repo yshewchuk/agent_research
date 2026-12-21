@@ -14,6 +14,7 @@ Scenario keys:
     extra_tools  names added to the tool list in either mode, e.g. ["Bash"]
     calls        (tools) [[tool, input], ...]
     init         fields that replace parts of the init event (e.g. {"permissionMode": "default"})
+    extra_events (fake) events, or raw lines, written after the init event
     no_init      true: say nothing at all
     then         "finish" (default), "hang" (sleep for a long time) or "exit" (stop without a result)
     result       fields that replace parts of the result event
@@ -100,8 +101,10 @@ async def play_with_server(argv: list[str], scenario: dict) -> None:
                 elif block.type == "image":
                     content.append({"type": "image", "source": {"type": "base64", "media_type": block.mime_type,
                                                                 "data": block.data}})
+            # as Claude Code does, the result is given twice: in the message and beside it
             emit({"type": "user", "session_id": "stub-session", "message": {"role": "user", "content": [
-                {"type": "tool_result", "tool_use_id": use_id, "is_error": bool(reply.is_error), "content": content}]}})
+                {"type": "tool_result", "tool_use_id": use_id, "is_error": bool(reply.is_error), "content": content}]},
+                "tool_use_result": {"content": content}})
         finish(scenario, turns + 1)
 
 
@@ -140,6 +143,12 @@ def main() -> int:
         anyio.run(play_with_server, argv, scenario)
         return 0
     emit(init_event(argv, list(scenario.get("tools") or []) + list(scenario.get("extra_tools") or []), scenario))
+    for extra in scenario.get("extra_events") or []:
+        if isinstance(extra, str):
+            sys.stdout.write(extra + "\n")
+            sys.stdout.flush()
+        else:
+            emit(extra)
     finish(scenario, 1)
     return 0
 

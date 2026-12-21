@@ -7,8 +7,8 @@ import pytest
 
 from engine import tools
 from engine.agents import AgentError
-from engine.agents.scoring import (NOT_ON_THE_LIST, Relationship, check_output_dir, load_answers, outcome_fits,
-                                   parse_run_spec, reference_series, score_runs)
+from engine.agents.scoring import (NOT_ON_THE_LIST, Relationship, best_reference, check_output_dir, load_answers,
+                                   outcome_fits, parse_run_spec, reference_series, score_runs)
 from engine.cli import main
 from engine.instance import REPO_ROOT
 from engine.ledger import Ledger
@@ -240,6 +240,21 @@ def test_reference_series_come_in_both_orders_and_every_window():
     assert [label for label, _ in vol] == ["realised volatility of CCC over 5 bars", "realised volatility of CCC over 20 bars"]
     returns = np.diff(np.log(market.column("CCC", "close")))
     assert np.isclose(vol[1][1][-1], returns[-20:].std(ddof=1) * np.sqrt(252))
+
+
+def test_the_closer_reference_wins_and_on_a_tie_the_one_in_the_same_direction():
+    values = np.arange(50, dtype=float)
+    noisy = values + np.random.default_rng(1).normal(0, 30, 50)
+    best = best_reference(values, [("against", -values), ("with", values), ("near", noisy)])
+    assert best == {"reference": "with", "rank_correlation": 1.0, "bars": 50}
+    assert best_reference(values, [("near", noisy), ("against", -values)])["reference"] == "against"
+    assert best_reference(values, [("flat", np.zeros(50))]) is None
+
+
+def test_a_correlation_just_under_the_threshold_is_not_printed_as_the_threshold():
+    from engine.agents.scoring import _number
+    assert [_number(v) for v in (0.4961, 0.5, 0.999, -0.4961, -1.0, 0.29, None)] == [
+        "0.49", "0.50", "0.99", "-0.49", "-1.00", "0.29", "n/a"]
 
 
 def test_an_outcome_fits_only_its_own_relationship():

@@ -180,7 +180,6 @@ class Session:
         self.events = 0
         self.unparsed = 0
         self.tool_uses: Counter = Counter()
-        self.pictures = 0
         self.last_text = ""
 
     def take(self, event: dict) -> None:
@@ -429,7 +428,10 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
                 except ValueError:
                     session.unparsed += 1
                     event = {"type": "unparsed", "text": text[:2000]}
-                transcript.write(json.dumps(without_pictures(event, pictures), ensure_ascii=False) + "\n")
+                # the stream repeats a tool's result beside the message; a picture counts once,
+                # where the model is sent it
+                kept = {k: without_pictures(v, pictures if k == "message" else None) for k, v in event.items()}
+                transcript.write(json.dumps(kept, ensure_ascii=False) + "\n")
                 transcript.flush()
                 kind, subtype = event.get("type"), event.get("subtype")
                 if kind == "system" and subtype == "init":

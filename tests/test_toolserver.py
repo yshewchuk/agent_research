@@ -12,7 +12,7 @@ from mcp import Client, StdioServerParameters
 
 from engine import tools
 from engine.agents import ROLE_TOOLS
-from engine.agents.toolserver import BUDGET_MESSAGE, ENGINE_FAILURE_MESSAGE, TOOL_SPECS, Scrubber
+from engine.agents.toolserver import BUDGET_MESSAGE, ENGINE_FAILURE_MESSAGE, TOOL_SPECS, Scrubber, ToolSession
 from engine.instance import REPO_ROOT
 from engine.ledger import Ledger
 from engine.runs import end_run, start_run
@@ -97,6 +97,72 @@ def test_the_server_offers_exactly_the_finders_seven_tools(inst):
 def test_descriptions_are_written_for_every_tool_of_every_role():
     for role, names in ROLE_TOOLS.items():
         assert set(names) <= set(TOOL_SPECS), role
+
+
+VALID = {
+    "search_ledger": {},
+    "chart": {"series": [{"symbol": "AAA"}]},
+    "test_signal": {"code": SPREAD, "outcome": PAIR_OUTCOME},
+    "register_signal": {"trial_id": "t", "title": "t", "predicts": "p", "reason": "r"},
+    "report_nothing_found": {"summary": "s", "reasons": "r", "tried": "t"},
+}
+LIMITED = [(name, field, spec["maxLength"]) for name in sorted(TOOL_SPECS)
+           for field, spec in TOOL_SPECS[name]["schema"]["properties"].items() if "maxLength" in spec]
+
+
+def test_every_text_field_of_the_closing_tools_states_a_limit():
+    assert {(name, field) for name, field, _ in LIMITED} == {
+        ("search_ledger", "query"), ("chart", "title"), ("test_signal", "note"),
+        ("register_signal", "trial_id"), ("register_signal", "title"), ("register_signal", "predicts"),
+        ("register_signal", "reason"), ("register_signal", "notes"),
+        ("report_nothing_found", "summary"), ("report_nothing_found", "reasons"), ("report_nothing_found", "tried")}
+
+
+@pytest.mark.parametrize("name, field, limit", LIMITED, ids=lambda v: str(v))
+def test_the_text_limits_in_the_schemas_are_the_engines(inst, name, field, limit):
+    """The schema tells the agent the limit; the engine enforces it. This keeps the two equal."""
+    run_id = new_run(inst)
+    doc = tools.call_tool(inst, run_id, name, dict(VALID[name], **{field: "x" * (limit + 1)}))
+    assert doc["status"] == "rejected" and doc["rejection"] == {
+        "check": "input", "message": f"{field} is longer than {limit} characters"}
+    assert f"At most {limit} characters." in TOOL_SPECS[name]["schema"]["properties"][field]["description"]
+    end_run(inst, run_id)
+
+
+def test_fields_that_ran_together_are_pointed_out(inst):
+    """Seen with a real model: a long text field closed with the wrong mark swallows the next field."""
+    run_id = new_run(inst)
+    session = ToolSession(inst, run_id)
+    swallowed = {"summary": "nothing held up", "reasons": 'too thin to defend.</reasons>\n<parameter name="tried">a chart'}
+    doc = session.call("report_nothing_found", swallowed).document
+    assert doc["status"] == "rejected" and doc["rejection"]["message"] == "tried is required and must be text"
+    assert doc["hint"] == ("The text sent as `reasons` contains the start of another field, `tried`: the two ran together "
+                           "when the call was written, so `tried` did not arrive as a field of its own. Send the call "
+                           "again with each field separate.")
+    plain = session.call("report_nothing_found", {"summary": "nothing held up", "reasons": "too thin"}).document
+    assert plain["status"] == "rejected" and "hint" not in plain
+    assert "hint" not in session.call("search_ledger", {"query": "ratio < 1 and > 0"}).document
+    done = session.call("report_nothing_found", {"summary": "s", "reasons": "r",
+                                                 "tried": 'charts</tried>\n<parameter name="extra">more'}).document
+    assert done["status"] == "ok" and done["hint"].endswith("The call was carried out with the text as it arrived.")
+    assert "`tried` contains the start of another field, `extra`" in done["hint"]
+    assert all("hint" not in entry for entry in Ledger(inst.ledger_dir).trials(run_id))     # a word to the agent only
+    end_run(inst, run_id)
+
+
+@needs_sandbox
+def test_what_the_descriptions_say_about_rank_correlation_is_true(inst):
+    """The descriptions say pandas' own Spearman option fails for two Series and name what to
+    use. If this test fails because the option now works, take that sentence out of them."""
+    for name in ("explore", "chart", "test_signal"):
+        assert "`a.rank().corr(b.rank())`, not `a.corr(b, method='spearman')`" in TOOL_SPECS[name]["description"]
+    run_id = new_run(inst)
+    pair = "    a, b = data.series('AAA').pct_change(), data.series('BBB').pct_change()\n"
+    fails = tools.explore(inst, run_id, {"code": "def explore(data):\n" + pair + "    return {'r': a.corr(b, method='spearman')}\n"})
+    assert fails["status"] == "error" and fails["error"]["type"] == "ModuleNotFoundError"
+    works = tools.explore(inst, run_id, {"code": "def explore(data):\n" + pair + "    return {'r': a.rank().corr(b.rank())}\n"})
+    assert works["status"] == "ok" and 0.1 < works["result"]["table"]["rows"][0][0] < 1.0
+    end_run(inst, run_id)
 
 
 # ---------- every tool, and what the replies may not contain ----------

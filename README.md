@@ -197,6 +197,7 @@ The exit status is 0 when the agent finished by itself, 1 when it was stopped by
 
 - Each call goes to the same `call_tool` as `research tool`, so it is checked and written to the trial log in the same way. The reply is the tool's JSON document; `chart` also returns the picture itself.
 - Replies never say where the agent is: the chart's file path, the engine's own failure messages and every path of the instance, the repository and the runner are taken out.
+- Each tool has an input schema and a description written for the agent. The schema states the engine's limits on text fields; a test keeps the two equal. When a model's call arrives with two text fields run together, which happens with long texts, the reply carries a `hint` that says so.
 - **Budget.** `per_run.max_tool_calls` and `per_run.max_trials` are enforced here, counted from the run's trial log, so restarting the server resets nothing. Every reply says how many calls and trials are left. Once either is used up, `explore`, `chart` and `test_signal` are rejected with check `budget`; `register_signal`, `report_nothing_found`, `search_ledger` and `list_universe` still answer. A rejected call is logged like any other.
 
 ### A trial: several independent agents

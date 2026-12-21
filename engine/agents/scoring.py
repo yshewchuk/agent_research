@@ -189,14 +189,19 @@ def outcome_fits(rel: Relationship, outcome: dict | None) -> bool:
 
 
 def best_reference(values: np.ndarray, references: list[tuple[str, np.ndarray]]) -> dict | None:
-    """The reference series with the largest absolute rank correlation with the signal's values."""
-    best = None
+    """The reference series with the largest absolute rank correlation with the signal's values.
+    Between two that are equally close, such as the two orders of a pair, the one the signal
+    moves with, not against."""
+    best, best_key = None, None
     have = np.isfinite(values)
     for label, ref in references:
         both = have & np.isfinite(ref)
         rho = spearman(values[both], ref[both])
-        if rho is not None and (best is None or abs(rho) > abs(best["rank_correlation"])):
-            best = {"reference": label, "rank_correlation": float(rho), "bars": int(both.sum())}
+        if rho is None:
+            continue
+        key = (round(abs(float(rho)), 9), rho > 0)
+        if best_key is None or key > best_key:
+            best, best_key = {"reference": label, "rank_correlation": float(rho), "bars": int(both.sum())}, key
     return best
 
 
@@ -346,7 +351,12 @@ def _outcome_text(outcome) -> str:
 
 
 def _number(value, digits: int = 2) -> str:
-    return "n/a" if not isinstance(value, (int, float)) or isinstance(value, bool) else f"{value:.{digits}f}"
+    """A number cut off, not rounded, after `digits` decimals: a correlation just under the
+    threshold must not be printed as if it had reached it."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return "n/a"
+    scale = 10 ** digits
+    return f"{math.trunc(value * scale + (1e-9 if value >= 0 else -1e-9)) / scale:.{digits}f}"
 
 
 def format_scorecard(card: dict) -> str:
