@@ -936,15 +936,24 @@ def test_search_ledger_hides_measurements_of_work_seen_through_a_later_date(real
                                       "hidden": "seen through a later date than this run's cap"}]
     text = json.dumps(seen)
     assert "rank_correlation" not in text and "private notes" not in text and "secret reasons" not in text
-    # the comparison with registered signals still works: their code is re-run on this run's own capped data
+    # the same rule holds for the comparison with registered signals: this run is not compared with
+    # work seen through a later date, so the very same code is neither "similar" nor a duplicate here
     again = tools.test_signal(real, early_run, {"code": code, "outcome": outcome})
     assert again["result"]["bars"] == 50
-    assert again["result"]["measurements"]["registered"]["most_similar"]["rank_correlation"] == pytest.approx(1.0)
+    compared = again["result"]["measurements"]["registered"]
+    assert compared["compared"] == 0 and compared["most_similar"] is None and compared["same_outcome_signals"] == []
+    assert compared["partial_rank_correlation"] is None and compared["could_not_recompute"] == []
+    assert not (open_run(real, early_run).registered_dir / "sig-0001.npy").exists()          # it was not even run
+    early_card = tools.register_signal(real, early_run, {"trial_id": again["trial_id"], "title": "The same, seen earlier",
+                                                         "predicts": "SPY over two bars", "reason": "momentum"})["result"]
+    assert early_card["signal_id"] == "sig-0002" and early_card["status"] == "registered"
+    assert early_card["duplicate_of"] is None and early_card["most_similar"] is None
+    assert early_card["seen_through"] == early.isoformat()
     assert tools.search_ledger(real, early_run, {"query": "rate of change"})["result"]["signals"][0]["signal_id"] == "sig-0001"
     assert tools.search_ledger(real, early_run, {"query": "volatility"})["result"]["signals"] == []
     end_run(real, early_run)
 
-    # a run with the same cap, or a later one, sees the measurements
+    # a run with the same cap, or a later one, sees the measurements, and is compared with both signals
     for cap in (late, days[STORED - 1]):
         set_cap(real, cap)
         rid = start_run(real, storage, "finder", "curated")["id"]
@@ -953,7 +962,11 @@ def test_search_ledger_hides_measurements_of_work_seen_through_a_later_date(real
         assert item["measurements"]["rank_correlation"] == trial["result"]["measurements"]["rank_correlation"]
         assert item["seen_through"] == late.isoformat() and item["notes"] == "private notes" and "hidden" not in item
         assert item["trials_behind"] == 1
+        assert seen["signals"][1]["signal_id"] == "sig-0002" and seen["signals"][1]["seen_through"] == early.isoformat()
         assert seen["nothing_found"][0]["reasons"] == "secret reasons" and seen["nothing_found"][0]["trials"] == 1
+        later = tools.test_signal(real, rid, {"code": code, "outcome": outcome})["result"]["measurements"]["registered"]
+        assert later["compared"] == 2 and later["same_outcome_signals"] == ["sig-0001", "sig-0002"]
+        assert later["most_similar"]["rank_correlation"] == pytest.approx(1.0)
         end_run(real, rid)
     assert list(real.cache_dir.iterdir()) == []
 

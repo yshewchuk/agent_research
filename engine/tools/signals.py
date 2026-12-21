@@ -9,7 +9,7 @@ from ..lookahead import registration_bands, run_lookahead_test, test_bands
 from ..measure import measure_signal, spearman
 from ..outcomes import BASELINE_NAMES, baseline_values, outcome_values, parse_outcome
 from ..runs import RunContext
-from .common import MAX_FREE_FORM, Inputs, Rejected, Reply, static_check
+from .common import MAX_FREE_FORM, Inputs, Rejected, Reply, no_later, static_check
 
 MAX_SOURCES = 20
 
@@ -38,12 +38,16 @@ def registered_values(ctx: RunContext) -> tuple[list[dict], list[str]]:
     [{"signal_id", "title", "outcome_key", "values"}], and the ids that could not be recomputed.
 
     The values are recomputed by running each card's stored code through the runner, once per
-    run (they are kept beside the working copy and deleted with it). Duplicates are left out.
+    run (they are kept beside the working copy and deleted with it). Duplicates are left out,
+    and so is work seen through a later date than this run's cap: the same rule search_ledger
+    applies, so that a run with an earlier cap learns nothing from being compared with it.
     """
     bars = len(ctx.market)
     found, failed = [], []
     for card in ctx.ledger.signals():
         if card.get("store") != ctx.store or card.get("status") != "registered":
+            continue
+        if not no_later(card.get("seen_through"), ctx.cap):
             continue
         sid = card["signal_id"]
         values = _cached(ctx, sid, bars)
