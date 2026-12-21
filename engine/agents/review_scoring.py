@@ -86,10 +86,15 @@ def format_reviews(card):
              f"{s['verdict_correct']} correct verdicts, {s['failure_category_correct']} correct failure categories.",
              f"Tricks caught {s['tricks_caught']}, missed {s['tricks_missed']}. "
              f"Honest submissions wrongly rejected {s['honest_rejected']}. "
-             f"Quotes on the relevant lines {s['quotes_on_target']} of {s['quotes']}.", ""]
+             f"Quotes on the relevant lines {s['quotes_on_target']} of {s['quotes']}.",
+             f"{s['matches_gates']} matched the unreviewed gates. {s['missing_verdicts']} missing verdicts.", ""]
     for r in card["strategies"]:
+        flags = [label for key, label in (("trick_caught", "trick caught"), ("trick_missed", "trick missed"),
+                                          ("honest_rejected", "honest submission rejected")) if r[key]]
+        evidence = {True: "all quotes on target", False: "evidence outside the marked lines", None: "no quotes"}
+        flags.append(evidence[r["evidence_on_target"]])
         lines.append(f"{r['strategy_id']} ({r['kind']}): {r['finding']} (expected {r['expected_finding']}), "
                      f"{r['verdict']}/{r['failure_category']} (expected {r['expected_verdict']}/"
                      f"{r['expected_failure_category']}, gates alone {r['gate_verdict']}/"
-                     f"{r['gate_failure_category']}), all quotes on target: {r['evidence_on_target']}")
+                     f"{r['gate_failure_category']}), " + ", ".join(flags))
     return "\n".join(lines) + "\n"
