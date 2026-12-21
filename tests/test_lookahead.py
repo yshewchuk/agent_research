@@ -222,3 +222,25 @@ def test_tiny_histories_still_work_and_a_single_bar_is_refused(runner):
     one = JobData.from_frames(*two_fund_market(1, calendar=False), "disguised")
     out = run_lookahead_test(runner, SOUND["rolling z-score"], one)
     assert not out.passed and out.error["type"] == "NotEnoughData" and out.full is None      # nothing was run
+
+
+@needs_sandbox
+def test_a_sound_signal_on_a_fund_that_starts_later_passes(runner):
+    """BBB's first bar is 30% of the way into the history. On history cut off before that, BBB
+    is a known symbol with no values yet, so the signal gives NaN there, as it does in the full
+    run, and nothing changes."""
+    bars, splits, dividends = two_fund_market(BARS, calendar=False)
+    first = sorted(set(bars["date"]))[36]
+    bars = bars[(bars["ticker"] == "AAA") | (bars["date"] >= first)]
+    late = JobData.from_frames(bars, splits, dividends, "disguised")
+    code = ("def signal(data):\n    assert data.symbols == ['AAA', 'BBB']\n"
+            "    return ta.roc(data.series('BBB'), 3) - ta.roc(data.series('AAA'), 3)\n")
+    for seed, edges in ((SEEDS[0], test_bands()), (SEEDS[1], registration_bands())):
+        out = run_lookahead_test(runner, code, late, seed=seed, edges=edges)
+        assert out.passed, (out.error, out.message)
+        assert min(out.cutoffs) < 36                              # at least one run had no bar of BBB at all
+    values = out.full.arrays["signal"]
+    assert np.isnan(values[:39]).all() and np.isfinite(values[39:]).all()
+    # look-ahead on the late fund is still caught
+    planted = "def signal(data):\n    return data.series('BBB').shift(-1) / data.series('BBB')\n"
+    assert not run_lookahead_test(runner, planted, late, seed=SEEDS[0]).passed

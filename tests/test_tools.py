@@ -628,6 +628,36 @@ def test_the_numbers_of_look_ahead_bands_come_from_the_research_config(tmp_path)
         end_run(inst, rid)
 
 
+def test_a_sound_signal_that_uses_a_fund_with_a_later_first_bar_passes_test_signal(tmp_path):
+    """BBB starts 30% of the way into the history. The look-ahead test re-runs the code on
+    history that ends before BBB's first bar; there BBB is still a symbol, with no values yet."""
+    inst = Instance(init_instance(tmp_path / "inst", "calibration"))
+    bars, splits, dividends, days = _frames(calendar=False)
+    starts = days[int(0.3 * CAPPED)]
+    bars = bars[(bars["ticker"] == "AAA") | (bars["date"] >= starts)]
+    write_store(inst, "disguised", bars, splits, dividends, cap=CAP_DAY)
+    set_config(inst, "research", bootstrap_samples=50)
+    rid = start_run(inst, open_storage(inst), "finder", "disguised")["id"]
+    try:
+        universe = tools.list_universe(inst, rid)["result"]["symbols"]
+        assert [(u["symbol"], u["first_day"], u["bars"]) for u in universe] == [
+            ("AAA", FIRST_DAY, CAPPED), ("BBB", starts, CAPPED - int(0.3 * CAPPED))]
+        code = "def signal(data):\n    return ta.roc(data.series('BBB'), 3) - ta.roc(data.series('AAA'), 3)\n"
+        doc = tools.test_signal(inst, rid, {"code": code, "outcome": {"kind": "forward_return", "symbol": "BBB", "horizon": 2}})
+        assert doc["status"] == "ok", doc
+        entry = log(inst, rid)[-1]
+        assert min(entry["lookahead"]["cutoffs"]) < int(0.3 * CAPPED)          # a run with no bar of BBB at all
+        assert doc["result"]["measurements"]["coverage"]["first_usable_bar"] == starts + 3
+        reg = tools.register_signal(inst, rid, {"trial_id": doc["trial_id"], "title": "t", "predicts": "p", "reason": "r"})
+        assert reg["status"] == "ok", reg
+        # look-ahead on the late fund is still rejected
+        planted = "def signal(data):\n    return data.series('BBB').shift(-1) / data.series('BBB')\n"
+        bad = tools.test_signal(inst, rid, {"code": planted, "outcome": {"kind": "forward_return", "symbol": "BBB", "horizon": 2}})
+        assert bad["status"] == "rejected" and bad["rejection"]["check"] == "look_ahead"
+    finally:
+        end_run(inst, rid)
+
+
 # ---------- what counts as a trial ----------
 
 def test_the_counting_rule():

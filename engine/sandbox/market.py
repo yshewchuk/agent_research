@@ -245,12 +245,18 @@ def _numeric(frame, name: str) -> np.ndarray:
     return pd.to_numeric(frame[name], errors="coerce").to_numpy(dtype=np.float64, na_value=np.nan)
 
 
-def build_market(bars, splits=None, dividends=None, store_kind: str = "real") -> MarketData:
+def build_market(bars, splits=None, dividends=None, store_kind: str = "real",
+                 symbols: Iterable[str] | None = None) -> MarketData:
     """Build the adjusted market from curated tables (prices as traded plus events).
 
     bars: ticker, date, open, high, low, close, volume, vwap.
     splits: ticker, known_date, split_from, split_to.  dividends: ticker, known_date, cash_amount.
     Rows without a positive close are left out. See the module text for the adjustment rule.
+
+    symbols: the symbols the market is to have, in that order. Without it they are the symbols
+    that have bars. With it, a symbol that has no bar in `bars` is still there, as a column of
+    NaN: on history cut off before a fund's first bar the fund is known but has no values yet,
+    which is not the same as an unknown symbol.
     """
     if bars is None or len(bars) == 0:
         raise ValueError("there are no bars")
@@ -264,7 +270,13 @@ def build_market(bars, splits=None, dividends=None, store_kind: str = "real") ->
         raise ValueError("there are no bars with a positive close")
 
     all_days = np.unique(keys)
-    symbols = sorted(set(tickers.tolist()))
+    present = sorted(set(tickers.tolist()))
+    if symbols is None:
+        symbols = present
+    else:
+        symbols = list(symbols)
+        if len(set(symbols)) != len(symbols) or not set(present) <= set(symbols):
+            raise ValueError("the list of symbols must name each symbol once and include every symbol that has bars")
     n, m = len(all_days), len(symbols)
     arrays = {f: np.full((n, m), np.nan, dtype=np.float64) for f in FIELDS}
 
@@ -278,6 +290,8 @@ def build_market(bars, splits=None, dividends=None, store_kind: str = "real") ->
 
     for j, sym in enumerate(symbols):
         mine = np.flatnonzero(tickers == sym)
+        if len(mine) == 0:
+            continue                 # no bar yet in this data: the column stays NaN
         k = keys[mine]
         order = np.argsort(k, kind="stable")
         k, mine = k[order], mine[order]
@@ -340,5 +354,7 @@ def market_from_columns(symbols: list[str], calendar: bool, store_kind: str, bar
         out.update({k: np.asarray(v, dtype=np.float64) for k, v in cols.items()})
         return pd.DataFrame(out)
 
+    # every symbol the job was given, whether or not it has a bar in these tables: the same code
+    # run on shortened history must find the same symbols
     return build_market(frame(bars, "date"), frame(splits, "known_date"), frame(dividends, "known_date"),
-                        store_kind=store_kind)
+                        store_kind=store_kind, symbols=list(symbols))

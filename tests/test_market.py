@@ -246,3 +246,32 @@ def test_sandbox_package_is_self_contained():
                 assert all(a.name.split(".")[0] in allowed for a in node.names), f
             elif isinstance(node, ast.ImportFrom) and node.level == 0:
                 assert node.module.split(".")[0] in allowed, (f, node.module)
+
+
+def test_a_symbol_with_no_bar_yet_is_a_column_of_nan_when_the_symbols_are_given():
+    """On history cut off before a fund's first bar, the fund is still a known symbol."""
+    days = day_labels(10, False)
+    early = bars_frame({"AAA": np.linspace(10.0, 19.0, 10)}, calendar=False)
+    late = bars_frame({"BBB": np.linspace(30.0, 39.0, 10)}, calendar=False)
+    bars = pd.concat([early, late[late["date"] >= days[6]]], ignore_index=True)
+    full = build_market(bars, splits_frame(), dividends_frame([("BBB", days[8], 0.5)]), symbols=["AAA", "BBB"])
+    assert full.symbols == ["AAA", "BBB"] and np.isnan(full.column("BBB", "close")[:6]).all()
+    assert np.isfinite(full.column("BBB", "close")[6:]).all()
+
+    cut = bars[bars["date"] <= days[3]]                        # BBB has not started
+    assert build_market(cut, splits_frame(), dividends_frame()).symbols == ["AAA"]          # as before, when not told
+    known = build_market(cut, splits_frame(), dividends_frame([("BBB", days[8], 0.5)]), symbols=["AAA", "BBB"])
+    assert known.symbols == ["AAA", "BBB"] and len(known) == 4
+    for field in FIELDS:
+        assert np.isnan(known.column("BBB", field)).all(), field
+    np.testing.assert_array_equal(known.column("AAA", "close"), full.column("AAA", "close")[:4])
+    view = known.view()
+    assert view.symbols == ["AAA", "BBB"] and view.series("BBB").isna().all() and len(view.series("BBB")) == 4
+    assert np.isnan(view.price("BBB")) and view.frame().columns.tolist() == ["AAA", "BBB"]
+    with pytest.raises(KeyError, match="unknown symbol"):
+        view.series("CCC")
+    # the list must cover the bars, and name each symbol once
+    for bad in (["AAA"], ["AAA", "BBB", "AAA"]):
+        with pytest.raises(ValueError, match="list of symbols"):
+            build_market(bars, splits_frame(), dividends_frame(), symbols=bad)
+    assert build_market(bars, symbols=["BBB", "CCC", "AAA"]).symbols == ["BBB", "CCC", "AAA"]       # the order given
