@@ -241,7 +241,7 @@ def _trade(bar, orders, shares, cash, opens, costs, fills, unfilled):
 
 
 def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
-             start: int = 0, stop: int | None = None) -> Simulation:
+             start: int = 0, stop: int | None = None, max_orders_per_week: int | None = None) -> Simulation:
     """Trade bars [start, stop) from cash. Bar numbers always refer to the original market."""
     market = inputs.market
     funds = inputs.tradeable
@@ -250,6 +250,9 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
         raise ValueError("expected a non-empty range of market bars")
     if not math.isfinite(starting_cash) or starting_cash <= 0:
         raise ValueError("starting_cash must be finite and positive")
+    limit = max_orders_per_week
+    if limit is not None and (type(limit) is not int or limit < 0):
+        raise ValueError("max_orders_per_week must be a non-negative integer")
     opens = {s: market.column(s, "raw_open") for s in funds}
     closes = {s: market.column(s, "raw_close") for s in funds}
     dividends = {s: market.column(s, "dividend") for s in funds}
@@ -281,6 +284,10 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
         income.append(paid)
         cash += paid
         cash = _trade(bar, orders, shares, cash, opens, inputs.costs, fills, unfilled)
+        # Fills are in time order. The last limit + 1 all fall in this window
+        # exactly when the oldest of them is no more than four bars back.
+        if limit is not None and len(fills) > limit and fills[-limit - 1].bar >= bar - 4:
+            raise RuleBreach(bar, "max_orders_per_week", f"more than {limit} fills in five bars")
 
         for fund in funds:
             close = closes[fund][bar]
