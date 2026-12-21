@@ -59,6 +59,19 @@ def test_ways_round_the_import_check_are_rejected(line):
         assert found == []           # reaching os through pandas is not caught here; the sandbox stops it
 
 
+def test_reading_dunder_name_is_the_one_underscore_attribute_allowed():
+    """`type(e).__name__` is a common idiom and gives a plain string. Everything else that
+    begins with an underscore stays refused, and so does setting or deleting `__name__`."""
+    allowed = ("def explore(data):\n    try:\n        return {'v': float(data.series('A').iloc[-1])}\n"
+               "    except Exception as e:\n        return {'error': type(e).__name__, 'np': np.__name__}\n")
+    assert check_code(allowed) == []
+    for line in ("data.__name__ = 'x'", "del data.__name__", "data.__name__ += 'x'", "n = __name__",
+                 "q = type(data).__qualname__", "c = data.__class__.__name__", "m = type(data).__module__",
+                 "d = data.__dict__", "x = data._name", "y = data.__name", "z = data.name__ and data.__name___"):
+        found = rules(f"def signal(data):\n    {line}\n    return data.series('A')\n")
+        assert ("restricted", 2) in found, (line, found)
+
+
 @pytest.mark.parametrize("text", [
     "2020-03-15", "2020/03/15", "2020.3.15", "15/03/2020", "03/15/2020", "2020-03", "2020/3", "03/2020",
     "20200315", "202003", "2020", "1999", "2020s", "March 2020", "mar 2020", "Mar. 15, 2020", "15 March 2020",

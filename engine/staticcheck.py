@@ -29,6 +29,8 @@ FORBIDDEN_NAMES = {
     "getattr", "setattr", "delattr",
 }
 
+READABLE_PRIVATE = {"__name__"}      # underscore attributes that may be read (never set)
+
 DATE_CALLS = {
     "date", "datetime", "Timestamp", "to_datetime", "Period", "PeriodIndex", "DatetimeIndex", "datetime64",
     "date_range", "period_range", "bdate_range", "fromisoformat", "strptime", "fromordinal", "fromtimestamp",
@@ -141,7 +143,10 @@ def check_code(code: str, day_range: tuple[int, int] | None = None) -> list[Prob
             if node.id in FORBIDDEN_NAMES or (node.id.startswith("__") and node.id.endswith("__")):
                 add(node, "restricted", f"'{node.id}' may not be used in submitted code")
         elif isinstance(node, ast.Attribute):
-            if node.attr.startswith("_"):
+            # one exception: reading `__name__`, as in `type(e).__name__`. It is a plain string
+            # and leads nowhere. Setting or deleting it stays refused, like every other such name.
+            readable = node.attr in READABLE_PRIVATE and isinstance(node.ctx, ast.Load)
+            if node.attr.startswith("_") and not readable:
                 add(node, "restricted", f"attribute '{node.attr}' may not be used: names that begin with an underscore are private")
         elif isinstance(node, ast.Constant):
             v = node.value
