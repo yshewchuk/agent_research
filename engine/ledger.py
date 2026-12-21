@@ -11,8 +11,13 @@ record of what was tried has a history that cannot be quietly rewritten.
     nothing_found/<id>.json        reports that an assignment produced no signal
     index.jsonl                    generated: one line per signal
 
-Counting trials: a `test_signal` call counts 1 plus one per free-form value; `explore` and
-`chart` count 1 each; other tools count 0; rejected and failed calls count 0. All are logged.
+Counting trials: a successful `test_signal` call counts 1 plus one per free-form value, and
+`explore` and `chart` count 1 each; other tools count 0 when they succeed. A rejected or
+failed call counts 1 if the code submitted in it ran on the data (an exception, refused
+output, a limit, a look-ahead or free-form rejection) and 0 if it did not (bad input, the
+static check, a closed assignment, a sandbox that did not start). The tools decide the number
+(`engine/tools/common.py`, `trials_counted`); the ledger stores it in each line of the trial
+log and adds the lines up. Every call is logged, whatever it counts.
 """
 from __future__ import annotations
 
