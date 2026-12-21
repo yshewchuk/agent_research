@@ -322,7 +322,7 @@ Built in Python with Parquet files, managed with `uv`, tested with `pytest`.
 
 ## Needed from the owner
 
-1. **Bucket permissions.** Credentials that can list, read, write and delete inside the lake's folder, and confirmation from the bucket's settings that public access is blocked. The bucket's name stays in the instance's configuration, not here.
+1. **Bucket permissions.** Credentials that can list, read, write and delete inside the lake's folder, and confirmation from the bucket's settings that public access is blocked (confirmed by the owner on 2026-12-21). The bucket's name stays in the instance's configuration, not here.
 2. **Review at the end of each milestone.**
 
 Decided: this repository holds only the base system. The ledger, data, credentials and results stay in the instance or the bucket. Where Massive's terms are ambiguous, the first instance takes the permissive reading.
