@@ -58,6 +58,19 @@ def test_concurrent_releases_must_use_a_current_shared_signal_count(ledger):
     assert ledger.record_holdout_release(refused)["prior_holdout_runs"] == 1
 
 
+def test_latest_verdict_after_four_digit_evaluation_ids(ledger):
+    spec, _ = ledger.write_strategy({"title": "Test"}, "# frozen")
+    sid = spec["strategy_id"]
+    folder = ledger.path / "evaluations"
+    folder.mkdir()
+    older = dict(evaluation_id="ev-9999", strategy_id=sid, verdict="holdout_not_released")
+    (folder / "ev-9999.json").write_text(json.dumps(older))
+    latest = ledger.write_evaluation(dict(strategy_id=sid, verdict="passed"))
+    assert latest["evaluation_id"] == "ev-10000"
+    assert ledger.evaluations() == ledger.evaluations(sid) == [older, latest]
+    assert ledger.index()[0]["latest_verdict"] == "passed"
+
+
 def test_every_write_is_one_commit_by_the_engine_identity(ledger, monkeypatch):
     # whatever identity the surrounding environment carries, the ledger uses its own
     monkeypatch.setenv("GIT_AUTHOR_NAME", "Somebody Else")

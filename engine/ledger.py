@@ -96,6 +96,10 @@ def _dump(obj) -> str:
     return json.dumps(obj, sort_keys=True, indent=2, allow_nan=False) + "\n"
 
 
+def _evaluation_number(path: Path) -> int:
+    return int(path.stem.removeprefix("ev-"))
+
+
 class Ledger:
     def __init__(self, path: str | Path):
         self.path = Path(path)
@@ -397,7 +401,7 @@ class Ledger:
         with self._writing(f"evaluation of {record.get('strategy_id')}: {record.get('verdict')}"):
             base = self.path / "evaluations"
             base.mkdir(exist_ok=True)
-            number = 1 + max([int(p.stem.split("-")[1]) for p in base.glob("ev-*.json")] or [0])
+            number = 1 + max(map(_evaluation_number, base.glob("ev-*.json")), default=0)
             record = dict(record, evaluation_id=f"ev-{number:04d}", recorded=now_utc())
             (base / f"{record['evaluation_id']}.json").write_text(_dump(record))
             self._write_index()
@@ -405,7 +409,8 @@ class Ledger:
 
     def evaluations(self, strategy_id: str | None = None) -> list[dict]:
         d = self.path / "evaluations"
-        found = [json.loads(f.read_text()) for f in sorted(d.glob("ev-*.json"))] if d.is_dir() else []
+        files = sorted(d.glob("ev-*.json"), key=_evaluation_number)
+        found = [json.loads(f.read_text()) for f in files]
         return found if strategy_id is None else [e for e in found if e.get("strategy_id") == strategy_id]
 
     def read_evaluation(self, evaluation_id: str) -> dict:
