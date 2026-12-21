@@ -1,16 +1,16 @@
 """Expanding training windows, consecutive tests from cash, and one-at-a-time parameter changes."""
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from itertools import product
 from numbers import Integral
 
-import numpy as np
 import pandas as pd
 
 from .accounting import Inputs, Simulation, simulate
-from .decisions import InProcessSource, Params, load_strategy
+from .decisions import Params, SourceFactory, close_source
 from .stats import performance_frame, stats, summarize
 
 
@@ -64,42 +64,78 @@ def _points(declared, grid):
     return points
 
 
-def walk_forward(inputs: Inputs, strategy: str, *, starting_cash: float, train_bars: int, test_bars: int,
-                 gap: int = 0, grid: Mapping[str, Iterable] | Iterable[Params] | None = None,
-                 signals: Mapping[str, np.ndarray] | None = None,
-                 max_orders_per_week: int | None = None) -> WalkForward:
+class _Pool:
+    """Simulations side by side, at most `parallel` at once. Results are read in the order the
+    work was given, so the first failure in that order is the one raised; once anything has
+    failed, work not yet started is cancelled."""
+
+    def __init__(self, parallel: int):
+        if isinstance(parallel, bool) or not isinstance(parallel, int) or parallel < 1:
+            raise ValueError("parallel must be a whole number of at least 1")
+        self._executor = ThreadPoolExecutor(max_workers=parallel)
+
+    def submit(self, fn: Callable, *args) -> Future:
+        return self._executor.submit(fn, *args)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, value, tb):
+        self._executor.shutdown(wait=True, cancel_futures=value is not None)
+
+
+def _runner(inputs: Inputs, make_source: SourceFactory, starting_cash: float, max_orders_per_week):
+    def run(params: Params, start: int = 0, stop: int | None = None) -> Simulation:
+        source = make_source(dict(params))
+        try:
+            return simulate(inputs, source, starting_cash=starting_cash, start=start, stop=stop,
+                            max_orders_per_week=max_orders_per_week)
+        finally:
+            close_source(source)
+    return run
+
+
+def walk_forward(inputs: Inputs, make_source: SourceFactory, declared: Params, *, starting_cash: float,
+                 train_bars: int, test_bars: int, gap: int = 0,
+                 grid: Mapping[str, Iterable] | Iterable[Params] | None = None,
+                 max_orders_per_week: int | None = None, parallel: int = 1) -> WalkForward:
     """The first test starts at train_bars. Fit on [0, test start - gap).
 
-    Each simulation loads the trusted strategy afresh. A test can use the history
-    before it for indicators, but inherits no positions, orders or strategy globals.
+    Every simulation gets a fresh source from `make_source`, so a test can use the history
+    before it for indicators but inherits no positions, orders or strategy state. The
+    training runs of all blocks go side by side first, then the tests (`parallel` at once).
     """
     n = len(inputs.market)
     if (any(type(x) is not int for x in (train_bars, test_bars, gap))
             or not 0 <= gap < train_bars < n or test_bars < 1):
         raise ValueError("need 0 <= gap < train_bars < market length and positive test_bars")
-    _, declared = load_strategy(strategy)
     points = _points(declared, grid)
+    run = _runner(inputs, make_source, starting_cash, max_orders_per_week)
 
-    def run(params, start, stop):
-        source = InProcessSource(inputs.market, strategy, signals, params)
-        return simulate(inputs, source, starting_cash=starting_cash, start=start, stop=stop,
-                        max_orders_per_week=max_orders_per_week)
+    def sharpe(point, train_stop):
+        return stats(run(point, 0, train_stop))["sharpe"]
+
+    windows = [(start, min(start + test_bars, n), start - gap) for start in range(train_bars, n, test_bars)]
+    tried = 0
+    with _Pool(parallel) as pool:
+        training = [[pool.submit(sharpe, point, train_stop) for point in points] for _, _, train_stop in windows]
+        choices = []
+        for scores in training:
+            chosen = points[0] if points else declared
+            best = None
+            for point, future in zip(points, scores):
+                score = future.result()
+                tried += 1
+                # Ties keep the first point. Prefer any defined ratio to an undefined one.
+                if score is not None and (best is None or score > best):
+                    chosen, best = point, score
+            choices.append((chosen, best))
+        tests = [pool.submit(run, chosen, start, stop) for (start, stop, _), (chosen, _) in zip(windows, choices)]
+        runs = [future.result() for future in tests]
 
     blocks, frames = [], []
     capital = starting_cash
-    tried = 0
-    for start in range(train_bars, n, test_bars):
-        stop = min(start + test_bars, n)
-        train_stop = start - gap
-        chosen = points[0] if points else declared
-        best = None
-        for point in points:
-            score = stats(run(point, 0, train_stop))["sharpe"]
-            tried += 1
-            # Ties keep the first point. Prefer any defined ratio to an undefined one.
-            if score is not None and (best is None or score > best):
-                chosen, best = point, score
-        test = run(chosen, start, stop)
+    for (start, stop, train_stop), (chosen, best), test in zip(windows, choices, runs):
         blocks.append(Block(start, stop, train_stop, chosen.copy(), best, test))
         frame = performance_frame(test)
         # The block traded whole shares from starting_cash. Rescale money only
@@ -112,11 +148,9 @@ def walk_forward(inputs: Inputs, strategy: str, *, starting_cash: float, train_b
     return WalkForward(blocks, curve.equity, summarize(curve), tried + len(blocks), len(points), tried)
 
 
-def nearby_parameters(inputs: Inputs, strategy: str, *, starting_cash: float,
-                      signals: Mapping[str, np.ndarray] | None = None,
-                      max_orders_per_week: int | None = None) -> Nearby:
+def nearby_parameters(inputs: Inputs, make_source: SourceFactory, declared: Params, *, starting_cash: float,
+                      max_orders_per_week: int | None = None, parallel: int = 1) -> Nearby:
     """Full-period results. Skip repeats and changes that round back to the declared value."""
-    _, declared = load_strategy(strategy)
     rows = []
     for name, original in declared.items():
         seen = {original}
@@ -127,8 +161,10 @@ def nearby_parameters(inputs: Inputs, strategy: str, *, starting_cash: float,
             if value in seen:
                 continue
             seen.add(value)
-            params = {**declared, name: value}
-            source = InProcessSource(inputs.market, strategy, signals, params)
-            result = simulate(inputs, source, starting_cash=starting_cash, max_orders_per_week=max_orders_per_week)
-            rows.append({"parameter": name, "value": value, "params": params, "stats": stats(result)})
+            rows.append({"parameter": name, "value": value, "params": {**declared, name: value}})
+    run = _runner(inputs, make_source, starting_cash, max_orders_per_week)
+    with _Pool(parallel) as pool:
+        futures = [pool.submit(run, row["params"]) for row in rows]
+        for row, future in zip(rows, futures):
+            row["stats"] = stats(future.result())
     return Nearby(rows, len(rows))

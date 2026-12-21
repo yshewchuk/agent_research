@@ -17,6 +17,11 @@ Order of work:
 4. Run the submitted code and write its result into the output directory as `result.json`
    plus `.npy` arrays.
 
+A strategy (entry `strategy`) differs in two ways. In step 1 it is given only the history up to
+its first decision bar, and it keeps two pipe descriptors open. In step 4 it does not return one
+result: it answers one request per bar over those pipes (see `strategy`), and it has no
+writable directory at all.
+
 The process must have exactly one thread when it locks down, because Landlock, seccomp,
 `no_new_privs` and capabilities apply to the calling thread and the threads it starts later.
 That is why pyarrow is kept out of this process (importing it starts a background thread) and
@@ -33,7 +38,7 @@ import traceback
 
 SUBMITTED = "<submitted>"
 MAX_MESSAGE = 300
-ENTRIES = ("signal", "explore", "chart", "probe")
+ENTRIES = ("signal", "explore", "chart", "probe", "strategy")
 
 
 def _status(fd: int, report: dict) -> None:
@@ -56,17 +61,44 @@ def _runtime_dirs() -> list[str]:
     return out
 
 
-def _load_market(input_dir: str, job: dict):
+def _table(input_dir: str, name: str) -> dict:
     import numpy as np
 
+    with np.load(os.path.join(input_dir, name + ".npz"), allow_pickle=False) as z:
+        return {k: z[k] for k in z.files}
+
+
+def _load_market(input_dir: str, job: dict):
     from .market import market_from_columns
 
-    def table(name: str) -> dict:
-        with np.load(os.path.join(input_dir, name + ".npz"), allow_pickle=False) as z:
-            return {k: z[k] for k in z.files}
-
+    ids = list(job.get("signals") or [])
+    signals = {}
+    if ids:
+        stored = _table(input_dir, "signals")
+        signals = {sid: stored[f"signal_{i}"] for i, sid in enumerate(ids)}
     return market_from_columns(list(job["symbols"]), bool(job["calendar"]), job["store_kind"],
-                               table("bars"), table("splits"), table("dividends"))
+                               _table(input_dir, "bars"), _table(input_dir, "splits"), _table(input_dir, "dividends"),
+                               signals)
+
+
+def _load_book(input_dir: str, job: dict):
+    """A strategy's history up to its first decision bar, exactly as the parent cut it."""
+    from .market import FIELDS
+    from .strategy import Book
+
+    stored = _table(input_dir, "history")
+    ids = list(job.get("signals") or [])
+    return Book(list(job["symbols"]), bool(job["calendar"]), job["store_kind"], stored["keys"],
+                {f: stored[f"field_{f}"] for f in FIELDS}, {sid: stored[f"signal_{i}"] for i, sid in enumerate(ids)})
+
+
+def _close_other_fds(keep: set[int]) -> None:
+    low = 3
+    for fd in sorted(keep):
+        if fd >= low:
+            os.closerange(low, fd)
+            low = fd + 1
+    os.closerange(low, 1 << 20)
 
 
 def _warm_up() -> None:
@@ -273,13 +305,21 @@ def main(job_dir: str, status_fd: int) -> int:
             raise ValueError("unknown entry point")
         with open(os.path.join(input_dir, "code.py")) as fh:
             code = fh.read()
-        market = _load_market(input_dir, job)
-        data = market.view()
+        strategy = job["entry"] == "strategy"
+        keep = {status_fd}
+        if strategy:
+            book = _load_book(input_dir, job)
+            bars = book.n
+            request_fd, reply_fd = int(job["request_fd"]), int(job["reply_fd"])
+            keep |= {request_fd, reply_fd}
+        else:
+            market = _load_market(input_dir, job)
+            data = market.view()
+            bars = len(market)
         _warm_up()
         os.chdir(output_dir)
         os.umask(0o022)
-        os.closerange(3, status_fd)
-        os.closerange(status_fd + 1, 1 << 20)
+        _close_other_fds(keep)
     except BaseException as e:  # noqa: BLE001
         _status(status_fd, {"ok": False, "stage": "load", "error": f"{type(e).__name__}: {e}"[:MAX_MESSAGE]})
         return 3
@@ -290,17 +330,22 @@ def main(job_dir: str, status_fd: int) -> int:
     try:
         report = lockdown.lock_down(
             # nothing is read-only: the job's input was loaded above and is not needed again, so
-            # the submitted code gets no access to it (the code, the job settings, the raw tables)
-            read_execute=_runtime_dirs(), read_only=[], read_write=[output_dir],
+            # the submitted code gets no access to it (the code, the job settings, the raw tables).
+            # A strategy writes nothing at all: its decisions go back over the pipe.
+            read_execute=_runtime_dirs(), read_only=[], read_write=[] if strategy else [output_dir],
             cpu_seconds=int(limits["cpu_seconds"]), memory_bytes=int(limits["memory_mb"]) * 1024 * 1024,
             file_bytes=int(limits["file_size_mb"]) * 1024 * 1024, open_files=int(limits["open_files"]),
         )
     except BaseException as e:  # noqa: BLE001
         _status(status_fd, {"ok": False, "stage": "lockdown", "error": f"{type(e).__name__}: {e}"[:MAX_MESSAGE]})
         return 3
-    report.update(ok=True, bars=len(market), python=sys.version.split()[0])
+    report.update(ok=True, bars=bars, python=sys.version.split()[0])
     _status(status_fd, report)
 
+    if strategy:
+        from .strategy import serve
+
+        return serve(code, job, book, request_fd, reply_fd)
     result = _run(code, job, data)
     try:
         text = json.dumps(result, allow_nan=False)

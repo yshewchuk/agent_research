@@ -23,6 +23,7 @@ Landlock, no seccomp) it raises RunnerError and no submitted code runs.
 """
 from __future__ import annotations
 
+import contextlib
 import grp
 import io
 import json
@@ -46,7 +47,8 @@ import numpy as np
 import yaml
 
 from .sandbox import lockdown
-from .sandbox.market import MarketData, day_keys, market_from_columns
+from .sandbox.market import FIELDS, MarketData, day_keys, market_from_columns
+from .sandbox.strategy import HEADER, MAX_REPLY_BYTES, write_frame
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ENGINE_MODULE = "engine.sandbox.child"
@@ -69,7 +71,7 @@ MAX_EXTRAS = 1000          # hard bound on what is parsed; tools apply their own
 MAX_CELLS = 400
 MAX_TEXT = 40
 MAX_SERIES = 6
-ENTRIES = ("signal", "explore", "chart", "probe")
+ENTRIES = ("signal", "explore", "chart", "probe")     # one job, one result (a strategy has its own way in)
 MIN_OUTPUT_FILES = MAX_SERIES + 2    # what a chart job writes: result.json and one file per series, and one to spare
 OUTPUT_POLL_SECONDS = 0.2            # how often the parent looks at a running job's output folder
 STARTUP_SECONDS = 60.0               # for the child to start, load the data and lock down, before any code runs
@@ -81,6 +83,15 @@ class RunnerError(Exception):
     """The runner itself could not do its job (not an error in submitted code)."""
 
 
+class StrategyError(Exception):
+    """A strategy's child failed: the code raised, was stopped by a limit, crashed, or sent
+    something the parent refuses. `error` is {"type", "message", "line"}, safe to show."""
+
+    def __init__(self, error: dict):
+        self.error = error
+        super().__init__(f"{error.get('type')}: {error.get('message')}")
+
+
 @dataclass(frozen=True)
 class Limits:
     wall_seconds: float = 60.0
@@ -90,6 +101,8 @@ class Limits:
     open_files: int = 64
     output_total_mb: int = 256           # everything in the job's output folder together (checked by the parent)
     output_files: int = 64               # entries in the job's output folder (checked by the parent)
+    decision_seconds: float = 10.0       # a strategy's answer for one bar (wall clock)
+    simulation_seconds: float = 300.0    # a strategy's answers for one whole simulation (wall clock, and processor time)
 
     @classmethod
     def from_mapping(cls, m: dict | None) -> "Limits":
@@ -103,7 +116,11 @@ class Limits:
             open_files=int(m.get("open_files", d.open_files)),
             output_total_mb=int(m.get("output_total_mb", d.output_total_mb)),
             output_files=int(m.get("output_files", d.output_files)),
+            decision_seconds=float(m.get("decision_seconds", d.decision_seconds)),
+            simulation_seconds=float(m.get("simulation_seconds", d.simulation_seconds)),
         )
+        if not (0 < limits.decision_seconds <= limits.simulation_seconds) or not math.isfinite(limits.simulation_seconds):
+            raise RunnerError("limits: decision_seconds must be above 0 and at most simulation_seconds")
         if limits.output_total_mb < 1 or limits.output_files < MIN_OUTPUT_FILES:
             raise RunnerError(f"limits: output_total_mb must be at least 1 and output_files at least "
                               f"{MIN_OUTPUT_FILES} (a chart job writes that many files)")
@@ -112,7 +129,8 @@ class Limits:
     def as_dict(self) -> dict:
         return {"wall_seconds": self.wall_seconds, "cpu_seconds": self.cpu_seconds, "memory_mb": self.memory_mb,
                 "file_size_mb": self.file_size_mb, "open_files": self.open_files,
-                "output_total_mb": self.output_total_mb, "output_files": self.output_files}
+                "output_total_mb": self.output_total_mb, "output_files": self.output_files,
+                "decision_seconds": self.decision_seconds, "simulation_seconds": self.simulation_seconds}
 
 
 @dataclass(frozen=True)
@@ -121,6 +139,7 @@ class RunnerConfig:
     runtime_dir: Path | None = None
     user: str | None = None
     limits: Limits = field(default_factory=Limits)
+    parallel: int = 4                    # strategy simulations run at once by one tool call
 
     @classmethod
     def from_mapping(cls, m: dict | None, default_jobs_dir: Path) -> "RunnerConfig":
@@ -135,8 +154,11 @@ class RunnerConfig:
             jobs_dir = runtime_dir / "jobs"
         else:
             jobs_dir = default_jobs_dir
+        parallel = m.get("parallel_simulations", 4)
+        if isinstance(parallel, bool) or not isinstance(parallel, int) or parallel < 1:
+            raise RunnerError("parallel_simulations must be a whole number of at least 1")
         return cls(jobs_dir=jobs_dir, runtime_dir=runtime_dir, user=user or None,
-                   limits=Limits.from_mapping(m.get("limits")))
+                   limits=Limits.from_mapping(m.get("limits")), parallel=parallel)
 
     @classmethod
     def from_instance(cls, inst) -> "RunnerConfig":
@@ -157,11 +179,12 @@ class JobData:
     """
 
     def __init__(self, symbols: list[str], calendar: bool, store_kind: str, bars: dict, splits: dict,
-                 dividends: dict):
+                 dividends: dict, signals: dict | None = None):
         self.symbols = list(symbols)
         self.calendar = bool(calendar)
         self.store_kind = store_kind
         self.bars, self.splits, self.dividends = bars, splits, dividends
+        self.signals = dict(signals or {})       # registered signals' values, one per bar, by id
         self._market: MarketData | None = None
 
     @classmethod
@@ -199,21 +222,31 @@ class JobData:
         """The adjusted market, built by the same code the child uses."""
         if self._market is None:
             self._market = market_from_columns(self.symbols, self.calendar, self.store_kind, self.bars,
-                                               self.splits, self.dividends)
+                                               self.splits, self.dividends, self.signals)
         return self._market
+
+    def with_signals(self, signals: dict) -> "JobData":
+        """The same tables, with these registered signals' values given to the code as well."""
+        return JobData(self.symbols, self.calendar, self.store_kind, self.bars, self.splits, self.dividends, signals)
 
     def truncated(self, last_key: int) -> "JobData":
         def cut(table: dict, day_column: str) -> dict:
             keep = table[day_column] <= last_key
             return {k: v[keep] for k, v in table.items()}
 
+        kept = int(np.searchsorted(self.market().keys, last_key, side="right"))
         return JobData(self.symbols, self.calendar, self.store_kind, cut(self.bars, "date"),
-                       cut(self.splits, "known_date"), cut(self.dividends, "known_date"))
+                       cut(self.splits, "known_date"), cut(self.dividends, "known_date"),
+                       {k: v[:kept] for k, v in self.signals.items()})
 
     def write(self, input_dir: Path) -> None:
         for name, table in (("bars", self.bars), ("splits", self.splits), ("dividends", self.dividends)):
             with open(input_dir / f"{name}.npz", "wb") as fh:
                 np.savez(fh, allow_pickle=False, **table)
+        if self.signals:
+            with open(input_dir / "signals.npz", "wb") as fh:
+                np.savez(fh, allow_pickle=False, **{f"signal_{i}": np.asarray(v, dtype=np.float64)
+                                                    for i, v in enumerate(self.signals.values())})
 
 
 # ---------- results ----------
@@ -503,7 +536,7 @@ class Runner:
             (job / "input" / "code.py").write_text(code)
             (job / "input" / "job.json").write_text(json.dumps({
                 "entry": entry, "symbols": data.symbols, "calendar": data.calendar,
-                "store_kind": data.store_kind, "limits": limits.as_dict(),
+                "store_kind": data.store_kind, "limits": limits.as_dict(), "signals": list(data.signals),
                 "max_cells": MAX_CELLS, "max_text": MAX_TEXT, "max_series": MAX_SERIES,
             }))
             self._hand_over(job, ident)
@@ -512,6 +545,13 @@ class Runner:
             return result
         finally:
             shutil.rmtree(job, ignore_errors=True)
+
+    def start_strategy(self, code: str, market: MarketData, stop: int, funds: list[str], params: dict,
+                       signals: dict[str, np.ndarray] | None = None, tag: str = "",
+                       limits: Limits | None = None) -> StrategyProcess:
+        """Start a strategy's child with the history of bars [0, stop) and nothing later. The
+        caller sends it bar `stop` and each one after that through `exchange`, and closes it."""
+        return _start_strategy(self, code, market, stop, funds, params, dict(signals or {}), tag, limits)
 
     def _execute(self, entry: str, job: Path, ident, limits: Limits, bars: int) -> JobResult:
         output = job / "output"
@@ -624,6 +664,203 @@ class Runner:
         if status.get("bars") != bars:
             raise RunnerError("the child loaded a different number of bars than it was given")
         return status
+
+
+# ---------- a strategy, one bar at a time ----------
+
+def _strict_json(raw: bytes):
+    """JSON with no NaN or infinity, no repeated keys, no non-UTF-8 text."""
+    def pairs(items):
+        out = {}
+        for k, v in items:
+            if k in out:
+                raise ValueError("repeated key")
+            out[k] = v
+        return out
+
+    def constant(name):
+        raise ValueError(f"{name} is not allowed")
+
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=pairs, parse_constant=constant)
+
+
+class StrategyProcess:
+    """One locked-down child that answers for one simulation, bar by bar.
+
+    It is started with the history up to the first decision bar (`Runner.start_strategy`).
+    `exchange` sends one bar and returns the child's reply, parsed but not yet interpreted.
+    Nothing is sent before the child has answered for the bar before, so it never holds a
+    later bar. Every failure raises StrategyError and stops the child; `close` kills the
+    whole process group and removes the job directory, and may be called any number of times.
+    """
+
+    def __init__(self, proc: subprocess.Popen, job: Path, request_fd: int, reply_fd: int, limits: Limits,
+                 status: dict):
+        self.proc, self.job, self.limits, self.status = proc, job, limits, status
+        self._request, self._reply = request_fd, reply_fd
+        self._deadline = time.monotonic() + limits.simulation_seconds
+        self._closed = False
+        self.decisions = 0
+        os.set_blocking(request_fd, False)
+
+    def _fail(self, kind: str, message: str):
+        self.close()
+        raise StrategyError({"type": kind, "line": None, "message": message})
+
+    def _died(self):
+        """The child closed its end: say why, from how it ended."""
+        if not _ended(self.proc.pid, 2.0):
+            self._fail("BadOutput", "the strategy's process closed its end of the pipe")
+        self.close()
+        code = self.proc.returncode
+        if code is not None and code < 0:
+            raise StrategyError(_signal_error(-code, replace(self.limits, cpu_seconds=self._cpu_seconds())))
+        raise StrategyError({"type": "Exited", "line": None,
+                             "message": f"the strategy's process ended early (status {code})"})
+
+    def _cpu_seconds(self) -> int:
+        return int(math.ceil(self.limits.simulation_seconds))
+
+    def _wait(self, fd: int, write: bool, until: float, what: str) -> None:
+        remaining = until - time.monotonic()
+        ready = remaining > 0 and select.select([] if write else [fd], [fd] if write else [], [], remaining)
+        if not ready or not (ready[1] if write else ready[0]):
+            if until >= self._deadline:
+                self._fail("TimeLimit", f"the strategy ran past the time limit of {self.limits.simulation_seconds:g} "
+                                        "seconds for one simulation and was stopped")
+            self._fail("TimeLimit", f"the strategy took more than {self.limits.decision_seconds:g} seconds {what} "
+                                    "and was stopped")
+
+    def _read(self, count: int, until: float) -> bytes:
+        chunks, total = [], 0
+        while total < count:
+            self._wait(self._reply, False, until, "to decide on one bar")
+            chunk = os.read(self._reply, min(count - total, 1 << 16))
+            if not chunk:
+                self._died()
+            chunks.append(chunk)
+            total += len(chunk)
+        return b"".join(chunks)
+
+    def exchange(self, request: dict) -> dict:
+        if self._closed:
+            raise StrategyError({"type": "Stopped", "line": None, "message": "the strategy's process has stopped"})
+        until = min(time.monotonic() + self.limits.decision_seconds, self._deadline)
+        body = json.dumps(request).encode("utf-8")
+        view = memoryview(HEADER.pack(len(body)) + body)
+        while view:
+            self._wait(self._request, True, until, "to take the next bar")
+            try:
+                view = view[os.write(self._request, view):]
+            except BlockingIOError:
+                continue
+            except BrokenPipeError:
+                self._died()
+        (size,) = HEADER.unpack(self._read(HEADER.size, until))
+        if size > MAX_REPLY_BYTES:
+            self._fail("BadOutput", f"the strategy's answer is larger than {MAX_REPLY_BYTES} bytes")
+        raw = self._read(size, until)
+        try:
+            reply = _strict_json(raw)
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            self._fail("BadOutput", "the strategy's answer is not valid JSON")
+        if not isinstance(reply, dict):
+            self._fail("BadOutput", "the strategy's answer is malformed")
+        self.decisions += 1
+        return reply
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        for fd in (self._request, self._reply):
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        # the group is signalled only while its leader is unreaped (see Runner._execute)
+        if self.proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(self.proc.pid, signal.SIGKILL)
+        self.proc.wait()
+        shutil.rmtree(self.job, ignore_errors=True)
+
+    def __del__(self):
+        with contextlib.suppress(Exception):
+            self.close()
+
+
+def strategy_history(market: MarketData, stop: int, signals: dict[str, np.ndarray]) -> dict:
+    """What a strategy's child is given before it starts: bars [0, stop) and nothing later."""
+    out = {"keys": np.array(market.keys[:stop], dtype=np.int64)}
+    for f in FIELDS:
+        out[f"field_{f}"] = np.array(market.arrays[f][:stop], dtype=np.float64)
+    for i, values in enumerate(signals.values()):
+        out[f"signal_{i}"] = np.array(values[:stop], dtype=np.float64)
+    return out
+
+
+def _start_strategy(runner: "Runner", code: str, market: MarketData, stop: int, funds: list[str], params: dict,
+                    signals: dict[str, np.ndarray], tag: str = "", limits: Limits | None = None) -> StrategyProcess:
+    sup = runner.support()
+    if not sup["ok"]:
+        raise RunnerError("refusing to run submitted code: " + "; ".join(sup["missing"]))
+    limits = limits or runner.config.limits
+    ident = runner._identity()
+    job = runner._make_job_dir(re.sub(r"[^A-Za-z0-9_.-]", "", tag)[:60], ident)
+    fds: list[int] = []
+    proc = None
+    try:
+        status_r, status_w = os.pipe()
+        request_r, request_w = os.pipe()
+        reply_r, reply_w = os.pipe()
+        fds = [status_r, status_w, request_r, request_w, reply_r, reply_w]
+        for fd in (status_r, request_w, reply_r):
+            os.set_inheritable(fd, False)
+        with open(job / "input" / "history.npz", "wb") as fh:
+            np.savez(fh, allow_pickle=False, **strategy_history(market, stop, signals))
+        (job / "input" / "code.py").write_text(code)
+        child_limits = replace(limits, cpu_seconds=int(math.ceil(limits.simulation_seconds)))
+        (job / "input" / "job.json").write_text(json.dumps({
+            "entry": "strategy", "symbols": market.symbols, "calendar": market.calendar,
+            "store_kind": market.store_kind, "limits": child_limits.as_dict(), "signals": list(signals),
+            "funds": list(funds), "params": params, "request_fd": request_r, "reply_fd": reply_w,
+        }))
+        runner._hand_over(job, ident)
+        extra: dict[str, Any] = {}
+        if ident is not None:
+            extra = {"user": ident[0], "group": ident[1], "extra_groups": []}
+        proc = subprocess.Popen(
+            runner._command(job, status_w), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, cwd=str(job / "output"), env=clean_environment(job / "output"),
+            close_fds=True, pass_fds=(status_w, request_r, reply_w), start_new_session=True, **extra)
+        for fd in (status_w, request_r, reply_w):
+            os.close(fd)
+            fds.remove(fd)
+        raw, start_by = b"", time.monotonic() + STARTUP_SECONDS
+        while len(raw) <= MAX_STATUS_BYTES:
+            remaining = start_by - time.monotonic()
+            if remaining <= 0 or not select.select([status_r], [], [], remaining)[0]:
+                raise RunnerError(f"the sandbox did not start within {STARTUP_SECONDS:g} seconds (starting Python, "
+                                  "loading the data and locking down); no submitted code ran")
+            chunk = os.read(status_r, 65536)
+            if not chunk:
+                break
+            raw += chunk
+        os.close(status_r)
+        fds.remove(status_r)
+        status = runner._check_status(raw, ident, stop)
+        process = StrategyProcess(proc, job, request_w, reply_r, limits, status)
+        fds.clear()
+        return process
+    except BaseException:
+        for fd in fds:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        if proc is not None and proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+        shutil.rmtree(job, ignore_errors=True)
+        raise
 
 
 def runner_for(inst) -> Runner:

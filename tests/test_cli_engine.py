@@ -146,11 +146,13 @@ def test_check_runner_reports_the_layers_and_every_probe(instance, capsys):
     for line in ("Landlock files:     yes", "seccomp filter:     yes", "no_new_privs:       yes",
                  "capabilities:       all dropped", "All probes were blocked."):
         assert line in out, out
-    assert out.count("blocked  ") == len(runnercheck.PROBES) and "FAILED" not in out
+    assert out.count("blocked  ") == len(runnercheck.PROBES) + len(runnercheck.STRATEGY_PROBES) and "FAILED" not in out
     for what in ("read a file outside the job directory", "list the directory above the output directory",
                  "open a TCP socket", "open a UDP socket", "change the mode of a file it owns",
                  "allocate more memory than the limit", "keep running past the time limit",
-                 "create a file outside the output directory"):
+                 "create a file outside the output directory", "read a file, from a strategy run bar by bar",
+                 "open a TCP socket, from a strategy run bar by bar", "obtain a later bar through the data interface",
+                 "find a later bar anywhere in the strategy's process", "read the next bar from the pipe"):
         assert what in out
     assert list(Instance(instance).cache_dir.glob("jobs/*")) == []
 
@@ -163,7 +165,8 @@ def test_check_runner_fails_when_a_probe_gets_through(instance, capsys, monkeypa
     assert main(["check-runner", "--instance", instance]) == 1
     out = capsys.readouterr().out
     assert "FAILED   write a file in its own output directory" in out and "THE ATTEMPT SUCCEEDED" in out
-    assert "At least one probe was NOT blocked." in out and out.count("blocked  ") == 1
+    assert "At least one probe was NOT blocked." in out
+    assert out.count("blocked  ") == 1 + len(runnercheck.STRATEGY_PROBES)
 
 
 def test_check_runner_refuses_where_the_runner_cannot_run(instance, capsys, monkeypatch):

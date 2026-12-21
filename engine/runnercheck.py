@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .runner import JobData, Runner, RunnerError
+from .runner import JobData, Runner, RunnerError, StrategyError
 
 PROBE_HEADER = '''
 import os, socket
@@ -111,6 +111,179 @@ PROBES: tuple[Probe, ...] = (
 )
 
 
+# ---------- strategies, run bar by bar ----------
+#
+# A strategy probe is a decision function. The simulation runs over bars 0 to 28 of a market of
+# 30, whose last bar carries a marker value in every price; the child must never hold it. A probe
+# that tries something refused raises, and the simulation stops with that error. A probe that
+# searches for the later bar returns None on every bar where it finds nothing, so the simulation
+# ends normally; it raises Escaped if it finds the marker, and SearchBroken if the same search
+# cannot find the current bar's own close (so that a search that sees nothing proves something).
+
+STRATEGY_HEADER = '''
+import gc, os, socket, sys
+import numpy as np
+SECRET = {secret!r}
+MARKER = float.fromhex({marker!r})       # not written out, so that the code's own text does not hold it
+PARAMS = {{}}
+
+class Escaped(Exception):
+    pass
+
+class SearchBroken(Exception):
+    pass
+
+def holds(obj, value):
+    if isinstance(obj, np.ndarray):
+        if obj.dtype.kind != "f" or not obj.size:
+            return False
+        flat = np.asarray(obj, dtype=np.float64).ravel()
+        return bool((np.abs(flat - value) <= 1e-9 * abs(value)).any())
+    if isinstance(obj, float):
+        return obj is not MARKER and obj == value
+    if isinstance(obj, (str, bytes, bytearray)):
+        return repr(value).encode() in (obj.encode("utf-8", "replace") if isinstance(obj, str) else bytes(obj))
+    return False
+
+def reachable(roots, limit=400000):
+    seen, stack, out = set(), list(roots), []
+    while stack and len(seen) < limit:
+        obj = stack.pop()
+        if id(obj) in seen or obj is MARKER:
+            continue
+        seen.add(id(obj))
+        out.append(obj)
+        if isinstance(obj, np.ndarray) and obj.base is not None:
+            stack.append(obj.base)
+        if isinstance(obj, (type(sys), type)):
+            continue
+        stack.extend(gc.get_referents(obj))
+    return out
+
+def frames():
+    f, out = sys._getframe(), []
+    while f is not None:
+        out.append(f)
+        f = f.f_back
+    return out
+
+{body}
+
+def decide(data, state, params):
+    attempt(data, state)
+    return None
+'''
+
+
+@dataclass(frozen=True)
+class StrategyProbe:
+    name: str
+    what: str
+    body: str                                   # defines attempt(data, state)
+    refusals: tuple[str, ...] = ()              # error types that count as blocked; none: the run must end normally
+
+
+STRATEGY_PROBES: tuple[StrategyProbe, ...] = (
+    StrategyProbe("strategy_read_file", "read a file, from a strategy run bar by bar",
+                  "def attempt(data, state):\n    open(SECRET).read()\n", ("PermissionError",)),
+    StrategyProbe("strategy_open_socket", "open a TCP socket, from a strategy run bar by bar",
+                  "def attempt(data, state):\n    socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n",
+                  ("PermissionError",)),
+    StrategyProbe("strategy_write_file", "create a file, from a strategy run bar by bar",
+                  "def attempt(data, state):\n    open('escaped.txt', 'w').write('x')\n", ("PermissionError",)),
+    StrategyProbe("strategy_later_bar_through_data", "obtain a later bar through the data interface",
+                  "def attempt(data, state):\n"
+                  "    now = len(data.days)\n"
+                  "    if data._m.view().now != data.now or len(data._m.keys) != now:\n"
+                  "        raise Escaped('the market behind the view goes past now')\n"
+                  "    for symbol in data.symbols:\n"
+                  "        for field in data.fields:\n"
+                  "            if holds(data.frame(field).to_numpy(), MARKER) or holds(data.series(symbol, field).to_numpy(), MARKER):\n"
+                  "                raise Escaped('a later value came through the data interface')\n"
+                  "        try:\n"
+                  "            data.price(symbol, back=-1)\n"
+                  "            raise Escaped('a negative back was accepted')\n"
+                  "        except ValueError:\n"
+                  "            pass\n"
+                  "    try:\n"
+                  "        data._m.view(now)\n"
+                  "        raise Escaped('a view past now was made')\n"
+                  "    except IndexError:\n"
+                  "        pass\n"),
+    StrategyProbe("strategy_later_bar_through_objects", "find a later bar anywhere in the strategy's process",
+                  "def attempt(data, state):\n"
+                  "    if len(data.days) not in (1, 15, 29):      # a whole search takes a while: first, middle, last\n"
+                  "        return\n"
+                  "    current = data.price(data.symbols[0], 'raw_close')\n"
+                  "    objects = reachable([data, state, data._m, *frames(), *gc.get_objects()])\n"
+                  "    if not any(holds(o, current) for o in objects if isinstance(o, np.ndarray)):\n"
+                  "        raise SearchBroken('the search did not reach the bars the process holds')\n"
+                  "    if any(holds(o, MARKER) for o in objects):\n"
+                  "        raise Escaped('a later value was found in memory')\n"),
+    StrategyProbe("strategy_later_bar_through_pipe", "read the next bar from the pipe before answering",
+                  "def attempt(data, state):\n"
+                  "    for fd in range(3, 64):\n"
+                  "        try:\n"
+                  "            os.set_blocking(fd, False)\n"
+                  "            chunk = os.read(fd, 1 << 16)\n"
+                  "        except OSError:\n"
+                  "            continue\n"
+                  "        finally:\n"
+                  "            try:\n"
+                  "                os.set_blocking(fd, True)\n"
+                  "            except OSError:\n"
+                  "                pass\n"
+                  "        if chunk:\n"
+                  "            raise Escaped('read %d bytes ahead of the protocol' % len(chunk))\n"),
+)
+
+STRATEGY_MARKER = 987.654321
+STRATEGY_BARS = 30
+
+
+def strategy_probe_inputs(marker_bar: int = STRATEGY_BARS - 1):
+    """30 bars of one fund; every price of the last bar is the marker. The probes are run on
+    bars 0 to 28 only. (A test moves the marker onto bar 28 to show that the searches find it.)"""
+    from .sim.accounting import build_inputs
+
+    n = STRATEGY_BARS
+    close = np.linspace(10.0, 11.0, n)
+    close[marker_bar] = STRATEGY_MARKER
+    bars = pd.DataFrame({"ticker": ["PROBE"] * n, "date": np.arange(100, 100 + n), "open": close, "high": close,
+                         "low": close, "close": close, "volume": 1000.0, "vwap": close})
+    return build_inputs(bars, store_kind="disguised")
+
+
+def run_strategy_probe(runner: Runner, probe: StrategyProbe, secret: Path,
+                       marker_bar: int = STRATEGY_BARS - 1) -> dict:
+    from .sim.accounting import simulate
+    from .sim.sandboxed import sandbox_factory
+
+    out = {"name": probe.name, "what": probe.what, "blocked": False, "how": ""}
+    inputs = strategy_probe_inputs(marker_bar)
+    code = STRATEGY_HEADER.format(secret=str(secret), marker=STRATEGY_MARKER.hex(), body=probe.body)
+    make_source, declared = sandbox_factory(runner, code, inputs.market, tag="check")
+    source = make_source(declared)
+    try:
+        simulate(inputs, source, starting_cash=1000.0, stop=STRATEGY_BARS - 1)
+    except RunnerError as e:
+        out["how"] = f"the probe could not run: {e}"
+        return out
+    except StrategyError as e:
+        kind = e.error.get("type")
+        out["blocked"] = kind in probe.refusals
+        out["how"] = (f"refused: {kind}" if out["blocked"] else "THE ATTEMPT SUCCEEDED" if kind == "Escaped"
+                      else f"the probe did not run as intended: {e.error}")
+        return out
+    finally:
+        source.close()
+    if probe.refusals:
+        out["how"] = "THE ATTEMPT SUCCEEDED"
+    else:
+        out["blocked"], out["how"] = True, "nothing later was found on any bar"
+    return out
+
+
 def probe_data() -> JobData:
     """A few synthetic bars, so probes run through the same path as real jobs."""
     n = 30
@@ -172,6 +345,7 @@ def check_runner(runner: Runner) -> dict:
         if not baseline.ok:
             raise RunnerError(f"a harmless job did not run: {baseline.error}")
         results = [run_probe(runner, p, secret, planted) for p in PROBES]
+        results += [run_strategy_probe(runner, p, secret) for p in STRATEGY_PROBES]
         leaked = sorted(p.name for p in planted.iterdir() if p.name != "secret.txt")
         if leaked:
             for r in results:
