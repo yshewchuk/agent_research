@@ -36,7 +36,8 @@ def test_init_copies_the_runner_and_research_settings(instance):
     assert inst.load_config("runner") == {"runtime_dir": "", "user": "", "jobs_dir": "", "limits": {
         "wall_seconds": 60, "cpu_seconds": 30, "memory_mb": 1024, "file_size_mb": 64, "open_files": 64}}
     assert inst.load_config("research") == {"max_horizon": 20, "duplicate_threshold": 0.9, "bootstrap_samples": 1000,
-                                            "bootstrap_seed": 20240229}
+                                            "bootstrap_seed": 20240229, "lookahead_bands": 5,
+                                            "lookahead_bands_at_registration": 16}
 
 
 @needs_sandbox

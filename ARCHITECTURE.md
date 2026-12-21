@@ -177,7 +177,7 @@ The bar does not depend on every attempt the system has ever made. If it did, it
 
 ### Automatic checks on submitted code
 
-- **Look-ahead test.** Every signal function is re-run on history cut off at several random dates. The outputs up to each cut-off must be identical to the outputs from the full run. If they differ, the function used information from the future and is rejected.
+- **Look-ahead test.** Every signal function is re-run on history cut off at several random dates, spread over the whole history. The outputs up to each cut-off must be identical to the outputs from the full run. If they differ, the function used information from the future and is rejected. The test is repeated with more cut-offs before a signal is registered.
 - **No fixed dates.** Code that names specific calendar dates or periods is rejected. This stops a rule being shaped around remembered events.
 
 ### Tools by role

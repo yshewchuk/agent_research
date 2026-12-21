@@ -51,6 +51,22 @@ Every correlation is a Spearman rank correlation: the values are replaced by the
 | `coverage.first_usable_bar` | Day label of the first usable bar. |
 | `coverage.signal_missing`, `coverage.signal_non_finite`, `coverage.outcome_missing` | Signal values that are NaN, signal values that are infinite, and bars with no outcome. |
 
+## The look-ahead test
+
+Before a signal is measured, `test_signal` runs its code several times, each time in a fresh process (`engine/lookahead.py`):
+
+- once on all the capped data, which gives the values that are measured;
+- once more on all the capped data. Every bar, the last one included, must come out the same;
+- once for each cut-off, on data that really ends at the cut-off bar. Every bar up to and including the cut-off must come out the same as in the first run.
+
+Two values are the same when they are both NaN or agree to a relative tolerance of 1e-9. If any bar differs, the call is rejected with check `look_ahead`, and the message says only how many bars changed.
+
+The cut-offs are spread over the whole history. One is drawn at random inside each of five bands of the share of bars kept (10-25%, 25-45%, 45-65%, 65-85% and 85-98%) and the second-to-last bar is always added. A band too narrow to hold a bar is skipped, so a very short history gets fewer runs, down to a single cut-off for two bars. The draw comes from a seed that is fresh for every call. The seed and the cut-offs are written to the trial log and never returned, so code cannot be written around them.
+
+`register_signal` repeats the test on the trial's code before it writes anything, with a denser set from another fresh seed: one cut-off in each of sixteen equal bands between 5% and 99% of the bars, plus the second-to-last bar and the repeat of the full run. If it fails, the registration is rejected with check `look_ahead` and no signal card is written.
+
+The two numbers of bands are `lookahead_bands` and `lookahead_bands_at_registration` in `config/research.yaml`. With another number than five, the bands of `test_signal` divide 10% to 98% equally.
+
 ## Trial counting
 
 A `test_signal` call counts one trial plus one per value in its free-form result, and a result may hold at most 20 values. `explore` and `chart` count one each. Other tools count none. Rejected and failed calls count none. Every call is written to the trial log.

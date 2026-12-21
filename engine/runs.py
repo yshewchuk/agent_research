@@ -24,6 +24,7 @@ from .cache import Cache
 from .config import ConfigError, Instance
 from .curated import schema_for
 from .ledger import Ledger, now_utc
+from .lookahead import DEFAULT_BANDS, DEFAULT_REGISTRATION_BANDS
 from .outcomes import DEFAULT_MAX_HORIZON
 from .runner import JobData, Runner, RunnerConfig
 from .sandbox.market import MarketData
@@ -34,6 +35,7 @@ from .workingcopy import DEFAULT_DATASETS, STORE_ROOTS, build_working_copy
 ROLES = ("finder",)
 MAX_ASSIGNMENT_BYTES = 100_000
 REGISTERED_DIR = "_registered"     # inside the working copy: recomputed values of registered signals
+MAX_LOOKAHEAD_BANDS = 200          # each band is one more run of the submitted code
 
 
 class RunError(Exception):
@@ -45,6 +47,8 @@ DEFAULT_SETTINGS = {
     "duplicate_threshold": 0.9,
     "bootstrap_samples": measure.BOOTSTRAP_SAMPLES,
     "bootstrap_seed": measure.BOOTSTRAP_SEED,
+    "lookahead_bands": DEFAULT_BANDS,
+    "lookahead_bands_at_registration": DEFAULT_REGISTRATION_BANDS,
 }
 
 
@@ -59,9 +63,14 @@ def research_settings(inst: Instance) -> dict:
     out["max_horizon"] = int(out["max_horizon"])
     out["bootstrap_samples"] = int(out["bootstrap_samples"])
     out["bootstrap_seed"] = int(out["bootstrap_seed"])
+    out["lookahead_bands"] = int(out["lookahead_bands"])
+    out["lookahead_bands_at_registration"] = int(out["lookahead_bands_at_registration"])
     out["duplicate_threshold"] = float(out["duplicate_threshold"])
     if out["max_horizon"] < 1 or out["bootstrap_samples"] < 1 or not 0 < out["duplicate_threshold"] <= 1:
         raise ConfigError(f"{f}: max_horizon and bootstrap_samples must be at least 1, duplicate_threshold in (0, 1]")
+    for key in ("lookahead_bands", "lookahead_bands_at_registration"):
+        if not 1 <= out[key] <= MAX_LOOKAHEAD_BANDS:
+            raise ConfigError(f"{f}: {key} must be between 1 and {MAX_LOOKAHEAD_BANDS}")
     return out
 
 

@@ -20,10 +20,12 @@ from engine import tools
 from engine.config import Instance
 from engine.instance import init_instance
 from engine.ledger import Ledger
+from engine.lookahead import choose_cutoffs, registration_bands, test_bands
 from engine.runs import RunError, end_run, list_runs, open_run, start_run
 from engine.sandbox import lockdown
 from engine.storage import open_storage
 from engine.tools import ToolError
+from engine.tools import signals as signals_module
 from tests import handcalc
 from tests.stores import set_config, write_store
 from tests.synth import bars_frame, dividends_frame, splits_frame, trading_days
@@ -225,8 +227,10 @@ def test_sound_signal_passes_and_every_measurement_matches_the_hand_calculation(
     handcalc.assert_same(entry["measurements"], want)
     assert Ledger(cal.ledger_dir).read_code(entry["code_sha256"]) == SOUND
     # the look-ahead seed is recorded in the log and never shown to the caller
-    assert isinstance(entry["lookahead"]["seed"], int) and len(entry["lookahead"]["cutoffs"]) == 5
-    assert str(entry["lookahead"]["seed"]) not in json.dumps(doc) and "cutoffs" not in json.dumps(doc)
+    seed = entry["lookahead"]["seed"]
+    assert isinstance(seed, int) and entry["lookahead"]["cutoffs"] == choose_cutoffs(CAPPED, seed)
+    assert len(entry["lookahead"]["cutoffs"]) == 6               # one per band of the history, and bar 68
+    assert str(seed) not in json.dumps(doc) and "cutoffs" not in json.dumps(doc)
 
 
 # ---------- test_signal: planted flaws ----------
@@ -418,7 +422,15 @@ def test_register_signal_copies_the_trial_and_refuses_anything_else(cal, run):
         assert card["ancestry"] == ancestry_expected and card["trial_id"] == passing["id"] and card["run"] == run
         assert card["title"] == card_input["title"] and card["sources"] == ["a textbook"] and card["store"] == "disguised"
         assert (cal.ledger_dir / "signals" / "sig-0001" / "code.py").read_text() == SOUND
-        assert log(cal, run)[-1]["signal_id"] == "sig-0001" and log(cal, run)[-1]["tool"] == "register_signal"
+        entry = log(cal, run)[-1]
+        assert entry["signal_id"] == "sig-0001" and entry["tool"] == "register_signal"
+        # the look-ahead test was repeated with the denser cut-offs: logged, never shown
+        again_test = entry["lookahead"]
+        assert again_test["cutoffs"] == choose_cutoffs(CAPPED, again_test["seed"], registration_bands())
+        assert len(again_test["cutoffs"]) >= 16 and again_test["bars_differing"] == 0
+        assert again_test["seed"] != passing["lookahead"]["seed"]              # a fresh seed
+        assert str(again_test["seed"]) not in json.dumps(doc) and "cutoffs" not in json.dumps(doc)
+        assert entry["code_sha256"] == passing["code_sha256"] and entry["registered_from"] == passing["id"]
 
         # trials behind the signal: the counted trials of its ancestry
         behind = ledger.trials_behind_signal("sig-0001")
@@ -482,6 +494,64 @@ def test_later_signals_are_compared_with_the_registered_one_and_duplicates_are_m
     assert third["result"]["status"] == "registered" and third["result"]["signal_id"] == "sig-0003"
     assert [e["signal_id"] for e in ledger.index()] == ["sig-0001", "sig-0002", "sig-0003"]
     assert [e["status"] for e in ledger.index()] == ["registered", "duplicate", "registered"]
+
+
+# bars 30 to 45 of the 70 take the next bar's value; every other bar is sound
+NARROW = ("def signal(data):\n    c = data.series('BBB')\n    r = c.pct_change()\n    out = r.copy()\n"
+          "    out.iloc[30:46] = r.shift(-1).iloc[30:46]\n    return out\n")
+
+
+def test_registration_repeats_the_look_ahead_test_with_denser_cutoffs(cal, run, monkeypatch):
+    """A look-ahead in a narrow stretch gets through test_signal when no cut-off falls inside it
+    (here the cut-offs are put either side of it, so nothing is left to luck). At registration
+    the test runs again with sixteen bands; each is about four bars wide, so a sixteen-bar
+    stretch always holds one, and the registration is refused whatever the seed."""
+    ledger = Ledger(cal.ledger_dir)
+    for seed in range(50):
+        assert any(30 <= c <= 45 for c in choose_cutoffs(CAPPED, seed, registration_bands()))
+    real_test = signals_module.run_lookahead_test
+    monkeypatch.setattr(signals_module, "run_lookahead_test",
+                        lambda *a, **kw: real_test(*a, **dict(kw, cutoffs=[10, 20, 29, 46, 60, 68])))
+    trial = tools.test_signal(cal, run, {"code": NARROW, "outcome": OUTCOME})
+    assert trial["status"] == "ok" and log(cal, run)[-1]["lookahead"]["cutoffs"] == [10, 20, 29, 46, 60, 68]
+    monkeypatch.undo()
+
+    signals_before, commits_before = ledger.signals(), commits(cal)
+    doc = tools.register_signal(cal, run, {"trial_id": trial["trial_id"], "title": "Narrow", "predicts": "p", "reason": "r"})
+    assert doc["status"] == "rejected" and doc["rejection"]["check"] == "look_ahead" and "result" not in doc, doc
+    assert doc["rejection"]["message"].startswith("look-ahead or non-determinism detected: the output for ")
+    assert ledger.signals() == signals_before and commits(cal) == commits_before + 1          # the log line only
+    assert not (cal.ledger_dir / "signals" / f"sig-{len(signals_before) + 1:04d}").exists()
+    entry = log(cal, run)[-1]
+    assert entry["tool"] == "register_signal" and entry["status"] == "rejected" and entry["signal_id"] is None
+    assert entry["rejection"]["check"] == "look_ahead" and entry["registered_from"] == trial["trial_id"]
+    assert entry["lookahead"]["cutoffs"] == choose_cutoffs(CAPPED, entry["lookahead"]["seed"], registration_bands())
+    assert entry["lookahead"]["bars_differing"] >= 1 and ledger.read_code(entry["code_sha256"]) == NARROW
+    assert str(entry["lookahead"]["seed"]) not in json.dumps(doc) and "cutoffs" not in json.dumps(doc)
+    # the trial itself is still there, unregistered, and can be tried again (and refused again)
+    assert tools.register_signal(cal, run, {"trial_id": trial["trial_id"], "title": "Narrow", "predicts": "p",
+                                            "reason": "r"})["rejection"]["check"] == "look_ahead"
+
+
+def test_the_numbers_of_look_ahead_bands_come_from_the_research_config(tmp_path):
+    inst = Instance(init_instance(tmp_path / "inst", "calibration"))
+    bars, splits, dividends, _days = _frames(calendar=False)
+    write_store(inst, "disguised", bars, splits, dividends, cap=CAP_DAY)
+    set_config(inst, "research", bootstrap_samples=50, lookahead_bands=3, lookahead_bands_at_registration=8)
+    rid = start_run(inst, open_storage(inst), "finder", "disguised")["id"]
+    try:
+        trial = tools.test_signal(inst, rid, {"code": "def signal(data):\n    return ta.sma(data.series('AAA'), 4)\n",
+                                              "outcome": OUTCOME})
+        assert trial["status"] == "ok", trial
+        first = log(inst, rid)[-1]["lookahead"]
+        assert first["cutoffs"] == choose_cutoffs(CAPPED, first["seed"], test_bands(3)) and len(first["cutoffs"]) == 4
+        reg = tools.register_signal(inst, rid, {"trial_id": trial["trial_id"], "title": "t", "predicts": "p", "reason": "r"})
+        assert reg["status"] == "ok", reg
+        second = log(inst, rid)[-1]["lookahead"]
+        assert second["cutoffs"] == choose_cutoffs(CAPPED, second["seed"], registration_bands(8))
+        assert 8 <= len(second["cutoffs"]) <= 9
+    finally:
+        end_run(inst, rid)
 
 
 # ---------- the trial log as a whole ----------

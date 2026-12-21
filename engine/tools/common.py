@@ -26,10 +26,10 @@ class Rejected(Exception):
     """The call was refused by a check. Logged with status `rejected`; counts no trials."""
 
     def __init__(self, check: str, message: str, problems: list[dict] | None = None, outcome: dict | None = None,
-                 record: dict | None = None):
+                 record: dict | None = None, code: str | None = None):
         super().__init__(message)
         self.check, self.message, self.problems = check, message, problems
-        self.outcome, self.record = outcome, record or {}
+        self.outcome, self.record, self.code = outcome, record or {}, code
 
     def as_dict(self) -> dict:
         d = {"check": self.check, "message": self.message}
@@ -143,7 +143,7 @@ def call(inst, run_id: str, name: str, args, tools: dict[str, Callable[[RunConte
             raise Rejected("closed", "this run's assignment was closed by report_nothing_found; start a new run")
         reply = tools[name](ctx, args)
     except Rejected as r:
-        reply = Reply(status="rejected", rejection=r.as_dict(), outcome=r.outcome, record=r.record)
+        reply = Reply(status="rejected", rejection=r.as_dict(), outcome=r.outcome, record=r.record, code=r.code)
     except RunnerError as e:
         reply = Reply(status="error", error={"type": "RunnerError", "message": str(e)[:MAX_MESSAGE], "line": None})
     except Exception as e:  # noqa: BLE001 - a failed call is still a logged call
