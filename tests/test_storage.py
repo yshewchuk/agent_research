@@ -113,3 +113,67 @@ def test_s3_role_assumption_builds_client():
 def test_s3_requires_lake_folder():
     with pytest.raises(Exception):
         S3Storage(object(), "b", "")
+
+
+def test_local_failed_upload_leaves_no_temporary_file(tmp_path, monkeypatch):
+    import os
+    s = LocalStorage(tmp_path / "lake")
+
+    def boom(*a, **k):
+        raise OSError("disk")
+
+    monkeypatch.setattr(os, "replace", boom)
+    with pytest.raises(OSError):
+        s.put("a/b.txt", b"x")
+    monkeypatch.undo()
+    assert [p for p in (tmp_path / "lake").rglob("*") if p.is_file()] == []
+
+
+def test_part_marker_is_reserved_not_hidden(tmp_path):
+    from engine.storage import StorageError
+    s = LocalStorage(tmp_path / "lake")
+    with pytest.raises(StorageError):
+        s.put("raw/data.part-final", b"x")
+
+
+def test_delete_all_unlinks_symlinks_without_following(tmp_path):
+    s = LocalStorage(tmp_path / "lake")
+    ext = tmp_path / "ext"
+    ext.mkdir()
+    (ext / "f").write_text("keep")
+    s.put("a.txt", b"1")
+    (tmp_path / "lake" / "linkdir").symlink_to(ext)
+    (tmp_path / "lake" / "linkfile").symlink_to(ext / "f")
+    s.delete_all()
+    assert list((tmp_path / "lake").iterdir()) == []
+    assert (ext / "f").read_text() == "keep"
+
+
+def test_s3_without_sha256_detects_corruption_and_ignores_etag():
+    with mock_aws():
+        client = boto3.client("s3", region_name="us-east-1")
+        client.create_bucket(Bucket="test-bucket")
+        s = S3Storage(client, "test-bucket", "lake", use_sha256_checksum=False)
+        orig = client.head_object
+        # an encrypted object's ETag is not the MD5: verification must not depend on it
+        client.head_object = lambda **k: {**orig(**k), "ETag": '"not-an-md5"'}
+        s.put("a", b"data")
+        s._put = lambda key, data, sha: client.put_object(Bucket="test-bucket", Key=s._full(key), Body=b"other!")
+        with pytest.raises(ChecksumMismatch):
+            s.put("b", b"data")
+
+
+def test_sts_does_not_use_the_s3_endpoint(monkeypatch):
+    import boto3 as b3
+    seen = {}
+    real = b3.client
+
+    def spy(service, **kw):
+        seen[service] = kw.get("endpoint_url")
+        return real(service, **{k: v for k, v in kw.items() if k != "endpoint_url"})
+
+    monkeypatch.setattr(b3, "client", spy)
+    with mock_aws():
+        build_s3_client({"region": "us-east-1", "role_arn": "arn:aws:iam::" + "123456789012" + ":role/r",
+                         "endpoint_url": "https://s3.example.invalid"}, "k", "s")
+    assert seen["sts"] is None

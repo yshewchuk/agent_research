@@ -11,4 +11,5 @@ s3:
   region: REPLACE_WITH_REGION
   role_arn: ""                               # optional: role to assume, e.g. arn:aws:iam::<account>:role/<name>
   endpoint_url: ""                           # optional: for S3-compatible stores
+  sts_endpoint_url: ""                       # optional: only if you assume a role through a non-AWS STS service
   use_sha256_checksum: true                  # false for stores without SHA-256 object checksums

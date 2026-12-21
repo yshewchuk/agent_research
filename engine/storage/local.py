@@ -17,6 +17,8 @@ class LocalStorage(Storage):
         self.root.mkdir(parents=True, exist_ok=True)
 
     def _path(self, key: str) -> Path:
+        if ".part-" in key:
+            raise StorageError("'.part-' is reserved for temporary files and cannot appear in a key")
         p = (self.root / key).resolve()
         if p != self.root and self.root not in p.parents:
             raise OutsideLakeError(f"path resolves outside the lake folder: {key!r}")
@@ -26,8 +28,11 @@ class LocalStorage(Storage):
         p = self._path(key)
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_name(p.name + f".part-{uuid.uuid4().hex}")
-        tmp.write_bytes(data)
-        os.replace(tmp, p)
+        try:
+            tmp.write_bytes(data)
+            os.replace(tmp, p)
+        finally:
+            tmp.unlink(missing_ok=True)
 
     def _verify(self, key, sha256, size):
         data = self._path(key).read_bytes()
@@ -76,8 +81,9 @@ class LocalStorage(Storage):
             parent = parent.parent
 
     def _after_delete_all(self):
-        # remove stray temporary parts left behind inside the lake folder only
-        for dirpath, _d, files in os.walk(self.root):
-            for f in files:
-                if ".part-" in f:
-                    (Path(dirpath) / f).unlink()
+        # remove stray temporary parts and symlinks inside the lake folder only (never following links)
+        for dirpath, dirs, files in os.walk(self.root, followlinks=False):
+            for name in files + dirs:
+                full = Path(dirpath) / name
+                if full.is_symlink() or (".part-" in name and full.is_file()):
+                    full.unlink()

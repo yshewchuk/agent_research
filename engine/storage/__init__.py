@@ -35,8 +35,8 @@ def build_s3_client(cfg: dict, access_key: str, secret_key: str):
 
     sts = boto3.client(
         "sts", aws_access_key_id=access_key, aws_secret_access_key=secret_key,
-        region_name=region, endpoint_url=endpoint,
-    )
+        region_name=region, endpoint_url=cfg.get("sts_endpoint_url") or None,
+    )  # STS is not served by S3-compatible endpoints; only an explicit STS endpoint is used
 
     def refresh() -> dict:
         c = sts.assume_role(RoleArn=role, RoleSessionName="research-engine", DurationSeconds=3600)["Credentials"]

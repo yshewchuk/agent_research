@@ -19,7 +19,6 @@ class S3Storage(Storage):
         self.bucket = bucket
         self.folder = folder
         self.use_sha256 = use_sha256_checksum
-        self._md5: dict[str, str] = {}
 
     def _full(self, key: str) -> str:
         return f"{self.folder}/{key}"
@@ -33,8 +32,6 @@ class S3Storage(Storage):
         if self.use_sha256:
             kwargs["ChecksumAlgorithm"] = "SHA256"
             kwargs["ChecksumSHA256"] = self._b64(sha256)
-        else:
-            self._md5[key] = hashlib.md5(data).hexdigest()  # noqa: S324 - integrity only
         self.client.put_object(**kwargs)
 
     def _verify(self, key, sha256, size):
@@ -48,10 +45,10 @@ class S3Storage(Storage):
             if head.get("ChecksumSHA256") != self._b64(sha256):
                 raise ChecksumMismatch(f"sha256 mismatch after upload of {key}")
         else:
-            # ETag equals the MD5 for single-part uploads on S3-compatible stores
-            etag = str(head.get("ETag", "")).strip('"')
-            if etag != self._md5.pop(key, None):
-                raise ChecksumMismatch(f"etag mismatch after upload of {key}")
+            # ETags are not MD5 digests for encrypted objects, so compare a read-back instead
+            body = self.client.get_object(Bucket=self.bucket, Key=self._full(key))["Body"].read()
+            if hashlib.sha256(body).hexdigest() != sha256:
+                raise ChecksumMismatch(f"sha256 mismatch on read-back after upload of {key}")
 
     def _get(self, key):
         try:
