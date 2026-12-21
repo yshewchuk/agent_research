@@ -1,0 +1,303 @@
+import json
+from functools import lru_cache
+
+import numpy as np
+import pytest
+
+from engine.gates import (INSUFFICIENT, NOT_RELEASED, PASSED, REJECTED, HoldoutAlreadyReleased, Subject, cut_inputs,
+                          evaluate, in_process_factory, release_once, render, resolve_settings)
+from engine.gates.calibration import Context, TargetSource, factory, known_good
+from engine.gates.market import Planted, synthetic_market
+from engine.sim.accounting import simulate
+from engine.sim.stats import stats
+
+CONSTRAINTS = {"long_only": True, "allow_shorting": False, "allow_margin": False, "max_orders_per_week": 20}
+FAST = {"stress": {"missed_order_seeds": 5, "resampling_samples": 200}, "evidence": {"samples": 500}}
+HOLDOUT = 504
+
+
+@lru_cache(maxsize=None)
+def good(strength=0.5):
+    """A planted market of six years, the last two held out, and a strategy that uses it."""
+    inputs, subject = known_good(1512, seed=3, plant=Planted("SC", strength, 0.8))
+    return inputs, subject
+
+
+class Release:
+    def __init__(self, inputs):
+        self.inputs = inputs
+        self.calls = 0
+
+    def __call__(self):
+        self.calls += 1
+        return self.inputs
+
+
+def run(subject, inputs, release="count", settings=FAST, constraints=CONSTRAINTS, holdout=HOLDOUT):
+    cap = len(inputs.market) - holdout
+    if release == "count":
+        release = Release(inputs)
+    result = evaluate(subject, cut_inputs(inputs, cap), release_holdout=release, settings=settings,
+                      constraints=constraints, starting_cash=100_000, holdout_bars=holdout)
+    return result, release
+
+
+def constant(inputs, weights):
+    """A strategy that holds the same weights throughout."""
+    row = np.array([weights.get(f, 0.0) for f in inputs.tradeable])
+    targets = np.tile(row, (len(inputs.market), 1))
+    return Subject(lambda params, market: TargetSource(targets[:len(market)], inputs.tradeable), {})
+
+
+def gate(evaluation, name):
+    return next(g for g in evaluation.gates if g["name"] == name)
+
+
+def check(evaluation, gate_name, check_name):
+    return next(c for c in gate(evaluation, gate_name)["checks"] if c["name"] == check_name)
+
+
+def test_cut_inputs_ends_at_the_cap_and_shares_no_memory():
+    inputs, _ = good()
+    dev = cut_inputs(inputs, 1000)
+    assert len(dev.market) == 1000 and len(dev.cash_returns) == 1000
+    assert all(bar < 1000 for bar in dev.splits)
+    for name, values in dev.market.arrays.items():
+        assert values.shape[0] == 1000
+        assert not np.shares_memory(values, inputs.market.arrays[name])
+        np.testing.assert_array_equal(values, inputs.market.arrays[name][:1000])
+    with pytest.raises(ValueError):
+        cut_inputs(inputs, 0)
+
+
+def test_known_good_strategy_passes_and_the_holdout_is_released_exactly_once():
+    inputs, subject = good()
+    evaluation, release = run(subject, inputs)
+    assert evaluation.verdict == PASSED, render(evaluation)
+    assert release.calls == 1 and evaluation.holdout_released
+    assert [g["name"] for g in evaluation.gates] == ["account_fit", "audit", "stress", "trial_adjustment",
+                                                     "evidence", "holdout"]
+    assert all(g["passed"] for g in evaluation.gates)
+
+
+def test_holdout_is_not_touched_when_an_earlier_gate_fails():
+    inputs, _ = good()
+    # Sitting in cash: the fair benchmark is cash too, so there is no edge at all.
+    evaluation, release = run(constant(inputs, {}), inputs)
+    assert (evaluation.verdict, evaluation.failure["gate"]) == (REJECTED, "stress")
+    assert "costs" in evaluation.failure["checks"]
+    assert release.calls == 0 and not evaluation.holdout_released
+    assert gate(evaluation, "stress")["passed"] is False
+    assert [g["name"] for g in evaluation.gates][-1] == "stress"
+
+
+def test_insufficient_evidence_reports_the_share_and_the_length_needed_without_the_holdout():
+    inputs, subject = good(0.25)
+    evaluation, release = run(subject, inputs)
+    assert evaluation.verdict == INSUFFICIENT, render(evaluation)
+    assert release.calls == 0
+    shows = check(evaluation, "evidence", "edge_shows")["numbers"]
+    assert shows["share"] < 0.7
+    assert shows["holdout_bars_needed"] is None or shows["holdout_bars_needed"] > HOLDOUT
+
+
+def test_a_slow_strategy_with_a_real_edge_is_parked_without_the_holdout():
+    # A predictor that moves slowly (persistence 0.995) gives a real edge with few trades.
+    inputs, _ = known_good(1512, seed=3, plant=Planted("SC", 0.4, 0.995))
+    ctx = Context.of(inputs, "REF")
+    fund = ctx.funds.index("SC")
+
+    def build(params):
+        level = np.convolve(ctx.reference, np.ones(params["lookback"]) / params["lookback"])[:len(ctx.reference)]
+        level[:params["lookback"] - 1] = np.nan
+        targets = np.zeros((len(level), len(ctx.funds)))
+        targets[:, fund] = np.where(level > np.nanmedian(ctx.reference[:1008]), params["weight"], 0.0)
+        targets[np.isnan(level)] = np.nan
+        return targets
+
+    evaluation, release = run(Subject(factory(ctx, build), {"lookback": 10, "weight": 0.8}), inputs)
+    assert evaluation.verdict == INSUFFICIENT, render(evaluation)
+    assert "position_changes" in evaluation.failure["checks"]
+    assert check(evaluation, "evidence", "position_changes")["numbers"]["expected"] < 30
+    assert release.calls == 0 and not evaluation.holdout_released
+
+
+def test_without_a_release_the_evaluation_stops_before_the_holdout_and_says_so():
+    inputs, subject = good()
+    evaluation, _ = run(subject, inputs, release=None)
+    assert evaluation.verdict == NOT_RELEASED
+    last = evaluation.gates[-1]
+    assert last["name"] == "holdout" and last["passed"] is None and "not run" in last["numbers"]["note"]
+
+
+def test_a_holdout_cannot_be_released_twice_for_the_same_strategy():
+    inputs, subject = good()
+    release = release_once(lambda: inputs)
+    first, _ = run(subject, inputs, release=release)
+    assert first.holdout_released
+    with pytest.raises(HoldoutAlreadyReleased):
+        run(subject, inputs, release=release)
+
+
+def test_released_inputs_must_continue_the_development_inputs():
+    inputs, subject = good()
+    other, _ = known_good(1512, seed=4, plant=Planted("SC", 0.5, 0.8))
+    with pytest.raises(ValueError, match="released inputs"):
+        run(subject, inputs, release=lambda: other)
+    cap = len(inputs.market) - HOLDOUT
+    with pytest.raises(ValueError, match="released inputs"):
+        evaluate(subject, cut_inputs(inputs, cap), release_holdout=lambda: inputs, settings=FAST,
+                 constraints=CONSTRAINTS, starting_cash=100_000, holdout_bars=HOLDOUT - 1)
+
+
+def test_a_breach_of_the_account_rules_stops_at_account_fit():
+    inputs, subject = good()
+    evaluation, release = run(subject, inputs, constraints={**CONSTRAINTS, "max_orders_per_week": 0})
+    assert evaluation.failure == {"gate": "account_fit", "checks": ["account_rules"]}
+    assert check(evaluation, "account_fit", "account_rules")["numbers"]["breach"] == "max_orders_per_week"
+    assert release.calls == 0
+
+
+def test_trials_raise_the_bar_on_the_development_edge():
+    inputs, subject = good()
+    many = Subject(subject.make_source, subject.declared, trials=10 ** 40)
+    evaluation, release = run(many, inputs)
+    assert evaluation.failure == {"gate": "trial_adjustment", "checks": ["edge_t"]}
+    numbers = check(evaluation, "trial_adjustment", "edge_t")["numbers"]
+    assert numbers["bar"] > numbers["t"] > 0 and numbers["trials"] == 10 ** 40
+    assert release.calls == 0
+
+
+def test_earlier_holdout_runs_raise_the_holdout_bar():
+    inputs, subject = good()
+    again = Subject(subject.make_source, subject.declared, prior_holdout_runs=2)
+    evaluation, _ = run(again, inputs, release=None)
+    shows = check(evaluation, "evidence", "edge_shows")["numbers"]
+    assert shows["holdout_runs_including_this"] == 3
+    assert shows["bar"] == pytest.approx(1.8339146358159142)          # z(1 - 0.10 / 3)
+
+
+TEXT = """
+PARAMS = {"fund": 0, "window": 20, "weight": 0.5}
+
+def decide(data, state, params):
+    name = data.symbols[params["fund"]]
+    closes = data.series(name, bars=params["window"])
+    if len(closes) < params["window"]:
+        return None
+    return {name: params["weight"]} if closes.iloc[-1] > closes.mean() else {}
+"""
+DECLARED = {"fund": 0, "window": 20, "weight": 0.5}
+
+
+def small_market():
+    return synthetic_market(600, seed=5, split=False).inputs()
+
+
+def test_audit_reproduces_the_reported_results_of_strategy_text():
+    inputs = small_market()
+    make = in_process_factory(TEXT)
+    dev = cut_inputs(inputs, len(inputs.market) - 50)
+    run_ = simulate(dev, make(DECLARED, dev.market), starting_cash=100_000, max_orders_per_week=20)
+    reported = {"final_equity": float(run_.equity.iloc[-1]), "total_return": stats(run_)["total_return"],
+                "orders": len(run_.fills)}
+    evaluation, _ = run(Subject(make, DECLARED, code=TEXT, reported=reported), inputs,
+                        holdout=50)
+    assert gate(evaluation, "audit")["passed"]
+    assert check(evaluation, "audit", "reproduces_report")["passed"] is True
+    assert check(evaluation, "audit", "declared_numbers")["passed"] is True
+
+    wrong = {**reported, "final_equity": reported["final_equity"] * (1 + 1e-6)}
+    evaluation, _ = run(Subject(make, DECLARED, code=TEXT, reported=wrong), inputs, holdout=50)
+    assert evaluation.failure == {"gate": "audit", "checks": ["reproduces_report"]}
+
+
+def test_audit_rejects_undeclared_numbers_and_strategies_that_do_not_repeat():
+    inputs = small_market()
+    text = TEXT.replace('bars=params["window"]', "bars=21").replace('< params["window"]', "< 21")
+    evaluation, _ = run(Subject(in_process_factory(text), DECLARED, code=text), inputs, holdout=50)
+    assert evaluation.failure == {"gate": "audit", "checks": ["declared_numbers"]}
+    found = check(evaluation, "audit", "declared_numbers")["numbers"]["undeclared"]
+    assert [item["value"] for item in found] == [21, 21]
+
+    calls = iter(range(10 ** 6))
+
+    class Drifting:
+        def __init__(self):
+            self.offset = next(calls)
+
+        def decide(self, bar, holdings):
+            return {"EQ": 0.5} if (bar + self.offset) % 7 == 0 else ({} if bar % 7 == 3 else None)
+
+    evaluation, _ = run(Subject(lambda params, market: Drifting(), {}), inputs, holdout=50)
+    assert evaluation.failure == {"gate": "audit", "checks": ["repeatable"]}
+
+
+def test_a_strategy_error_is_a_rejection_not_a_crash():
+    inputs = small_market()
+
+    class Broken:
+        def decide(self, bar, holdings):
+            raise KeyError("no such series")
+
+    evaluation, release = run(Subject(lambda params, market: Broken(), {}), inputs, holdout=50)
+    assert evaluation.failure == {"gate": "account_fit", "checks": ["account_rules"]}
+    assert "KeyError" in check(evaluation, "account_fit", "account_rules")["numbers"]["error"]
+
+
+def test_report_is_plain_data_with_thresholds_and_renders_as_text():
+    inputs, subject = good()
+    evaluation, _ = run(subject, inputs)
+    report = evaluation.as_dict()
+    assert json.loads(json.dumps(report)) == report
+    assert report["settings"]["evidence"]["threshold"] == 0.7
+    assert report["settings"]["stress"]["missed_order_seeds"] == 5
+    text = render(evaluation)
+    for words in ("Verdict: passed", "Gate 3: stress: passed", "late_fills", "nearby_parameters",
+                  "Gate 6: holdout: passed", "Thresholds in force"):
+        assert words in text
+    stress = gate(evaluation, "stress")
+    assert [c["name"] for c in stress["checks"]] == ["costs", "late_fills", "missed_orders", "resampling",
+                                                     "nearby_parameters", "benchmarks"]
+    assert {r["multiple"] for r in stress["checks"][0]["numbers"]["runs"]} == {1, 2, 3}
+    resampled = stress["checks"][3]["numbers"]
+    assert resampled["annual_edge"]["p5"] <= resampled["annual_edge"]["p50"] <= resampled["annual_edge"]["p95"]
+    assert set(stress["checks"][5]["numbers"]["report"]) == {"strategy", "buy_and_hold", "fixed_mix",
+                                                             "moving_average", "volatility_target"}
+
+
+def test_settings_reject_unknown_keys_and_inconsistent_values():
+    assert resolve_settings()["evidence"]["threshold"] == 0.7
+    assert resolve_settings({"trials": {"alpha": 0.01}})["trials"]["alpha"] == 0.01
+    with pytest.raises(ValueError, match="unknown"):
+        resolve_settings({"trials": {"alfa": 0.01}})
+    with pytest.raises(ValueError, match="cost_pass_multiple"):
+        resolve_settings({"stress": {"cost_pass_multiple": 4}})
+    with pytest.raises(ValueError, match="threshold"):
+        resolve_settings({"evidence": {"threshold": 1.5}})
+
+
+def test_neighbours_that_round_together_keep_the_stricter_rule():
+    inputs, subject = good()
+    six = Subject(subject.make_source, {"lookback": 6, "weight": 0.8})
+    evaluation, _ = run(six, inputs, release=None)
+    rows = check(evaluation, "stress", "nearby_parameters")["numbers"]["neighbours"]
+    lookback = {row["value"]: row for row in rows if row["parameter"] == "lookback"}
+    assert set(lookback) == {5, 7}                          # 4.8 and 5.4 give 5; 6.6 and 7.2 give 7
+    assert lookback[5]["steps"] == [-0.2, -0.1] and lookback[5]["positive_required"]
+    assert lookback[7]["steps"] == [0.1, 0.2] and lookback[7]["positive_required"]
+    weight = [row for row in rows if row["parameter"] == "weight"]
+    assert [row["positive_required"] for row in weight] == [False, True, True, False]
+
+
+def test_a_failed_benchmark_report_still_renders_and_an_unknown_benchmark_fund_is_refused():
+    inputs, subject = good()
+    with pytest.raises(ValueError, match="benchmark fund"):
+        evaluate(subject, cut_inputs(inputs, 1008), release_holdout=None, settings=FAST, constraints=CONSTRAINTS,
+                 starting_cash=100_000, holdout_bars=HOLDOUT, benchmark_fund="REF")
+    evaluation, _ = run(subject, inputs, release=None)
+    report = evaluation.as_dict()
+    benchmarks = next(c for c in report["gates"][2]["checks"] if c["name"] == "benchmarks")
+    benchmarks["numbers"]["report"] = {"error": "ValueError: something went wrong"}
+    assert "report.error" not in render(report)
+    assert "error: ValueError: something went wrong" in render(report)

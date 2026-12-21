@@ -6,7 +6,8 @@ Only splits need an extra table. Trading never reads an adjusted price.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Mapping
+from collections import deque
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from fractions import Fraction
@@ -148,9 +149,10 @@ class RuleBreach(ValueError):
         super().__init__(f"bar {bar}: {rule}: {detail}")
 
 
-def _orders(bar: int, decision: Decision, inputs: Inputs, closes, shares, equity):
+def _targets(bar: int, decision: Decision, inputs: Inputs, shares) -> dict[str, float] | None:
+    """Check a decision when it is made. None leaves the holdings alone."""
     if decision is None:
-        return {}
+        return None
     if not isinstance(decision, Mapping):
         raise RuleBreach(bar, "decision", "expected a mapping of fund to weight or None")
     weights = {}
@@ -166,7 +168,13 @@ def _orders(bar: int, decision: Decision, inputs: Inputs, closes, shares, equity
         weights[fund] = float(weight)
     if any(w > 1 + 1e-9 for w in weights.values()) or math.fsum(weights.values()) > 1 + 1e-9:
         raise RuleBreach(bar, "no_margin", "weights sum to more than 1")
+    return weights
 
+
+def _orders(bar: int, weights: dict[str, float] | None, closes, shares, equity):
+    """Turn checked target weights into share orders at this close."""
+    if weights is None:
+        return {}
     orders = {}
     for fund, held in shares.items():
         close = closes[fund][bar]
@@ -175,6 +183,14 @@ def _orders(bar: int, decision: Decision, inputs: Inputs, closes, shares, equity
             if target != held:
                 orders[fund] = target - held
     return orders
+
+
+def random_misses(probability: float, seed: int | None = None) -> Callable[[int, str, int], bool]:
+    """Drop each order independently with this probability, drawing in order of placement."""
+    if isinstance(probability, bool) or not isinstance(probability, Real) or not 0 <= probability <= 1:
+        raise ValueError("the probability of a missed order must be between 0 and 1")
+    rng = np.random.default_rng(seed)
+    return lambda bar, fund, shares: bool(rng.random() < probability)
 
 
 def _fill(bar: int, fund: str, quantity: int, price: float, cost: Cost) -> tuple[Fill, Decimal]:
@@ -251,8 +267,17 @@ def _trade(bar, orders, shares, cash, opens, costs, fills, unfilled):
 
 
 def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
-             start: int = 0, stop: int | None = None, max_orders_per_week: int | None = None) -> Simulation:
-    """Trade bars [start, stop) from cash. Bar numbers always refer to the original market."""
+             start: int = 0, stop: int | None = None, max_orders_per_week: int | None = None,
+             fill_delay: int = 0, missed_orders: float | Callable[[int, str, int], bool] | None = None,
+             missed_seed: int | None = None) -> Simulation:
+    """Trade bars [start, stop) from cash. Bar numbers always refer to the original market.
+
+    Two options for stress tests, both off by default. With fill_delay=d, a decision made
+    at one close is turned into orders at the close d bars later, from the holdings, equity
+    and closes of that bar, and fills at the next open. missed_orders is a probability
+    (drawn with missed_seed) or a function of (bar, fund, shares) that returns True to drop
+    an order at the open where it would fill. A dropped order is recorded as unfilled.
+    """
     market = inputs.market
     funds = inputs.tradeable
     stop = len(market) if stop is None else stop
@@ -263,6 +288,12 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
     limit = max_orders_per_week
     if limit is not None and (type(limit) is not int or limit < 0):
         raise ValueError("max_orders_per_week must be a non-negative integer")
+    if type(fill_delay) is not int or fill_delay < 0:
+        raise ValueError("fill_delay must be a non-negative integer")
+    miss = random_misses(missed_orders, missed_seed) if isinstance(missed_orders, Real) else missed_orders
+    if miss is not None and not callable(miss):
+        raise ValueError("missed_orders must be a probability or a function")
+    pending = deque()
     opens = {s: market.column(s, "raw_open") for s in funds}
     closes = {s: market.column(s, "raw_close") for s in funds}
     dividends = {s: market.column(s, "dividend") for s in funds}
@@ -294,6 +325,11 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
                    if shares[s] and math.isfinite(closes[s][bar]) and dividends[s][bar])
         income.append(float(paid))
         cash += paid
+        if miss is not None:
+            for fund, quantity in list(orders.items()):
+                if quantity and math.isfinite(opens[fund][bar]) and miss(bar, fund, quantity):
+                    unfilled.append(Unfilled(bar, fund, quantity, "missed"))
+                    del orders[fund]
         cash = _trade(bar, orders, shares, cash, opens, inputs.costs, fills, unfilled)
         # Fills are in time order. The last limit + 1 all fall in this window
         # exactly when the oldest of them is no more than four bars back.
@@ -312,7 +348,11 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
         balances.append(float(cash))
         equities.append(float(equity))
         holdings = Holdings(shares.copy(), float(cash), float(equity), weight.copy())
-        orders = _orders(bar, source.decide(bar, holdings), inputs, closes, shares, equity)
+        targets = _targets(bar, source.decide(bar, holdings), inputs, shares)
+        if fill_delay:
+            pending.append(targets)
+            targets = pending.popleft() if len(pending) > fill_delay else None
+        orders = _orders(bar, targets, closes, shares, equity)
 
     days = market.index(stop, start)
     return Simulation(start, pd.DataFrame(positions, index=days), pd.DataFrame(weights, index=days),

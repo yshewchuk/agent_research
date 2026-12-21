@@ -1,0 +1,463 @@
+"""The evaluator's gates as fixed code.
+
+A strategy stops at the first gate it fails. Gates 1 to 5 see only the development
+inputs. The holdout is released, once, only after they have all passed.
+"""
+from __future__ import annotations
+
+import dataclasses
+import math
+import statistics
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from numbers import Integral
+
+import numpy as np
+
+from engine.sandbox.market import MarketData
+from engine.sim.accounting import Cost, Inputs, RuleBreach, Simulation, simulate
+from engine.sim.benchmarks import benchmark_report
+from engine.sim.constraints import check_constraints
+from engine.sim.decisions import DecisionSource, InProcessSource, Params
+from engine.sim.declared import undeclared_numbers
+from engine.sim.stats import stats
+from .edge import (Edge, average_weights, block_length, daily_returns, edge_of, evidence_share, fair_benchmark,
+                   holding_period, length_needed, resampled_outcomes)
+from .settings import resolve_settings
+
+# A fresh decision source, with fresh strategy state, for these parameter values on this market.
+SourceFactory = Callable[[Params, MarketData], DecisionSource]
+
+REJECTED, INSUFFICIENT, PASSED = "rejected", "insufficient_evidence", "passed"
+NOT_RELEASED = "holdout_not_released"      # gates 1 to 5 passed, but no holdout release was given
+GATES = ("account_fit", "audit", "stress", "trial_adjustment", "evidence", "holdout")
+
+
+@dataclass(frozen=True)
+class Subject:
+    make_source: SourceFactory
+    declared: Params                 # the frozen parameter values
+    code: str | None = None          # the strategy text, for the undeclared-number check
+    reported: dict | None = None     # final_equity, total_return and orders the developer reported
+    trials: int = 1                  # trials behind the strategy
+    prior_holdout_runs: int = 0      # earlier holdout runs on strategies from the same signals
+
+
+@dataclass(frozen=True)
+class Evaluation:
+    verdict: str                     # rejected, insufficient_evidence, passed, or holdout_not_released
+    failure: dict | None             # {"gate": name, "checks": [names]} for anything but a pass
+    gates: list[dict]                # every gate reached, with its checks and numbers
+    settings: dict                   # the thresholds in force
+    holdout_released: bool
+
+    def as_dict(self) -> dict:
+        return _plain({"verdict": self.verdict, "failure": self.failure, "gates": self.gates,
+                       "settings": self.settings, "holdout_released": self.holdout_released})
+
+
+class HoldoutAlreadyReleased(RuntimeError):
+    pass
+
+
+def release_once(load: Callable[[], Inputs]) -> Callable[[], Inputs]:
+    """Wrap a holdout loader so a second call fails. The wiring layer also marks the ledger."""
+    used = False
+
+    def release():
+        nonlocal used
+        if used:
+            raise HoldoutAlreadyReleased("this holdout has already been released")
+        used = True
+        return load()
+
+    return release
+
+
+def in_process_factory(text: str, signals: Mapping[str, np.ndarray] | None = None) -> SourceFactory:
+    """Trusted strategy text. Signals are given over the full market and cut to the market given."""
+    def make(params, market):
+        cut = {name: np.asarray(values, dtype=float)[:len(market)] for name, values in (signals or {}).items()}
+        return InProcessSource(market, text, cut, params)
+
+    return make
+
+
+def cut_inputs(inputs: Inputs, stop: int) -> Inputs:
+    """The inputs for bars [0, stop), copied, so nothing after the cap is reachable through them."""
+    m = inputs.market
+    if type(stop) is not int or not 0 < stop <= len(m):
+        raise ValueError("the cut must leave at least one bar")
+    market = MarketData(m.keys[:stop].copy(), m.calendar, m.symbols,
+                        {k: v[:stop].copy() for k, v in m.arrays.items()}, m.store_kind)
+    splits = {bar: dict(events) for bar, events in inputs.splits.items() if bar < stop}
+    return Inputs(market, inputs.tradeable, splits, dict(inputs.costs), inputs.cash_returns[:stop].copy())
+
+
+def scale_costs(inputs: Inputs, multiple: float) -> Inputs:
+    """Spread and slippage times the multiple. Commissions are unchanged."""
+    costs = {fund: Cost(c.rate * multiple, c.per_order, c.per_share) for fund, c in inputs.costs.items()}
+    return dataclasses.replace(inputs, costs=costs)
+
+
+def _extends(full: Inputs, development: Inputs) -> bool:
+    n = len(development.market)
+    a, b = full.market, development.market
+    if (len(a) <= n or a.symbols != b.symbols or a.calendar != b.calendar or full.tradeable != development.tradeable
+            or full.costs != development.costs or not np.array_equal(a.keys[:n], b.keys)
+            or not np.array_equal(full.cash_returns[:n], development.cash_returns)
+            or {k: v for k, v in full.splits.items() if k < n} != development.splits):
+        return False
+    return all(np.array_equal(a.arrays[k][:n], b.arrays[k], equal_nan=True) for k in b.arrays)
+
+
+def z_upper(tail: float) -> float:
+    """z(1 - tail), the standard normal quantile, computed from the tail so that a tail as
+    small as alpha over a very large trial count does not round to z(1)."""
+    return -statistics.NormalDist().inv_cdf(tail)
+
+
+def _constraint_limit(constraints: Mapping) -> int:
+    for key, required in (("long_only", True), ("allow_shorting", False), ("allow_margin", False)):
+        if constraints.get(key, required) is not required:
+            raise ValueError(f"the simulator requires {key}={required}")
+    limit = constraints.get("max_orders_per_week")
+    if limit is None:
+        raise ValueError("max_orders_per_week is required")
+    return limit
+
+
+def _check(name: str, passed: bool | None, rule: str, **numbers) -> dict:
+    return {"name": name, "passed": passed, "rule": rule, "numbers": numbers}
+
+
+def _gate(name: str, checks: list[dict], **numbers) -> dict:
+    passed = all(c["passed"] is not False for c in checks)
+    return {"gate": GATES.index(name) + 1, "name": name, "passed": passed, "checks": checks, "numbers": numbers}
+
+
+def _error(exc: Exception) -> dict:
+    if isinstance(exc, RuleBreach):
+        return {"breach": {"bar": exc.bar, "rule": exc.rule, "detail": exc.detail}}
+    return {"error": f"{type(exc).__name__}: {exc}"}
+
+
+def _plain(value):
+    """Plain Python values: dicts, lists, str, int, float (NaN as None), bool and None."""
+    if isinstance(value, Mapping):
+        return {str(k): _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    if isinstance(value, (bool, np.bool_)):
+        return bool(value)
+    if isinstance(value, (Integral, np.integer)):
+        return int(value)
+    if isinstance(value, (float, np.floating)):
+        return None if math.isnan(value) else float(value)
+    if isinstance(value, complex):
+        return str(value)
+    return value
+
+
+def _neighbours(declared: Params, steps) -> list[tuple[str, int | float, list[float]]]:
+    """Each parameter moved by each step, down and up, one at a time, with the steps that
+    lead to each distinct value. Integers are rounded; a value equal to the declared one is
+    skipped, and steps that round to the same value share one run."""
+    rows = []
+    signed = sorted({-s for s in steps} | set(steps))
+    for name, original in declared.items():
+        found: dict = {}
+        for step in signed:
+            value = original * (1 + step)
+            if isinstance(original, Integral):
+                value = round(value)
+            if value != original:
+                found.setdefault(value, []).append(step)
+        rows.extend((name, value, found[value]) for value in found)
+    return rows
+
+
+@dataclass
+class _Run:
+    """What the gates share: the development inputs and the frozen strategy's base results."""
+    subject: Subject
+    development: Inputs
+    settings: dict
+    constraints: Mapping
+    starting_cash: float
+    benchmark_fund: str
+    limit: int
+    base: Simulation | None = None
+    weights: dict = field(default_factory=dict)
+    block: int = 0
+    edge: Edge | None = None
+
+    def source(self, params: Params | None = None, market: MarketData | None = None) -> DecisionSource:
+        chosen = dict(self.subject.declared if params is None else params)
+        return self.subject.make_source(chosen, self.development.market if market is None else market)
+
+    def run(self, params=None, inputs: Inputs | None = None, **options) -> Simulation:
+        inputs = self.development if inputs is None else inputs
+        return simulate(inputs, self.source(params, inputs.market), starting_cash=self.starting_cash, **options)
+
+    def edge_of(self, run: Simulation, inputs: Inputs | None = None) -> Edge:
+        """The edge over the fixed mix at this run's own average weights, on the same inputs and costs."""
+        inputs = self.development if inputs is None else inputs
+        mix = fair_benchmark(inputs, average_weights(run), starting_cash=self.starting_cash,
+                             every=self.settings["edge"]["fixed_mix_every_bars"])
+        return edge_of(run, mix, self.block, self.settings["bars_per_year"])
+
+    def try_edge(self, params=None, inputs=None, **options) -> tuple[Edge | None, dict]:
+        try:
+            edge = self.edge_of(self.run(params, inputs, **options), inputs)
+        except Exception as exc:  # a strategy error or breach under stress fails the check
+            return None, _error(exc)
+        return edge, edge.numbers()
+
+
+def _account_fit(r: _Run) -> dict:
+    try:
+        result = check_constraints(r.development, r.source(), r.constraints, starting_cash=r.starting_cash)
+    except Exception as exc:
+        return _gate("account_fit", [_check("account_rules", False, "the strategy runs and every order is "
+                                            "permitted by the account rules", **_error(exc))])
+    return _gate("account_fit", [_check("account_rules", result.permitted, "every order is permitted by the "
+                                        "account rules", bar=result.bar, breach=result.rule, detail=result.detail)])
+
+
+def _audit(r: _Run) -> dict:
+    s = r.settings
+    tolerance = s["audit"]["tolerance"]
+    try:
+        first = r.run(max_orders_per_week=r.limit)
+        second = r.run(max_orders_per_week=r.limit)
+    except Exception as exc:
+        return _gate("audit", [_check("repeatable", False, "two fresh runs of the frozen parameters complete "
+                                      "and agree exactly", **_error(exc))])
+    same = first.fills == second.fills and np.array_equal(first.equity.to_numpy(), second.equity.to_numpy())
+    summary = stats(first)
+    rerun = {"final_equity": float(first.equity.iloc[-1]), "total_return": summary["total_return"],
+             "orders": summary["orders"]}
+    checks = [_check("repeatable", same, "two fresh runs of the frozen parameters agree exactly")]
+
+    reported = r.subject.reported
+    if reported is None:
+        checks.append(_check("reproduces_report", None, "no developer statistics were given", rerun=rerun))
+    else:
+        missing = [k for k in rerun if k not in reported]
+        ok = not missing and reported["orders"] == rerun["orders"] and all(
+            isinstance(reported[k], (int, float)) and math.isclose(reported[k], rerun[k], rel_tol=tolerance,
+                                                                    abs_tol=tolerance)
+            for k in ("final_equity", "total_return"))
+        checks.append(_check("reproduces_report", ok, f"final equity and total return within {tolerance:g}, "
+                             "the same order count", rerun=rerun,
+                             reported={k: reported.get(k) for k in rerun}, missing=missing))
+
+    if r.subject.code is None:
+        checks.append(_check("declared_numbers", None, "no strategy text was given"))
+    else:
+        try:
+            found = [{"line": f.line, "value": f.value} for f in undeclared_numbers(r.subject.code)]
+        except SyntaxError as exc:
+            checks.append(_check("declared_numbers", False, "the strategy text parses", error=str(exc)))
+        else:
+            checks.append(_check("declared_numbers", not found, "no numbers outside the parameter declaration "
+                                 "other than 0, 1 and -1", undeclared=found))
+
+    r.base = first
+    r.weights = average_weights(first)
+    holding = holding_period(first, s["edge"]["holding_period_bars"])
+    r.block = block_length(holding, s["edge"]["min_block_bars"])
+    r.edge = r.edge_of(first)
+    fill_bars = len({f.bar for f in first.fills})
+    return _gate("audit", checks, final_equity=rerun["final_equity"], total_return=rerun["total_return"],
+                 orders=rerun["orders"], bars=len(first.equity), bars_with_fills=fill_bars,
+                 average_weights=r.weights, holding_period_bars=holding, block_bars=r.block,
+                 edge=r.edge.numbers())
+
+
+def _slow_strategy_checks(r: _Run) -> list[dict]:
+    """The place for the slow-strategy rules: at most four tunable parameters, and the same
+    rule run unchanged on markets it was not developed on. Out of scope for now."""
+    return []
+
+
+def _stress(r: _Run) -> dict:
+    st = r.settings["stress"]
+    base = r.edge
+    checks = []
+
+    rows = []
+    for multiple in st["cost_multiples"]:
+        if multiple == 1:
+            edge, numbers = base, base.numbers()
+        else:
+            edge, numbers = r.try_edge(inputs=scale_costs(r.development, multiple))
+        rows.append({"multiple": multiple, **numbers})
+        if multiple == st["cost_pass_multiple"]:
+            at_pass = edge
+    checks.append(_check("costs", at_pass is not None and at_pass.mean > 0,
+                         f"edge positive at {st['cost_pass_multiple']:g} times spread and slippage", runs=rows))
+
+    edge, numbers = r.try_edge(fill_delay=st["fill_delay_bars"])
+    checks.append(_check("late_fills", edge is not None and edge.mean > 0,
+                         f"edge positive with every order filled {st['fill_delay_bars']} bar(s) late", **numbers))
+
+    rows, positive = [], 0
+    seeds = st["missed_order_seeds"]
+    for i in range(seeds):
+        seed = [st["seed"], i]
+        edge, numbers = r.try_edge(missed_orders=st["missed_order_probability"], missed_seed=seed)
+        positive += edge is not None and edge.mean > 0
+        rows.append(numbers)
+    share = positive / seeds
+    checks.append(_check("missed_orders", share >= st["missed_order_pass_share"],
+                         f"edge positive in at least {st['missed_order_pass_share']:.0%} of {seeds} seeds with "
+                         f"each order missed with probability {st['missed_order_probability']:g}",
+                         positive_share=share, annual_edges=[n.get("annual_edge") for n in rows],
+                         errors=[n for n in rows if "annual_edge" not in n]))
+
+    resampled = resampled_outcomes(daily_returns(r.base), base, samples=st["resampling_samples"], seed=st["seed"])
+    checks.append(_check("resampling", None, "reported only", **resampled))
+
+    rows = []
+    for name, value, steps in _neighbours(r.subject.declared, st["nearby_steps"]):
+        edge, numbers = r.try_edge(params={**r.subject.declared, name: value})
+        # A value reached by a step that requires a positive edge requires it, whatever else reaches it.
+        rows.append({"parameter": name, "value": value, "steps": steps,
+                     "positive_required": any(abs(step) in st["nearby_positive_steps"] for step in steps),
+                     **numbers})
+    annual = [row["annual_edge"] if row.get("annual_edge") is not None else -math.inf for row in rows]
+    required = [a for a, row in zip(annual, rows) if row["positive_required"]]
+    median = float(np.median(annual)) if annual else None
+    ok = not rows or (all(a > 0 for a in required) and median >= st["nearby_median_share"] * base.annual_mean)
+    checks.append(_check("nearby_parameters", ok, "edge positive at every neighbour "
+                         f"{'/'.join(f'±{s:.0%}' for s in st['nearby_positive_steps'])} and median neighbour edge "
+                         f"at least {st['nearby_median_share']:g} of the base edge", neighbours=rows,
+                         median_annual_edge=median if median is None or math.isfinite(median) else None,
+                         base_annual_edge=base.annual_mean))
+
+    try:
+        report = benchmark_report(r.development, r.source(), benchmark_fund=r.benchmark_fund,
+                                  starting_cash=r.starting_cash, max_orders_per_week=r.limit)
+        report = {name: {k: v for k, v in result.items() if k != "by_year"} for name, result in report.items()}
+    except Exception as exc:
+        report = _error(exc)
+    checks.append(_check("benchmarks", base.mean > 0, "edge over the fair benchmark positive at one times costs",
+                         fair_benchmark_weights=r.weights, base_annual_edge=base.annual_mean, report=report))
+
+    checks.extend(_slow_strategy_checks(r))
+    return _gate("stress", checks)
+
+
+def _trial_adjustment(r: _Run) -> dict:
+    alpha = r.settings["trials"]["alpha"]
+    trials = max(1, int(r.subject.trials))
+    bar = z_upper(alpha / trials)
+    t = r.edge.t
+    return _gate("trial_adjustment", [_check("edge_t", t is not None and t >= bar,
+                                             f"development edge t-statistic at least z(1 - {alpha:g} / trials)",
+                                             t=t, trials=trials, alpha=alpha, bar=bar)])
+
+
+def _holdout_bar(r: _Run) -> tuple[float, int]:
+    k = max(0, int(r.subject.prior_holdout_runs)) + 1
+    return z_upper(r.settings["evidence"]["alpha_holdout"] / k), k
+
+
+def _evidence(r: _Run, holdout_bars: int) -> dict:
+    ev = r.settings["evidence"]
+    bar, k = _holdout_bar(r)
+    options = dict(share=ev["edge_share"], samples=ev["samples"], seed=ev["seed"])
+    share = evidence_share(r.edge, holdout_bars - 1, bar, **options)
+    needed = None
+    if share < ev["threshold"]:
+        needed = length_needed(r.edge, bar, threshold=ev["threshold"], start=holdout_bars,
+                               limit=ev["max_holdout_bars"], **options)
+    fill_bars = len({f.bar for f in r.base.fills})
+    rate = fill_bars / len(r.base.equity)
+    expected = rate * holdout_bars
+    floor = ev["min_position_changes"]
+    return _gate("evidence", [
+        _check("edge_shows", share >= ev["threshold"],
+               f"share of resampled holdouts, with {ev['edge_share']:g} of the edge, whose t-statistic reaches "
+               f"z(1 - {ev['alpha_holdout']:g} / {k}) is at least {ev['threshold']:g}",
+               share=share, holdout_bars=holdout_bars, bar=bar, holdout_runs_including_this=k,
+               holdout_bars_needed=needed, searched_up_to_bars=ev["max_holdout_bars"],
+               samples=ev["samples"], block_bars=r.block),
+        _check("position_changes", expected >= floor, f"expected bars with a fill in the holdout at least {floor}",
+               expected=expected, development_rate=rate, holdout_bars=holdout_bars,
+               holdout_bars_needed=math.ceil(floor / rate) if rate > 0 else None),
+    ])
+
+
+def _holdout(r: _Run, full: Inputs) -> dict:
+    cap = len(r.development.market)
+    bar, k = _holdout_bar(r)
+    try:
+        run = simulate(full, r.source(market=full.market), starting_cash=r.starting_cash, start=cap,
+                       max_orders_per_week=r.limit)
+    except Exception as exc:
+        return _gate("holdout", [_check("account_rules", False, "the holdout run completes within the account "
+                                        "rules", **_error(exc))])
+    mix = fair_benchmark(full, r.weights, starting_cash=r.starting_cash, start=cap,
+                         every=r.settings["edge"]["fixed_mix_every_bars"])
+    edge = edge_of(run, mix, r.block, r.settings["bars_per_year"])
+    t = edge.t
+    summary = stats(run)
+    return _gate("holdout", [_check("edge_t", t is not None and t >= bar,
+                                    f"holdout edge t-statistic at least z(1 - "
+                                    f"{r.settings['evidence']['alpha_holdout']:g} / {k})",
+                                    bar=bar, fair_benchmark_weights=r.weights, **edge.numbers())],
+                 first_bar=cap, bars=len(run.equity), orders=summary["orders"],
+                 total_return=summary["total_return"], max_drawdown=summary["max_drawdown"])
+
+
+def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable[[], Inputs] | None,
+             settings: Mapping | None = None, constraints: Mapping, starting_cash: float, holdout_bars: int,
+             benchmark_fund: str | None = None) -> Evaluation:
+    """Run the gates in order and stop at the first failure.
+
+    `development` must end at the development cap; use cut_inputs. `holdout_bars` is the
+    length of the holdout that release_holdout would add; the evidence check needs it before
+    the holdout is touched. release_holdout returns the full inputs, development bars first.
+    It is called at most once, and only when gates 1 to 5 have passed.
+    """
+    s = resolve_settings(settings)
+    if type(holdout_bars) is not int or holdout_bars < 2:
+        raise ValueError("holdout_bars must be a whole number of at least 2")
+    fund = development.tradeable[0] if benchmark_fund is None else benchmark_fund
+    if fund not in development.tradeable:
+        raise ValueError(f"the benchmark fund {fund!r} must be tradeable")
+    r = _Run(subject, development, s, constraints, starting_cash, fund, _constraint_limit(constraints))
+    gates = []
+
+    def finish(verdict, failure=None, released=False):
+        return Evaluation(verdict, failure, _plain(gates), s, released)
+
+    def failed(gate):
+        return {"gate": gate["name"], "checks": [c["name"] for c in gate["checks"] if c["passed"] is False]}
+
+    for step in (_account_fit, _audit, _stress, _trial_adjustment):
+        gate = step(r)
+        gates.append(gate)
+        if not gate["passed"]:
+            return finish(REJECTED, failed(gate))
+    gate = _evidence(r, holdout_bars)
+    gates.append(gate)
+    if not gate["passed"]:
+        return finish(INSUFFICIENT, failed(gate))
+
+    if release_holdout is None:
+        gates.append({"gate": 6, "name": "holdout", "passed": None, "checks": [],
+                      "numbers": {"note": "gates 1 to 5 passed; no holdout release was given, so the holdout "
+                                          "was not run"}})
+        return finish(NOT_RELEASED)
+    full = release_holdout()
+    if not _extends(full, development) or len(full.market) - len(development.market) != holdout_bars:
+        raise ValueError("the released inputs must be the development inputs followed by holdout_bars more bars")
+    gate = _holdout(r, full)
+    gates.append(gate)
+    if not gate["passed"]:
+        return finish(REJECTED, failed(gate), released=True)
+    return finish(PASSED, released=True)
