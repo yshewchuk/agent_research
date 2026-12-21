@@ -164,16 +164,23 @@ class Ledger:
         except LedgerError:
             return []
 
-    def first_committed(self, relative: str) -> str | None:
-        """The text of a ledger file as the commit that added it holds it, or None when no
-        commit added it."""
+    def first_commit_id(self, relative: str) -> str | None:
+        """The id of the commit that first added a ledger file."""
         try:
             added = self._git("log", "--diff-filter=A", "--format=%H", "--", relative).split()
         except LedgerError:
             return None
-        if not added:
-            return None
-        return self._git("show", f"{added[-1]}:{relative}")
+        return added[-1] if added else None
+
+    def first_committed(self, relative: str) -> str | None:
+        """The text of a ledger file as the commit that added it holds it, or None when no
+        commit added it."""
+        commit = self.first_commit_id(relative)
+        return self._git("show", f"{commit}:{relative}") if commit else None
+
+    def precedes(self, earlier: str, later: str) -> bool:
+        """Did one commit come strictly before another in the ledger history?"""
+        return earlier != later and self._git("merge-base", earlier, later).strip() == earlier
 
     def commit_count(self) -> int:
         return len(self.commit_messages())

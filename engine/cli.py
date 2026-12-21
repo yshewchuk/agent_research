@@ -169,6 +169,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--role", choices=ROLES, help="limit --latest to one role")
     p.set_defaults(func=cmd_handoff)
 
+    p = sub.add_parser("trace", help="trace a strategy or evaluation and check its links in the ledger")
+    _add_instance(p)
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--evaluation", metavar="EV_ID")
+    g.add_argument("--strategy", metavar="STRATEGY_ID", help="use the latest evaluation if there is one")
+    p.add_argument("--number", metavar="PATH", help="a dotted path in the evaluation, counting list items from zero")
+    p.set_defaults(func=cmd_trace)
+
     p = sub.add_parser("evaluate", help="evaluate a submitted strategy from the ledger and record the result")
     _add_instance(p)
     p.add_argument("--strategy", required=True, metavar="ID", help="the strategy's id, such as str-0001")
@@ -346,6 +354,14 @@ def cmd_handoff(args) -> int:
     if args.role and not args.latest:
         raise ValueError("--role needs --latest")
     return handoff(resolve_instance(args.instance), args.run, args.role)
+
+
+def cmd_trace(args) -> int:
+    from .trace import trace
+
+    if args.number is not None and args.evaluation is None:
+        raise ValueError("--number needs --evaluation")
+    return trace(resolve_instance(args.instance), args.evaluation, args.strategy, args.number)
 
 
 def cmd_evaluate(args) -> int:
