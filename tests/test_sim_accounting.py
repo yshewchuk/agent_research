@@ -1,0 +1,135 @@
+import numpy as np
+import pytest
+
+from engine.sim.accounting import RuleBreach, Unfilled, build_inputs, load_costs, simulate
+from tests.synth import bars_frame, day_labels, dividends_frame, splits_frame
+
+
+class Decisions:
+    def __init__(self, *targets):
+        self.targets = targets
+        self.seen = []
+
+    def decide(self, bar, holdings):
+        self.seen.append((bar, holdings))
+        if bar < len(self.targets):
+            return self.targets[bar]
+
+
+def worked_example(closes, opens, decisions, splits=None, dividends=None):
+    inputs = build_inputs(bars_frame(closes, opens=opens), splits, dividends, cash_returns=0.0001,
+                          costs={"spread_bps": 10, "slippage_bps": 10})
+    source = Decisions(*decisions)
+    result = simulate(inputs, source, starting_cash=10_000)
+    assert [bar for bar, _ in source.seen] == list(range(5))
+    for bar, h in source.seen:
+        assert h.shares == result.shares.iloc[bar].to_dict()
+        assert h.weights == result.weights.iloc[bar].to_dict()
+        assert (h.cash, h.equity) == (result.cash.iloc[bar], result.equity.iloc[bar])
+    return result
+
+
+def exact(values, expected):
+    np.testing.assert_allclose(values, expected, atol=1e-9, rtol=0)
+
+
+def test_buy_hold_and_sell():
+    run = worked_example({"A": [100, 102, 104, 101, 100]}, {"A": [100, 101, 102, 103, 100]},
+                         [{"A": 0.5}, None, {"A": 0}, None])
+    assert run.shares.A.tolist() == [0, 50, 50, 0, 0]
+    exact(run.cash, [10000, 4940.9, 4941.39409, 10081.588229409, 10082.5963882319409])
+    exact(run.equity, [10000, 10040.9, 10141.39409, 10081.588229409, 10082.5963882319409])
+    exact(run.interest, [0, 1, 0.49409, 0.494139409, 1.0081588229409])
+    assert [(f.bar, f.fund, f.shares) for f in run.fills] == [(1, "A", 50), (3, "A", -50)]
+    exact([f.price for f in run.fills], [101.202, 102.794])
+    exact([f.cost for f in run.fills], [10.1, 10.3])
+    assert not run.unfilled
+
+
+def test_ex_dividend_purchase_cut_to_cash():
+    run = worked_example({"A": [100, 102, 103, 101, 101]}, {"A": [100, 101, 104, 100, 100]},
+                         [{"A": 0.5}, {"A": 1}, None, {"A": 0}],
+                         dividends=dividends_frame([("A", day_labels(5, True)[2], 0.50)]))
+    assert run.shares.A.tolist() == [0, 50, 97, 97, 0]
+    exact(run.cash, [10000, 4940.9, 68.61809, 68.624951809, 9749.2318143041809])
+    exact(run.equity, [10000, 10040.9, 10059.61809, 9865.624951809, 9749.2318143041809])
+    exact(run.dividends, [0, 0, 25, 0, 0])
+    assert run.unfilled == [Unfilled(2, "A", 1, "cash")]
+
+
+def test_split_of_holding_and_pending_sale_then_fractional_cash_on_reverse_split():
+    days = day_labels(5, True)
+    run = worked_example({"A": [100, 102, 52, 52, 53], "B": [40, 41, 42, 170, 172]},
+                         {"A": [100, 101, 51, 52, 52], "B": [40, 40, 41, 168, 170]},
+                         [{"A": 0.5, "B": 0.3}, {"A": 0.25, "B": 0.3}, None, {"A": 0, "B": 0}],
+                         splits=splits_frame([("A", days[2], 1, 2), ("B", days[3], 4, 1)]))
+    assert run.shares.A.tolist() == [0, 50, 48, 48, 0]
+    assert run.shares.B.tolist() == [0, 75, 73, 18, 0]
+    exact(run.cash, [10000, 1934.9, 4663.62549, 4706.091852549, 10251.4504617342549])
+    exact(run.equity, [10000, 10109.9, 10225.62549, 10262.091852549, 10251.4504617342549])
+    assert [(f.fund, f.shares) for f in run.fills] == [
+        ("A", 50), ("B", 75), ("A", -52), ("B", -2), ("A", -48), ("B", -18)]
+
+
+@pytest.mark.parametrize("calendar", [True, False])
+def test_missing_day_values_at_last_close_cancels_order_and_delays_events(calendar):
+    days = day_labels(5, calendar)
+    bars = bars_frame({"A": [10, 11, 10, 6, 6], "B": [5] * 5}, calendar,
+                      opens={"A": [10, 10, 10, 6, 6]})
+    bars = bars[~((bars.ticker == "A") & (bars.date == days[2]))]
+    inputs = build_inputs(bars, splits_frame([("A", days[2], 1, 2)]),
+                          dividends_frame([("A", days[2], 1), ("A", days[3], 0.5)]))
+    run = simulate(inputs, Decisions({"A": 1}, {}, {}, None), starting_cash=100)
+    assert run.shares.A.tolist() == [0, 10, 10, 20, 20]
+    exact(run.equity, [100, 110, 110, 150, 150])
+    exact(run.dividends, [0, 0, 0, 30, 0])
+    assert run.unfilled == [Unfilled(2, "A", -10, "missing_bar")]
+
+
+def test_reverse_split_rounds_sale_toward_zero_and_pays_dividend_before_sale():
+    bars = bars_frame({"A": [10, 10, 40]}, opens={"A": [10, 10, 40]})
+    day = bars.date.iloc[2]
+    inputs = build_inputs(bars, splits_frame([("A", day, 4, 1)]), dividends_frame([("A", day, 2)]))
+    run = simulate(inputs, Decisions({"A": 1}, {"A": 0.5}), starting_cash=100)
+    assert run.fills[-1].shares == -1                  # -5 / 4, rounded toward zero
+    exact(run.dividends, [0, 0, 4])
+    exact(run.cash, [100, 0, 64])                    # half a share, dividend, one share sold
+    assert run.shares.A.tolist() == [0, 10, 1]
+
+
+def test_sells_finance_buys_and_all_buys_get_the_same_cut():
+    bars = bars_frame({"A": [10] * 3, "B": [10] * 3, "C": [10] * 3},
+                      opens={"A": [10, 10, 20], "B": [10, 10, 20]})
+    run = simulate(build_inputs(bars), Decisions({"C": 1}, {"A": 0.7, "B": 0.3}), starting_cash=100)
+    assert [(f.fund, f.shares) for f in run.fills] == [("C", 10), ("C", -10), ("A", 3), ("B", 1)]
+    exact(run.cash, [100, 0, 20])
+
+
+def test_cost_overrides_commissions_and_zero_orders():
+    costs = {"spread_bps": 10, "spread_bps_by_fund": {"B": 30}, "slippage_bps": 20,
+             "commission_per_order": 2, "commission_per_share": 0.1}
+    loaded = load_costs(costs, ["A", "B"])
+    assert loaded["A"].rate == 0.003 and loaded["B"].rate == 0.005
+    inputs = build_inputs(bars_frame({"B": [10] * 4}), costs=costs)
+    run = simulate(inputs, Decisions({"B": 0.5}, {"B": 0.6}, {}), starting_cash=100)
+    assert [f.shares for f in run.fills] == [5, -5]
+    exact(run.cash, [100, 47.25, 47.25, 94.5])
+    exact([f.cost for f in run.fills], [2.75, 2.75])
+
+
+def test_flat_commission_can_require_a_further_cut_after_scaling():
+    inputs = build_inputs(bars_frame({"A": [1, 1]}), costs={"commission_per_order": 40})
+    run = simulate(inputs, Decisions({"A": 1}), starting_cash=100)
+    assert run.fills[0].shares == 60
+    exact(run.cash, [100, 0])
+
+
+@pytest.mark.parametrize("target,rule", [
+    ({"A": -1e-15}, "long_only"), ({"A": 0.6, "B": 0.400000002}, "no_margin"),
+    ({"A": np.nan}, "finite_weight"), ({"A": np.inf}, "finite_weight"), ({"A": "1"}, "finite_weight"),
+    ({"A": True}, "finite_weight"), ({"C": 0}, "tradeable"), ({"D": 0}, "unknown_fund"), ([], "decision"),
+])
+def test_bad_targets_stop_on_the_decision_bar_even_at_the_end(target, rule):
+    inputs = build_inputs(bars_frame({s: [1] * 2 for s in "ABC"}), tradeable=["A", "B"])
+    with pytest.raises(RuleBreach, match=f"bar 1: {rule}"):
+        simulate(inputs, Decisions({"A": 1 + 1e-10}, target), starting_cash=100)

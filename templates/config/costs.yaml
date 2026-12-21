@@ -2,5 +2,6 @@
 commission_per_order: 0.0      # placeholder
 commission_per_share: 0.0      # placeholder
 spread_bps: 2.0                # placeholder: half-spread paid per fill, in basis points
+spread_bps_by_fund: {}         # optional fund names mapped to their own half-spreads
 slippage_bps: 1.0              # placeholder
 cash_rate_source: BIL          # interest on idle cash is derived from this fund
