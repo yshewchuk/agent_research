@@ -146,6 +146,8 @@ The research engine is the fixed core of the system: the data stores, the runner
 - **Builds are repeatable.** The same raw files give the same curated files.
 - **Ingest early.** The Massive plan covers a rolling ten years, so the oldest day of history is lost for each day ingestion is delayed.
 - **Local disk is a cache.** It has a size limit and is never the only copy.
+- **Its own folder.** The lake uses one folder in the bucket. The engine's credentials are limited to that folder, so it cannot read or delete anything else stored there.
+- **Ledger backup.** The ledger is copied to the same bucket. It holds measurements and not data rows.
 
 ### The data interface
 
@@ -445,11 +447,9 @@ A small trading portion earns little in absolute terms even when it works, so it
 
 ## Open decisions
 
-1. How far the control run's data is disguised (proposed: rename every fund, hide price levels and dates).
-2. Whether the ledger is backed up to the same private bucket (proposed: yes, since it holds no data rows).
-3. Which horizons count as slow (suggested: beyond about 20 trading days).
-4. How much the bar rises for each further holdout run on the same signal (to be set during calibration in step 2).
-5. Ceiling on the trading portion and the bound on slow adjustments (deferred until before live capital).
+1. Which horizons count as slow (suggested: beyond about 20 trading days).
+2. How much the bar rises for each further holdout run on the same signal (to be set during calibration in step 2).
+3. Ceiling on the trading portion and the bound on slow adjustments (deferred until before live capital).
 
 ## Decided on 2026-12-20
 
@@ -471,6 +471,9 @@ A small trading portion earns little in absolute terms even when it works, so it
 - Inverse and leveraged funds are allowed as trading vehicles, with no limit on holding period.
 - Run budgets start loose.
 - The owner reviews every handoff, and each agent is evaluated on its own.
+- The control run's data is fully disguised: every fund renamed, price levels and dates hidden. If the agents fail, the disguise is relaxed a step at a time.
+- The ledger is backed up to the same private bucket, since it holds no data rows.
+- The lake uses its own folder in the bucket, and the engine's credentials are limited to that folder.
 
 ## Sources for broker constraints
 

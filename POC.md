@@ -56,7 +56,9 @@ The system of record for data is a private S3-compatible bucket, not the local d
 - **Runs:** the engine pulls what a run needs into a temporary folder, applies the date cap at that point, and deletes the folder afterwards. A capped run's working copy contains nothing after its cap.
 - **Local disk:** a cache with a size limit, never the only copy.
 - **Credentials:** the bucket's keys stay with the engine. No agent and no submitted code can reach them.
-- **Deleting:** removing an instance's data means emptying its part of the bucket and the local cache.
+- **Its own folder:** the lake uses one folder in the bucket, and the engine's credentials are limited to that folder, so it cannot read or delete anything else stored there.
+- **Ledger backup:** the ledger is copied to the same bucket. It holds measurements and not data rows.
+- **Deleting:** removing an instance's data means emptying the lake's folder and the local cache.
 
 ## How each agent does its job
 
@@ -91,7 +93,7 @@ Before any real research, the pipeline runs on data where the right answers are 
 
 - **Added funds:** gold, silver, a volatility-futures fund, and inverse funds for the short side.
 - **Disguise:** funds are given made-up names. The mapping is generated when the store is built and kept only in the calibration instance. It appears nowhere in this repository.
-- **(proposed)** Every fund is renamed, each fund's prices are multiplied by a hidden constant, and calendar dates are replaced by day numbers. Otherwise an agent can recognise a fund from one remembered price, or a period from one remembered crash.
+- Every fund is renamed, each fund's prices are multiplied by a hidden constant, and calendar dates are replaced by day numbers. Otherwise an agent can recognise a fund from one remembered price, or a period from one remembered crash. If the agents fail, the disguise is relaxed a step at a time.
 - **No web access** in the control run, and agents are told the data is disguised. This repository is public and describes the control, so an agent that could read it would know what to look for.
 
 The main scenario is mean reversion between gold and silver. The finder should discover, without being told, that two of the funds move closely together and that a stretched ratio between them predicts their relative return. The developer should turn that into a trade using the inverse funds. The test is whether the agents derive and properly test the idea, and whether the result gets close to workable. Nobody knows in advance that it is profitable after costs, so a well-supported rejection also counts.
@@ -253,9 +255,8 @@ Built in Python with Parquet files, managed with `uv`, tested with `pytest`.
 
 ## Needed from the owner
 
-1. **The bucket.** Its name and region in the instance's configuration, and confirmation that public access is blocked.
-2. **The disguise level.** Whether to rename every fund and hide price levels and dates, as proposed.
-3. **Review at the end of each milestone.**
+1. **Bucket permissions.** Credentials that can list, read, write and delete inside the lake's folder, and confirmation from the bucket's settings that public access is blocked. The bucket's name stays in the instance's configuration, not here.
+2. **Review at the end of each milestone.**
 
 Decided: this repository holds only the base system. The ledger, data, credentials and results stay in the instance or the bucket. Where Massive's terms are ambiguous, the first instance takes the permissive reading.
 
