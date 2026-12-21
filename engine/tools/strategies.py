@@ -25,7 +25,7 @@ from itertools import product
 
 import numpy as np
 
-from ..ledger import LedgerError, now_utc
+from ..ledger import AssignmentClosed, LedgerError
 from ..runs import RunContext
 from ..sim.accounting import Inputs as SimInputs
 from ..sim.accounting import RuleBreach, build_inputs
@@ -182,15 +182,23 @@ def _grid(value, declared: dict) -> dict | None:
     unknown = sorted(str(k)[:40] for k in value if k not in declared)
     if unknown:
         raise Rejected("input", f"grid names parameters that PARAMS does not declare: {', '.join(unknown)}")
-    count = 1
-    for values in value.values():
+    count, distinct = 1, {}
+    for name, values in value.items():
         if (not isinstance(values, list) or not 1 <= len(values) <= MAX_GRID_VALUES
-                or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in values)):
+                or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not _finite(v) for v in values)):
             raise Rejected("input", rule)
-        count *= len(set(values))
+        distinct[name] = list(dict.fromkeys(values))      # each value once, in the order given
+        count *= len(distinct[name])
     if count > MAX_GRID_POINTS:
         raise Rejected("input", f"the grid has {count} combinations; at most {MAX_GRID_POINTS} are allowed")
-    return value
+    return distinct
+
+
+def _finite(v) -> bool:
+    try:
+        return math.isfinite(v)
+    except OverflowError:
+        return False
 
 
 def _distinct_points(declared: dict, grid: dict | None) -> int:
@@ -292,8 +300,14 @@ def _last_backtest(ctx: RunContext, sha: str) -> dict | None:
     return found
 
 
-def _per_signal_limit(limit: int | None, ids: list[str], store: str):
+def _admissible(ctx: RunContext, limit: int | None, ids: list[str], store: str):
+    """The check write_strategy makes with the ledger's lock held: the run's assignment is still
+    open (a decline that finished first closes it), and the limit on strategies per signal."""
     def check(existing: list[dict]) -> None:
+        closed = ctx.ledger.read_run(ctx.run_id).get("assignment_closed")
+        if closed:
+            raise Rejected("closed", f"this run's assignment was closed by {closed.get('by') or 'an earlier call'}; "
+                                     "start a new run")
         if limit is None:
             return
         full = [sid for sid in ids
@@ -371,8 +385,8 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
         "ancestry": [t["id"] for t in log],
     }
     try:
-        spec = ctx.ledger.write_strategy(spec, code, _per_signal_limit(ctx.settings["max_strategies_per_signal"], ids,
-                                                                        ctx.store))
+        spec = ctx.ledger.write_strategy(spec, code, _admissible(ctx, ctx.settings["max_strategies_per_signal"], ids,
+                                                                  ctx.store))
     except Rejected as r:
         raise Rejected(r.check, r.message, code=code) from None
     return Reply(result={"strategy_id": spec["strategy_id"], "status": "submitted", "checksum": spec["checksum"],
@@ -409,15 +423,15 @@ def decline(ctx: RunContext, args: dict) -> Reply:
     if problems:
         raise Rejected("signals", "; ".join(problems))
     totals = ctx.ledger.run_totals(ctx.run_id)
-    entry = ctx.ledger.write_decline({
-        "run": ctx.run_id, "role": ctx.role, "store": ctx.store, "store_kind": ctx.store_kind,
-        "seen_through": ctx.cap, "signal_ids": ids, "reasons": reasons, "tried": tried,
-        "ancestry": [t["id"] for t in ctx.ledger.trials(ctx.run_id)], "trials": totals["trials"],
-        "backtests": totals["by_tool"].get("run_research_backtest", {}).get("calls", 0),
-    })
-    record = dict(ctx.record, assignment_closed={"by": "decline", "decline_id": entry["decline_id"], "time": now_utc()})
-    ctx.ledger.write_run(record, f"run {ctx.run_id}: assignment closed, declined")
-    ctx.record = record
+    try:
+        entry, ctx.record = ctx.ledger.write_decline({
+            "run": ctx.run_id, "role": ctx.role, "store": ctx.store, "store_kind": ctx.store_kind,
+            "seen_through": ctx.cap, "signal_ids": ids, "reasons": reasons, "tried": tried,
+            "ancestry": [t["id"] for t in ctx.ledger.trials(ctx.run_id)], "trials": totals["trials"],
+            "backtests": totals["by_tool"].get("run_research_backtest", {}).get("calls", 0),
+        })
+    except AssignmentClosed as e:
+        raise Rejected("closed", f"{e}; start a new run") from None
     return Reply(result={"decline_id": entry["decline_id"], "signal_ids": ids, "assignment": "closed",
                          "trials": totals["trials"]},
                  record={"decline_id": entry["decline_id"]})

@@ -55,7 +55,7 @@ def _number(node) -> int | float:
     if not isinstance(node, ast.Constant) or isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
         raise DeclarationError("PARAMS values must be written out as numbers, such as 20 or 0.5")
     value = sign * node.value
-    if not math.isfinite(value) or abs(value) > 1e15:
+    if abs(value) > 1e15 or not math.isfinite(value):
         raise DeclarationError("PARAMS values must be finite numbers of a sensible size")
     return value
 

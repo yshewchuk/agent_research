@@ -233,6 +233,8 @@ def test_declarations_are_read_without_running_the_text():
             ("PARAMS = {'n': 2 * 3}\ndef decide(d, s, p):\n    pass\n", "numbers"),
             ("PARAMS = {'n': True}\ndef decide(d, s, p):\n    pass\n", "numbers"),
             ("PARAMS = {'n': 1e999}\ndef decide(d, s, p):\n    pass\n", "finite"),
+            ("PARAMS = {'n': " + "9" * 401 + "}\ndef decide(d, s, p):\n    pass\n", "finite"),
+            ("PARAMS = {'n': -" + "9" * 401 + "}\ndef decide(d, s, p):\n    pass\n", "finite"),
             ("PARAMS = {}\nPARAMS = {'n': 1}\ndef decide(d, s, p):\n    pass\n", "more than once"),
             ("PARAMS = {'n': 1, 'n': 2}\ndef decide(d, s, p):\n    pass\n", "twice"),
             ("PARAMS = {}\nSIGNALS = ['other']\ndef decide(d, s, p):\n    pass\n", "sig-0001"),
@@ -249,7 +251,7 @@ def test_replies_are_turned_into_the_decisions_the_account_judges_the_same_way()
         interpret(3, {"bad": "list"}, 2)
     with pytest.raises(StrategyError, match="ZeroDivisionError: boom"):
         interpret(3, {"e": {"type": "ZeroDivisionError", "message": "boom", "line": 4}}, 2)
-    for bad in ({}, {"d": None, "x": 1}, {"d": "AAA"}, {"d": [["AAA"]]}, {"d": [["AAA", 0.1], ["AAA", 0.2]]},
+    for bad in ({"e": None}, {"e": [1]}, {}, {"d": None, "x": 1}, {"d": "AAA"}, {"d": [["AAA"]]}, {"d": [["AAA", 0.1], ["AAA", 0.2]]},
                 {"d": [[1, 0.5]]}, {"d": [["AAA", [1]]]}, {"d": [["A" * 300, 0.5]]}, {"d": [["AAA", "0.5"]]}):
         with pytest.raises(StrategyError) as e:
             interpret(3, bad, 2)

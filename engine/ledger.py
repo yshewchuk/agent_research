@@ -44,6 +44,14 @@ class LedgerError(Exception):
     pass
 
 
+class AssignmentClosed(LedgerError):
+    """A write that needs the run's assignment open found it closed."""
+
+    def __init__(self, by: str):
+        super().__init__(f"this run's assignment was closed by {by}")
+        self.by = by
+
+
 class AlreadyRegistered(LedgerError):
     """The trial a card was to be registered from already has a signal card."""
 
@@ -296,14 +304,24 @@ class Ledger:
 
     # ----- declines -----
 
-    def write_decline(self, decline: dict) -> dict:
-        with self._writing(f"declined in {decline.get('run')}"):
+    def write_decline(self, decline: dict) -> tuple[dict, dict]:
+        """Record a decline and close its run's assignment, in one write. Refused with
+        AssignmentClosed, and nothing written, when the run's assignment is closed already.
+        Returns the decline and the run's new record."""
+        run_id = _check_id(decline["run"])
+        with self._writing(f"run {run_id}: assignment closed, declined"):
+            record = self.read_run(run_id)
+            if record.get("assignment_closed"):
+                raise AssignmentClosed(record["assignment_closed"].get("by") or "an earlier call")
             base = self.path / "declines"
             base.mkdir(exist_ok=True)
             number = 1 + max([int(p.stem.split("-")[1]) for p in base.glob("dc-*.json")] or [0])
             decline = dict(decline, decline_id=f"dc-{number:04d}", time=now_utc())
             (base / f"{decline['decline_id']}.json").write_text(_dump(decline))
-        return decline
+            record = dict(record, assignment_closed={"by": "decline", "decline_id": decline["decline_id"],
+                                                     "time": decline["time"]})
+            (self.path / "runs" / f"{run_id}.json").write_text(_dump(record))
+        return decline, record
 
     def declines(self) -> list[dict]:
         d = self.path / "declines"

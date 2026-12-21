@@ -48,8 +48,9 @@ from engine.sim.stats import stats
 
 text = """
 PARAMS = {"weight": 0.5}
+SIGNALS = ["sig-0001"]
 def decide(data, state, params):
-    if state.signal("example").iloc[-1] > 0:
+    if state.signal("sig-0001").iloc[-1] > 0:
         return {"A": params["weight"]}
     return {}
 """
@@ -58,7 +59,7 @@ inputs = build_inputs(bars, splits, dividends, tradeable=["A", "B"],
                       costs=cost_settings, cash_returns=rates)
 
 def source():
-    return InProcessSource(inputs.market, text, signals={"example": values})
+    return InProcessSource(inputs.market, text, signals={"sig-0001": values})
 
 warnings = undeclared_numbers(text)
 check = check_constraints(inputs, source(), constraint_settings, starting_cash=10_000)

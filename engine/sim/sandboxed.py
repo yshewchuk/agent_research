@@ -75,6 +75,8 @@ def interpret(bar: int, reply: dict, symbols: int) -> Decision:
     strategy that raised, RuleBreach where a decision made in process would have been refused
     before it reached the account."""
     if set(reply) == {"e"}:
+        if not isinstance(reply["e"], dict):
+            _bad("the strategy's error report is malformed")
         raise StrategyError(_check_error(reply["e"]))
     if set(reply) == {"bad"} and isinstance(reply["bad"], str):
         raise RuleBreach(bar, "decision", "expected a mapping of fund to weight or None")

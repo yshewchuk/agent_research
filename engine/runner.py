@@ -823,9 +823,11 @@ def _start_strategy(runner: "Runner", code: str, market: MarketData, stop: int, 
     proc = None
     try:
         status_r, status_w = os.pipe()
+        fds += [status_r, status_w]
         request_r, request_w = os.pipe()
+        fds += [request_r, request_w]
         reply_r, reply_w = os.pipe()
-        fds = [status_r, status_w, request_r, request_w, reply_r, reply_w]
+        fds += [reply_r, reply_w]
         for fd in (status_r, request_w, reply_r):
             os.set_inheritable(fd, False)
         with open(job / "input" / "history.npz", "wb") as fh:

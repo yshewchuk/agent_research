@@ -374,12 +374,16 @@ def test_a_strategy_on_a_signal_records_the_trials_behind_it_and_is_listed(inst)
 
 
 def test_the_limit_on_strategies_per_signal_is_applied_when_configured(inst):
+    first = new_run(inst)                                   # started with no limit: its submission goes through
+    assert tools.run_research_backtest(inst, first, {"code": STRATEGY})["status"] == "ok"
+    assert tools.submit_strategy(inst, first, {"code": STRATEGY, "title": "t", "description": "d",
+                                               "rationale": "r"})["status"] == "ok"
+    end_run(inst, first)
     set_config(inst, "research", max_strategies_per_signal=1)
     try:
         rid = new_run(inst)
         assert tools.run_research_backtest(inst, rid, {"code": STRATEGY})["status"] == "ok"
         before = Ledger(inst.ledger_dir).strategies()
-        assert any("sig-0001" in (s.get("signals") or []) for s in before)       # submitted by the test above
         doc = tools.submit_strategy(inst, rid, {"code": STRATEGY, "title": "t", "description": "d", "rationale": "r"})
         assert doc["status"] == "rejected" and doc["rejection"]["check"] == "limit" and doc["trials"] == 0
         assert "sig-0001 already has that many" in doc["rejection"]["message"]
@@ -413,3 +417,44 @@ def test_a_fresh_instance_gets_the_new_settings_from_its_templates(tmp_path):
     assert "cash_rate_flat_annual" in inst.load_config("costs")
     research = yaml.safe_load((inst.config_dir / "research.yaml").read_text())
     assert research["walk_forward_train_bars"] == 756 and research["max_strategies_per_signal"] is None
+
+
+def test_a_submission_cannot_land_after_the_assignment_was_closed(inst):
+    rid = new_run(inst)
+    assert tools.run_research_backtest(inst, rid, {"code": TREND})["status"] == "ok"
+    ctx = open_run(inst, rid)                               # opened before the decline, as a call already under way
+    assert tools.decline(inst, rid, {"signal_ids": ["sig-0001"], "reasons": "r", "tried": "t"})["status"] == "ok"
+    from engine.tools.strategies import submit_strategy
+    from engine.tools.common import Rejected
+    before = Ledger(inst.ledger_dir).strategies()
+    with pytest.raises(Rejected, match="closed by decline"):
+        submit_strategy(ctx, {"code": TREND, "title": "t", "description": "d", "rationale": "r"})
+    assert Ledger(inst.ledger_dir).strategies() == before
+    from engine.tools.strategies import decline
+    with pytest.raises(Rejected, match="closed by decline"):
+        decline(ctx, {"signal_ids": ["sig-0001"], "reasons": "r", "tried": "t"})
+    assert len([d for d in Ledger(inst.ledger_dir).declines() if d["run"] == rid]) == 1
+    end_run(inst, rid)
+
+
+def test_a_grid_of_repeated_values_counts_each_value_once(inst):
+    rid = new_run(inst)
+    doc = tools.run_research_backtest(inst, rid, {"code": TREND, "grid": {"window": [20] * 10, "weight": [0.8] * 10}})
+    assert doc["status"] == "ok" and doc["trials"] == 1 and doc["result"]["walk_forward"]["grid"] == {
+        "window": [20], "weight": [0.8]}
+    end_run(inst, rid)
+
+
+@pytest.mark.parametrize("name, values, message", [
+    ("costs", {"spread_bps_by_fund": {"ZZZ": "wide"}}, "spread_bps_by_fund must map fund names"),
+    ("costs", {"spread_bps": int("9" * 401)}, "spread_bps must be a finite number"),
+    ("costs", {"cash_rate_flat_annual": int("9" * 401)}, "cash_rate_flat_annual must be a number"),
+    ("constraints", {"starting_cash": int("9" * 401)}, "starting_cash must be a positive number"),
+    ("constraints", {"max_orders_per_week": -1}, "max_orders_per_week must be a whole number"),
+    ("universe", {"benchmark_fund": "BIL"}, "benchmark_fund must be one of the tradeable funds"),
+])
+def test_bad_account_settings_are_named_when_a_developer_run_starts(tmp_path, name, values, message):
+    inst = make_instance(tmp_path / "bad")
+    set_config(inst, name, **values)
+    with pytest.raises(ConfigError, match=message):
+        start_run(inst, open_storage(inst), "developer", "disguised")

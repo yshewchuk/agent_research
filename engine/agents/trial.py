@@ -179,6 +179,8 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str = "
         seed = Instance(Path(seed_ledger).expanduser().resolve())
         if not (seed.ledger_dir / ".git").is_dir():
             raise AgentError(f"{seed.path} holds no ledger to seed the trial with")
+        check_outside(out, seed, "the output folder")              # a copy must never contain itself
+        check_outside(homes, seed, "the folder for the throwaway instances")
     if answers is not None:
         check_output_dir(out, [source])
         if answers.store != store:

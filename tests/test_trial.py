@@ -143,7 +143,11 @@ def test_a_trial_refuses_folders_in_the_repository_and_checks_before_it_makes_an
     (source.config_dir / "budgets.yaml").write_text(yaml.safe_dump(budgets))
     with pytest.raises(AgentError, match="set models.signal_finder"):
         run_trial(source, tmp_path / "out", "disguised")
-    assert not (tmp_path / "out").exists() and not (REPO_ROOT / "trial-out").exists()
+    assert not (tmp_path / "out").exists()
+    seed = make_instance(tmp_path / "seed")
+    with pytest.raises(AgentError, match="must be outside the instance directory"):
+        run_trial(source, seed.path / "ledger" / "trial-out", "disguised", seed_ledger=seed.path)
+    assert not (seed.ledger_dir / "trial-out").exists() and not (REPO_ROOT / "trial-out").exists()
 
 
 def test_one_run_that_cannot_start_does_not_stop_the_others(source, tmp_path):
@@ -200,3 +204,7 @@ def test_a_trial_refuses_a_seed_that_is_not_an_instance_with_a_ledger(source, tm
     with pytest.raises(AgentError, match="holds no ledger"):
         run_trial(source, tmp_path / "out", "disguised", seed_ledger=other.path)
     assert not (tmp_path / "out").exists()
+    seed = make_instance(tmp_path / "seed")
+    with pytest.raises(AgentError, match="must be outside the instance directory"):
+        run_trial(source, seed.path / "ledger" / "trial-out", "disguised", seed_ledger=seed.path)
+    assert not (seed.ledger_dir / "trial-out").exists()

@@ -34,7 +34,13 @@ NEW_KEYS = {
 
 
 def _number(value) -> bool:
-    return not isinstance(value, bool) and isinstance(value, Real) and math.isfinite(value)
+    """A finite number that fits a float (a very long integer does not)."""
+    if isinstance(value, bool) or not isinstance(value, Real):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def simulator_settings(inst: Instance) -> dict:
@@ -49,14 +55,20 @@ def simulator_settings(inst: Instance) -> dict:
     costs, constraints = files["costs"], files["constraints"]
     tradeable = inst.universe["tradeable"]
     problems = []
-    try:
-        load_costs(costs, list(tradeable))
-    except ValueError as e:
-        problems.append(f"config/costs.yaml: {e}")
+    for key in COST_KEYS:
+        if key in costs and costs[key] is not None and not (_number(costs[key]) and costs[key] >= 0):
+            problems.append(f"config/costs.yaml: {key} must be a finite number of 0 or more")
     by_fund = costs.get("spread_bps_by_fund") or {}
-    if not isinstance(by_fund, dict) or not all(isinstance(k, str) for k in by_fund):
-        problems.append("config/costs.yaml: spread_bps_by_fund must map fund names to half-spreads")
+    if (not isinstance(by_fund, dict) or not all(isinstance(k, str) for k in by_fund)
+            or not all(_number(v) and v >= 0 for v in by_fund.values())):
+        problems.append("config/costs.yaml: spread_bps_by_fund must map fund names to half-spreads, each a finite "
+                        "number of 0 or more")
         by_fund = {}
+    if not problems:
+        try:
+            load_costs(costs, list(tradeable))
+        except (ValueError, OverflowError) as e:
+            problems.append(f"config/costs.yaml: {e}")
     source = costs.get("cash_rate_source")
     if source is not None and not isinstance(source, str):
         problems.append("config/costs.yaml: cash_rate_source must be a fund name")

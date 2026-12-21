@@ -61,11 +61,13 @@ def _compact(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
     elif kind == "nothing_found":
         item.update(title=rec.get("summary"), status="nothing_found")
     elif kind == "strategy":
-        item.update(title=rec.get("title"), signals=rec.get("signals"), status=rec.get("status"),
+        item.update(title=rec.get("title"), signals=rec.get("signals") if seen else None, status=rec.get("status"),
                     headline=_strategy_headline(rec) if seen else None)
-    else:
+    elif seen:
         item.update(title=f"declined {', '.join(rec.get('signal_ids') or [])}", signals=rec.get("signal_ids"),
                     status="declined")
+    else:
+        item.update(title="declined", signals=None, status="declined")
     if not seen:
         item["hidden"] = HIDDEN
     return item
