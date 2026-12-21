@@ -22,13 +22,16 @@ of bars kept, plus the second-to-last bar:
 They come from a seed drawn fresh for every call. The seed is recorded in the trial log and
 never shown to the caller, so code cannot be written around the cut-offs.
 
-What this test is, and is not. It is a screen. Look-ahead that touches every bar, or a
-stretch of the history wider than a band, is caught with certainty: next-bar values,
-whole-sample statistics, parameters fitted on a leading window. Look-ahead confined to a
-narrow stretch of bars is caught only if a cut-off happens to fall inside that stretch, and
-look-ahead confined to the bars before the first band (the first 10% of the history, 5% at
-registration) is not seen at all. Closing that would take one run per bar; the bar-by-bar
-strategy simulation is the check that cannot be fooled this way.
+What this test is, and is not. It is a screen. Look-ahead that touches every bar is caught
+with certainty: next-bar values, whole-sample statistics, parameters fitted on a leading
+window. So is look-ahead over a stretch of bars that covers a whole band, because that band's
+cut-off must then fall inside the stretch; give or take a bar, any stretch as long as two
+neighbouring bands together covers one (40% of the history in `test_signal`, about 12% at
+registration). Look-ahead confined to a shorter stretch is caught only if a cut-off happens to
+fall inside it, even when the stretch is wider than one band: two neighbouring cut-offs can
+lie almost two bands apart. Look-ahead confined to the bars before the first band (the first
+10% of the history, 5% at registration) is not seen at all. Closing that would take one run
+per bar; the bar-by-bar strategy simulation is the check that cannot be fooled this way.
 """
 from __future__ import annotations
 
