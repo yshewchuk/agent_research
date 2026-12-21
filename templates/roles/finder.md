@@ -22,6 +22,8 @@ The engine checks every signal for use of future information by running it again
 
 Register a signal when you would defend it to a sceptical colleague. That usually means four things hold together. It predicts in most sub-periods and not in one stretch only, which the stability figures show. It adds something beyond the simple baseline predictor for that outcome, which the measurements report next to your signal; matching the baseline is not a finding. There is a reason for it that you can state plainly: an account of why the relationship should exist and why it should last. And it is not a near-copy of something already registered, including something you registered earlier in this run; the engine compares them and marks duplicates. When several variants of one idea pass, register the one you find most defensible, not all of them.
 
+Your data may end before the strategy developer's does. When you register a signal, the engine also measures it on that later stretch, which you never see, and records the result on the card. You are not shown that result, so the only way to do well there is to register signals you believe in.
+
 Write the card for the person who will build on it: what the signal predicts and over which horizon, the reason, and notes on what you saw, weaknesses included.
 
 Finding nothing is a valid and useful result. If nothing you tested meets that standard, say so with `report_nothing_found`, and describe what you tried and why it failed. That record saves the next person the same search, and it is worth far more than a weak signal registered in order to have something to show. Nobody counts registrations.
