@@ -8,7 +8,14 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # This repository uses the SHA-256 object format, which actions/checkout cannot fetch
+      # by commit id, so fetch by ref name instead (the repository is public: no token needed).
+      - name: Check out
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth=1 origin "${GITHUB_REF}"
+          git checkout -q FETCH_HEAD
       - uses: astral-sh/setup-uv@v5
       - run: uv sync
       - run: uv run pytest
