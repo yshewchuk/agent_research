@@ -1,11 +1,12 @@
 """The ledger: its layout, a commit per write under a fixed identity, and the two counts."""
+import contextlib
 import hashlib
 import json
 import subprocess
 
 import pytest
 
-from engine.ledger import Ledger, LedgerError
+from engine.ledger import AlreadyRegistered, Ledger, LedgerError
 
 
 @pytest.fixture
@@ -158,6 +159,45 @@ def test_a_trial_that_is_not_strict_json_is_refused_and_leaves_nothing_behind(le
             writer()
         assert git(ledger, "status", "--porcelain") == "" and ledger.commit_count() == 1
     assert ledger.signals() == [] and ledger.nothing_found() == [] and ledger.runs() == []
+
+
+def test_a_trial_is_registered_once_and_the_ledger_decides_it_under_its_lock(ledger, monkeypatch):
+    first = ledger.append_trial("run-a", trial(), code="x = 1\n")
+    other = ledger.append_trial("run-a", trial(), code="x = 2\n")
+    card = ledger.write_signal({"title": "T", "status": "registered", "trial_id": first["id"]}, "x = 1\n")
+    commits, before = ledger.commit_count(), files(ledger)
+    with pytest.raises(AlreadyRegistered, match=f"trial {first['id']} is already registered as sig-0001") as e:
+        ledger.write_signal({"title": "The same trial again", "status": "registered", "trial_id": first["id"]}, "x = 1\n")
+    assert (e.value.signal_id, e.value.trial_id) == ("sig-0001", first["id"]) and isinstance(e.value, LedgerError)
+    assert ledger.commit_count() == commits and files(ledger) == before and git(ledger, "status", "--porcelain") == ""
+    assert [c["signal_id"] for c in ledger.signals()] == [card["signal_id"]]
+    # another trial, and a card that names no trial, are written as before
+    assert ledger.write_signal({"title": "U", "status": "registered", "trial_id": other["id"]}, "x = 2\n")["signal_id"] == "sig-0002"
+    assert ledger.write_signal({"title": "V", "status": "registered"}, "x = 3\n")["signal_id"] == "sig-0003"
+    assert ledger.write_signal({"title": "W", "status": "registered"}, "x = 3\n")["signal_id"] == "sig-0004"
+
+    # the check reads the cards while the lock is held: whoever holds the lock sees every card written so far
+    held = []
+    real_signals, real_writing = ledger.signals, ledger._writing
+
+    @contextlib.contextmanager
+    def watched(message):
+        with real_writing(message):
+            held.append("locked")
+            try:
+                yield
+            finally:
+                held.append("unlocked")
+
+    def signals_under_lock():
+        assert held and held[-1] == "locked", "the cards were read for the check outside the lock"
+        return real_signals()
+
+    monkeypatch.setattr(ledger, "_writing", watched)
+    monkeypatch.setattr(ledger, "signals", signals_under_lock)
+    with pytest.raises(AlreadyRegistered):
+        ledger.write_signal({"title": "X", "status": "registered", "trial_id": other["id"]}, "x = 2\n")
+    assert held == ["locked", "unlocked"]
 
 
 # ---------- a failed write leaves nothing behind ----------

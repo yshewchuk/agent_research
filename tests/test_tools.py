@@ -28,7 +28,7 @@ from engine.storage import open_storage
 from engine.tools import ToolError
 from engine.tools import exploring as exploring_module
 from engine.tools import signals as signals_module
-from engine.tools.common import trials_counted
+from engine.tools.common import Inputs, trials_counted
 from tests import handcalc
 from tests.stores import set_config, write_store
 from tests.synth import bars_frame, dividends_frame, splits_frame, trading_days
@@ -371,7 +371,7 @@ def test_one_rejection_names_every_missing_or_invalid_field(cal, run):
     assert problems("register_signal", {"title": 5, "sources": "one text", "notes": 7}) == [
         "trial_id is required and must be text", "title is required and must be text",
         "predicts is required and must be text", "reason is required and must be text",
-        "notes is required and must be text",
+        "notes is optional, and must be text when given",
         "sources must be a list of at most 20 texts of at most 300 characters"]
     # test_signal: the code and every part of the outcome
     assert problems("test_signal", {}) == [
@@ -379,7 +379,7 @@ def test_one_rejection_names_every_missing_or_invalid_field(cal, run):
         "code is required: the text of a Python function named signal(data)"]
     listed = problems("test_signal", {"code": "", "note": 3, "outcome": {"kind": "next_close", "symbol": "ZZZ",
                                                                         "horizon": 99, "when": "soon"}})
-    assert listed[0] == "note is required and must be text" and listed[2].startswith("code is required")
+    assert listed[0] == "note is optional, and must be text when given" and listed[2].startswith("code is required")
     for part in ("outcome.kind must be one of: forward_return", "outcome.horizon must be a whole number of bars from 1 to 20",
                  "outcome.symbol must be one of the symbols from list_universe", "outcome has unknown field(s): when"):
         assert part in listed[1]
@@ -404,7 +404,25 @@ def test_one_rejection_names_every_missing_or_invalid_field(cal, run):
         "unknown input field(s): more, other; this tool takes: code", "code is longer than 50000 bytes"]
     assert problems("list_universe", {"a": 1}) == ["unknown input field(s): a; this tool takes: no input"]
     assert problems("search_ledger", {"query": 5, "limit": 3}) == [
-        "unknown input field(s): limit; this tool takes: query", "query is required and must be text"]
+        "unknown input field(s): limit; this tool takes: query", "query is optional, and must be text when given"]
+
+
+def test_a_blank_optional_text_field_is_the_same_as_leaving_it_out():
+    """An optional text that is empty or only spaces is absent, not an error; a required one
+    that is blank is still a problem, and so is an optional one that is not text."""
+    for blank in ("", "   ", "\n\t ", None):
+        inp = Inputs({"note": blank, "title": blank}, "note", "title")
+        assert inp.text("note", 500, required=False) is None and inp.problems == []
+        assert inp.text("title", 80) is None and inp.problems == ["title is required and must be text"]
+    absent = Inputs({}, "note")
+    assert absent.text("note", 500, required=False) is None and absent.problems == []
+    for wrong in (0, False, ["text"], {"a": 1}, 1.5):
+        inp = Inputs({"note": wrong}, "note")
+        assert inp.text("note", 500, required=False) is None
+        assert inp.problems == ["note is optional, and must be text when given"]
+    kept = Inputs({"note": "  kept  ", "long": " " + "x" * 11}, "note", "long")
+    assert kept.text("note", 500, required=False) == "kept" and kept.text("long", 10, required=False) is None
+    assert kept.problems == ["long is longer than 10 characters"]
 
 
 # ---------- chart ----------
@@ -537,6 +555,7 @@ def test_later_signals_are_compared_with_the_registered_one_and_duplicates_are_m
     assert reg["compared"] == 1 and reg["same_outcome_signals"] == ["sig-0001"] and reg["could_not_recompute"] == []
     assert reg["most_similar"] == {"signal_id": "sig-0001", "title": "Relative five-bar momentum",
                                    "rank_correlation": pytest.approx(-1.0)}
+    assert reg["rank_correlations"] == [{**reg["most_similar"], "same_outcome": True}]
     assert reg["partial_rank_correlation"] is None                 # nothing is left once sig-0001 is removed
     dup = tools.register_signal(cal, run, {"trial_id": doc["trial_id"], "title": "Mirror", "predicts": "p", "reason": "r"})
     assert dup["status"] == "ok" and dup["result"]["status"] == "duplicate" and dup["result"]["duplicate_of"] == "sig-0001"
@@ -563,6 +582,8 @@ def test_later_signals_are_compared_with_the_registered_one_and_duplicates_are_m
     expected = handcalc.rank_correlation([signal[t] for t in both], [rsi[t] for t in both])
     assert reg["most_similar"]["signal_id"] == "sig-0001"
     assert reg["most_similar"]["rank_correlation"] == pytest.approx(expected, rel=1e-6)
+    assert reg["rank_correlations"] == [{"signal_id": "sig-0001", "title": "Relative five-bar momentum",
+                                         "rank_correlation": pytest.approx(expected, rel=1e-6), "same_outcome": False}]
     third = tools.register_signal(cal, run, {"trial_id": doc["trial_id"], "title": "BBB RSI", "predicts": "p", "reason": "r"})
     assert third["result"]["status"] == "registered" and third["result"]["signal_id"] == "sig-0003"
     assert [e["signal_id"] for e in ledger.index()] == ["sig-0001", "sig-0002", "sig-0003"]
@@ -624,6 +645,49 @@ def test_the_numbers_of_look_ahead_bands_come_from_the_research_config(tmp_path)
         second = log(inst, rid)[-1]["lookahead"]
         assert second["cutoffs"] == choose_cutoffs(CAPPED, second["seed"], registration_bands(8))
         assert 8 <= len(second["cutoffs"]) <= 9
+    finally:
+        end_run(inst, rid)
+
+
+def test_two_calls_registering_the_same_trial_at_once_make_one_card(tmp_path, monkeypatch):
+    """Both calls pass the first look at the ledger, since neither card exists yet. The ledger
+    decides when the card is written, with its lock held: one call registers, the other is told."""
+    inst = Instance(init_instance(tmp_path / "inst", "calibration"))
+    bars, splits, dividends, _days = _frames(calendar=False)
+    write_store(inst, "disguised", bars, splits, dividends, cap=CAP_DAY)
+    set_config(inst, "research", bootstrap_samples=50, lookahead_bands_at_registration=2)
+    rid = start_run(inst, open_storage(inst), "finder", "disguised")["id"]
+    try:
+        trial = tools.test_signal(inst, rid, {"code": "def signal(data):\n    return ta.sma(data.series('AAA'), 4)\n",
+                                              "outcome": OUTCOME})
+        assert trial["status"] == "ok", trial
+        request = {"trial_id": trial["trial_id"], "title": "t", "predicts": "p", "reason": "r"}
+        real_test, other = signals_module.run_lookahead_test, []
+
+        def while_the_other_call_gets_there_first(*args, **kwargs):
+            result = real_test(*args, **kwargs)
+            if not other:                                    # the outer call: it has looked, and not yet written
+                other.append("started")
+                other.append(tools.register_signal(inst, rid, dict(request, title="the other caller")))
+            return result
+
+        monkeypatch.setattr(signals_module, "run_lookahead_test", while_the_other_call_gets_there_first)
+        late = tools.register_signal(inst, rid, request)
+        first = other[1]
+        assert first["status"] == "ok" and first["result"]["signal_id"] == "sig-0001"
+        assert late["status"] == "rejected" and late["rejection"]["check"] == "trial"
+        assert late["rejection"]["message"] == "that trial is already registered as sig-0001"
+        assert late["trials"] == 1                           # its code had run by then
+        ledger = Ledger(inst.ledger_dir)
+        assert [(c["signal_id"], c["title"]) for c in ledger.signals()] == [("sig-0001", "the other caller")]
+        assert [e["signal_id"] for e in ledger.index()] == ["sig-0001"]
+        assert subprocess.run(["git", "-C", str(inst.ledger_dir), "status", "--porcelain"], capture_output=True,
+                              text=True).stdout == ""
+        monkeypatch.undo()
+        # asked again afterwards, the call is refused before any code runs
+        again = tools.register_signal(inst, rid, request)
+        assert again["status"] == "rejected" and again["trials"] == 0 and log(inst, rid)[-1]["code_ran"] is False
+        assert again["rejection"]["message"] == "that trial is already registered as sig-0001"
     finally:
         end_run(inst, rid)
 
@@ -951,6 +1015,8 @@ def test_search_ledger_hides_measurements_of_work_seen_through_a_later_date(real
     assert early_card["seen_through"] == early.isoformat()
     assert tools.search_ledger(real, early_run, {"query": "rate of change"})["result"]["signals"][0]["signal_id"] == "sig-0001"
     assert tools.search_ledger(real, early_run, {"query": "volatility"})["result"]["signals"] == []
+    for blank in ("", "   "):                                  # a blank query is no query
+        assert tools.search_ledger(real, early_run, {"query": blank})["result"] == tools.search_ledger(real, early_run)["result"]
     end_run(real, early_run)
 
     # a run with the same cap, or a later one, sees the measurements, and is compared with both signals

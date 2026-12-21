@@ -75,10 +75,16 @@ class Inputs:
         self.problems.append(message)
 
     def text(self, key: str, limit: int, required: bool = True) -> str | None:
+        """A text field, stripped. An optional one that is left out, null or blank (empty, or
+        only spaces) is absent: None, and no problem. Anything that is not text is a problem."""
         v = self.args.get(key)
-        if v is None and not required:
-            return None
-        if not isinstance(v, str) or not v.strip():
+        if not required:
+            if v is None or (isinstance(v, str) and not v.strip()):
+                return None
+            if not isinstance(v, str):
+                self.problem(f"{key} is optional, and must be text when given")
+                return None
+        elif not isinstance(v, str) or not v.strip():
             self.problem(f"{key} is required and must be text")
             return None
         v = v.strip()

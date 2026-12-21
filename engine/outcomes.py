@@ -31,6 +31,7 @@ them: the partial rank correlation shows what a signal adds once the baseline is
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 
 import numpy as np
@@ -66,9 +67,13 @@ class OutcomeSpec:
     symbol_b: str | None = None
 
     def key(self) -> str:
-        """Identifies the outcome: two signals with the same key target the same thing."""
-        pair = f"{self.symbol}-{self.symbol_b}" if self.symbol_b else self.symbol
-        return f"{self.kind}:{pair}:{self.horizon}"
+        """Identifies the outcome: two signals target the same thing exactly when their keys
+        are equal. It is a JSON list (kind, symbol, the second symbol if there is one, horizon),
+        such as `["forward_relative_return","AAA","BBB",20]`, so no character in a symbol can
+        make two outcomes look alike. (Joined with "-" and ":", the pair A-B and C had the same
+        key as the pair A and B-C.)"""
+        parts = [self.kind, self.symbol] + ([self.symbol_b] if self.symbol_b else []) + [self.horizon]
+        return json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
 
     def as_dict(self) -> dict:
         d = {"kind": self.kind, "symbol": self.symbol, "horizon": self.horizon}

@@ -42,6 +42,14 @@ class LedgerError(Exception):
     pass
 
 
+class AlreadyRegistered(LedgerError):
+    """The trial a card was to be registered from already has a signal card."""
+
+    def __init__(self, trial_id: str, signal_id: str):
+        super().__init__(f"trial {trial_id} is already registered as {signal_id}")
+        self.trial_id, self.signal_id = trial_id, signal_id
+
+
 def now_utc() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -214,8 +222,17 @@ class Ledger:
         return json.loads(f.read_text())
 
     def write_signal(self, card: dict, code: str) -> dict:
-        """Record a new signal card in its own folder, give it the next id, and rebuild the index."""
+        """Record a new signal card in its own folder, give it the next id, and rebuild the index.
+
+        A trial is registered once: if a card already names the card's `trial_id`, nothing is
+        written and AlreadyRegistered is raised. The check is made here, with the lock held, so
+        that two callers registering the same trial at the same moment cannot both pass it."""
         with self._writing(f"signal: {card.get('title', '')[:60]}"):
+            trial_id = card.get("trial_id")
+            if trial_id is not None:
+                for existing in self.signals():
+                    if existing.get("trial_id") == trial_id:
+                        raise AlreadyRegistered(trial_id, existing["signal_id"])
             base = self.path / "signals"
             base.mkdir(exist_ok=True)
             number = 1 + max([int(p.name.split("-")[1]) for p in base.iterdir()

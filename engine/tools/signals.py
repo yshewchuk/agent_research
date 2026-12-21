@@ -5,6 +5,7 @@ import io
 
 import numpy as np
 
+from ..ledger import AlreadyRegistered
 from ..lookahead import registration_bands, run_lookahead_test, test_bands
 from ..measure import measure_signal, spearman
 from ..outcomes import BASELINE_NAMES, baseline_values, outcome_values, parse_outcome
@@ -154,6 +155,8 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     if trial["status"] != "ok":
         raise Rejected("trial", f"that trial did not pass (its status is '{trial['status']}'); only a passing "
                                 "test_signal trial can be registered")
+    # asked here first so that a repeated call costs nothing; the check that decides is made by
+    # the ledger when the card is written, with its lock held (see write_signal)
     already = [c["signal_id"] for c in ctx.ledger.signals() if c.get("trial_id") == trial_id]
     if already:
         raise Rejected("trial", f"that trial is already registered as {already[0]}")
@@ -181,7 +184,7 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     duplicate = most is not None and abs(most["rank_correlation"]) > threshold
 
     ancestry = [t["id"] for t in ctx.ledger.trials(ctx.run_id)]
-    card = ctx.ledger.write_signal({
+    fields = {
         "status": "duplicate" if duplicate else "registered",
         "duplicate_of": most["signal_id"] if duplicate else None,
         "most_similar": most, "duplicate_threshold": threshold,
@@ -190,7 +193,13 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
         "store": ctx.store, "store_kind": ctx.store_kind, "seen_through": ctx.cap,
         "run": ctx.run_id, "role": ctx.role, "trial_id": trial_id, "ancestry": ancestry,
         "measurements": trial["measurements"], "free_form": trial.get("free_form") or {},
-    }, code)
+    }
+    try:
+        card = ctx.ledger.write_signal(fields, code)
+    except AlreadyRegistered as e:
+        # another call registered this trial after the check above and before this write
+        raise Rejected("trial", f"that trial is already registered as {e.signal_id}",
+                       outcome=trial["outcome"], record=record, code=code) from None
     if not duplicate:
         _cache(ctx, card["signal_id"], values)       # later tests in this run are compared with it
     behind = ctx.ledger.trials_behind_signal(card["signal_id"])
