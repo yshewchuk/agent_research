@@ -360,6 +360,9 @@ def _number(value, digits: int = 2) -> str:
 
 
 def format_scorecard(card: dict) -> str:
+    if card.get("role") == "evaluator":
+        from .review_scoring import format_reviews
+        return format_reviews(card)
     a, s = card["answers"], card["summary"]
     lines = ["Finder scorecard", "",
              f"Answers: {a['file']} for the {a['store']} store"

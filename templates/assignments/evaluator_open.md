@@ -1,0 +1,1 @@
+Review and evaluate every submission awaiting a verdict. Begin with `list_submissions` after reading the account rules. Record a finding and call `evaluate` for each strategy. If the list is empty, call `nothing_to_evaluate`. End with a short report of what you found.

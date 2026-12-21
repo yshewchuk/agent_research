@@ -1,6 +1,6 @@
 """The evaluator's trusted side: a submitted strategy evaluated from the ledger, and the
-evaluator calibrated on an instance's own data. Run by the owner (`research evaluate`,
-`research calibrate-evaluator`); no agent tool reaches it.
+evaluator calibrated on an instance's own data. The owner's command and a clean code
+review use the same gates and the same one-time holdout release.
 
 Evaluating a strategy (`evaluate_strategy`):
 
@@ -73,6 +73,11 @@ class EvaluationError(Exception):
 def evaluation_config(inst: Instance) -> tuple[dict, object, bytes]:
     """(the thresholds in force, holdout_last_day or None, the file's bytes) from the
     instance's config/evaluation.yaml. The file is required: the thresholds are frozen there."""
+    settings, last, raw, _ = _config(inst)
+    return settings, last, raw
+
+
+def _config(inst: Instance) -> tuple[dict, object, bytes, bool]:
     f = inst.config_dir / EVALUATION_FILE
     if not f.is_file():
         raise ConfigError(f"{f} is missing: the evaluator reads its thresholds and holdout_last_day from it. Copy "
@@ -88,11 +93,14 @@ def evaluation_config(inst: Instance) -> tuple[dict, object, bytes]:
         raise ConfigError(f"{f} must hold settings as `name: value` lines")
     given = dict(given)
     last = given.pop("holdout_last_day", None)
+    allowed = given.pop("agent_may_release_holdout", False)
+    if not isinstance(allowed, bool):
+        raise ConfigError(f"{f}: agent_may_release_holdout must be true or false")
     try:
         settings = resolve_settings(given)
     except ValueError as e:
         raise ConfigError(f"{f}: {e}") from None
-    return settings, last, raw
+    return settings, last, raw, allowed
 
 
 # ---------- data ----------
@@ -193,6 +201,16 @@ def holdout_span(inst: Instance, storage: Storage, store: str, seen_through, las
 
 # ---------- the strategy ----------
 
+def awaiting(ledger: Ledger, store: str, cap) -> list[dict]:
+    """Submissions in reach of this run that still lack a verdict, oldest first."""
+    decided = {e["strategy_id"] for e in ledger.evaluations() if e["verdict"] != "holdout_not_released"}
+    used = {h["checksum"] for h in ledger.holdout_releases()}
+    pending = [s for s in ledger.strategies() if s.get("status") == "submitted"
+               and s.get("store") == store and no_later(s.get("seen_through"), cap)
+               and s["strategy_id"] not in decided and s["checksum"] not in used]
+    return sorted(pending, key=lambda s: (s["submitted"], int(s["strategy_id"].split("-")[1])))
+
+
 def checked_spec(ledger: Ledger, strategy_id: str) -> tuple[dict, str]:
     """The frozen spec and its code, after checking the checksum over code, parameters and
     signals, the code's hash and its declarations. Raises EvaluationError on any mismatch."""
@@ -231,7 +249,7 @@ def checked_spec(ledger: Ledger, strategy_id: str) -> tuple[dict, str]:
     return spec, code
 
 
-def _signal_codes(ledger: Ledger, spec: dict) -> dict[str, str]:
+def signal_codes(ledger: Ledger, spec: dict) -> dict[str, str]:
     codes = {}
     for sid in spec["signals"]:
         try:
@@ -296,9 +314,7 @@ def combined_trials(run: int, signals: dict[str, int]) -> int:
 
 def prior_holdout_runs(ledger: Ledger, spec: dict) -> int:
     """Holdout releases already recorded for other strategies that share a signal with this one."""
-    mine = set(spec["signals"])
-    return sum(1 for r in ledger.holdout_releases()
-               if r.get("checksum") != spec["checksum"] and mine & set(r.get("signals") or []))
+    return ledger.prior_holdout_runs(spec)
 
 
 class _ClosingSource:
@@ -367,7 +383,7 @@ def _now() -> str:
 
 
 def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True, storage: Storage | None = None,
-                      runner: Runner | None = None) -> dict:
+                      runner: Runner | None = None, review: dict | None = None) -> dict:
     """Evaluate a submitted strategy and record the result. Returns the evaluation record
     (with `report_path`). With release=False, gates 1 to 5 run and nothing is released.
 
@@ -393,7 +409,22 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     earlier = ledger.holdout_release(checksum)
     if earlier is not None:
         refuse(earlier, checksum)
-    settings, last_setting, raw = evaluation_config(inst)
+    if review is not None:
+        if review["strategy_id"] != strategy_id or review["checksum"] != checksum:
+            raise EvaluationError("the review does not cover this frozen strategy")
+        if review["finding"] == "reject":
+            return _write(inst, ledger, {
+                "strategy_id": strategy_id, "checksum": checksum, "title": spec["title"], "store": spec["store"],
+                "seen_through": spec["seen_through"], "signals": spec["signals"], "review": review,
+                "run": review["run"], "started": started, "finished": _now(), "verdict": "rejected",
+                "failure_category": "code_review", "holdout_requested": False, "holdout_released": False,
+                "release": None, "report": {"gates": []},
+            }, None)
+        if review["finding"] != "clean":
+            raise EvaluationError("a clean review is required before the gates can run")
+    settings, last_setting, raw, allowed = _config(inst)
+    if review is not None:
+        release = release and allowed
     store, seen_through = spec["store"], spec["seen_through"]
     if store not in STORE_ROOTS:
         raise EvaluationError(f"{strategy_id} names an unknown store {store!r}")
@@ -403,7 +434,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     frozen = measured_with(inst)
     frozen["config_sha256"]["evaluation"] = hashlib.sha256(raw).hexdigest()
     frozen["simulator"] = sim
-    codes = _signal_codes(ledger, spec)
+    codes = signal_codes(ledger, spec)
     trials = trials_behind(ledger, spec)
     prior = prior_holdout_runs(ledger, spec)
 
@@ -478,6 +509,12 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
         "simulator_same_as_submission": spec.get("simulator") == sim, "measured_with": frozen,
         "started": started,
     }
+    if review is not None:
+        record.update(review=review, run=review["run"])
+    else:
+        # The owner sees each review, even if its run ended before calling evaluate.
+        record["reviews"] = [r["reviews"][strategy_id] for r in ledger.runs()
+                             if strategy_id in r.get("reviews", {})]
     try:
         evaluation = evaluate(subject, development, release_holdout=release_holdout if release else None,
                               settings=settings, constraints=local["constraints"],
@@ -515,10 +552,16 @@ def _write(inst: Instance, ledger: Ledger, record: dict, evaluation) -> dict:
 
 def report_text(record: dict, evaluation=None) -> str:
     """The owner's full report: what was evaluated, on what, and every gate's numbers."""
+    reviews = [record["review"]] if record.get("review") else record.get("reviews", [])
+    review_lines = ["Code review " + json.dumps(r, ensure_ascii=False) for r in reviews]
+    if record.get("failure_category") == "code_review":
+        return "\n".join([f"Evaluation {record['evaluation_id']} of {record['strategy_id']}",
+                          *review_lines, "Verdict: rejected at code review. No gates ran. No holdout released."]) + "\n"
     t = record["subject"]["trials"]
     lines = [
         f"Evaluation {record.get('evaluation_id')} of {record['strategy_id']}: {record.get('title')}",
         f"Checksum: {record['checksum']}",
+        *review_lines,
         f"Store: {record['store']}, seen through {record['seen_through']}; signals: "
         f"{', '.join(record['signals']) or 'none'}; parameters: {json.dumps(record['params'], sort_keys=True)}",
         f"Holdout: {record['holdout']['bars']} bars to {record['holdout']['last_day']}"

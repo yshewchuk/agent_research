@@ -114,8 +114,8 @@ def test_run_start_takes_the_cap_from_the_store_and_materialises_one_capped_work
     copies = [p for p in cal.cache_dir.iterdir() if p.name.startswith("workingcopy-")]
     assert [p.name for p in copies] == [record["working_copy"]]
     assert [r["id"] for r in list_runs(cal)] == [run]
-    with pytest.raises(RunError, match="role must be one of: finder, developer"):
-        start_run(cal, open_storage(cal), "evaluator", "disguised")
+    with pytest.raises(RunError, match="role must be one of: finder, developer, evaluator"):
+        start_run(cal, open_storage(cal), "unknown", "disguised")
     with pytest.raises(RunError, match="store.json"):
         start_run(cal, open_storage(cal), "finder", "noise")          # no such store was built
 

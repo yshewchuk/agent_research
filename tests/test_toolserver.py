@@ -133,6 +133,9 @@ def test_the_statuses_a_card_can_have_are_the_ones_the_agent_is_told_about():
 
 
 VALID = {
+    "review_code": {"strategy_id": "str-0001", "finding": "clean"},
+    "evaluate": {"strategy_id": "str-0001"},
+    "read_submission": {"strategy_id": "str-0001"},
     "search_ledger": {},
     "chart": {"series": [{"symbol": "AAA"}]},
     "test_signal": {"code": SPREAD, "outcome": PAIR_OUTCOME},
@@ -148,6 +151,8 @@ LIMITED = [(name, field, spec["maxLength"]) for name in sorted(TOOL_SPECS)
 
 def test_every_text_field_of_the_closing_tools_states_a_limit():
     assert {(name, field) for name, field, _ in LIMITED} == {
+        ("review_code", "strategy_id"), ("review_code", "notes"), ("evaluate", "strategy_id"),
+        ("read_submission", "strategy_id"),
         ("search_ledger", "query"), ("chart", "title"), ("test_signal", "note"),
         ("register_signal", "trial_id"), ("register_signal", "title"), ("register_signal", "predicts"),
         ("register_signal", "reason"), ("register_signal", "notes"),
@@ -159,8 +164,8 @@ def test_every_text_field_of_the_closing_tools_states_a_limit():
 @pytest.mark.parametrize("name, field, limit", LIMITED, ids=lambda v: str(v))
 def test_the_text_limits_in_the_schemas_are_the_engines(inst, name, field, limit):
     """The schema tells the agent the limit; the engine enforces it. This keeps the two equal."""
-    run_id = (start_run(inst, open_storage(inst), "developer", "disguised")["id"] if name in DEVELOPER_ONLY
-              else new_run(inst))
+    role = "developer" if name in DEVELOPER_ONLY else "evaluator" if name in ROLE_TOOLS["evaluator"] else "finder"
+    run_id = start_run(inst, open_storage(inst), role, "disguised")["id"]
     doc = tools.call_tool(inst, run_id, name, dict(VALID[name], **{field: "x" * (limit + 1)}))
     assert doc["status"] == "rejected" and doc["rejection"]["check"] == "input"
     assert doc["rejection"]["message"] == f"{field} is longer than {limit} characters"

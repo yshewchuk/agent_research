@@ -3,7 +3,9 @@
     toolserver   a local MCP server over stdio that offers one run's tools for its role
     launcher     starts one headless agent process for one run, checks what it was given, records it
     scoring      trusted side: compares what a run registered with relationships known to be in a store
-    trial        runs several independent agents, each on its own empty ledger, and reports
+    controls     builds a synthetic store with frozen submissions and private answers
+    review_scoring  compares the evaluator's reviews and verdicts to those answers
+    trial        runs independent agents, each on its own ledger, and reports
 
 Nothing here is reachable by an agent except the tool server's replies.
 """

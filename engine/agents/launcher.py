@@ -299,7 +299,16 @@ def _ledger_view(inst: Instance, run_id: str, budget: Budget) -> dict:
                                "fixed_mix_sharpe": fixed.get("sharpe")}})
     declines = [{"decline_id": d["decline_id"], "signal_ids": d.get("signal_ids")}
                 for d in ledger.declines() if d.get("run") == run_id]
+    record = ledger.read_run(run_id)
+    evaluation = {}
+    if record["role"] == "evaluator":
+        results = [{key: e[key] for key in ("strategy_id", "evaluation_id", "verdict", "failure_category")}
+                   for e in ledger.evaluations() if e.get("run") == run_id]
+        evaluation = {"submissions": record["submissions"], "evaluations": results,
+                      "reviews": {k: v["finding"] for k, v in record["reviews"].items()},
+                      "assignment_finished": bool(record["assignment_closed"])}
     return {
+        **evaluation,
         "tool_calls": {"total": totals["calls"], "by_tool": by_tool, "by_status": totals["by_status"]},
         "trials": totals["trials"],
         "budget": dict(budget.as_dict(), calls_left=max(0, budget.max_tool_calls - totals["calls"]),
@@ -341,7 +350,7 @@ def resolve_assignment(inst: Instance, assignment: str | Path) -> tuple[Path, st
 
 def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, variant: str | None = None,
               model: str | None = None, max_turns: int | None = None, cancel: threading.Event | None = None,
-              say=None) -> dict:
+              say=None, *, strategy_id: str | None = None) -> dict:
     """Run one agent for one new run and return its summary (also written beside the
     transcript). Raises AgentError when the run could not be set up at all. A session that
     started and then failed, the gate included, is reported in the summary's `ended`."""
@@ -360,6 +369,12 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
                          "command in config/agents.yaml")
     role_source, role_text = instance_text(inst, "roles", f"{role}.md")
     assignment_source, assignment_text = resolve_assignment(inst, assignment)
+    if strategy_id is not None:
+        if role != "evaluator" or "{strategy_id}" not in assignment_text:
+            raise AgentError("a named strategy needs an evaluator assignment containing {strategy_id}")
+        assignment_text = assignment_text.replace("{strategy_id}", strategy_id)
+    elif role == "evaluator" and "{strategy_id}" in assignment_text:
+        raise AgentError("this assignment needs --strategy or a trial with --each-strategy")
     prompt, method_source = assignment_text.strip() + "\n", None
     if prompt.startswith("-"):
         raise AgentError(f"the assignment in {assignment_source.name} begins with '-', which Claude Code would read as "
@@ -383,7 +398,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         role_file.write_text(role_text, encoding="utf-8")
         prompt_file = private / (assignment_source.stem + (f"+{variant}" if variant else "") + assignment_source.suffix)
         prompt_file.write_text(prompt, encoding="utf-8")
-        record = start_run(inst, open_storage(inst), role, store, prompt_file)
+        record = start_run(inst, open_storage(inst), role, store, prompt_file, strategy_id=strategy_id)
         run_id = record["id"]
         out_dir = inst.reports_dir / "runs" / run_id
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -500,9 +515,11 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         raise interrupted                       # Ctrl-C and the like: cleaned up, now pass it on
     if run_id is None:
         raise AgentError(f"the run could not be started: {detail}")
+    outcome = (f"{len(summary.get('evaluations', []))} evaluation(s)" if role == "evaluator"
+               else f"{len(summary.get('signals_registered', []))} signal(s) registered")
     say(f"{run_id}: {summary['ended']}" + (f" ({summary['detail']})" if summary["detail"] else "")
         + f"; {summary.get('tool_calls', {}).get('total', 0)} tool calls, {summary.get('trials', 0)} trials, "
-          f"{len(summary.get('signals_registered', []))} signal(s) registered")
+        + outcome)
     return summary
 
 

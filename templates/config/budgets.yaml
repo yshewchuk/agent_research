@@ -9,4 +9,4 @@ per_run:
 models:
   signal_finder: REPLACE_WITH_MODEL
   strategy_developer: REPLACE_WITH_MODEL
-  strategy_evaluator: REPLACE_WITH_MODEL
+  strategy_evaluator: REPLACE_WITH_MODEL  # evaluator calls use the call budget and count zero trials

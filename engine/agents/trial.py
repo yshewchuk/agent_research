@@ -4,13 +4,14 @@
 
 Runs that share a ledger are not independent: the second finder reads the first one's
 registered signals through `search_ledger`. So each run of a trial gets its own throwaway
-instance, a copy of the source instance's configuration, `.env`, secrets and texts that
+instance, a copy of the source instance's configuration, `.env`, disguise mappings and texts that
 reads the same data lake but starts with an empty ledger, empty reports and an empty cache.
 
 A trial of a later role needs earlier work to build on: a developer works from registered
 signals. `seed_ledger` (`--seed-ledger DIR`) names an instance whose ledger is copied into every
 throwaway instance before its agent starts, so each run starts from the same registered work
-and still cannot see what the other runs of the trial do.
+and still cannot see what the other runs of the trial do. Evaluators start with submissions
+from the seed ledger, which defaults to the source instance for that role.
 
 The trial then runs the agents, a few at a time, copies each run's transcript, summary and
 charts into the output folder, scores the runs if an answers file is given, and writes a
@@ -34,11 +35,13 @@ import yaml
 
 from ..config import Instance
 from ..instance import TEXT_FOLDERS, init_instance
-from ..ledger import now_utc
-from ..runs import ROLES
+from ..ledger import Ledger, now_utc
+from ..runs import ROLES, store_cap
+from ..storage import open_storage
 from ..workingcopy import STORE_ROOTS
 from . import AgentError
 from .launcher import resolve_assignment, run_agent
+from .review_scoring import combine_reviews, load_review_answers, score_reviews
 from .scoring import check_output_dir, combine, format_scorecard, load_answers, score_run, write_scorecard
 from .settings import check_outside, instance_text, load_agents_config, model_for
 
@@ -46,9 +49,10 @@ COPY_MARK = "trial_copy_of"
 MANIFEST, REPORT = "trial.json", "report.txt"
 
 
-def make_trial_instance(source: Instance, target: Path, seed: Instance | None = None) -> Instance:
+def make_trial_instance(source: Instance, target: Path, seed: Instance | None = None, *,
+                        evaluator_holdout: bool | None = None) -> Instance:
     """A throwaway instance beside nothing of the source's but its lake: same configuration,
-    `.env`, secrets, role and assignment texts; its own ledger, empty unless `seed` is given
+    `.env`, disguise mappings, role and assignment texts; its own ledger, empty unless `seed` is given
     (then a copy of the seed instance's ledger), and its own empty reports and cache."""
     path = init_instance(target, source.kind if source.kind in ("research", "calibration") else "research")
     if seed is not None:
@@ -56,6 +60,10 @@ def make_trial_instance(source: Instance, target: Path, seed: Instance | None = 
         shutil.copytree(seed.ledger_dir, path / "ledger", symlinks=True)
     for f in sorted(source.config_dir.glob("*.yaml")):
         shutil.copyfile(f, path / "config" / f.name)
+    if evaluator_holdout is not None:
+        settings = source.load_config("evaluation")
+        settings["agent_may_release_holdout"] = evaluator_holdout
+        (path / "config" / "evaluation.yaml").write_text(yaml.safe_dump(settings))
 
     # a relative lake path means "inside the instance": point the copy at the source's lake
     storage_file = path / "config" / "storage.yaml"
@@ -73,10 +81,14 @@ def make_trial_instance(source: Instance, target: Path, seed: Instance | None = 
         shutil.copyfile(source.path / ".env", path / ".env")
     os.chmod(path / ".env", 0o600)
     if source.secrets_dir.is_dir():           # the disguise mapping: list_universe needs it to say what is tradeable
-        shutil.copytree(source.secrets_dir, path / "secrets", dirs_exist_ok=True)
-        os.chmod(path / "secrets", 0o700)
-        for f in (path / "secrets").rglob("*"):
-            os.chmod(f, 0o700 if f.is_dir() else 0o600)
+        # The answers stay in the original instance. Only the mapping is needed here.
+        (path / "secrets").mkdir(mode=0o700, exist_ok=True)
+        for store in STORE_ROOTS:
+            f = source.secrets_dir / f"{store}_mapping.json"
+            if f.is_file():
+                copy = path / "secrets" / f.name
+                shutil.copyfile(f, copy)
+                os.chmod(copy, 0o600)
     for folder in TEXT_FOLDERS:
         if (source.path / folder).is_dir():
             shutil.copytree(source.path / folder, path / folder, dirs_exist_ok=True)
@@ -136,7 +148,15 @@ def format_report(manifest: dict, scorecard: dict | None) -> str:
             cost = s.get("cost_usd")
             lines.append(f"  turns: {s.get('turns')}; cost: " + ("n/a" if cost is None else f"${cost:.2f}")
                          + f"; wall time: {s.get('wall_seconds')} s")
-            if manifest["role"] == "developer":
+            if manifest["role"] == "evaluator":
+                results = s.get("evaluations", [])
+                lines.append(f"  {len(results)} of {len(r['submissions'])} evaluated, assignment "
+                             + ("finished" if s.get("assignment_finished") else "unfinished"))
+                for result in results:
+                    sid = result["strategy_id"]
+                    lines.append(f"    {sid}: {s['reviews'][sid]}, "
+                                 f"{result['verdict']} ({result['failure_category'] or 'no failure'})")
+            elif manifest["role"] == "developer":
                 lines += _developer_lines(s)
             else:
                 lines.append(f"  tool calls: {(s.get('tool_calls') or {}).get('total')}; trials: {s.get('trials')}; "
@@ -153,16 +173,23 @@ def format_report(manifest: dict, scorecard: dict | None) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def run_trial(source: Instance, out: str | Path, store: str, assignment: str = "finder_open.md", role: str = "finder",
+def run_trial(source: Instance, out: str | Path, store: str, assignment: str | None = None, role: str = "finder",
               variants: list[str | None] | None = None, runs: int | None = None, answers_file: str | Path | None = None,
               parallel: int | None = None, model: str | None = None, max_turns: int | None = None,
               instances_dir: str | Path | None = None, keep: bool = True, say=print,
-              seed_ledger: str | Path | None = None) -> dict:
+              seed_ledger: str | Path | None = None, *, each_strategy: bool = False,
+              allow_holdout: bool = False) -> dict:
     """Run a trial and return its manifest. Everything is written under `out`."""
     if role not in ROLES:
         raise AgentError(f"role must be one of: {', '.join(ROLES)}")
     if store not in STORE_ROOTS:
         raise AgentError(f"store must be one of: {', '.join(STORE_ROOTS)}")
+    evaluator = role == "evaluator"
+    if not evaluator and (each_strategy or allow_holdout):
+        raise AgentError("--each-strategy and --allow-holdout are only for an evaluator trial")
+    if evaluator and (variants or runs not in (None, 1)):
+        raise AgentError("an evaluator trial has one assignment or one per strategy, without variants")
+    assignment = assignment or ("evaluator_one.md" if each_strategy else f"{role}_open.md")
     variants = list(variants) if variants else [None]
     count = int(runs) if runs else len(variants)
     if count < 1:
@@ -173,20 +200,34 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str = "
     out = check_outside(Path(out), source, "the output folder")
     homes = check_outside(Path(instances_dir) if instances_dir else out / "instances", source,
                           "the folder for the throwaway instances")
-    answers = load_answers(answers_file) if answers_file else None
-    seed = None
+    answers = load_answers(answers_file) if answers_file and not evaluator else None
+    seed = source if evaluator else None
     if seed_ledger is not None:
         seed = Instance(Path(seed_ledger).expanduser().resolve())
         if not (seed.ledger_dir / ".git").is_dir():
             raise AgentError(f"{seed.path} holds no ledger to seed the trial with")
         check_outside(out, seed, "the output folder")              # a copy must never contain itself
         check_outside(homes, seed, "the folder for the throwaway instances")
-    if answers is not None:
+    review_answers = None
+    ids = []
+    if evaluator:
+        from ..evaluation import awaiting
+
+        cap, _ = store_cap(source, open_storage(source), store)
+        cap = cap if isinstance(cap, int) else cap.isoformat()
+        ids = [s["strategy_id"] for s in awaiting(Ledger(seed.ledger_dir), store, cap)]
+        if each_strategy:
+            plan = [None] * len(ids)
+        if answers_file:
+            review_answers = load_review_answers(answers_file, store, ids)
+    if answers_file:
         check_output_dir(out, [source])
-        if answers.store != store:
+        if answers is not None and answers.store != store:
             raise AgentError(f"the answers file is for the {answers.store} store, not the {store} store")
     chosen_model = model_for(source, role, model)
-    assignment_file, _text = resolve_assignment(source, assignment)
+    assignment_file, assignment_text = resolve_assignment(source, assignment)
+    if evaluator and each_strategy != ("{strategy_id}" in assignment_text):
+        raise AgentError("use {strategy_id} in the assignment exactly when using --each-strategy")
     for v in {v for v in plan if v}:
         instance_text(source, "assignments", f"{role}_method_{v}.md")
     workers = int(parallel) if parallel else load_agents_config(source).parallel
@@ -201,16 +242,21 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str = "
 
     entries = []
     for i, variant in enumerate(plan, 1):
-        inst = make_trial_instance(source, homes / f"i-{secrets.token_hex(4)}", seed)
+        inst = make_trial_instance(source, homes / f"i-{secrets.token_hex(4)}", seed,
+                                   evaluator_holdout=allow_holdout if evaluator else None)
         entries.append({"label": f"{i:02d}" + (f"-{variant}" if variant else ""), "variant": variant,
                         "instance": str(inst.path), "instance_kept": True, "run": None, "ended": "not run",
                         "detail": "", "summary": None, "records": None})
+        if evaluator:
+            entries[-1]["submissions"] = [ids[i - 1]] if each_strategy else ids
         say(f"run {entries[-1]['label']}: instance {inst.path}")
     manifest = {"store": store, "role": role, "assignment": assignment_file.name, "model": chosen_model,
                 "max_turns": max_turns, "parallel": workers, "source": str(source.path), "started": now_utc(),
                 "finished": None, "answers": answers.as_dict() if answers else None,
                 "seed_ledger": str(seed.path) if seed else None, "runs": entries}
 
+    if evaluator:
+        manifest.update(each_strategy=each_strategy, allow_holdout=allow_holdout)
     cancel = threading.Event()
 
     def one(entry: dict) -> None:
@@ -219,6 +265,7 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str = "
         try:
             summary = run_agent(Instance(entry["instance"]), role, store, assignment_file, entry["variant"],
                                 chosen_model, max_turns, cancel=cancel,
+                                strategy_id=entry["submissions"][0] if each_strategy else None,
                                 say=lambda text, label=entry["label"]: say(f"run {label}: {text}"))
         except Exception as e:  # noqa: BLE001 - one run's failure must not take the others down
             entry.update(ended="error", detail=f"{type(e).__name__}: {e}"[:300])
@@ -237,7 +284,7 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str = "
         pool.shutdown(wait=True)
 
     scorecard = None
-    cards = []
+    cards, rows = [], []
     for entry in entries:
         inst = Instance(entry["instance"])
         if entry["run"]:
@@ -249,11 +296,18 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str = "
                     cards.append(score_run(inst, entry["run"], answers, entry["label"]))
                 except Exception as e:  # noqa: BLE001 - reported, and the other runs are still scored
                     entry["scoring_problem"] = f"{type(e).__name__}: {e}"[:300]
+        if review_answers is not None and interrupted is None:
+            rows.extend(score_reviews(Ledger(inst.ledger_dir), entry["run"], entry["submissions"],
+                                      review_answers, allow_holdout))
         if not keep:
             shutil.rmtree(inst.path, ignore_errors=True)
             entry["instance_kept"] = False
     if cards:
         scorecard = combine(cards, answers)
+    if review_answers is not None and interrupted is None:
+        scorecard = combine_reviews(rows)
+        manifest["scorecard"] = scorecard
+    if scorecard is not None:
         write_scorecard(scorecard, out)
     manifest["finished"] = now_utc()
     _write(out / MANIFEST, json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")

@@ -1,4 +1,4 @@
-"""The agent commands of the `research` command line: tool-server, agent run, agent score, agent trial."""
+"""The agent commands of the `research` command line, including synthetic controls and trials."""
 from __future__ import annotations
 
 import argparse
@@ -24,6 +24,7 @@ def add_parsers(sub, add_instance) -> None:
     r = asub.add_parser("run", help="run one agent for one new run; writes a transcript and a summary")
     add_instance(r)
     r.add_argument("--role", required=True, choices=list(ROLES))
+    r.add_argument("--strategy", help="one evaluator submission to fill in for {strategy_id}")
     r.add_argument("--store", required=True, choices=STORES)
     r.add_argument("--assignment", required=True, metavar="FILE",
                    help="the assignment text: a file, or a name in the instance's assignments/ folder")
@@ -39,15 +40,24 @@ def add_parsers(sub, add_instance) -> None:
     s.add_argument("--out", required=True, metavar="DIR", help="folder for scorecard.json and scorecard.txt, outside the repository")
     s.set_defaults(func=cmd_agent_score)
 
-    t = asub.add_parser("trial", help="run several independent agents, each on its own empty ledger, and report")
+    c = asub.add_parser("control", help="build a synthetic instance with frozen submissions and private answers")
+    c.add_argument("--role", choices=["evaluator"], required=True)
+    c.add_argument("--out", required=True, metavar="DIR")
+    c.add_argument("--seed", type=int, default=0)
+    c.set_defaults(func=cmd_agent_control)
+
+    t = asub.add_parser("trial", help="run independent agents, each on its own ledger, and report")
     add_instance(t)
     t.add_argument("--role", default="finder", choices=list(ROLES))
     t.add_argument("--store", required=True, choices=STORES)
     t.add_argument("--out", required=True, metavar="DIR", help="output folder, outside the repository and the instance")
-    t.add_argument("--assignment", default="finder_open.md", metavar="FILE")
+    t.add_argument("--assignment", metavar="FILE",
+                   help="default: the role's open assignment, or evaluator_one.md with --each-strategy")
+    t.add_argument("--each-strategy", action="store_true", help="give each pending strategy its own evaluator")
+    t.add_argument("--allow-holdout", action="store_true", help="allow holdout release in evaluator trial copies only")
     t.add_argument("--variants", metavar="LIST", help="method paragraphs to use, one per run in turn, e.g. a,b,c")
     t.add_argument("--runs", type=int, metavar="N", help="number of runs (default: one per variant, or 1)")
-    t.add_argument("--answers", metavar="FILE", help="score the runs against these known relationships")
+    t.add_argument("--answers", metavar="FILE", help="score against finder relationships or evaluator control answers")
     t.add_argument("--parallel", type=int, metavar="K", help="agents at once (default: parallel in config/agents.yaml)")
     t.add_argument("--model", metavar="M")
     t.add_argument("--max-turns", type=int, metavar="N")
@@ -73,13 +83,17 @@ def cmd_agent_run(args) -> int:
     inst = resolve_instance(args.instance)
     try:
         with terminate_as_interrupt():
-            summary = run_agent(inst, args.role, args.store, args.assignment, args.variant, args.model, args.max_turns)
+            summary = run_agent(inst, args.role, args.store, args.assignment, args.variant, args.model, args.max_turns,
+                                strategy_id=args.strategy)
     except KeyboardInterrupt:
         print("interrupted: the agent was stopped, its run ended and its folders removed", file=sys.stderr)
         return 130
     head = (f"Run {summary['run']} {summary['ended']}: {summary.get('turns')} turns, "
             f"{(summary.get('tool_calls') or {}).get('total', 0)} tool calls, {summary.get('trials', 0)} trials, ")
-    if args.role == "developer":
+    if args.role == "evaluator":
+        print(head + f"{len(summary.get('evaluations', []))} evaluation(s), assignment "
+              + ("finished" if summary.get("assignment_finished") else "unfinished") + ".")
+    elif args.role == "developer":
         print(head + f"{summary.get('backtests', 0)} backtest(s), {len(summary.get('strategies_submitted') or [])} "
               f"strateg(ies) submitted, {len(summary.get('declines') or [])} decline(s).")
     else:
@@ -110,6 +124,17 @@ def cmd_agent_score(args) -> int:
     return 0
 
 
+def cmd_agent_control(args) -> int:
+    from .controls import build_control
+
+    if args.seed < 0:
+        raise AgentError("--seed must be non-negative")
+    path = build_control(args.out, args.seed)
+    print(f"Control instance: {path.parent.parent} (store: disguised)")
+    print(f"Private answers: {path}")
+    return 0
+
+
 def cmd_agent_trial(args) -> int:
     from .launcher import terminate_as_interrupt
     from .trial import MANIFEST, REPORT, run_trial
@@ -126,7 +151,8 @@ def cmd_agent_trial(args) -> int:
         with terminate_as_interrupt():
             manifest = run_trial(source, args.out, args.store, args.assignment, args.role, variants, args.runs,
                                  args.answers, args.parallel, args.model, args.max_turns, args.instances_dir,
-                                 args.keep, say, args.seed_ledger)
+                                 args.keep, say, args.seed_ledger, each_strategy=args.each_strategy,
+                                 allow_holdout=args.allow_holdout)
     except KeyboardInterrupt:
         print(f"interrupted: the agents were stopped and their runs ended; see {args.out}/{MANIFEST}", file=sys.stderr)
         return 130

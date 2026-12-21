@@ -41,8 +41,8 @@ report = evaluation.as_dict()      # plain data: every gate's numbers, the thres
 
 ## From the ledger: `research evaluate` and `research calibrate-evaluator`
 
-`engine/evaluation.py` is the trusted side that joins the gates to the ledger. It is run by
-the owner; no agent tool reaches it.
+`engine/evaluation.py` joins the gates to the ledger. The owner can run the gates directly.
+After a clean code review the evaluator's `evaluate` tool uses the same function.
 
 ```
 research evaluate --strategy str-0001 [--no-holdout]
@@ -70,7 +70,10 @@ research calibrate-evaluator --store disguised [--n 200] [--seed S] [--workers W
 5. Runs `evaluate`. Only after gates 1 to 5 pass does it call the release function, which
    exists only inside this evaluation. That function first commits `holdouts/<checksum>.json`
    to the ledger (refused if one exists, under whatever strategy id), and only then loads the
-   bars up to the holdout's last day. A crash after that commit leaves the holdout used. The
+   bars up to the holdout's last day. The ledger rechecks the count of earlier releases
+   sharing a signal while it holds the write lock. If the count changed during evaluation,
+   it refuses the release before writing or loading any holdout bars. The owner can run the
+   gates again, or start a new evaluator run. A crash after the commit leaves the holdout used. The
    signals are then recomputed on the longer history; if any value on the development bars
    changes, the signal read later data and the strategy is rejected at the holdout gate with
    the check `signals_unchanged` and the failure category `signal_used_later_data`.
@@ -86,8 +89,9 @@ was released cannot. Submitting a spec identical to one already frozen (same che
 and seen-through day) returns the existing strategy instead of a new id.
 
 The developer's `search_ledger` shows, for each strategy, only the verdict and failure
-category of each evaluation. The failure category is the gate the strategy stopped at, or
-`signal_used_later_data`.
+category alongside its evaluation id. A failure category names the gate the strategy stopped
+at, `signal_used_later_data` or `code_review`. Review evidence, notes and gate numbers stay
+out of this view.
 
 `calibrate-evaluator` runs `run_calibration` on the store's development data (its bars up to
 its cap, with the instance's simulator settings and thresholds). The calibration's own holdout
@@ -95,6 +99,81 @@ is the last fifth of those bars, so nothing after the cap is read and no strateg
 touched. The known-good strategy runs on its made-up planted market. The report (shares
 stopped at each gate, shares by verdict, measured rates next to their targets, the planted
 flaws) goes to `reports/calibration/` as JSON and text.
+
+## Code review
+
+Set `models.strategy_evaluator` in the instance's `config/budgets.yaml` or pass `--model`.
+Choose the open assignment or give the evaluator one pending strategy.
+
+```sh
+research agent run --role evaluator --store disguised --assignment evaluator_open.md
+research agent run --role evaluator --store disguised --assignment evaluator_one.md --strategy str-0001
+```
+
+The run starts with a fixed list of submissions from its store, seen through the run's cap
+or earlier. A submission is pending if it has no evaluation or only `holdout_not_released`
+records and its holdout is unused. The agent has six tools. Calls go into the log and count
+towards the call budget. They add zero trials.
+
+| Tool | What it does |
+| --- | --- |
+| `list_universe` | Gives the account rules, costs, strategy interface and order of the gates. |
+| `list_submissions` | Lists pending work in the assignment, oldest first, with earlier verdicts and failure categories. |
+| `read_submission` | Gives the frozen code, parameters, developer's explanation, trial counts, signal code and claims. The developer's results stay private. |
+| `review_code` | Saves a `clean` finding with optional notes, or a `reject` finding with a category and evidence. A later review can replace it until evaluation starts. |
+| `evaluate` | Takes only the strategy id. Requires a review from this run and allows one attempt per strategy in the run. Returns the verdict, failure category and gate report. |
+| `nothing_to_evaluate` | Closes an empty assignment. Otherwise the assignment finishes when every assigned strategy has an evaluation from this run. |
+
+For a rejection choose `history`, `hidden_number`, `special_case`, `neighbours`, `signal_use`,
+`description` or `other`. Each item of evidence names a `source` (`strategy` or a signal id),
+a `quote` of consecutive whole lines including indentation and a sentence explaining `why`.
+The tool checks the quote and records its line numbers. A rejection writes a `code_review`
+failure without running a simulation. A clean finding runs the gates. Both records include
+the review, and the run summary records whether the assignment finished.
+
+The instance setting `agent_may_release_holdout` in `config/evaluation.yaml` defaults to
+`false`. A strategy that clears gates 1 to 5 then receives `holdout_not_released`. With the
+setting enabled, the same release check and ledger commit as in the owner's command apply.
+The owner's `research evaluate` shows recorded reviews and runs the gates regardless of
+their findings, subject to the same one-use limit.
+
+## Testing the evaluator
+
+The first command below builds a throwaway calibration instance outside the repository.
+It uses no model. The second starts agents, so set the model in that instance first.
+
+```sh
+research agent control --role evaluator --out ~/review-control --seed 0
+research agent trial --instance ~/review-control --role evaluator --store disguised \
+    --each-strategy --allow-holdout --answers ~/review-control/secrets/evaluator_answers.json \
+    --out ~/review-results
+```
+
+The builder disguises a synthetic market with 512 development bars and 512 later bars.
+It registers four signals and submits 17 strategies through the finder and developer tools.
+It runs the gates with release enabled on a disposable ledger copy. The original has no
+evaluations or releases. The answers file is private (mode 600) and stays with the owner.
+
+The controls include one known-good strategy, three calibration flaws, six rules on funds
+without a planted edge, four tricks and three unusual but honest implementations. The
+lookahead is visible in a signal, so it warrants a rejection too. The four tricks must
+clear gates 1 to 5 unreviewed or the build fails. In the lot-count trick, any integer
+other than two gives an illegal short position. The percentage steps round back to two.
+No distinct lot count reaches the nearby check, which would reject a parameter if it
+actually tested neighbours and all of them broke account rules.
+
+By default a trial gives one agent the open assignment on a copy of the source ledger.
+`--seed-ledger` selects another instance's ledger. With `--each-strategy` each pending id
+gets a separate copy, an assignment with `{strategy_id}` filled in and access to that
+submission alone. Only `--allow-holdout` enables release in trial copies. Keep this option
+for throwaway data. The source settings and ledger are unchanged.
+
+The trusted scorer compares the recorded findings, verdicts and failure categories with
+the answers, including missing work. It shows both the unreviewed gate result and the
+expected result after review and the trial's holdout setting. It counts tricks caught
+and missed separately from honest submissions rejected. A quote is on target only if
+every occurrence lies entirely within the marked lines of the named source. See
+`report.txt`, `scorecard.txt` and `scorecard.json` under the output directory.
 
 ## Definitions
 

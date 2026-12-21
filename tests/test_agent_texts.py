@@ -19,7 +19,8 @@ TEXTS = sorted((TEMPLATES / "roles").glob("*.md")) + sorted((TEMPLATES / "assign
 
 
 def test_the_texts_exist():
-    assert [f.name for f in TEXTS] == ["developer.md", "finder.md", "developer_open.md", "finder_method_a.md",
+    assert [f.name for f in TEXTS] == ["developer.md", "evaluator.md", "finder.md", "developer_open.md",
+                                       "evaluator_one.md", "evaluator_open.md", "finder_method_a.md",
                                        "finder_method_b.md", "finder_method_c.md", "finder_open.md"]
 
 
@@ -67,6 +68,18 @@ def test_the_role_text_covers_what_a_developer_has_to_know():
     assert "search_ledger" in assignment and "decline" in assignment
 
 
+def test_the_evaluator_text_covers_evidence_and_fixed_gates():
+    text = (TEMPLATES / "roles" / "evaluator.md").read_text()
+    for name in agent_tool_names("evaluator"):
+        assert f"`{name.split('__')[-1]}`" in text
+    for phrase in ("You work alone", "nobody will answer", "frozen strategy", "fixed gates", "holdout",
+                   "warm-up", "false rejection", "neighbouring values", "whole lines", "final report",
+                   "failure category", "disguised", "looked familiar"):
+        assert phrase in text
+    assert "{strategy_id}" in (TEMPLATES / "assignments" / "evaluator_one.md").read_text()
+    assert "nothing_to_evaluate" in (TEMPLATES / "assignments" / "evaluator_open.md").read_text()
+
+
 def test_the_example_strategy_in_the_role_text_passes_every_check():
     from engine.sim.declared import read_declarations, undeclared_numbers
     from engine.staticcheck import check_code
@@ -79,7 +92,11 @@ def test_init_gives_an_instance_its_texts_and_agent_settings(tmp_path):
     inst = Instance(init_instance(tmp_path / "cal", "calibration"))
     assert (inst.path / "roles" / "finder.md").read_text() == (TEMPLATES / "roles" / "finder.md").read_text()
     assert sorted(f.name for f in (inst.path / "assignments").iterdir()) == [
-        "developer_open.md", "finder_method_a.md", "finder_method_b.md", "finder_method_c.md", "finder_open.md"]
+        "developer_open.md", "evaluator_one.md", "evaluator_open.md",
+        "finder_method_a.md", "finder_method_b.md", "finder_method_c.md", "finder_open.md"]
+    assert (inst.path / "roles" / "evaluator.md").read_text() == (TEMPLATES / "roles" / "evaluator.md").read_text()
+    with pytest.raises(AgentError, match="models.strategy_evaluator"):
+        model_for(inst, "evaluator")
     assert (inst.path / "roles" / "developer.md").read_text() == (TEMPLATES / "roles" / "developer.md").read_text()
     assert (inst.config_dir / "known_answers.example.yaml").is_file()
     assert load_agents_config(inst) == AgentsConfig() and str(AgentsConfig().work_dir) == "/var/tmp/agent-work"
