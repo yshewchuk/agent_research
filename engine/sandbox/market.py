@@ -16,7 +16,20 @@ known. Adjusted fields are built here, anchored at each symbol's FIRST bar and c
 
 `split_ratio[t]` is split_from / split_to for a split executed on bar t, otherwise 1 (a row with
 split_from=4, split_to=1 is followed by a raw close about 4 times higher, so dividing by 4
-undoes it). The other adjusted prices use the same bar's ratio adjusted_close / raw_close.
+undoes it). Every other price x of bar t (open, high, low, vwap) is adjusted the same way as the
+close, from the previous bar:
+
+    adjusted_x[t] = (raw_x[t] + dividend[t]) * adjusted_close[t-1] / (split_ratio[t] * raw_close[t-1])
+
+For the close this is the adjusted close itself, and on a bar with no dividend it is the price
+times that bar's adjusted_close / raw_close. On an ex-dividend bar the two differ, and the
+difference matters: scaling the open by that bar's adjusted_close / raw_close would make the
+adjusted open depend on where the bar goes on to close, so a return measured to that open would
+change with what happened after it. With the rule above an adjusted price uses nothing of its
+own bar beyond the price itself and the dividend: someone who bought at an open of 100 and sold
+at the next open of 99, with 1.00 going ex-dividend that morning, made exactly nothing, whatever
+the close.
+
 Adjusted volume is raw volume put back on the first bar's share basis. Because nothing is
 anchored at the last bar, a value for a past day never changes when later bars, splits or
 dividends arrive.
@@ -289,12 +302,18 @@ def build_market(bars, splits=None, dividends=None, store_kind: str = "real") ->
         total_return = np.ones(count)
         total_return[1:] = (r["close"][1:] + div[1:]) / (ratio[1:] * r["close"][:-1])
         adj_close = r["close"][0] * np.cumprod(total_return)
-        factor = adj_close / r["close"]
+        # What carries a price of bar t over from the previous bar's close, and the dividend that
+        # a holder of that price has also received. The bar's own close is in neither, so an
+        # adjusted open (or high, low, vwap) does not depend on where its bar closes.
+        carry = np.ones(count)
+        carry[1:] = adj_close[:-1] / (ratio[1:] * r["close"][:-1])
+        paid = div.copy()
+        paid[0] = 0.0            # an event on the first bar moves nothing: there is no earlier close
 
         rows = np.searchsorted(all_days, k)
         arrays["close"][rows, j] = adj_close
         for f in ("open", "high", "low", "vwap"):
-            arrays[f][rows, j] = r[f] * factor
+            arrays[f][rows, j] = (r[f] + paid) * carry
         arrays["volume"][rows, j] = r["volume"] * np.cumprod(ratio)
         for f in ("open", "high", "low", "close", "volume"):
             arrays["raw_" + f][rows, j] = r[f]

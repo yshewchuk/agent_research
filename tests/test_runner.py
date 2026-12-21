@@ -42,6 +42,21 @@ def probe(runner, data, body: str):
     return r.payload["value"]
 
 
+def processes_of_jobs_under(folder) -> list[str]:
+    """Process ids whose command line names a job directory under `folder`. A job's child is
+    started with its job directory as an argument, so this finds this test's own children and
+    no one else's (other test runs may be using the machine at the same time)."""
+    mark, found = str(folder).encode(), []
+    for pid in os.listdir("/proc"):
+        if pid.isdigit():
+            try:
+                if mark in open(f"/proc/{pid}/cmdline", "rb").read():
+                    found.append(pid)
+            except OSError:
+                pass                                  # it ended while we looked
+    return found
+
+
 ATTEMPT = '''
 def attempt(fn):
     try:
@@ -162,13 +177,10 @@ def test_hostile_probe_is_blocked(runner, tmp_path_factory, p):
 @needs_sandbox
 def test_time_limit_kills_the_whole_process_group(tmp_path, data):
     r = Runner(RunnerConfig(jobs_dir=tmp_path / "jobs", limits=Limits(wall_seconds=1.5)))
-    before = set(os.listdir("/proc"))
     res = r.run("probe", "import threading\ndef probe(data):\n    threading.Thread(target=lambda: [None for _ in iter(int, 1)]).start()\n"
                          "    while True:\n        pass\n", data)
     assert not res.ok and res.error["type"] == "TimeLimit"
-    leftover = [p for p in set(os.listdir("/proc")) - before if p.isdigit()
-                and os.path.exists(f"/proc/{p}/cmdline") and b"sandbox" in open(f"/proc/{p}/cmdline", "rb").read()]
-    assert leftover == []
+    assert processes_of_jobs_under(tmp_path) == []
     assert list((tmp_path / "jobs").iterdir()) == []
 
 
@@ -195,12 +207,9 @@ def test_a_child_that_is_too_slow_to_start_is_a_runner_error_not_a_time_limit(tm
     monkeypatch.setattr(runner_module, "BOOTSTRAP", SLOW_START.format(seconds=20) + runner_module.BOOTSTRAP)
     monkeypatch.setattr(runner_module, "STARTUP_SECONDS", 0.5)
     r = Runner(RunnerConfig(jobs_dir=tmp_path / "jobs", limits=Limits(wall_seconds=30)))
-    before = set(os.listdir("/proc"))
     with pytest.raises(RunnerError, match="did not start within 0.5 seconds .* no submitted code ran"):
         r.run("probe", "def probe(data):\n    return {}\n", data)
-    leftover = [p for p in set(os.listdir("/proc")) - before if p.isdigit()
-                and os.path.exists(f"/proc/{p}/cmdline") and b"time.sleep(20)" in open(f"/proc/{p}/cmdline", "rb").read()]
-    assert leftover == [] and list((tmp_path / "jobs").iterdir()) == []
+    assert processes_of_jobs_under(tmp_path) == [] and list((tmp_path / "jobs").iterdir()) == []
 
 
 def test_a_probe_the_runner_could_not_run_is_reported_as_failed_and_does_not_end_the_check(tmp_path):

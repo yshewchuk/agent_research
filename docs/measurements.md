@@ -12,6 +12,8 @@ A signal value for bar *t* is computed after that bar's close. Every outcome sta
 
 *h* is the horizon in bars, from 1 to `max_horizon` (default 20, set in `config/research.yaml`). Prices are adjusted for splits and dividends. A bar whose window would pass the cap has no outcome.
 
+An adjusted price of a bar is carried over from the previous bar's close: `(price + dividend that day) × previous adjusted close / (split ratio × previous raw close)`. For the close this is the usual total-return index. For the open, high, low and vwap it means that nothing of the bar beyond the price itself is used, so a return measured to the open of an ex-dividend day does not depend on where that day goes on to close: bought at an open of 100 and sold at the next open of 99 with 1.00 going ex-dividend that morning is a return of exactly zero.
+
 | Kind | Definition for bar *t* | Baseline predictor |
 |---|---|---|
 | `forward_return` | `open[t+1+h] / open[t+1] - 1` | trailing return `close[t] / close[t-h] - 1` |

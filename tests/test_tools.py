@@ -173,7 +173,9 @@ def hand_series():
     close_b = PRICES["BBB"]["close"][:n]                       # BBB pays nothing: adjusted = as traded
     dividend = [DIVIDEND if t == DIVIDEND_BAR else 0.0 for t in range(n)]
     adj_close = total_return_index(close_a, dividend)
-    adj_open = [open_a[t] * adj_close[t] / close_a[t] for t in range(n)]
+    # an open is carried over from the previous close, with the dividend a holder at that open
+    # has also received; the bar's own close is not in it
+    adj_open = [open_a[0]] + [(open_a[t] + dividend[t]) * adj_close[t - 1] / close_a[t - 1] for t in range(1, n)]
     signal = [NAN if t < 5 else (adj_close[t] / adj_close[t - 5] - 1) - (close_b[t] / close_b[t - 5] - 1)
               for t in range(n)]
     # forward return over 3 bars: open of bar t+1 to open of bar t+4; none once t+4 passes the cap

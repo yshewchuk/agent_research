@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from engine.outcomes import OutcomeSpec, outcome_values
 from engine.sandbox import FIELDS, build_market
 from engine.sandbox.market import DataView
 from tests.synth import bars_frame, day_labels, dividends_frame, splits_frame, two_fund_market
@@ -43,15 +44,74 @@ def test_adjusted_close_matches_hand_computed_numbers(calendar):
     assert close[4] / close[3] - 1 == pytest.approx(54 / 52 - 1, rel=1e-12)     # across the ex-dividend day
 
 
-def test_other_adjusted_fields_use_the_same_bars_ratio():
+# The other prices of a bar are carried over from the previous bar's close, like the close itself:
+#   (price + dividend that day) * previous adjusted close / (split ratio * previous raw close)
+# Worked by hand for the open:
+#   bar 0: the first bar                   -> 99
+#   bar 1: 101 * 100 / 100                 -> 101
+#   bar 2: 51 * 102 / (0.5 * 102)          -> 102     (the split is undone)
+#   bar 3: 51.8 * 103 / 51.5               -> 103.6
+#   bar 4: (52.5 + 1) * 104 / 52           -> 107     (the dividend belongs to whoever held at the open)
+#   bar 5: 53.5 * 108 / 53                 -> 109.0188...
+ADJ_OPEN = np.array([99.0, 101.0, 102.0, 103.6, 107.0, 53.5 * 108.0 / 53.0])
+CARRY = np.array([1.0, 1.0, 2.0, 2.0, 2.0, 108.0 / 53.0])          # previous adjusted close / (ratio * previous raw close)
+PAID = np.array([0.0, 0.0, 0.0, 0.0, 1.0, 0.0])
+
+
+def test_other_adjusted_fields_are_carried_over_from_the_previous_close():
     bars, splits, dividends = tables()
     m = build_market(bars, splits, dividends)
-    factor = ADJ_CLOSE / RAW_CLOSE
+    np.testing.assert_allclose(m.column("AAA", "open"), ADJ_OPEN, rtol=1e-12)
     for f in ("open", "high", "low", "vwap"):
-        np.testing.assert_allclose(m.column("AAA", f), bars[f].to_numpy() * factor, rtol=1e-12)
-    assert m.column("AAA", "open")[4] == pytest.approx(52.5 * 108 / 53, rel=1e-12)
+        np.testing.assert_allclose(m.column("AAA", f), (bars[f].to_numpy() + PAID) * CARRY, rtol=1e-12)
+    # on every bar without a dividend this is the price times that bar's adjusted close / raw close
+    plain = PAID == 0
+    for f in ("open", "high", "low", "vwap"):
+        np.testing.assert_allclose(m.column("AAA", f)[plain], (bars[f].to_numpy() * ADJ_CLOSE / RAW_CLOSE)[plain], rtol=1e-12)
+    # and the close fits the same rule
+    np.testing.assert_allclose((RAW_CLOSE + PAID) * CARRY, ADJ_CLOSE, rtol=1e-12)
     for f in ("open", "high", "low"):
         np.testing.assert_array_equal(m.column("AAA", "raw_" + f), bars[f].to_numpy())
+
+
+@pytest.mark.parametrize("close_on_the_ex_dividend_day", [90.0, 99.0, 110.0])
+def test_a_return_to_an_ex_dividend_open_does_not_depend_on_that_days_close(close_on_the_ex_dividend_day):
+    """Bought at an open of 100, sold at the next open of 99 with 1.00 going ex-dividend that
+    morning: 99 in hand plus the 1.00, so the return is exactly nothing, wherever that day then
+    closes. (Scaling the open by the day's adjusted close over raw close gave +0.10% for a close
+    of 90 and -0.10% for a close of 110.)"""
+    days = day_labels(4, True)
+    close = np.array([100.0, 100.0, close_on_the_ex_dividend_day, 100.0])
+    opens = np.array([100.0, 100.0, 99.0, 100.0])
+    bars = bars_frame({"AAA": close}, opens={"AAA": opens})
+    m = build_market(bars, splits_frame(), dividends_frame([("AAA", days[2], 1.0)]))
+    o = m.column("AAA", "open")
+    assert o[1] == 100.0 and o[2] == 100.0
+    assert o[2] / o[1] - 1 == 0.0
+    assert outcome_values(m, OutcomeSpec("forward_return", "AAA", 1))[0] == 0.0     # open of bar 1 to open of bar 2
+    # the close-to-close return of that day is what the day did, dividend included
+    c = m.column("AAA", "close")
+    assert c[2] / c[1] - 1 == pytest.approx((close_on_the_ex_dividend_day + 1.0) / 100.0 - 1)
+    # the old rule, for the record: the open times that day's adjusted close / raw close
+    old = 99.0 * c[2] / close_on_the_ex_dividend_day
+    was = {90.0: +0.001, 99.0: 0.0, 110.0: -0.001}[close_on_the_ex_dividend_day]      # 99 * 91 / 90 = 100.1, and so on
+    assert old / 100.0 - 1 == pytest.approx(was, abs=1e-12)
+
+
+def test_no_adjusted_price_of_a_bar_depends_on_that_bars_own_close():
+    """Open, high, low and vwap of a bar are known before the bar closes; change only the close
+    of one bar (here with a dividend, a split and neither) and they stay as they were."""
+    bars, splits, dividends = tables()
+    base = build_market(bars, splits, dividends)
+    for t in range(6):
+        changed = bars.copy()
+        row = changed.index[t]
+        changed.loc[row, "close"] = changed.loc[row, "close"] * 1.07
+        m = build_market(changed, splits, dividends)
+        for f in ("open", "high", "low", "vwap"):
+            assert m.column("AAA", f)[t] == base.column("AAA", f)[t], (t, f)
+            np.testing.assert_array_equal(m.column("AAA", f)[:t], base.column("AAA", f)[:t])
+        assert m.column("AAA", "close")[t] != base.column("AAA", "close")[t]
 
 
 def test_volume_is_put_back_on_the_first_bars_share_basis():
