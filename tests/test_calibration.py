@@ -141,6 +141,33 @@ def test_disguise_deterministic_given_seed(setup, tmp_path):
     assert {k: tgt3.get(k) for k in tgt3.list()} != first
 
 
+def adjusted_returns(real, splits, ticker):
+    """Independent split adjustment: earlier closes times split_from / split_to."""
+    g = real[real.ticker == ticker].sort_values("date")
+    close = g["close"].to_numpy(dtype=float).copy()
+    for sp in splits[splits.ticker == ticker].itertuples():
+        close[(g["date"] < sp.known_date).to_numpy()] *= sp.split_from / sp.split_to
+    return close[1:] / close[:-1] - 1
+
+
+def test_noise_has_no_split_sized_jumps(setup):
+    src_inst, cal, src, tgt = setup
+    build_calibration_store(cal, src_inst, src, tgt, "noise", seed=5)
+    mapping = json.loads((cal.secrets_dir / "noise_mapping.json").read_text())
+    bars, splits, divs = tables(tgt, "noise/curated")
+    real, rsplits = read_dataset(src, "bars_daily"), read_dataset(src, "splits")
+    assert len(rsplits) == 1 and splits.empty and divs.empty
+    assert abs(real[real.ticker == "AAA"].sort_values("date")["close"].pct_change()).max() > 0.4  # source has the split
+    name = mapping["funds"]["AAA"]["name"]
+    n = bars[bars.ticker == name].sort_values("date")["close"].pct_change().dropna().to_numpy()
+    adj = adjusted_returns(real, rsplits, "AAA")
+    assert np.abs(n).max() <= np.abs(adj).max() + 1e-9
+    np.testing.assert_allclose(np.sort(n), np.sort(adj), rtol=1e-6, atol=1e-9)
+    from engine.quality import run_checks
+    r = run_checks(bars, splits, divs, 0.25)
+    assert r.findings["price_jumps_without_split"] == []
+
+
 def test_noise_keeps_return_set_not_order(setup, tmp_path):
     src_inst, cal, src, tgt = setup
     build_calibration_store(cal, src_inst, src, tgt, "noise", seed=5)
@@ -149,7 +176,7 @@ def test_noise_keeps_return_set_not_order(setup, tmp_path):
     assert splits.empty and divs.empty
     real = read_dataset(src, "bars_daily").sort_values(["ticker", "date"])
     for t, f in mapping["funds"].items():
-        r = real[real.ticker == t]["close"].pct_change().dropna().to_numpy()
+        r = adjusted_returns(real, read_dataset(src, "splits"), t)
         n = bars[bars.ticker == f["name"]].sort_values("date")["close"].pct_change().dropna().to_numpy()
         assert len(r) == len(n)
         np.testing.assert_allclose(np.sort(n), np.sort(r), rtol=1e-6, atol=1e-9)

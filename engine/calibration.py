@@ -131,6 +131,22 @@ def reverse_disguise(bars: pd.DataFrame, splits: pd.DataFrame, dividends: pd.Dat
 
 # ---------- pure noise ----------
 
+def split_adjust(bars: pd.DataFrame, splits: pd.DataFrame) -> pd.DataFrame:
+    """Put each fund's prices and volume on the latest share basis. A split of split_from old shares
+    into split_to new shares on its execution date multiplies earlier prices by split_from / split_to
+    and divides earlier volume by it (4 old shares into 1 new: earlier prices x4, later closes are ~4x higher)."""
+    b = bars.copy()
+    factor = pd.Series(1.0, index=b.index)
+    for t, g in splits.groupby("ticker"):
+        mine = b["ticker"] == t
+        for sp in g.itertuples():
+            factor[mine & (b["date"] < sp.known_date)] *= sp.split_from / sp.split_to
+    for c in PRICE_COLS:
+        b[c] = b[c] * factor
+    b["volume"] = b["volume"] / factor
+    return b
+
+
 def shuffle_returns(bars: pd.DataFrame, seed: int) -> pd.DataFrame:
     """Per fund: close-to-close returns permuted in time with a seeded permutation and the price
     path rebuilt. Each day's bar shape (open, high, low, vwap relative to close; volume; trades)
@@ -188,7 +204,7 @@ def build_calibration_store(
     splits = splits[splits["ticker"].isin(present)]
     divs = divs[divs["ticker"].isin(present)]
     if mode == "noise":
-        bars = shuffle_returns(bars, seed)
+        bars = shuffle_returns(split_adjust(bars, splits), seed)
         splits, divs = empty_frame("splits"), empty_frame("dividends")
     mapping = make_mapping(present, _trading_calendar(bars), seed, mode)
     b, s, d = apply_disguise(bars, splits, divs, mapping)
