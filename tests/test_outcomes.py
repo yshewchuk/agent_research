@@ -1,4 +1,5 @@
 """The outcome menu and the baseline predictors, against numbers worked by hand."""
+import json
 import math
 
 import numpy as np
@@ -95,11 +96,35 @@ def test_outcomes_on_a_market_use_adjusted_prices_and_stop_at_the_end_of_the_dat
     assert np.isnan(outcome_values(short, OutcomeSpec("forward_return", "AAA", 1))[4:]).all()
 
 
+def test_outcome_keys_of_different_outcomes_never_collide():
+    """Symbols may hold any character, the ones a key could be built with included. Every
+    distinct outcome over such symbols has its own key, and equal outcomes share one."""
+    awkward = ["A", "B", "C", "A-B", "B-C", "A-B-C", "A:5", "5", "A:B", 'A","B', "A,B", "A B", "a", "É", "[A", "A]", "A\\", '"']
+    specs = []
+    for kind in ("forward_return", "forward_volatility", "forward_volume"):
+        specs += [OutcomeSpec(kind, s, h) for s in awkward for h in (1, 5, 15)]
+    specs += [OutcomeSpec("forward_relative_return", a, h, b) for a in awkward for b in awkward if a != b for h in (1, 5, 15)]
+    keys = [spec.key() for spec in specs]
+    assert len(set(specs)) == len(specs) and len(set(keys)) == len(keys)
+    # the pair that collided when the key was kind:A-B:horizon
+    one, two = OutcomeSpec("forward_relative_return", "A-B", 5, "C"), OutcomeSpec("forward_relative_return", "A", 5, "B-C")
+    assert f"{one.symbol}-{one.symbol_b}" == f"{two.symbol}-{two.symbol_b}" and one.key() != two.key()
+    assert one.key() == '["forward_relative_return","A-B","C",5]' and two.key() == '["forward_relative_return","A","B-C",5]'
+    # the order of a pair matters (A minus B is not B minus A), and the key says so
+    assert OutcomeSpec("forward_relative_return", "A", 5, "B").key() != OutcomeSpec("forward_relative_return", "B", 5, "A").key()
+    # the same outcome, however it was made, has the same key; and the key can be read back
+    again = parse_outcome({"horizon": 5, "symbol_b": "C", "symbol": "A-B", "kind": "forward_relative_return"}, awkward)
+    assert again.key() == one.key() and json.loads(one.key()) == ["forward_relative_return", "A-B", "C", 5]
+    for spec, key in zip(specs, keys):
+        parts = json.loads(key)
+        assert (parts[0], parts[1], parts[-1]) == (spec.kind, spec.symbol, spec.horizon) and len(parts) == (4 if spec.symbol_b else 3)
+
+
 def test_outcome_choice_is_validated():
     syms = ["AAA", "BBB"]
-    assert parse_outcome({"kind": "forward_return", "symbol": "AAA", "horizon": 5}, syms).key() == "forward_return:AAA:5"
+    assert parse_outcome({"kind": "forward_return", "symbol": "AAA", "horizon": 5}, syms).key() == '["forward_return","AAA",5]'
     spec = parse_outcome({"kind": "forward_relative_return", "symbol": "AAA", "symbol_b": "BBB", "horizon": 20}, syms)
-    assert spec.key() == "forward_relative_return:AAA-BBB:20" and spec.as_dict()["symbol_b"] == "BBB"
+    assert spec.key() == '["forward_relative_return","AAA","BBB",20]' and spec.as_dict()["symbol_b"] == "BBB"
     for bad in ({"kind": "next_close", "symbol": "AAA", "horizon": 5}, {"kind": "forward_return", "symbol": "ZZZ", "horizon": 5},
                 {"kind": "forward_return", "symbol": "AAA", "horizon": 0}, {"kind": "forward_return", "symbol": "AAA", "horizon": 21},
                 {"kind": "forward_return", "symbol": "AAA", "horizon": 2.5}, {"kind": "forward_return", "symbol": "AAA", "horizon": True},
