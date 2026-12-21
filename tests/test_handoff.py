@@ -41,6 +41,17 @@ def test_open_run_and_latest_by_role(calibration_instance, capsys):
         assert main(["handoff", "--instance", str(inst.path), *args]) == 2
 
 
+def test_handoff_while_the_session_summary_is_being_written(calibration_instance, capsys):
+    inst = calibration_instance
+    run(Ledger(inst.ledger_dir), "f", status="closed", ended="later")
+    folder = inst.reports_dir / "runs/f"
+    folder.mkdir(parents=True)
+    (folder / "agent_summary.json").write_text('{"model": ')
+    text = page(inst, capsys, "f")
+    assert "summary is incomplete or invalid" in text
+    assert "**Model**  not recorded" in text and "developer_open.md" in text
+
+
 def test_finder_cards_summary_and_commands(calibration_instance, capsys):
     inst = calibration_instance
     ledger = Ledger(inst.ledger_dir)

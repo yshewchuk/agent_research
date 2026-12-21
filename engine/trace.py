@@ -7,8 +7,8 @@ import re
 
 from .config import Instance
 from .evaluation import combined_trials
-from .ledger import Ledger, LedgerError, _check_id, _run_of_trial
-from .owner import MISSING, Page, display, existing_ledger, quote_lines
+from .ledger import Ledger, LedgerError, _check_id, _run_of_trial, read_ledger
+from .owner import MISSING, Page, display, quote_lines
 from .tools.strategies import code_checksum
 
 
@@ -274,11 +274,9 @@ class Trace(Page):
             self.check(f"Trial count {total} against the gate's {display(count)}", self.complete and total == count)
 
 
-def trace(inst: Instance, evaluation_id: str | None, strategy_id: str | None, number: str | None) -> int:
-    ledger = existing_ledger(inst)
-    ident = _check_id(evaluation_id if evaluation_id is not None else strategy_id)
+def _collect(ledger, ident, strategy_id, number):
     page = Trace(ledger, ident)
-    if evaluation_id is not None:
+    if strategy_id is None:
         ev = ledger.read_evaluation(ident)
         strategy_id = _check_id(ev["strategy_id"])
     else:
@@ -307,6 +305,13 @@ def trace(inst: Instance, evaluation_id: str | None, strategy_id: str | None, nu
     if ev.get("holdout_released") or ev.get("release"):
         page.release(ev, commit)
     page.trial_count(developer, signals, ev)
+    return page
+
+
+def trace(inst: Instance, evaluation_id: str | None, strategy_id: str | None, number: str | None) -> int:
+    ident = _check_id(evaluation_id if evaluation_id is not None else strategy_id)
+    with read_ledger(inst.ledger_dir) as ledger:
+        page = _collect(ledger, ident, strategy_id, number)
     page.line(f"\n{page.checked} links checked, {page.held} hold.")
     page.publish(inst, "traces", ident)
     return int(page.checked != page.held)

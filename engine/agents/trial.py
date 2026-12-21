@@ -23,7 +23,6 @@ config/instance.yaml, and `research purge-data` refuses to run on it: delete its
 """
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import secrets
@@ -38,7 +37,7 @@ import yaml
 
 from ..config import Instance
 from ..instance import TEXT_FOLDERS, init_instance
-from ..ledger import Ledger, now_utc
+from ..ledger import Ledger, now_utc, read_ledger
 from ..runs import ROLES, store_cap
 from ..storage import open_storage
 from ..workingcopy import STORE_ROOTS
@@ -57,8 +56,7 @@ def _snapshot(seed: Instance):
     """Copy one complete ledger under the same lock its writers use."""
     with tempfile.TemporaryDirectory(prefix="research-seed-") as folder:
         dest = Path(folder) / "ledger"
-        with (seed.ledger_dir / ".git" / "research-engine.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_SH)
+        with read_ledger(seed.ledger_dir):
             shutil.copytree(seed.ledger_dir, dest, symlinks=True)
         yield Ledger(dest)
 

@@ -1,10 +1,14 @@
 """Trace the records themselves, including damaged copies, without any market data."""
+import fcntl
 import re
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import pytest
 
 from engine.cli import main
 from engine.ledger import Ledger
+from engine.owner import Page
 from engine.tools.strategies import code_checksum
 
 NUMBER = "report.gates.0.checks.0.numbers.t"
@@ -42,6 +46,44 @@ def chain(calibration_instance):
                   "settings": {"max_horizon": 12}, "simulator": {"benchmark_fund": "PrivateName",
                   "tradeable": ["PrivateName"], "costs": {"spread_bps_by_fund": {"PrivateName": 3}}}})
     return inst, ledger, ev
+
+
+@pytest.mark.parametrize("args", [
+    ["handoff", "--latest", "--role", "finder"],
+    ["handoff", "--run", "finder"],
+    ["trace", "--strategy", "str-0001"],
+    ["trace", "--evaluation", "ev-0001"],
+])
+def test_owner_waits_for_write_and_unlocks_before_publishing(chain, monkeypatch, args):
+    inst, ledger, ev = chain
+    ledger.update_run("finder", "open finder", started="2000-01-01", status="open", store="disguised")
+    ledger.write_evaluation(ev)
+    waiting = Event()
+    flock, publish = fcntl.flock, Page.publish
+
+    def observe_lock(fd, mode):
+        if mode == fcntl.LOCK_SH:
+            waiting.set()
+        return flock(fd, mode)
+
+    def publish_unlocked(page, *args):
+        with (ledger.path / ".git/research-engine.lock").open("r+") as lock:
+            flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return publish(page, *args)
+
+    monkeypatch.setattr(fcntl, "flock", observe_lock)
+    monkeypatch.setattr(Page, "publish", publish_unlocked)
+    path = ledger.path / "runs/finder.json"
+    with ThreadPoolExecutor(1) as pool:
+        with ledger._writing("update finder"):
+            # Pause between truncating the run record and writing its new contents.
+            record = path.read_text()
+            path.write_text("")
+            pending = pool.submit(main, [*args, "--instance", str(inst.path)])
+            assert waiting.wait(timeout=5)
+            assert not pending.done()
+            path.write_text(record)
+        assert pending.result(timeout=5) == 0
 
 
 def trace(inst, capsys, ident="ev-0001", *, number=None, status=0):

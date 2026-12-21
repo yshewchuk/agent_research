@@ -6,8 +6,8 @@ import shlex
 
 from .config import ConfigError, Instance
 from .evaluation import EVALUATION_FILE, _config as _evaluation_config
-from .ledger import LedgerError, _check_id
-from .owner import MISSING, Page, display, existing_ledger, quote_lines
+from .ledger import LedgerError, _check_id, read_ledger
+from .owner import MISSING, Page, display, quote_lines
 
 # Lead with the same three measures as search_ledger, then the range and stability.
 HEADLINES = ("rank_correlation", "baseline.partial_rank_correlation", "usable_bars",
@@ -58,9 +58,14 @@ def _run(page, inst, ledger, run):
     path = inst.reports_dir / relative
     if path.resolve() != path:
         raise ValueError("the run summary cannot be a symbolic link")
-    summary = json.loads(path.read_text()) if path.is_file() else {}
     page.section("Agent session", level=3)
     page.line(f"`reports/{relative}`\n")
+    # The launcher writes this optional report after it closes the run, outside the ledger lock.
+    try:
+        summary = json.loads(path.read_text()) if path.is_file() else {}
+    except json.JSONDecodeError:
+        page.line("The session summary is incomplete or invalid.\n")
+        summary = {}
     page.field("Model", summary.get("model"))
     page.field("Turns", summary.get("turns"))
     page.field("Cost (USD)", summary.get("cost_usd"))
@@ -275,17 +280,17 @@ def _next(page, inst, run, ids):
 
 
 def handoff(inst: Instance, run_id: str | None, role: str | None) -> int:
-    ledger = existing_ledger(inst)
-    run = ledger.read_run(run_id) if run_id is not None else _latest(ledger, role)
-    rid = _check_id(run["id"])
-    page = Page(f"Handoff for {rid}")
-    _run(page, inst, ledger, run)
-    if run["role"] == "finder":
-        ids = _finder(page, ledger, rid)
-    elif run["role"] == "developer":
-        ids = _developer(page, ledger, rid)
-    else:
-        ids = _evaluator(page, ledger, run)
+    with read_ledger(inst.ledger_dir) as ledger:
+        run = ledger.read_run(run_id) if run_id is not None else _latest(ledger, role)
+        rid = _check_id(run["id"])
+        page = Page(f"Handoff for {rid}")
+        _run(page, inst, ledger, run)
+        if run["role"] == "finder":
+            ids = _finder(page, ledger, rid)
+        elif run["role"] == "developer":
+            ids = _developer(page, ledger, rid)
+        else:
+            ids = _evaluator(page, ledger, run)
     _next(page, inst, run, ids)
     page.publish(inst, "handoffs", rid)
     return 0

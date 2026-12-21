@@ -100,6 +100,20 @@ def _evaluation_number(path: Path) -> int:
     return int(path.stem.removeprefix("ev-"))
 
 
+@contextlib.contextmanager
+def read_ledger(path: Path) -> Iterator[Ledger]:
+    """Read records and their Git history together, between committed writes."""
+    # Ledger would initialise a new repository if the history were missing.
+    if not (path / ".git").is_dir():
+        raise LedgerError("the instance has no ledger history")
+    lock = os.open(path / ".git" / "research-engine.lock", os.O_CREAT | os.O_RDONLY, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        yield Ledger(path)
+    finally:
+        os.close(lock)
+
+
 class Ledger:
     def __init__(self, path: str | Path):
         self.path = Path(path)
