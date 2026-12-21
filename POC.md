@@ -282,6 +282,8 @@ The control run was made on 2026-12-21, in one instance with one ledger, with tw
 
 The verdict on gold and silver was therefore reached at the finder's stage, and no strategy was evaluated in this run. The relationship is too weak on this data to be one the control must find; `PLAN.md` says what follows. The first of the conditions above is met, the third is met for a decline, and the real assignment is still to run.
 
+To take a strategy through the evaluator, the chain was run again the same day on a made-up market with a strong built-in return effect, in one instance with neutral fund names, two years held back from the finders and the holdout allowed. A finder on the open assignment registered a volume forecast and missed the effect. A second finder, given the existing method paragraph that works through returns first and told nothing about the effect, found it: rank correlation 0.36 on its own bars and 0.38 on the two years it never saw. A developer assigned to that signal submitted a strategy after one backtest, with the outlook predicting the holdout. The evaluator agent reviewed the code as clean and ran the gates: the development t-statistic was 10.0 against a bar of 2.54 at 9 trials, the evidence share 0.90, and on the holdout, released once, the edge was 32% a year with a t-statistic of 5.1. The verdict was passed. `research trace` followed that holdout number back through all four runs, checking 35 links, all of which held. The four runs cost $0.93 together.
+
 ## Layout
 
 In the repository:
