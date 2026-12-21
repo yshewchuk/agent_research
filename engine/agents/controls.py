@@ -33,7 +33,8 @@ def _configure(inst):
     for name, changes in (
         ("universe", universe),
         ("costs", dict(cash_rate_source=None, cash_rate_flat_annual=0.02)),
-        ("research", dict(walk_forward_train_bars=256, walk_forward_test_bars=256, walk_forward_gap=2)),
+        ("research", dict(finder_unseen_bars=0, walk_forward_train_bars=256, walk_forward_test_bars=256,
+                          walk_forward_gap=2)),
     ):
         config = inst.load_config(name)
         config.update(changes)
