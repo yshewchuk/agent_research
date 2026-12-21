@@ -649,6 +649,49 @@ def test_the_numbers_of_look_ahead_bands_come_from_the_research_config(tmp_path)
         end_run(inst, rid)
 
 
+def test_two_calls_registering_the_same_trial_at_once_make_one_card(tmp_path, monkeypatch):
+    """Both calls pass the first look at the ledger, since neither card exists yet. The ledger
+    decides when the card is written, with its lock held: one call registers, the other is told."""
+    inst = Instance(init_instance(tmp_path / "inst", "calibration"))
+    bars, splits, dividends, _days = _frames(calendar=False)
+    write_store(inst, "disguised", bars, splits, dividends, cap=CAP_DAY)
+    set_config(inst, "research", bootstrap_samples=50, lookahead_bands_at_registration=2)
+    rid = start_run(inst, open_storage(inst), "finder", "disguised")["id"]
+    try:
+        trial = tools.test_signal(inst, rid, {"code": "def signal(data):\n    return ta.sma(data.series('AAA'), 4)\n",
+                                              "outcome": OUTCOME})
+        assert trial["status"] == "ok", trial
+        request = {"trial_id": trial["trial_id"], "title": "t", "predicts": "p", "reason": "r"}
+        real_test, other = signals_module.run_lookahead_test, []
+
+        def while_the_other_call_gets_there_first(*args, **kwargs):
+            result = real_test(*args, **kwargs)
+            if not other:                                    # the outer call: it has looked, and not yet written
+                other.append("started")
+                other.append(tools.register_signal(inst, rid, dict(request, title="the other caller")))
+            return result
+
+        monkeypatch.setattr(signals_module, "run_lookahead_test", while_the_other_call_gets_there_first)
+        late = tools.register_signal(inst, rid, request)
+        first = other[1]
+        assert first["status"] == "ok" and first["result"]["signal_id"] == "sig-0001"
+        assert late["status"] == "rejected" and late["rejection"]["check"] == "trial"
+        assert late["rejection"]["message"] == "that trial is already registered as sig-0001"
+        assert late["trials"] == 1                           # its code had run by then
+        ledger = Ledger(inst.ledger_dir)
+        assert [(c["signal_id"], c["title"]) for c in ledger.signals()] == [("sig-0001", "the other caller")]
+        assert [e["signal_id"] for e in ledger.index()] == ["sig-0001"]
+        assert subprocess.run(["git", "-C", str(inst.ledger_dir), "status", "--porcelain"], capture_output=True,
+                              text=True).stdout == ""
+        monkeypatch.undo()
+        # asked again afterwards, the call is refused before any code runs
+        again = tools.register_signal(inst, rid, request)
+        assert again["status"] == "rejected" and again["trials"] == 0 and log(inst, rid)[-1]["code_ran"] is False
+        assert again["rejection"]["message"] == "that trial is already registered as sig-0001"
+    finally:
+        end_run(inst, rid)
+
+
 def test_a_sound_signal_that_uses_a_fund_with_a_later_first_bar_passes_test_signal(tmp_path):
     """BBB starts 30% of the way into the history. The look-ahead test re-runs the code on
     history that ends before BBB's first bar; there BBB is still a symbol, with no values yet."""
