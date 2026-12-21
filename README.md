@@ -251,8 +251,18 @@ uv run research agent score RUN [INSTANCE_DIR:RUN ...] --answers FILE --out DIR
 ## Tests and checks
 
 ```sh
-uv run pytest                    # all offline, on synthetic data
+uv run pytest                    # all offline, on synthetic data; in parallel, four workers
 uv run research check-repo       # run from the repository
 ```
 
-CI (`.github/workflows/ci.yml`) runs both. The tests that run submitted code need x86_64 Linux with Landlock and seccomp, and are skipped elsewhere with the reason shown. One test builds a runtime in a temporary directory and runs jobs as the user `nobody`; it needs root and is skipped otherwise. The agent tests use a small script that stands in for `claude`; no test calls a model or the network.
+The tests run in parallel by default: four workers (pytest-xdist, set in `addopts` in `pyproject.toml`). Each test file runs whole on one worker, so a fixture shared by a file's tests is built once. Four is the count that finished soonest when tried against 8 and 12 on a 12-processor machine: the run cannot end before its slowest file (the evaluator control, several minutes on its own), four workers are enough to fit the rest alongside it, and more workers each start sandboxed child processes that only compete for the processors. Other ways to run them:
+
+```sh
+uv run pytest -n 0               # serially, in one process: for debugging, `pdb` or reading output in order
+uv run pytest -n 8               # with another number of workers (`-n auto`: one per processor)
+uv run pytest -n 0 tests/test_runner.py::test_name   # one test, without starting workers
+```
+
+Files marked `heavy` (`pytestmark = pytest.mark.heavy`) take minutes in all; `tests/conftest.py` moves them to the front so that a parallel run starts them first instead of waiting on one of them at the end. Mark a new test file `heavy` if it becomes one of the slowest. The marker changes only the order; every test still runs. Tests must not depend on the order or share files with other tests: each works in its own temporary folder, and a test that looks for left-over job folders or processes looks only under its own folders.
+
+CI (`.github/workflows/ci.yml`) runs both, the tests with the same four workers (GitHub's runners for public repositories have four processors). The tests that run submitted code need x86_64 Linux with Landlock and seccomp, and are skipped elsewhere with the reason shown. One test builds a runtime in a temporary directory and runs jobs as the user `nobody`; it needs root and is skipped otherwise. The agent tests use a small script that stands in for `claude`; no test calls a model or the network.
