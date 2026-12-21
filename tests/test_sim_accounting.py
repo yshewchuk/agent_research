@@ -146,3 +146,68 @@ def test_bad_targets_stop_on_the_decision_bar_even_at_the_end(target, rule):
     inputs = build_inputs(bars_frame({s: [1] * 2 for s in "ABC"}), tradeable=["A", "B"])
     with pytest.raises(RuleBreach, match=f"bar 1: {rule}"):
         simulate(inputs, Decisions({"A": 1 + 1e-10}, target), starting_cash=100)
+
+
+def test_one_bar_fill_delay_worked_by_hand():
+    # The decision at close 0 is sized at close 1 (floor(0.5 * 10001 / 102) = 49 shares) and
+    # fills at open 2. The sale decided at close 2 is sized at close 3 and fills at open 4.
+    inputs = build_inputs(bars_frame({"A": [100, 102, 104, 101, 100]}, opens={"A": [100, 101, 102, 103, 100]}),
+                          cash_returns=0.0001, costs={"spread_bps": 10, "slippage_bps": 10})
+    source = Decisions({"A": 0.5}, None, {"A": 0}, None)
+    run = simulate(inputs, source, starting_cash=10_000, fill_delay=1)
+    assert [h.shares["A"] for _, h in source.seen] == [0, 0, 49, 49, 0]
+    assert run.shares.A.tolist() == [0, 0, 49, 49, 0]
+    exact(run.interest, [0, 1, 1.0001, 0.49940041, 0.499450350041])
+    exact(run.cash, [10000, 10001, 4994.0041, 4994.50350041, 9885.202950760041])
+    exact(run.equity, [10000, 10001, 10090.0041, 9943.50350041, 9885.202950760041])
+    assert [(f.bar, f.fund, f.shares) for f in run.fills] == [(2, "A", 49), (4, "A", -49)]
+    exact([f.price for f in run.fills], [102.204, 99.8])
+    exact([f.cost for f in run.fills], [9.996, 9.8])
+    assert not run.unfilled
+
+
+def test_fill_delay_converts_repeated_targets_once_and_checks_decisions_when_made():
+    inputs = build_inputs(bars_frame({"A": [10] * 6}))
+    run = simulate(inputs, Decisions(*[{"A": 1}] * 6), starting_cash=100, fill_delay=2)
+    assert [(f.bar, f.shares) for f in run.fills] == [(3, 10)]
+    with pytest.raises(RuleBreach, match="bar 0: long_only"):
+        simulate(inputs, Decisions({"A": -1}), starting_cash=100, fill_delay=3)
+    with pytest.raises(ValueError, match="fill_delay"):
+        simulate(inputs, Decisions(), starting_cash=100, fill_delay=-1)
+
+
+def test_default_options_leave_runs_unchanged():
+    inputs = build_inputs(bars_frame({"A": [10, 11, 12, 11, 10], "B": [5, 5, 6, 6, 7]}),
+                          costs={"spread_bps": 5, "slippage_bps": 5})
+    targets = [{"A": 0.5, "B": 0.3}, {"A": 0.2}, None, {"B": 0.9}]
+    plain = simulate(inputs, Decisions(*targets), starting_cash=1_000)
+    for options in ({"fill_delay": 0}, {"missed_orders": 0.0, "missed_seed": 3}, {"missed_orders": lambda *a: False}):
+        other = simulate(inputs, Decisions(*targets), starting_cash=1_000, **options)
+        assert other.fills == plain.fills and other.unfilled == plain.unfilled
+        assert other.equity.equals(plain.equity)
+
+
+def test_missed_order_does_not_fill_and_the_strategy_sees_its_unchanged_holdings():
+    inputs = build_inputs(bars_frame({"A": [10] * 4, "B": [10] * 4}))
+    source = Decisions({"A": 0.5, "B": 0.5}, None, None)
+    run = simulate(inputs, source, starting_cash=100, missed_orders=lambda bar, fund, shares: fund == "A")
+    assert [(f.bar, f.fund, f.shares) for f in run.fills] == [(1, "B", 5)]
+    assert run.unfilled == [Unfilled(1, "A", 5, "missed")]
+    assert source.seen[1][1].shares == {"A": 0, "B": 5}
+    assert run.cash.tolist() == [100, 50, 50, 50]
+
+
+def test_random_misses_are_reproducible_and_follow_the_probability():
+    inputs = build_inputs(bars_frame({"A": [10] * 401}))
+    targets = [{"A": 1} if bar % 2 == 0 else {} for bar in range(400)]
+    runs = [simulate(inputs, Decisions(*targets), starting_cash=100, missed_orders=0.25, missed_seed=seed)
+            for seed in (7, 7, 8)]
+    assert runs[0].unfilled == runs[1].unfilled != runs[2].unfilled
+    missed = [u for u in runs[0].unfilled if u.reason == "missed"]
+    assert 60 <= len(missed) <= 140                # 400 orders at most, about 100 expected
+    everything = simulate(inputs, Decisions(*targets), starting_cash=100, missed_orders=1.0)
+    assert not everything.fills
+    with pytest.raises(ValueError, match="probability"):
+        simulate(inputs, Decisions(), starting_cash=100, missed_orders=1.5)
+    with pytest.raises(ValueError, match="missed_orders"):
+        simulate(inputs, Decisions(), starting_cash=100, missed_orders="often")

@@ -87,6 +87,32 @@ Negative weights, non-finite weights, unknown or non-tradeable names, and totals
 1 by more than 1e-9 always fail. Pass `max_orders_per_week` to enforce the configured
 limit on fills in any five bars. A partial fill counts once.
 
+## Options for stress tests
+
+Two options of `simulate` are for the evaluator's stress gate. Both are off by default,
+and runs without them are unchanged.
+
+- `fill_delay=d` makes every decision late by `d` bars. The decision made at close `t` is
+  checked at once, as usual, but turned into orders only at close `t + d`, from the
+  holdings, equity and closes of that bar, and filled at the next open. The strategy
+  meanwhile sees its actual holdings. Because a decision is a set of targets, a strategy
+  that repeats the same targets while it waits does not trade twice. Decisions still
+  waiting at the end of the run are dropped.
+- `missed_orders` drops orders at the open where they would fill. Give a probability,
+  drawn independently for each order in placement order from `missed_seed`, or a function
+  of `(bar, fund, shares)` that returns True to drop that order. A dropped order is
+  recorded in `unfilled` with the reason `missed` and is not placed again; the strategy
+  sees its unchanged holdings at the next close. An order on a missing bar is cancelled
+  as before and draws nothing. `random_misses(probability, seed)` builds the function.
+
+```python
+late = simulate(inputs, source(), starting_cash=10_000, fill_delay=1)
+missed = simulate(inputs, source(), starting_cash=10_000, missed_orders=0.1, missed_seed=3)
+```
+
+For costs at a multiple of the assumption, build inputs with scaled costs instead
+(`engine.gates.scale_costs`).
+
 ## Reading a run
 
 Shares and weights are frames indexed by day. Cash, equity, dividends received, interest
