@@ -6,13 +6,133 @@ import shlex
 
 from .config import ConfigError, Instance
 from .evaluation import EVALUATION_FILE, _config as _evaluation_config
-from .ledger import LedgerError, _check_id, read_ledger
+from .ledger import LedgerError, _check_id, _run_of_trial, read_ledger
 from .owner import MISSING, Page, display, quote_lines
 
 # Lead with the same three measures as search_ledger, then the range and stability.
 HEADLINES = ("rank_correlation", "baseline.partial_rank_correlation", "usable_bars",
              "rank_correlation_range_90", "independent_observations",
              "stability.periods_same_sign", "stability.periods_measured")
+
+
+def _one_line(value, limit: int = 120) -> str:
+    if value is None or value == "":
+        return MISSING
+    text = " ".join(str(value).split())
+    if not text:
+        return MISSING
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def _expected_result(outlook):
+    if not isinstance(outlook, dict):
+        return None
+    expected = outlook.get("expected_result")
+    if isinstance(expected, dict):
+        return expected.get("result") or expected.get("unavailable")
+    return expected if expected is not None else outlook.get("unavailable")
+
+
+def _edge_vs_bar(outlook) -> str:
+    if not isinstance(outlook, dict):
+        return f"edge t {MISSING}"
+    ta = outlook.get("trial_adjustment") if isinstance(outlook.get("trial_adjustment"), dict) else {}
+    edge = outlook.get("edge") if isinstance(outlook.get("edge"), dict) else {}
+    t = ta["t"] if "t" in ta else edge.get("t")
+    bar = ta.get("bar")
+    t_text = ("unavailable" if t is None and (ta.get("t_unavailable") or edge.get("t_unavailable"))
+              else display(t))
+    if bar is not None:
+        return f"edge t {t_text} vs bar {display(bar)}"
+    if t is not None:
+        bar_text = "unavailable" if ta.get("unavailable") else MISSING
+        return f"edge t {t_text}, bar {bar_text}"
+    if ta.get("t_unavailable") or edge.get("t_unavailable"):
+        return "edge t unavailable"
+    return f"edge t {MISSING}"
+
+
+def _finder_summary(page, run, cards, reports):
+    dups = sum(1 for c in cards if c.get("duplicate_of") or c.get("status") == "duplicate")
+    registered = len(cards) - dups
+    parts = [f"{registered} signal{'s' if registered != 1 else ''} registered" if registered else "nothing registered"]
+    if dups:
+        parts.append(f"{dups} duplicate{'s' if dups != 1 else ''}")
+    page.blank()
+    page.line(f"Finder run ({display(run.get('status'))}): {', '.join(parts)}.")
+    for card in cards:
+        sid = _check_id(card["signal_id"])
+        tags = []
+        if card.get("title"):
+            tags.append(_one_line(card["title"], 80))
+        if card.get("duplicate_of"):
+            tags.append(f"duplicate of `{card['duplicate_of']}`")
+        elif card.get("status") == "duplicate":
+            tags.append("duplicate")
+        label = f"`{sid}` ({', '.join(tags)})" if tags else f"`{sid}`"
+        own_m = card.get("measurements") or {}
+        own = (("null" if own_m["rank_correlation"] is None else display(own_m["rank_correlation"]))
+               if "rank_correlation" in own_m else MISSING)
+        unseen = card.get("unseen") or {}
+        unseen_m = unseen.get("measurements") or {}
+        if "rank_correlation" in unseen_m:
+            held_rho = "null" if unseen_m["rank_correlation"] is None else display(unseen_m["rank_correlation"])
+            held = f"{held_rho} on held-back bars"
+        elif unseen.get("unavailable"):
+            held = f"held-back unavailable ({_one_line(unseen['unavailable'])})"
+        else:
+            held = f"held-back {MISSING}"
+        page.line(f"- {label}: rank correlation {own} on finder bars, {held}")
+    for report in reports:
+        page.line(f"- Nothing found (`{report['report_id']}`): {_one_line(report.get('summary'))}")
+
+
+def _developer_summary(page, run, specs, declines):
+    parts = []
+    if specs:
+        parts.append(f"{len(specs)} strateg{'y' if len(specs) == 1 else 'ies'} submitted")
+    if declines:
+        parts.append(f"{len(declines)} decline{'s' if len(declines) != 1 else ''}")
+    if not parts:
+        parts.append("no strategies submitted")
+    page.blank()
+    page.line(f"Developer run ({display(run.get('status'))}): {', '.join(parts)}.")
+    for spec in specs:
+        sid = _check_id(spec["strategy_id"])
+        title = _one_line(spec["title"], 80) if spec.get("title") else None
+        label = f"`{sid}` ({title})" if title else f"`{sid}`"
+        outlook = (spec.get("development") or {}).get("outlook")
+        expected = _one_line(_expected_result(outlook))
+        page.line(f"- {label}: expected {expected}, {_edge_vs_bar(outlook)}")
+    for decline in declines:
+        signals = ", ".join(f"`{s}`" for s in (decline.get("signal_ids") or [])) or MISSING
+        page.line(f"- Declined {signals} (`{decline['decline_id']}`): {_one_line(decline.get('reasons'))}")
+
+
+def _evaluator_summary(page, run, results):
+    reviews = run.get("reviews") or {}
+    sids = list(dict.fromkeys([*run.get("submissions", []), *reviews, *results]))
+    page.blank()
+    if not sids:
+        closed_by = (run.get("assignment_closed") or {}).get("by")
+        what = "nothing to evaluate" if closed_by == "nothing_to_evaluate" else "no submissions"
+        page.line(f"Evaluator run ({display(run.get('status'))}): {what}.")
+        return
+    page.line(f"Evaluator run ({display(run.get('status'))}): {len(sids)} strateg{'y' if len(sids) == 1 else 'ies'}.")
+    for sid in sids:
+        ev = results.get(sid) or {}
+        review = ev.get("review") or reviews.get(sid) or {}
+        finding = display(review.get("finding"))
+        if review.get("category"):
+            finding += f" ({review['category']})"
+        verdict = display(ev.get("verdict"))
+        if ev.get("failure_category"):
+            verdict += f" ({ev['failure_category']})"
+        released = ev.get("holdout_released")
+        holdout = ("holdout released" if released is True else
+                   "holdout not released" if released is False else
+                   f"holdout release {MISSING}")
+        page.line(f"- `{sid}`: review {finding}, verdict {verdict}, {holdout}")
 
 
 def _latest(ledger, role):
@@ -43,7 +163,9 @@ def _run(page, inst, ledger, run):
     page.block(assignment.get("text"))
     for key in ("started", "ended", "status"):
         page.field(key.capitalize(), run.get(key))
-    page.field("Assignment closed by", (run.get("assignment_closed") or {}).get("by"))
+    closed_by = (run.get("assignment_closed") or {}).get("by")
+    if run.get("role") == "evaluator" or closed_by:
+        page.field("Assignment closed by", closed_by)
     counts = ledger.run_totals(rid)
     page.section("Calls and trials", f"trials/{rid}.jsonl", 3)
     page.field("Calls", counts["calls"])
@@ -77,6 +199,13 @@ def _code(page, ledger, folder):
     page.block(path.read_text() if path.is_file() and path.resolve() == path else None, "python")
 
 
+def _measurement_table(page, keys, own, held):
+    page.line("| Measurement | Finder | Unseen |")
+    page.line("|---|---|---|")
+    for key in keys:
+        page.line(f"| `{key}` | {own.get(key, '—')} | {held.get(key, '—')} |")
+
+
 def _measurements(page, card):
     page.section("Finder measurements and held-back bars (unseen)", level=4)
     unseen = dict(card.get("unseen") or {})
@@ -99,20 +228,49 @@ def _measurements(page, card):
     if not own:
         page.field("Finder measurements", None)
     if own or held:
-        page.line("\n| Measurement | Finder | Unseen |")
-        page.line("|---|---|---|")
         available = dict.fromkeys([*own, *held])
-        ordered = [key for key in HEADLINES if key in available]
-        ordered.extend(key for key in available if key not in HEADLINES)
-        for key in ordered:
-            page.line(f"| `{key}` | {own.get(key, '—')} | {held.get(key, '—')} |")
+        headlines = [key for key in HEADLINES if key in available]
+        rest = [key for key in available if key not in HEADLINES]
+        if headlines:
+            page.blank()
+            _measurement_table(page, headlines, own, held)
+        if rest:
+            page.line("\n<details><summary>More measurements</summary>\n")
+            _measurement_table(page, rest, own, held)
+            page.line("\n</details>")
 
 
-def _finder(page, ledger, rid):
-    cards = [c for c in ledger.signals() if c.get("run") == rid]
+def _trial_entry(ledger, logs, trial_id):
+    run_id = _run_of_trial(trial_id)
+    if run_id is None:
+        return None
+    if run_id not in logs:
+        logs[run_id] = {t["id"]: t for t in ledger.trials(run_id)}
+    return logs[run_id].get(trial_id)
+
+
+def _ancestry_summary(ledger, logs, ids):
+    if ids is None:
+        return None
+    if not ids:
+        return "none"
+    items = []
+    for tid in ids:
+        trial = _trial_entry(ledger, logs, tid)
+        if trial is None:
+            items.append(f"`{tid}` (missing)")
+        else:
+            tool = f"`{trial['tool']}`" if trial.get("tool") else MISSING
+            count = int(trial.get("trials") or 0)
+            items.append(f"`{tid}` ({tool}, {count} trial{'' if count == 1 else 's'})")
+    return ", ".join(items)
+
+
+def _finder(page, ledger, rid, cards, reports):
     page.section("Signals")
     if not cards:
         page.line("No signals registered.")
+    logs = {}
     for card in cards:
         sid = _check_id(card["signal_id"])
         page.section(sid, f"signals/{sid}/card.json", 3)
@@ -120,8 +278,8 @@ def _finder(page, ledger, rid):
             page.field(key.capitalize(), card.get(key))
         page.field("Test", card.get("trial_id"))
         behind = ledger.trials_behind_signal(sid)
-        page.field("Trials behind it", behind["trials"] if "ancestry" in card else None)
-        page.field("Trial ids", card.get("ancestry"))
+        page.field("Trials behind it", behind["trials"] if card.get("ancestry") is not None else None)
+        page.field("Trial ids", _ancestry_summary(ledger, logs, card.get("ancestry")))
         if behind["missing"]:
             page.field("Missing trials", behind["missing"])
         page.field("Most similar", card.get("most_similar", MISSING) or "none")
@@ -129,11 +287,10 @@ def _finder(page, ledger, rid):
         _code(page, ledger, f"signals/{sid}")
         _measurements(page, card)
 
-    for report in ledger.nothing_found():
-        if report.get("run") == rid:
-            page.section("report_nothing_found", f"nothing_found/{report['report_id']}.json", 3)
-            for key in ("summary", "reasons", "tried"):
-                page.field(key.capitalize(), report.get(key))
+    for report in reports:
+        page.section("report_nothing_found", f"nothing_found/{report['report_id']}.json", 3)
+        for key in ("summary", "reasons", "tried"):
+            page.field(key.capitalize(), report.get(key))
     for trial in ledger.trials(rid):
         if trial["tool"] == "register_signal" and trial["status"] == "rejected":
             page.section(f"Rejected registration {trial['id']}", f"trials/{rid}.jsonl", 3)
@@ -160,8 +317,7 @@ def _development(page, results):
     page.line("</details>")
 
 
-def _developer(page, ledger, rid):
-    specs = [s for s in ledger.strategies() if s.get("run") == rid]
+def _developer(page, ledger, rid, specs, declines):
     page.section("Strategies")
     if not specs:
         page.line("No strategies submitted.")
@@ -177,26 +333,22 @@ def _developer(page, ledger, rid):
         outlook = results.pop("outlook", None)
         _development(page, results)
         page.section("Outlook", level=4)
-        expected = (outlook or {}).get("expected_result")
-        page.field("Expected result", (expected.get("result") or expected.get("unavailable"))
-                   if isinstance(expected, dict) else expected)
+        page.field("Expected result", _expected_result(outlook))
         page.data(outlook)
-    for decline in ledger.declines():
-        if decline.get("run") == rid:
-            page.section("Decline", f"declines/{decline['decline_id']}.json", 3)
-            page.field("Signals", decline.get("signal_ids"))
-            page.field("Reasons", decline.get("reasons"))
-            page.field("Tried", decline.get("tried"))
+    for decline in declines:
+        page.section("Decline", f"declines/{decline['decline_id']}.json", 3)
+        page.field("Signals", decline.get("signal_ids"))
+        page.field("Reasons", decline.get("reasons"))
+        page.field("Tried", decline.get("tried"))
     page.section("Backtests", f"trials/{rid}.jsonl", 3)
     page.field("Backtests run", sum(t["tool"] == "run_research_backtest" and t["status"] == "ok"
                                    for t in ledger.trials(rid)))
     return [s["strategy_id"] for s in specs]
 
 
-def _evaluator(page, ledger, run):
+def _evaluator(page, run, results):
     rid = run["id"]
     reviews = run.get("reviews") or {}
-    results = {e["strategy_id"]: e for e in ledger.evaluations() if e.get("run") == rid}
     page.section("Reviews and evaluations")
     for sid in dict.fromkeys([*run.get("submissions", []), *reviews, *results]):
         page.section(sid, f"runs/{rid}.json", 3)
@@ -284,13 +436,23 @@ def handoff(inst: Instance, run_id: str | None, role: str | None) -> int:
         run = ledger.read_run(run_id) if run_id is not None else _latest(ledger, role)
         rid = _check_id(run["id"])
         page = Page(f"Handoff for {rid}")
-        _run(page, inst, ledger, run)
         if run["role"] == "finder":
-            ids = _finder(page, ledger, rid)
+            cards = [c for c in ledger.signals() if c.get("run") == rid]
+            reports = [r for r in ledger.nothing_found() if r.get("run") == rid]
+            _finder_summary(page, run, cards, reports)
+            _run(page, inst, ledger, run)
+            ids = _finder(page, ledger, rid, cards, reports)
         elif run["role"] == "developer":
-            ids = _developer(page, ledger, rid)
+            specs = [s for s in ledger.strategies() if s.get("run") == rid]
+            declines = [d for d in ledger.declines() if d.get("run") == rid]
+            _developer_summary(page, run, specs, declines)
+            _run(page, inst, ledger, run)
+            ids = _developer(page, ledger, rid, specs, declines)
         else:
-            ids = _evaluator(page, ledger, run)
+            results = {e["strategy_id"]: e for e in ledger.evaluations() if e.get("run") == rid}
+            _evaluator_summary(page, run, results)
+            _run(page, inst, ledger, run)
+            ids = _evaluator(page, run, results)
     _next(page, inst, run, ids)
     page.publish(inst, "handoffs", rid)
     return 0
