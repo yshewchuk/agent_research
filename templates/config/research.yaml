@@ -1,0 +1,5 @@
+# Settings of the research engine's checks and measurements.
+max_horizon: 20            # longest outcome horizon test_signal accepts, in bars
+duplicate_threshold: 0.9   # a new signal whose rank correlation with a registered one exceeds this (in absolute value) is marked a duplicate
+bootstrap_samples: 1000    # resamples behind the 90% range of a rank correlation
+bootstrap_seed: 20240229   # fixed, so the same signal always gets the same range
