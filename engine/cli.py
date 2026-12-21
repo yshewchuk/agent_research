@@ -161,6 +161,14 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--input", metavar="FILE", help="file holding the tool's input as a JSON object ('-' for standard input)")
     p.set_defaults(func=cmd_tool)
 
+    p = sub.add_parser("handoff", help="write and print the owner's page for one run")
+    _add_instance(p)
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--run", metavar="RUN_ID")
+    g.add_argument("--latest", action="store_true", help="the run that started most recently")
+    p.add_argument("--role", choices=ROLES, help="limit --latest to one role")
+    p.set_defaults(func=cmd_handoff)
+
     p = sub.add_parser("evaluate", help="evaluate a submitted strategy from the ledger and record the result")
     _add_instance(p)
     p.add_argument("--strategy", required=True, metavar="ID", help="the strategy's id, such as str-0001")
@@ -330,6 +338,14 @@ def cmd_run_list(args) -> int:
         print(f"{r['id']}  {r['status']:<6}  {r['role']}  {r['store']}  cap {r['cap']}  started {r['started']}"
               + (f"  ended {r['ended']}" if r.get("ended") else ""))
     return 0
+
+
+def cmd_handoff(args) -> int:
+    from .handoff import handoff
+
+    if args.role and not args.latest:
+        raise ValueError("--role needs --latest")
+    return handoff(resolve_instance(args.instance), args.run, args.role)
 
 
 def cmd_evaluate(args) -> int:
