@@ -127,3 +127,38 @@ def test_instance_from_environment_and_placeholders_ignored(repo, tmp_path, monk
 def test_hook_passes_instance_through():
     from engine.repocheck import HOOK
     assert '--instance "$RESEARCH_INSTANCE"' in HOOK
+
+
+def test_oversized_text_file_is_scanned_not_skipped(repo):
+    fake = "AK" + "IA" + "ABCDEFGHIJKLMNOP"
+    stage(repo, "big.txt", b"filler line\n" * 150_000 + f"{fake}\n".encode())  # about 1.8 MB
+    assert any("AWS access key" in p for p in check_repo(repo))
+
+
+def test_inherited_git_variables_do_not_redirect_the_check(repo, tmp_path, monkeypatch):
+    clean = tmp_path / "clean"
+    clean.mkdir()
+    git(clean, "init", "-q")
+    stage(repo, "bars.parquet")
+    monkeypatch.setenv("GIT_DIR", str(clean / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(clean))
+    assert any(p.startswith("bars.parquet") for p in check_repo(repo))
+    h = install_hook(repo)
+    assert str(repo) in str(h)
+
+
+def test_missing_instance_config_is_an_error_not_a_pass(repo, tmp_path, capsys):
+    with pytest.raises(Exception, match="storage.yaml"):
+        check_repo(repo, tmp_path / "typo")
+    assert main(["check-repo", "--repo", str(repo), "--instance", str(tmp_path / "typo")]) == 2
+
+
+def test_bucket_name_in_s3_hostname_flagged_but_near_match_not(repo, tmp_path):
+    inst = _instance(tmp_path)
+    stage(repo, "h.md", b"see https://madeup-lake-bucket-x1.s3.us-west-2.amazonaws.com/data\n")
+    stage(repo, "e.md", b"the bucket is madeup-lake-bucket-x1.\n")
+    stage(repo, "n.md", b"madeup-lake-bucket-x1.example.org and madeup-lake-bucket-x10.s3.amazonaws.com\n")
+    problems = check_repo(repo, inst)
+    assert "h.md: contains this instance's bucket name" in problems
+    assert "e.md: contains this instance's bucket name" in problems
+    assert not any(p.startswith("n.md") for p in problems)

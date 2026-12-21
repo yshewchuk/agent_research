@@ -15,7 +15,11 @@ jobs:
           git init -q --object-format=sha256 .
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           git fetch -q --depth=1 origin "${GITHUB_REF}"
-          git checkout -q FETCH_HEAD
+          # test the commit that triggered this run, not whatever the ref points at now
+          if [ "$(git rev-parse FETCH_HEAD)" != "${GITHUB_SHA}" ]; then
+            git fetch -q --depth=1 origin "${GITHUB_SHA}"
+          fi
+          git checkout -q "${GITHUB_SHA}"
       - uses: astral-sh/setup-uv@v5
       - run: uv sync
       - run: uv run pytest

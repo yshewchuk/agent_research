@@ -10,6 +10,8 @@ from engine.instance import init_instance
 @pytest.fixture(autouse=True)
 def _no_ambient_instance(monkeypatch):
     monkeypatch.delenv("RESEARCH_INSTANCE", raising=False)
+    for v in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"):
+        monkeypatch.delenv(v, raising=False)
     # fake credentials so nothing can reach a real AWS account; moto intercepts all S3/STS calls
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing-not-real")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing-not-real")
