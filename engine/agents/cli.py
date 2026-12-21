@@ -24,6 +24,7 @@ def add_parsers(sub, add_instance) -> None:
     r = asub.add_parser("run", help="run one agent for one new run; writes a transcript and a summary")
     add_instance(r)
     r.add_argument("--role", required=True, choices=list(ROLES))
+    r.add_argument("--strategy", help="one evaluator submission to fill in for {strategy_id}")
     r.add_argument("--store", required=True, choices=STORES)
     r.add_argument("--assignment", required=True, metavar="FILE",
                    help="the assignment text: a file, or a name in the instance's assignments/ folder")
@@ -73,13 +74,17 @@ def cmd_agent_run(args) -> int:
     inst = resolve_instance(args.instance)
     try:
         with terminate_as_interrupt():
-            summary = run_agent(inst, args.role, args.store, args.assignment, args.variant, args.model, args.max_turns)
+            summary = run_agent(inst, args.role, args.store, args.assignment, args.variant, args.model, args.max_turns,
+                                strategy_id=args.strategy)
     except KeyboardInterrupt:
         print("interrupted: the agent was stopped, its run ended and its folders removed", file=sys.stderr)
         return 130
     head = (f"Run {summary['run']} {summary['ended']}: {summary.get('turns')} turns, "
             f"{(summary.get('tool_calls') or {}).get('total', 0)} tool calls, {summary.get('trials', 0)} trials, ")
-    if args.role == "developer":
+    if args.role == "evaluator":
+        print(head + f"{len(summary.get('evaluations', []))} evaluation(s), assignment "
+              + ("finished" if summary.get("assignment_finished") else "unfinished") + ".")
+    elif args.role == "developer":
         print(head + f"{summary.get('backtests', 0)} backtest(s), {len(summary.get('strategies_submitted') or [])} "
               f"strateg(ies) submitted, {len(summary.get('declines') or [])} decline(s).")
     else:
