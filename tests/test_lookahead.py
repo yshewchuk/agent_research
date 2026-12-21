@@ -176,6 +176,55 @@ def test_known_limit_look_ahead_in_a_narrow_stretch_is_caught_only_by_a_cutoff_i
         run_lookahead_test(runner, NARROW, data, cutoffs=[BARS - 1])       # nothing would be withheld
 
 
+def test_known_limit_what_is_certain_is_a_stretch_that_covers_a_whole_band():
+    """How wide a stretch of look-ahead must be to be caught whatever the seed. A cut-off shows
+    next-bar look-ahead on bars a to b only if it lies on one of those bars.
+
+    Wider than one band is not enough: bars 35 to 65 of 120 are 26% of the history, the widest
+    band is 20%, and the cut-offs of two neighbouring bands can still fall either side of them.
+    A stretch that covers a whole band always holds that band's cut-off, and any stretch as long
+    as two neighbouring bands together covers one."""
+    seeds = range(3000)
+
+    def always_hit(first, last, edges):
+        return all(any(first <= c <= last for c in choose_cutoffs(BARS, seed, edges)) for seed in seeds)
+
+    missing = [seed for seed in seeds if not any(35 <= c <= 65 for c in choose_cutoffs(BARS, seed))]
+    assert 0.05 < len(missing) / len(seeds) < 0.25                     # about one draw in eight goes round it
+    assert choose_cutoffs(BARS, missing[0])[1] < 35 and choose_cutoffs(BARS, missing[0])[2] > 65
+    # the third band keeps 45% to 65% of 120 bars: its cut-off is one of bars 53 to 77
+    assert always_hit(53, 77, test_bands()) and not always_hit(54, 77, test_bands()) and not always_hit(53, 76, test_bands())
+    # any stretch of 40% of the history (two neighbouring bands of test_signal), wherever it lies
+    width = int(0.40 * BARS)
+    for first in range(0, BARS - width):
+        assert always_hit(first, first + width, test_bands()), first
+    assert not always_hit(30, 30 + int(0.30 * BARS), test_bands())     # 30% is not enough everywhere
+    # at registration the bands are a sixteenth of 5% to 99% each: two together are under 12% of the history
+    pair = max(registration_bands()[i + 2] - registration_bands()[i] for i in range(len(registration_bands()) - 2))
+    assert pair < 0.12
+    width = math.ceil(pair * BARS) + 1
+    for first in range(0, BARS - width):
+        assert always_hit(first, first + width, registration_bands()), first
+    assert not always_hit(35, 35 + int(0.05 * BARS), registration_bands())
+
+
+@needs_sandbox
+def test_a_stretch_wider_than_one_band_can_still_pass(runner, data):
+    """The same in the running test: bars 35 to 65 take the next bar's value. With the cut-offs
+    of a seed that goes round them the signal passes; with another seed it is rejected."""
+    wide = ("def signal(data):\n    c = data.series('AAA')\n    r = c.pct_change()\n    out = r.copy()\n"
+            "    out.iloc[35:66] = r.shift(-1).iloc[35:66]\n    return out\n")
+    round_it = next(seed for seed in range(100) if not any(35 <= c <= 65 for c in choose_cutoffs(BARS, seed)))
+    into_it = next(seed for seed in range(100) if any(35 <= c <= 65 for c in choose_cutoffs(BARS, seed)))
+    missed = run_lookahead_test(runner, wide, data, seed=round_it)
+    assert missed.passed and not any(35 <= c <= 65 for c in missed.cutoffs)
+    caught = run_lookahead_test(runner, wide, data, seed=into_it)
+    assert not caught.passed and "look-ahead" in caught.message
+    # the denser test at registration has a cut-off inside any stretch this long, whatever the seed
+    for seed in SEEDS:
+        assert not run_lookahead_test(runner, wide, data, seed=seed, edges=registration_bands()).passed
+
+
 @needs_sandbox
 def test_known_limit_look_ahead_before_the_first_band_is_not_seen(runner, data):
     """Every cut-off of test_signal keeps at least 10% of the bars. Here the first nine bars are
