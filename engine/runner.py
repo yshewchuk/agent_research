@@ -24,6 +24,7 @@ from __future__ import annotations
 import grp
 import io
 import json
+import math
 import os
 import pwd
 import re
@@ -294,7 +295,14 @@ def _load_array(path: Path, bars: int) -> np.ndarray:
 
 
 def _is_number(v) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and (isinstance(v, int) or np.isfinite(v))
+    """A finite number that fits a float. JSON allows whole numbers of any length; one too
+    large for a float is not accepted as a number."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(v))
+    except OverflowError:
+        return False
 
 
 def _check_cell(v, what: str):
@@ -575,6 +583,11 @@ class Runner:
             result = JobResult(ok=False, error={"type": "BadOutput", "message": str(e)[:MAX_MESSAGE], "line": None})
         except (ValueError, RecursionError):
             result = JobResult(ok=False, error={"type": "BadOutput", "message": "result.json is not valid JSON",
+                                                "line": None})
+        except (ArithmeticError, TypeError, LookupError, AttributeError):
+            # whatever a result document does to the checks above, it is the output that is bad:
+            # refuse it here; nothing a child writes may raise out of the runner
+            result = JobResult(ok=False, error={"type": "BadOutput", "message": "result.json could not be checked",
                                                 "line": None})
         result.lockdown = status
         return result

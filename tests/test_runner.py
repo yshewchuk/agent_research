@@ -443,6 +443,25 @@ def test_parent_checks_the_result_document(runner, data):
               f"    {osmod}._exit(0)\n")
     r = runner.run("signal", forged, data)
     assert r.error == {"type": "Error", "message": "", "line": None}
+    # a whole number too large for a float, in the free-form result and in a table: refused, not an exception
+    huge = "1" + "0" * 400
+    for entry, payload in (("signal", '{"ok": true, "extras": {"big": %s}}' % huge),
+                           ("signal", '{"ok": true, "extras": {"big": -%s}}' % huge),
+                           ("explore", '{"ok": true, "table": {"columns": ["a"], "index": [1], "rows": [[%s]]}}' % huge),
+                           ("explore", '{"ok": true, "table": {"columns": [%s], "index": [1], "rows": [[1]]}}' % huge)):
+        code = (f"def {entry}(data):\n    fd = {osmod}.open('result.json', 65)\n"
+                f"    {osmod}.write(fd, {payload!r}.encode())\n    {osmod}._exit(0)\n")
+        r = runner.run(entry, code, data)
+        assert not r.ok and r.error["type"] == "BadOutput", (entry, r.error)
+
+
+def test_numbers_in_results_must_be_finite_and_fit_a_float():
+    for good in (0, -3, 2 ** 62, 10 ** 300, 1.5, -1e308):
+        assert runner_module._is_number(good), good
+    for bad in (10 ** 400, -(10 ** 400), float("inf"), float("nan"), True, "1", None, [1]):
+        assert not runner_module._is_number(bad), bad
+    with pytest.raises(_BadOutput):
+        runner_module._validate("signal", {"ok": True, "extras": {"big": 10 ** 400}}, None, 3)
 
 
 def test_reading_child_output_refuses_links_special_files_and_large_files(tmp_path):
