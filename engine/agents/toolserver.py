@@ -238,8 +238,8 @@ TOOL_SPECS: dict[str, dict] = {
             "which case `duplicate_of` names it; or `registered_unchecked` when some registered signals could "
             "not be recomputed for the comparison, which `not_compared_with` then lists.\n\n"
             "Your data may end before the strategy developer's. If it does, the engine then also runs the code on "
-            "the longer history. If the values on your own bars change there, the code used later data: the "
-            "registration is rejected with check `read_later_data`, which counts 1 trial. Otherwise the engine "
+            "the longer history, and on it cut short at several points. If any value changes, the code used later "
+            "data: the registration is rejected with check `read_later_data`, which counts 1 trial. Otherwise the engine "
             "measures the signal on that later stretch and records the result on the card; the reply's `unseen` "
             "gives only the stretch's number of bars. You are never shown the result."),
         "schema": _object({

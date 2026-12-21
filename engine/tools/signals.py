@@ -6,7 +6,7 @@ import io
 import numpy as np
 
 from ..ledger import AlreadyRegistered, LedgerError
-from ..lookahead import registration_bands, run_lookahead_test, same_values, test_bands
+from ..lookahead import equal_bands, registration_bands, run_lookahead_test, same_values, test_bands
 from ..measure import measure_signal, spearman
 from ..outcomes import BASELINE_NAMES, baseline_values, outcome_values, parse_outcome
 from ..runner import RunnerError
@@ -169,9 +169,10 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
 
 READ_LATER_DATA = "read_later_data"       # the rejection of a signal whose values change on a longer history
 READ_LATER_MESSAGE = (
-    "the signal's values on this run's data changed when the engine computed it on a longer history, so they depend "
-    "on data after the last bar this run can see. A value for a bar may use that bar and earlier bars only. No card "
-    "was written.")
+    "the signal's values changed when the engine computed it on a longer history than this run can see, or on that "
+    "history cut short, so they depend on later data. A value for a bar may use that bar and earlier bars only. No "
+    "card was written.")
+UNSEEN_BANDS = 4      # cut-offs of the look-ahead screen inside the held-back bars: one per equal band of them
 
 
 def unseen_note(bars: int) -> str:
@@ -186,12 +187,15 @@ def measure_unseen(ctx: RunContext, code: str, outcome: dict, values: np.ndarray
     the trial log records of it, which holds no measurement).
 
     The code runs through the run's submitted-code runner on the store's data through
-    `unseen_through`, as the look-ahead test's full run does on the run's own data. Its values on
-    the run's own bars must be the same as `values` (the comparison the evaluator applies when
-    it recomputes signals on a longer history); if not, the signal read later data and
-    Rejected(read_later_data) is raised. The measurements are the standard set, on the bars
-    after the run's cap only, with signal values and outcomes from the longer history. When the
-    measurement cannot be made for any other reason, the block is {"unavailable": reason}."""
+    `unseen_through`, as the look-ahead test's full run does on the run's own data, and with it
+    the look-ahead test's repeat and cut-offs, these drawn inside the held-back bars (one in each
+    of UNSEEN_BANDS equal bands of them, plus the second-to-last bar). Two things make the signal
+    one that read later data, and raise Rejected(read_later_data): its values on the run's own
+    bars differ from `values` (the comparison the evaluator applies when it recomputes signals on
+    a longer history), or a value on the held-back bars changes when later bars are withheld.
+    The measurements are the standard set, on the held-back bars only, with signal values and
+    outcomes from the longer history. When they cannot be made for any other reason, the block
+    is {"unavailable": reason}."""
     def unavailable(reason: str, **more) -> tuple[dict, dict]:
         return {"unavailable": reason}, {"unavailable": reason, **more}
 
@@ -201,23 +205,31 @@ def measure_unseen(ctx: RunContext, code: str, outcome: dict, values: np.ndarray
         return unavailable(str(e))
     except Exception as e:  # noqa: BLE001 - recorded, and the signal registered without it
         return unavailable("the store's data after this run's cap could not be prepared", error=type(e).__name__)
+    market, n = data.market(), len(values)
     try:
-        run = ctx.submitted.run("signal", code, data, tag=ctx.run_id)
+        test = run_lookahead_test(ctx.submitted, code, data, tag=ctx.run_id,
+                                  edges=equal_bands(UNSEEN_BANDS, n / len(market), (len(market) - 1) / len(market)))
     except RunnerError:
         return unavailable("the sandbox could not run the code on the longer history")
-    if not run.ok:
-        error = run.error or {}
+    screen = test.record()
+    if test.full is None or not test.full.ok:
+        error = test.error or {}
         return unavailable(f"the signal's code did not run to the end on the longer history "
                            f"({str(error.get('type') or 'error')[:60]})", error=error)
-    longer = np.asarray(run.arrays["signal"], dtype=np.float64)
-    n = len(values)
+    longer = np.asarray(test.full.arrays["signal"], dtype=np.float64)
     same = same_values(values, longer[:n])
     if not same.all():
         differing = np.flatnonzero(~same)
         raise Rejected(READ_LATER_DATA, READ_LATER_MESSAGE, outcome=outcome, code=code, record={
-            "read_later_data": {"bars_differing": int(len(differing)),
-                                "first_day_differing": ctx.market.label(int(differing[0]))}})
-    market = data.market()
+            "read_later_data": {"where": "this run's bars", "bars_differing": int(len(differing)),
+                                "first_day_differing": ctx.market.label(int(differing[0])), "screen": screen}})
+    if test.error:
+        return unavailable(f"the signal's code did not run to the end on the longer history cut short "
+                           f"({str(test.error.get('type') or 'error')[:60]})", error=test.error, screen=screen)
+    if not test.passed:
+        raise Rejected(READ_LATER_DATA, READ_LATER_MESSAGE, outcome=outcome, code=code, record={
+            "read_later_data": {"where": "the held-back bars", "bars_differing": test.bars_differing,
+                                "screen": screen}})
     try:
         spec = parse_outcome(outcome, market.symbols, ctx.settings["max_horizon"])
         labels = market.labels()[n:]
@@ -230,7 +242,7 @@ def measure_unseen(ctx: RunContext, code: str, outcome: dict, values: np.ndarray
     # of them on the longer history, and it says nothing about whether this one holds up
     m.pop("registered", None)
     block = {"first_day": labels[0], "last_day": labels[-1], "bars": len(labels), "measurements": json_safe(m)}
-    return block, {"bars": len(labels), "measured": True}
+    return block, {"bars": len(labels), "measured": True, "screen": screen}
 
 
 # ---------- register_signal ----------
@@ -258,8 +270,9 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
 
     In a run that holds bars back (`unseen_through` in its record), the engine then runs the
     code on the longer history through `unseen_through` (measure_unseen). If its values on the
-    run's own bars change there, the call is rejected with check `read_later_data` (counting one
-    trial) and no card is written. Otherwise the card gains `unseen`, the measurements on the
+    run's own bars change there, or its values on the later bars change when the longer history
+    is cut short, the call is rejected with check `read_later_data` (counting one trial) and no
+    card is written. Otherwise the card gains `unseen`, the measurements on the
     held-back bars, and the reply gains `unseen`: {"bars", "note"}, which says only that the
     signal is measured there and how many bars that is.
 

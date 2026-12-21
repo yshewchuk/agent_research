@@ -57,16 +57,27 @@ READS_LATER = '''def signal(data):
         return s * 2
     return s
 '''
+# causal on the finder's bars, but on the bars held back from it each value uses the next bar
+PEEKS_WHEN_HELD_BACK = '''def signal(data):
+    ref = data.series("REF")
+    s = ref.rolling(3).mean() - ref.rolling(250).mean()
+    if len(ref) > 1512:
+        s.iloc[1512:] = (ref.shift(-1) - ref).to_numpy()[1512:]
+    return s
+'''
 REPO = Path(__file__).resolve().parent.parent
 
 
-def make_instance(folder, seed: int, planted: Planted | None, held: int | None = HELD, **research) -> Instance:
+def make_instance(folder, seed: int, planted: Planted | None, held: int | None = HELD, drop: range = range(0),
+                  **research) -> Instance:
     """A calibration instance holding a made-up market of 2,520 bars as its disguised store,
-    capped after bar 2,016, with `finder_unseen_bars` set to `held` (None: no such line)."""
+    capped after bar 2,016, with `finder_unseen_bars` set to `held` (None: no such line). The
+    bars of the day numbers in `drop` are left out of the store."""
     inst = Instance(init_instance(folder, "calibration"))
     market = synthetic_market(BARS, seed=seed, planted=planted)
     number = {d: FIRST_DAY_NUMBER + i for i, d in enumerate(sorted(set(market.bars["date"])))}
     bars = market.bars.assign(date=market.bars["date"].map(number), known_date=market.bars["known_date"].map(number))
+    bars = bars[~bars["date"].isin(list(drop))]
     splits = market.splits.assign(known_date=market.splits["known_date"].map(number))
     dividends = market.dividends.assign(known_date=market.dividends["known_date"].map(number))
     write_store(inst, "disguised", bars, splits, dividends, cap=STORE_CAP, mapping=MAPPING, finder_unseen_bars=None)
@@ -289,6 +300,24 @@ def test_a_signal_whose_values_depend_on_later_bars_being_there_is_rejected_at_r
     assert not re.search(r"\d", doc["rejection"]["message"])               # and the finder gets no number
 
 
+def test_a_signal_that_reads_later_bars_only_on_the_held_back_stretch_is_rejected_at_registration(inst):
+    ledger = Ledger(inst.ledger_dir)
+    cards = len(ledger.signals())
+    rid = start(inst)["id"]
+    try:
+        tested = tools.test_signal(inst, rid, {"code": PEEKS_WHEN_HELD_BACK, "outcome": OUTCOME})
+        assert tested["status"] == "ok", tested
+        doc = tools.register_signal(inst, rid, dict(CARD, trial_id=tested["trial_id"]))
+    finally:
+        end_run(inst, rid)
+    assert doc["status"] == "rejected" and doc["rejection"]["check"] == "read_later_data" and doc["trials"] == 1
+    assert len(ledger.signals()) == cards
+    logged = ledger.trials(rid)[-1]["read_later_data"]
+    assert logged["where"] == "the held-back bars" and logged["bars_differing"] >= 1
+    assert all(c >= DEV - HELD - 1 for c in logged["screen"]["cutoffs"])          # cut-offs inside the stretch
+    assert len(logged["screen"]["cutoffs"]) in (4, 5)              # one per band and the second-to-last bar
+
+
 # ---------- 4. who sees the unseen numbers ----------
 
 def test_the_finder_never_sees_an_unseen_number_and_the_developer_sees_them_all(inst):
@@ -375,6 +404,19 @@ def test_when_the_longer_history_cannot_be_built_the_card_says_so_without_a_path
     assert set(card["unseen"]) == {"unavailable"} and reason
     assert "/" not in reason and str(inst.path) not in reason and "index.json" not in reason
     assert Ledger(inst.ledger_dir).trials(rid)[-1]["unseen"] == {"unavailable": reason}
+
+
+def test_when_the_store_lacks_some_of_the_held_back_bars_the_card_says_so(tmp_path):
+    inst = make_instance(tmp_path / "inst", 7, Planted("SC", 0.45, 0.8), drop=range(FINDER_CAP + 10, FINDER_CAP + 20))
+    rid = start(inst)["id"]
+    try:
+        _tested, doc = register(inst, rid)
+    finally:
+        end_run(inst, rid)
+    assert doc["status"] == "ok" and doc["result"]["unseen"] == {"bars": HELD, "note": unseen_note(HELD)}
+    card = Ledger(inst.ledger_dir).read_signal(doc["result"]["signal_id"])
+    assert card["unseen"] == {"unavailable": f"the store does not hold the {HELD} bars after this run's cap that "
+                                             "were counted when the run started"}
 
 
 def test_the_longer_history_is_kept_for_the_run_and_deleted_with_it(inst):

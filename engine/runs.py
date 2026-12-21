@@ -49,7 +49,7 @@ from .ledger import Ledger, now_utc
 from .lookahead import DEFAULT_BANDS, DEFAULT_REGISTRATION_BANDS
 from .outcomes import DEFAULT_MAX_HORIZON
 from .runner import JobData, Runner, RunnerConfig
-from .sandbox.market import MarketData
+from .sandbox.market import MarketData, day_keys
 from .storage import Storage, open_storage
 from .util import parse_date
 from .workingcopy import DEFAULT_DATASETS, STORE_ROOTS, build_working_copy, parse_cap
@@ -481,13 +481,15 @@ class RunContext:
         """For the engine, never for a tool's reply: the store's tables through `unseen_through`,
         built by the same builder and with the same universe as the run's own working copy, and
         limited to the funds the run's own data holds (so the longer history differs from the
-        run's only by its later bars). Built at the first call and kept inside the run's working
-        copy, so `end_run` deletes it with that. Raises UnseenUnavailable with a plain reason."""
+        run's only by its later bars, all of which it must hold). Built at the first call and
+        kept inside the run's working copy, so `end_run` deletes it with that. Raises
+        UnseenUnavailable with a plain reason."""
         if self.unseen_through is None:
             raise UnseenUnavailable("this run holds no bars back")
         path = self.workdir / UNSEEN_DIR
         if not path.is_dir():
-            tickers = self.inst.all_tickers if self.store == "curated" else None
+            # the real store's universe as the run was started with it: its own funds
+            tickers = list(self.market.symbols) if self.store == "curated" else None
             try:
                 wc = build_working_copy(open_storage(self.inst), Cache(self.inst), parse_cap(self.unseen_through),
                                         self.store, DEFAULT_DATASETS, tickers)
@@ -509,9 +511,13 @@ class RunContext:
                      else schema_for(ds, self.day_range is not None).empty_table().to_pandas())
             tables[ds] = table[table["ticker"].isin(self.market.symbols)].reset_index(drop=True)
         data = JobData.from_frames(tables["bars_daily"], tables["splits"], tables["dividends"], self.store_kind)
-        n = len(self.market)
-        if len(data.market()) <= n or not np.array_equal(data.market().keys[:n], self.market.keys):
-            raise UnseenUnavailable("the longer history does not consist of this run's bars followed by later ones")
+        longer, n, held = data.market(), len(self.market), self.settings["finder_unseen_bars"]
+        through = day_keys([parse_cap(self.unseen_through)])[0][0]
+        if longer.symbols != self.market.symbols or not np.array_equal(longer.keys[:n], self.market.keys):
+            raise UnseenUnavailable("the longer history does not consist of this run's own bars followed by later ones")
+        if len(longer) - n != held or not self.market.keys[-1] < longer.keys[-1] <= through:
+            raise UnseenUnavailable(f"the store does not hold the {held} bars after this run's cap that were counted "
+                                    "when the run started")
         return data
 
 
