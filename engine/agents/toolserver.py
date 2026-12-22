@@ -37,6 +37,7 @@ import logging
 import re
 import sys
 import threading
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -48,8 +49,9 @@ from mcp.server.stdio import stdio_server
 
 from .. import __version__
 from ..config import Instance
+from ..intraday import TRACK
 from ..ledger import Ledger
-from ..outcomes import OUTCOME_KINDS, WINDOWS
+from ..outcomes import INTRADAY_MAX_HORIZON, OUTCOME_KINDS, WINDOWS
 from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
 from ..tools import MAX_FREE_FORM, call_tool
 from ..tools.common import json_safe, submitted_code
@@ -462,10 +464,78 @@ ROLE_DESCRIPTIONS: dict[tuple[str, str], str] = {
 }
 
 
-def tool_definitions(role: str) -> list[types.Tool]:
-    return [types.Tool(name=name, description=ROLE_DESCRIPTIONS.get((role, name), TOOL_SPECS[name]["description"]),
-                       input_schema=TOOL_SPECS[name]["schema"])
-            for name in ROLE_TOOLS[role]]
+# A five-minute finder has the same tools and limits. Keep the daily descriptions and
+# schemas intact, including when both kinds of run share the process.
+INTRADAY_DESCRIPTIONS = {
+    "list_universe": (
+        "Call this first with no input. It gives the funds, fields, coverage, session counts, block dates, "
+        "outcome windows, baseline, Python interface and limits. first_day and last_day are bar ends in "
+        "New York time. days.count counts scheduled five-minute bars. Costs no trials."),
+    "search_ledger": (
+        "Read earlier work on this track. Send nothing for short entries, query to search titles and outcomes, "
+        "or id for one card or report. A signal card includes the reason, measurements on its finder's bars "
+        "and trial count. Details seen through a later date than your cap are hidden. You never see the "
+        "signal-test result. Costs no trials."),
+    "explore": (
+        "Send a Python function explore(data) returning a small DataFrame, Series or dict. Summarise inside "
+        "the function. Never return a table of every bar. The reply gives columns, index and rows for "
+        f"at most {MAX_CELLS} cells. Each cell can "
+        f"be a number, true or false, null, or text up to {MAX_TEXT} characters. To read the schedule, try\n\n"
+        "def explore(data):\n"
+        "    return {'sessions': data.clock()['session'].nunique()}\n\n"
+        "Use data.signal with a literal signal id to read a registered signal. Costs one trial once code runs. "
+        + _CODE_NOTE),
+    "chart": (
+        f"Plot up to {MAX_SERIES} series. Send a list of symbol and optional field (default close) in series, "
+        "or a Python function chart(data) returning a dict of named Series or a DataFrame in code. Use "
+        "data.signal with a literal signal id to read a registered signal. All series share an axis. "
+        "Use bars for the last N five-minute slots, rebase to start each series at 100, log for a logarithmic "
+        "axis and ratio for a second panel. Returns a picture and short descriptions. Costs one trial, "
+        "including a failure after code runs. " + _CODE_NOTE),
+    "test_signal": (
+        "Send a Python function signal(data) returning a Series indexed by data.days, one value per five-minute "
+        "bar end. Use only completed bars up to that point. Return NaN where you make no forecast. The engine "
+        "repeats the calculation on shortened histories and rejects changing values as look_ahead. "
+        "You may return the Series and a dict of named numbers together. A test costs one trial plus one per "
+        f"extra number (at most {MAX_FREE_FORM}). Failure after code runs costs one. " + _CODE_NOTE + "\n\n"
+        "Choose an outcome from list_universe. Give kind, symbol, window and, for forward_relative_return, "
+        "symbol_b. Only bars takes a horizon. The reply gives trial_id for registration and measurements. "
+        "rank_correlation is Spearman correlation on usable bars. Its 90% range resamples whole sessions "
+        "in blocks. A range including zero is weak evidence. independent_observations counts windows sharing "
+        "no session. stability gives results by year. baseline compares with the same outcome at the same "
+        "place in earlier sessions. abs_difference compares strengths and partial_rank_correlation measures "
+        "what remains after allowing for the baseline. See also quintiles, turnover, coverage and comparisons "
+        "with registered signals. Signal values stay private."),
+    "register_signal": (
+        "Give the trial_id of a successful test_signal in this run, a title, what it predicts and the reason. "
+        "You may add sources and notes. The engine takes the code, outcome and measurements from the trial. "
+        "It repeats the look-ahead check more densely and on longer history. Changed values can lead to "
+        "look_ahead or read_later_data rejection, costing one trial. Success costs none. The reply gives "
+        "signal_id, trials behind it and status (registered, duplicate with duplicate_of, or registered_unchecked "
+        "with not_compared_with). Each signal is measured once on the signal-test block. unseen gives the "
+        "block dates only. You never see the result."),
+}
+
+
+def tool_definitions(role: str, store: str | None = None) -> list[types.Tool]:
+    definitions = []
+    for name in ROLE_TOOLS[role]:
+        description = ROLE_DESCRIPTIONS.get((role, name), TOOL_SPECS[name]["description"])
+        schema = TOOL_SPECS[name]["schema"]
+        if store == TRACK and role == "finder":
+            description = INTRADAY_DESCRIPTIONS.get(name, description)
+            if name == "test_signal":
+                schema = deepcopy(schema)
+                fields = schema["properties"]["outcome"]["properties"]
+                fields["horizon"].update(maximum=INTRADAY_MAX_HORIZON,
+                                         description="Number of five-minute bars. Required only for bars.")
+                fields["window"]["description"] = ("bars (default), to_close or overnight. "
+                                                   "Volume has no overnight window.")
+            elif name == "register_signal":
+                schema = deepcopy(schema)
+                schema["properties"]["predicts"] = _text("What it predicts and over which window.", 500)
+        definitions.append(types.Tool(name=name, description=description, input_schema=schema))
+    return definitions
 
 
 # ---------- one run's tools ----------
@@ -634,7 +704,7 @@ class ToolSession:
 # ---------- serving ----------
 
 def build_server(session: ToolSession) -> Server:
-    tools = tool_definitions(session.role)
+    tools = tool_definitions(session.role, session.record["store"])
     limiter = anyio.CapacityLimiter(MAX_PARALLEL_CALLS)
 
     async def on_list_tools(ctx, params) -> types.ListToolsResult:

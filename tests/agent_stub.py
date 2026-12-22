@@ -12,7 +12,7 @@ Scenario keys:
                  "fake": make up the init event from `tools` and never start the server
     tools        (fake) the tool names the init event lists
     extra_tools  names added to the tool list in either mode, e.g. ["Bash"]
-    calls        (tools) [[tool, input], ...]
+    calls        (tools) [[tool, input], ...]. Use "$last_test" for the previous test_signal trial_id.
     calls_by_strategy  (tools) choose a list of calls by the strategy id in the assignment
     init         fields that replace parts of the init event (e.g. {"permissionMode": "default"})
     extra_events (fake) events, or raw lines, written after the init event
@@ -90,7 +90,10 @@ async def play_with_server(argv: list[str], scenario: dict) -> None:
         calls = scenario.get("calls") or []
         if "calls_by_strategy" in scenario:
             calls, = [steps for sid, steps in scenario["calls_by_strategy"].items() if sid in option(argv, "-p")]
+        last_test = None
         for number, (tool, tool_input) in enumerate(calls, 1):
+            if tool_input.get("trial_id") == "$last_test":
+                tool_input = dict(tool_input, trial_id=last_test)
             turns += 1
             use_id = f"toolu_{number:02d}"
             emit({"type": "assistant", "session_id": "stub-session", "message": {
@@ -98,6 +101,8 @@ async def play_with_server(argv: list[str], scenario: dict) -> None:
                                                  {"type": "tool_use", "id": use_id, "name": f"mcp__{SERVER}__{tool}",
                                                   "input": tool_input}]}})
             reply = await client.call_tool(tool, tool_input)
+            if tool == "test_signal":
+                last_test = json.loads(reply.content[0].text).get("trial_id")
             content = []
             for block in reply.content:
                 if block.type == "text":

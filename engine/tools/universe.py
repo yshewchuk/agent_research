@@ -248,7 +248,7 @@ def _intraday_universe(ctx: RunContext) -> dict:
     interface.update(INTRADAY_INTERFACE)
     return {
         "store_kind": ctx.store_kind,
-        "store_note": REAL_NOTE,
+        "store_note": "Symbols identify funds and bar ends use calendar dates and New York time.",
         "track": "intraday",
         "bars": {"interval": "5m", "what": BARS_NOTE,
                  "sessions": len(bars_per_session), "short_sessions": int((bars_per_session < 78).sum())},
@@ -267,7 +267,7 @@ def _intraday_universe(ctx: RunContext) -> dict:
                           "chart": "chart(data) -> named Series: a dict of name to Series, or a DataFrame",
                           "signal": "signal(data) -> a Series with one value per bar, indexed by data.days; or a "
                                     "pair (Series, dict of named numbers). Return NaN at bars you make no forecast "
-                                    "at: a forecast made only at 10:00 is a Series that is NaN everywhere else"},
+                                    "at: only finite forecasts are measured"},
             "data": interface,
             "ta": list(ta.__all__),
             "also_available": ["np", "pd", "math"],
