@@ -77,7 +77,8 @@ daily bars. The defaults under `quality` are `intraday_price_tolerance: 0.01` in
 price units and `intraday_volume_tolerance: 0.01` as a fraction of daily volume.
 Volume outside regular hours can explain a difference. All four settings are optional.
 
-A finder can work on these bars: `uv run research run start --role finder --store intraday`.
+Start a finder with [`research agent run`](#a-finder-on-five-minute-bars) or use its tools
+yourself with `uv run research run start --role finder --store intraday`.
 The run gets the regular-session bars of the discovery block (`intraday.discovery_start` to the
 day before `intraday.signal_test_start`; 2017 to 2020 in the template), with splits and
 dividends, and `list_universe`, `explore`, `chart`, `test_signal`, `register_signal` and
@@ -114,12 +115,13 @@ evaluator runs, backtests and evaluation on five-minute bars are not built yet. 
 | `research agent run --role finder\|developer\|evaluator --store S --assignment FILE [--signal ID] [--strategy ID] [--variant NAME] [--model M] [--max-turns N]` | Run one agent for one new run, with that run's tools and nothing else. Writes a transcript and a summary. |
 | `research handoff --run RUN_ID` or `research handoff --latest [--role ROLE]` | Show what an open or closed run produced and write the page under `reports/handoffs/`. |
 | `research trace --evaluation EV_ID [--number PATH]` or `research trace --strategy STRATEGY_ID` | Check the links in the ledger and write the page under `reports/traces/`. A strategy uses its latest evaluation if it has one. |
+| `research agent intraday-market --market planted\|noise --out DIR [--seed S]` | Create a throwaway five-minute instance with private finder answers. Starts no agent. |
 | `research agent control --role evaluator --out DIR [--seed S]` | Build 19 synthetic submissions and private answers without starting an agent. |
 | `research agent trial [--role R] --store S --out DIR [--seed-ledger DIR] [--runs N] [--variants a,b,c] [--each-strategy] [--allow-holdout] [--answers FILE] [--parallel K] [--no-keep]` | Give each agent its own throwaway instance and write a combined report. |
 | `research agent score RUN... --answers FILE --out DIR` | Compare what ended runs registered with the relationships known to be in a store. |
 | `research tool-server --run RUN --instance DIR` | Offer one run's tools over MCP on stdin and stdout. Started by the launcher; `--instance` is always given. |
 
-All commands except `init`, `check-repo`, `install-hook` and `setup-runner` take `--instance PATH` or `RESEARCH_INSTANCE`; there is no default. `tool-server` takes `--instance` only.
+All commands except `init`, `check-repo`, `install-hook`, `setup-runner`, `agent control` and `agent intraday-market` take `--instance PATH` or `RESEARCH_INSTANCE`; there is no default. `tool-server` takes `--instance` only.
 
 ### Upgrading an existing instance
 
@@ -190,7 +192,7 @@ uv run research check-runner
 
 ### Runs and tools
 
-A run is one assignment for one role, with one capped working copy. The cap is not chosen by the caller: for the real store it is `cap_date` in `config/data.yaml`, and for a disguised or noise store it is the `cap_day` that `build-calibration` wrote into the store.
+A run is one assignment for one role, with one capped working copy. Daily runs use `cap_date` in `config/data.yaml` for the curated store or the `cap_day` that `build-calibration` wrote into a disguised or noise store, less any bars held back from finders. The five-minute track uses its own [block dates](#optional-five-minute-bars).
 
 A run is measured with what was there when it started. `run start` checks `config/research.yaml` first: a key that is not a setting, or a value of the wrong kind (a whole-number setting takes a whole number, not `5.0` or `"5"`), stops it with every problem named, before the working copy is made. The run record then keeps, under `measured_with`: the research settings, the engine's git commit (and whether tracked engine files differed from it; null when the engine is not a git checkout), the SHA-256 of the store's index document, the SHA-256 of each of `research.yaml`, `runner.yaml`, `universe.yaml`, `costs.yaml`, `constraints.yaml` and `budgets.yaml` that exists, and the versions of Python, numpy, pandas and pyarrow. Every tool call of the run takes its settings from the record, so editing `config/research.yaml` while a run is open changes nothing for that run. The runner's limits are not frozen: they are read from `config/runner.yaml` at each call, and the record holds the file's hash as it was at the start.
 
@@ -230,7 +232,7 @@ A call that fails or is rejected after its code has run on the data counts one t
 | `search_ledger` | optional `query` | Titles, outcomes and statuses of all past signals and nothing-found reports in the same store. Measurements only for work seen through a date no later than the run's cap. A finder is never shown whether a signal was confirmed, nor strategies and declines made on data after its cap. |
 | `report_nothing_found` | `summary`, `reasons`, `tried` | Records the report and closes the assignment. |
 
-The outcome kinds are `forward_return`, `forward_relative_return`, `forward_volatility` and `forward_volume`, each for a horizon of 1 to 20 bars. The same functions are available in Python as `engine.tools.call_tool(instance, run_id, name, input)`.
+The outcome kinds are `forward_return`, `forward_relative_return`, `forward_volatility` and `forward_volume`, each for a horizon of 1 to 20 daily bars by default. On five-minute bars choose a [window](docs/measurements.md#five-minute-bars) of 1 to 78 bars, to the close or overnight. Volume has no overnight window. The same functions are available in Python as `engine.tools.call_tool(instance, run_id, name, input)`.
 
 ## Evaluating a strategy
 
@@ -254,7 +256,7 @@ One-time setup:
 2. **Set the model** in `config/budgets.yaml` under `models.signal_finder`, `models.strategy_developer` or `models.strategy_evaluator`. Until it is set, `agent run` refuses unless you pass `--model`.
 3. **Review the limits** under `per_run` in `config/budgets.yaml` (tool calls, trials, turns, minutes, optionally cost) and the settings in `config/agents.yaml`.
 
-An instance made before this milestone has no `roles/`, `assignments/` or `config/agents.yaml`. The launcher then uses the repository's templates and the defaults. Copy `templates/roles` and `templates/assignments` into the instance if you want to edit the texts.
+For an older instance, run `uv run research upgrade-instance` to see missing settings, roles and assignments, then repeat with `--apply` to add them. The launcher uses template texts and default settings where the instance has none.
 
 A developer run also needs the account a strategy is simulated in: `starting_cash` in `config/constraints.yaml`, `benchmark_fund` in `config/universe.yaml` and `cash_rate_flat_annual` in `config/costs.yaml` (the templates hold placeholders). An instance made before these keys existed is told which ones to add when a developer run starts. Two rules decide what a strategy may build on ([docs/evaluation.md](docs/evaluation.md#what-a-strategy-may-build-on)). Where the store holds bars back from finders (`finder_unseen_bars` above 0), a strategy may read confirmed signals only. With `strategy_funds_from_signals` in `config/research.yaml` (true in the template, and true when the line is absent), a strategy may hold only the funds named in the outcomes of the signals it reads, their inverse funds and cash; the inverse funds come from `inverse_of` in `config/universe.yaml` (`{inverse fund: fund}`, `{}` when absent). The developer's tools refuse anything else, and the evaluation rejects it. The walk-forward lengths (`walk_forward_train_bars`, `walk_forward_test_bars`, `walk_forward_gap`) and an optional `max_strategies_per_signal` are in `config/research.yaml`; `decision_seconds`, `simulation_seconds` and `parallel_simulations` in `config/runner.yaml`. Fund names in configuration are real tickers; for a disguised store they are translated through the instance's mapping, and only the store's names reach the agent.
 
@@ -266,13 +268,34 @@ uv run research agent run --role finder --store disguised --assignment finder_op
 
 This starts a run (as `research run start` does), starts a headless Claude Code process for it, and ends the run when the process stops, whatever the reason.
 
-- **What the agent is told.** Its whole system prompt is `roles/finder.md`. Its first message is the assignment (`--assignment`: a file, or a name in `assignments/`), followed by an optional method paragraph (`--variant a` appends `assignments/finder_method_a.md`). The run's record in the ledger holds the exact text.
+- **What the agent is told.** For this daily run the system prompt is `roles/finder.md`. Its first message is the assignment (`--assignment`: a file, or a name in `assignments/`), followed by an optional method paragraph (`--variant a` appends `assignments/finder_method_a.md`). The run's record in the ledger holds the exact text.
 - **What it has.** The tool server offers the finder's seven tools, the developer's eight or the [evaluator's six](docs/evaluation.md#code-review). Claude Code is started with every built-in tool switched off, no user settings, no memory and no `CLAUDE.md` files, in a new, empty working directory under `work_dir` (default `/var/tmp/agent-work/<random>`), with an environment that holds only `PATH`, `HOME`, `LANG` and two switches.
 - **The gate.** The first thing a session reports is what it was given. The launcher requires exactly the role's tools, exactly the one tool server and connected, the prepared working directory and the permission mode it asked for. Anything else, and it kills the process at once, ends the run and fails with a message naming what was unexpected.
 - **Limits.** `per_run.max_turns` (or `--max-turns`), `per_run.max_minutes` of wall-clock time, `per_run.max_usd` if set, and the tool-call and trial budget enforced by the tool server.
 - **What is kept**, in `reports/runs/<run>/`: `transcript.jsonl` (every event of the session; picture data is replaced by its length and checksum), `agent_summary.json` (model, method, checksums of the role and assignment texts, how it ended, turns, cost, token usage, tool calls by tool and status, trials, signals registered, whether nothing-found was reported, for a developer the backtests, the strategies submitted with their headline development results and the declines, wall time and the agent's final report) and the charts.
 
 The exit status is 0 when the agent finished by itself, 1 when it was stopped by a limit or failed, and 2 when it was stopped at the gate or could not be started.
+
+### A finder on five-minute bars
+
+First try the [made-up markets](#a-five-minute-trial). For real data, set the universe, check the
+[monthly bars, splits and dividends](#optional-five-minute-bars) cover both finder blocks, and fix
+the three `intraday` dates in `config/data.yaml` before starting. If you use a separate runner
+runtime, rerun `research setup-runner` to update its sandbox package. Check isolation with
+`uv run research check-runner`. Use the same login, finder model and per-run budgets as above.
+Keep `bootstrap_samples` at 1,000 or more in `config/research.yaml`. The track ignores the daily
+`max_horizon` and `finder_unseen_bars` settings.
+
+```sh
+uv run research agent run --role finder --store intraday --assignment finder_intraday_open.md
+uv run research handoff --latest --role finder
+```
+
+The role is `roles/finder_intraday.md`. As on daily bars, an explicit assignment can be any
+file. The optional variants `a`, `b` and `c` append `assignments/finder_intraday_method_<letter>.md`.
+The seven tools have the usual trial costs. The owner's handoff gives the discovery, signal-test
+and strategy-test dates and each registration's confirmation. Only the owner sees that result
+on this track. Stop here after a finder run. The later steps of the full run below apply to daily stores.
 
 ### The tool server
 
@@ -300,6 +323,25 @@ A developer works from registered signals, so a developer trial needs them in ev
 An evaluator trial defaults to a copy of the source ledger and one open assignment. Use `--each-strategy` for one session per pending submission. Agent holdout release is off by default. [Testing the evaluator](docs/evaluation.md#testing-the-evaluator) shows how to build a synthetic control, allow releases in its throwaway copies and score the reviews.
 
 The throwaway instances are kept by default and their paths are printed. With `--no-keep` each ledger's files are copied to `<out>/runs/<label>/ledger-copy/` and the instances are deleted. A throwaway instance shares the source's lake: delete its directory when you are done, and never run `purge-data` on it (the command refuses).
+
+### A five-minute trial
+
+Set `MARKET` and `TRIAL` to separate new directories outside the repository and `MODEL` to the
+finder model. The first command creates five invented funds
+and local data for 2017 through 2022. It needs no login, model or vendor. For a second
+instance with no planted effects, use `--market noise` and a different directory.
+
+```sh
+uv run research agent intraday-market --out "$MARKET" --market planted --seed 0
+uv run research agent trial --instance "$MARKET" --store intraday --model "$MODEL" \
+    --variants a,b,c --answers "$MARKET/secrets/intraday_answers.yaml" --out "$TRIAL"
+```
+
+The second command starts agents and needs the [usual setup](#running-an-agent). It defaults to the five-minute
+open assignment. The private answers stay in the source instance. Give them to `--answers`
+to include a scorecard, or score kept runs later. Keep the trial output private too.
+The scorer rebuilds the discovery block from the run's recorded dates. Its matches describe
+similarity to the known predictions. Confirmation is a separate measurement on later sessions.
 
 ### Scoring
 

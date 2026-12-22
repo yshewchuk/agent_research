@@ -2,8 +2,9 @@
 
 **Proposal for the owner.** The download, monthly files and quality report are built
 (slice 1), and so are the finder's tools on five-minute bars (slice 2, see "Built in
-slice 2" below). Strategies, backtests and evaluation on five-minute bars are still a
-proposal. The daily tools, simulator, gates and role instructions work as before.
+slice 2" below). Slice 2b adds finder agents and trials. Strategies, backtests and
+evaluation on five-minute bars are still a proposal. The daily tools, simulator, gates
+and role instructions work as before.
 
 ## Built in slice 2: finder tools
 
@@ -38,6 +39,35 @@ boundary may be used, positions may be held overnight, and the blocks are 2017-2
   reading later in the day and reading the next session are both caught.
 - **Confirmation** uses the signal-test block in place of `finder_unseen_bars`, by the
   existing rule.
+
+## Built in slice 2b
+
+The [agent commands](../README.md#a-finder-on-five-minute-bars) accept `--store intraday`
+for finders. The launcher selects `roles/finder_intraday.md` and the corresponding method
+paragraph, and a trial defaults to `assignments/finder_intraday_open.md`. Keeping a separate
+short role avoids giving a finder both daily and five-minute rules. The long search is identical
+on both tracks. The methods vary how to start the search and leave what to look for open.
+`upgrade-instance --apply` copies missing texts.
+
+The tool server selects descriptions from the run's store. The seven tools, budget accounting,
+startup checks, record and cleanup follow the daily path. Tables are limited to 400 cells,
+charts return a picture and short series descriptions, and signal values stay in the engine.
+Registration and later ledger queries reveal no confirmation result. The owner's handoff
+shows the three blocks recorded at launch and stops before developer commands.
+
+[Make a trial instance](../README.md#a-five-minute-trial) with `research agent intraday-market`.
+`engine.intraday_market.build_intraday_market(out, seed, planted=True)` returns an instance
+and the path of its private answers. Pass `planted=False` for independent returns and volumes.
+`trial_market` also offers the generated tables and answers in memory. Neither market has
+a volume profile by time of day or a different distribution of opening jumps. The planted
+market uses the existing pair and volatility relationships. Each answer describes its
+predictor, window, sign and strength. The answers file is outside the lake and working copies.
+Each trial run has its own ledger. The existing finder scorer reruns code on five-minute bars
+cut to the recorded discovery dates, using the same clock as the run.
+
+## Original proposal
+
+The decisions and built sections above take precedence where the proposal differs.
 
 Give a finder the path prices took through the day. Give a strategy one or two
 prearranged chances to act on it. A person places each order. Both the RRSP and

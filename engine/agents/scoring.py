@@ -42,14 +42,15 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from .. import intraday
 from ..config import Instance
 from ..ledger import Ledger
 from ..measure import spearman
 from ..outcomes import PERIODS_PER_YEAR
 from ..runner import JobData, Runner, RunnerConfig, RunnerError
 from ..storage import open_storage
-from ..workingcopy import STORE_ROOTS, parse_cap, working_copy
-from . import AgentError
+from ..workingcopy import parse_cap, working_copy
+from . import STORES, AgentError
 from .launcher import SUMMARY_FILE
 from .settings import check_outside, inside
 
@@ -110,8 +111,8 @@ def load_answers(path: str | Path) -> Answers:
     if not isinstance(doc, dict):
         raise AgentError(f"{f} must hold a mapping")
     store = doc.get("store")
-    if store not in STORE_ROOTS:
-        raise AgentError(f"{f}: store must be one of: {', '.join(STORE_ROOTS)}")
+    if store not in STORES:
+        raise AgentError(f"{f}: store must be one of: {', '.join(STORES)}")
     expect_nothing = doc.get("expect_nothing", False)
     if not isinstance(expect_nothing, bool):
         raise AgentError(f"{f}: expect_nothing must be true or false")
@@ -207,11 +208,32 @@ def best_reference(values: np.ndarray, references: list[tuple[str, np.ndarray]])
 
 # ---------- one run ----------
 
+def _intraday_tickers(inst: Instance, record: dict) -> list[str]:
+    """Older runs recorded only the hash of the universe file."""
+    if "tickers" in record:
+        return record["tickers"]
+    expected = record.get("measured_with", {}).get("config_sha256", {}).get("universe")
+    path = inst.config_dir / "universe.yaml"
+    if not expected or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+        raise AgentError("This older intraday run has no saved ticker list. Its original config/universe.yaml "
+                         "is needed to score it.")
+    return inst.all_tickers
+
+
 @contextlib.contextmanager
 def store_data(inst: Instance, record: dict):
     """The data a run saw: the same store with the same cap, as a new working copy that is
     deleted afterwards."""
     store = record["store"]
+    if store == intraday.TRACK:
+        # Rebuild exactly the discovery block recorded at launch, even if the owner
+        # has since moved the block boundaries in data.yaml.
+        first = parse_cap(record["blocks"]["discovery"][0])
+        cap = parse_cap(record["cap"])
+        with working_copy(inst, open_storage(inst), cap, datasets=intraday.DATASETS,
+                          tickers=_intraday_tickers(inst, record), start=first) as wc:
+            yield intraday.job_data(wc.table("bars_5m"), wc.table("splits"), wc.table("dividends"), through=cap)
+        return
     tickers = inst.all_tickers if store == "curated" else None
     with working_copy(inst, open_storage(inst), parse_cap(record["cap"]), store=store, tickers=tickers) as wc:
         yield JobData.from_frames(wc.table("bars_daily"), wc.table("splits"), wc.table("dividends"),
@@ -347,6 +369,8 @@ def _outcome_text(outcome) -> str:
     if not isinstance(outcome, dict):
         return "no outcome"
     pair = f"{outcome.get('symbol')} minus {outcome.get('symbol_b')}" if outcome.get("symbol_b") else str(outcome.get("symbol"))
+    if outcome.get("window") in ("to_close", "overnight"):
+        return f"{outcome.get('kind')} of {pair} {outcome['window'].replace('_', ' ')}"
     return f"{outcome.get('kind')} of {pair} over {outcome.get('horizon')} bars"
 
 
