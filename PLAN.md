@@ -275,6 +275,37 @@ The rule, decided by the owner:
 
 To build: the start-of-measurement in the simulator's accounting and the gates; the declaration of stand-ins beside `SIGNALS`; the developer's reply and role text; a control strategy for the evaluator's set whose signal starts after a fall (expected: no credit for the fall); and the same case tried on a made-up market before real use. The strategy test is unaffected where every piece exists before it starts; where one does not, the same rule applies there.
 
+### After the research review (decided 2026-12-22)
+
+A review of published research on return predictability, on methods of discovery and on research agents was written for the owner (kept outside this repository, with a draft field manual). The owner read it and decided what follows.
+
+**How it is taken.**
+
+- Its advice is the working direction. It is a map of where to dig, not a reason to expect less: most attempts will fail, and the search goes on.
+- **Price action stays a first-class place to look.** The owner's view is that real edges exist on prices alone. The field manual retires named, published patterns whose fading is documented; it never rules out a source of data or a kind of idea.
+- The owner knows a strong edge built on prices alone and keeps it private, as a blind test of the finders: when asked, the owner will say only whether it has been found.
+- The field manual changes only from outside research, never from which of this system's signals were confirmed. Every entry carries its publication year and sample period, so that an idea published before a track's test years can be told from one known with hindsight.
+- No change to an agent's text, assignment or tools reaches a real instance before it has been tried on made-up markets (the bench below).
+
+**Build order.** Each slice is verified on made-up markets before real use.
+
+1. **A strategy's edge is measured from when its pieces exist** (the section above).
+2. **A bench for changes to agents.** One command: made-up markets with several planted effects of different kinds and strengths and one with none, repeated runs on separate ledgers under two set-ups, and a scorecard (tests made, planted effects found and confirmed, signals registered that the market does not contain, cost).
+3. **Series: data beyond bars.** One door for every source: a daily series that can be read and never held, each value stamped with the day it became known. First sources: the Cboe volatility indices, a calendar of scheduled events, and per-fund implied volatility from ORATS (level, term slope, skew); rates and credit afterwards.
+4. **Structure for the finders.** Assignments that name a family of mechanisms, a group of funds and a horizon, and ask what is true there; the field manual's entries read on demand, by family; a budget the finder sees and is expected to use; the idea, its reason and its predicted sign stated before the test runs; a well-documented nothing-found counted as a finished run.
+5. **Breadth.** Outcomes that rank the funds against each other, effects pooled across events, and a wider universe.
+6. **Strength after search.** A count of everything a campaign tried, and a bar that rises with it.
+7. **Forward paper trading**, the only test no model has seen.
+
+**Histories of unequal length.** Options data and other series start later than prices, and some funds were listed part-way through.
+
+- Each series enters with its own first day. Nothing is cut down to the shortest history.
+- A signal is measured on the bars where it has a value, as today, and needs a minimum number of independent windows in the finder's data to be registered.
+- The signal-test block is the same for every signal of a track, so a series is offered on a track only if it covers that block.
+- A strategy is measured from when all its pieces exist, and a confirmed stand-in may cover the earlier bars (realised volatility standing in for implied volatility, for example).
+- A source that starts much later gets its own track with later blocks, as five-minute bars have.
+- Where a publisher computed early values after the fact, the series records the day publication began, and agents are shown it.
+
 ### Before runs with different data caps share a ledger (the slow track)
 
 - A signal's seen-through date is set to the run's cap. It should be the latest of the cap, the publication dates of its sources and the dates of the work it builds on, which needs sources stored with dates and ancestry that crosses runs.
