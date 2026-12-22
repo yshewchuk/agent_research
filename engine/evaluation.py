@@ -47,7 +47,7 @@ from .ingest.market_days import MANIFEST_KEY as MARKET_DAYS_KEY
 from .ledger import Ledger, LedgerError
 from .lookahead import same_values
 from .runner import JobData, Runner, runner_for
-from .runs import measured_with, store_cap
+from .runs import matches_calendar, measured_with, store_cap
 from .sim.declared import DeclarationError, read_declarations
 from .sim.decisions import close_source
 from .sim.sandboxed import sandbox_factory
@@ -155,7 +155,8 @@ def holdout_span(inst: Instance, storage: Storage, store: str, seen_through, las
     the last day, which is `last_setting` or else the store's last day. Read from the store's
     calendar, never from its prices: day numbers for a disguised or noise store (one per
     trading day), the market-days calendar of the raw zone for the real store. The calendar must
-    match the development bars exactly, or the count is not trusted."""
+    match the development bars exactly over the span it covers (engine.runs.matches_calendar), or
+    the count is not trusted."""
     keys = dev_market.keys
     if store == "curated":
         seen = parse_date(seen_through)
@@ -177,7 +178,7 @@ def holdout_span(inst: Instance, storage: Storage, store: str, seen_through, las
         days = json.loads(storage.get(MARKET_DAYS_KEY)).get("days", {})
         calendar = sorted(date.fromisoformat(d) for d, v in days.items() if (v or {}).get("status") == "ok")
         dev_days = [date(1970, 1, 1) + timedelta(days=int(k)) for k in keys]
-        if [d for d in calendar if dev_days[0] <= d <= seen] != dev_days:
+        if not matches_calendar(calendar, dev_days, seen):
             raise EvaluationError("the market-days calendar does not match the development bars day for day, so it "
                                   "cannot be trusted to count the holdout; complete the market-days download")
         if not calendar or calendar[-1] < last:

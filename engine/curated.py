@@ -19,6 +19,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from .ingest import yahoo
 from .ingest.funds import MANIFEST_KEY as FUNDS_MANIFEST
 from .ingest.market_days import MANIFEST_KEY as MARKET_MANIFEST
 from .storage import Storage
@@ -27,6 +28,7 @@ from .util import pretty_json, sha256_hex
 CURATED_ROOT = "curated"
 BUILD_VERSION = "1"
 SOURCE = "massive"
+FUNDS_SOURCES = ("massive", "yahoo")
 
 BAR_FIELDS = [("open", "o"), ("high", "h"), ("low", "l"), ("close", "c"), ("volume", "v"), ("vwap", "vw"), ("trades", "n")]
 
@@ -114,7 +116,10 @@ def write_dataset(
     source: str = SOURCE,
     key_tag: str = "",
 ) -> int:
-    """Replace every partition of a dataset. Returns the number of files written."""
+    """Replace every partition of a dataset. Returns the number of files written.
+
+    A dataset with no rows has no files to carry its inputs' fingerprint, so the fingerprint is
+    kept in the index under "empty", and the next build with the same inputs can leave it alone."""
     schema = schema_for(dataset, day_numbers)
     df = df.sort_values(SORT_KEYS[dataset], kind="mergesort").reset_index(drop=True)
     # drop the dataset's old entries and files
@@ -137,6 +142,12 @@ def write_dataset(
     for e in old:
         if e["key"] not in written and storage.exists(e["key"]):
             storage.delete(e["key"])
+    empty = index.pop("empty", {})
+    empty.pop(dataset, None)
+    if not written:
+        empty[dataset] = inputs_sha256
+    if empty:
+        index["empty"] = dict(sorted(empty.items()))
     return len(written)
 
 
@@ -195,9 +206,13 @@ def _fingerprint(parts: list[str]) -> str:
     return sha256_hex("\n".join(sorted(parts)).encode())
 
 
-def build_curated(storage: Storage, full: bool = False, root: str = CURATED_ROOT) -> dict:
+def build_curated(storage: Storage, full: bool = False, root: str = CURATED_ROOT,
+                  funds_source: str = "massive") -> dict:
     """Build every curated dataset from the raw zone. Datasets and months whose raw inputs
-    are unchanged since the last build are left as they are, unless full=True."""
+    are unchanged since the last build are left as they are, unless full=True.
+
+    funds_source: where the fund datasets (bars_daily, splits, dividends) come from, "massive"
+    or "yahoo" (`funds_source` in config/data.yaml). Whole-market days always come from Massive."""
     index = load_index(storage, root)
     if index.get("build_version") != BUILD_VERSION and index["files"]:
         full = True  # the transformation changed since these files were written
@@ -205,32 +220,19 @@ def build_curated(storage: Storage, full: bool = False, root: str = CURATED_ROOT
     report: dict[str, int] = {}
 
     def current(dataset: str) -> dict[str, str]:
-        return {e["partition"]: e["inputs_sha256"] for e in index["files"] if e["dataset"] == dataset}
+        """The inputs' fingerprint by partition; for a dataset built empty, the one it was built from."""
+        found = {e["partition"]: e["inputs_sha256"] for e in index["files"] if e["dataset"] == dataset}
+        if not found and dataset in index.get("empty", {}):
+            found = {"": index["empty"][dataset]}
+        return found
 
-    # --- fund datasets ---
-    fmk = FUNDS_MANIFEST
-    funds = json.loads(storage.get(fmk)) if storage.exists(fmk) else {"bars": {}, "splits": {}, "dividends": {}}
-
-    bar_files = [(t, f) for t, v in sorted(funds["bars"].items()) for f in v["files"]]
-    fp = _fingerprint([f"{f['key']}:{f['sha256']}" for _, f in bar_files])
-    if full or set(current("bars_daily").values()) != {fp} or not bar_files:
-        frames = []
-        for t, f in bar_files:
-            rows = [r for p in _load_raw(storage, f["key"])["pages"] for r in (p.get("results") or [])]
-            frames.append(bars_frame(rows, None, ticker=t))
-        df = _concat(frames, "bars_daily")
-        report["bars_daily"] = write_dataset(storage, index, root, "bars_daily", df, year_partition, fp)
-
-    for kind in ("splits", "dividends"):
-        latest = [(t, v["files"][-1]) for t, v in sorted(funds[kind].items()) if v["files"]]
-        fp = _fingerprint([f"{f['key']}:{f['sha256']}" for _, f in latest])
-        if not (full or set(current(kind).values()) != {fp} or not latest):
-            continue
-        rows = []
-        for t, f in latest:
-            for p in _load_raw(storage, f["key"])["pages"]:
-                rows.extend(p.get("results") or [])
-        report[kind] = write_dataset(storage, index, root, kind, _reference_frame(kind, rows), year_partition, fp)
+    # --- fund datasets, from the chosen source ---
+    if funds_source == "massive":
+        _build_massive_funds(storage, index, root, full, current, report)
+    elif funds_source == yahoo.SOURCE:
+        _build_yahoo_funds(storage, index, root, full, current, report)
+    else:
+        raise ValueError(f"unknown funds source {funds_source!r}: use one of {', '.join(FUNDS_SOURCES)}")
 
     # --- whole-market days, month by month ---
     mmk = MARKET_MANIFEST
@@ -266,6 +268,54 @@ def build_curated(storage: Storage, full: bool = False, root: str = CURATED_ROOT
 
     save_index(storage, index, root)
     return report
+
+
+def _build_massive_funds(storage: Storage, index: dict, root: str, full: bool, current, report: dict) -> None:
+    fmk = FUNDS_MANIFEST
+    funds = json.loads(storage.get(fmk)) if storage.exists(fmk) else {"bars": {}, "splits": {}, "dividends": {}}
+
+    bar_files = [(t, f) for t, v in sorted(funds["bars"].items()) for f in v["files"]]
+    fp = _fingerprint([f"{f['key']}:{f['sha256']}" for _, f in bar_files])
+    if full or set(current("bars_daily").values()) != {fp} or not bar_files:
+        frames = []
+        for t, f in bar_files:
+            rows = [r for p in _load_raw(storage, f["key"])["pages"] for r in (p.get("results") or [])]
+            frames.append(bars_frame(rows, None, ticker=t))
+        df = _concat(frames, "bars_daily")
+        report["bars_daily"] = write_dataset(storage, index, root, "bars_daily", df, year_partition, fp)
+
+    for kind in ("splits", "dividends"):
+        latest = [(t, v["files"][-1]) for t, v in sorted(funds[kind].items()) if v["files"]]
+        fp = _fingerprint([f"{f['key']}:{f['sha256']}" for _, f in latest])
+        if not (full or set(current(kind).values()) != {fp} or not latest):
+            continue
+        rows = []
+        for t, f in latest:
+            for p in _load_raw(storage, f["key"])["pages"]:
+                rows.extend(p.get("results") or [])
+        report[kind] = write_dataset(storage, index, root, kind, _reference_frame(kind, rows), year_partition, fp)
+
+
+def _build_yahoo_funds(storage: Storage, index: dict, root: str, full: bool, current, report: dict) -> None:
+    """Each fund's latest Yahoo download holds its whole history, splits and dividends: bars up
+    to the file's `to` day, prices put back as traded (see engine.ingest.yahoo)."""
+    mk = yahoo.MANIFEST_KEY
+    manifest = json.loads(storage.get(mk)) if storage.exists(mk) else {"funds": {}}
+    latest = yahoo.latest_files(manifest)
+    fp = _fingerprint([f"{yahoo.SOURCE}:{f['key']}:{f['sha256']}:{f['to']}" for _, f in latest])
+    stale = [ds for ds in ("bars_daily", "splits", "dividends") if set(current(ds).values()) != {fp}]
+    if not (full or stale or not latest):
+        return
+    parts: dict[str, list[pd.DataFrame]] = {"bars_daily": [], "splits": [], "dividends": []}
+    for t, f in latest:
+        bars, splits, dividends = yahoo.chart_frames(yahoo.raw_document(storage, f["key"]), t,
+                                                     through=date.fromisoformat(f["to"]))
+        parts["bars_daily"].append(bars)
+        parts["splits"].append(splits)
+        parts["dividends"].append(dividends)
+    for ds, frames in parts.items():
+        report[ds] = write_dataset(storage, index, root, ds, _concat(frames, ds), year_partition, fp,
+                                   source=yahoo.SOURCE)
 
 
 def _reference_frame(kind: str, rows: list[dict]) -> pd.DataFrame:

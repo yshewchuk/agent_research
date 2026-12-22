@@ -1,10 +1,19 @@
 # Data settings.
-history_start: "2016-12-22"   # first date the Massive plan returns
+# Where the funds' daily bars, splits and dividends come from (`research ingest funds`):
+#   massive  the default; your Massive plan's window (ten years on the plan this was written for)
+#   yahoo    Yahoo Finance's chart data, back to each fund's launch (unofficial; personal research only)
+# Whole-market days (`research ingest market-days`) always come from Massive.
+funds_source: massive
+history_start: "2016-12-22"   # first fund bar to download; may be earlier with funds_source: yahoo, e.g. "1993-01-01"
+market_days_start: "2016-12-22"  # first date the Massive plan returns: market-days start at the later of this and history_start
 cap_date: "2024-12-31"        # development data ends here; later data is the holdout
 cache_limit_mb: 2048          # size limit for <instance>/cache
 massive:
   base_url: "https://api.massive.com"
   max_concurrent_requests: 5
+yahoo:
+  base_url: "https://query2.finance.yahoo.com"
+  min_seconds_between_requests: 1.0   # one request per fund, one at a time; at least 0.5
 quality:
   jump_threshold: 0.25        # flag day-to-day close changes beyond this fraction with no split
   max_listed_items: 25        # items shown per check in the report
