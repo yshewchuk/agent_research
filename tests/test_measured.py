@@ -1,7 +1,7 @@
 """A strategy is measured from when its pieces exist (engine/sim/measured.py).
 
 The first measured bar is the first by which every signal the strategy reads, or the signal's
-stand-in, has had a value and every fund it holds has had a price. These tests work the rule out
+stand-in, has had a value and every fund it may hold has had a price. These tests work the rule out
 by hand on small made-up markets, and run trusted strategy text in this process, so they need no
 sandbox. The same rule through the developer's tools and the evaluation is in
 tests/test_measured_tools.py.
@@ -12,14 +12,15 @@ import numpy as np
 import pytest
 
 from engine.gates import Subject, cut_inputs, development_edge, evaluate, in_process_factory, resolve_settings
-from engine.gates.core import _holdout, _Run
+from engine.gates.core import _holdout, _measured_from, _Run
 from engine.sim.accounting import build_inputs, simulate
 from engine.sim.benchmarks import benchmark_report, compare_with_benchmarks
 from engine.sim.constraints import check_constraints
 from engine.sim.decisions import InProcessSource, trusted_factory
 from engine.sim.declared import DeclarationError, read_declarations, read_stand_ins
-from engine.sim.measured import (described, first_measured_bar, first_prices, first_value, funds_held, held_from,
-                                 measured_run, signal_starts, signals_from, without_value)
+from engine.sim.measured import (described, first_value, fund_starts, funds_from, may_hold, measured_start,
+                                 signal_starts, signals_from, without_value)
+from engine.sim.stats import stats
 from engine.sim.walkforward import nearby_parameters, walk_forward
 from tests.synth import bars_frame, random_walk
 
@@ -224,92 +225,77 @@ def late_fund_market(n=30, listed=8, seed=4):
     return build_inputs(bars[(bars.ticker == "A") | (bars.date >= days[listed])].reset_index(drop=True))
 
 
-def _runs(inputs, text, counted=None):
-    def run(start):
-        if counted is not None:
-            counted.append(start)
-        return simulate(inputs, InProcessSource(inputs.market, text), starting_cash=10_000, start=start)
-    return run
+def test_a_strategy_is_measured_from_the_first_price_of_every_fund_it_may_hold():
+    m = late_fund_market().market
+    late = {"late": np.array([NAN] * 11 + [1.0] * 19)}
+    assert fund_starts(m, ["A", "B"]) == {"A": 0, "B": 8}
+    # the funds rule narrows the tradeable funds; without it a strategy may hold any of them
+    assert may_hold(["A", "B"], frozenset({"A", "R"})) == ["A"] and may_hold(["A", "B"], None) == ["A", "B"]
+    assert funds_from(m, ["A"]) == 0 and funds_from(m, ["A", "B"]) == 8 and funds_from(m, []) == 0
+    # the signals' bar and the funds' bar together: the later of the two, and what set it
+    assert measured_start(m, {}, {}, ["A", "B"]) == 8 and measured_start(m, late, {}, ["A", "B"]) == 11
+    assert described(m, 8, {}, {}, ["A", "B"]) == {"day": m.label(8), "bar": 8, "bars": 22, "last_to_start": ["B"]}
+    assert described(m, 11, late, {}, ["A", "B"])["last_to_start"] == ["late"]
+    assert described(m, 0, {}, {}, ["A"]) == {"day": m.label(0), "bar": 0, "bars": 30, "last_to_start": []}
+    assert measured_start(m, {"never": np.full(30, NAN)}, {}, ["A"]) is None
 
 
-def test_a_strategy_is_measured_from_the_first_price_of_every_fund_it_holds():
+def test_a_fund_with_no_price_on_the_data_is_left_out_and_with_none_priced_no_bar_qualifies():
+    full = late_fund_market()
+    early = cut_inputs(full, 8).market                  # these bars end before B is listed
+    assert fund_starts(early, ["A", "B"]) == {"A": 0}
+    assert funds_from(early, ["A", "B"]) == 0 and funds_from(early, ["B"]) is None
+    assert measured_start(early, {}, {}, ["B"]) is None
+    with pytest.raises(ValueError, match="none of the funds"):
+        _evaluated(HOLD_B, cut_inputs(full, 8), allowed_funds=frozenset({"B"}))
+
+
+def _evaluated(text, inputs, **subject):
+    return evaluate(Subject(in_process_factory(text), {"weight": 0.5}, **subject), inputs, release_holdout=None,
+                    settings=FAST, constraints=CONSTRAINTS, starting_cash=10_000, holdout_bars=2)
+
+
+def test_the_gates_start_at_the_first_price_of_every_fund_the_strategy_may_hold():
     inputs = late_fund_market()
-    m = inputs.market
-    assert first_prices(m, ["A", "B"]) == {"A": 0, "B": 8}
-    starts = []
-    run = measured_run(m, _runs(inputs, HOLD_B, starts))
-    # from bar 0 it asks for B on every bar and gets it only once B has a price, so it is run again from there
-    assert starts == [0, 8] and run.start == 8 and funds_held(run) == ["B"] and held_from(run, m) == 8
-    assert run.fills[0].bar == 9 and len(run.equity) == 22
-    assert first_measured_bar(inputs, _runs(inputs, HOLD_B)) == 8
-    # a fund it may hold and never does costs it no bars
-    starts = []
-    assert first_measured_bar(inputs, _runs(inputs, HOLD_A, starts)) == 0 and starts == [0]
-    # the signals' bar is the floor: a strategy that holds only A is measured from there
-    assert measured_run(m, _runs(inputs, HOLD_A), floor=3).start == 3
-    assert measured_run(m, _runs(inputs, HOLD_B), floor=12).start == 12
-    # holding A first and B when it is listed: every fund it holds has a price from bar 8 on
-    assert measured_run(m, _runs(inputs, B_WHEN_LISTED)).start == 8
-    assert described(m, run) == {"day": m.label(8), "bar": 8, "bars": 22, "last_to_start": ["B"]}
-    early = measured_run(m, _runs(inputs, HOLD_A))
-    assert described(m, early) == {"day": m.label(0), "bar": 0, "bars": 30, "last_to_start": []}
-    signal = {"sig-0001": np.array([NAN] * 3 + [1.0] * 27)}
-    late = measured_run(m, _runs(inputs, HOLD_A), floor=3)
-    assert described(m, late, signal, {})["last_to_start"] == ["sig-0001"]
-
-
-def test_when_every_fund_has_a_price_from_the_start_nothing_runs_to_find_the_bar():
-    inputs = build_inputs(bars_frame({"A": random_walk(20, 1), "B": random_walk(20, 2)}))
-
-    def never(start):
-        raise AssertionError("the strategy was run to find its first measured bar")
-
-    assert first_measured_bar(inputs, never) == 0 and first_measured_bar(inputs, never, floor=7) == 7
-    # and when the only late fund is priced by the signals' bar
-    assert first_measured_bar(late_fund_market(), never, floor=8) == 8
-
-
-def test_the_gates_start_at_the_first_price_of_a_fund_the_strategy_holds():
-    inputs = late_fund_market()
-    for text, expected in ((HOLD_B, 8), (HOLD_A, 0), (B_WHEN_LISTED, 8)):
-        found = evaluate(Subject(in_process_factory(text), {"weight": 0.5}), inputs, release_holdout=None,
-                         settings=FAST, constraints=CONSTRAINTS, starting_cash=10_000, holdout_bars=2)
+    for text, allowed, signals, expected in (
+        (HOLD_B, {"B"}, 0, 8), (HOLD_A, {"A"}, 0, 0),
+        (HOLD_A, {"A", "B"}, 0, 8),                     # it may hold B, whether or not it does
+        (HOLD_A, None, 0, 8),                           # no rule on the funds: any tradeable one
+        (HOLD_B, {"B"}, 11, 11), (HOLD_A, {"A"}, 3, 3),
+    ):
+        allowed = None if allowed is None else frozenset(allowed)
+        found = _evaluated(text, inputs, allowed_funds=allowed, signals_from=signals)
         assert found.measured_from == expected and found.gates[1]["numbers"]["bars"] == 30 - expected
-    # the signals' bar and the funds' bar together: the later of the two
-    late = evaluate(Subject(in_process_factory(HOLD_B), {"weight": 0.5}, signals_from=11), inputs,
-                    release_holdout=None, settings=FAST, constraints=CONSTRAINTS, starting_cash=10_000, holdout_bars=2)
-    assert late.measured_from == 11
-    # a strategy that fails while the bar is being found is reported by the first gate, as before
-    broken = 'PARAMS = {}\n\ndef decide(data, state, params):\n    return {"A": -1}\n'
-    failed = evaluate(Subject(in_process_factory(broken), {}), inputs, release_holdout=None, settings=FAST,
-                      constraints=CONSTRAINTS, starting_cash=10_000, holdout_bars=2)
-    assert failed.failure == {"gate": "account_fit", "checks": ["account_rules"]} and failed.measured_from == 0
-    assert failed.gates[0]["checks"][0]["numbers"]["breach"] == "long_only"
 
 
-def test_the_holdout_run_starts_later_when_it_holds_a_fund_first_priced_inside_the_holdout():
+@pytest.mark.parametrize("bars", [1, 2, 5])
+def test_a_period_too_short_to_measure_is_rejected_by_the_gates_as_they_are(bars):
+    inputs = late_fund_market()
+    found = _evaluated(HOLD_A, inputs, allowed_funds=frozenset({"A"}), signals_from=30 - bars)
+    assert found.measured_from == 30 - bars and found.verdict == "rejected" and not found.holdout_released
+    assert found.gates[1]["numbers"]["edge"]["t"] is None
+
+
+def test_the_holdout_run_starts_later_when_a_fund_it_may_hold_is_first_priced_inside_the_holdout():
     full = late_fund_market(n=40, listed=27)
     cap = 24
-    development = cut_inputs(full, cap)
-    settings = resolve_settings(FAST)
-    make = in_process_factory(B_WHEN_LISTED)
+    development, settings = cut_inputs(full, cap), resolve_settings(FAST)
 
-    def run_of(text):
-        r = _Run(Subject(in_process_factory(text), {"weight": 0.5}), development, settings, CONSTRAINTS, 10_000, "A", 20)
-        base = r.run()
-        dev = development_edge(base, development, starting_cash=10_000, settings=settings)
+    def holdout_numbers(text, allowed):
+        r = _Run(Subject(in_process_factory(text), {"weight": 0.5}, allowed_funds=frozenset(allowed)), development,
+                 settings, CONSTRAINTS, 10_000, "A", 20)
+        r.start = _measured_from(r)
+        assert r.start == 0                             # B has no price in development, so A alone sets it
+        dev = development_edge(r.run(), development, starting_cash=10_000, settings=settings)
         r.weights, r.block = dev.weights, dev.block
-        return r
+        return _holdout(r, full)["numbers"]
 
-    # in development the strategy holds A alone, from bar 0; inside the holdout B is listed at
-    # bar 27 and it holds B from then on, so its holdout is measured from bar 27, not from bar 24
-    assert funds_held(run_of(B_WHEN_LISTED).run()) == ["A"]
-    gate = _holdout(run_of(B_WHEN_LISTED), full)
-    assert gate["numbers"]["first_bar"] == 27 and gate["numbers"]["bars"] == 13
+    # B is listed at bar 27, inside the holdout: a strategy that may hold it is measured from there
+    late = holdout_numbers(B_WHEN_LISTED, {"A", "B"})
+    assert late["first_bar"] == 27 and late["bars"] == 13
     # every piece exists before the holdout starts: unaffected, from the holdout's first bar
-    gate = _holdout(run_of(HOLD_A), full)
-    assert gate["numbers"]["first_bar"] == cap and gate["numbers"]["bars"] == 16
-    assert make is not None
+    early = holdout_numbers(HOLD_A, {"A"})
+    assert early["first_bar"] == cap and early["bars"] == 16
 
 
 # ---------- the other simulations start there too ----------
@@ -363,7 +349,6 @@ def test_the_walk_forward_windows_and_the_nearby_values_are_counted_from_the_fir
     for block in result.blocks:
         sharpe = [simulate(inputs, make({"choice": c, "weight": 0.5}), starting_cash=10_000, start=9,
                            stop=block.train_stop) for c in (0, 1)]
-        from engine.sim.stats import stats
         best = max((0, 1), key=lambda c: stats(sharpe[c])["sharpe"])
         assert block.params["choice"] == best and block.train_sharpe == stats(sharpe[best])["sharpe"]
     from_zero = walk_forward(inputs, make, declared, starting_cash=10_000, train_bars=10, test_bars=8, gap=2,

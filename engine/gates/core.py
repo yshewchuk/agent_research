@@ -6,10 +6,10 @@ strategy's family (the strategies sharing a signal with it) has tests left.
 
 Every simulation of gates 1 to 5, the strategy's and each benchmark's, starts from cash on the
 strategy's first measured bar (engine/sim/measured.py): the first bar by which every signal it
-reads, or the signal's stand-in, has had a value and every fund it holds has had a price. It is
+reads, or the signal's stand-in, has had a value and every fund it may hold has had a price. It is
 worked out once, before gate 1, and kept as `Evaluation.measured_from`. The holdout run starts
-on the holdout's first bar, or later by the same rule when it holds a fund first priced inside
-the holdout; the holdout gate reports it as `first_bar`.
+on the holdout's first bar, or later by the same rule when a fund it may hold is first priced
+inside the holdout; the holdout gate reports it as `first_bar`.
 """
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ from engine.sim.constraints import check_constraints
 from engine.sim.decisions import DecisionSource, InProcessSource, Params
 from engine.sim.declared import undeclared_numbers
 from engine.sim.funds import FundRecord
-from engine.sim.measured import first_measured_bar, measured_run
+from engine.sim.measured import funds_from, may_hold
 from engine.sim.stats import stats
 from .edge import Edge, average_weights, daily_returns, edge_of, fair_benchmark, resampled_outcomes
 from .outlook import development_edge, evidence, family_tests, holdout_bar, screen
@@ -273,19 +273,21 @@ def _nearby_edge(r: _Run, params: Params) -> tuple[Edge | None, dict, bool]:
     return edge, edge.numbers(), True
 
 
+def _funds_from(r: _Run, inputs: Inputs) -> int:
+    """The first bar of `inputs` by which every fund the strategy may hold has had a price."""
+    bar = funds_from(inputs.market, may_hold(inputs.tradeable, r.subject.allowed_funds))
+    if bar is None:
+        raise ValueError("none of the funds the strategy may hold has a price on these inputs")
+    return bar
+
+
 def _measured_from(r: _Run) -> int:
     """The first measured bar of the development inputs: the bar the subject's signals allow,
-    or a later one when the strategy holds a fund first priced after it. The strategy is run to
-    find the funds it holds only when some fund is first priced after the signals' bar. A run
-    that fails leaves the signals' bar; the gate that runs the strategy next reports the failure."""
-    floor = int(r.subject.signals_from)
-    if not 0 <= floor < len(r.development.market):
+    or a later one when a fund it may hold is first priced after that."""
+    signals = int(r.subject.signals_from)
+    if not 0 <= signals < len(r.development.market):
         raise ValueError("the subject's signals_from must be a bar of the development inputs")
-    try:
-        return first_measured_bar(r.development, lambda start: r.run(start=start, max_orders_per_week=r.limit),
-                                  floor)
-    except Exception:  # noqa: BLE001 - reported by the gate that runs the strategy next
-        return floor
+    return max(signals, _funds_from(r, r.development))
 
 
 def _account_fit(r: _Run) -> dict:
@@ -474,15 +476,15 @@ def _evidence(r: _Run, holdout_bars: int) -> dict:
 def _holdout(r: _Run, full: Inputs) -> dict:
     cap = len(r.development.market)
     bar, k = _holdout_bar(r)
+    # From the holdout's first bar: every signal had a value by then, or gates 1 to 5 had no bar to
+    # measure from. From a later bar when a fund it may hold is first priced inside the holdout.
+    start = max(cap, _funds_from(r, full))
     try:
-        # From the holdout's first bar: every signal had a value by then, or gates 1 to 5 had no
-        # bar to measure. From a later bar when the run holds a fund first priced inside the holdout.
-        run = measured_run(full.market, lambda start: r.run(inputs=full, start=start, max_orders_per_week=r.limit),
-                           cap)
+        run = r.run(inputs=full, start=start, max_orders_per_week=r.limit)
     except Exception as exc:
         return _gate("holdout", [_check("account_rules", False, "the holdout run completes within the account "
                                         "rules", **_error(exc))])
-    mix = fair_benchmark(full, r.weights, starting_cash=r.starting_cash, start=run.start,
+    mix = fair_benchmark(full, r.weights, starting_cash=r.starting_cash, start=start,
                          every=r.settings["edge"]["fixed_mix_every_bars"])
     edge = edge_of(run, mix, r.block, r.settings["bars_per_year"])
     t = edge.t
@@ -491,7 +493,7 @@ def _holdout(r: _Run, full: Inputs) -> dict:
                                     f"holdout edge t-statistic at least z(1 - "
                                     f"{r.settings['evidence']['alpha_holdout']:g} / {k})",
                                     bar=bar, fair_benchmark_weights=r.weights, **edge.numbers())],
-                 first_bar=run.start, bars=len(run.equity), orders=summary["orders"],
+                 first_bar=start, bars=len(run.equity), orders=summary["orders"],
                  total_return=summary["total_return"], max_drawdown=summary["max_drawdown"])
 
 
@@ -515,7 +517,7 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
 
     Every simulation of gates 1 to 5 starts from cash on the strategy's first measured bar
     (engine/sim/measured.py), worked out here once from `subject.signals_from` and the funds
-    the strategy holds, and returned as `Evaluation.measured_from`.
+    the strategy may hold, and returned as `Evaluation.measured_from`.
     """
     s = resolve_settings(settings)
     if type(holdout_bars) is not int or holdout_bars < 2:

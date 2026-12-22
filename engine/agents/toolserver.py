@@ -288,8 +288,8 @@ _STRATEGY_NOTE = (
 
 _MEASURED = (
     "A strategy is measured from the first day on which every signal it reads, or the signal's stand-in, has a "
-    "value and every fund it holds has a price. The reply gives that day as `measured_from`; every result starts "
-    "there from cash, and the evaluator measures from the same day. A strategy with no such day is refused with "
+    "value and every fund it may hold has a price, held or not. The reply gives that day as `measured_from`, with "
+    "what set it in `last_to_start`; every result starts there from cash, and the evaluator measures from the same day. A strategy with no such day is refused with "
     "check `measured_period` before its code runs.")
 
 _BUILDS_ON = (

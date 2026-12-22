@@ -49,7 +49,7 @@ def decide(data, state, params):
 
 An empty dict sells everything; `None` changes nothing.
 
-A strategy is measured from the first day on which every signal it reads has a value and every fund it holds has a price. Nothing before that day counts, for the strategy or for the benchmarks beside it, and the backtest reply gives the day as `measured_from`. If a signal starts late and another confirmed signal can do its work until then, name that one as its stand-in beside `SIGNALS`, with both listed there, as in `STAND_INS = {"sig-0002": "sig-0001"}`, and read the stand-in only while the first has no value; the measurement then starts where each signal or its stand-in has one. A period too short to measure fails as too little evidence, like any other.
+A strategy is measured from the first day on which every signal it reads has a value and every fund it may hold (the funds its signals name and their inverse funds, whether or not it buys them) has a price. Nothing before that day counts, for the strategy or for the benchmarks beside it, and the backtest reply gives the day as `measured_from`. If a signal starts late and another confirmed signal can do its work until then, name that one as its stand-in beside `SIGNALS`, with both listed there, as in `STAND_INS = {"sig-0002": "sig-0001"}`, and read the stand-in only while the first has no value; the measurement then starts where each signal or its stand-in has one. A period too short to measure fails as too little evidence, like any other.
 
 ## How you will be judged
 

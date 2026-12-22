@@ -114,12 +114,11 @@ def walk_forward(inputs: Inputs, make_source: SourceFactory, declared: Params, *
         raise ValueError("need 0 <= gap < train_bars < bars from the start and positive test_bars")
     points = _points(declared, grid)
     run = _runner(inputs, make_source, starting_cash, max_orders_per_week)
-    first = start
 
     def sharpe(point, train_stop):
-        return stats(run(point, first, train_stop))["sharpe"]
+        return stats(run(point, start, train_stop))["sharpe"]
 
-    windows = [(start, min(start + test_bars, n), start - gap) for start in range(first + train_bars, n, test_bars)]
+    windows = [(test, min(test + test_bars, n), test - gap) for test in range(start + train_bars, n, test_bars)]
     tried = 0
     with _Pool(parallel) as pool:
         training = [[pool.submit(sharpe, point, train_stop) for point in points] for _, _, train_stop in windows]
@@ -139,8 +138,8 @@ def walk_forward(inputs: Inputs, make_source: SourceFactory, declared: Params, *
 
     blocks, frames = [], []
     capital = starting_cash
-    for (start, stop, train_stop), (chosen, best), test in zip(windows, choices, runs):
-        blocks.append(Block(start, stop, train_stop, chosen.copy(), best, test))
+    for (first, stop, train_stop), (chosen, best), test in zip(windows, choices, runs):
+        blocks.append(Block(first, stop, train_stop, chosen.copy(), best, test))
         frame = performance_frame(test)
         # The block traded whole shares from starting_cash. Rescale money only
         # for the chained report, leaving the actual fills in the block intact.

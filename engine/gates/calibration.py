@@ -21,6 +21,7 @@ import yaml
 
 from engine.instance import TEMPLATES
 from engine.sim.accounting import Inputs, simulate
+from engine.sim.measured import funds_from
 from .core import GATES, NOT_RELEASED, PASSED, Subject, cut_inputs, evaluate, z_upper
 from .edge import (Edge, average_weights, block_length, edge_of, evidence_share, fair_benchmark, holding_period,
                    length_needed)
@@ -201,12 +202,19 @@ def factory(ctx: Context, build: Callable[[dict], np.ndarray]):
     return make
 
 
+def _first_bar(inputs: Inputs) -> int:
+    """The first bar from which the gates measure a calibration strategy: it may hold every
+    tradeable fund, so the first bar by which each has had a price (engine/sim/measured.py)."""
+    return funds_from(inputs.market, inputs.tradeable) or 0
+
+
 def _dev_t(development: Inputs, source, settings, starting_cash) -> float:
     """The development edge t-statistic, as gate 4 measures it, for choosing among variants."""
-    run = simulate(development, source, starting_cash=starting_cash)
+    start = _first_bar(development)
+    run = simulate(development, source, starting_cash=starting_cash, start=start)
     holding = holding_period(run, settings["edge"]["holding_period_bars"])
     block = block_length(holding, settings["edge"]["min_block_bars"])
-    mix = fair_benchmark(development, average_weights(run), starting_cash=starting_cash,
+    mix = fair_benchmark(development, average_weights(run), starting_cash=starting_cash, start=start,
                          every=settings["edge"]["fixed_mix_every_bars"])
     t = edge_of(run, mix, block, settings["bars_per_year"]).t
     return -math.inf if t is None else t
@@ -351,8 +359,10 @@ def _summary(evaluation, kind: str, **extra) -> dict:
 
 def _holdout_t(subject: Subject, full: Inputs, cap: int, weights: dict, block: int, settings, cash) -> float | None:
     """For calibration only: the holdout edge t of a strategy, whatever the gates decided."""
-    run = simulate(full, subject.make_source(dict(subject.declared), full.market), starting_cash=cash, start=cap)
-    mix = fair_benchmark(full, weights, starting_cash=cash, start=cap, every=settings["edge"]["fixed_mix_every_bars"])
+    start = max(cap, _first_bar(full))
+    run = simulate(full, subject.make_source(dict(subject.declared), full.market), starting_cash=cash, start=start)
+    mix = fair_benchmark(full, weights, starting_cash=cash, start=start,
+                         every=settings["edge"]["fixed_mix_every_bars"])
     return edge_of(run, mix, block, settings["bars_per_year"]).t
 
 

@@ -34,8 +34,8 @@ failure category `fund_outside_signals`.
 
 A strategy is measured from its first measured bar (engine/sim/measured.py): the first bar by
 which every signal it reads, or the signal's stand-in (`STAND_INS` in its code), has had a
-value and every fund it holds has had a price. The signals' part is worked out here, from the
-signals as recomputed on the development bars; the gates add the funds' part and start every
+value and every fund it may hold has had a price. The signals' part is worked out here, from
+the signals as recomputed on the development bars; the gates add the funds' part and start every
 simulation, and every benchmark, on that bar. The record keeps it as `measured_from` (day and
 bar), and the holdout's own first bar under `holdout`. A strategy with a signal that never has
 a value on the development bars, and no stand-in that does, has no bar to be measured from: it
@@ -69,7 +69,7 @@ from .runs import matches_calendar, measured_with, store_cap
 from .sim.declared import DeclarationError, read_declarations, read_stand_ins
 from .sim.decisions import close_source
 from .sim.funds import OUTSIDE_FUNDS, allowed_funds, inverse_in_store
-from .sim.measured import NO_MEASURED_BAR, signals_from, without_value
+from .sim.measured import NO_MEASURED_BAR, described, may_hold, measured_start, signals_from, without_value
 from .sim.sandboxed import sandbox_factory
 from .simconfig import simulator_settings
 from .storage import Storage, open_storage
@@ -533,16 +533,21 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     except ValueError as e:
         raise EvaluationError(f"{e}; the strategy cannot be run on its development data") from None
     stand_ins = read_stand_ins(code)
-    floor = signals_from(dev_signals, stand_ins)
-    if floor is None:
+    allowed = None
+    if research["strategy_funds_from_signals"]:
+        inverse = inverse_in_store(sim.get("inverse_of") or {}, names_in_store(inst, store, dev.market.symbols))
+        allowed = allowed_funds([ledger.read_signal(sid) for sid in spec["signals"]], inverse)
+    funds = may_hold(development.tradeable, allowed)
+    if measured_start(development.market, dev_signals, stand_ins, funds) is None:
         # no bar on which every signal, or its stand-in, has a value: nothing can be measured
+        missing = without_value(dev_signals, stand_ins)
         _remove_jobs(runner, tag)
         record = {
             "strategy_id": strategy_id, "checksum": checksum, "title": spec["title"], "store": store,
             "seen_through": seen_through, "signals": spec["signals"], "stand_ins": stand_ins, "started": started,
             "finished": _now(), "verdict": "rejected", "failure_category": NO_MEASURED_BAR,
-            "failure": {"gate": "measured_period", "checks": ["every_signal_has_a_value"]},
-            "without_value": without_value(dev_signals, stand_ins), "measured_from": None,
+            "failure": {"gate": "measured_period", "checks": ["signals_have_values" if missing else "funds_have_prices"]},
+            "without_value": missing or funds, "measured_from": None,
             "holdout_requested": False, "holdout_released": False, "release": None, "report": {"gates": []},
             "measured_with": frozen,
         }
@@ -564,12 +569,9 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     if all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in (total_return, cash)):
         final_equity = float(cash) * (1 + float(total_return))
     reported = {"total_return": total_return, "orders": full_period.get("orders"), "final_equity": final_equity}
-    allowed = None
-    if research["strategy_funds_from_signals"]:
-        inverse = inverse_in_store(sim.get("inverse_of") or {}, names_in_store(inst, store, dev.market.symbols))
-        allowed = allowed_funds([ledger.read_signal(sid) for sid in spec["signals"]], inverse)
     subject = Subject(make_source=sources, declared=dict(spec["params"]), code=code, reported=reported,
-                      trials=trials["total"], prior_holdout_runs=prior, allowed_funds=allowed, signals_from=floor)
+                      trials=trials["total"], prior_holdout_runs=prior, allowed_funds=allowed,
+                      signals_from=signals_from(dev_signals, stand_ins))
 
     state: dict = {"released": None, "holdout": None, "label": None}
 
@@ -641,7 +643,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     record.update(verdict=evaluation.verdict, failure_category=_failure_category(evaluation.failure),
                   failure=evaluation.failure, report=report, thresholds=evaluation.settings,
                   holdout_released=evaluation.holdout_released, release=state["released"],
-                  measured_from={"day": development.market.label(first), "bar": first, "bars": n_dev - first,
+                  measured_from={**described(development.market, first, dev_signals, stand_ins, funds),
                                  "development_bars": n_dev, "reported": _reported_start(spec)},
                   finished=_now(), seconds=time.perf_counter() - clock)
     record["holdout"].update(state["holdout"] or {})
@@ -676,8 +678,9 @@ def report_text(record: dict, evaluation=None) -> str:
     if record.get("failure_category") == NO_MEASURED_BAR:
         return "\n".join([f"Evaluation {record['evaluation_id']} of {record['strategy_id']}", *review_lines,
                           "Verdict: rejected: no bar to measure the strategy from. A strategy is measured from the "
-                          "first bar on which every signal it reads, or the signal's stand-in, has a value.",
-                          f"  never has a value on the development bars: {', '.join(record.get('without_value') or [])}",
+                          "first bar on which every signal it reads, or the signal's stand-in, has a value and every fund it "
+                          "may hold has a price.",
+                          f"  without any on the development bars: {', '.join(record.get('without_value') or [])}",
                           f"  stand-ins declared: {json.dumps(record.get('stand_ins') or {}, sort_keys=True)}",
                           "No gates ran. No holdout released."]) + "\n"
     t = record["subject"]["trials"]
@@ -717,7 +720,7 @@ def _measured_lines(record: dict) -> list[str]:
     if found:
         text = (f"Measured from: {found['day']} (bar {found['bar']}; {found['bars']} of {found['development_bars']} "
                 "development bars), the first day on which every signal it reads has a value and every fund it "
-                "holds has a price. Every gate's simulations and benchmarks start there.")
+                "may hold has a price. Every gate's simulations and benchmarks start there.")
         reported = found.get("reported")
         if reported is not None and reported.get("bar") != found["bar"]:
             text += f" The developer's backtest was measured from {reported.get('day')} (bar {reported.get('bar')})."
