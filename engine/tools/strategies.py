@@ -134,10 +134,13 @@ def _cards(ctx: RunContext, ids: list[str]) -> dict[str, dict]:
 
 def check_confirmed(ctx: RunContext, ids: list[str]) -> None:
     """Refuse, naming each, the signals a strategy may not read because they are unconfirmed.
-    In a store that holds nothing back every signal may be read."""
+    In a store that holds nothing back every signal may be read. A signal whose held-back
+    measurement ends after this run's cap is refused without looking at that measurement, so
+    neither the refusal nor its reason tells the run anything about bars after its cap."""
     problems = []
     for sid, card in _cards(ctx, ids).items():
-        found = confirmation.required(card, ctx.settings)
+        found = confirmation.required(card, ctx.settings,
+                                      after_cap=confirmation.measured_after(card, ctx.cap, no_later))
         if found is not None and found["status"] != confirmation.CONFIRMED:
             problems.append(confirmation.refusal(sid, found))
     if problems:

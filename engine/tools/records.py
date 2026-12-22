@@ -24,7 +24,7 @@ def _unseen(ctx: RunContext, card: dict) -> dict | None:
     return {"note": UNSEEN_NOTE}
 
 
-LATER_CAP = "its held-back measurement lies after this run's cap"
+LATER_CAP = confirmation.LATER_CAP
 
 
 def _confirmation(ctx: RunContext, card: dict) -> dict | None:
@@ -33,13 +33,8 @@ def _confirmation(ctx: RunContext, card: dict) -> dict | None:
     the bars it never saw). A status that rests on bars after this run's cap is not given."""
     if ctx.role == "finder":
         return None
-    found = confirmation.required(card, ctx.settings)
-    if found is None:
-        return None
-    last = (card.get("unseen") or {}).get("last_day") if isinstance(card.get("unseen"), dict) else None
-    if last is not None and not no_later(last, ctx.cap):
-        return {"status": confirmation.UNCONFIRMED, "reason": LATER_CAP}
-    return found
+    return confirmation.required(card, ctx.settings,
+                                 after_cap=confirmation.measured_after(card, ctx.cap, no_later))
 
 
 def _hidden_from_finder(ctx: RunContext, kind: str, rec: dict) -> bool:

@@ -31,6 +31,9 @@ RANGE_INCLUDES_ZERO = "range includes zero"
 OPPOSITE_SIGN = "opposite sign"
 UNAVAILABLE = "measurement unavailable"
 REASONS = (RANGE_INCLUDES_ZERO, OPPOSITE_SIGN, UNAVAILABLE)
+# not a measurement's result: the held-back measurement ends after the cap of the run (or the
+# strategy) asking, so it is not looked at there
+LATER_CAP = "its held-back measurement lies after this run's cap"
 UNCONFIRMED_SIGNAL = "unconfirmed_signal"       # the evaluation's failure category
 # the share of signals with nothing behind them that would be confirmed by chance: the 90%
 # range lies wholly above zero 5% of the time, and wholly below it 5% of the time, so wholly on
@@ -73,13 +76,28 @@ def holds_back(settings: Mapping) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
-def required(card: Mapping, settings: Mapping) -> dict | None:
+def required(card: Mapping, settings: Mapping, *, after_cap: bool = False) -> dict | None:
     """The status that decides whether a strategy may read the signal: None when the store
     holds nothing back (every signal can be used). Otherwise the card's confirmation, a card
-    never measured on held-back bars counting as unconfirmed with the measurement unavailable."""
+    never measured on held-back bars counting as unconfirmed with the measurement unavailable.
+
+    With `after_cap` (the card's held-back measurement ends after the cap of the run or
+    strategy asking), the measurement is not looked at: the signal counts as unconfirmed with
+    the reason LATER_CAP, whatever it showed, so that neither the decision nor its reason can
+    tell anything about bars after that cap."""
     if not holds_back(settings):
         return None
+    if after_cap:
+        return {"status": UNCONFIRMED, "reason": LATER_CAP}
     return confirmation(card) or {"status": UNCONFIRMED, "reason": UNAVAILABLE}
+
+
+def measured_after(card: Mapping, cap, no_later) -> bool:
+    """Whether the card's held-back measurement ends after `cap`, by `no_later(day, cap)` (the
+    engine's comparison of a store's days, passed in to keep this module free of the tools)."""
+    unseen = card.get("unseen")
+    last = unseen.get("last_day") if isinstance(unseen, Mapping) else None
+    return last is not None and not no_later(last, cap)
 
 
 def usable(card: Mapping, settings: Mapping) -> bool:
@@ -89,6 +107,9 @@ def usable(card: Mapping, settings: Mapping) -> bool:
 
 def refusal(signal_id: str, found: Mapping) -> str:
     """The plain message for a strategy that reads an unconfirmed signal."""
+    if found.get("reason") == LATER_CAP:
+        return (f"{signal_id} cannot be read here: {LATER_CAP}, so whether it held is not known on this data, and "
+                "a strategy may read confirmed signals only")
     return (f"{signal_id} is unconfirmed ({found.get('reason') or 'no reason recorded'}): it did not hold on the bars "
             "its finder never saw, and a strategy may read confirmed signals only")
 

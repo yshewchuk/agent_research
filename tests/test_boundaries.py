@@ -18,7 +18,7 @@ import yaml
 from engine import confirmation, tools
 from engine.confirmation import CONFIRMED, OPPOSITE_SIGN, RANGE_INCLUDES_ZERO, UNAVAILABLE, UNCONFIRMED
 from engine.config import ConfigError, Instance
-from engine.evaluation import _failure_category, evaluate_strategy
+from engine.evaluation import _failure_category, evaluate_strategy, unconfirmed_signals
 from engine.gates import FUNDS_CHECK, cut_inputs, evaluate, release_once
 from engine.gates.calibration import known_good
 from engine.gates.core import Subject
@@ -176,9 +176,12 @@ def test_an_instance_without_the_new_settings_gets_the_templates_values(tmp_path
     assert simulator_settings(inst)["inverse_of"] == {}
     with pytest.raises(ConfigError, match="strategy_funds_from_signals must be true or false"):
         check_settings({"strategy_funds_from_signals": "yes"}, "x")
-    set_config(inst, "universe", inverse_of=["SH"])
-    with pytest.raises(ConfigError, match="inverse_of must map"):
-        simulator_settings(inst)
+    for wrong in (["SH"], False, 0, "", [], "SH"):                # a value given must be a mapping
+        set_config(inst, "universe", inverse_of=wrong)
+        with pytest.raises(ConfigError, match="inverse_of must map"):
+            simulator_settings(inst)
+    set_config(inst, "universe", inverse_of=None)                 # written with no value: as if absent
+    assert simulator_settings(inst)["inverse_of"] == {}
     # a pair outside the universe has no effect
     set_config(inst, "universe", inverse_of={"SH": "SPY", "XYZ": "SPY", "PSQ": "NOPE"})
     assert simulator_settings(inst)["inverse_of"] == {"SH": "SPY"}
@@ -299,6 +302,40 @@ def test_a_fund_the_cards_do_not_name_is_refused_even_when_held_only_on_later_ba
 
 
 @needs_sandbox
+def test_a_measurement_after_the_runs_cap_is_not_looked_at_and_its_status_not_told(inst):
+    """A card whose held-back measurement ends after a developer run's cap (a store cut back, or
+    cards from a longer history) counts as unconfirmed there, whatever it showed, and the
+    refusal is the same for a confirmed and an unconfirmed measurement."""
+    ledger = Ledger(inst.ledger_dir)
+    cap = FIRST_DAY_NUMBER + CAP_BARS - 1
+    later = {}
+    for name, source in (("held", "sig-0002"), ("faded", "sig-0003")):
+        card = {k: v for k, v in copy.deepcopy(ledger.read_signal(source)).items()
+                if k not in ("signal_id", "registered", "code_sha256", "trial_id", "confirmation")}
+        card["unseen"]["last_day"] = cap + 10
+        card.update(title=f"Measured later {name}", outcome_key=f"forward_return:AAA:5:later {name}")
+        later[name] = ledger.write_signal(card, SIGNAL)["signal_id"]
+    assert confirmation.confirmation(ledger.read_signal(later["held"]))["status"] == CONFIRMED
+    rid = developer(inst)
+    listed = {s["signal_id"]: s for s in tools.search_ledger(inst, rid)["result"]["signals"]}
+    messages = []
+    for name, sid in later.items():
+        assert listed[sid]["confirmation"] == {"status": UNCONFIRMED, "reason": confirmation.LATER_CAP}
+        reply = tools.check_constraints(inst, rid, {"code": strategy(sid, ON_AAA)})
+        assert reply["status"] == "rejected" and reply["rejection"]["check"] == "signals" and reply["trials"] == 0
+        messages.append(reply["rejection"]["message"].replace(sid, "SIGNAL"))
+        assert "range includes zero" not in reply["rejection"]["message"]
+    end_run(inst, rid)
+    assert messages[0] == messages[1] and confirmation.LATER_CAP in messages[0]
+    # the evaluation applies the same rule at the strategy's own seen-through day
+    settings = research_settings(inst)
+    spec = {"signals": [later["held"]], "seen_through": cap}
+    assert unconfirmed_signals(ledger, spec, settings) == {
+        later["held"]: {"status": UNCONFIRMED, "reason": confirmation.LATER_CAP}}
+    assert unconfirmed_signals(ledger, dict(spec, seen_through=cap + 10), settings) == {}
+
+
+@needs_sandbox
 def test_the_evaluation_repeats_both_checks_with_their_own_failure_categories(inst):
     # a run that started with the rules off can submit what a run with them on refuses
     set_config(inst, "research", strategy_funds_from_signals=False, finder_unseen_bars=0)
@@ -311,6 +348,12 @@ def test_the_evaluation_repeats_both_checks_with_their_own_failure_categories(in
         assert reply["status"] == "ok", reply
         ids[name] = reply["result"]["strategy_id"]
     end_run(inst, rid)
+    # an evaluator reviewed the unconfirmed one and its run ended before it called evaluate
+    reviewer = start_run(inst, open_storage(inst), "evaluator", "disguised", strategy_id=ids["unconfirmed"])["id"]
+    noted = tools.call_tool(inst, reviewer, "review_code", dict(strategy_id=ids["unconfirmed"], finding="clean",
+                                                               notes="An earlier review, kept for the owner."))
+    assert noted["status"] == "ok", noted
+    end_run(inst, reviewer)
     fund = evaluate_strategy(inst, ids["fund"], release=False)
     assert fund["verdict"] == "rejected" and fund["failure_category"] == OUTSIDE_FUNDS
     assert fund["failure"]["gate"] == "account_fit" and fund["funds"] == {"rule": True, "allowed": ["AAA", "CCC"]}
@@ -318,7 +361,9 @@ def test_the_evaluation_repeats_both_checks_with_their_own_failure_categories(in
     assert unconfirmed["verdict"] == "rejected" and unconfirmed["failure_category"] == "unconfirmed_signal"
     assert unconfirmed["report"] == {"gates": []} and not unconfirmed["holdout_released"]
     assert unconfirmed["unconfirmed"] == {"sig-0003": {"status": UNCONFIRMED, "reason": RANGE_INCLUDES_ZERO}}
-    assert "No gates ran" in open(unconfirmed["report_path"]).read()
+    report = open(unconfirmed["report_path"]).read()
+    assert "No gates ran" in report and "An earlier review, kept for the owner." in report
+    assert [r["notes"] for r in unconfirmed["reviews"]] == ["An earlier review, kept for the owner."]
 
 
 @needs_sandbox
@@ -363,8 +408,24 @@ def test_ideas_are_kept_for_the_owner_and_no_tool_returns_them(inst):
     assert IDEAS_NOTE in page and idea in page and "A third idea" in page and "3 ideas handed back" in page
 
 
+@pytest.fixture
+def built_on(inst):
+    """At least one strategy and one decline in the ledger, made here if no earlier test made them."""
+    ledger = Ledger(inst.ledger_dir)
+    if not ledger.strategies() or not ledger.declines():
+        rid = developer(inst)
+        code = strategy("sig-0002", ON_AAA)
+        assert tools.run_research_backtest(inst, rid, {"code": code})["status"] == "ok"
+        assert tools.submit_strategy(inst, rid, dict(code=code, title="t", description="d", rationale="r"))[
+            "status"] == "ok"
+        assert tools.decline(inst, rid, dict(signal_ids=["sig-0003"], reasons="r", tried="t"))["status"] == "ok"
+        end_run(inst, rid)
+    return inst
+
+
 @needs_sandbox
-def test_a_finder_learns_no_status_through_any_tool(inst):
+def test_a_finder_learns_no_status_through_any_tool(built_on):
+    inst = built_on
     rid = start_run(inst, open_storage(inst), "finder", "disguised")["id"]
     ledger = Ledger(inst.ledger_dir)
     assert ledger.strategies() and ledger.declines()
@@ -420,7 +481,9 @@ def test_the_owners_page_for_a_finder_run_gives_each_status_and_what_chance_woul
     # the two cards written by hand belong to the same run
     assert main(["handoff", "--instance", str(inst.path), "--run", finder]) == 0
     page = (inst.reports_dir / "handoffs" / f"{finder}.md").read_text()
-    assert "3 signals measured on held-back bars" in page and "about 0.15 (5% of those measured)" in page
+    measured = len(ledger.signals())                   # every card here has a held-back block
+    assert measured >= 3 and f"{measured} signals measured on held-back bars" in page
+    assert f"about {0.05 * measured:.3g} (5% of those measured)" in page
     assert "`sig-0003` (Copy two): " in page and "unconfirmed (range includes zero)" in page
     assert "--signal sig-0002" in page and "--signal sig-0003" not in page
     assert "Not offered to a developer" in page
