@@ -5,14 +5,15 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from engine.agents import ROLE_TOOLS
-from engine.agents.scoring import load_answers
+from engine.agents import ROLE_TOOLS, AgentError
+from engine.agents.scoring import _intraday_tickers, load_answers
 from engine.agents.toolserver import tool_definitions
 from engine.cli import main
 from engine.config import Instance
 from engine.instance import TEMPLATES
 from engine.intraday_market import build_intraday_market
 from engine.ledger import Ledger
+from engine.runs import measured_with
 from engine.sandbox import lockdown
 from engine.sandbox.child import _result_table
 from tests import agent_stub
@@ -68,11 +69,28 @@ def test_upgrade_supplies_the_track_texts(research_instance, capsys):
         assert f.read_bytes() == (TEMPLATES / f.relative_to(path)).read_bytes()
 
 
-def test_even_a_single_session_cannot_be_returned_as_a_table():
-    data = SimpleNamespace(days=pd.RangeIndex(78))
+def test_single_session_rejects_bar_tables_but_accepts_as_many_funds_as_bars():
+    data = SimpleNamespace(days=pd.date_range("2020-01-02 09:35", periods=78, freq="5min"))
     job = {"interval": "5m", "max_text": 40, "max_cells": 400}
-    with pytest.raises(ValueError, match="summarise"):
-        _result_table(pd.Series(range(78), index=data.days), data, job)
+    bars = pd.Series(range(78), index=data.days)
+    for table in (bars, bars[::-1], bars.to_frame().T, bars.reset_index()):
+        with pytest.raises(ValueError, match="summarise"):
+            _result_table(table, data, job)
+
+    summary = pd.Series(range(78), index=[f"FABLE-{i:02d}" for i in range(78)])
+    assert _result_table(summary, data, job)["table"]["index"] == summary.index.tolist()
+    assert _result_table(summary.to_frame().T, data, job)["table"]["columns"] == summary.index.tolist()
+    assert len(_result_table(bars.iloc[:-1], data, job)["table"]["rows"]) == 77
+
+
+def test_older_intraday_run_requires_the_original_universe(research_instance):
+    inst = research_instance
+    set_config(inst, "universe", tradeable=["FABLE-01"], non_traded=["FABLE-02"])
+    record = {"measured_with": measured_with(inst)}
+    assert _intraday_tickers(inst, record) == ["FABLE-01", "FABLE-02"]
+    set_config(inst, "universe", non_traded=[])
+    with pytest.raises(AgentError, match="original config/universe.yaml"):
+        _intraday_tickers(inst, record)
 
 
 def _replies(inst, run_id):
@@ -138,6 +156,10 @@ def test_agent_registers_and_scores_on_the_discovery_block_only(tmp_path, capsys
         assert text in page
     assert "--role developer" not in page
 
+    # Removing a fund used in the signal after launch must not change its replay.
+    assert run["tickers"] == inst.all_tickers
+    set_config(inst, "universe", tradeable=inst.all_tickers[1:])
+    assert "FABLE-01" not in inst.all_tickers
     out = tmp_path / "score"
     assert main(["agent", "score", *args, run["id"], "--answers", str(answers), "--out", str(out)]) == 0
     result = json.loads((out / "scorecard.json").read_text())["runs"][0]["signals"][0]

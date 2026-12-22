@@ -352,7 +352,8 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
     b = intraday.blocks(inst)
     frozen = measured_with(inst)
     assignment = _read_assignment(assignment_file)
-    wc = build_working_copy(storage, Cache(inst), b["finder_cap"], "curated", intraday.DATASETS, inst.all_tickers,
+    tickers = inst.all_tickers
+    wc = build_working_copy(storage, Cache(inst), b["finder_cap"], "curated", intraday.DATASETS, tickers,
                             start=b["discovery_start"])
     try:
         if wc.rows.get("bars_5m", 0) == 0:
@@ -362,7 +363,8 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
         record = {
             "id": new_run_id(), "role": role, "store": intraday.TRACK, "store_kind": "real", "interval": "5m",
             "cap": b["finder_cap"].isoformat(), "unseen_through": b["signal_test_end"].isoformat(),
-            "blocks": intraday.blocks_text(b), "day_range": None, "status": "open", "started": now_utc(),
+            "blocks": intraday.blocks_text(b), "tickers": tickers, "day_range": None,
+            "status": "open", "started": now_utc(),
             "ended": None, "assignment": assignment, "assignment_closed": None, "working_copy": wc.path.name,
             "rows": wc.rows, "engine_version": __version__, "measured_with": frozen,
         }

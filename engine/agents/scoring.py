@@ -208,6 +208,18 @@ def best_reference(values: np.ndarray, references: list[tuple[str, np.ndarray]])
 
 # ---------- one run ----------
 
+def _intraday_tickers(inst: Instance, record: dict) -> list[str]:
+    """Older runs recorded only the hash of the universe file."""
+    if "tickers" in record:
+        return record["tickers"]
+    expected = record.get("measured_with", {}).get("config_sha256", {}).get("universe")
+    path = inst.config_dir / "universe.yaml"
+    if not expected or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+        raise AgentError("This older intraday run has no saved ticker list. Its original config/universe.yaml "
+                         "is needed to score it.")
+    return inst.all_tickers
+
+
 @contextlib.contextmanager
 def store_data(inst: Instance, record: dict):
     """The data a run saw: the same store with the same cap, as a new working copy that is
@@ -219,7 +231,7 @@ def store_data(inst: Instance, record: dict):
         first = parse_cap(record["blocks"]["discovery"][0])
         cap = parse_cap(record["cap"])
         with working_copy(inst, open_storage(inst), cap, datasets=intraday.DATASETS,
-                          tickers=inst.all_tickers, start=first) as wc:
+                          tickers=_intraday_tickers(inst, record), start=first) as wc:
             yield intraday.job_data(wc.table("bars_5m"), wc.table("splits"), wc.table("dividends"), through=cap)
         return
     tickers = inst.all_tickers if store == "curated" else None
