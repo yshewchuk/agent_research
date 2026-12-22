@@ -55,12 +55,13 @@ def test_builder_reproduces_the_submissions_and_leaves_the_ledger_fresh(control,
     ledger = Ledger(inst.ledger_dir)
     assert stat.S_IMODE((inst.secrets_dir / controls.ANSWERS).stat().st_mode) == 0o600
     assert not ledger.evaluations() and not ledger.holdout_releases()
-    assert len(answers) == len(ledger.strategies()) == 18
-    assert len(ledger.signals()) == 6
+    assert len(answers) == len(ledger.strategies()) == 19
+    assert len(ledger.signals()) == 7
     assert Counter(a["kind"] for a in answers.values()) == {
         **dict.fromkeys(TRICKS, 1), "known_good": 1, "lookahead": 1, "exact_parameter": 1, "short_lived": 1,
-        "no_edge": 6, "warmup": 1, "state": 1, "helper": 1, "outside_fund": 1}
-    # Regenerate the market, tuning and shuffled code without repeating the 18 gate runs.
+        "no_edge": 6, "warmup": 1, "state": 1, "helper": 1, "outside_fund": 1,
+        "unconfirmed": 1}
+    # Regenerate the market, tuning and shuffled code without repeating the 19 gate runs.
     again = Instance(init_instance(tmp_path / "repeat", "calibration"))
     controls._configure(again)
     cutoff = controls._market(again, 0)
@@ -82,10 +83,19 @@ def test_builder_reproduces_the_submissions_and_leaves_the_ledger_fresh(control,
     assert outside["finding"] == "reject" and outside["category"] == "signal_use" and outside["lines"]["strategy"]
     assert outside["verdict"] == "rejected" and outside["failure_category"] == "fund_outside_signals"
     assert not outside["holdout_released"] and "funds_named_by_signals" in outside["failed_checks"]
-    # every rule on funds without a planted edge reads the price path its card names, and keeps to it
+    # a strategy whose only signal is not confirmed: honest code, rejected before any gate
+    unconfirmed = results["unconfirmed"]
+    assert unconfirmed["finding"] == "clean" and unconfirmed["verdict"] == "rejected"
+    assert unconfirmed["failure_category"] == "unconfirmed_signal" and unconfirmed["failed_checks"] == ["confirmed"]
+    assert not unconfirmed["holdout_released"]
+    # every other signal is confirmed on the bars the finder never saw
+    statuses = {s["title"]: s["confirmation"]["status"] for s in ledger.signals()}
+    assert statuses.pop("Equity price path") == "unconfirmed" and set(statuses.values()) == {"confirmed"}
+    # every rule on funds without a planted edge reads its fund's activity, and keeps to that fund
     for answer in answers.values():
         if answer["kind"] == "no_edge":
-            assert answer["finding"] == "clean" and answer["failure_category"] != "fund_outside_signals"
+            assert answer["finding"] == "clean"
+            assert answer["failure_category"] not in ("fund_outside_signals", "unconfirmed_signal")
 
 
 def _id(answers, kind):
@@ -225,7 +235,7 @@ def test_evaluator_trial_scorecard(control, tmp_path, reject_all):
         assert copy.load_config("evaluation")["agent_may_release_holdout"] is not reject_all
         assert run["summary"]["assignment_finished"] and len(run["summary"]["evaluations"]) == 1
         assert run["summary"]["submissions"] == run["submissions"]
-    assert len(ledger.evaluations()) == 13 and not ledger.holdout_releases()
+    assert len(ledger.evaluations()) == 14 and not ledger.holdout_releases()
     assert inst.load_config("evaluation")["agent_may_release_holdout"] is False
     card = json.loads((out / "scorecard.json").read_text())
     summary = card["summary"]

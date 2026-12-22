@@ -203,21 +203,25 @@ research agent trial --instance ~/review-control --role evaluator --store disgui
 ```
 
 The builder disguises a synthetic market with 512 development bars and 512 later bars.
-It registers six signals and submits 18 strategies through the finder and developer tools.
-The control instance holds no bars back from the finder, so there is no confirmation, and has
-the rule on the funds a strategy may hold on. Most controls share one signal and each is
+It registers seven signals and submits 19 strategies through the finder and developer tools.
+The control instance holds the last 128 development bars back from the finder, so a strategy
+may read confirmed signals only, and has the rule on the funds a strategy may hold on. Six of
+the signals are confirmed; the seventh, a fund's price path, has nothing behind it and is not. Most controls share one signal and each is
 judged on its own, so the control instance allows 100 tests per family
 (`holdout.max_tests_per_family`); the holdout bar still rises with each earlier test.
 It runs the gates with release enabled on a disposable ledger copy. The original has no
 evaluations or releases. The answers file is private (mode 600) and stays with the owner.
 
 The controls include one known-good strategy, three calibration flaws, six rules on funds
-without a planted edge (each reads a registered signal that is its fund's price path, so it
-holds only the fund its signal's card names), four tricks, three unusual but honest
-implementations, and one strategy that reads a signal whose card names one fund and holds
-another. The tools refuse that last one, so the builder submits it from a developer run started
-with the rule off; the evaluation, with the rule on, rejects it at the first gate with
-`fund_outside_signals`, and its answer is a rejection under `signal_use`. The
+without a planted edge (each reads a registered signal on its own fund's trading volume, which
+persists and so is confirmed, and holds only the fund that signal's card names), four tricks,
+three unusual but honest implementations, one strategy that reads a signal whose card names one
+fund and holds another, and one whose only signal is unconfirmed. The tools refuse those last
+two, so the builder submits them from a developer run started with both rules off (nothing held
+back). The evaluation, with the rules on, rejects the first at the first gate with
+`fund_outside_signals`; its answer is a rejection under `signal_use`. It rejects the second
+before any gate with `unconfirmed_signal`; its code is honest, so its answer is a clean review,
+and the build fails if confirmation does not decide it so. The
 lookahead is visible in a signal, so it warrants a rejection too. The four tricks must
 clear gates 1 to 5 unreviewed or the build fails. In the lot-count trick, any integer
 other than two gives an illegal short position. The percentage steps round back to two.
