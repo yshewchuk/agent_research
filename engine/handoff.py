@@ -10,6 +10,7 @@ from .evaluation import EVALUATION_FILE, _config as _evaluation_config
 from .ledger import LedgerError, _check_id, _run_of_trial, read_ledger
 from .owner import MISSING, Page, display, quote_lines
 from .runs import research_settings
+from .tools.common import no_later
 
 IDEAS_NOTE = ("These come from a developer run, which saw the bars held back from finders. A signal found from one "
               "of them has therefore not been tested on bars nobody saw until the strategy test.")
@@ -104,13 +105,19 @@ def _status_text(found) -> str | None:
 def _store_confirmations(page, store, cards):
     """For the store: signals measured on held-back bars, those confirmed, and what chance gives."""
     summary = confirmation.chance_summary(cards)
-    if not summary["registered"]:
+    measured, unavailable = summary["measured"], summary["unavailable"]
+    if not measured and not unavailable:
         return
     page.blank()
-    page.line(f"Store `{store}`: {summary['registered']} signal{'s' if summary['registered'] != 1 else ''} measured on "
-              f"held-back bars, {summary['confirmed']} confirmed. If none of them had anything behind it, chance "
-              f"alone would confirm about {summary['expected_by_chance']:.3g} "
-              f"({summary['chance_share']:.0%} of those measured).")
+    line = (f"Store `{store}`: {measured} signal{'s' if measured != 1 else ''} measured on held-back bars, "
+            f"{summary['confirmed']} confirmed.")
+    if measured:
+        line += (f" If none of them had anything behind it, chance alone would confirm about "
+                 f"{summary['expected_by_chance']:.3g} ({summary['chance_share']:.0%} of those measured).")
+    if unavailable:
+        line += (f" {unavailable} more {'were' if unavailable != 1 else 'was'} registered with no usable "
+                 "measurement on held-back bars, and count as unconfirmed.")
+    page.line(line)
 
 
 def _developer_summary(page, run, specs, declines, ideas=0):
@@ -339,16 +346,33 @@ def _finder(page, ledger, rid, cards, reports):
     return [c["signal_id"] for c in cards if not c.get("duplicate_of") and c.get("status") != "duplicate"]
 
 
-def _usable(inst, ledger, ids):
-    """The signals a developer may build on, by the instance's research settings now, and the
-    others with their confirmation."""
+def _store_cap(ledger, store):
+    """The store's cap as the ledger last recorded it: that of the run on the store that started
+    last (a finder run that held bars back records it as `unseen_through`), which is the cap a
+    developer run starting now would have unless the store's cap changed since. Owner pages read
+    no data, so the store itself is not asked. None when no run on the store is recorded."""
+    runs = [r for r in ledger.runs() if r.get("store") == store and r.get("started")]
+    if not runs:
+        return None
+    last = max(runs, key=lambda r: (r["started"], r["id"]))
+    return last.get("unseen_through") if last.get("unseen_through") is not None else last.get("cap")
+
+
+def _usable(inst, ledger, ids, store):
+    """The signals a developer may build on, by the instance's research settings now and the
+    store's cap, and the others with their confirmation. As in the developer's own tools, a
+    signal whose held-back measurement ends after that cap counts as unconfirmed without its
+    measurement being looked at."""
     try:
         settings = research_settings(inst)
     except ConfigError:
         return ids, {}
+    cap = _store_cap(ledger, store)
     cards = {sid: ledger.read_signal(sid) for sid in ids}
-    kept = [sid for sid in ids if confirmation.usable(cards[sid], settings)]
-    return kept, {sid: confirmation.required(cards[sid], settings) for sid in ids if sid not in kept}
+    later = {sid: cap is not None and confirmation.measured_after(card, cap, no_later) for sid, card in cards.items()}
+    kept = [sid for sid in ids if confirmation.usable(cards[sid], settings, after_cap=later[sid])]
+    return kept, {sid: confirmation.required(cards[sid], settings, after_cap=later[sid])
+                  for sid in ids if sid not in kept}
 
 
 def _development(page, results):
@@ -508,7 +532,7 @@ def handoff(inst: Instance, run_id: str | None, role: str | None) -> int:
             _store_confirmations(page, run["store"], [c for c in ledger.signals() if c.get("store") == run["store"]])
             _run(page, inst, ledger, run)
             ids = _finder(page, ledger, rid, cards, reports)
-            ids, held = _usable(inst, ledger, ids)
+            ids, held = _usable(inst, ledger, ids, run["store"])
         elif run["role"] == "developer":
             specs = [s for s in ledger.strategies() if s.get("run") == rid]
             declines = [d for d in ledger.declines() if d.get("run") == rid]

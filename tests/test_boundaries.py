@@ -10,6 +10,7 @@ elsewhere they are skipped with the reason shown. The tests that use `inst` shar
 and run in order.
 """
 import copy
+import hashlib
 import json
 
 import pytest
@@ -22,7 +23,8 @@ from engine.evaluation import _failure_category, evaluate_strategy, unconfirmed_
 from engine.gates import FUNDS_CHECK, cut_inputs, evaluate, release_once
 from engine.gates.calibration import known_good
 from engine.gates.core import Subject
-from engine.handoff import IDEAS_NOTE
+from engine.handoff import IDEAS_NOTE, _store_confirmations
+from engine.owner import Page
 from engine.instance import TEMPLATES, init_instance
 from engine.ledger import Ledger
 from engine.runs import DEFAULT_SETTINGS, check_settings, end_run, research_settings, start_run
@@ -104,8 +106,23 @@ def test_without_held_back_bars_there_is_no_confirmation_and_every_signal_can_be
 
 def test_the_owner_is_told_how_many_confirmations_chance_alone_would_give():
     cards = [card_with(0.1, [0.01, 0.2])] * 3 + [card_with(0.1, [-0.1, 0.2])] * 37 + [card_with(0.1, None, False)]
-    assert confirmation.chance_summary(cards) == {"registered": 40, "confirmed": 3, "expected_by_chance": 2.0,
-                                                  "chance_share": 0.05}
+    # registered where bars were held back, but with no usable measurement there: not among the measured
+    cards += [card_with(0.1, "unavailable"), card_with(0.1, None)]
+    assert confirmation.chance_summary(cards) == {"measured": 40, "confirmed": 3, "unavailable": 2,
+                                                  "expected_by_chance": 2.0, "chance_share": 0.05}
+
+
+def test_the_owners_summary_counts_as_measured_only_the_signals_with_a_held_back_measurement():
+    page = Page("t")
+    _store_confirmations(page, "disguised", [card_with(0.1, [0.01, 0.2])] * 2 + [card_with(0.1, "unavailable")])
+    line = page.lines[-1]
+    assert "2 signals measured on held-back bars, 1 confirmed" not in line
+    assert line.startswith("Store `disguised`: 2 signals measured on held-back bars, 2 confirmed.")
+    assert "about 0.1 (5% of those measured)" in line
+    assert "1 more was registered with no usable measurement on held-back bars" in line
+    only = Page("t")
+    _store_confirmations(only, "disguised", [card_with(0.1, "unavailable")])
+    assert "0 signals measured" in only.lines[-1] and "chance" not in only.lines[-1]
 
 
 def test_the_funds_a_strategy_may_hold_are_those_its_cards_name_and_their_inverse_funds():
@@ -336,7 +353,7 @@ def test_a_measurement_after_the_runs_cap_is_not_looked_at_and_its_status_not_to
 
 
 @needs_sandbox
-def test_the_evaluation_repeats_both_checks_with_their_own_failure_categories(inst):
+def test_the_evaluation_repeats_both_checks_with_their_own_failure_categories(inst, monkeypatch):
     # a run that started with the rules off can submit what a run with them on refuses
     set_config(inst, "research", strategy_funds_from_signals=False, finder_unseen_bars=0)
     rid = developer(inst)
@@ -364,6 +381,25 @@ def test_the_evaluation_repeats_both_checks_with_their_own_failure_categories(in
     report = open(unconfirmed["report_path"]).read()
     assert "No gates ran" in report and "An earlier review, kept for the owner." in report
     assert [r["notes"] for r in unconfirmed["reviews"]] == ["An earlier review, kept for the owner."]
+    # the rejection keeps what it was measured with, as every other evaluation record does
+    frozen = unconfirmed["measured_with"]
+    assert frozen["settings"]["finder_unseen_bars"] == HELD and frozen["settings"]["strategy_funds_from_signals"]
+    evaluation_file = (inst.config_dir / "evaluation.yaml").read_bytes()
+    assert frozen["config_sha256"]["evaluation"] == hashlib.sha256(evaluation_file).hexdigest()
+    assert {"engine_commit", "versions"} <= frozen.keys()
+    # one reading of the research settings decides and is recorded: were the file to change
+    # between two readings, the record would contradict what was enforced
+    import engine.runs as runs
+    reads, first = [], runs._research_file
+
+    def changing(inst):
+        settings, raw = first(inst)
+        reads.append(1)
+        return (settings if len(reads) == 1 else dict(settings, strategy_funds_from_signals=False)), raw
+    monkeypatch.setattr(runs, "_research_file", changing)
+    again = evaluate_strategy(inst, ids["fund"], release=False)
+    assert again["failure_category"] == OUTSIDE_FUNDS and again["funds"]["rule"] is True
+    assert again["measured_with"]["settings"]["strategy_funds_from_signals"] is True
 
 
 @needs_sandbox
@@ -481,11 +517,49 @@ def test_the_owners_page_for_a_finder_run_gives_each_status_and_what_chance_woul
     # the two cards written by hand belong to the same run
     assert main(["handoff", "--instance", str(inst.path), "--run", finder]) == 0
     page = (inst.reports_dir / "handoffs" / f"{finder}.md").read_text()
-    measured = len(ledger.signals())                   # every card here has a held-back block
+    measured = sum(confirmation.confirmation(c)["reason"] != UNAVAILABLE for c in ledger.signals())
     assert measured >= 3 and f"{measured} signals measured on held-back bars" in page
     assert f"about {0.05 * measured:.3g} (5% of those measured)" in page
     assert "`sig-0003` (Copy two): " in page and "unconfirmed (range includes zero)" in page
     assert "--signal sig-0002" in page and "--signal sig-0003" not in page
     assert "Not offered to a developer" in page
+    # a confirmed card whose held-back measurement ends after the cap a developer run would start
+    # at is not offered: the run would refuse it, as the tools do, without looking at it
+    later = {c["title"]: c["signal_id"] for c in ledger.signals() if c["title"].startswith("Measured later")}
+    assert len(later) == 2
+    for sid in later.values():
+        assert f"--signal {sid}" not in page and f"`{sid}` (unconfirmed ({confirmation.LATER_CAP}))" in page
     statuses = [confirmation.confirmation(c)["status"] for c in ledger.signals()]
     assert f"{statuses.count(CONFIRMED)} confirmed" in page
+
+
+@needs_sandbox
+def test_a_card_the_run_may_not_see_is_refused_without_its_confirmation_being_read(inst):
+    """A signal of another store, or one seen through a later date than the run's cap, is
+    refused as one the run may not use, and the refusal says nothing of its confirmation,
+    though its held-back measurement ends within the run's cap."""
+    ledger = Ledger(inst.ledger_dir)
+    cap = FIRST_DAY_NUMBER + CAP_BARS - 1
+    hidden = {}
+    for name, changes in (("other store", dict(store="curated")), ("seen later", dict(seen_through=cap + 10))):
+        card = {k: v for k, v in copy.deepcopy(ledger.read_signal("sig-0003")).items()
+                if k not in ("signal_id", "registered", "code_sha256", "trial_id", "confirmation")}
+        card["unseen"]["last_day"] = cap - 5
+        card.update(changes, title=f"Hidden {name}", run="run-9999", outcome_key=f"forward_return:AAA:5:{name}")
+        hidden[name] = ledger.write_signal(card, SIGNAL)["signal_id"]
+        assert confirmation.confirmation(ledger.read_signal(hidden[name]))["status"] == UNCONFIRMED
+    rid = developer(inst)
+    for name, sid in hidden.items():
+        code = strategy(sid, ON_AAA)
+        for tool, args in (("check_constraints", {}), ("run_research_backtest", {}),
+                           ("submit_strategy", dict(title="t", description="d", rationale="r"))):
+            reply = tools.call_tool(inst, rid, tool, dict(code=code, **args))
+            assert reply["status"] == "rejected", reply
+            message = reply["rejection"]["message"]
+            assert "unconfirmed" not in message and RANGE_INCLUDES_ZERO not in message
+            if tool == "submit_strategy":                # no backtest of this code could succeed
+                assert reply["rejection"]["check"] == "submit" and "no successful run_research_backtest" in message
+            else:
+                assert reply["rejection"]["check"] == "signals", reply
+                assert "registered on other data" in message or "seen through a later date" in message
+    end_run(inst, rid)

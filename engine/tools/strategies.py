@@ -122,13 +122,17 @@ def _declarations(code: str) -> tuple[dict, list[str]]:
 
 
 def _cards(ctx: RunContext, ids: list[str]) -> dict[str, dict]:
-    """The cards of the registered signals among `ids` (an unknown id is left for values_of to name)."""
+    """The cards among `ids` that this run may see: registered signals of its store, seen through
+    no later than its cap. Any other id is left for values_of to name, so nothing is read from a
+    card the run may not see, its confirmation included."""
     cards = {}
     for sid in ids:
         try:
-            cards[sid] = ctx.ledger.read_signal(sid)
+            card = ctx.ledger.read_signal(sid)
         except LedgerError:
             continue
+        if card.get("store") == ctx.store and no_later(card.get("seen_through"), ctx.cap):
+            cards[sid] = card
     return cards
 
 
