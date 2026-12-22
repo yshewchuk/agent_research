@@ -57,7 +57,8 @@ research calibrate-evaluator --store disguised [--n 200] [--seed S] [--workers W
    Then, where the store holds bars back from finders by the instance's `config/research.yaml`,
    each signal the strategy reads must be confirmed; if one is not, the evaluation is recorded
    as rejected with the failure category `unconfirmed_signal` and no gate runs (see "What a
-   strategy may build on").
+   strategy may build on"). That record keeps `measured_with` too, from the same single
+   reading of the research settings that decided it, with the evaluation file's hash.
 2. Builds the development inputs from the store's bars up to the spec's seen-through day with
    the instance's simulator settings, by the code the developer's backtest uses
    (`engine.tools.strategies.build_account`, fund names translated for a disguised store).
