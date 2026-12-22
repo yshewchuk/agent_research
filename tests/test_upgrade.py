@@ -902,3 +902,74 @@ def test_apply_summary_distinguishes_copied_missing_vs_replaced_roles(tmp_path, 
     assert "Copied missing role texts:" not in out2
 
 
+def test_block_scalar_containing_retired_header_is_preserved(tmp_path, capsys):
+    p = init_instance(tmp_path / "block-scalar", "research")
+    costs = p / "config" / "costs.yaml"
+    costs.write_text(
+        "commission_per_order: 0.0\n"
+        "commission_per_share: 0.0\n"
+        "spread_bps: 2.0\n"
+        "spread_bps_by_fund: {}\n"
+        "slippage_bps: 1.0\n"
+        "cash_rate_source: BIL\n"
+        "broker_account_note: |\n"
+        f"  {RETIRED_HEADER}\n"
+        "  # trials: retained for reference\n",
+        encoding="utf-8",
+    )
+
+    assert cli.main(["upgrade-instance", "--instance", str(p), "--apply"]) == 0
+    capsys.readouterr()
+
+    loaded = yaml.safe_load(costs.read_text(encoding="utf-8"))
+    assert loaded["cash_rate_flat_annual"] == 0.0
+    assert loaded["broker_account_note"] == f"{RETIRED_HEADER}\n# trials: retained for reference\n"
+
+
+def test_apply_refuses_symlinks_without_modifying_external_targets(tmp_path, capsys):
+    p = init_instance(tmp_path / "symlinked", "research")
+    external = tmp_path / "external_costs.yaml"
+    external.write_text("spread_bps: 1.5\n", encoding="utf-8")
+    (p / "config" / "costs.yaml").unlink()
+    (p / "config" / "costs.yaml").symlink_to(external)
+
+    rc = cli.main(["upgrade-instance", "--instance", str(p), "--apply"])
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert "symbolic link" in err
+    assert external.read_text(encoding="utf-8") == "spread_bps: 1.5\n"
+    assert not (p / "backups").exists()
+
+    # Also refuses symlinked role files when --roles is passed.
+    (p / "config" / "costs.yaml").unlink()
+    shutil.copyfile(TEMPLATES / "config" / "costs.yaml", p / "config" / "costs.yaml")
+    ext_role = tmp_path / "external_finder.md"
+    ext_role.write_text("external role text\n", encoding="utf-8")
+    (p / "roles" / "finder.md").unlink()
+    (p / "roles" / "finder.md").symlink_to(ext_role)
+
+    rc = cli.main(["upgrade-instance", "--instance", str(p), "--apply", "--roles"])
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert "symbolic link" in err
+    assert ext_role.read_text(encoding="utf-8") == "external role text\n"
+    assert not (p / "backups").exists()
+
+
+def test_pyyaml_constructor_error_triggers_rollback(tmp_path, capsys):
+    p = init_instance(tmp_path / "custom-tag", "research")
+    (p / "config" / "agents.yaml").unlink()
+    costs = p / "config" / "costs.yaml"
+    costs.write_text(costs.read_text(encoding="utf-8") + "broker_account_note: !owner tfsa\n", encoding="utf-8")
+    before_config = _snapshot(p / "config")
+
+    rc = cli.main(["upgrade-instance", "--instance", str(p), "--apply"])
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert "Backup:" in captured.out
+    assert "restored backup" in captured.err
+    assert _snapshot(p / "config") == before_config
+    assert not (p / "config" / "agents.yaml").exists()
+
+
+

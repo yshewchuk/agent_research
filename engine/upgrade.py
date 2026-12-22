@@ -411,9 +411,9 @@ def _split_retired_footer(text: str) -> tuple[str, list[str]]:
     Returns (body_text, existing_retired_comment_lines)."""
     lines = text.splitlines()
     for i, line in enumerate(lines):
-        if line.strip() == RETIRED_HEADER:
+        if line == RETIRED_HEADER:
             tail = lines[i + 1:]
-            if all(not t.strip() or t.lstrip().startswith("#") for t in tail):
+            if all(not t.strip() or t.startswith("#") for t in tail):
                 body = "\n".join(lines[:i]).rstrip("\n")
                 body = (body + "\n") if body else ""
                 return body, [t for t in tail if t.strip()]
@@ -1199,6 +1199,23 @@ def _restore_backup(
             assign_dir.rmdir()
 
 
+def _reject_symlinks(inst: Instance) -> None:
+    """Refuse to apply upgrades when config/, roles/, assignments/ or entries inside them
+    are symbolic links, since writing through a link modifies its target and rollback cannot
+    restore external targets."""
+    for folder in (inst.config_dir, inst.path / "roles", inst.path / "assignments"):
+        if folder.is_symlink():
+            raise UpgradeError(f"refusing to upgrade through symbolic link: {folder}")
+        if not folder.is_dir():
+            continue
+        for root, dirs, files in os.walk(folder, followlinks=False):
+            root_path = Path(root)
+            for entry in (*dirs, *files):
+                p = root_path / entry
+                if p.is_symlink():
+                    raise UpgradeError(f"refusing to upgrade through symbolic link: {p}")
+
+
 def apply_upgrade(
     inst: Instance,
     *,
@@ -1225,6 +1242,7 @@ def apply_upgrade(
             copied_assignments=(),
         )
 
+    _reject_symlinks(inst)
     backup_dir, roles_existed = _create_backup(inst)
     if on_backup is not None:
         on_backup(backup_dir)
@@ -1272,7 +1290,7 @@ def apply_upgrade(
                 shutil.copyfile(templates_dir / "assignments" / name, dest)
 
         validate_instance_configs(inst, templates_dir=templates_dir)
-    except (ConfigError, RunnerError, AgentError, UpgradeError, ValueError, TypeError, OverflowError, OSError) as e:
+    except (ConfigError, RunnerError, AgentError, UpgradeError, yaml.YAMLError, ValueError, TypeError, OverflowError, OSError) as e:
         _restore_backup(inst, backup_dir, roles_existed, copied_assignment_paths, created_assignments_dir)
         raise UpgradeError(
             f"upgraded settings failed validation (restored backup from {backup_dir}): {e}"
