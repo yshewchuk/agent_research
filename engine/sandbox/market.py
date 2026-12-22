@@ -359,7 +359,9 @@ def build_market(bars, splits=None, dividends=None, store_kind: str = "real",
         keys, calendar = day_keys(bars["date"])
     else:
         keys, calendar = np.asarray(bars["date"], dtype=np.int64), True
-    tickers = bars["ticker"].to_numpy(dtype=object)
+    # Keep the integer codes through the per-symbol masks on large five-minute histories.
+    coded = clock is not None and isinstance(bars["ticker"].dtype, pd.CategoricalDtype)
+    tickers = bars["ticker"].array if coded else bars["ticker"].to_numpy(dtype=object)
     raw = {f: _numeric(bars, f) for f in ("open", "high", "low", "close", "volume", "vwap")}
     ok = np.isfinite(raw["close"]) & (raw["close"] > 0)
     keys, tickers = keys[ok], tickers[ok]
@@ -379,7 +381,7 @@ def build_market(bars, splits=None, dividends=None, store_kind: str = "real",
         raw = {f: v[scheduled] for f, v in raw.items()}
         if len(keys) == 0:
             raise ValueError("there are no bars on the schedule")
-    present = sorted(set(tickers.tolist()))
+    present = sorted(tickers.unique().tolist()) if coded else sorted(set(tickers.tolist()))
     if symbols is None:
         symbols = present
     else:
