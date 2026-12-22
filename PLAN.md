@@ -22,9 +22,9 @@ Steps 1 to 3 are the first working prototype.
 
 ## Scope of the prototype
 
-- The ten US-listed ETFs with the highest dollar volume in 2019, excluding leveraged and inverse funds: SPY, QQQ, IWM, EEM, EFA, HYG, LQD, TLT, XLF and GDX. More are added on request.
+- The ten US-listed ETFs with the highest dollar volume in 2019, excluding leveraged and inverse funds: SPY, QQQ, IWM, EEM, EFA, HYG, LQD, TLT, XLF and GDX. More are added on request. On 2026-12-21 the owner confirmed that inverse funds can be traded, and the 1x inverse funds of eight of them were added to the real instance.
 - Daily bars, long positions and cash only, orders placed by hand.
-- Data from Massive, plus macro series from FRED.
+- Data from Massive, plus macro series from FRED. Massive's plan covers ten years; a second source with each fund's full daily history is being added (see Evidence by stage below).
 - TradingView for long-history checks, run by the owner.
 
 This scope is permitted in both account types, avoids most data-quality problems, and is enough to test exposure and risk-management rules. Options, single stocks and ORATS data are listed under later extensions.
@@ -201,12 +201,38 @@ Two outside reviews of the first two milestones raised more than the proof of co
 - **Findings from the first developer trial (2026-12-21, six runs on the control data).** Given an open assignment, three developers and a smaller model all chose the same signal, the return predictor with the highest rank correlation on its card, and built nearly the same strategy; they used 5 to 13 trials and finished in two to three minutes. Coverage has to come from the assignments: name the signal, or the kind of use, for each run. A developer assigned a weak signal declined it for the right reason. A developer assigned a signal with nothing behind it built a strategy that looked sound in the walk-forward test, as it must when the signal was chosen on the whole development period; it said so in its own list of weaknesses. Tool friction reported by the agents: `explore` refuses a returned dict whose values are lists and still counts the trial; a table cell holding a list is cut at 40 characters; the turnover figure is hard to relate to the order count; the nearby-parameter table moves weights into values that break the account's rules; an identical strategy can be submitted twice.
 - **A wider calibration suite for the finder.** Made-up data with planted relationships of chosen strength, a correlated pair with no mean reversion, and a relationship that stops halfway. Run each several times with fresh agents and measure how often the right thing is found, how often something false is registered, and the trials and cost per finding.
 
+### Evidence by stage: the next build (decided 2026-12-21)
+
+The design is in `ARCHITECTURE.md` under "Evidence by stage". In short: finders work on history up to the end of 2016, each signal is tested once on 2017 to 2019, developers work on everything up to the end of 2019, and each strategy is tested once on 2020 onward. Pass bars depend on the tests the engine runs, not on trials counted. The first library is set aside.
+
+What the first real runs showed, which led to it:
+
+- Left to an open assignment, finders go to volume and volatility forecasts first and stop early. Assignments that name a territory, and a method paragraph, widen what is found.
+- The held-back stretch did its work: most of what looked good on the finders' data did not hold on it.
+- Developers quoted the evaluator's numbers and declined; none submitted. Told to try several forms before declining, they searched longer and still declined, for sound reasons.
+- One developer compared about 32 variants inside three `explore` calls, counted as three trials, and discounted its own result for it. The count cannot see inside a call, and the ledger kept the code of those calls but not their output.
+- The same developer chose which fund to trade a signal on, a fund the signal's card does not name. That is a finder's question, answered on data that includes the finder's held-back stretch and with none of the finder's checks.
+- The trial-adjusted bar sat near 3 with eight years of data, and the two-year holdout could not confirm an edge of the size found. A sound, modest strategy had no realistic route to a pass.
+
+Order of work:
+
+1. **Longer history.** A second source of daily fund data (Yahoo Finance through `yfinance`) with a comparison against Massive on the years both cover. In progress. If the comparison fails for a fund, the fallback is an export from TradingView by the owner.
+2. **Re-cut the real instance.** Rebuild the store from 2007. Developer's cap 2019-12-31, finder's held-back bars 756, strategy test from 2020. Archive the first library's ledger and start a new one.
+3. **Signal confirmation.** A status set at registration from the signal-test measurement. Strategies may read confirmed signals only. The owner's pages show how many confirmations chance alone would give.
+4. **The developer's boundary.** A strategy holds only the funds its signals' outcomes name, their inverse funds (a mapping in the universe settings) and cash, and is refused otherwise at backtest and at submission. A field for ideas handed back to the finders, on `decline` and `submit_strategy`, listed on the owner's page.
+5. **Gates.** The trial adjustment becomes a fixed screen. The evidence threshold becomes a low floor. At most three tests per family of strategies sharing a signal. The outlook in the developer's backtest follows through the shared function.
+6. **Records.** The output of every `explore` and `chart` call is kept in the ledger with its code. Trial counts stay as a record and a budget.
+7. **Role texts and controls.** Role texts say what each role may search for. Changes are tried on the disguised store first. The evaluator's control set gains a strategy that trades a fund outside its card and one that reads an unconfirmed signal.
+8. **Calibration.** The screen level, the evidence floor, α and the limit of three are set from the calibration set's false-pass rates, then frozen.
+9. **Assignments.** For the new library they come from a neutral list of territories and methods, written without reference to what the first library found, because those results came from years now used for testing. This makes the assignment grid (below) one of this build's controls, not only a convenience.
+10. **New finder rounds**, then developers, then the evaluator, with the owner reviewing each handoff.
+
 ### Deferred during the first real runs (2026-12-21)
 
 The proof of concept's real runs started without these. Each matters before the system runs at scale or unattended.
 
 - **Assignments come from a grid, not by hand.** Variety comes from the assignment, and left to an open assignment, finders go first to volume and volatility, register one easy forecast and stop. The mechanical half of the research director is needed: a grid of dimensions in the instance (what is predicted, which fund or pair, horizon, where the predictor comes from, method), a `research coverage` command that counts tests, registrations and declines per cell from the ledger, and a command that writes the next round of assignments, mostly for cells not yet searched and weighted toward returns and relative returns. Held back by the owner until the manual rounds have shown what a good assignment looks like.
-- **A campaign's search is not counted against its signals.** A signal's trial count covers the run that found it. Twenty finders across a campaign try far more ideas than any one card shows, so one lucky signal among them looks better than it is. The held-back stretch is the main defence today. Needed: a count of all trials on the same outcome and fund across runs, shown on the card and used by the trial adjustment, or a stated rule that a signal which fades on the held-back bars is not developed.
+- **A campaign's search is not counted against its signals.** A signal's trial count covers the run that found it. Twenty finders across a campaign try far more ideas than any one card shows, so one lucky signal among them looks better than it is. The held-back stretch is the main defence today. Needed: a count of all trials on the same outcome and fund across runs, shown on the card and used by the trial adjustment, or a stated rule that a signal which fades on the held-back bars is not developed. Superseded by evidence by stage: no bar will depend on a trial count, and the tests the engine runs are counted exactly.
 - **Web search in real runs.** Decided by the owner: agents will not be kept from results that show data after their cap, since the model has been trained on it anyway. What is still to build: allow the search and fetch tools in real runs only (never on the disguised or noise store, because this repository describes the control); copy each search and fetch into the run record and list them on the handoff page; add a sources field with publication dates to cards and strategies; one sentence per role text; one access check with the web on.
 - **The holdout and the held-back stretch are filters, not unseen tests.** The model knows 2023 to 2026, so neither period is truly out of sample for an agent. Both still filter overfitting from a search. The only unseen test is forward paper trading, which the architecture already names as the real evidence; the closing report should say this plainly.
 - **Upgrading an instance's settings loses their comments.** The real instance was brought up to the current templates by hand; the settings files were rewritten without the templates' explanatory comments. The upgrade command noted above should add missing settings in place and keep the comments.
@@ -249,6 +275,7 @@ Done:
 - Credentials for Massive, ORATS and OQuants are in a local `.env` file that is excluded from version control.
 - USD trading is confirmed as enabled at Wealthsimple.
 - The open design decisions of 2026-12-20 are recorded in the architecture.
+- The bucket blocks public access, agents may see small samples of the data under its licence, and inverse funds can be traded in the accounts (all confirmed on 2026-12-21).
 
 Before step 1 is complete:
 
@@ -258,6 +285,10 @@ Before step 3:
 
 2. A decision on which horizons count as slow.
 3. Time to run external jobs in TradingView.
+
+Before evidence by stage is used on real data:
+
+- A decision, after calibration, on the strategy test's false-pass rate and on whether the evaluator agent may run the strategy test without asking (today the real instance keeps that with the owner).
 
 Before step 5:
 

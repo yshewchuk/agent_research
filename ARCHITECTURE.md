@@ -50,7 +50,7 @@ Two points in the terms are ambiguous: whether history that rolls out of the pla
 1. **The evaluator decides what the system is worth.** Generating ideas is cheap. Telling a real edge from an overfit one is the hard part, so the evaluator is built first and held to a fixed standard.
 2. **Code goes to the data.** Agents never hold market data. They submit code, the research engine runs it, and measurements come back.
 3. **Rules are enforced in code, not in instructions.** Date caps, account constraints and logging live in the research engine. An agent cannot talk its way past them.
-4. **Everything tried is counted.** More attempts mean more results that look good by chance. Every test is a logged call, and the pass bar depends on the total across all agents.
+4. **Every claim is tested on data its author never saw.** A search can only mislead on the data it searched. Each role works on its own stretch of history, and what it produces is tested on a later stretch that no earlier role has touched. The engine runs those tests itself and counts them exactly. Everything tried is still logged, but a pass bar does not depend on how much was tried (see Evidence by stage; decided on 2026-12-21, replacing "everything tried is counted").
 5. **Agents are disposable; the ledger is the memory.** No conversation outlives its task. Everything the system learns is written to the instance's ledger.
 6. **Backtests filter; forward results decide.** No strategy gets capital on historical results alone.
 7. **A person places every order.** The system produces a trade list. It never has access to the brokerage account.
@@ -82,8 +82,8 @@ flowchart LR
 | Role | Job | Produces |
 |---|---|---|
 | Research director | Decides what gets investigated next: turns gaps in the portfolio and in past coverage into assignments, and keeps a summary of what is known on each topic. | Assignments, topic summaries, weekly report |
-| Signal finder | Searches for predictors of future market states: price direction, volatility, volume, relationships between assets, reactions to events. Does not decide how to trade them. | Signal card |
-| Strategy developer | Turns one or more registered signals into a tradeable strategy: which tickers, which vehicle, entry, exit and sizing rules. | Strategy spec |
+| Signal finder | Searches for predictors of future market states: price direction, volatility, volume, relationships between assets, reactions to events. The only role that proposes what predicts what. Does not decide how to trade it. | Signal card |
+| Strategy developer | Turns one or more confirmed signals into a tradeable strategy on the funds those signals' cards name: entry, exit, sizing and rebalancing rules. Does not look for new relationships; it hands such ideas back to the finders. | Strategy spec |
 | Strategy evaluator | Audits the strategy from the spec alone, stresses it, and runs it once on the holdout if everything else passes. | Evaluation report |
 | Investment manager | Sizes passed strategies, combines them with the long-term holdings, checks diversification and account constraints. May give a passed strategy no allocation. | Portfolio report and trade list |
 
@@ -94,6 +94,63 @@ Two supporting roles are not research agents:
 - **Builder.** A separate session that implements tools requested by the agents. A research agent never builds its own tools, because that would let it rewrite the controls that apply to it.
 - **Owner.** Reviews handoffs, approves new tools, runs the tools that have no API, decides allocations and places orders.
 
+## Evidence by stage
+
+Decided on 2026-12-21, after the first real runs. Not yet built: it depends on the longer daily history (see `PLAN.md`). Until it is built the engine works as the later sections describe.
+
+**The problem it answers.** The first real runs showed that a pass bar set by counting trials cannot be made to work. One `explore` call can compare dozens of variants and count as one trial. Searches made in other runs are not counted at all. An agent that counts honestly faces a higher bar than one that does not. With the finder's and the developer's counts combined, the bar sat near 3 on eight years of data, which a real but modest edge cannot reach, and the two-year holdout was too short to confirm an edge of the size found. Developers declined, correctly, and nothing reached the evaluator.
+
+**The principle.** A search can only mislead on the data it searched. So each role works on its own stretch of history, and what it produces is tested once on a later stretch that no earlier role has touched. The engine runs every such test itself, so the number of tests is known exactly, and how hard an agent searched no longer matters to the bar. The counts of one stage are never combined with those of another, because each stage's test uses data the earlier stages did not touch.
+
+| Block | Dates (fast track, starting values) | Who works on it | What is tested on it |
+|---|---|---|---|
+| Discovery | Start of history to 2016-12-31 | Finders | Nothing |
+| Signal test | 2017-01-01 to 2019-12-31 | Developers, together with the discovery block | Each signal, once, when it is registered |
+| Strategy test | 2020-01-01 to the latest bar | Nobody | Each submitted strategy, once |
+| Forward | From the day a strategy is frozen | Nobody | The strategy on paper: the only data the model itself has not seen |
+
+The boundaries are instance settings. They map onto what is already built: the developer's cap, the finder's held-back bars, and the holdout, which becomes the strategy test.
+
+**Signals.**
+
+- A finder searches the discovery block as freely as its budget allows. Its trials are recorded and raise no bar.
+- At registration the engine measures the signal on the signal-test block, as it does today on the held-back bars. The finder is not shown the result.
+- A signal is **confirmed** when the 90% range of its rank correlation on the signal-test block lies wholly on the side the finder claimed. Otherwise it stays registered and unconfirmed.
+- A strategy may read confirmed signals only.
+- Confirmation is a filter, not the evidence. Of the signals with nothing behind them, about one in twenty is confirmed by chance, and the owner's pages state how many that is for the number registered. The strategy test uses different data, so a signal confirmed by chance gains nothing there.
+
+**Strategies.**
+
+- A developer works on the discovery and signal-test blocks together and sees each confirmed signal's numbers on both.
+- A developer designs how a prediction is traded: thresholds, sizing, rebalancing, costs, and the combination of confirmed signals. It does not look for new relationships. A strategy may hold only the funds named in the outcomes of the signals it reads, the inverse funds of those funds, and cash. The engine refuses anything else at backtest and at submission.
+- A developer who thinks a signal may predict something its card does not claim records that as an idea for the finders, with its decline or its submission. The owner, later the research director, turns such ideas into finder assignments.
+- A developer's trials are recorded and raise no bar.
+
+**The strategy test.**
+
+- The evaluator's first three gates are unchanged: account fit, audit, stress.
+- The trial adjustment is replaced by a fixed screen: the development t-statistic must reach a set level (starting value 2). The screen keeps a strategy that does not show even on its own data from using up a test.
+- The evidence check stays, with a low floor in place of the 70% threshold (starting value 20%). Below the floor a failed test would say little, so the verdict is insufficient evidence and the test is not used.
+- The test is one run on the strategy-test block. Its t-statistic must reach z(1 − α / k), where k counts this test and every earlier test of a strategy that shares a signal with it. A family of strategies sharing a signal gets at most three tests.
+- With α at 0.10 and three tests, a family with no edge passes at some point at most about 18% of the time. Both values are fixed at calibration.
+- A strategy that passes goes to forward paper trading, as before.
+
+**What the counts are for.** Every call is still logged with its code, and budgets still limit a run. The counts that bear on a verdict are the ones the engine makes itself: signals registered, and tests run per family.
+
+**What this gives.** Take an edge whose yearly return over its benchmark is 0.8 of the volatility of that return. On a seven-year strategy test it passes at the first attempt about 80% of the time; at 0.4, about 40%. Under the trial-adjusted bar and the two-year holdout neither had a realistic route to a pass. These are rough figures, before calibration.
+
+**What it costs.**
+
+- Finders never see the most recent ten years. An effect that began recently cannot be found, and one that faded after 2016 is found and then fails its tests. Only effects that persist pass.
+- Every strategy shares the strategy-test block. Each test tells later developers a pass or a fail, so the block wears with use. The limit per family and the rising bar slow that.
+- The model knows the history of every block. The blocks filter overfitting to the data; they do not make any period unknown to the agent. Forward results remain the only clean evidence.
+- Assignments can carry knowledge across blocks. The owner, and the session that helps the owner, saw results on 2017 to 2024 from the first library. Assignments for the new library therefore come from a neutral list of territories and methods, not from what the first library found.
+- Small edges stay unprovable in the years available. They end as insufficient evidence and go on paper.
+
+**The first library.** The signals and declines of the first real runs were found on 2017 to 2024, years the new layout uses for testing. They are archived in the instance and not carried over.
+
+**The slow track** keeps its earlier cut for now and is re-cut on the same principle when it is first used.
+
 ## Fast and slow strategies
 
 A two-year holdout says a lot about a strategy that decides every few days and very little about one that changes position a few times a decade. The cut-off between development data and holdout therefore depends on the prediction horizon.
@@ -101,8 +158,8 @@ A two-year holdout says a lot about a strategy that decides every few days and v
 | | Fast | Slow |
 |---|---|---|
 | Prediction horizon | Days to a few weeks | Months to years |
-| Data seen through | 2024-12-31 | 2020-12-31 |
-| Holdout | 2025–2026 | 2021–2026 |
+| Data seen through | As built: 2024-12-31. Decided: finders 2016-12-31, developers 2019-12-31 | 2020-12-31 |
+| Holdout | As built: 2025–2026. Decided: 2020 to the latest bar, as the strategy test | 2021–2026 |
 | Main further evidence | Forward paper trading | The same rule, unchanged, on markets it was not developed on |
 | Extra requirement | None | At most four tunable parameters |
 | Going live | After months on paper | At a small, bounded size, because paper trading would take years |
@@ -163,6 +220,8 @@ Agents submit Python functions. The engine runs them in a restricted runner with
 Data rows are never returned. A run that fails returns its error. If the submitted code ran on data before it failed, or was rejected by a check that runs it, the call counts as one trial, because an error message or the details of a rejection can carry information about the data out just as a result can. A call refused before any code runs is not counted.
 
 ### Counting trials
+
+Decided on 2026-12-21: once evidence by stage is built, these counts are a record and a budget, and no pass bar depends on them. The rest of this section describes the counting as built.
 
 Every call is logged with the submitted code, the role, the run and the signal it relates to.
 
@@ -431,6 +490,8 @@ How the gates measure, as built (the exact rules and every setting are in `docs/
 
 With eight years of development data and a two-year holdout, the evidence check asks for a development t-statistic of about 7. That is far above the trial-adjusted bar for any realistic trial count, so on the fast track it is the evidence check that decides whether a holdout is run, and the trial adjustment mostly decides between rejected and parked.
 
+Decided on 2026-12-21 (see Evidence by stage; not yet built): gate 4 becomes a fixed screen with no trial count, gate 5 keeps its calculation with a low floor in place of the 70% threshold, and gate 6 runs on the strategy-test block, at most three times per family of strategies sharing a signal.
+
 Thresholds are set during calibration in step 2 and then frozen.
 
 ### Verdicts
@@ -447,7 +508,7 @@ Thresholds are set during calibration in step 2 and then frozen.
 - The developer receives a verdict and a failure category, not holdout results.
 - Before submitting, the developer's backtest shows how the evaluator will measure the strategy on development data: its edge over the matching fixed mix, the trial-adjusted bar at the current trial count, and how often the edge would show in a holdout of the present length. It also shows that length and the number of earlier holdout runs on the strategy's signals. None of this is read from holdout prices. The evaluator and the backtest work these out with one shared function (`engine/gates/outlook.py`), so they cannot drift apart.
 - A strategy that fails before the holdout can be reworked and resubmitted without limit. Those gates use only development data, so failing them reveals nothing about the holdout.
-- There is no fixed limit on holdout runs per signal. Each further holdout run on the same signal must clear a higher bar.
+- There is no fixed limit on holdout runs per signal. Each further holdout run on the same signal must clear a higher bar. Decided on 2026-12-21: at most three per family of strategies sharing a signal, once evidence by stage is built.
 - The holdout grows. Data arriving after a strategy's seen-through date extends it, so a parked or failed idea can be tested again later on data nobody has used.
 - Every holdout run is logged, including any change the owner asks for after seeing a result.
 
@@ -479,18 +540,18 @@ A small trading portion earns little in absolute terms even when it works, so it
 - **Web access lets later information in.** Handled through the seen-through date.
 - **The owner knows the holdout periods too.** Steering after seeing a result is logged as a trial.
 - **The holdout wears out.** Each use makes it less independent. Running it last and once slows this; it does not stop it.
-- **Counting is exact for calls, not for what happens inside one.** Submitted code can test variants internally. Counting free-form values as trials and keeping the submitted code in the log reduce this without removing it.
-- **The engine's own history is short.** It begins on 2016-12-22 and excludes the 2008 crisis.
+- **Counting is exact for calls, not for what happens inside one.** Submitted code can test variants internally. Counting free-form values as trials and keeping the submitted code in the log reduce this without removing it. In the first real runs one developer compared about 32 variants in three calls. Under evidence by stage no bar depends on the count, so this stops mattering to a verdict; the code and, once built, the output of every call stay in the ledger for review.
+- **The engine's own history is short.** It begins on 2016-12-22 and excludes the 2008 crisis. A second source with each fund's full daily history is being added (see `PLAN.md`).
 - **The ETF list is narrow.** It is chosen on 2019 volume, before both caps, so it uses nothing from either holdout. But ten funds give one sector fund and no gold or commodity fund, so some assignments will need additions.
 - **The two simulators share an author.** A misunderstanding could be built into both. Hand-worked examples are the check.
 
 ## Open decisions
 
 1. Which horizons count as slow (suggested: beyond about 20 trading days).
-2. How much the bar rises for each further holdout run on the same signal (to be set during calibration in step 2).
+2. How much the bar rises for each further holdout run on the same signal (to be set during calibration in step 2). Decided on 2026-12-21 as a starting point: z(1 − α / k) with at most three tests per family; α is still to be fixed at calibration.
 3. Ceiling on the trading portion and the bound on slow adjustments (deferred until before live capital).
 4. Whether the holdout should also be checked for consistency with development. Today a strategy passes when its holdout edge clears a one-sided 10% bar. A strategy whose development edge came from a leak can clear that bar by luck: in calibration a planted look-ahead flaw did so on 1 of 36 seeds. A consistency check would also reject a holdout edge far below what the development edge predicts.
-5. How to defend the trial adjustment against a search made outside the engine. In the developer trial of 2026-12-21, a signal chosen as the best of about 25,000 meaningless candidates carried a record of 2 trials, and the strategy built on it cleared the trial-adjusted bar. Two candidates: screens that the engine runs itself, so the count is known; and a check that moves the constants in a signal's formula by 10% and 20%, as the stress gate does for a strategy's parameters. The planted signal changed sign when its lag was moved by 10%. A third candidate, and the preferred one: keep a stretch of development data that the finder never sees. The finder works on the earlier part, for example the first six of eight years; when a signal is registered the engine measures it on the later part and the card shows both. A search cannot inflate a number measured on data it never saw, and none of the evaluator's holdout is used. The cost is that finders work with less data. Built on 2026-12-21 as the setting `finder_unseen_bars`, 504 bars by default: a finder's data ends that many bars before the developer's, counted in the store's own calendar, and the card carries the measurement on those bars as `unseen`, shown in full to developers and never to finders. A signal whose values on the finder's bars change on the longer history, or whose values on the held-back bars change when later bars are withheld, is rejected as having read later data. Nothing gates on the measurement. To decide: how long the stretch should be on each track, and whether to add the other two candidates. What the first version leaves open is in `PLAN.md`.
+5. How to defend the trial adjustment against a search made outside the engine. In the developer trial of 2026-12-21, a signal chosen as the best of about 25,000 meaningless candidates carried a record of 2 trials, and the strategy built on it cleared the trial-adjusted bar. Two candidates: screens that the engine runs itself, so the count is known; and a check that moves the constants in a signal's formula by 10% and 20%, as the stress gate does for a strategy's parameters. The planted signal changed sign when its lag was moved by 10%. A third candidate, and the preferred one: keep a stretch of development data that the finder never sees. The finder works on the earlier part, for example the first six of eight years; when a signal is registered the engine measures it on the later part and the card shows both. A search cannot inflate a number measured on data it never saw, and none of the evaluator's holdout is used. The cost is that finders work with less data. Built on 2026-12-21 as the setting `finder_unseen_bars`, 504 bars by default: a finder's data ends that many bars before the developer's, counted in the store's own calendar, and the card carries the measurement on those bars as `unseen`, shown in full to developers and never to finders. A signal whose values on the finder's bars change on the longer history, or whose values on the held-back bars change when later bars are withheld, is rejected as having read later data. Nothing gates on the measurement. To decide: how long the stretch should be on each track, and whether to add the other two candidates. What the first version leaves open is in `PLAN.md`. Superseded on 2026-12-21: under evidence by stage the trial adjustment is dropped, so a search outside the engine lowers no bar. It can still produce an overfit signal or strategy, which the signal test and the strategy test are there to catch.
 
 ## Decided on 2026-12-20
 
@@ -521,6 +582,15 @@ A small trading portion earns little in absolute terms even when it works, so it
 - The evidence check is one calculation: how likely half the development edge is to show up in the holdout. The fixed count of 100 decisions is dropped. The threshold starts at 70% and is fixed in calibration with the other thresholds.
 - Insufficient evidence is a normal result. The strategy is parked with its holdout unused and can go on paper.
 - Evidence is added with unseen data, not by lowering the bar: the same rule on other funds now, and history from before the engine's own data begins as a later extension.
+
+## Decided on 2026-12-21, after the first real runs
+
+- Evidence comes from data its author never saw, stage by stage (see Evidence by stage). Pass bars depend on the tests the engine runs, not on trials counted, and one stage's counts are not combined with another's.
+- Finders work on history up to the end of 2016, signals are tested on 2017 to 2019, developers work up to the end of 2019, and strategies are tested on 2020 onward. This needs the longer daily history and is conditional on that data passing its comparison with the existing source.
+- The first library, found on 2017 to 2024, is set aside. The owner: the project is early and still finding out what works.
+- A developer builds only on confirmed signals and only on the funds their cards name. New relationships are a finder's work.
+- The 1x inverse funds of the universe's funds are tradeable in the owner's accounts and were added to the real instance.
+- Agents on real data will not be kept from web results that show later data, since the model has been trained on it anyway. Web search stays off on the disguised and noise stores.
 
 ## Sources for broker constraints
 
