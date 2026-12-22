@@ -3,6 +3,11 @@
 tradeable: [SPY, QQQ, IWM, EEM, EFA, HYG, LQD, TLT, XLF, GDX,
             GLD, SLV, VIXY, GLL, ZSL, SH, PSQ, RWM, TBF]
 non_traded: [BIL]
+# Series a run may read and never hold (docs/series.md), by name (VIX) or by whole source
+# (cboe, events, orats): for example [cboe, events]. A series is offered once the curated zone
+# holds it and it covers the signal-test block; list_universe says why one is not offered.
+# A disguised or noise store holds none. Optional: [] when absent.
+series: []
 # The fund the benchmarks of a strategy backtest hold (buy and hold, trend, volatility target).
 benchmark_fund: SPY
 # Inverse funds, as {inverse fund: the fund it is the inverse of}. A strategy whose signals name

@@ -1,4 +1,4 @@
-"""Quality checks on the curated fund tables."""
+"""Quality checks on the curated fund tables, and on the series that are read and never held."""
 from __future__ import annotations
 
 import json
@@ -13,7 +13,7 @@ from .curated import empty_frame, read_parquet_bytes
 from .sessions import BAR, regular_mask, schedule
 from .storage import Storage
 
-HARD = ("duplicate_rows", "non_positive_prices")
+HARD = ("duplicate_rows", "non_positive_prices", "series_known_before_date", "series_duplicate_days")
 
 
 @dataclass
@@ -167,6 +167,50 @@ def check_intraday(r: Report, storage: Storage, index: dict, daily: pd.DataFrame
         _check_month(r, bars, info, reference, price_tolerance, volume_tolerance)
 
 
+def check_series(r: Report, series: pd.DataFrame, catalogue: dict, max_gap_days: int = 7) -> None:
+    """Checks on `series_daily`, added to the report (engine/series.py). A value known before
+    the day it describes, or two rows for one day, cannot be right and are hard errors. A gap
+    (more than `max_gap_days` calendar days between two values, or more than 5 day numbers), a
+    value outside the plausible range its catalogue entry gives, and a series without a
+    catalogue entry are for the owner to explain."""
+    for name in SERIES_TITLES:
+        r.add(name, [])
+    r.summary["series"] = int(series["ticker"].nunique()) if len(series) else 0
+    r.summary["series_rows"] = len(series)
+    if not len(series):
+        return
+    early = series[series["known_date"] < series["date"]]
+    r.findings["series_known_before_date"] = [
+        f"{t}: {len(g)} values known before their day, first {_s(g['date'].min())}" for t, g in early.groupby("ticker")]
+    dups = series[series.duplicated(["ticker", "date"], keep=False)]
+    r.findings["series_duplicate_days"] = [f"{t}: {len(g)} rows share a day, first {_s(g['date'].min())}"
+                                           for t, g in dups.groupby("ticker")]
+    for name, g in series.sort_values(["ticker", "date"]).groupby("ticker"):
+        entry = catalogue.get(name)
+        if entry is None:
+            r.findings["series_not_in_catalogue"].append(f"{name}: {len(g)} rows and no catalogue entry")
+            continue
+        days = list(g["date"])
+        numbered = not hasattr(days[0], "isoformat")
+        limit = 5 if numbered else max_gap_days
+        gaps = [(a, b) for a, b in zip(days, days[1:]) if (b - a if numbered else (b - a).days) > limit]
+        if gaps:
+            a, b = gaps[0]
+            r.findings["series_gaps"].append(f"{name}: {len(gaps)} gaps of more than {limit} days, first from "
+                                             f"{_s(a)} to {_s(b)}")
+        bounds = entry.get("plausible")
+        values = g["value"]
+        bad = g[~values.map(math.isfinite)]
+        if isinstance(bounds, list) and len(bounds) == 2:
+            bad = g[~values.between(bounds[0], bounds[1])]
+        if len(bad):
+            where = f"outside {bounds[0]} to {bounds[1]}" if isinstance(bounds, list) and len(bounds) == 2 else "not finite"
+            r.findings["series_implausible_values"].append(
+                f"{name}: {len(bad)} values {where}, first {_s(bad['date'].iloc[0])} ({bad['value'].iloc[0]:g})")
+    for name in sorted(set(catalogue) - set(series["ticker"])):
+        r.findings["series_not_in_catalogue"].append(f"{name}: a catalogue entry and no rows")
+
+
 TITLES = {
     "duplicate_rows": "Duplicate rows (hard error)",
     "non_positive_prices": "Non-positive prices (hard error)",
@@ -175,6 +219,14 @@ TITLES = {
     "price_jumps_without_split": "Price jumps with no split on that date (to explain)",
     "non_positive_dividends": "Dividends with non-positive amounts (to explain)",
     "dividend_date_without_bar": "Dividend ex-dates with no bar (to explain)",
+}
+
+SERIES_TITLES = {
+    "series_known_before_date": "Series values known before the day they describe (hard error)",
+    "series_duplicate_days": "Series with two rows for one day (hard error)",
+    "series_gaps": "Gaps in a series (to explain)",
+    "series_implausible_values": "Series values outside their plausible range (to explain)",
+    "series_not_in_catalogue": "Series and catalogue that do not match (to explain)",
 }
 
 INTRADAY_TITLES = {
@@ -189,13 +241,15 @@ def write_report(report: Report, reports_dir: Path, label: str, max_items: int =
     reports_dir.mkdir(exist_ok=True)
     lines = [f"# Data quality report: {label}", "", f"Hard errors: {report.hard_errors}", "",
              "Rows: " + ", ".join(f"{k}={v}" for k, v in report.summary.items()), ""]
-    for k, title in (TITLES | INTRADAY_TITLES).items():
-        if k in INTRADAY_TITLES and k not in report.findings:
+    for k, title in (TITLES | SERIES_TITLES | INTRADAY_TITLES).items():
+        if (k in INTRADAY_TITLES or k in SERIES_TITLES) and k not in report.findings:
             continue
         if k == "intraday_short_sessions":
             lines += ["## Five-minute bars", ""]
+        if k == "series_known_before_date":
+            lines += ["## Series (read, never held)", ""]
         items = report.findings.get(k, [])
-        level = "###" if k in INTRADAY_TITLES else "##"
+        level = "###" if k in INTRADAY_TITLES or k in SERIES_TITLES else "##"
         lines.append(f"{level} {title}: {len(items)}")
         lines += [f"- {i}" for i in items[:max_items]]
         if len(items) > max_items:

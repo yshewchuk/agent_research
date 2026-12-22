@@ -49,6 +49,19 @@ bars: per row, the session's date (days since 1970-01-01), the bars since the op
 first bar of a session) and the bars still to come before the close (0 for the last). The same
 adjustment rule applies bar by bar, an event taking effect on the symbol's first bar on or after
 its known day, so a dividend or split moves the first observed bar of that session.
+
+Series
+------
+A series is something that can be read and never held: a volatility index, an implied
+volatility, the trading days to the next option expiry. It is not a symbol: it has no bars and no
+prices, it cannot be the fund of an outcome, and nothing in the account can hold it. Each of its
+values has the day it describes and the day it became known, and the second is the only one that
+places it: a value sits on the first bar whose label is on or after the day it became known. Where
+two values land on one bar the one describing the later day stays. A bar on which nothing new
+became known holds NaN; nothing is carried forward here, and `ffill()` does that where wanted.
+So code cannot read a value earlier than it was known, however it indexes: the value is not on
+an earlier bar. On five-minute bars a value's key is the start of the day after it became known,
+so it is first there in the next session, and it holds for every bar of that session.
 """
 from __future__ import annotations
 
@@ -113,7 +126,8 @@ class MarketData:
 
     def __init__(self, keys: np.ndarray, calendar: bool, symbols: list[str],
                  arrays: dict[str, np.ndarray], store_kind: str = "real",
-                 signals: dict[str, np.ndarray] | None = None, clock: dict[str, np.ndarray] | None = None):
+                 signals: dict[str, np.ndarray] | None = None, clock: dict[str, np.ndarray] | None = None,
+                 reference: dict[str, np.ndarray] | None = None):
         if store_kind not in STORE_KINDS:
             raise ValueError(f"store_kind must be one of {STORE_KINDS}")
         self.keys = np.asarray(keys, dtype=np.int64)
@@ -128,6 +142,11 @@ class MarketData:
         self.store_kind = store_kind
         # values of registered signals, one per bar, that the code was given (by id)
         self.signals = dict(signals or {})
+        # series the code was given, by name: one value per bar, placed by the day each value
+        # became known (see the module text). Never part of `symbols` or `arrays`.
+        self.reference = {name: np.asarray(v, dtype=np.float64) for name, v in (reference or {}).items()}
+        if any(v.shape != (len(self.keys),) for v in self.reference.values()):
+            raise ValueError("a series must have one value per bar")
         self._col = {s: i for i, s in enumerate(self.symbols)}
 
     def __len__(self) -> int:
@@ -198,6 +217,8 @@ class DataView:
         data.price(symbol, field="close", back=0)       -> one value, `back` bars ago
         data.frame(field="close", symbols=None, bars=None) -> DataFrame, one column per symbol
         data.signal(signal_id, bars=None)               -> Series, a registered signal's values up to now
+        data.ref(name, bars=None)                       -> Series, a series that is read and never held
+        data.ref_names                                  -> the series this code was given
 
     Day labels are calendar dates in a real store and whole numbers in a disguised one.
     """
@@ -288,6 +309,25 @@ class DataView:
         start = stop - _check_bars(bars, stop)
         return pd.Series(np.array(values[start:stop], dtype=np.float64), index=self._m.index(stop, start),
                          name=signal_id)
+
+    @property
+    def ref_names(self) -> list[str]:
+        """The series this code was given: those it names, written out in full."""
+        return sorted(self._m.reference)
+
+    def ref(self, name: str, bars: int | None = None) -> pd.Series:
+        """A series' values, the last `bars` of them up to now, indexed like `data.days`. Each
+        value sits on the first bar on or after the day it became known, and a bar on which
+        nothing new became known holds NaN (`.ffill()` carries the last known value forward)."""
+        try:
+            values = self._m.reference[name]
+        except (KeyError, TypeError):
+            given = ", ".join(sorted(self._m.reference)) or "none"
+            raise KeyError(f"series {str(name)[:40]!r} was not given to this code (given: {given}); write the "
+                           "name of an offered series out in full in the code, as list_universe gives it") from None
+        stop = self._asof + 1
+        start = stop - _check_bars(bars, stop)
+        return pd.Series(np.array(values[start:stop], dtype=np.float64), index=self._m.index(stop, start), name=name)
 
 
 class IntradayView(DataView):
@@ -452,12 +492,55 @@ def build_market(bars, splits=None, dividends=None, store_kind: str = "real",
                       clock=None if clock is None else {f: clock[f] for f in CLOCK_FIELDS})
 
 
+def place_series(keys: np.ndarray, known: np.ndarray, dates: np.ndarray, values: np.ndarray,
+                 sessions: np.ndarray | None = None) -> np.ndarray:
+    """One value per bar from a series' rows (see "Series" in the module text).
+
+    keys: the bars' labels, increasing. known, dates, values: one entry per row of the series,
+    the key from which a value may be read, the key of the day it describes, and the value.
+    A row lands on the first bar whose key is on or after `known`; rows that are known only after
+    the last bar land nowhere. Of several rows on one bar the one with the latest `dates` stays.
+    sessions: on five-minute bars, each bar's session; a value then holds for the rest of the
+    session it landed in, and for no other.
+    """
+    out = np.full(len(keys), np.nan, dtype=np.float64)
+    known = np.asarray(known, dtype=np.int64)
+    if len(known) == 0 or len(keys) == 0:
+        return out
+    dates = np.asarray(dates, dtype=np.int64)
+    values = np.asarray(values, dtype=np.float64)
+    pos = np.searchsorted(keys, known, side="left")
+    on_a_bar = pos < len(keys)
+    pos, dates, values = pos[on_a_bar], dates[on_a_bar], values[on_a_bar]
+    if len(pos) == 0:
+        return out
+    order = np.lexsort((dates, pos))                 # by bar, then by the day described
+    pos, values = pos[order], values[order]
+    last = np.concatenate((pos[1:] != pos[:-1], [True]))
+    out[pos[last]] = values[last]
+    if sessions is not None:
+        sessions = np.asarray(sessions, dtype=np.int64)
+        landed = np.flatnonzero(np.isfinite(out))
+        if len(landed):
+            # the latest bar at or before each bar on which a value landed, if in the same session
+            at = np.searchsorted(landed, np.arange(len(keys)), side="right") - 1
+            source = landed[np.maximum(at, 0)]
+            same = (at >= 0) & (sessions[source] == sessions)
+            out = np.where(same, out[source], np.nan)
+    return out
+
+
 def market_from_columns(symbols: list[str], calendar: bool, store_kind: str, bars: dict, splits: dict,
-                        dividends: dict, signals: dict | None = None, clock: dict | None = None) -> MarketData:
+                        dividends: dict, signals: dict | None = None, clock: dict | None = None,
+                        series: dict | None = None, series_names: list[str] | None = None) -> MarketData:
     """Build the market from plain column arrays, the form in which a job's input tables travel.
 
     In every table `ticker` holds positions in `symbols` and the day column holds int64 day keys
     (days since 1970-01-01 when `calendar` is true, a disguised store's day numbers otherwise).
+
+    series: the rows of the series the job was given, as columns "name" (positions in
+    `series_names`), "date", "known_date" and "value"; on five-minute bars `known_date` holds the
+    minute key from which the value may be read.
     """
     names = np.array(list(symbols), dtype=object)
 
@@ -479,4 +562,14 @@ def market_from_columns(symbols: list[str], calendar: bool, store_kind: str, bar
         if values.shape != (len(market),):
             raise ValueError(f"signal {name!r} must have one value per bar")
         market.signals[name] = values
+    if series_names:
+        if set(series_names) & set(symbols):
+            raise ValueError("a series may not have the name of a symbol")
+        codes = np.asarray(series["name"], dtype=np.int64)
+        sessions = None if market.clock is None else market.clock["session"]
+        for i, name in enumerate(series_names):
+            mine = codes == i
+            market.reference[name] = place_series(market.keys, np.asarray(series["known_date"])[mine],
+                                                  np.asarray(series["date"])[mine],
+                                                  np.asarray(series["value"])[mine], sessions)
     return market

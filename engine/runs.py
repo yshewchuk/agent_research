@@ -21,6 +21,11 @@ there; the record keeps the store's cap as `unseen_through`. When the finder reg
 the engine measures it on the bars in between (engine/tools/signals.py), which the finder never
 sees. A developer run always sees through the store's cap.
 
+A run is also given the series it may read (engine/series.py): those the instance asks for in
+config/universe.yaml that the store holds and that cover the signal-test block. `start_run`
+decides this once, from the store's catalogue, and writes it into the record under `series`,
+with the reason for each one left out. Only the offered series are in the working copy.
+
 The five-minute track is started as the store `intraday` (engine/intraday.py). Its blocks are
 dates, not a count of bars: a finder run's cap is the day before `signal_test_start`, its bars
 begin at `discovery_start`, and `unseen_through` is the day before `strategy_test_start`, whatever
@@ -58,7 +63,9 @@ from .runner import JobData, Runner, RunnerConfig
 from .sandbox.market import MarketData, day_keys
 from .storage import Storage, open_storage
 from .util import parse_date
-from .workingcopy import DEFAULT_DATASETS, STORE_ROOTS, build_working_copy, parse_cap
+from . import series as series_rules
+from .curated import load_index
+from .workingcopy import DEFAULT_DATASETS, SERIES_DATASET, STORE_ROOTS, build_working_copy, parse_cap
 
 ROLES = ("finder", "developer", "evaluator")
 MAX_ASSIGNMENT_BYTES = 100_000
@@ -91,6 +98,9 @@ DEFAULT_SETTINGS = {
     # a strategy may hold only the funds its signals' cards name, their inverse funds and cash
     # (engine/sim/funds.py). On in the template, and on when the line is absent.
     "strategy_funds_from_signals": True,
+    # the fewest independent windows a signal needs in the finder's own data to be registered
+    # (engine/tools/signals.py); 0: no floor. 50 in the template.
+    "min_independent_windows": 0,
 }
 # the settings that are whole numbers, with the range each may take (None: no upper end)
 WHOLE_NUMBER_SETTINGS = {
@@ -104,6 +114,7 @@ WHOLE_NUMBER_SETTINGS = {
     "walk_forward_gap": (0, None),
     "max_strategies_per_signal": (1, None),     # or null
     "finder_unseen_bars": (0, None),
+    "min_independent_windows": (0, None),
 }
 OPTIONAL_SETTINGS = ("max_strategies_per_signal",)     # null means none
 BOOLEAN_SETTINGS = ("strategy_funds_from_signals",)    # true or false
@@ -325,6 +336,25 @@ def _check_held_back(storage: Storage, store: str, cap, held: int, market: Marke
         raise _too_few(held, len(keys))
 
 
+def offered_series(inst: Instance, storage: Storage, store: str, cap, block) -> dict:
+    """The series a run in this store is offered, and those it is not with the reason
+    (engine/series.py). cap: the run's own last day. block: (the finder's last day, the last day
+    of the signal-test block), or None when no bars are held back. The real store offers what
+    config/universe.yaml asks for; any other store, whatever it holds."""
+    found = series_rules.catalogue(load_index(storage, STORE_ROOTS[store]))
+    asked = series_rules.wanted(inst) if store == "curated" else None
+    chosen = series_rules.select(found, asked, inst.all_tickers, cap, block)
+    clash = sorted({e["name"] for e in chosen["offered"]} & set(inst.all_tickers))
+    if clash:
+        raise RunError(f"the series {clash[0]} has the name of a fund of the universe; one of them must go")
+    return chosen
+
+
+def _series_names(record: dict) -> list[str]:
+    offered = (record.get("series") or {}).get("offered") or []
+    return [e["name"] for e in offered if isinstance(e, dict) and isinstance(e.get("name"), str)]
+
+
 def new_run_id() -> str:
     return f"run-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}"
 
@@ -352,8 +382,11 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
     b = intraday.blocks(inst)
     frozen = measured_with(inst)
     assignment = _read_assignment(assignment_file)
-    wc = build_working_copy(storage, Cache(inst), b["finder_cap"], "curated", intraday.DATASETS, inst.all_tickers,
-                            start=b["discovery_start"])
+    chosen = offered_series(inst, storage, "curated", b["finder_cap"].isoformat(),
+                            (b["finder_cap"].isoformat(), b["signal_test_end"].isoformat()))
+    wc = build_working_copy(storage, Cache(inst), b["finder_cap"], "curated", (*intraday.DATASETS, SERIES_DATASET),
+                            inst.all_tickers, start=b["discovery_start"],
+                            series=[e["name"] for e in chosen["offered"]])
     try:
         if wc.rows.get("bars_5m", 0) == 0:
             raise RunError("the curated zone holds no five-minute bars in the discovery block "
@@ -364,7 +397,7 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
             "cap": b["finder_cap"].isoformat(), "unseen_through": b["signal_test_end"].isoformat(),
             "blocks": intraday.blocks_text(b), "day_range": None, "status": "open", "started": now_utc(),
             "ended": None, "assignment": assignment, "assignment_closed": None, "working_copy": wc.path.name,
-            "rows": wc.rows, "engine_version": __version__, "measured_with": frozen,
+            "rows": wc.rows, "engine_version": __version__, "measured_with": frozen, "series": chosen,
         }
         Ledger(inst.ledger_dir).write_run(record, f"run {record['id']}: started ({role}, {intraday.TRACK})")
     except BaseException:
@@ -385,8 +418,18 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
     frozen = measured_with(inst)             # checks config/research.yaml before anything is built
     held = frozen["settings"]["finder_unseen_bars"] if role == "finder" else 0
     unseen_through = None
+    block = None                             # the signal-test block: (a finder's last day, its last day)
     if held:
         unseen_through, cap = cap, finder_cap(storage, store, cap, day_range, held)
+        block = (_cap_text(cap), _cap_text(unseen_through))
+    elif frozen["settings"]["finder_unseen_bars"]:
+        # a developer or an evaluator is offered what a finder of this store is: the block is the
+        # finder's. Where it cannot be counted, nothing is held to it.
+        try:
+            block = (_cap_text(finder_cap(storage, store, cap, day_range, frozen["settings"]["finder_unseen_bars"])),
+                     _cap_text(cap))
+        except RunError:
+            block = None
     if role in ("developer", "evaluator"):
         from .simconfig import simulator_settings
         frozen["simulator"] = simulator_settings(inst)      # the account a developer's strategies are run in
@@ -405,7 +448,9 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
     # calibration stores); a run sees the instance's own universe. A disguised store was built
     # from its instance's universe already, under made-up names.
     tickers = inst.all_tickers if store == "curated" else None
-    wc = build_working_copy(storage, Cache(inst), cap, store, DEFAULT_DATASETS, tickers)
+    chosen = offered_series(inst, storage, store, _cap_text(cap), block)
+    wc = build_working_copy(storage, Cache(inst), cap, store, (*DEFAULT_DATASETS, SERIES_DATASET), tickers,
+                            series=[e["name"] for e in chosen["offered"]])
     try:
         if wc.rows.get("bars_daily", 0) == 0:
             raise RunError(f"the {store} store holds no bars up to its cap")
@@ -420,7 +465,7 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
             "cap": _cap_text(cap), "unseen_through": None if unseen_through is None else _cap_text(unseen_through),
             "day_range": day_range, "status": "open", "started": now_utc(), "ended": None,
             "assignment": assignment, "assignment_closed": None, "working_copy": wc.path.name,
-            "rows": wc.rows, "engine_version": __version__, "measured_with": frozen,
+            "rows": wc.rows, "engine_version": __version__, "measured_with": frozen, "series": chosen,
         }
         if role == "evaluator":
             record.update(submissions=targets, reviews={}, evaluations_started=[])
@@ -516,6 +561,9 @@ class RunContext:
         self.workdir = _working_copy_path(inst, record)
         self._data: JobData | None = None
         self.cache: dict = {}                         # what tools of this call work out once (the account, signals)
+        # the series this run may read, as decided when it started: {"offered", "not_offered"}
+        self.series: dict = record.get("series") or {"offered": [], "not_offered": []}
+        self.series_names: list[str] = _series_names(record)
 
     @property
     def simulator(self) -> dict:
@@ -539,12 +587,14 @@ class RunContext:
     def data(self) -> JobData:
         """The run's capped tables, in the form jobs are given."""
         if self._data is None:
+            series = self._table(SERIES_DATASET) if self.series_names else None
             if self.interval == "5m":
                 self._data = intraday.job_data(self._table("bars_5m"), self._table("splits"),
-                                               self._table("dividends"), self.store_kind, parse_cap(self.cap))
+                                               self._table("dividends"), self.store_kind, parse_cap(self.cap),
+                                               series, self.series_names)
             else:
                 self._data = JobData.from_frames(self._table("bars_daily"), self._table("splits"),
-                                                 self._table("dividends"), self.store_kind)
+                                                 self._table("dividends"), self.store_kind, series, self.series_names)
         return self._data
 
     @property
@@ -580,7 +630,8 @@ class RunContext:
             tickers = list(self.market.symbols) if self.store == "curated" else None
             try:
                 wc = build_working_copy(open_storage(self.inst), Cache(self.inst), parse_cap(self.unseen_through),
-                                        self.store, DEFAULT_DATASETS, tickers)
+                                        self.store, (*DEFAULT_DATASETS, SERIES_DATASET), tickers,
+                                        series=self.series_names)
             except Exception:  # noqa: BLE001 - the reason is recorded in plain words, without paths
                 raise UnseenUnavailable("the store's data after this run's cap could not be read") from None
             try:
@@ -598,7 +649,9 @@ class RunContext:
             table = (pd.concat([pq.read_table(f).to_pandas() for f in files], ignore_index=True) if files
                      else schema_for(ds, self.day_range is not None).empty_table().to_pandas())
             tables[ds] = table[table["ticker"].isin(self.market.symbols)].reset_index(drop=True)
-        data = JobData.from_frames(tables["bars_daily"], tables["splits"], tables["dividends"], self.store_kind)
+        data = JobData.from_frames(tables["bars_daily"], tables["splits"], tables["dividends"], self.store_kind,
+                                   _unseen_series(path, self.series_names, self.day_range is not None),
+                                   self.series_names)
         longer, n, held = data.market(), len(self.market), self.settings["finder_unseen_bars"]
         through = day_keys([parse_cap(self.unseen_through)])[0][0]
         if longer.symbols != self.market.symbols or not np.array_equal(longer.keys[:n], self.market.keys):
@@ -607,6 +660,16 @@ class RunContext:
             raise UnseenUnavailable(f"the store does not hold the {held} bars after this run's cap that were counted "
                                     "when the run started")
         return data
+
+
+def _unseen_series(path: Path, names: list[str], day_numbers: bool):
+    """The offered series of the longer copy, or None when the run has none."""
+    if not names:
+        return None
+    files = sorted((path / SERIES_DATASET).glob("*.parquet"))
+    if not files:
+        return schema_for(SERIES_DATASET, day_numbers).empty_table().to_pandas()
+    return pd.concat([pq.read_table(f).to_pandas() for f in files], ignore_index=True)
 
 
 def _intraday_unseen(self: RunContext) -> JobData:
@@ -623,7 +686,8 @@ def _intraday_unseen(self: RunContext) -> JobData:
     if not path.is_dir():
         try:
             wc = build_working_copy(open_storage(self.inst), Cache(self.inst), parse_cap(self.unseen_through),
-                                    "curated", intraday.DATASETS, list(self.market.symbols), start=start)
+                                    "curated", (*intraday.DATASETS, SERIES_DATASET), list(self.market.symbols),
+                                    start=start, series=self.series_names)
         except Exception:  # noqa: BLE001 - the reason is recorded in plain words, without paths
             raise UnseenUnavailable("the store's data after this run's cap could not be read") from None
         try:
@@ -642,7 +706,8 @@ def _intraday_unseen(self: RunContext) -> JobData:
                  else schema_for(ds).empty_table().to_pandas())
         tables[ds] = table[table["ticker"].isin(self.market.symbols)].reset_index(drop=True)
     through = parse_cap(self.unseen_through)
-    data = intraday.job_data(tables["bars_5m"], tables["splits"], tables["dividends"], self.store_kind, through)
+    data = intraday.job_data(tables["bars_5m"], tables["splits"], tables["dividends"], self.store_kind, through,
+                             _unseen_series(path, self.series_names, False), self.series_names)
     longer, n = data.market(), len(self.market)
     if longer.symbols != self.market.symbols or not np.array_equal(longer.keys[:n], self.market.keys):
         raise UnseenUnavailable("the longer history does not consist of this run's own bars followed by later ones")

@@ -3,6 +3,7 @@
 The parent (this module, trusted) writes a job directory:
 
     <jobs dir>/job-.../input/   job.json, code.py, bars.npz, splits.npz, dividends.npz
+                                (and series.npz, signals.npz, clock.npz where the job has them)
     <jobs dir>/job-.../output/  empty; the child's working directory
 
 and starts the child (`engine/sandbox/child.py`), which loads everything, locks itself down
@@ -179,7 +180,8 @@ class JobData:
     """
 
     def __init__(self, symbols: list[str], calendar: bool, store_kind: str, bars: dict, splits: dict,
-                 dividends: dict, signals: dict | None = None, clock: dict | None = None):
+                 dividends: dict, signals: dict | None = None, clock: dict | None = None,
+                 series: dict | None = None, series_names: list[str] | None = None):
         self.symbols = list(symbols)
         self.calendar = bool(calendar)
         self.store_kind = store_kind
@@ -188,6 +190,12 @@ class JobData:
         # five-minute bars: the schedule, {"key": bar end in minutes, "session", "since_open",
         # "to_close"}, one entry per scheduled bar (engine/intraday.py); None on daily bars
         self.clock = clock
+        # series that are read and never held: their rows, {"name": positions in series_names,
+        # "date", "known_date", "value"}. A job is given only those its code names (`naming`).
+        self.series_names = list(series_names or [])
+        self.series = series if series is not None else empty_series()
+        if set(self.series_names) & set(self.symbols):
+            raise RunnerError("a series may not have the name of a fund")
         self._market: MarketData | None = None
 
     @property
@@ -195,7 +203,11 @@ class JobData:
         return "1d" if self.clock is None else "5m"
 
     @classmethod
-    def from_frames(cls, bars, splits, dividends, store_kind: str) -> "JobData":
+    def from_frames(cls, bars, splits, dividends, store_kind: str, series=None,
+                    series_names: list[str] | None = None) -> "JobData":
+        """series: the rows of `series_daily` (ticker, date, known_date, value), or None.
+        series_names: the series the data is to have (by default those that have rows); one with
+        no row yet is still there, as NaN on every bar."""
         if bars is None or len(bars) == 0:
             raise RunnerError("the working copy holds no bars")
         keys, calendar = day_keys(bars["date"])
@@ -222,23 +234,45 @@ class JobData:
             out.update({c: numbers(frame, c)[keep] for c in columns})
             return out
 
+        names, table = series_columns(series, calendar, series_names)
         return cls(symbols, calendar, store_kind, b, events(splits, ("split_from", "split_to")),
-                   events(dividends, ("cash_amount",)))
+                   events(dividends, ("cash_amount",)), series=table, series_names=names)
 
     def market(self) -> MarketData:
         """The adjusted market, built by the same code the child uses."""
         if self._market is None:
             self._market = market_from_columns(self.symbols, self.calendar, self.store_kind, self.bars,
-                                               self.splits, self.dividends, self.signals, self.clock)
+                                               self.splits, self.dividends, self.signals, self.clock,
+                                               self.series, self.series_names)
         return self._market
 
     def with_signals(self, signals: dict) -> "JobData":
         """The same tables, with these registered signals' values given to the code as well."""
         out = JobData(self.symbols, self.calendar, self.store_kind, self.bars, self.splits, self.dividends, signals,
-                      self.clock)
+                      self.clock, self.series, self.series_names)
         m = self.market()
         out._market = MarketData(m.keys, m.calendar, m.symbols, m.arrays, m.store_kind, check_signal_values(m, signals),
-                                 m.clock)
+                                 m.clock, m.reference)
+        return out
+
+    def naming(self, code: str) -> "JobData":
+        """The same tables, with only the series whose names the code writes out in full. A job
+        is given no other series, so which ones a piece of code read is known from its text."""
+        wanted = series_named(code, self.series_names)
+        if wanted == self.series_names:
+            return self
+        keep_codes = [i for i, name in enumerate(self.series_names) if name in wanted]
+        recode = np.full(len(self.series_names) + 1, -1, dtype=np.int64)
+        recode[keep_codes] = np.arange(len(keep_codes))
+        codes = recode[np.asarray(self.series["name"], dtype=np.int64)]
+        keep = codes >= 0
+        table = {k: (codes[keep].astype(np.int32) if k == "name" else v[keep]) for k, v in self.series.items()}
+        out = JobData(self.symbols, self.calendar, self.store_kind, self.bars, self.splits, self.dividends,
+                      self.signals, self.clock, table, wanted)
+        if self._market is not None:
+            m = self._market
+            out._market = MarketData(m.keys, m.calendar, m.symbols, m.arrays, m.store_kind, m.signals, m.clock,
+                                     {name: m.reference[name] for name in wanted})
         return out
 
     def truncated(self, last_key: int) -> "JobData":
@@ -250,9 +284,12 @@ class JobData:
         # on five-minute bars the schedule is cut too: the shortened market ends at the cut, inside
         # its session if that is where it falls, and holds no empty rows for the rest of the day
         clock = None if self.clock is None else {k: v[:kept] for k, v in self.clock.items()}
+        # a series is cut on the day its values became known, like every other table: what was not
+        # yet known at the cut is not in the job's files at all
         return JobData(self.symbols, self.calendar, self.store_kind, cut(self.bars, "date"),
                        cut(self.splits, "known_date"), cut(self.dividends, "known_date"),
-                       {k: v[:kept] for k, v in self.signals.items()}, clock)
+                       {k: v[:kept] for k, v in self.signals.items()}, clock,
+                       cut(self.series, "known_date"), self.series_names)
 
     def write(self, input_dir: Path) -> None:
         for name, table in (("bars", self.bars), ("splits", self.splits), ("dividends", self.dividends)):
@@ -261,10 +298,57 @@ class JobData:
         if self.clock is not None:
             with open(input_dir / "clock.npz", "wb") as fh:
                 np.savez(fh, allow_pickle=False, **{k: np.asarray(v, dtype=np.int64) for k, v in self.clock.items()})
+        if self.series_names:
+            with open(input_dir / "series.npz", "wb") as fh:
+                np.savez(fh, allow_pickle=False, **self.series)
         if self.signals:
             with open(input_dir / "signals.npz", "wb") as fh:
                 np.savez(fh, allow_pickle=False, **{f"signal_{i}": np.asarray(v, dtype=np.float64)
                                                     for i, v in enumerate(self.signals.values())})
+
+
+def empty_series() -> dict:
+    return {"name": np.empty(0, np.int32), "date": np.empty(0, np.int64), "known_date": np.empty(0, np.int64),
+            "value": np.empty(0, np.float64)}
+
+
+def series_columns(frame, calendar: bool, names: list[str] | None = None) -> tuple[list[str], dict]:
+    """The rows of `series_daily` as plain columns: the names, and the table a job is given.
+    Rows without a finite value are left out (a gap is the absence of a row). With `names`, the
+    series are exactly those, in sorted order, and rows of any other are left out."""
+    if frame is None or len(frame) == 0:
+        return sorted(set(names or [])), empty_series()
+    dates, is_calendar = day_keys(frame["date"])
+    known, known_calendar = day_keys(frame["known_date"])
+    if is_calendar != calendar or known_calendar != calendar:
+        raise RunnerError("bars and series disagree on whether days are dates or day numbers")
+    values = np.asarray(frame["value"].astype("float64").to_numpy(), dtype=np.float64)
+    tickers = frame["ticker"].astype(object).to_numpy()
+    keep = np.isfinite(values)
+    if names is None:
+        names = sorted(set(tickers[keep].tolist()))
+    else:
+        names = sorted(set(names))
+        keep &= np.isin(tickers, names)
+    code = {s: i for i, s in enumerate(names)}
+    return names, {"name": np.array([code[t] for t in tickers[keep]], dtype=np.int32), "date": dates[keep],
+                   "known_date": known[keep], "value": values[keep]}
+
+
+def series_named(code: str, names) -> list[str]:
+    """Which of these series a piece of code names: those that appear in it as a whole string
+    constant. Code that does not parse names none (it is rejected before it runs anyway)."""
+    import ast
+
+    names = list(names)
+    if not names:
+        return []
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return []
+    written = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+    return [name for name in names if name in written]
 
 
 def check_signal_values(market: MarketData, signals: dict) -> dict:
@@ -556,6 +640,7 @@ class Runner:
             raise RunnerError("refusing to run submitted code: " + "; ".join(sup["missing"]))
         limits = limits or self.config.limits
         ident = self._identity()
+        data = data.naming(code)            # of the series, only those the code names
         bars = len(data.market())
         job = self._make_job_dir(re.sub(r"[^A-Za-z0-9_.-]", "", tag)[:60], ident)
         started = time.monotonic()
@@ -565,6 +650,7 @@ class Runner:
             (job / "input" / "job.json").write_text(json.dumps({
                 "entry": entry, "symbols": data.symbols, "calendar": data.calendar,
                 "store_kind": data.store_kind, "limits": limits.as_dict(), "signals": list(data.signals),
+                "series": data.series_names,
                 "interval": data.interval, "max_cells": MAX_CELLS, "max_text": MAX_TEXT, "max_series": MAX_SERIES,
             }))
             self._hand_over(job, ident)

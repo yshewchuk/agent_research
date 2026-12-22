@@ -77,6 +77,10 @@ DATA_INTERFACE = {
     "frame(field='close', symbols=None, bars=None)": "one column per symbol",
     "signal(signal_id, bars=None)": "a registered signal's values up to now, as a Series; name it by its id "
                                     "written out in the code, such as data.signal(\"sig-0001\")",
+    "ref(name, bars=None)": "a series that is read and never held (see `series`), as a Series indexed like "
+                            "data.days: each value on the first bar on or after the day it became known, NaN where "
+                            "nothing new became known; name it written out in the code, such as data.ref(\"VIX\")",
+    "ref_names": "the series this code was given: those it names",
 }
 # what the data object adds on five-minute bars (engine/sandbox/market.py, IntradayView)
 INTRADAY_INTERFACE = {
@@ -87,7 +91,27 @@ INTRADAY_INTERFACE = {
                         "bars_since_open (1 for the first bar of a session), bars_to_close (0 for the last; 77 after "
                         "the first bar of a full session, 41 on a 13:00 close)",
     "series, price, frame, signal": "as on daily bars, counted in five-minute bars",
+    "ref(name, bars=None)": "a daily series joined by session: a value is first there in the session after the day "
+                            "it became known, and holds for every bar of that session",
 }
+
+
+def series_section(ctx: RunContext) -> dict:
+    """What list_universe says about series: those the run may read, each with what it is, its
+    unit, its source, its first day, when its values become known and when publication began;
+    those it may not, with the reason; and how they are read. Decided when the run started."""
+    from ..series import HOW_TO_READ
+    chosen = ctx.series
+    out = {"offered": chosen.get("offered") or [], "not_offered": chosen.get("not_offered") or [],
+           "how": HOW_TO_READ,
+           "histories": "Each series has its own first day; nothing is cut to the shortest. A signal's usable bars "
+                        "begin where the youngest series it reads begins. published_from, where given, is the day "
+                        "publication began: earlier values were calculated afterwards and nobody saw them then."}
+    floor = ctx.settings["min_independent_windows"]
+    if floor and ctx.role == "finder":
+        out["registration_floor"] = (f"a signal needs at least {floor} independent windows (usable bars over the "
+                                     "horizon) in this run's data to be registered")
+    return out
 
 
 def _developer_universe(ctx: RunContext) -> dict:
@@ -108,6 +132,7 @@ def _developer_universe(ctx: RunContext) -> dict:
         "days": {"first": market.label(0), "last": market.label(len(market) - 1), "count": len(market),
                  "labels": "calendar dates (YYYY-MM-DD)" if market.calendar else "day numbers"},
         "cap": ctx.cap,
+        "series": series_section(ctx),
         "account": {
             "starting_cash": local["starting_cash"], "benchmark_fund": local["benchmark_fund"],
             "long_only": True, "margin": False, "whole_shares": True,
@@ -134,7 +159,9 @@ def _developer_universe(ctx: RunContext) -> dict:
                       "weights": "{fund: share of equity}",
                       "signal(signal_id)": "a registered signal named in SIGNALS, as a Series up to now"},
             "explore_and_chart": "explore(data) -> a small table; chart(data) -> named Series. Both may read "
-                                 "registered signals with data.signal(\"sig-0001\")",
+                                 "registered signals with data.signal(\"sig-0001\") and series with "
+                                 "data.ref(name). decide() reads no series itself: a strategy reaches one through "
+                                 "a signal that reads it",
             "ta": list(ta.__all__),
             "also_available": ["np", "pd", "math"],
             "imports_allowed": list(ALLOWED_IMPORTS),
@@ -170,7 +197,9 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
 
     Output: store_kind ("real" or "disguised") and a plain statement of what that means;
     symbols [{symbol, tradeable (true, false, or null when not known), first_day, last_day,
-    bars}]; fields [{field, what}]; days {first, last, count, labels}; cap; outcome_menu;
+    bars}]; fields [{field, what}]; days {first, last, count, labels}; cap; series {offered
+    [{name, what, unit, source, first_day, known, published_from}], not_offered [{name, reason}],
+    how}: the series that can be read and never held (engine/series.py); outcome_menu;
     interface (how submitted code reaches data); limits; counting (how trials are counted).
     A developer's run gets, in place of the outcome menu, its account (starting cash, benchmark
     fund, rules, costs, idle cash) and research settings, and the strategy form.
@@ -199,6 +228,7 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
         "days": {"first": market.label(0), "last": market.label(len(market) - 1), "count": len(market),
                  "labels": "calendar dates (YYYY-MM-DD)" if market.calendar else "day numbers"},
         "cap": ctx.cap,
+        "series": series_section(ctx),
         "outcome_menu": outcome_menu(ctx.settings["max_horizon"]),
         "interface": {
             "functions": {"explore": "explore(data) -> a small table (DataFrame, Series or dict)",
@@ -217,7 +247,8 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
             "explore": {"max_cells": MAX_CELLS, "max_text_length": MAX_TEXT},
             "chart": {"max_series": MAX_SERIES},
             "test_signal": {"max_free_form_values": MAX_FREE_FORM, "max_horizon": ctx.settings["max_horizon"]},
-            "register_signal": {"duplicate_threshold": ctx.settings["duplicate_threshold"]},
+            "register_signal": {"duplicate_threshold": ctx.settings["duplicate_threshold"],
+                                "min_independent_windows": ctx.settings["min_independent_windows"]},
             "per_job": {"wall_seconds": limits.wall_seconds, "cpu_seconds": limits.cpu_seconds,
                         "memory_mb": limits.memory_mb, "output_total_mb": limits.output_total_mb,
                         "output_files": limits.output_files},
@@ -252,6 +283,7 @@ def _intraday_universe(ctx: RunContext) -> dict:
         "days": {"first": market.label(0), "last": market.label(len(market) - 1), "count": len(market),
                  "labels": "bar end times, New York time (YYYY-MM-DD HH:MM)"},
         "cap": ctx.cap,
+        "series": series_section(ctx),
         "blocks": {"yours": blocks.get("discovery"),
                    "signal_test": ("each signal you register is measured once on the five-minute bars from "
                                    f"{(blocks.get('signal_test') or ['?', '?'])[0]} to "
@@ -279,7 +311,8 @@ def _intraday_universe(ctx: RunContext) -> dict:
             "explore": {"max_cells": MAX_CELLS, "max_text_length": MAX_TEXT},
             "chart": {"max_series": MAX_SERIES},
             "test_signal": {"max_free_form_values": MAX_FREE_FORM},
-            "register_signal": {"duplicate_threshold": ctx.settings["duplicate_threshold"]},
+            "register_signal": {"duplicate_threshold": ctx.settings["duplicate_threshold"],
+                                "min_independent_windows": ctx.settings["min_independent_windows"]},
             "per_job": {"wall_seconds": limits.wall_seconds, "cpu_seconds": limits.cpu_seconds,
                         "memory_mb": limits.memory_mb, "output_total_mb": limits.output_total_mb,
                         "output_files": limits.output_files},
