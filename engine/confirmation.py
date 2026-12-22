@@ -1,0 +1,104 @@
+"""Whether a registered signal is confirmed on the bars its finder never saw.
+
+A store that holds bars back from finders (`finder_unseen_bars` above 0 in config/research.yaml)
+measures each signal on those bars when it is registered: the card's `unseen` block (see
+docs/measurements.md, "The unseen stretch"). The signal is **confirmed** when that block has
+measurements and the 90% range of the rank correlation there lies wholly on the same side of
+zero as the rank correlation on the finder's own bars. Otherwise it is **unconfirmed**, for one
+of three reasons: the range includes zero, it lies on the opposite side, or the measurement is
+unavailable.
+
+`confirmation` derives the status from the card alone. `register_signal` records its result on
+the card; a card registered before the status existed gets it from the same function, so no
+card is rewritten.
+
+In a store that holds nothing back there is no confirmation, and every registered signal can be
+used. In one that does, a strategy may read confirmed signals only: `check_constraints`,
+`run_research_backtest` and `submit_strategy` refuse any other, and the evaluation rejects it
+with the failure category UNCONFIRMED_SIGNAL.
+
+What an agent is shown is the status and the reason's fixed phrase, never a number: a finder
+sees neither (it must not learn how its signals did there), the evaluator sees both, and the
+developer sees both beside the `unseen` block it is shown in full anyway.
+"""
+from __future__ import annotations
+
+import math
+from collections.abc import Iterable, Mapping
+
+CONFIRMED, UNCONFIRMED = "confirmed", "unconfirmed"
+RANGE_INCLUDES_ZERO = "range includes zero"
+OPPOSITE_SIGN = "opposite sign"
+UNAVAILABLE = "measurement unavailable"
+REASONS = (RANGE_INCLUDES_ZERO, OPPOSITE_SIGN, UNAVAILABLE)
+UNCONFIRMED_SIGNAL = "unconfirmed_signal"       # the evaluation's failure category
+# the share of signals with nothing behind them that would be confirmed by chance: the 90%
+# range lies wholly above zero 5% of the time, and wholly below it 5% of the time, so wholly on
+# the side the finder's bars point to 5% of the time
+CHANCE_SHARE = 0.05
+
+
+def _number(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if math.isfinite(value) else None
+
+
+def confirmation(card: Mapping) -> dict | None:
+    """{"status": "confirmed" or "unconfirmed", "reason": None or one of REASONS} from the
+    card's own measurements, or None for a card with no `unseen` block (registered in a run that
+    held nothing back)."""
+    if "unseen" not in card:
+        return None
+    unseen = card.get("unseen")
+    later = unseen.get("measurements") if isinstance(unseen, Mapping) else None
+    own = card.get("measurements")
+    found = _number(own.get("rank_correlation")) if isinstance(own, Mapping) else None
+    span = later.get("rank_correlation_range_90") if isinstance(later, Mapping) else None
+    if (found is None or found == 0 or not isinstance(span, (list, tuple)) or len(span) != 2
+            or any(_number(v) is None for v in span)):
+        return {"status": UNCONFIRMED, "reason": UNAVAILABLE}
+    low, high = sorted(float(v) for v in span)
+    if (found > 0 and low > 0) or (found < 0 and high < 0):
+        return {"status": CONFIRMED, "reason": None}
+    if (found > 0 and high < 0) or (found < 0 and low > 0):
+        return {"status": UNCONFIRMED, "reason": OPPOSITE_SIGN}
+    return {"status": UNCONFIRMED, "reason": RANGE_INCLUDES_ZERO}
+
+
+def holds_back(settings: Mapping) -> bool:
+    """Whether the store holds bars back from finders, by the research settings in force."""
+    value = settings.get("finder_unseen_bars")
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def required(card: Mapping, settings: Mapping) -> dict | None:
+    """The status that decides whether a strategy may read the signal: None when the store
+    holds nothing back (every signal can be used). Otherwise the card's confirmation, a card
+    never measured on held-back bars counting as unconfirmed with the measurement unavailable."""
+    if not holds_back(settings):
+        return None
+    return confirmation(card) or {"status": UNCONFIRMED, "reason": UNAVAILABLE}
+
+
+def usable(card: Mapping, settings: Mapping) -> bool:
+    found = required(card, settings)
+    return found is None or found["status"] == CONFIRMED
+
+
+def refusal(signal_id: str, found: Mapping) -> str:
+    """The plain message for a strategy that reads an unconfirmed signal."""
+    return (f"{signal_id} is unconfirmed ({found.get('reason') or 'no reason recorded'}): it did not hold on the bars "
+            "its finder never saw, and a strategy may read confirmed signals only")
+
+
+def chance_summary(cards: Iterable[Mapping]) -> dict:
+    """For the owner: of the signals measured on held-back bars, how many are registered, how
+    many confirmed, and how many confirmations chance alone would give if none had anything
+    behind it."""
+    statuses = [c for c in (confirmation(card) for card in cards) if c is not None]
+    registered = len(statuses)
+    confirmed = sum(1 for c in statuses if c["status"] == CONFIRMED)
+    return {"registered": registered, "confirmed": confirmed, "expected_by_chance": CHANCE_SHARE * registered,
+            "chance_share": CHANCE_SHARE}

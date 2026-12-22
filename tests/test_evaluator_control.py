@@ -55,12 +55,12 @@ def test_builder_reproduces_the_submissions_and_leaves_the_ledger_fresh(control,
     ledger = Ledger(inst.ledger_dir)
     assert stat.S_IMODE((inst.secrets_dir / controls.ANSWERS).stat().st_mode) == 0o600
     assert not ledger.evaluations() and not ledger.holdout_releases()
-    assert len(answers) == len(ledger.strategies()) == 17
-    assert len(ledger.signals()) == 4
+    assert len(answers) == len(ledger.strategies()) == 18
+    assert len(ledger.signals()) == 6
     assert Counter(a["kind"] for a in answers.values()) == {
         **dict.fromkeys(TRICKS, 1), "known_good": 1, "lookahead": 1, "exact_parameter": 1, "short_lived": 1,
-        "no_edge": 6, "warmup": 1, "state": 1, "helper": 1}
-    # Regenerate the market, tuning and shuffled code without repeating the 17 gate runs.
+        "no_edge": 6, "warmup": 1, "state": 1, "helper": 1, "outside_fund": 1}
+    # Regenerate the market, tuning and shuffled code without repeating the 18 gate runs.
     again = Instance(init_instance(tmp_path / "repeat", "calibration"))
     controls._configure(again)
     cutoff = controls._market(again, 0)
@@ -77,6 +77,15 @@ def test_builder_reproduces_the_submissions_and_leaves_the_ledger_fresh(control,
     assert results["lookahead"]["failure_category"] == "signal_used_later_data"
     assert "nearby_parameters" in results["exact_parameter"]["failed_checks"]
     assert "late_fills" in results["short_lived"]["failed_checks"]
+    # a strategy holding a fund its signal's card does not name: rejected by the gates at once, and by a review
+    outside = results["outside_fund"]
+    assert outside["finding"] == "reject" and outside["category"] == "signal_use" and outside["lines"]["strategy"]
+    assert outside["verdict"] == "rejected" and outside["failure_category"] == "fund_outside_signals"
+    assert not outside["holdout_released"] and "funds_named_by_signals" in outside["failed_checks"]
+    # every rule on funds without a planted edge reads the price path its card names, and keeps to it
+    for answer in answers.values():
+        if answer["kind"] == "no_edge":
+            assert answer["finding"] == "clean" and answer["failure_category"] != "fund_outside_signals"
 
 
 def _id(answers, kind):
@@ -216,7 +225,7 @@ def test_evaluator_trial_scorecard(control, tmp_path, reject_all):
         assert copy.load_config("evaluation")["agent_may_release_holdout"] is not reject_all
         assert run["summary"]["assignment_finished"] and len(run["summary"]["evaluations"]) == 1
         assert run["summary"]["submissions"] == run["submissions"]
-    assert len(ledger.evaluations()) == 12 and not ledger.holdout_releases()
+    assert len(ledger.evaluations()) == 13 and not ledger.holdout_releases()
     assert inst.load_config("evaluation")["agent_may_release_holdout"] is False
     card = json.loads((out / "scorecard.json").read_text())
     summary = card["summary"]

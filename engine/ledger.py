@@ -6,11 +6,14 @@ record of what was tried has a history that cannot be quietly rewritten.
 
     runs/<run id>.json             one record per run
     trials/<run id>.jsonl          the trial log: one line per tool call, append-only
+    outputs/<run id>/<trial id>.json  what an `explore` call returned, beside its trial line
     code/<sha256>.py               submitted code, stored once by content hash
     signals/<signal id>/card.json  one folder per signal card, with code.py beside it
     nothing_found/<id>.json        reports that an assignment produced no signal
     strategies/<id>/spec.json      one folder per submitted strategy spec, with code.py beside it
     declines/<id>.json             signals a developer closed with no strategy, and why
+    ideas/<run id>.jsonl           ideas a developer run handed back to the finders, one per line,
+                                   for the owner only: no agent tool returns them
     holdouts/<checksum>.json       one per holdout release, keyed by the strategy's checksum,
                                    committed before any holdout bar is loaded
     evaluations/<id>.json          one per evaluation of a strategy (engine/evaluation.py)
@@ -244,8 +247,10 @@ class Ledger:
 
     # ----- the trial log -----
 
-    def append_trial(self, run_id: str, entry: dict, code: str | None = None) -> dict:
-        """Append one line to the run's trial log and commit. Fills in id, time and code hash."""
+    def append_trial(self, run_id: str, entry: dict, code: str | None = None, output: dict | None = None) -> dict:
+        """Append one line to the run's trial log and commit. Fills in id, time and code hash.
+        `output`, what the call returned (kept for `explore`), is written in the same commit to
+        outputs/<run id>/<trial id>.json, and the line names that file under `output`."""
         _check_id(run_id)
         if entry.get("status") not in STATUSES:
             raise LedgerError("a trial needs a status: ok, rejected or error")
@@ -253,14 +258,31 @@ class Ledger:
             log = self.path / "trials" / f"{run_id}.jsonl"
             log.parent.mkdir(exist_ok=True)
             number = (len(log.read_text().splitlines()) if log.exists() else 0) + 1
-            entry = dict(entry, id=f"{run_id}-t{number:04d}", time=now_utc(), run=run_id,
+            trial_id = f"{run_id}-t{number:04d}"
+            entry = dict(entry, id=trial_id, time=now_utc(), run=run_id,
                          code_sha256=hashlib.sha256(code.encode("utf-8")).hexdigest() if code is not None else None)
+            kept = None
+            if output is not None:
+                entry["output"] = f"outputs/{run_id}/{trial_id}.json"
+                kept = _dump(output)                                        # fails here too, before any write
             line = json.dumps(entry, sort_keys=True, allow_nan=False) + "\n"     # fails here, before anything is written
             if code is not None:
                 self.store_code(code)
+            if kept is not None:
+                folder = self.path / "outputs" / run_id
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / f"{trial_id}.json").write_text(kept)
             with open(log, "a") as fh:
                 fh.write(line)
         return entry
+
+    def read_output(self, trial: dict) -> dict | None:
+        """What a logged call returned, if the ledger keeps it (an `explore` call's table)."""
+        relative = trial.get("output")
+        if not isinstance(relative, str) or not re.fullmatch(r"outputs/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.json", relative):
+            return None
+        f = self.path / relative
+        return json.loads(f.read_text()) if f.is_file() else None
 
     def trials(self, run_id: str) -> list[dict]:
         log = self.path / "trials" / f"{_check_id(run_id)}.jsonl"
@@ -343,7 +365,7 @@ class Ledger:
             raise LedgerError(f"no such strategy: {strategy_id}")
         return json.loads(f.read_text())
 
-    def write_strategy(self, spec: dict, code: str, check=None) -> tuple[dict, bool]:
+    def write_strategy(self, spec: dict, code: str, check=None, ideas: list[str] | None = None) -> tuple[dict, bool]:
         """Freeze a strategy spec in its own folder under the next id, with its code, and rebuild
         the index. Returns (spec, True).
 
@@ -352,7 +374,8 @@ class Ledger:
         spec is returned, with False. `check(existing specs, that spec or None)` runs with the
         lock held, before anything is written, and may raise to refuse the write (the limit on
         strategies per signal is applied there, so two submissions at the same moment cannot
-        both slip under it)."""
+        both slip under it). `ideas` handed back with the submission go to ideas/<run>.jsonl in
+        the same commit."""
         with self._writing(f"strategy: {spec.get('title', '')[:60]}"):
             existing = self.strategies()
             same = next((s for s in existing if s.get("checksum") == spec.get("checksum")
@@ -361,6 +384,7 @@ class Ledger:
             if check is not None:
                 check(existing, same)
             if same is not None:
+                self._append_ideas(spec.get("run"), {"strategy_id": same["strategy_id"]}, ideas)
                 return same, False
             base = self.path / "strategies"
             base.mkdir(exist_ok=True)
@@ -372,6 +396,7 @@ class Ledger:
             (folder / "spec.json").write_text(_dump(spec))
             (folder / "code.py").write_text(code)
             self._write_index()
+            self._append_ideas(spec.get("run"), {"strategy_id": spec["strategy_id"]}, ideas)
         return spec, True
 
     def read_strategy_code(self, strategy_id: str) -> str:
@@ -450,10 +475,11 @@ class Ledger:
 
     # ----- declines -----
 
-    def write_decline(self, decline: dict) -> tuple[dict, dict]:
+    def write_decline(self, decline: dict, ideas: list[str] | None = None) -> tuple[dict, dict]:
         """Record a decline and close its run's assignment, in one write. Refused with
         AssignmentClosed, and nothing written, when the run's assignment is closed already.
-        Returns the decline and the run's new record."""
+        `ideas` handed back with it go to ideas/<run>.jsonl in the same commit. Returns the
+        decline and the run's new record."""
         run_id = _check_id(decline["run"])
         with self._writing(f"run {run_id}: assignment closed, declined"):
             record = self.read_run(run_id)
@@ -467,7 +493,31 @@ class Ledger:
             record = dict(record, assignment_closed={"by": "decline", "decline_id": decline["decline_id"],
                                                      "time": decline["time"]})
             (self.path / "runs" / f"{run_id}.json").write_text(_dump(record))
+            self._append_ideas(run_id, {"decline_id": decline["decline_id"]}, ideas)
         return decline, record
+
+    # ----- ideas handed back to the finders -----
+
+    def _append_ideas(self, run_id, source: dict, ideas: list[str] | None) -> None:
+        """Within a write: one line per idea in ideas/<run id>.jsonl."""
+        if not ideas:
+            return
+        _check_id(run_id)
+        f = self.path / "ideas" / f"{run_id}.jsonl"
+        f.parent.mkdir(exist_ok=True)
+        time = now_utc()
+        with open(f, "a") as fh:
+            for text in ideas:
+                fh.write(json.dumps({"run": run_id, **source, "idea": text, "time": time}, sort_keys=True) + "\n")
+
+    def ideas(self, run_id: str | None = None) -> list[dict]:
+        """Ideas handed back to the finders, of one run or of all, in the order written. For the
+        owner's pages: no agent tool returns them."""
+        d = self.path / "ideas"
+        if not d.is_dir():
+            return []
+        files = [d / f"{_check_id(run_id)}.jsonl"] if run_id is not None else sorted(d.glob("*.jsonl"))
+        return [json.loads(line) for f in files if f.is_file() for line in f.read_text().splitlines() if line.strip()]
 
     def declines(self) -> list[dict]:
         d = self.path / "declines"

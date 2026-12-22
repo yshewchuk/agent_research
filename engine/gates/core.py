@@ -19,6 +19,7 @@ from engine.sim.benchmarks import benchmark_report
 from engine.sim.constraints import check_constraints
 from engine.sim.decisions import DecisionSource, InProcessSource, Params
 from engine.sim.declared import undeclared_numbers
+from engine.sim.funds import FundRecord
 from engine.sim.stats import stats
 from .edge import Edge, average_weights, daily_returns, edge_of, fair_benchmark, resampled_outcomes
 from .outlook import development_edge, evidence, holdout_bar, trial_adjustment
@@ -31,6 +32,8 @@ SourceFactory = Callable[[Params, MarketData], DecisionSource]
 REJECTED, INSUFFICIENT, PASSED = "rejected", "insufficient_evidence", "passed"
 NOT_RELEASED = "holdout_not_released"      # gates 1 to 5 passed, but no holdout release was given
 GATES = ("account_fit", "audit", "stress", "trial_adjustment", "evidence", "holdout")
+# the check added to the gate in which a simulation held a fund outside Subject.allowed_funds
+FUNDS_CHECK = "funds_named_by_signals"
 
 
 @dataclass(frozen=True)
@@ -41,6 +44,9 @@ class Subject:
     reported: dict | None = None     # final_equity, total_return and orders the developer reported
     trials: int = 1                  # trials behind the strategy
     prior_holdout_runs: int = 0      # earlier holdout runs on strategies from the same signals
+    # the only funds the strategy may hold (its signals' funds and their inverse funds), or None
+    # for no such rule. Every simulation the gates run is guarded (engine/sim/funds.py).
+    allowed_funds: frozenset[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -196,10 +202,12 @@ class _Run:
     weights: dict = field(default_factory=dict)
     block: int = 0
     edge: Edge | None = None
+    funds: FundRecord | None = None
 
     def source(self, params: Params | None = None, market: MarketData | None = None) -> DecisionSource:
         chosen = dict(self.subject.declared if params is None else params)
-        return self.subject.make_source(chosen, self.development.market if market is None else market)
+        made = self.subject.make_source(chosen, self.development.market if market is None else market)
+        return made if self.funds is None else self.funds.guard(made)
 
     def run(self, params=None, inputs: Inputs | None = None, **options) -> Simulation:
         inputs = self.development if inputs is None else inputs
@@ -395,6 +403,15 @@ def _trial_adjustment(r: _Run) -> dict:
     return _gate("trial_adjustment", [_check("edge_t", found["passed"], rule, **_numbers(found))])
 
 
+def _with_funds_check(r: _Run, gate: dict) -> dict:
+    """The gate, failed, when any simulation so far held a fund outside the allowed ones."""
+    if r.funds is None or r.funds.breach is None:
+        return gate
+    check = _check(FUNDS_CHECK, False, "every simulation holds only the funds the strategy's signals name, their "
+                   "inverse funds and cash", **r.funds.breach, allowed=sorted(r.funds.allowed))
+    return {**gate, "passed": False, "checks": [*gate["checks"], check]}
+
+
 def _holdout_bar(r: _Run) -> tuple[float, int]:
     return holdout_bar(r.subject.prior_holdout_runs, r.settings)
 
@@ -446,6 +463,10 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
     It is called at most once, and only when gates 1 to 5 have passed. If it raises
     HoldoutRejected, the strategy is rejected at the holdout gate with that check, and the
     holdout counts as released.
+
+    With `subject.allowed_funds`, every simulation, the holdout run included, is guarded: the
+    first gate in which any of them gives another fund a weight fails with the added check
+    FUNDS_CHECK, and the strategy is rejected there.
     """
     s = resolve_settings(settings)
     if type(holdout_bars) is not int or holdout_bars < 2:
@@ -454,6 +475,8 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
     if fund not in development.tradeable:
         raise ValueError(f"the benchmark fund {fund!r} must be tradeable")
     r = _Run(subject, development, s, constraints, starting_cash, fund, _constraint_limit(constraints))
+    if subject.allowed_funds is not None:
+        r.funds = FundRecord(frozenset(subject.allowed_funds))
     gates = []
 
     def finish(verdict, failure=None, released=False):
@@ -463,7 +486,7 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
         return {"gate": gate["name"], "checks": [c["name"] for c in gate["checks"] if c["passed"] is False]}
 
     for step in (_account_fit, _audit, _stress, _trial_adjustment):
-        gate = step(r)
+        gate = _with_funds_check(r, step(r))
         gates.append(gate)
         if not gate["passed"]:
             return finish(REJECTED, failed(gate))
@@ -485,7 +508,7 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
         return finish(REJECTED, failed(gate), released=True)
     if not _extends(full, development) or len(full.market) - len(development.market) != holdout_bars:
         raise ValueError("the released inputs must be the development inputs followed by holdout_bars more bars")
-    gate = _holdout(r, full)
+    gate = _with_funds_check(r, _holdout(r, full))
     gates.append(gate)
     if not gate["passed"]:
         return finish(REJECTED, failed(gate), released=True)

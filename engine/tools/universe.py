@@ -5,6 +5,7 @@ import json
 
 import numpy as np
 
+from ..confirmation import holds_back
 from ..outcomes import outcome_menu
 from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
 from ..runs import RunContext
@@ -76,8 +77,10 @@ def _developer_universe(ctx: RunContext) -> dict:
     """What a strategy developer works with: the same data, the account, and the strategy form."""
     from .strategies import MAX_GRID_POINTS, MAX_GRID_VALUES, account
     from .exploring import MAX_SIGNALS_READ
+    from ..sim.funds import inverse_in_store
     _inputs, local = account(ctx)
     market, sim, limits = ctx.market, ctx.simulator, ctx.runner.config.limits
+    names = store_names(ctx)
     tradeable = {s: s in local["tradeable"] for s in market.symbols}
     costs = sim["costs"]
     return {
@@ -100,6 +103,11 @@ def _developer_universe(ctx: RunContext) -> dict:
                                              if (s := store_names(ctx).get(r))}},
             "idle_cash": (f"earns the daily total return of {local['cash_fund']}" if local["cash_fund"] in market.symbols
                           else f"earns a flat {sim['cash_rate_flat_annual']:.4%} a year"),
+            "inverse_of": inverse_in_store(sim.get("inverse_of") or {}, names),
+            "funds_a_strategy_may_hold": (
+                "only the funds named in the outcomes of the signals it reads, the inverse funds of those funds "
+                "(inverse_of: {inverse fund: the fund it is the inverse of}), and cash"
+                if ctx.settings["strategy_funds_from_signals"] else "any tradeable fund"),
         },
         "interface": {
             "strategy": "PARAMS = {name: number, ...} and optionally SIGNALS = [\"sig-0001\", ...] at the top level, "
@@ -119,7 +127,10 @@ def _developer_universe(ctx: RunContext) -> dict:
         "research": {"walk_forward_train_bars": ctx.settings["walk_forward_train_bars"],
                      "walk_forward_test_bars": ctx.settings["walk_forward_test_bars"],
                      "walk_forward_gap": ctx.settings["walk_forward_gap"],
-                     "max_strategies_per_signal": ctx.settings["max_strategies_per_signal"]},
+                     "max_strategies_per_signal": ctx.settings["max_strategies_per_signal"],
+                     "signals_a_strategy_may_read": ("confirmed signals only: see each card's confirmation in "
+                                                     "search_ledger" if holds_back(ctx.settings)
+                                                     else "any registered signal of this store")},
         "limits": {
             "code_bytes": MAX_CODE_BYTES,
             "grid": {"max_points": MAX_GRID_POINTS, "max_values_per_parameter": MAX_GRID_VALUES},

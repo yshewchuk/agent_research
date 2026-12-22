@@ -55,6 +55,7 @@ class Reply:
     rejection: dict | None = None
     error: dict | None = None
     record: dict = field(default_factory=dict)   # further fields for the trial log only
+    output: dict | None = None               # what the call returned, kept in the ledger beside its trial (explore)
 
 
 # ---------- input validation ----------
@@ -244,7 +245,8 @@ def call(inst, run_id: str, name: str, args, tools: dict[str, Callable[[RunConte
         entry["error"] = reply.error
     entry.update(reply.record)
     code = reply.code if reply.code is not None else submitted_code(args)
-    logged = ctx.ledger.append_trial(run_id, json_safe(entry), code)
+    logged = ctx.ledger.append_trial(run_id, json_safe(entry), code,
+                                     json_safe(reply.output) if reply.output is not None else None)
 
     doc = {"tool": name, "run": run_id, "trial_id": logged["id"], "status": reply.status, "trials": counted}
     if reply.status == "ok":

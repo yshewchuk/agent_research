@@ -55,6 +55,7 @@ from ..tools import MAX_FREE_FORM, call_tool
 from ..tools.common import json_safe, submitted_code
 from ..tools.redaction import Scrubber
 from ..tools.review import CATEGORIES
+from ..tools.strategies import MAX_IDEA_LENGTH, MAX_IDEAS
 from . import ROLE_TOOLS, SERVER_NAME, AgentError
 from .settings import Budget, load_budget
 
@@ -280,6 +281,16 @@ _STRATEGY_NOTE = (
     "`weights` and `state.signal(\"sig-0001\")`; `params` is PARAMS, or the grid point being tried. Weights must "
     "not be negative and must not add up to more than 1. Every other number the code needs belongs in PARAMS.")
 
+_BUILDS_ON = (
+    "Where signals are confirmed, a strategy may read confirmed signals only; one that declares an unconfirmed "
+    "signal is refused before anything runs, with check `signals`. Where the account says so, a strategy may "
+    "hold only the funds named in the outcomes of the signals it reads, the inverse funds of those funds that "
+    "list_universe names, and cash: a weight for any other fund on any day is a breach of the rule "
+    "`fund_not_named_by_signals`.")
+_IDEAS = (f"`ideas` is optional: a list of at most {MAX_IDEAS} short texts, each a relationship you think a "
+          "signal finder should test, such as a signal that may predict a fund its card does not name. They are "
+          "kept for the people who set the next assignments, and no tool shows them again.")
+
 TOOL_SPECS.update({
     "check_constraints": {
         "description": (
@@ -287,8 +298,9 @@ TOOL_SPECS.update({
             "every decision is allowed in the account: long only, no margin, whole shares, tradeable funds only, "
             "and at most the weekly number of orders list_universe gives.\n\n"
             f"{_STRATEGY_NOTE}\n\n"
+            f"{_BUILDS_ON}\n\n"
             "The reply's `permitted` is true, or false with `breach`: the first day a rule was broken, the rule "
-            "and what happened. Counts 1 trial."),
+            "and what happened. Counts 1 trial once the code has run."),
         "schema": _object({"code": {"type": "string", "description": _STRATEGY_CODE}}, ("code",)),
     },
     "run_research_backtest": {
@@ -319,7 +331,9 @@ TOOL_SPECS.update({
             "worked out says why.\n\n"
             "Counts 1 trial for each distinct parameter setting asked for: 1 with no grid, or the number of "
             "grid points. A strategy that breaks an account rule with its declared values is rejected with "
-            "check `constraints`. submit_strategy takes only code that has come through this tool."),
+            "check `constraints`. " + _BUILDS_ON + " A strategy that holds such a fund in any of the backtest's "
+            "simulations is rejected with check `funds`. submit_strategy takes only code that has come through "
+            "this tool."),
         "schema": _object({
             "code": {"type": "string", "description": _STRATEGY_CODE},
             "grid": {"type": "object", "description": "Optional: declared parameter name -> list of values to try.",
@@ -334,12 +348,15 @@ TOOL_SPECS.update({
             "line), `description` (what it does) and `rationale` (why it should work, and why the walk-forward "
             "and nearby results support it). It is refused, naming what is missing, if the code fails the "
             "static check, has not had a successful backtest in this run, or holds numbers not declared in "
-            "PARAMS. Costs no trials."),
+            "PARAMS; and, naming the signal or the fund, if it reads an unconfirmed signal or holds a fund its "
+            "signals' cards do not name. " + _IDEAS + " Costs no trials."),
         "schema": _object({
             "code": {"type": "string", "description": "The strategy, exactly as backtested."},
             "title": _text("One short line.", 120),
             "description": _text("What the strategy does.", 2000),
             "rationale": _text("Why it should work.", 4000),
+            "ideas": {"type": "array", "maxItems": MAX_IDEAS,
+                      "items": _text("One relationship for a finder to test.", MAX_IDEA_LENGTH)},
         }, ("code", "title", "description", "rationale")),
     },
     "decline": {
@@ -347,12 +364,15 @@ TOOL_SPECS.update({
             "Closes the assignment with no strategy: the signals were considered and none is worth submitting. "
             "This is a proper result, and the right one whenever nothing you tested would hold up.\n\n"
             "Send `signal_ids` (the registered signals you considered), `reasons` (why no strategy) and "
-            "`tried` (what you tried, so that nobody repeats it). Costs no trials. After it, explore, chart, "
-            "check_constraints, run_research_backtest and submit_strategy no longer run for this run."),
+            "`tried` (what you tried, so that nobody repeats it). " + _IDEAS + " Costs no trials. After it, "
+            "explore, chart, check_constraints, run_research_backtest and submit_strategy no longer run for this "
+            "run."),
         "schema": _object({
             "signal_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 20},
             "reasons": _text("Why no strategy.", 4000),
             "tried": _text("What was tried.", 4000),
+            "ideas": {"type": "array", "maxItems": MAX_IDEAS,
+                      "items": _text("One relationship for a finder to test.", MAX_IDEA_LENGTH)},
         }, ("signal_ids", "reasons", "tried")),
     },
 })
@@ -401,6 +421,20 @@ TOOL_SPECS.update({
 # where a role is told something different about a tool it shares with another role
 ROLE_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("evaluator", "list_universe"): "Read the account rules, costs, strategy interface and six fixed gates.",
+    ("developer", "search_ledger"): (
+        "Lists what has already been recorded for this data: registered signals, reports that an assignment "
+        "found nothing, submitted strategies and declines. Use it before you start, so you do not repeat "
+        "work. Costs no trials.\n\n"
+        "Send nothing to list everything in short form: each item's `id`, `kind`, `title`, `status`, its "
+        "outcome or the signals it uses, and a few headline numbers. Send `query` to keep the items whose "
+        "title or outcome contains that text. Send `id` to get one item's full card: for a signal what it "
+        "predicts, the reason given, its measurements and the trials behind it; for a strategy its "
+        "description, rationale, parameters and development results. Work this run may not see in full "
+        "shows only its title and status, with `hidden` saying why. A signal's full card may also have "
+        "`unseen`: how it measured on a later stretch of data that its finder never saw. Where signals are "
+        "measured there, each signal also has `confirmation`: `confirmed` when the 90% range of its rank "
+        "correlation on that stretch lies wholly on the side its finder's data points to, otherwise "
+        "`unconfirmed` with a reason. A strategy may read confirmed signals only."),
     ("developer", "list_universe"): (
         "Describes what this run can work with. Call it first; it takes no input and costs no trials.\n\n"
         "It returns: whether the data is real or disguised, and what that means; the symbols, each with its first "

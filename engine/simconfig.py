@@ -5,7 +5,11 @@
                              cash (`cash_rate_source`), and `cash_rate_flat_annual`, the yearly rate
                              used when that fund is not in the store
     config/constraints.yaml  the account rules, and `starting_cash`
-    config/universe.yaml     which funds may be traded, and `benchmark_fund`
+    config/universe.yaml     which funds may be traded, `benchmark_fund`, and `inverse_of`
+                             ({inverse fund: the fund it is the inverse of}; optional, {} when
+                             absent; a pair whose inverse fund is not tradeable or whose fund is
+                             not in the universe is left out), the inverse funds a strategy may
+                             hold beside the funds its signals name (engine/sim/funds.py)
 
 Fund names in configuration are the instance's real tickers. A disguised or noise store uses
 made-up names, so every name is translated through the instance's private mapping before it
@@ -87,6 +91,16 @@ def simulator_settings(inst: Instance) -> dict:
     benchmark = files["universe"].get("benchmark_fund")
     if benchmark not in tradeable:
         problems.append("config/universe.yaml: benchmark_fund must be one of the tradeable funds")
+    inverse_of = files["universe"].get("inverse_of") or {}
+    known = set(tradeable) | set(inst.universe["non_traded"])
+    if (not isinstance(inverse_of, dict)
+            or not all(isinstance(k, str) and isinstance(v, str) and k != v for k, v in inverse_of.items())):
+        problems.append("config/universe.yaml: inverse_of must map an inverse fund to the fund it is the inverse of, "
+                        "such as {SH: SPY}")
+        inverse_of = {}
+    # a pair whose inverse fund is not tradeable, or whose fund is not in the universe, has no
+    # effect and is left out, so a universe cut down to a few funds can keep the template's mapping
+    inverse_of = {k: v for k, v in inverse_of.items() if k in tradeable and v in known}
     if problems:
         raise ConfigError("; ".join(problems))
     return {
@@ -99,4 +113,5 @@ def simulator_settings(inst: Instance) -> dict:
         "starting_cash": float(cash),
         "benchmark_fund": benchmark,
         "tradeable": list(tradeable),
+        "inverse_of": dict(inverse_of),
     }

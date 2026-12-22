@@ -23,6 +23,14 @@ Evaluating a strategy (`evaluate_strategy`):
    (failure category `signal_used_later_data`), with the holdout counted as used.
 6. The result goes to `evaluations/ev-NNNN.json` in the ledger and a readable report under the
    instance's reports/evaluations/. A developer sees only the verdict and failure category.
+
+Two rules on what a strategy builds on are checked here again, by the instance's settings at
+the time of the evaluation (docs/evaluation.md, "What a strategy may build on"). A strategy that
+reads an unconfirmed signal in a store that holds bars back from finders is rejected before any
+gate runs, with the failure category `unconfirmed_signal`. With `strategy_funds_from_signals` on,
+every simulation the gates run, the holdout run included, may hold only the funds its signals'
+cards name, their inverse funds and cash; a strategy that holds any other is rejected with the
+failure category `fund_outside_signals`.
 """
 from __future__ import annotations
 
@@ -39,17 +47,19 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from . import confirmation
 from .cache import Cache
 from .config import ConfigError, Instance
-from .gates import (HoldoutRejected, Subject, evaluate, render, resolve_settings)
+from .gates import (FUNDS_CHECK, HoldoutRejected, Subject, evaluate, render, resolve_settings)
 from .gates.calibration import run_calibration
 from .ingest.market_days import MANIFEST_KEY as MARKET_DAYS_KEY
 from .ledger import Ledger, LedgerError
 from .lookahead import same_values
 from .runner import JobData, Runner, runner_for
-from .runs import matches_calendar, measured_with, store_cap
+from .runs import matches_calendar, measured_with, research_settings, store_cap
 from .sim.declared import DeclarationError, read_declarations
 from .sim.decisions import close_source
+from .sim.funds import OUTSIDE_FUNDS, allowed_funds, inverse_in_store
 from .sim.sandboxed import sandbox_factory
 from .simconfig import simulator_settings
 from .storage import Storage, open_storage
@@ -369,7 +379,25 @@ def _failure_category(failure: dict | None) -> str | None:
         return None
     if failure["gate"] == "holdout" and "signals_unchanged" in failure["checks"]:
         return SIGNAL_CHANGED
+    if FUNDS_CHECK in failure["checks"]:
+        return OUTSIDE_FUNDS
     return failure["gate"]
+
+
+
+def unconfirmed_signals(ledger: Ledger, spec: dict, settings: dict) -> dict[str, dict]:
+    """{signal id: its confirmation} for each signal the strategy reads that it may not read,
+    by the research settings `settings` (none where the store holds nothing back)."""
+    found = {}
+    for sid in spec["signals"]:
+        try:
+            card = ledger.read_signal(sid)
+        except LedgerError as e:
+            raise EvaluationError(str(e)) from None
+        status = confirmation.required(card, settings)
+        if status is not None and status["status"] != confirmation.CONFIRMED:
+            found[sid] = status
+    return found
 
 
 def _remove_jobs(runner: Runner, tag: str) -> None:
@@ -410,9 +438,22 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     earlier = ledger.holdout_release(checksum)
     if earlier is not None:
         refuse(earlier, checksum)
+    if review is not None and (review["strategy_id"] != strategy_id or review["checksum"] != checksum):
+        raise EvaluationError("the review does not cover this frozen strategy")
+    research = research_settings(inst)
+    unconfirmed = unconfirmed_signals(ledger, spec, research)
+    if unconfirmed:
+        record = {
+            "strategy_id": strategy_id, "checksum": checksum, "title": spec["title"], "store": spec["store"],
+            "seen_through": spec["seen_through"], "signals": spec["signals"], "started": started, "finished": _now(),
+            "verdict": "rejected", "failure_category": confirmation.UNCONFIRMED_SIGNAL,
+            "failure": {"gate": "signal_confirmation", "checks": ["confirmed"]}, "unconfirmed": unconfirmed,
+            "holdout_requested": False, "holdout_released": False, "release": None, "report": {"gates": []},
+        }
+        if review is not None:
+            record.update(review=review, run=review["run"])
+        return _write(inst, ledger, record, None)
     if review is not None:
-        if review["strategy_id"] != strategy_id or review["checksum"] != checksum:
-            raise EvaluationError("the review does not cover this frozen strategy")
         if review["finding"] == "reject":
             return _write(inst, ledger, {
                 "strategy_id": strategy_id, "checksum": checksum, "title": spec["title"], "store": spec["store"],
@@ -465,8 +506,12 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     if all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in (total_return, cash)):
         final_equity = float(cash) * (1 + float(total_return))
     reported = {"total_return": total_return, "orders": full_period.get("orders"), "final_equity": final_equity}
+    allowed = None
+    if research["strategy_funds_from_signals"]:
+        inverse = inverse_in_store(sim.get("inverse_of") or {}, names_in_store(inst, store, dev.market.symbols))
+        allowed = allowed_funds([ledger.read_signal(sid) for sid in spec["signals"]], inverse)
     subject = Subject(make_source=sources, declared=dict(spec["params"]), code=code, reported=reported,
-                      trials=trials["total"], prior_holdout_runs=prior)
+                      trials=trials["total"], prior_holdout_runs=prior, allowed_funds=allowed)
 
     state: dict = {"released": None, "holdout": None}
 
@@ -507,6 +552,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
         "params": spec["params"], "holdout_requested": release,
         "holdout": {"last_day": last_day, "bars": holdout_bars},
         "subject": {"trials": trials, "prior_holdout_runs": prior, "reported": reported},
+        "funds": {"rule": allowed is not None, "allowed": None if allowed is None else sorted(allowed)},
         "simulator_same_as_submission": spec.get("simulator") == sim, "measured_with": frozen,
         "started": started,
     }
@@ -558,6 +604,11 @@ def report_text(record: dict, evaluation=None) -> str:
     if record.get("failure_category") == "code_review":
         return "\n".join([f"Evaluation {record['evaluation_id']} of {record['strategy_id']}",
                           *review_lines, "Verdict: rejected at code review. No gates ran. No holdout released."]) + "\n"
+    if record.get("failure_category") == confirmation.UNCONFIRMED_SIGNAL:
+        lines = [f"  {sid}: {c['status']} ({c.get('reason')})" for sid, c in (record.get("unconfirmed") or {}).items()]
+        return "\n".join([f"Evaluation {record['evaluation_id']} of {record['strategy_id']}", *review_lines,
+                          "Verdict: rejected: the strategy reads a signal that is not confirmed on the bars its "
+                          "finder never saw.", *lines, "No gates ran. No holdout released."]) + "\n"
     t = record["subject"]["trials"]
     lines = [
         f"Evaluation {record.get('evaluation_id')} of {record['strategy_id']}: {record.get('title')}",
@@ -682,6 +733,6 @@ def calibration_text(report: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-__all__ = ["EvaluationError", "SIGNAL_CHANGED", "calibrate_evaluator", "checked_spec", "combined_trials",
+__all__ = ["EvaluationError", "SIGNAL_CHANGED", "unconfirmed_signals", "calibrate_evaluator", "checked_spec", "combined_trials",
            "evaluate_strategy", "evaluation_config", "holdout_span", "prior_holdout_runs", "report_text",
            "signal_trials", "trials_behind"]

@@ -13,3 +13,7 @@ walk_forward_train_bars: 756   # the first training window; each later one also 
 walk_forward_test_bars: 252    # each test block
 walk_forward_gap: 5            # bars left out between the end of training and the start of its test
 max_strategies_per_signal:     # strategies that may be submitted on one signal; empty: no limit
+# A strategy may hold only the funds named in the outcomes of the signals it reads, their inverse
+# funds (inverse_of in config/universe.yaml) and cash; anything else is refused at backtest and at
+# submission and rejected in evaluation. true when the line is absent.
+strategy_funds_from_signals: true

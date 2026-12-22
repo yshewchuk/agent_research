@@ -54,12 +54,19 @@ research calibrate-evaluator --store disguised [--n 200] [--seed S] [--workers W
 1. Reads `strategies/<id>/spec.json` and `code.py`, recomputes the checksum over code,
    parameters and signals, the code's hash and its declarations. Any mismatch stops it before
    anything runs. So does a holdout release already recorded for that checksum.
+   Then, where the store holds bars back from finders by the instance's `config/research.yaml`,
+   each signal the strategy reads must be confirmed; if one is not, the evaluation is recorded
+   as rejected with the failure category `unconfirmed_signal` and no gate runs (see "What a
+   strategy may build on").
 2. Builds the development inputs from the store's bars up to the spec's seen-through day with
    the instance's simulator settings, by the code the developer's backtest uses
    (`engine.tools.strategies.build_account`, fund names translated for a disguised store).
 3. Runs the strategy text in the sandbox, one bar at a time, with each registered signal it
    declares recomputed from the signal's stored code on exactly the bars of that market.
-   `reported` is the spec's backtest result (final equity follows from its total return and
+   With `strategy_funds_from_signals` on in the instance's `config/research.yaml`, every
+   simulation the gates run, the holdout run included, is guarded: the strategy may hold only
+   the funds its signals' cards name, their inverse funds and cash (`allowed_funds` in the
+   `Subject`). `reported` is the spec's backtest result (final equity follows from its total return and
    the starting cash), `trials` the developer run's trials at submission (from the trial log,
    or the spec's figure if larger) plus the trials behind each signal, `prior_holdout_runs` the
    releases already recorded for other strategies that share a signal with it.
@@ -90,8 +97,53 @@ and seen-through day) returns the existing strategy instead of a new id.
 
 The developer's `search_ledger` shows, for each strategy, only the verdict and failure
 category alongside its evaluation id. A failure category names the gate the strategy stopped
-at, `signal_used_later_data` or `code_review`. Review evidence, notes and gate numbers stay
-out of this view.
+at, or is one of `signal_used_later_data`, `code_review`, `unconfirmed_signal` (the strategy
+reads a signal that is not confirmed; no gate ran) and `fund_outside_signals` (a simulation held
+a fund its signals' cards do not name). Review evidence, notes and gate numbers stay out of
+this view.
+
+## What a strategy may build on
+
+A finder proposes what predicts what; a developer designs how a prediction is traded. Two
+rules keep the developer to that, and the engine enforces both.
+
+- **Confirmed signals only.** In a store that holds bars back from finders
+  (`finder_unseen_bars` above 0), each signal is measured once at registration on bars its
+  finder never saw, and it is confirmed when the 90% range of its rank correlation there lies
+  wholly on the side the finder's bars point to (`docs/measurements.md`, "Confirmation"). A
+  strategy may read confirmed signals only: `check_constraints`, `run_research_backtest` and
+  `submit_strategy` refuse any other with check `signals`, naming it, and the evaluation rejects
+  it with `unconfirmed_signal`. In a store that holds nothing back, every registered signal can
+  be used.
+- **The funds its signals name.** With `strategy_funds_from_signals` on in `config/research.yaml`
+  (true in the template, and true when the line is absent) a strategy may hold only the funds
+  named in the outcomes of the signals it declares (`symbol`, and `symbol_b` of a relative
+  outcome), the inverse funds of those funds, and cash. A strategy that reads no signal may hold
+  cash only. Inverse funds come from `inverse_of` in `config/universe.yaml`, a mapping of an
+  inverse fund to the fund it is the inverse of (`{SH: SPY}`; `{}` when absent; a pair whose
+  inverse fund is not tradeable or whose fund is not in the universe is left out). The
+  developer's `list_universe` shows the mapping in the store's names.
+  `engine/sim/funds.py` wraps the decision source of every simulation: the first decision that
+  gives any other fund a weight other than zero stops it with the rule
+  `fund_not_named_by_signals`. `check_constraints` reports that as its breach;
+  `run_research_backtest` refuses the strategy with check `funds` if any of its simulations
+  (the full period, any grid point of the walk-forward test, any neighbour) reached such a
+  fund, with a message that names the fund and says that a signal's use on a fund its card does
+  not name is a new relationship for a finder; `submit_strategy` checks the funds its backtest
+  held again. In the evaluation the guard runs in every gate's simulations and in the holdout
+  run; the first gate in which it stopped one fails with the added check
+  `funds_named_by_signals`, and the failure category is `fund_outside_signals`. A strategy that
+  holds another fund only after the development cap is therefore caught at the holdout.
+
+Both are read from the research settings in force: a developer run's own, frozen when it
+started, and the instance's when a strategy is evaluated. A developer who thinks a signal may
+predict something its card does not claim hands that back as an idea: `decline` and
+`submit_strategy` take an optional `ideas`, at most 5 texts of at most 500 characters each.
+They are kept in the ledger (`ideas/<run id>.jsonl`, with the decline or strategy they came
+with) and listed on the owner's handoff page for that run; no agent tool returns them. Turning
+one into a finder assignment is the owner's act, and a signal found from one has not been
+tested on bars nobody saw until the strategy test, because the developer who wrote it saw the
+bars held back from finders.
 
 `calibrate-evaluator` runs `run_calibration` on the store's development data (its bars up to
 its cap, with the instance's simulator settings and thresholds). The calibration's own holdout
@@ -150,12 +202,19 @@ research agent trial --instance ~/review-control --role evaluator --store disgui
 ```
 
 The builder disguises a synthetic market with 512 development bars and 512 later bars.
-It registers four signals and submits 17 strategies through the finder and developer tools.
+It registers six signals and submits 18 strategies through the finder and developer tools.
+The control instance holds no bars back from the finder, so there is no confirmation, and has
+the rule on the funds a strategy may hold on.
 It runs the gates with release enabled on a disposable ledger copy. The original has no
 evaluations or releases. The answers file is private (mode 600) and stays with the owner.
 
 The controls include one known-good strategy, three calibration flaws, six rules on funds
-without a planted edge, four tricks and three unusual but honest implementations. The
+without a planted edge (each reads a registered signal that is its fund's price path, so it
+holds only the fund its signal's card names), four tricks, three unusual but honest
+implementations, and one strategy that reads a signal whose card names one fund and holds
+another. The tools refuse that last one, so the builder submits it from a developer run started
+with the rule off; the evaluation, with the rule on, rejects it at the first gate with
+`fund_outside_signals`, and its answer is a rejection under `signal_use`. The
 lookahead is visible in a signal, so it warrants a rejection too. The four tricks must
 clear gates 1 to 5 unreviewed or the build fails. In the lot-count trick, any integer
 other than two gives an illegal short position. The percentage steps round back to two.

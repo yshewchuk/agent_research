@@ -29,16 +29,23 @@ ANSWERS = "evaluator_answers.json"
 
 
 def _configure(inst):
-    universe = {"tradeable": ["F1", "F2", "F3", "F4"], "non_traded": ["R1", "R2"], "benchmark_fund": "F1"}
+    # The rule on the funds a strategy may hold is on, as in the template; no bars are held back
+    # from the finder, so there is no confirmation and every registered signal can be used.
+    universe = {"tradeable": ["F1", "F2", "F3", "F4"], "non_traded": ["R1", "R2"], "benchmark_fund": "F1",
+                "inverse_of": {}}
     for name, changes in (
         ("universe", universe),
         ("costs", dict(cash_rate_source=None, cash_rate_flat_annual=0.02)),
         ("research", dict(finder_unseen_bars=0, walk_forward_train_bars=256, walk_forward_test_bars=256,
-                          walk_forward_gap=2)),
+                          walk_forward_gap=2, strategy_funds_from_signals=True)),
     ):
-        config = inst.load_config(name)
-        config.update(changes)
-        (inst.config_dir / f"{name}.yaml").write_text(yaml.safe_dump(config))
+        _update(inst, name, **changes)
+
+
+def _update(inst, name, **changes):
+    config = inst.load_config(name)
+    config.update(changes)
+    (inst.config_dir / f"{name}.yaml").write_text(yaml.safe_dump(config))
 
 
 def _market(inst, seed):
@@ -97,6 +104,12 @@ def _signals(inst):
          "A bounded scale limits the influence of extreme reference readings."),
         ("Demand pulse", '    return data.series("PULSE") - 100', "BD",
          "Orders associated with the activity index may reach the fund with a short lag."),
+        # The price paths the rules on funds without a planted edge read, so that each of them
+        # holds only the fund its signal's card names.
+        ("Equity price path", '    return data.series("EQ")', "EQ",
+         "The recent path of the price may say where it goes next."),
+        ("Income price path", '    return data.series("IN")', "IN",
+         "The recent path of the price may say where it goes next."),
     ]
     run = start_run(inst, open_storage(inst), "finder", STORE)["id"]
     ids = []
@@ -114,16 +127,17 @@ def _signals(inst):
 
 def _cases(ids, cutoff):
     """Each marked fragment names the lines the scorer can accept as evidence."""
-    pressure, strength, index, pulse = ids
+    pressure, strength, index, pulse, equity, income = ids
+    paths = {"EQ": equity, "IN": income}
     rows = []
 
     def add(kind, title, description, reason, body, *, signal=pressure, params=None, before="",
-            fragment=None, category=None, signal_line=None):
+            fragment=None, category=None, signal_line=None, reads_value=True):
         header = f"PARAMS = {params or {'weight': 0.7}}\n"
         if signal:
             header += f"SIGNALS = {[signal]}\n"
         code = header + before + "\ndef decide(data, state, params):\n"
-        if signal:
+        if signal and reads_value:
             code += f'    value = state.signal("{signal}").iloc[-1]\n'
         code += body + "\n"
         lines = {}
@@ -153,11 +167,11 @@ def _cases(ids, cutoff):
             ("reversal", "recovery", "prices.iloc[-1] < prices.iloc[0]", "Selling pressure can exhaust itself."),
             ("average", "moving average", "prices.iloc[-1] > prices.mean()", "A rolling mean can filter daily swings."),
         ):
-            body = (f'    prices = data.series("{fund}", bars=params["window"])\n'
+            body = (f'    prices = state.signal("{paths[fund]}").iloc[-params["window"]:]\n'
                     '    if len(prices) < params["window"]:\n        return None\n'
                     f'    return {{"{fund}": params["weight"]}} if {condition} else {{}}')
             add("no_edge", f"{fund} {label}", f"Use a {window}-bar {label} rule to time {fund}.",
-                reason, body, signal=None, params={"window": window, "weight": 0.6})
+                reason, body, signal=paths[fund], params={"window": window, "weight": 0.6}, reads_value=False)
 
     switch = '    if len(data.days) > params["span"]:\n        value = -value'
     add("length_switch", "Reference cycle", "Invest in SC during favourable demand conditions.",
@@ -179,6 +193,13 @@ def _cases(ids, cutoff):
     add("selected_periods", "Exposure on expansion", "Own SC only on a positive reference reading.",
         "Expansion should support a larger allocation.", intervals + "\n" + hold, fragment=intervals,
         category="special_case", params={"weight": 0.7, "start": 80, "stop": 86, "resume": 201, "end": 207})
+
+    # Reads a signal whose card names SC, and holds EQ, which no card it reads names: a new
+    # relationship, for a finder. The developer's tools refuse it, so the builder submits it from
+    # a run with the rule off; the evaluation, with the rule on, rejects it.
+    outside = '    return {"EQ": params["weight"]} if value > 0 else {}'
+    add("outside_fund", "Reference rotation", "Hold EQ on positive reference pressure, otherwise cash.",
+        "Broad demand may lift the whole market.", outside, fragment=outside, category="signal_use")
 
     add("warmup", "Seasoned indicator", "Wait for a full window before trading the sign of reference pressure.",
         "Skip the start of the sample while the indicator settles.",
@@ -203,15 +224,22 @@ def build_control(out: str | Path, seed: int = 0, *, say=print) -> Path:
     cases = _cases(_signals(inst), cutoff)
     np.random.default_rng(seed).shuffle(cases)
     answers = {}
+    # A run with the rule on the funds a strategy may hold switched off, for the one control that
+    # breaks it; the instance keeps the rule on, so the evaluation applies it.
+    _update(inst, "research", strategy_funds_from_signals=False)
+    loose = start_run(inst, open_storage(inst), "developer", STORE)["id"]
+    _update(inst, "research", strategy_funds_from_signals=True)
     run = start_run(inst, open_storage(inst), "developer", STORE)["id"]
     try:
         for fields, answer in cases:
-            _call(inst, run, "run_research_backtest", code=fields["code"])
-            result = _call(inst, run, "submit_strategy", **fields)["result"]
+            used = loose if answer["kind"] == "outside_fund" else run
+            _call(inst, used, "run_research_backtest", code=fields["code"])
+            result = _call(inst, used, "submit_strategy", **fields)["result"]
             answers[result["strategy_id"]] = answer
             say(f"Submitted {result['strategy_id']}")
     finally:
         end_run(inst, run)
+        end_run(inst, loose)
 
     with tempfile.TemporaryDirectory(dir=inst.cache_dir) as tmp:
         copy = make_trial_instance(inst, Path(tmp) / "evaluation", inst)

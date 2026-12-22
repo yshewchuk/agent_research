@@ -1,5 +1,7 @@
 """explore and chart: for forming ideas. Each call is logged and counts as one trial (a call
-that fails after its code has run counts one too; see `common.trials_counted`)."""
+that fails after its code has run counts one too; see `common.trials_counted`). The table an
+`explore` call returns is kept in the ledger beside its trial line, so a search can be reviewed
+from the ledger alone."""
 from __future__ import annotations
 
 import ast
@@ -41,7 +43,8 @@ def explore(ctx: RunContext, args: dict) -> Reply:
     """Input: {"code": text of `explore(data)`}.
 
     Output: {"table": {"columns": [...], "index": [...], "rows": [[...], ...]}}: at most 400
-    cells, each a number, true/false, null or a string of at most 40 characters.
+    cells, each a number, true/false, null or a string of at most 40 characters. The same is
+    kept in the ledger, outputs/<run id>/<trial id>.json.
     """
     inp = Inputs(args, "code")
     code = inp.code("explore")
@@ -50,7 +53,8 @@ def explore(ctx: RunContext, args: dict) -> Reply:
     run = ctx.submitted.run("explore", code, data_for(ctx, code), tag=ctx.run_id)
     if not run.ok:
         return Reply(status="error", error=run.error)
-    return Reply(result={"table": run.payload["table"]}, trials=1)
+    result = {"table": run.payload["table"]}
+    return Reply(result=result, trials=1, output=result)
 
 
 def _named_pairs(ctx: RunContext, pairs) -> list[tuple[str, np.ndarray]]:

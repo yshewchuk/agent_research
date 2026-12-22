@@ -241,6 +241,16 @@ its trial-log entry also records the simulations run and the grid points tried.
 the run (so its declared values keep the account's rules over the run's data), it passes the
 static check and it holds no undeclared numbers.
 
+What a strategy may build on is checked by all three tools (`docs/evaluation.md`, "What a
+strategy may build on"): where the store holds bars back from finders, each signal in `SIGNALS`
+must be confirmed, or the call is refused with check `signals` before any code runs; with
+`strategy_funds_from_signals` on, every simulation's source is wrapped by `engine/sim/funds.py`,
+which stops it at the first decision giving weight to a fund that the signals' cards do not
+name (nor their inverse funds), and the backtest is refused with check `funds`. The backtest's
+trial-log entry records `funds`: the allowed funds, the funds the strategy gave weight to, and
+the first breach. `submit_strategy` and `decline` take an optional `ideas` list, kept for the
+owner (`ideas/<run id>.jsonl`) and returned by no tool.
+
 ### The outlook
 
 The backtest's reply ends with `outlook` (`engine/tools/outlook.py`): how the evaluator will
