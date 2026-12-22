@@ -172,10 +172,10 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
     inp.check(outcome=outcome)
     static_check(ctx, code, outcome=outcome)
 
+    read = ctx.cache["series_named"] = series_named(code, ctx.series_names)
     test = run_lookahead_test(ctx.submitted, code, ctx.data, tag=ctx.run_id,
                               edges=test_bands(ctx.settings["lookahead_bands"]))
     record = {"outcome_key": spec.key(), "lookahead": test.record(), "note": note}
-    read = ctx.cache["series_named"] = series_named(code, ctx.series_names)
     if read:
         record["series"] = read
     if test.error:

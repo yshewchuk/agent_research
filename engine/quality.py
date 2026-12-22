@@ -190,7 +190,7 @@ def check_series(r: Report, series: pd.DataFrame, catalogue: dict, max_gap_days:
         entry = catalogue.get(name)
         if entry is None:
             r.findings["series_not_in_catalogue"].append(f"{name}: {len(g)} rows and no catalogue entry")
-            continue
+            entry = {}                   # the checks that need no entry still run
         days = list(g["date"])
         numbered = not hasattr(days[0], "isoformat")
         limit = 5 if numbered else max_gap_days

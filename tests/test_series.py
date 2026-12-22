@@ -348,6 +348,19 @@ def test_a_value_read_on_its_own_date_is_caught_and_read_honestly_it_shows_nothi
     assert cheat["status"] == "rejected" and cheat["rejection"]["check"] == "look_ahead"
 
 
+def test_a_test_whose_look_ahead_check_breaks_off_is_still_logged_with_its_series(inst, run_id, monkeypatch):
+    from engine.runner import RunnerError
+    from engine.tools import signals
+
+    def breaks(*args, **kwargs):
+        raise RunnerError("no job folder could be made")
+
+    monkeypatch.setattr(signals, "run_lookahead_test", breaks)
+    reply = tools.test_signal(inst, run_id, {"code": HONEST.format(name="LEAD"), "outcome": OUTCOME})
+    assert reply["status"] == "error"
+    assert Ledger(inst.ledger_dir).find_trial(reply["trial_id"])["series"] == ["LEAD"]
+
+
 @needs_sandbox
 def test_code_gets_no_series_it_does_not_name_in_full(inst, run_id):
     hidden = 'def signal(data):\n    return data.ref("LE" + "AD")\n'

@@ -88,6 +88,12 @@ def test_cboe_files_are_stored_once_and_a_changed_file_is_kept_beside_the_old_on
     later = TODAY + timedelta(days=1)
     assert run(today=later) == {"downloaded_files": 1, "unchanged": 1, "up_to_date": 0}
     assert len([k for k in storage.list("raw/series/cboe/VIX/")]) == 2
+    newest = fake.answers["VIX"]
+    fake.answers["VIX"] = prices((DAYS[0], 18.0))                           # the first file again, and the newest again
+    assert run(today=later, refresh=True) == {"downloaded_files": 0, "unchanged": 2, "up_to_date": 0}
+    assert list(cboe.curated(storage)[0].query("ticker == 'VIX'")["value"]) == [18.0]
+    fake.answers["VIX"] = newest
+    assert run(today=later, refresh=True)["unchanged"] == 2 and len(storage.list("raw/series/cboe/VIX/")) == 2
     frame, entries, _ = cboe.curated(storage)
     assert list(frame[frame.ticker == "VIX"]["value"]) == [18.0, 28.0]      # the latest file
     assert (frame["known_date"] == frame["date"]).all()
@@ -144,7 +150,7 @@ def test_the_three_measures_of_a_fund_and_the_day_each_became_known():
     assert known.loc[DAYS[0]] == DAYS[0] and known.loc[DAYS[1]] == DAYS[1] and known.loc[DAYS[2]] == date(2021, 11, 30)
 
 
-def test_one_request_a_fund_asks_for_the_documented_fields_and_the_token_is_stored_nowhere(research_instance, tmp_path):
+def test_one_request_a_fund_asks_for_the_documented_fields_and_the_token_is_stored_nowhere(research_instance, tmp_path, monkeypatch):
     storage, cache = LocalStorage(tmp_path / "lake"), Cache(research_instance)
     fake = FakeSource({"SPY": answer(*(summary(d) for d in DAYS))})
     run = lambda end, **k: orats.ingest_orats(orats_client(fake), storage, cache, ["SPY", "ZZZ"], end, **{"today": TODAY, **k})
@@ -156,6 +162,7 @@ def test_one_request_a_fund_asks_for_the_documented_fields_and_the_token_is_stor
     assert query == {"token": TOKEN, "ticker": "SPY",
                      "fields": "ticker,tradeDate,iv30d,iv90d,dlt25Iv30d,dlt75Iv30d,updatedAt"}
     assert run(DAYS[-1])["requests"] == 0                                    # nothing new is wanted
+    fake.answers["SPY"] = answer(*(summary(d) for d in [*DAYS, date(2021, 11, 30)]))
     assert run(TODAY, today=TODAY + timedelta(days=1))["downloaded_files"] == 1      # a later day is
     # a second download on one day: only with refresh, and beside the first file
     later = TODAY + timedelta(days=1)
@@ -165,6 +172,12 @@ def test_one_request_a_fund_asks_for_the_documented_fields_and_the_token_is_stor
     assert run(TODAY, today=later, refresh=True)["downloaded_files"] == 1
     assert len(storage.list("raw/series/orats/summaries/SPY/")) == 3
     assert orats.curated(storage)[0]["value"].iloc[0] == 0.3
+    # an answer seen before becomes the latest again, and its file is not written a second time
+    fake.answers["SPY"] = answer(*(summary(d) for d in DAYS))
+    monkeypatch.setattr(Cache, "stage_and_upload", lambda *a: pytest.fail("a raw file may not be rewritten"))
+    assert run(TODAY, today=later, refresh=True)["unchanged"] == 1
+    assert len(storage.list("raw/series/orats/summaries/SPY/")) == 3
+    assert orats.curated(storage)[0]["value"].iloc[0] == 0.2
     for key in storage.list(""):
         assert TOKEN.encode() not in (orats.gzip.decompress(storage.get(key)) if key.endswith(".gz") else storage.get(key))
     entry = orats.curated(storage)[1]["SPY.IVSKEW"]
@@ -291,6 +304,12 @@ def test_the_data_check_reports_each_kind_of_fault():
     assert [x.split(":")[0] for x in found["series_implausible_values"]] == ["WILD"] and "900" in found["series_implausible_values"][0]
     assert [x.split(":")[0] for x in found["series_not_in_catalogue"]] == ["STRAY", "EMPTY"]
     assert r.hard_errors == 2
+    # rows without a catalogue entry are still checked for what needs none
+    lost = rows("STRAY", days=[days[0], days[20]])
+    lost.loc[1, "value"] = np.nan
+    r = Report()
+    check_series(r, lost, {})
+    assert [len(r.findings[k]) for k in ("series_not_in_catalogue", "series_gaps", "series_implausible_values")] == [1, 1, 1]
     bare = Report()
     check_series(bare, good.iloc[:0], {"GOOD": catalogue["GOOD"]})
     assert bare.findings["series_not_in_catalogue"] == ["GOOD: a catalogue entry and no rows"]

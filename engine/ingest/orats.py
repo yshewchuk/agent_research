@@ -67,7 +67,7 @@ FIRST_DAY = date(2007, 1, 3)        # the first trade date ORATS's history holds
 NEW_YORK = ZoneInfo("America/New_York")
 UNIT = "annualised volatility, as a fraction (0.105 is 10.5 percent)"
 KNOWN = ("the same day, after the close (ORATS takes its picture of the options market about a quarter of an "
-         "hour before the close)")
+         "hour before the close); a value ORATS updated on a later day in New York is known from that day")
 NOTE = ("ORATS does not say when each day's value was first published or whether history was recalculated; "
         "no publication day is recorded.")
 MEASURES = {
@@ -258,7 +258,7 @@ def ingest_orats(client: OratsClient, storage: Storage, cache: Cache, tickers: l
                     summary["no_history"].append(ticker)
                 continue
             key = f"raw/series/orats/summaries/{ticker}/{today.isoformat()}.json.gz"
-            fetched_today = any(f["key"] == key for f in slot["files"])
+            fetched_today = any(f["fetched_on"] == today.isoformat() for f in slot["files"])
             if fetched_today and not refresh:
                 summary["up_to_date"] += 1
                 continue
@@ -273,10 +273,13 @@ def ingest_orats(client: OratsClient, storage: Storage, cache: Cache, tickers: l
                     continue
                 gz = gzip_bytes(envelope(ticker, doc))
                 sha = sha256_hex(gz)
-                if fetched_today:                   # asked for again: beside the first file, unless it is the same
-                    if last["sha256"] == sha:
-                        summary["unchanged"] += 1
-                        continue
+                same = next((f for f in reversed(slot["files"]) if f["sha256"] == sha), None)
+                if same:                            # stored before: that file becomes the latest, unwritten
+                    slot["files"].append(dict(same, fetched_on=today.isoformat()))
+                    summary["unchanged"] += 1
+                    manifest.save()
+                    continue
+                if any(f["key"] == key for f in slot["files"]):     # a second answer on one day: beside the first
                     key = f"raw/series/orats/summaries/{ticker}/{today.isoformat()}_{sha[:12]}.json.gz"
                 cache.stage_and_upload(storage, key, gz)
             except Exception as e:      # keep what other funds finished, then report

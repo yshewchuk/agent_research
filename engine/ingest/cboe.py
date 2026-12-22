@@ -235,6 +235,9 @@ def ingest_cboe(client: CboeClient, storage: Storage, cache: Cache, names: list[
                 sha = sha256_hex(gz)
                 if last and last["sha256"] == sha:
                     summary["unchanged"] += 1
+                elif same := next((f for f in reversed(slot["files"]) if f["sha256"] == sha), None):
+                    slot["files"].append(dict(same, fetched_on=today.isoformat()))      # that file is the latest again
+                    summary["unchanged"] += 1
                 else:
                     key = f"raw/series/cboe/{name}/{today.isoformat()}.csv.gz"
                     if any(f["key"] == key for f in slot["files"]):
