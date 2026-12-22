@@ -116,7 +116,10 @@ def write_dataset(
     source: str = SOURCE,
     key_tag: str = "",
 ) -> int:
-    """Replace every partition of a dataset. Returns the number of files written."""
+    """Replace every partition of a dataset. Returns the number of files written.
+
+    A dataset with no rows has no files to carry its inputs' fingerprint, so the fingerprint is
+    kept in the index under "empty", and the next build with the same inputs can leave it alone."""
     schema = schema_for(dataset, day_numbers)
     df = df.sort_values(SORT_KEYS[dataset], kind="mergesort").reset_index(drop=True)
     # drop the dataset's old entries and files
@@ -139,6 +142,12 @@ def write_dataset(
     for e in old:
         if e["key"] not in written and storage.exists(e["key"]):
             storage.delete(e["key"])
+    empty = index.pop("empty", {})
+    empty.pop(dataset, None)
+    if not written:
+        empty[dataset] = inputs_sha256
+    if empty:
+        index["empty"] = dict(sorted(empty.items()))
     return len(written)
 
 
@@ -211,7 +220,11 @@ def build_curated(storage: Storage, full: bool = False, root: str = CURATED_ROOT
     report: dict[str, int] = {}
 
     def current(dataset: str) -> dict[str, str]:
-        return {e["partition"]: e["inputs_sha256"] for e in index["files"] if e["dataset"] == dataset}
+        """The inputs' fingerprint by partition; for a dataset built empty, the one it was built from."""
+        found = {e["partition"]: e["inputs_sha256"] for e in index["files"] if e["dataset"] == dataset}
+        if not found and dataset in index.get("empty", {}):
+            found = {"": index["empty"][dataset]}
+        return found
 
     # --- fund datasets, from the chosen source ---
     if funds_source == "massive":

@@ -188,12 +188,27 @@ def test_ingest_is_idempotent_and_resumable(research_instance, tmp_path):
             assert storage.get(k) == v
     files = json.loads(storage.get(yahoo.MANIFEST_KEY))["funds"]["AAA"]["files"]
     assert [f["to"] for f in files] == ["2021-12-31", "2022-02-25"]
-    # an earlier history_start asks again; so does a refresh
+    # an earlier history_start asks again, the same day and for the same end; the build uses the new file
     ingest_yahoo_funds(c, storage, cache, ["AAA"], date(2019, 1, 1), date(2022, 2, 25), today=date(2022, 3, 2))
+    assert fake.count("chart/AAA") == 3 and "period1=1546300800" in fake.requests[-1][0]
+
+    def selected():
+        return dict(yahoo.latest_files(json.loads(storage.get(yahoo.MANIFEST_KEY))))["AAA"]
+
+    assert (selected()["from"], selected()["to"]) == ("2019-01-01", "2022-02-25")
+    assert selected()["key"] == "raw/funds/yahoo/AAA/2022-03-02_2019-01-01_2022-02-25.json.gz"
+    assert ingest_yahoo_funds(c, storage, cache, ["AAA"], date(2019, 1, 1), date(2022, 2, 25),
+                              today=date(2022, 3, 2))["downloaded_files"] == 0      # unchanged: nothing asked
     assert fake.count("chart/AAA") == 3
-    ingest_yahoo_funds(c, storage, cache, ["AAA"], date(2019, 1, 1), date(2022, 2, 25), refresh=True,
-                       today=date(2022, 3, 3))
-    assert fake.count("chart/AAA") == 4
+    # a later start with a later end: the new download still covers everything before it
+    ingest_yahoo_funds(c, storage, cache, ["AAA"], date(2021, 1, 1), date(2022, 2, 28), today=date(2022, 3, 3))
+    assert fake.count("chart/AAA") == 4 and "period1=1546300800" in fake.requests[-1][0]
+    assert (selected()["from"], selected()["to"]) == ("2019-01-01", "2022-02-28")
+    # a refresh asks again once a day
+    for _ in range(2):
+        ingest_yahoo_funds(c, storage, cache, ["AAA"], date(2019, 1, 1), date(2022, 2, 28), refresh=True,
+                           today=date(2022, 3, 4))
+    assert fake.count("chart/AAA") == 5 and selected()["fetched_on"] == "2022-03-04"
 
 
 def test_ingest_resumes_after_a_failure_and_a_lost_manifest(research_instance, tmp_path):
@@ -262,6 +277,27 @@ def test_a_curated_build_from_yahoo_gives_the_same_adjusted_returns_as_from_mass
     assert build_curated(storage, funds_source="massive")["bars_daily"] == 0      # this lake has no Massive files
     with pytest.raises(ValueError, match="unknown funds source"):
         build_curated(storage, funds_source="other")
+
+
+def test_an_unchanged_build_with_empty_datasets_is_left_alone(research_instance, tmp_path):
+    """A fund with no splits and no dividends builds those datasets empty; the next build with the
+    same inputs must see them as current, for either source."""
+    fake = FakeYahoo.from_massive(FakeMassive(), ["BBB"], date(2020, 1, 1), date(2021, 12, 31))
+    storage = LocalStorage(tmp_path / "yahoo")
+    ingest_yahoo_funds(client(fake), storage, Cache(research_instance), ["BBB"], date(2020, 1, 1),
+                       date(2021, 12, 31), today=TODAY)
+    first = build_curated(storage, funds_source="yahoo")
+    assert first["splits"] == 0 and first["dividends"] == 0 and first["bars_daily"] > 0
+    assert set(load_index(storage)["empty"]) == {"splits", "dividends"}
+    assert build_curated(storage, funds_source="yahoo").keys() == {"market_daily"}
+    massive = populate(research_instance, tmp_path / "massive", funds=["BBB"], market=None)
+    assert build_curated(massive).keys() == {"market_daily"}
+    # once a dataset has rows, its "empty" record goes
+    fake.funds["BBB"]["dividends"] = [(date(2021, 3, 1), 0.1)]
+    ingest_yahoo_funds(client(fake), storage, Cache(research_instance), ["BBB"], date(2020, 1, 1),
+                       date(2021, 12, 31), refresh=True, today=date(2022, 3, 2))
+    assert build_curated(storage, funds_source="yahoo")["dividends"] == 1
+    assert set(load_index(storage)["empty"]) == {"splits"}
 
 
 # ---------- the source setting ----------
@@ -403,6 +439,30 @@ def test_dividends_are_summed_per_day_before_they_are_compared():
     assert (two[2]["known_date"] == first).sum() == 2
     r = compare_fund("DIV", two, one, date(2015, 1, 1), date(2016, 12, 31))
     assert r["verdict"] == "ok" and not r["dividend_mismatches"]
+
+
+def test_repeated_dates_are_combined_before_they_are_compared():
+    fund = inverse_fund()
+    ds = [b[0] for b in fund["bars"]]
+    span = (ds[0], ds[39])
+    base = frames_over(fund, "SQX", date(2021, 1, 1), date(2022, 1, 1))
+    bars, splits, divs = base
+    # two 1:2 rows on one day are one 1:4 split; the same 4:1 row listed twice is not one 4:1 split
+    two_rows = splits.iloc[[0, 0]].assign(split_from=[2.0, 2.0], split_to=[1.0, 1.0])
+    one_row = splits.iloc[[0]].assign(split_from=[4.0], split_to=[1.0])
+    rest = splits.iloc[1:]
+    r = compare_fund("SQX", (bars, pd.concat([two_rows, rest]), divs), (bars, pd.concat([one_row, rest]), divs), *span)
+    assert not r["split_mismatches"]
+    twice = pd.concat([splits.iloc[[0, 0]], rest])
+    r = compare_fund("SQX", (bars, twice, divs), base, *span)
+    assert r["verdict"] == "DIFFERS" and [d for d, *_ in r["split_mismatches"]] == [ds[10]]
+    # two dividends on one day on one side, only the larger on the other: a mismatch, not hidden
+    pair = pd.concat([divs.iloc[[0]].assign(cash_amount=0.02), divs.iloc[[0]].assign(cash_amount=0.3), divs.iloc[1:]])
+    larger = pd.concat([divs.iloc[[0]].assign(cash_amount=0.3), divs.iloc[1:]])
+    r = compare_fund("SQX", (bars, splits, pair), (bars, splits, larger), *span)
+    assert len(r["dividend_mismatches"]) == 1
+    d, m, y = r["dividend_mismatches"][0]
+    assert d == ds[5] and m == pytest.approx(0.32) and y == pytest.approx(0.3)
 
 
 def test_a_few_dividend_differences_are_warnings_scaled_with_the_span():
