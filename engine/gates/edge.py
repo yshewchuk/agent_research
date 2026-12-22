@@ -16,12 +16,8 @@ from engine.sim.stats import performance_frame
 
 
 class FixedMixSource:
-    """engine.sim.benchmarks.fixed_mix, counted from the run's first bar.
-
-    fixed_mix counts bars from the start of the market, so in a run that starts later it
-    can sit in cash for up to 20 bars. Counting from the run's own start avoids that. On a
-    run from bar 0 the two give identical decisions; a test checks it.
-    """
+    """engine.sim.benchmarks.fixed_mix with a settable interval, counted from the run's first bar.
+    At 21 bars the two give identical decisions; a test checks it."""
 
     def __init__(self, weights: Mapping[str, float], start: int = 0, every: int = 21):
         self.weights = {fund: float(w) for fund, w in weights.items()}
