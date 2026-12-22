@@ -284,8 +284,10 @@ def cmd_upgrade_instance(args) -> int:
         print(f"Copied missing config files: {', '.join(result.copied_configs)}")
     if result.updated_configs:
         print(f"Updated config files: {', '.join(result.updated_configs)}")
+    if result.copied_roles:
+        print(f"Copied missing role texts: {', '.join(result.copied_roles)}")
     if result.updated_roles:
-        print(f"Updated role texts: {', '.join(result.updated_roles)}")
+        print(f"Replaced role texts: {', '.join(result.updated_roles)}")
     if result.copied_assignments:
         print(f"Copied missing assignments: {', '.join(result.copied_assignments)}")
     print("Validation passed.")

@@ -506,10 +506,13 @@ def test_misplaced_unknown_key_relocated_once_and_then_idempotent(tmp_path, caps
     ("costs.yaml", "spread_bps: -2.0\n", "spread_bps"),
     ("universe.yaml", "benchmark_fund: NOT_IN_TRADEABLE\n", "benchmark_fund"),
     ("data.yaml", "funds_source: bogus_vendor\n", "funds_source"),
+    ("data.yaml", "cache_limit_mb: .inf\n", "cache_limit_mb"),
     ("runner.yaml", "limits:\n  decision_seconds: 999\n", "decision_seconds"),
     ("budgets.yaml", "per_run:\n  max_trials: 0\n", "max_trials"),
     ("agents.yaml", "work_dir: relative/path\n", "work_dir"),
     ("storage.yaml", "backend: s3\n", "storage.s3.bucket"),
+    ("storage.yaml", "backend: s3\ns3:\n  bucket: b\n  lake_folder: /\n  region: us-east-1\n", "storage.s3.lake_folder"),
+    ("storage.yaml", "backend: s3\ns3:\n  bucket: b\n  lake_folder: ../escape\n  region: us-east-1\n", "storage.s3.lake_folder"),
 ])
 def test_validation_failure_restores_backup_and_prints_error(
     tmp_path, capsys, filename, corrupt_snippet, expected_error
@@ -645,7 +648,9 @@ def test_very_old_instance_missing_roles_and_assignments_dirs_and_rollback(tmp_p
     # Fix research.yaml and apply cleanly.
     shutil.copyfile(TEMPLATES / "config" / "research.yaml", p / "config" / "research.yaml")
     assert cli.main(["upgrade-instance", "--instance", str(p), "--apply"]) == 0
-    capsys.readouterr()
+    out = capsys.readouterr().out
+    assert "Copied missing role texts:" in out
+    assert "Replaced role texts:" not in out
     assert sorted(f.name for f in (p / "roles").iterdir()) == sorted(
         f.name for f in (TEMPLATES / "roles").iterdir() if f.is_file()
     )
@@ -660,6 +665,7 @@ def test_cli_flags_and_env_var_and_bad_yaml(tmp_path, monkeypatch, capsys):
     p = init_instance(tmp_path / "inst", "research")
 
     # Missing instance fails with exit 2.
+    monkeypatch.delenv("RESEARCH_INSTANCE", raising=False)
     assert cli.main(["upgrade-instance"]) == 2
     assert "no instance given" in capsys.readouterr().err
 
@@ -733,4 +739,166 @@ def test_inline_comments_preserve_following_section_comments_and_custom_files(tm
         "store: curated\nexpect_nothing: true\n"
     )
     assert (p / "roles" / "owner_notes.md").read_text(encoding="utf-8") == "private notes\n"
+
+
+# ---------- restoring comments & layout on files that already have all settings ----------
+
+@pytest.mark.parametrize("kind", ["research", "calibration"])
+def test_bare_files_with_all_settings_get_template_comments_and_layout_back(tmp_path, capsys, kind):
+    p = init_instance(tmp_path / f"bare-{kind}", kind)
+    # Rewrite every template config file without comments (and sorted keys), plus keep an owner
+    # value and an owner inline comment on one line in costs.yaml.
+    original_values: dict[str, object] = {}
+    for name, _ in template_config_files(kind):
+        f = p / "config" / name
+        data = yaml.safe_load(f.read_text(encoding="utf-8"))
+        if name == "costs.yaml":
+            data["spread_bps"] = 1.25
+        original_values[name] = data
+        bare = yaml.safe_dump(data, sort_keys=True)
+        if name == "costs.yaml":
+            bare = bare.replace("spread_bps: 1.25\n", "spread_bps: 1.25  # measured from broker\n")
+        f.write_text(bare, encoding="utf-8")
+
+    # Report lists the bare files as differing in comments or layout, with no missing settings.
+    assert cli.main(["upgrade-instance", "--instance", str(p)]) == 0
+    report = capsys.readouterr().out
+    assert "Comments or layout differ from the template" in report
+    assert "Missing settings" not in report
+
+    # --apply rebuilds every bare file, restores template comments, keeps all values and owner comment.
+    assert cli.main(["upgrade-instance", "--instance", str(p), "--apply"]) == 0
+    apply_out = capsys.readouterr().out
+    assert "Backup:" in apply_out
+    assert "Updated config files:" in apply_out
+
+    for name, expected in original_values.items():
+        rebuilt_text = (p / "config" / name).read_text(encoding="utf-8")
+        assert "#" in rebuilt_text, f"{name} should have template comments restored"
+        assert yaml.safe_load(rebuilt_text) == expected, f"{name} values changed unexpectedly"
+
+    costs_text = (p / "config" / "costs.yaml").read_text(encoding="utf-8")
+    assert "# PLACEHOLDER ASSUMPTIONS" in costs_text
+    assert "# measured from broker" in costs_text
+
+    # Second report no longer flags layout differences, and second --apply changes nothing.
+    assert cli.main(["upgrade-instance", "--instance", str(p)]) == 0
+    report2 = capsys.readouterr().out
+    assert "Comments or layout differ from the template" not in report2
+
+    snap = _snapshot(p)
+    backups_before = list((p / "backups").iterdir())
+    assert cli.main(["upgrade-instance", "--instance", str(p), "--apply"]) == 0
+    assert "already up to date" in capsys.readouterr().out
+    assert _snapshot(p) == snap
+    assert list((p / "backups").iterdir()) == backups_before
+
+
+# ---------- setting found in the wrong section ----------
+
+def test_setting_in_wrong_section_reported_plainly_and_left_where_it_is(tmp_path, capsys):
+    p = init_instance(tmp_path / "misplaced", "research")
+
+    # Put quality.intraday_price_tolerance under intraday:, and quality.jump_threshold at top level.
+    (p / "config" / "data.yaml").write_text(
+        "funds_source: massive\n"
+        "history_start: \"2016-12-22\"\n"
+        "market_days_start: \"2016-12-22\"\n"
+        "jump_threshold: 0.30\n"
+        "intraday:\n"
+        "  history_start: \"2017-01-01\"\n"
+        "  extended_hours: false\n"
+        "  intraday_price_tolerance: 0.02\n"
+        "cap_date: \"2024-12-31\"\n"
+        "cache_limit_mb: 2048\n"
+        "massive:\n"
+        "  base_url: \"https://api.massive.com\"\n"
+        "  max_concurrent_requests: 5\n"
+        "yahoo:\n"
+        "  base_url: \"https://query2.finance.yahoo.com\"\n"
+        "  min_seconds_between_requests: 1.0\n"
+        "quality:\n"
+        "  intraday_volume_tolerance: 0.01\n"
+        "  max_listed_items: 25\n",
+        encoding="utf-8",
+    )
+    # Also put holdout.max_tests_per_family under evidence: in evaluation.yaml.
+    eval_data = yaml.safe_load((p / "config" / "evaluation.yaml").read_text(encoding="utf-8"))
+    eval_data.pop("holdout")
+    eval_data["evidence"]["max_tests_per_family"] = 5
+    (p / "config" / "evaluation.yaml").write_text(yaml.safe_dump(eval_data, sort_keys=False), encoding="utf-8")
+
+    assert cli.main(["upgrade-instance", "--instance", str(p)]) == 0
+    out = capsys.readouterr().out
+    assert "intraday.intraday_price_tolerance is not a setting; the template has quality.intraday_price_tolerance" in out
+    assert "jump_threshold is not a setting; the template has quality.jump_threshold" in out
+    assert "evidence.max_tests_per_family is not a setting; the template has holdout.max_tests_per_family" in out
+
+    # Restore valid evaluation.yaml and apply to data.yaml: misplaced values stay where the owner
+    # put them (never silently moved), while missing template keys take the template defaults.
+    shutil.copyfile(TEMPLATES / "config" / "evaluation.yaml", p / "config" / "evaluation.yaml")
+    assert cli.main(["upgrade-instance", "--instance", str(p), "--apply"]) == 0
+    capsys.readouterr()
+
+    upgraded_data = yaml.safe_load((p / "config" / "data.yaml").read_text(encoding="utf-8"))
+    assert upgraded_data["jump_threshold"] == 0.30
+    assert upgraded_data["intraday"]["intraday_price_tolerance"] == 0.02
+    assert upgraded_data["quality"]["jump_threshold"] == 0.25
+    assert upgraded_data["quality"]["intraday_price_tolerance"] == 0.01
+
+
+# ---------- partial assignment write & OverflowError rollback ----------
+
+def test_failed_assignment_copy_rolls_back_partial_file(tmp_path, monkeypatch):
+    p = init_instance(tmp_path / "partial", "research")
+    shutil.rmtree(p / "assignments")
+    (p / "config" / "agents.yaml").unlink()
+
+    real_copyfile = shutil.copyfile
+
+    def fail_on_assignment(src, dst, *a, **k):
+        if Path(dst).parent.name == "assignments":
+            Path(dst).write_text("partial", encoding="utf-8")
+            raise OSError("simulated disk full")
+        return real_copyfile(src, dst, *a, **k)
+
+    monkeypatch.setattr("engine.upgrade.shutil.copyfile", fail_on_assignment)
+    with pytest.raises(UpgradeError, match="simulated disk full"):
+        apply_upgrade(Instance(p))
+
+    assert not (p / "assignments").exists()
+    assert not (p / "config" / "agents.yaml").exists()
+
+
+def test_overflow_error_during_validation_triggers_rollback(tmp_path, monkeypatch):
+    p = init_instance(tmp_path / "overflow", "research")
+    (p / "config" / "agents.yaml").unlink()
+
+    def raise_overflow(*a, **k):
+        raise OverflowError("cannot convert float infinity to integer")
+
+    monkeypatch.setattr("engine.upgrade.validate_instance_configs", raise_overflow)
+    with pytest.raises(UpgradeError, match="restored backup"):
+        apply_upgrade(Instance(p))
+
+    assert not (p / "config" / "agents.yaml").exists()
+
+
+def test_apply_summary_distinguishes_copied_missing_vs_replaced_roles(tmp_path, capsys):
+    p = init_instance(tmp_path / "roles-msg", "research")
+    (p / "roles" / "evaluator.md").unlink()
+    (p / "roles" / "finder.md").write_text("edited finder role\n", encoding="utf-8")
+
+    # Without --roles: only copies missing evaluator.md and reports "Copied missing role texts".
+    assert cli.main(["upgrade-instance", "--instance", str(p), "--apply"]) == 0
+    out1 = capsys.readouterr().out
+    assert "Copied missing role texts: evaluator.md" in out1
+    assert "Replaced role texts:" not in out1
+
+    # With --roles: replaces differing finder.md and reports "Replaced role texts".
+    assert cli.main(["upgrade-instance", "--instance", str(p), "--apply", "--roles"]) == 0
+    out2 = capsys.readouterr().out
+    assert "Replaced role texts: finder.md" in out2
+    assert "Copied missing role texts:" not in out2
+
 

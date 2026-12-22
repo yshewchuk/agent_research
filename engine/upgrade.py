@@ -24,6 +24,7 @@ from __future__ import annotations
 import copy
 import difflib
 import io
+import math
 import os
 import shutil
 from collections.abc import Mapping
@@ -49,6 +50,7 @@ from .instance import KINDS, TEMPLATES
 from .runner import RunnerConfig, RunnerError
 from .runs import research_settings
 from .simconfig import simulator_settings
+from .storage.base import StorageError, normalize_key
 from .util import parse_date
 
 CHANGED_DEFAULTS_FILE = TEMPLATES / "changed_defaults.yaml"
@@ -102,6 +104,13 @@ class ExtraSetting:
 
 
 @dataclass(frozen=True)
+class MisplacedSetting:
+    path: str
+    value: Any
+    template_paths: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class ChangedDefaultMatch:
     path: str
     instance_value: Any
@@ -124,9 +133,10 @@ class ConfigFileReport:
     missing_file: bool
     missing_settings: tuple[MissingSetting, ...] = ()
     extra_settings: tuple[ExtraSetting, ...] = ()
+    misplaced_settings: tuple[MisplacedSetting, ...] = ()
     changed_defaults: tuple[ChangedDefaultMatch, ...] = ()
     owner_choices: tuple[OwnerChoice, ...] = ()
-    needs_unknown_relocation: bool = False
+    layout_differs: bool = False
 
     def will_update(self, take_new_defaults: bool = False) -> bool:
         if self.missing_file:
@@ -137,7 +147,7 @@ class ConfigFileReport:
             return True
         if take_new_defaults and self.changed_defaults:
             return True
-        if self.needs_unknown_relocation:
+        if self.layout_differs:
             return True
         return False
 
@@ -147,8 +157,10 @@ class ConfigFileReport:
             self.missing_file
             or self.missing_settings
             or self.extra_settings
+            or self.misplaced_settings
             or self.changed_defaults
             or self.owner_choices
+            or self.layout_differs
         )
 
 
@@ -194,6 +206,7 @@ class UpgradeResult:
     backup_dir: Path | None
     updated_configs: tuple[str, ...]
     copied_configs: tuple[str, ...]
+    copied_roles: tuple[str, ...]
     updated_roles: tuple[str, ...]
     copied_assignments: tuple[str, ...]
 
@@ -202,6 +215,7 @@ class UpgradeResult:
         return bool(
             self.updated_configs
             or self.copied_configs
+            or self.copied_roles
             or self.updated_roles
             or self.copied_assignments
         )
@@ -664,6 +678,61 @@ def _compare_mappings(
             ))
 
 
+def _collect_template_leaf_paths(
+    filename: str,
+    tmpl_map: Mapping,
+    prefix: tuple[str, ...],
+    out: list[str],
+) -> None:
+    for key, val in tmpl_map.items():
+        path = prefix + (str(key),)
+        if _is_section_mapping(filename, path, val):
+            _collect_template_leaf_paths(filename, val, path, out)
+        else:
+            out.append(".".join(path))
+
+
+def _iter_extra_leaves(path: str, value: Any) -> list[tuple[str, Any]]:
+    if isinstance(value, dict) and value:
+        out: list[tuple[str, Any]] = []
+        for k, v in value.items():
+            out.extend(_iter_extra_leaves(f"{path}.{k}", v))
+        return out
+    return [(path, value)]
+
+
+def _find_misplaced_settings(
+    filename: str,
+    tmpl_doc: Mapping,
+    extra: list[ExtraSetting],
+    missing: list[MissingSetting],
+) -> list[MisplacedSetting]:
+    """Identify unknown settings whose leaf name exists under another section in the template."""
+    template_leaves: list[str] = []
+    _collect_template_leaf_paths(filename, tmpl_doc, (), template_leaves)
+    by_leaf: dict[str, list[str]] = {}
+    for dotted in template_leaves:
+        leaf = dotted.rsplit(".", 1)[-1]
+        by_leaf.setdefault(leaf, []).append(dotted)
+
+    missing_paths = {m.path for m in missing}
+    misplaced: list[MisplacedSetting] = []
+    for item in extra:
+        if item.retired:
+            continue
+        direct_leaf = item.path.rsplit(".", 1)[-1]
+        candidates = [(item.path, item.value)] if direct_leaf in by_leaf else _iter_extra_leaves(item.path, item.value)
+        for cand_path, cand_val in candidates:
+            leaf = cand_path.rsplit(".", 1)[-1]
+            matches = [p for p in by_leaf.get(leaf, ()) if p != cand_path]
+            if not matches:
+                continue
+            missing_matches = [p for p in matches if p in missing_paths]
+            chosen = tuple(missing_matches or matches)
+            misplaced.append(MisplacedSetting(path=cand_path, value=cand_val, template_paths=chosen))
+    return misplaced
+
+
 def _role_diff(name: str, inst_text: str, tmpl_text: str) -> str:
     lines = list(difflib.unified_diff(
         inst_text.splitlines(),
@@ -863,12 +932,14 @@ def inspect_instance(
             owner_choices=owner_choices,
         )
 
-        # If a file has unknown (non-retired) keys, check whether they already sit in our
-        # marked section at the end of their mapping (keeps repeated `--apply` idempotent).
-        needs_relocation = False
-        if any(not e.retired for e in extra) and not missing and not any(e.retired for e in extra):
+        misplaced = _find_misplaced_settings(name, tmpl_doc, extra, missing)
+
+        # Check whether rebuilding into the template's comments and layout would change the file.
+        # Skip the rebuild check only when the instance file is already byte-identical to the template.
+        layout_differs = False
+        if inst_text != tmpl_text:
             rebuilt = rebuild_config_text(name, tmpl_path, inst_path)
-            needs_relocation = (rebuilt != inst_text)
+            layout_differs = (rebuilt != inst_text)
 
         config_reports.append(ConfigFileReport(
             name=name,
@@ -877,9 +948,10 @@ def inspect_instance(
             missing_file=False,
             missing_settings=tuple(missing),
             extra_settings=tuple(extra),
+            misplaced_settings=tuple(misplaced),
             changed_defaults=tuple(changed_matches),
             owner_choices=tuple(owner_choices),
-            needs_unknown_relocation=needs_relocation,
+            layout_differs=layout_differs,
         ))
 
     role_reports: list[RoleReport] = []
@@ -949,8 +1021,9 @@ def _validate_data_config(inst: Instance) -> None:
         raise ConfigError(f"funds_source in config/data.yaml must be one of {', '.join(FUNDS_SOURCES)}, not {source!r}")
 
     cache_mb = data.get("cache_limit_mb", 2048)
-    if isinstance(cache_mb, bool) or not isinstance(cache_mb, (int, float)) or cache_mb <= 0:
-        raise ConfigError("cache_limit_mb in config/data.yaml must be a positive number")
+    if (isinstance(cache_mb, bool) or not isinstance(cache_mb, (int, float))
+            or not math.isfinite(cache_mb) or cache_mb <= 0):
+        raise ConfigError("cache_limit_mb in config/data.yaml must be a finite positive number")
     _ = inst.cache_limit_bytes
 
     massive = data.get("massive")
@@ -966,7 +1039,8 @@ def _validate_data_config(inst: Instance) -> None:
         if not isinstance(yahoo, dict):
             raise ConfigError("yahoo must be a mapping in config/data.yaml")
         interval = yahoo.get("min_seconds_between_requests", 1.0)
-        if isinstance(interval, bool) or not isinstance(interval, (int, float)) or interval < 0.5:
+        if (isinstance(interval, bool) or not isinstance(interval, (int, float))
+                or not math.isfinite(interval) or interval < 0.5):
             raise ConfigError("yahoo.min_seconds_between_requests in config/data.yaml must be a number of at least 0.5")
 
     intraday = data.get("intraday")
@@ -984,7 +1058,8 @@ def _validate_data_config(inst: Instance) -> None:
         for key in ("jump_threshold", "intraday_price_tolerance", "intraday_volume_tolerance"):
             if key in quality and quality[key] is not None:
                 val = quality[key]
-                if isinstance(val, bool) or not isinstance(val, (int, float)) or val < 0:
+                if (isinstance(val, bool) or not isinstance(val, (int, float))
+                        or not math.isfinite(val) or val < 0):
                     raise ConfigError(f"quality.{key} in config/data.yaml must be a non-negative number")
         if "max_listed_items" in quality and quality["max_listed_items"] is not None:
             val = quality["max_listed_items"]
@@ -1023,6 +1098,10 @@ def _validate_storage_config(inst: Instance) -> None:
         for key in ("bucket", "lake_folder", "region"):
             if _placeholder(s3.get(key)):
                 raise ConfigError(f"storage.s3.{key} is not set in {inst.config_dir / 'storage.yaml'}")
+        try:
+            normalize_key(s3["lake_folder"])
+        except StorageError as e:
+            raise ConfigError(f"storage.s3.lake_folder in {inst.config_dir / 'storage.yaml'}: {e}") from None
         if "use_sha256_checksum" in s3 and not isinstance(s3["use_sha256_checksum"], bool):
             raise ConfigError("storage.s3.use_sha256_checksum must be true or false in config/storage.yaml")
         return
@@ -1141,6 +1220,7 @@ def apply_upgrade(
             backup_dir=None,
             updated_configs=(),
             copied_configs=(),
+            copied_roles=(),
             updated_roles=(),
             copied_assignments=(),
         )
@@ -1151,6 +1231,7 @@ def apply_upgrade(
 
     updated_configs: list[str] = []
     copied_configs: list[str] = []
+    copied_roles: list[str] = []
     updated_roles: list[str] = []
     copied_assignment_paths: list[Path] = []
     created_assignments_dir = False
@@ -1175,7 +1256,10 @@ def apply_upgrade(
             (inst.path / "roles").mkdir(exist_ok=True)
             for role in roles_to_write:
                 shutil.copyfile(role.template_path, role.instance_path)
-                updated_roles.append(role.name)
+                if role.missing:
+                    copied_roles.append(role.name)
+                else:
+                    updated_roles.append(role.name)
 
         if plan.missing_assignments:
             assign_dir = inst.path / "assignments"
@@ -1184,11 +1268,11 @@ def apply_upgrade(
                 created_assignments_dir = True
             for name in plan.missing_assignments:
                 dest = assign_dir / name
-                shutil.copyfile(templates_dir / "assignments" / name, dest)
                 copied_assignment_paths.append(dest)
+                shutil.copyfile(templates_dir / "assignments" / name, dest)
 
         validate_instance_configs(inst, templates_dir=templates_dir)
-    except (ConfigError, RunnerError, AgentError, UpgradeError, ValueError, TypeError, OSError) as e:
+    except (ConfigError, RunnerError, AgentError, UpgradeError, ValueError, TypeError, OverflowError, OSError) as e:
         _restore_backup(inst, backup_dir, roles_existed, copied_assignment_paths, created_assignments_dir)
         raise UpgradeError(
             f"upgraded settings failed validation (restored backup from {backup_dir}): {e}"
@@ -1199,6 +1283,7 @@ def apply_upgrade(
         backup_dir=backup_dir,
         updated_configs=tuple(updated_configs),
         copied_configs=tuple(copied_configs),
+        copied_roles=tuple(copied_roles),
         updated_roles=tuple(updated_roles),
         copied_assignments=tuple(p.name for p in copied_assignment_paths),
     )
@@ -1232,7 +1317,16 @@ def format_report(plan: UpgradePlan) -> str:
                 lines.append("    Retired settings (known retired; ignored by the engine):")
                 for e in retired:
                     lines.append(f"      - {e.path}: {_format_value(e.value)} [retired]")
-            unknown = [e for e in cfg.extra_settings if not e.retired]
+            if cfg.misplaced_settings:
+                lines.append("    Settings in the wrong section (left where they are):")
+                for ms in cfg.misplaced_settings:
+                    targets = " or ".join(ms.template_paths)
+                    lines.append(
+                        f"      ! {ms.path}: {_format_value(ms.value)} "
+                        f"({ms.path} is not a setting; the template has {targets})"
+                    )
+            misplaced_paths = {ms.path for ms in cfg.misplaced_settings}
+            unknown = [e for e in cfg.extra_settings if not e.retired and e.path not in misplaced_paths]
             if unknown:
                 lines.append("    Unknown settings (not in template; kept under instance-only section):")
                 for e in unknown:
@@ -1252,6 +1346,8 @@ def format_report(plan: UpgradePlan) -> str:
                         f"      * {oc.path}: {_format_value(oc.instance_value)} "
                         f"(template: {_format_value(oc.template_value)})"
                     )
+            if cfg.layout_differs and not cfg.missing_settings and not retired:
+                lines.append("    Comments or layout differ from the template (will be rebuilt on --apply).")
 
     if plan.roles:
         lines.append("")
