@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
 from ..config import resolve_instance
@@ -211,8 +212,10 @@ def cmd_agent_bench(args) -> int:
                              max_turns=args.max_turns, parallel=args.parallel, keep=args.keep,
                              evaluator=args.evaluator, evaluator_control=args.evaluator_control, say=say)
     except KeyboardInterrupt:
-        print(f"interrupted: the agents were stopped and their runs ended; the trials that had finished are under "
-              f"{args.out}/trials, and no scorecard was written", file=sys.stderr)
+        kept = os.path.isfile(os.path.join(args.out, SCORECARD_TEXT))
+        print("interrupted: " + (f"the agents were stopped and their runs ended; {args.out}/{SCORECARD_TEXT} holds what "
+                                 "had finished and says what is missing" if kept else "no agent had started"),
+              file=sys.stderr)
         return 130
     print(format_bench(card), end="")
     print(f"\nWritten to {args.out}/{SCORECARD_TEXT}")

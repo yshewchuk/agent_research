@@ -29,7 +29,8 @@ repository's templates:
   and its Anthropic key if it uses one; its data, ledger, universe and other settings are not.
 - `templates` in place of a folder means the templates as they are. They name no model, so give
   `--model`, and they carry the template's sandbox settings.
-- What `bench.yaml` says goes before the matching option of the command.
+- What `bench.yaml` says goes before the matching option of the command. `variants: []` means no method
+  paragraphs, whatever the command says.
 - To test one change, copy the current set-up's files and change only that. The scorecard
   lists the files in which the two set-ups differ.
 - With no `--setup` the bench runs the templates alone.
@@ -134,6 +135,10 @@ With three runs a side, only a line on which every run of one set-up lies above 
 other can qualify; an effect found by three runs against none does, by three against one does not.
 Use five or more a side for a decision. Each line is judged alone, so among some twenty-five lines one
 or two can qualify by luck: look for lines that agree, and repeat with another `--seed`.
+
+**If the bench stops early**, by an error or by Ctrl-C, the scorecard keeps every trial that had finished.
+It is marked INCOMPLETE at the top and names the parts that are missing. A trial that was stopped
+part-way is one of those: its records are in its own folder.
 
 `trials/<set-up>/<market>/` holds each trial's own report, scorecard and transcripts.
 

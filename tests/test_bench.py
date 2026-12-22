@@ -269,6 +269,9 @@ def test_a_setup_is_read_from_a_folder_and_a_bad_one_is_refused(tmp_path):
     options.write_text("variants: [a, b]\nmax_turns: 40\nassignment: finder_open.md\n")
     s = read_setup(f"new={folder}")
     assert (s.name, s.variants, s.max_turns, s.assignment) == ("new", ("a", "b"), 40, "finder_open.md")
+    for text, variants in (("variants: []\n", ()), ("variants:\n", None), ("model: m\n", None)):
+        options.write_text(text)
+        assert read_setup(str(folder)).variants == variants           # none on purpose is not the same as not said
     for text, message in (("runs: 3\n", "may hold"), ("variants: a\n", "list of method names"),
                           ("max_turns: 0\n", "at least 1"), ("model: 5\n", "must be text"),
                           ("research: {finder_unseen_bars: 0}\n", "bench's own"), ("[", "cannot read")):
@@ -306,6 +309,89 @@ def test_what_would_stop_a_trial_is_refused_before_anything_runs(tmp_path):
     with pytest.raises(AgentError, match="not empty"):
         run_bench(tmp_path / "used", [base], model=MODEL, **quiet)
     assert (tmp_path / "used" / "kept.txt").is_file()
+
+
+def stand_in_trial(calls, fail_at=None, error=None):
+    """In place of run_trial: note what it was asked for, and fail at the given call."""
+    def trial(source, out, store, assignment=None, role="finder", variants=None, *args, **kwargs):
+        calls.append((Path(out).relative_to(Path(out).parents[1]).as_posix(), variants))
+        if len(calls) == fail_at:
+            raise error
+        summary = {"trials": len(calls), "turns": 5, "cost_usd": 1.25}
+        return {"scorecard": None, "runs": [{"label": f"0{i}", "run": f"run-{i}", "ended": "finished", "instance": "none",
+                                             "summary": summary} for i in (1, 2, 3)]}
+    return trial
+
+
+def test_a_setups_methods_go_before_the_commands_even_when_it_names_none(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(bench, "run_trial", stand_in_trial(calls))
+    none, own = Setup("none", None, variants=()), Setup("own", None, variants=("b",))
+    card = run_bench(tmp_path / "one", [none, own], model=MODEL, variants=["a"], say=lambda text: None, **SMALL)
+    assert calls == [("none/planted", None), ("none/none", None), ("own/planted", ["b"]), ("own/none", ["b"])]
+    assert [s["variants"] for s in card["setups"]] == [[], ["b"]]
+    calls.clear()
+    # a method that does not exist is no trouble to the set-up that asked for none
+    run_bench(tmp_path / "two", [none], model=MODEL, variants=["q"], say=lambda text: None, **SMALL)
+    card = run_bench(tmp_path / "three", [Setup("silent", None)], model=MODEL, variants=["a"], say=lambda text: None, **SMALL)
+    assert [v for _, v in calls] == [None, None, ["a"], ["a"]] and card["setups"][0]["variants"] == ["a"]
+
+
+@pytest.mark.parametrize("evaluators", [False, True])
+def test_bad_agent_settings_are_refused_before_the_first_agent_starts(tmp_path, monkeypatch, evaluators):
+    from engine.agents import controls
+    calls = []
+    monkeypatch.setattr(bench, "run_trial", stand_in_trial(calls))
+    bad, more, setups = tmp_path / "bad", {}, [Setup("good", None)]
+    if evaluators:              # the control instance's own settings, which a set-up of templates leaves as they are
+        control = Instance(init_instance(bad, "calibration"))
+        control.secrets_dir.mkdir(exist_ok=True)
+        (control.secrets_dir / controls.ANSWERS).write_text("{}")
+        more = {"evaluator_control": bad}
+    else:
+        (bad / "config").mkdir(parents=True)
+        setups.append(Setup("bad", bad))
+    (bad / "config" / "agents.yaml").write_text("parallel: 0\n")
+    with pytest.raises(ConfigError, match="parallel"):
+        run_bench(tmp_path / "out", setups, model=MODEL, say=lambda text: None, **more, **SMALL)
+    assert calls == [] and not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("fail_at, error", [(1, OSError("disk full")), (3, KeyboardInterrupt()), (4, OSError("disk full")),
+                                            (5, OSError("disk full")), (6, OSError("disk full"))])
+def test_a_bench_that_stops_early_keeps_what_was_paid_for_and_says_what_is_missing(tmp_path, monkeypatch, fail_at, error):
+    from engine.agents import controls
+    control = Instance(init_instance(tmp_path / "control", "calibration"))
+    control.secrets_dir.mkdir(exist_ok=True)
+    (control.secrets_dir / controls.ANSWERS).write_text("{}")
+    calls = []
+    monkeypatch.setattr(bench, "run_trial", stand_in_trial(calls, fail_at, error))
+    with pytest.raises(type(error)):
+        run_bench(tmp_path / "out", [Setup("old", None), Setup("new", None)], model=MODEL, say=lambda text: None,
+                  evaluator_control=control.path, **SMALL)
+    parts = ["old on the market 'planted'", "old on the market 'none'", "new on the market 'planted'",
+             "new on the market 'none'", "old on the evaluator's control set", "new on the evaluator's control set"]
+    card = json.loads((tmp_path / "out" / "scorecard.json").read_text())
+    assert card["missing"] == parts[fail_at - 1:] and card["bench"]["finished"] is None
+    assert type(error).__name__ in card["bench"]["stopped"]
+    assert sum(len(c) for c in card["cells"].values()) == min(fail_at - 1, 4)
+    assert list(card["comparison"]) == ["planted", "none"][:max(0, min(fail_at, 5) - 3)]
+    text = (tmp_path / "out" / "scorecard.txt").read_text()
+    assert "INCOMPLETE" in text and "Missing: " + "; ".join(parts[fail_at - 1:]) in text
+    assert ("1.25, 1.25, 1.25" in text) is (fail_at > 1)
+    assert not list((tmp_path / "out").glob(".*")) and not list((tmp_path / "out" / "setups").rglob(".env"))
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_an_interrupted_command_says_whether_a_scorecard_was_kept(tmp_path, monkeypatch, capsys, started):
+    def interrupted(out, setups, **kwargs):
+        Path(out).mkdir()
+        if started:
+            (Path(out) / "scorecard.txt").write_text("INCOMPLETE\n")
+        raise KeyboardInterrupt
+    monkeypatch.setattr(bench, "run_bench", interrupted)
+    assert main(["agent", "bench", "--out", str(tmp_path / "out")]) == 130
+    assert ("says what is missing" if started else "no agent had started") in capsys.readouterr().err
 
 
 # ---------- the whole command, offline ----------
@@ -369,6 +455,7 @@ def flow(tmp_path_factory):
 
 def test_the_command_builds_both_markets_runs_each_finder_on_its_own_ledger_and_scores_it(flow):
     card, out = flow["card"], flow["out"]
+    assert card["missing"] == [] and card["bench"]["stopped"] is None and "INCOMPLETE" not in (out / "scorecard.txt").read_text()
     assert flow["code"] == 0 and card["bench"]["finished"] and [s["name"] for s in card["setups"]] == ["keen", "calm"]
     instances = []
     for setup in ("keen", "calm"):

@@ -169,7 +169,7 @@ class Setup:
     name: str
     path: Path | None                   # None: the repository's templates as they are
     assignment: str | None = None       # a name in assignments/, for the finder
-    variants: tuple = ()                # method paragraphs, one per run in turn
+    variants: tuple | None = None       # method paragraphs, one per run in turn; empty: none; None: not said
     model: str | None = None
     max_turns: int | None = None
     research: dict = field(default_factory=dict)      # research settings to change, key by key
@@ -201,10 +201,10 @@ def read_setup(spec: str) -> Setup:
             raise AgentError(f"cannot read {where}: {e}") from None
         if not isinstance(options, dict) or set(options) - set(SETUP_OPTIONS):
             raise AgentError(f"{where} may hold: {', '.join(SETUP_OPTIONS)}")
-    variants = options.get("variants") or []
+    variants = options.get("variants")
     research = options.get("research") or {}
     turns = options.get("max_turns")
-    if not isinstance(variants, list) or not all(isinstance(v, str) and v for v in variants):
+    if variants is not None and (not isinstance(variants, list) or not all(isinstance(v, str) and v for v in variants)):
         raise AgentError(f"{name}: variants must be a list of method names, such as [a, b, c]")
     if not isinstance(research, dict) or "finder_unseen_bars" in research:
         raise AgentError(f"{name}: research must map settings to values, and the bars held back are the bench's own")
@@ -213,7 +213,8 @@ def read_setup(spec: str) -> Setup:
     for key in ("assignment", "model"):
         if options.get(key) is not None and not isinstance(options[key], str):
             raise AgentError(f"{name}: {key} must be text")
-    return Setup(name, path, options.get("assignment"), tuple(variants), options.get("model"), turns, dict(research))
+    return Setup(name, path, options.get("assignment"), None if variants is None else tuple(variants),
+                 options.get("model"), turns, dict(research))
 
 
 def apply_setup(inst: Instance, setup: Setup) -> list[str]:
@@ -399,6 +400,8 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int = 3, seed: int 
     for s in setups:
         if s.path is not None and (inside(out, s.path) or inside(s.path, out)):
             raise AgentError(f"the output folder and the set-up folder {s.path} must lie apart")
+    # a set-up that names its methods, or names none on purpose, goes before the command line
+    methods = {s.name: list(variants or () if s.variants is None else s.variants) for s in setups}
     control = None
     if evaluator_control is not None:
         from .controls import ANSWERS
@@ -423,9 +426,10 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int = 3, seed: int 
                 brought[s.name] = apply_setup(source, s)
                 sources[s.name][name] = source
                 # everything a trial would refuse is found before the first agent starts
+                load_agents_config(source)
                 model_for(source, "finder", s.model or model)
                 resolve_assignment(source, s.assignment or assignment or "finder_open.md")
-                for v in s.variants or variants or ():
+                for v in methods[s.name]:
                     instance_text(source, "assignments", f"finder_method_{v}.md")
                 if evaluator:
                     model_for(source, "evaluator", s.model or model)
@@ -438,6 +442,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int = 3, seed: int 
             for s in setups:
                 source = make_trial_instance(control, out / "setups" / s.name / "evaluator", control)
                 apply_setup(source, s)
+                load_agents_config(source)
                 sources[s.name]["evaluator"] = source
     except (AgentError, ConfigError):
         shutil.rmtree(out, ignore_errors=True)       # nothing has run yet: leave nothing half-made behind
@@ -447,39 +452,36 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int = 3, seed: int 
     commit, modified = engine_commit()
     card = {
         "bench": {"seed": seed, "runs": runs, "bars": bars, "held_back": held_back, "started": started,
-                  "finished": None, "out": str(out), "engine_commit": commit, "engine_modified": modified,
+                  "finished": None, "stopped": None, "out": str(out), "engine_commit": commit, "engine_modified": modified,
                   "match_threshold": MATCH_THRESHOLD, "spread_rule": SPREAD_RULE},
         "setups": [{"name": s.name, "from": s.describe(), "brought": brought[s.name],
                     "assignment": s.assignment or assignment or "finder_open.md",
-                    "variants": list(s.variants or variants or ()),
+                    "variants": methods[s.name],
                     "model": model_for(sources[s.name]["planted"], "finder", s.model or model),
                     "max_turns": s.max_turns or max_turns} for s in setups],
         "differ_in": (_differences(sources[setups[0].name]["planted"], sources[setups[1].name]["planted"])
                       if len(setups) == 2 else None),
         "markets": {name: {"instance": str(m["instance"].path), "answers": str(m["answers"]),
                            "planted": m["planted"], "plain_search": m["plain"]} for name, m in markets.items()},
-        "cells": {s.name: {} for s in setups}, "comparison": None, "evaluator": None,
+        "cells": {s.name: {} for s in setups}, "comparison": None,
+        "evaluator": {"control": str(control.path), "setups": {}} if evaluator else None, "missing": [],
     }
     try:
+        _write_scorecard(out, card)
         for s in setups:
             for name, market in markets.items():
                 say(f"{s.name} on the market '{name}': {runs} finder run(s)")
                 trial = out / "trials" / s.name / name
                 manifest = run_trial(sources[s.name][name], trial, STORE, s.assignment or assignment, "finder",
-                                     list(s.variants or variants or ()) or None, runs, market["answers"], parallel,
+                                     methods[s.name] or None, runs, market["answers"], parallel,
                                      s.model or model, s.max_turns or max_turns, keep=keep,
                                      say=lambda text, where=f"{s.name}/{name}": say(f"{where}: {text}"))
                 cell = finder_cell(manifest, planted if name == "planted" else [])
                 cell["report"] = str(trial / "report.txt")
                 card["cells"][s.name][name] = cell
-        if len(setups) == 2:
-            first, second = (card["cells"][s.name] for s in setups)
-            card["comparison"] = {
-                name: {key: compare(first[name]["values"][key], second[name]["values"][key])
-                       for key, _, _ in measure_keys(planted if name == "planted" else [])} for name in markets}
+                _write_scorecard(out, card)
         if evaluator:
             from .controls import ANSWERS
-            card["evaluator"] = {"control": str(control.path), "setups": {}}
             for s in setups:
                 say(f"{s.name} on the evaluator's control set")
                 manifest = run_trial(sources[s.name]["evaluator"], out / "trials" / s.name / "evaluator", STORE,
@@ -487,13 +489,41 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int = 3, seed: int 
                                      model=s.model or model, max_turns=s.max_turns or max_turns, keep=keep,
                                      each_strategy=True, say=lambda text, where=f"{s.name}/evaluator": say(f"{where}: {text}"))
                 card["evaluator"]["setups"][s.name] = evaluator_cell(manifest)
+                _write_scorecard(out, card)
+        card["bench"]["finished"] = now_utc()
+        _write_scorecard(out, card)
+    except BaseException as e:           # what was paid for is kept, and the error goes on its way
+        card["bench"].update(finished=None, stopped=f"{type(e).__name__}: {e}"[:300])
+        try:
+            _write_scorecard(out, card)
+            say(f"the bench stopped early; the scorecard of what had finished is {out / SCORECARD_TEXT}")
+        except Exception as again:  # noqa: BLE001 - it must not hide the error that stopped the bench
+            say(f"the bench stopped early, and its scorecard could not be brought up to date: {again}")
+        raise
     finally:
         for f in (out / "setups").glob("*/*/.env"):      # it may hold a set-up's API key, which nothing needs any more
             f.unlink()
-    card["bench"]["finished"] = now_utc()
-    _private(out / SCORECARD_JSON, (json.dumps(card, indent=2, ensure_ascii=False) + "\n").encode())
-    _private(out / SCORECARD_TEXT, format_bench(card).encode())
     return card
+
+
+def _write_scorecard(out: Path, card: dict) -> None:
+    """Bring the comparison and the list of missing parts up to date and write both files. It is
+    called after every part, so a bench that stops early leaves what it had measured."""
+    names = [s["name"] for s in card["setups"]]
+    cells, reviews = card["cells"], card["evaluator"]
+    card["missing"] = [f"{n} on the market '{market}'" for n in names for market in card["markets"] if market not in cells[n]]
+    if reviews is not None:
+        card["missing"] += [f"{n} on the evaluator's control set" for n in names if n not in reviews["setups"]]
+    if len(names) == 2:
+        first, second = (cells[n] for n in names)
+        card["comparison"] = {
+            market: {key: compare(first[market]["values"][key], second[market]["values"][key])
+                     for key, _, _ in measure_keys([r["id"] for r in m["planted"]])}
+            for market, m in card["markets"].items() if market in first and market in second}
+    texts = {SCORECARD_JSON: json.dumps(card, indent=2, ensure_ascii=False) + "\n", SCORECARD_TEXT: format_bench(card)}
+    for name, text in texts.items():
+        _private(out / f".{name}.new", text.encode())
+        os.replace(out / f".{name}.new", out / name)          # never a half-written scorecard
 
 
 # ---------- the scorecard as text ----------
@@ -525,7 +555,13 @@ def _table(rows: list[list[str]], indent: str = "  ") -> list[str]:
 def format_bench(card: dict) -> str:
     b, names = card["bench"], [s["name"] for s in card["setups"]]
     two = len(names) == 2
-    lines = ["Agent bench", "",
+    lines = ["Agent bench", ""]
+    if not b["finished"]:
+        lines.append("INCOMPLETE: " + (f"the bench stopped early ({b['stopped']})." if b["stopped"] else "the bench has not finished."))
+        if card["missing"]:
+            lines.append("Missing: " + "; ".join(card["missing"]) + ".")
+        lines.append("")
+    lines += [
              f"Markets from seed {b['seed']}: {b['bars']} bars each. A finder sees the first {b['bars'] - b['held_back']}; "
              f"its signals are measured on the {b['held_back']} after them.",
              f"{b['runs']} finder run(s) for each set-up on each market, each on its own ledger.", "", "Set-ups"]
@@ -552,14 +588,17 @@ def format_bench(card: dict) -> str:
         planted = [r["id"] for r in card["markets"][market]["planted"]]
         rows = [[title, *names] + (["difference"] if two else [])]
         for key, label, how in measure_keys(planted):
-            row = [label] + [_shown(card["cells"][n][market]["values"][key], how) for n in names]
-            if two:
+            row = [label] + [_shown(card["cells"][n][market]["values"][key], how) if market in card["cells"][n]
+                             else "missing" for n in names]
+            if two and market not in card["comparison"]:
+                row.append("nothing to compare")
+            elif two:
                 c = card["comparison"][market][key]
                 sign = "" if c["difference"] is None else f"{c['difference']:+.2f}, "
                 row.append(c["verdict"] if c["verdict"] == "no difference" else sign + c["verdict"])
             rows.append(row)
         lines += ["", *_table(rows, "")]
-        for n in names:
+        for n in (n for n in names if market in card["cells"][n]):
             cell = card["cells"][n][market]
             notes = []
             if cell["started"] < len(cell["runs"]):
@@ -578,12 +617,13 @@ def format_bench(card: dict) -> str:
                 notes.append(f"{unscored} signal(s) could not be recomputed and are in no class")
             if notes:
                 lines.append(f"  {n}: " + "; ".join(notes))
-    if card["evaluator"]:
-        lines += ["", *_evaluator_lines(card["evaluator"], names)]
+    reviewed = [n for n in names if card["evaluator"] and n in card["evaluator"]["setups"]]
+    if reviewed:
+        lines += ["", *_evaluator_lines(card["evaluator"], reviewed)]
     lines += ["", "Signals registered"]
     for n in names:
         for market in MARKET_TITLES:
-            for r in card["cells"][n][market]["runs"]:
+            for r in card["cells"][n].get(market, {"runs": []})["runs"]:
                 for e in r["signals"]:
                     near = e.get("closest") or {}
                     text = f"  {n}, {market}, run {r['label']}: {e['signal_id']} \"{e['title']}\": {e['verdict']}"
