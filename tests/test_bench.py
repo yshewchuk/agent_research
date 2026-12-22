@@ -246,9 +246,9 @@ def test_a_difference_is_held_against_the_spread_between_runs(a, b, verdict):
 
 def test_runs_that_are_alike_seldom_seem_to_differ():
     rng = np.random.default_rng(2)
-    called = [compare(list(rng.poisson(6, 4)), list(rng.poisson(6, 4)))["verdict"] == "larger than the spread"
-              for _ in range(400)]
-    assert np.mean(called) < 0.13
+    called = [compare(rng.poisson(6, 4).tolist(), rng.poisson(6, 4).tolist())["verdict"] for _ in range(400)]
+    assert "nothing to compare" not in called
+    assert 0 < np.mean([verdict == "larger than the spread" for verdict in called]) < 0.13
 
 
 def test_a_run_that_never_started_is_left_out_of_every_mean():
