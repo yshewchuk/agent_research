@@ -105,3 +105,108 @@ class FakeMassive:
                         "adjusted": False, "results": rows}
             return HttpResponse(200, json.dumps(body).encode())
         return HttpResponse(404, b"{}")
+
+
+# ---------- Yahoo ----------
+
+NEW_YORK = "America/New_York"
+
+
+def _open_stamp(d: date) -> int:
+    """09:30 in New York on day d, as Yahoo stamps daily bars and events."""
+    from zoneinfo import ZoneInfo
+
+    return int(datetime(d.year, d.month, d.day, 9, 30, tzinfo=ZoneInfo(NEW_YORK)).timestamp())
+
+
+def _single(x: float) -> float:
+    """A number as Yahoo sends it: single precision, written out as a double."""
+    import numpy as np
+
+    return float(np.float32(x))
+
+
+class FakeYahoo:
+    """A fake Yahoo chart transport. Each fund is given as traded: bars (day, open, high, low,
+    close, volume), splits (day, split_from, split_to) in Massive's terms, dividends (day, cash per
+    share on that day). Answers are adjusted the way Yahoo adjusts them: prices, volume and
+    dividends for every split after the day, including splits after the requested window, which
+    are not listed in the answer. All tickers and numbers are made up."""
+
+    def __init__(self, funds: dict[str, dict]):
+        self.funds = funds
+        self.requests: list[tuple[str, dict]] = []
+        self.failures: list[tuple[str, int]] = []   # (substring, status) consumed in order
+        self.network_failures: list[str] = []
+
+    @classmethod
+    def from_massive(cls, fake: FakeMassive, tickers, start: date, end: date) -> "FakeYahoo":
+        """The same made-up history FakeMassive serves, as Yahoo would serve it."""
+        funds = {}
+        for t in tickers:
+            bars = [(d, r["o"], r["h"], r["l"], r["c"], r["v"]) for d in weekdays(start, end)
+                    if d not in fake.holidays and d >= date(2020, 1, 1) for r in [bar(t, d)]]
+            splits = [(date.fromisoformat(s["execution_date"]), s["split_from"], s["split_to"])
+                      for s in fake.splits.get(t, [])]
+            dividends = [(date.fromisoformat(x["ex_dividend_date"]), x["cash_amount"]) for x in fake.dividends.get(t, [])]
+            funds[t] = {"bars": bars, "splits": splits, "dividends": dividends}
+        return cls(funds)
+
+    def count(self, needle: str) -> int:
+        return sum(1 for u, _ in self.requests if needle in u)
+
+    @staticmethod
+    def factor(fund: dict, d: date) -> float:
+        """Yahoo's adjustment for day d: numerator / denominator over the splits after d."""
+        f = 1.0
+        for sd, split_from, split_to in fund.get("splits", []):
+            if sd > d:
+                f *= split_to / split_from
+        return f
+
+    def chart(self, ticker: str, start: date, until: date) -> dict:
+        fund = self.funds[ticker]
+        bars = [b for b in fund["bars"] if start <= b[0] < until]
+        quote = {k: [] for k in ("open", "high", "low", "close", "volume")}
+        for d, o, h, lo, c, v in bars:
+            f = self.factor(fund, d)
+            for k, x in (("open", o), ("high", h), ("low", lo), ("close", c)):
+                quote[k].append(None if x is None else _single(x / f))
+            quote["volume"].append(int(round(v * f)))
+        events = {}
+        splits = {str(_open_stamp(d)): {"date": _open_stamp(d), "numerator": float(st), "denominator": float(sf),
+                                         "splitRatio": f"{st:g}:{sf:g}"}
+                  for d, sf, st in fund.get("splits", []) if start <= d < until}
+        divs = {str(_open_stamp(d)): {"amount": _single(a / self.factor(fund, d)), "date": _open_stamp(d)}
+                for d, a in fund.get("dividends", []) if start <= d < until}
+        if splits:
+            events["splits"] = splits
+        if divs:
+            events["dividends"] = divs
+        result = {"meta": {"currency": "USD", "symbol": ticker, "exchangeTimezoneName": NEW_YORK,
+                           "instrumentType": "ETF", "gmtoffset": -18000, "dataGranularity": "1d"},
+                  "timestamp": [_open_stamp(b[0]) for b in bars],
+                  "indicators": {"quote": [quote], "adjclose": [{"adjclose": list(quote["close"])}]}}
+        if events:
+            result["events"] = events
+        return {"chart": {"result": [result], "error": None}}
+
+    def get(self, url: str, headers: dict) -> HttpResponse:
+        self.requests.append((url, dict(headers)))
+        if self.network_failures and self.network_failures[0] in url:
+            self.network_failures.pop(0)
+            raise TransportError("simulated")
+        if self.failures and self.failures[0][0] in url:
+            _, status = self.failures.pop(0)
+            return HttpResponse(status, b"{}")
+        u = urllib.parse.urlparse(url)
+        q = dict(urllib.parse.parse_qsl(u.query))
+        m = re.match(r"/v8/finance/chart/([A-Z0-9.\-]+)$", u.path)
+        assert m and q.get("interval") == "1d" and "div" in q.get("events", "") and "split" in q.get("events", "")
+        ticker = m.group(1)
+        if ticker not in self.funds:
+            body = {"chart": {"result": None, "error": {"code": "Not Found",
+                                                         "description": "No data found, symbol may be delisted"}}}
+            return HttpResponse(404, json.dumps(body).encode())
+        day = lambda s: datetime.fromtimestamp(int(s), timezone.utc).date()  # noqa: E731
+        return HttpResponse(200, json.dumps(self.chart(ticker, day(q["period1"]), day(q["period2"]))).encode())

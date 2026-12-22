@@ -250,6 +250,22 @@ def _trading_days(storage: Storage) -> list[date]:
     return sorted(date.fromisoformat(d) for d, v in days.items() if (v or {}).get("status") == "ok")
 
 
+def matches_calendar(calendar: list[date], bars: list[date], through: date) -> bool:
+    """Whether the bars match the market-days calendar day for day, from the later of their first
+    day and the calendar's first day, through `through`. Fund history may begin long before the
+    market-days download does (Yahoo's history goes back to each fund's launch; the Massive plan
+    ten years): bars before the calendar's first day are not compared with it. Nothing is counted
+    there, and the days that are counted (after the seen-through day, or before the cap) must lie
+    in the span that is compared. An empty calendar, or one that begins after `through`, does not
+    match."""
+    if not calendar or not bars:
+        return False
+    first = max(bars[0], calendar[0])
+    if first > through:
+        return False
+    return [d for d in calendar if first <= d <= through] == [d for d in bars if d >= first]
+
+
 def _too_few(held: int, left: int) -> RunError:
     return RunError(f"finder_unseen_bars is {held}, which would leave the finder {left} bar(s), fewer than it holds "
                     "back; lower it in config/research.yaml, or set it to 0")
@@ -282,7 +298,7 @@ def _check_held_back(storage: Storage, store: str, cap, held: int, market: Marke
     keys = market.keys
     if store == "curated":
         bars = [date(1970, 1, 1) + timedelta(days=int(k)) for k in keys]
-        if [d for d in _trading_days(storage) if bars[0] <= d <= cap] != bars:
+        if not matches_calendar(_trading_days(storage), bars, cap):
             raise RunError("the market-days calendar does not match the finder's bars day for day, so it cannot be "
                            "trusted to count the bars finder_unseen_bars holds back; complete the market-days "
                            "download, or set finder_unseen_bars to 0")
