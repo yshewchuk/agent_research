@@ -18,7 +18,7 @@ from engine.ledger import Ledger
 from engine.runs import start_run
 from engine.sandbox import lockdown
 from engine.storage import open_storage
-from engine.tools import call_tool
+from engine.tools import call_tool, strategies
 from tests import agent_stub
 from tests.agentkit import MODEL, use_stub
 from tests.stores import set_config
@@ -105,6 +105,33 @@ def test_builder_reproduces_the_submissions_and_leaves_the_ledger_fresh(control,
 
 def _id(answers, kind):
     return next(s for s, a in answers.items() if a["kind"] == kind)
+
+
+def test_measured_from_the_first_bar_the_late_signal_control_would_be_credited_with_the_fall(
+        control, tmp_path, monkeypatch):
+    """The behaviour before the rule: the same code, backtested and evaluated from bar 0, clears
+    gates 1 to 5 on a fall it sat out in cash because its signal did not exist yet."""
+    source, answers = control
+    sid = _id(answers, "late_signal")
+    inst = make_trial_instance(source, tmp_path / "old", source)
+    ledger = Ledger(inst.ledger_dir)
+    now = evaluation.evaluate_strategy(inst, sid)
+    assert now["measured_from"]["bar"] == controls.LATE_START and not now["holdout_released"]
+    monkeypatch.setattr(strategies, "measured_start", lambda *args: 0)
+    monkeypatch.setattr(evaluation, "signals_from", lambda *args: 0)
+    code = ledger.read_strategy_code(sid) + "\n# the same rule, submitted again\n"
+    rid = start_run(inst, open_storage(inst), "developer", "disguised")["id"]
+    assert call_tool(inst, rid, "run_research_backtest", dict(code=code))["status"] == "ok"
+    again = call_tool(inst, rid, "submit_strategy", dict(code=code, title="t", description="d", rationale="r"))
+    before = evaluation.evaluate_strategy(inst, again["result"]["strategy_id"])
+    assert before["measured_from"]["bar"] == 0 and before["holdout_released"]
+
+    def edge(record):
+        return next(g for g in record["report"]["gates"] if g["name"] == "audit")["numbers"]["edge"]
+
+    level = now["thresholds"]["screen"]["min_t"]
+    assert edge(before)["t"] > level > edge(now)["t"]
+    assert edge(before)["annual_edge"] > 0.05 > edge(now)["annual_edge"]
 
 
 def test_both_adjacent_lot_counts_really_break_the_account_rule(control, tmp_path):

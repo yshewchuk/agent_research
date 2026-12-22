@@ -546,7 +546,8 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
             "strategy_id": strategy_id, "checksum": checksum, "title": spec["title"], "store": store,
             "seen_through": seen_through, "signals": spec["signals"], "stand_ins": stand_ins, "started": started,
             "finished": _now(), "verdict": "rejected", "failure_category": NO_MEASURED_BAR,
-            "failure": {"gate": "measured_period", "checks": ["signals_have_values" if missing else "funds_have_prices"]},
+            "failure": {"gate": "measured_period",
+                        "checks": ["signals_have_values" if missing else "funds_have_prices"]},
             "without_value": missing or funds, "measured_from": None,
             "holdout_requested": False, "holdout_released": False, "release": None, "report": {"gates": []},
             "measured_with": frozen,
@@ -678,9 +679,9 @@ def report_text(record: dict, evaluation=None) -> str:
     if record.get("failure_category") == NO_MEASURED_BAR:
         return "\n".join([f"Evaluation {record['evaluation_id']} of {record['strategy_id']}", *review_lines,
                           "Verdict: rejected: no bar to measure the strategy from. A strategy is measured from the "
-                          "first bar on which every signal it reads, or the signal's stand-in, has a value and every fund it "
-                          "may hold has a price.",
-                          f"  without any on the development bars: {', '.join(record.get('without_value') or [])}",
+                          "first bar on which every signal it reads, or the signal's stand-in, has a value and every "
+                          "fund it may hold has a price.",
+                          f"  never has one on the development bars: {', '.join(record.get('without_value') or [])}",
                           f"  stand-ins declared: {json.dumps(record.get('stand_ins') or {}, sort_keys=True)}",
                           "No gates ran. No holdout released."]) + "\n"
     t = record["subject"]["trials"]
@@ -715,7 +716,7 @@ def _measured_lines(record: dict) -> list[str]:
     """The lines of the report that say where the measurement starts."""
     lines = []
     if record.get("stand_ins"):
-        lines.append("Stand-ins: " + ", ".join(f"{stand_in} for {sid}" for sid, stand_in in record["stand_ins"].items()))
+        lines.append("Stand-ins: " + ", ".join(f"{other} for {sid}" for sid, other in record["stand_ins"].items()))
     found = record.get("measured_from")
     if found:
         text = (f"Measured from: {found['day']} (bar {found['bar']}; {found['bars']} of {found['development_bars']} "

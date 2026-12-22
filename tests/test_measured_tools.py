@@ -143,7 +143,7 @@ def test_a_late_signal_is_measured_from_its_first_value_in_the_backtest_the_subm
     assert result["outlook"]["edge"]["t"] == pytest.approx(gates["audit"]["numbers"]["edge"]["t"])
     report = open(record["report_path"]).read()
     assert f"Measured from: {FIRST + LATE} (bar {LATE}; {CAP - LATE} of {CAP} development bars)" in report
-    assert f"{FIRST + LATE} (bar {LATE}, {CAP - LATE} bars measured); set by {LATE_SIGNAL}" in page(inst, capsys, run)
+    assert f"{FIRST + LATE} (bar {LATE}, {CAP - LATE} bars measured); set by {LATE_SIGNAL}" in page(inst, capsys, "--run", run)
 
 
 def test_a_strategy_submitted_before_the_rule_is_told_why_its_figures_differ(inst, monkeypatch):
@@ -165,7 +165,9 @@ def test_a_stand_in_covers_the_early_bars_and_is_a_signal_like_any_other(inst, r
     code = strategy([LATE_SIGNAL, EARLY], {LATE_SIGNAL: EARLY})
     result, done = submitted(inst, run, code, "covered")
     # both listed but no stand-in declared: the late signal still sets the start
-    plain = tools.run_research_backtest(inst, run, {"code": strategy([LATE_SIGNAL, EARLY])})["result"]
+    reply = tools.run_research_backtest(inst, run, {"code": strategy([LATE_SIGNAL, EARLY])})
+    assert reply["status"] == "ok", reply
+    plain = reply["result"]
     assert plain["measured_from"]["bar"] == LATE and plain["stand_ins"] == {}
     assert result["measured_from"]["bar"] == 0 and result["measured_from"]["bars"] == CAP
     assert result["benchmarks"]["buy_and_hold"]["total_return"] < plain["benchmarks"]["buy_and_hold"]["total_return"]
@@ -181,7 +183,7 @@ def test_a_stand_in_covers_the_early_bars_and_is_a_signal_like_any_other(inst, r
     record = evaluate_strategy(inst, done["strategy_id"], release=False)
     assert record["measured_from"]["bar"] == 0 and record["stand_ins"] == {LATE_SIGNAL: EARLY}
     assert f"Stand-ins: {EARLY} for {LATE_SIGNAL}" in open(record["report_path"]).read()
-    assert f"{EARLY} for {LATE_SIGNAL}" in page(inst, capsys, run)
+    assert f"{EARLY} for {LATE_SIGNAL}" in page(inst, capsys, "--run", run)
 
 
 @pytest.mark.parametrize("signals, stand_ins, check, message", [
