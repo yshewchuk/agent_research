@@ -1,7 +1,10 @@
 """explore and chart: for forming ideas. Each call is logged and counts as one trial (a call
 that fails after its code has run counts one too; see `common.trials_counted`). The table an
 `explore` call returns is kept in the ledger beside its trial line, so a search can be reviewed
-from the ledger alone."""
+from the ledger alone.
+
+Both may read the run's series (engine/series.py) with `data.ref(name)`; the trial line records
+which ones the code named, under `series`."""
 from __future__ import annotations
 
 import ast
@@ -10,7 +13,7 @@ import os
 import numpy as np
 
 from ..charting import ChartError, render_chart
-from ..runner import MAX_SERIES, MAX_TEXT
+from ..runner import MAX_SERIES, MAX_TEXT, series_named
 from ..runs import RunContext
 from ..sandbox.market import FIELDS
 from ..sim.declared import SIGNAL_ID
@@ -52,13 +55,21 @@ def explore(ctx: RunContext, args: dict) -> Reply:
     code = inp.code("explore")
     inp.check()
     static_check(ctx, code)
+    record = series_record(ctx, code)
     run = ctx.submitted.run("explore", code, data_for(ctx, code), tag=ctx.run_id)
     if not run.ok:
-        return Reply(status="error", error=run.error)
+        return Reply(status="error", error=run.error, record=record)
     result = {"table": run.payload["table"]}
     if ctx.interval == "5m":
         result["bars_are"] = BARS_ARE
-    return Reply(result=result, trials=1, output=result)
+    return Reply(result=result, trials=1, output=result, record=record)
+
+
+def series_record(ctx: RunContext, code: str) -> dict:
+    """For the trial log: the series a piece of code names, if any ({"series": [...]} or {}). Kept
+    for `common.call` too, which logs them when the call fails in a way that carries no record."""
+    names = ctx.cache["series_named"] = series_named(code, ctx.series_names)
+    return {"series": names} if names else {}
 
 
 def _named_pairs(ctx: RunContext, pairs) -> list[tuple[str, np.ndarray]]:
@@ -67,8 +78,16 @@ def _named_pairs(ctx: RunContext, pairs) -> list[tuple[str, np.ndarray]]:
                                 '{"symbol": "...", "field": "close"}')
     market, out = ctx.market, []
     for p in pairs:
+        if isinstance(p, dict) and set(p) == {"ref"}:
+            # one of the run's series, as code would read it with data.ref(name)
+            if p["ref"] not in market.reference:
+                raise Rejected("input", f"unknown series {str(p['ref'])[:MAX_TEXT]!r}; list_universe gives the "
+                                        "series this run may read")
+            out.append((p["ref"], market.reference[p["ref"]].copy()))
+            continue
         if not isinstance(p, dict) or set(p) - {"symbol", "field"}:
-            raise Rejected("input", 'each series is an object with "symbol" and, optionally, "field"')
+            raise Rejected("input", 'each series is an object with "symbol" and, optionally, "field", or with "ref" '
+                                    "(the name of a series from list_universe)")
         symbol, field = p.get("symbol"), p.get("field", "close")
         if symbol not in market.symbols:
             raise Rejected("input", f"unknown symbol {str(symbol)[:MAX_TEXT]!r}; list_universe gives the symbols")
@@ -116,7 +135,8 @@ def _new_chart_file(ctx: RunContext):
 
 def chart(ctx: RunContext, args: dict) -> Reply:
     """Input: either {"series": [{"symbol": S, "field": F}, ...]} (1 to 6; field defaults to
-    "close") or {"code": text of `chart(data)` returning named Series}; and optionally
+    "close"; {"ref": NAME} plots one of the run's series instead of a fund's field) or
+    {"code": text of `chart(data)` returning named Series}; and optionally
     "rebase" (true: each series starts at 100), "log" (true: log value axis), "ratio" (true or
     [i, j]: a panel below with series i over series j), "title", "bars" (only the last N bars).
 
@@ -141,11 +161,13 @@ def chart(ctx: RunContext, args: dict) -> Reply:
             inp.take(_ratio_positions, ratio, len(named))
     inp.check()
     market = ctx.market
+    read = {}
     if code is not None:
         static_check(ctx, code)
+        read = series_record(ctx, code)
         run = ctx.submitted.run("chart", code, data_for(ctx, code), tag=ctx.run_id)
         if not run.ok:
-            return Reply(status="error", error=run.error)
+            return Reply(status="error", error=run.error, record=read)
         named = [(name, run.arrays[f"series_{i}"]) for i, name in enumerate(run.payload["names"])]
         # how many series the code returns is known only now; a ratio that names one it did not
         # return is refused here, after the code has run (so the call counts a trial)
@@ -175,4 +197,4 @@ def chart(ctx: RunContext, args: dict) -> Reply:
     if ctx.interval == "5m":
         result["bars_are"] = BARS_ARE
     return Reply(result=result,
-                 trials=1, record={"chart": str(path.relative_to(ctx.inst.reports_dir)), "options": options})
+                 trials=1, record={"chart": str(path.relative_to(ctx.inst.reports_dir)), "options": options, **read})

@@ -19,6 +19,7 @@ from .curated import load_index_document, schema_for
 from .storage import Storage
 
 DEFAULT_DATASETS = ("bars_daily", "splits", "dividends")
+SERIES_DATASET = "series_daily"         # the series that are read and never held (engine/series.py)
 STORE_ROOTS = {"curated": "curated", "disguised": "disguised/curated", "noise": "noise/curated"}
 
 
@@ -71,10 +72,15 @@ def build_working_copy(
     datasets: tuple[str, ...] = DEFAULT_DATASETS,
     tickers: list[str] | None = None,
     start: date | None = None,
+    series: list[str] | None = None,
 ) -> WorkingCopy:
     """`start`, if given, also leaves out bars (rows of a dataset with a `date` column) of trade
     dates before it: the five-minute track's discovery block begins there. Splits and dividends
-    are kept from the beginning; an event before a fund's first bar moves nothing."""
+    are kept from the beginning; an event before a fund's first bar moves nothing.
+
+    `series`: the names kept in `series_daily` (None: all of them). `tickers` is for the funds'
+    datasets. A series is cut at the cap like everything else, on its known date. `start` leaves
+    out none of its rows: the last value from before the first bar is what that bar reads."""
     root = STORE_ROOTS[store]
     index, index_sha256 = load_index_document(storage, root)
     cache.check()
@@ -94,11 +100,12 @@ def build_working_copy(
                 table = pq.read_table(pa.BufferReader(storage.get(e["key"])))
                 mask = pc.less_equal(table["known_date"], _cap_scalar(cap, table.schema.field("known_date").type))
                 table = table.filter(mask)
-                if start is not None and "date" in table.column_names:
+                if start is not None and ds != SERIES_DATASET and "date" in table.column_names:
                     first = pa.scalar(start, type=table.schema.field("date").type)
                     table = table.filter(pc.greater_equal(table["date"], first))
-                if tickers is not None:
-                    table = table.filter(pc.is_in(table["ticker"], pa.array(tickers, pa.string())))
+                names = series if ds == SERIES_DATASET else tickers
+                if names is not None:
+                    table = table.filter(pc.is_in(table["ticker"], pa.array(names, pa.string())))
                 if table.num_rows == 0:
                     continue
                 out = path / ds / f"{e['partition'].replace('=', '-')}.parquet"
@@ -125,10 +132,11 @@ def working_copy(
     tickers: list[str] | None = None,
     keep: bool = False,
     start: date | None = None,
+    series: list[str] | None = None,
 ) -> Iterator[WorkingCopy]:
     """Context manager: the folder under cache/ exists inside the block and is deleted after,
     even on error (unless keep=True, for inspection)."""
-    wc = build_working_copy(storage, Cache(inst), parse_cap(cap), store, datasets, tickers, start=start)
+    wc = build_working_copy(storage, Cache(inst), parse_cap(cap), store, datasets, tickers, start=start, series=series)
     try:
         yield wc
     finally:

@@ -21,8 +21,19 @@ massive:
 yahoo:
   base_url: "https://query2.finance.yahoo.com"
   min_seconds_between_requests: 1.0   # one request per fund, one at a time; at least 0.5
+# Series: data that is read and never held (docs/series.md). Which of them a run may read is
+# `series` in config/universe.yaml.
+series:
+  events: true                # build the calendar and scheduled-event series with the curated zone
+  cboe:                       # `research ingest cboe`: Cboe's public history files, no credentials
+    base_url: "https://cdn-api.cboe.com/api/global/us_indices/daily_prices"
+    indices: [VIX, VIX9D, VIX3M, VIX6M, VIX1Y, VIX1D, VVIX, SKEW, VXN, RVX, OVX, GVZ]
+  orats:                      # `research ingest orats`: one request for each fund's history (ORATS_API_KEY in .env)
+    download: false           # read ORATS's terms first (docs/series.md), then set this to true
+    base_url: "https://api.orats.io/datav2"
 quality:
   intraday_price_tolerance: 0.01    # absolute difference from each daily price
   intraday_volume_tolerance: 0.01   # as a fraction of daily volume
   jump_threshold: 0.25        # flag day-to-day close changes beyond this fraction with no split
   max_listed_items: 25        # items shown per check in the report
+  series_max_gap_days: 7      # flag a series with more than this many calendar days between two values

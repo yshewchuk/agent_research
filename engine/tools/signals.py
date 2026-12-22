@@ -1,4 +1,15 @@
-"""test_signal and register_signal."""
+"""test_signal and register_signal.
+
+Series (engine/series.py). A signal may read the run's series with `data.ref(name)`. Which ones
+its code names is recorded on the trial and on the card (`series`: for each its source, its
+first day, when its values become known and when publication began), because a signal is only
+as old as the youngest series it reads: its usable bars begin where that series does.
+
+The floor. `min_independent_windows` in config/research.yaml is the fewest independent windows a
+signal needs in the finder's own data to be registered: outcome windows that do not overlap,
+counted from its usable bars (`windows_behind`). For a signal with a value on every bar that is
+the usable bars over the horizon; one that speaks only on expiry days has a window for each. A signal on a short series does not have them, whatever it shows; one
+on a series a year or two shorter than the store usually does. 0 turns the floor off."""
 from __future__ import annotations
 
 import io
@@ -8,9 +19,9 @@ import numpy as np
 from ..confirmation import confirmation
 from ..ledger import AlreadyRegistered, LedgerError
 from ..lookahead import equal_bands, registration_bands, run_lookahead_test, same_values, test_bands
-from ..measure import measure_signal, spearman
+from ..measure import independent_windows, measure_signal, spearman
 from ..outcomes import baseline_name, baseline_values, outcome_values, parse_outcome, session_spans
-from ..runner import RunnerError
+from ..runner import RunnerError, series_named
 from ..runs import RunContext, UnseenUnavailable
 from .common import MAX_FREE_FORM, Inputs, Rejected, Reply, json_safe, no_later, static_check
 
@@ -131,6 +142,16 @@ def measure_on(ctx: RunContext, market, values: np.ndarray, spec, registered: li
                           sessions=sessions, end_sessions=end_sessions)
 
 
+def windows_behind(market, values: np.ndarray, spec, measurements: dict) -> int:
+    """How many outcome windows that do not overlap a signal's usable bars give, taken in time
+    order: what the registration floor counts. On daily bars the window of bar t ends where that
+    of bar t + horizon begins; on five-minute bars the measurements count whole sessions already."""
+    if market.clock is not None:
+        return int(measurements["independent_observations"])
+    usable = np.flatnonzero(np.isfinite(values) & np.isfinite(outcome_values(market, spec)))
+    return independent_windows(usable, usable + spec.horizon - 1)
+
+
 # ---------- test_signal ----------
 
 def test_signal(ctx: RunContext, args: dict) -> Reply:
@@ -151,9 +172,12 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
     inp.check(outcome=outcome)
     static_check(ctx, code, outcome=outcome)
 
+    read = ctx.cache["series_named"] = series_named(code, ctx.series_names)
     test = run_lookahead_test(ctx.submitted, code, ctx.data, tag=ctx.run_id,
                               edges=test_bands(ctx.settings["lookahead_bands"]))
     record = {"outcome_key": spec.key(), "lookahead": test.record(), "note": note}
+    if read:
+        record["series"] = read
     if test.error:
         return Reply(status="error", error=test.error, outcome=outcome, record=record)
     if not test.passed:
@@ -174,6 +198,13 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
     record["free_form"] = free_form
     result = {"outcome": outcome, "baseline": baseline_name(spec), "bars": len(market),
               "measurements": m, "free_form": free_form, "trials_counted": counted}
+    if read:
+        result["series_read"] = read
+    floor = ctx.settings["min_independent_windows"]
+    if floor:
+        windows = record["independent_windows"] = windows_behind(market, test.full.arrays["signal"], spec, m)
+        result["registration"] = {"min_independent_windows": floor, "independent_windows": windows,
+                                  "enough": windows >= floor}
     if market.clock is not None:
         result["bars_are"] = "five-minute bars of the regular session; all bars of a session count as one session"
     return Reply(result=result, trials=counted, outcome=outcome, measurements=m, record=record)
@@ -290,6 +321,10 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     title, rank_correlation} or null), "not_compared_with", "seen_through" (the run's cap),
     "trials_behind", "outcome", "measurements"}.
 
+    A trial with fewer independent windows than `min_independent_windows` (config/research.yaml)
+    is refused with check `too_few_windows` before any code runs, so it counts no trial. A
+    signal that reads series has them on its card under `series`.
+
     In a run that holds bars back (`unseen_through` in its record), the engine then runs the
     code on the longer history through `unseen_through` (measure_unseen). If its values on the
     run's own bars change there, or its values on the later bars change when the longer history
@@ -328,9 +363,23 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     if already:
         raise Rejected("trial", f"that trial is already registered as {already[0]}")
 
+    floor = ctx.settings["min_independent_windows"]
+    # a trial tested while the floor was off has no count of its own
+    windows = trial.get("independent_windows", (trial.get("measurements") or {}).get("independent_observations"))
+    if floor and (windows is None or windows < floor):
+        have = "none" if windows is None else f"{windows:.1f}".rstrip("0").rstrip(".")
+        raise Rejected("too_few_windows",
+                       f"that signal has {have} independent windows in this run's data (outcome "
+                       f"windows that do not overlap) and registration needs at least {floor}. There is too little history behind it to "
+                       "tell a real effect from luck: a series that starts late, a signal that is rarely defined, or "
+                       "a long horizon each leave fewer windows. A shorter horizon, or a signal defined on more "
+                       "bars, has more. No card was written and no trial is counted.",
+                       outcome=trial["outcome"])
+
     # a second, denser look-ahead test before anything is written: more cut-offs than test_signal
     # uses, from a fresh hidden seed. Its full run also gives the values to compare with.
     code = ctx.ledger.read_code(trial["code_sha256"])
+    read = ctx.cache["series_named"] = series_named(code, ctx.series_names)
     test = run_lookahead_test(ctx.submitted, code, ctx.data, tag=ctx.run_id,
                               edges=registration_bands(ctx.settings["lookahead_bands_at_registration"]))
     record = {"registered_from": trial_id, "lookahead": test.record()}
@@ -370,6 +419,11 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
         "run": ctx.run_id, "role": ctx.role, "trial_id": trial_id, "ancestry": ancestry,
         "measurements": trial["measurements"], "free_form": trial.get("free_form") or {},
     }
+    if read:
+        # what the signal read besides bars, with the facts that date it
+        offered = {e["name"]: e for e in ctx.series.get("offered") or []}
+        fields["series"] = [offered[name] for name in read]
+        record["series"] = read
     if unseen is not None:
         fields["unseen"] = unseen
         # recorded for the developer, the evaluator and the owner; the finder is never told it

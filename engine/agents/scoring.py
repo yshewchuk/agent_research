@@ -48,8 +48,9 @@ from ..ledger import Ledger
 from ..measure import spearman
 from ..outcomes import PERIODS_PER_YEAR
 from ..runner import JobData, Runner, RunnerConfig, RunnerError
+from ..runs import offered_names, with_series
 from ..storage import open_storage
-from ..workingcopy import parse_cap, working_copy
+from ..workingcopy import DEFAULT_DATASETS, SERIES_DATASET, parse_cap, working_copy
 from . import STORES, AgentError
 from .launcher import SUMMARY_FILE
 from .settings import check_outside, inside
@@ -223,21 +224,26 @@ def _intraday_tickers(inst: Instance, record: dict) -> list[str]:
 @contextlib.contextmanager
 def store_data(inst: Instance, record: dict):
     """The data a run saw: the same store with the same cap, as a new working copy that is
-    deleted afterwards."""
+    deleted afterwards. The series the run was offered come with it (engine/series.py), so that
+    a signal that reads one can be computed again."""
     store = record["store"]
+    names = offered_names(record)
     if store == intraday.TRACK:
         # Rebuild exactly the discovery block recorded at launch, even if the owner
         # has since moved the block boundaries in data.yaml.
         first = parse_cap(record["blocks"]["discovery"][0])
         cap = parse_cap(record["cap"])
-        with working_copy(inst, open_storage(inst), cap, datasets=intraday.DATASETS,
-                          tickers=_intraday_tickers(inst, record), start=first) as wc:
-            yield intraday.job_data(wc.table("bars_5m"), wc.table("splits"), wc.table("dividends"), through=cap)
+        with working_copy(inst, open_storage(inst), cap, datasets=with_series(intraday.DATASETS, names),
+                          tickers=_intraday_tickers(inst, record), start=first, series=names) as wc:
+            yield intraday.job_data(wc.table("bars_5m"), wc.table("splits"), wc.table("dividends"), through=cap,
+                                    series=wc.table(SERIES_DATASET) if names else None, series_names=names)
         return
     tickers = inst.all_tickers if store == "curated" else None
-    with working_copy(inst, open_storage(inst), parse_cap(record["cap"]), store=store, tickers=tickers) as wc:
+    with working_copy(inst, open_storage(inst), parse_cap(record["cap"]), store=store,
+                      datasets=with_series(DEFAULT_DATASETS, names), tickers=tickers, series=names) as wc:
         yield JobData.from_frames(wc.table("bars_daily"), wc.table("splits"), wc.table("dividends"),
-                                  record.get("store_kind") or ("real" if store == "curated" else "disguised"))
+                                  record.get("store_kind") or ("real" if store == "curated" else "disguised"),
+                                  series=wc.table(SERIES_DATASET) if names else None, series_names=names)
 
 
 def _trials_through(trials: list[dict], trial_id: str | None) -> int | None:
