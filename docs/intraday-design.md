@@ -36,8 +36,10 @@ trade. Carry a stale mark for valuation only, record its age and refuse a fill t
 A gap alone cannot tell us whether a fund was inactive, halted, unlisted or missing
 from the feed. The report checks every requested session, including empty ones.
 Daily prices are compared with regular prices, volume with the sum of retained
-volumes. Daily volume can include trading outside regular hours. Treat a discrepancy
-as a reason to investigate, never as a correction to either series.
+volumes. Daily volume can include trading outside regular hours. Five-minute bars
+always come from Massive. If the daily source is Yahoo, the comparison also picks
+up differences between suppliers and rounding when undoing split adjustments.
+Treat a discrepancy as a reason to investigate, never as a correction to either series.
 
 The earliest a whole bar can be used is `bar_end`. In a realistic run, add the
 feed delay, rounded up to a grid boundary. The 09:55 bar can first inform a

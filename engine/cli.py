@@ -20,12 +20,13 @@ from .agents.cli import add_parsers as add_agent_parsers
 from .cache import Cache, CacheLimitExceeded
 from .calibration import build_calibration_store
 from .config import ENV_VAR, ConfigError, Instance, resolve_instance
-from .curated import build_curated, load_index, read_dataset
+from .curated import FUNDS_SOURCES, build_curated, load_index, read_dataset
 from .evaluation import EvaluationError, calibrate_evaluator, calibration_text, evaluate_strategy
 from .ingest.funds import ingest_funds
 from .ingest.intraday import ingest_intraday
 from .ingest.market_days import ingest_market_days
 from .ingest.massive import MassiveClient, MassiveError
+from .ingest.yahoo import BASE_URL as YAHOO_BASE_URL, YahooClient, YahooError, ingest_yahoo_funds
 from .instance import InitError, init_instance
 from .ledger import LedgerError
 from .purge import purge_data
@@ -53,6 +54,33 @@ def make_client(inst: Instance) -> MassiveClient:
     )
 
 
+def funds_source(inst: Instance) -> str:
+    """Where fund data comes from: `funds_source` in config/data.yaml, Massive when absent."""
+    value = inst.data_settings.get("funds_source") or "massive"
+    if value not in FUNDS_SOURCES:
+        raise ConfigError(f"funds_source in config/data.yaml must be one of {', '.join(FUNDS_SOURCES)}, not {value!r}")
+    return value
+
+
+def make_yahoo_client(inst: Instance) -> YahooClient:
+    s = inst.data_settings.get("yahoo") or {}
+    interval = s.get("min_seconds_between_requests", 1.0)
+    if isinstance(interval, bool) or not isinstance(interval, (int, float)) or interval < 0.5:
+        raise ConfigError("yahoo.min_seconds_between_requests in config/data.yaml must be a number of at least 0.5")
+    return YahooClient(base_url=s.get("base_url", YAHOO_BASE_URL), min_interval=float(interval))
+
+
+def market_days_start(inst: Instance) -> date:
+    """The first day of the market-days download: `market_days_start` in config/data.yaml (the
+    first day of the Massive plan), or history_start if that is later or the setting is absent.
+    Fund history from Yahoo may begin long before the Massive plan does."""
+    data = inst.data_settings
+    start = parse_date(data["history_start"])
+    if data.get("market_days_start"):
+        start = max(start, parse_date(data["market_days_start"]))
+    return start
+
+
 def _yesterday() -> date:
     return (datetime.now(timezone.utc) - timedelta(days=1)).date()
 
@@ -76,7 +104,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_instance(f)
     f.add_argument("--universe", metavar="FILE", help="use this universe file instead of config/universe.yaml")
     f.add_argument("--to", metavar="DATE", help="last bar date (default: yesterday, UTC)")
-    f.add_argument("--refresh-reference", action="store_true", help="fetch splits and dividends again as a new dated file")
+    f.add_argument("--refresh-reference", action="store_true",
+                   help="fetch splits and dividends again as a new dated file (Yahoo: the whole history again)")
     f.set_defaults(func=cmd_ingest_funds)
     i = isub.add_parser("intraday", help="unadjusted five-minute bars for the universe")
     _add_instance(i)
@@ -84,10 +113,19 @@ def build_parser() -> argparse.ArgumentParser:
     i.set_defaults(func=cmd_ingest_intraday)
     m = isub.add_parser("market-days", help="whole-market daily bars, one raw file per weekday")
     _add_instance(m)
-    m.add_argument("--from", dest="start", metavar="DATE", help="first day (default: history_start in config/data.yaml)")
+    m.add_argument("--from", dest="start", metavar="DATE",
+                   help="first day (default: the later of history_start and market_days_start in config/data.yaml)")
     m.add_argument("--to", metavar="DATE", help="last day (default: yesterday, UTC)")
     m.add_argument("--retry-empty", action="store_true", help="ask again for days recorded as holidays")
     m.set_defaults(func=cmd_ingest_market)
+
+    p = sub.add_parser("compare-sources", help="compare Massive's and Yahoo's fund data over a common span")
+    _add_instance(p)
+    p.add_argument("--from", dest="start", required=True, metavar="DATE", help="first day of the span")
+    p.add_argument("--to", required=True, metavar="DATE", help="last day of the span")
+    p.add_argument("--universe", metavar="FILE", help="use this universe file instead of config/universe.yaml")
+    p.add_argument("--ticker", action="append", metavar="T", help="repeatable: only these funds")
+    p.set_defaults(func=cmd_compare_sources)
 
     p = sub.add_parser("build-curated", help="build the curated zone and its index from the raw zone")
     _add_instance(p)
@@ -213,22 +251,70 @@ def cmd_init(args) -> int:
     return 0
 
 
-def cmd_ingest_funds(args) -> int:
-    inst = resolve_instance(args.instance)
-    storage = open_storage(inst)
-    if args.universe:
-        u = yaml.safe_load(Path(args.universe).read_text()) or {}
+def _tickers(inst: Instance, universe: str | None) -> list[str]:
+    if universe:
+        u = yaml.safe_load(Path(universe).read_text()) or {}
         tickers = sorted(set(u.get("tradeable") or []) | set(u.get("non_traded") or []))
     else:
         tickers = inst.all_tickers
     if not tickers:
         raise ConfigError("the universe is empty")
+    return tickers
+
+
+def cmd_ingest_funds(args) -> int:
+    inst = resolve_instance(args.instance)
+    source = funds_source(inst)
+    storage = open_storage(inst)
+    tickers = _tickers(inst, args.universe)
     start = parse_date(inst.data_settings["history_start"])
     end = parse_date(args.to) if args.to else _yesterday()
-    s = ingest_funds(make_client(inst), storage, Cache(inst), tickers, start, end,
-                     refresh_reference=args.refresh_reference)
-    print(f"Funds: {len(tickers)} tickers up to {end}; {s['downloaded_files']} raw files downloaded.")
+    if source == "yahoo":
+        s = ingest_yahoo_funds(make_yahoo_client(inst), storage, Cache(inst), tickers, start, end,
+                               refresh=args.refresh_reference)
+    else:
+        s = ingest_funds(make_client(inst), storage, Cache(inst), tickers, start, end,
+                         refresh_reference=args.refresh_reference)
+    print(f"Funds from {source}: {len(tickers)} tickers up to {end}; {s['downloaded_files']} raw files downloaded.")
     return 0
+
+
+def cmd_compare_sources(args) -> int:
+    from .ingest.compare import compare_fund, format_result, massive_frames, tolerance_text, yahoo_frames
+
+    inst = resolve_instance(args.instance)
+    start, end = parse_date(args.start), parse_date(args.to)
+    if end < start:
+        raise ValueError("--to is before --from")
+    tickers = sorted(set(args.ticker)) if args.ticker else _tickers(inst, args.universe)
+    massive, yahoo = make_client(inst), make_yahoo_client(inst)
+    today = datetime.now(timezone.utc).date()
+    failed, warned = [], []
+    for t in tickers:
+        r = compare_fund(t, massive_frames(massive, t, start, end), yahoo_frames(yahoo, t, start, end, today),
+                         start, end)
+        print(format_result(r))
+        if not r["ok"]:
+            failed.append(t)
+        elif r["warnings"]:
+            warned.append(t)
+    print(tolerance_text())
+    if warned:
+        print(f"Agree, with warnings listed above: {', '.join(warned)}")
+    if failed:
+        print(f"{len(failed)} of {len(tickers)} funds differ beyond the tolerances: {', '.join(failed)}", file=sys.stderr)
+        return 1
+    print(f"All {len(tickers)} funds agree within the tolerances, {start} to {end}.")
+    return 0
+
+
+def _intraday_settings(inst: Instance) -> dict:
+    settings = inst.data_settings.get("intraday", {})
+    if not isinstance(settings, dict):
+        raise ConfigError("intraday must be a mapping in config/data.yaml")
+    if not isinstance(settings.get("extended_hours", False), bool):
+        raise ConfigError("intraday.extended_hours must be true or false in config/data.yaml")
+    return settings
 
 
 def cmd_ingest_intraday(args) -> int:
@@ -236,7 +322,7 @@ def cmd_ingest_intraday(args) -> int:
     tickers = inst.all_tickers
     if not tickers:
         raise ConfigError("the universe is empty")
-    settings = inst.data_settings.get("intraday", {})
+    settings = _intraday_settings(inst)
     start = parse_date(settings.get("history_start", "2017-01-01"))
     today = datetime.now(ZoneInfo(EXCHANGE_TZ)).date()
     end = parse_date(args.to) if args.to else today - timedelta(days=1)
@@ -250,7 +336,7 @@ def cmd_ingest_intraday(args) -> int:
 def cmd_ingest_market(args) -> int:
     inst = resolve_instance(args.instance)
     storage = open_storage(inst)
-    start = parse_date(args.start or inst.data_settings["history_start"])
+    start = parse_date(args.start) if args.start else market_days_start(inst)
     end = parse_date(args.to) if args.to else _yesterday()
     s = ingest_market_days(make_client(inst), storage, Cache(inst), start, end, retry_empty=args.retry_empty)
     print(f"Market days {start} to {end}: {s['downloaded']} downloaded, {s['holidays']} holidays recorded, "
@@ -260,10 +346,9 @@ def cmd_ingest_market(args) -> int:
 
 def cmd_build_curated(args) -> int:
     inst = resolve_instance(args.instance)
-    extended = inst.data_settings.get("intraday", {}).get("extended_hours", False)
-    if not isinstance(extended, bool):
-        raise ConfigError("intraday.extended_hours must be true or false in config/data.yaml")
-    report = build_curated(open_storage(inst), full=args.full, extended_hours=extended)
+    extended = _intraday_settings(inst).get("extended_hours", False)
+    report = build_curated(open_storage(inst), full=args.full, funds_source=funds_source(inst),
+                           extended_hours=extended)
     idx = load_index(open_storage(inst))
     print(f"Curated zone built: {len(idx['files'])} files in the index. Rebuilt: {report}")
     return 0
@@ -451,7 +536,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return int(args.func(args) or 0)
     except (ConfigError, InitError, RepoCheckError, StorageError, MassiveError, CacheLimitExceeded, RunnerError,
-            RunError, LedgerError, ToolError, SetupError, AgentError, EvaluationError, ValueError) as e:
+            RunError, LedgerError, ToolError, SetupError, AgentError, EvaluationError, YahooError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
 

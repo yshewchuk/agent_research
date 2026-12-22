@@ -13,9 +13,11 @@ from engine.cache import Cache
 from engine.curated import build_curated, load_index, read_dataset
 from engine.ingest.intraday import MANIFEST_KEY, ingest_intraday
 from engine.ingest.massive import HttpResponse, MassiveAuthError, MassiveClient, MassiveError
+from engine.ingest.yahoo import YahooClient
 from engine.quality import Report, check_intraday
 from engine.storage import LocalStorage, open_storage
 from engine.workingcopy import working_copy
+from tests.fakes import FakeYahoo
 
 NY = ZoneInfo("America/New_York")
 
@@ -238,3 +240,29 @@ def test_cli_gaps_and_daily_comparison(research_instance, monkeypatch):
     assert cli.main(["check-data", *args]) == 0
     report = json.loads((inst.reports_dir / "data_quality_curated.json").read_text())
     assert "AAA" in report["findings"]["intraday_daily_mismatch"][0]
+
+
+def test_yahoo_daily_source_keeps_massive_intraday(research_instance, monkeypatch):
+    inst = research_instance
+    day = "2024-07-03"
+    massive = Aggregates()
+    massive.rows["AAA"] = {day: session(day, 42)}
+    yahoo = FakeYahoo({"AAA": {"bars": [(date.fromisoformat(day), 10, 52, 9, 51.5, 4200)]}})
+    monkeypatch.setattr("engine.ingest.massive.UrllibTransport", lambda: massive)
+    monkeypatch.setattr(cli, "make_yahoo_client", lambda inst: YahooClient(yahoo))
+    (inst.config_dir / "universe.yaml").write_text("tradeable: [AAA]\n")
+    settings = {"history_start": "1993-01-01", "funds_source": "yahoo", "intraday": {"history_start": day}}
+    (inst.config_dir / "data.yaml").write_text(yaml.safe_dump(settings))
+    args = ["--instance", str(inst.path)]
+    for kind in ("funds", "intraday"):
+        assert cli.main(["ingest", kind, *args, "--to", day]) == 0
+    assert massive.requests == [("AAA", day, day, 0)]
+    assert cli.main(["build-curated", *args]) == 0
+    storage = open_storage(inst)
+    assert {e["dataset"]: e["source"] for e in load_index(storage)["files"]} == {
+        "bars_daily": "yahoo", "bars_5m": "massive"}
+    assert cli.main(["check-data", *args]) == 0
+    report = json.loads((inst.reports_dir / "data_quality_curated.json").read_text())
+    assert not any(report["findings"].values())
+    assert build_curated(storage, funds_source="massive")["bars_5m"] == 0
+    assert len(read_dataset(storage, "bars_5m")) == 42
