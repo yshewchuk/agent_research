@@ -4,16 +4,29 @@ Both sources are read straight from their services into memory and compared; not
 to the lake. For each fund the comparison covers the adjusted daily returns (total return, built
 by the same code every tool uses), the closes as traded, and the split and dividend events.
 
-Tolerances (a fund fails when any is exceeded):
+Only events dated inside the span are compared, on both sides: Massive lists every split and
+dividend in a fund's life, Yahoo only those in the span asked for. Each side's dividends are
+summed per ex-dividend day first, since one source may list a regular and a special payout on
+the same day as two records and the other as their sum.
+
+Each fund gets one of three verdicts: "ok", "ok with warnings" (dividend mismatches within the
+allowance; they are listed) or "DIFFERS". The command exits non-zero only for DIFFERS.
+
+Tolerances (a fund DIFFERS when any is exceeded):
     return_diff      0.001   a day "differs" when the two daily total returns differ by more than
                              0.1 percentage point
-    max_return_days  5       more such days than this fails the fund
+    max_return_days  5       more such days than this
     close_diff       0.005   a day's closes as traded "differ" when they are more than 0.5% apart
-    max_close_days   5       more such days than this fails the fund
-    max_missing_days 3       more days with a bar on one side only (both sides counted) fails
-    splits                   every split must match: same day, same ratio
-    dividends                every dividend must match: same ex-dividend day, amounts within
-                             0.0005 or 1% of the larger, whichever is wider
+    max_close_days   5       more such days than this
+    max_missing_days 3       more days with a bar on one side only (both sides counted)
+    splits                   any split in the span that does not match: same day, same ratio
+    dividends_per_10y 2      more dividend mismatches than 2 per ten years compared (scaled with
+                             the span from the first to the last day compared). A dividend
+                             mismatches when it is on one side only, or when the day's totals are
+                             apart by more than 0.0005 and more than 1% of the larger. Mismatches
+                             within the allowance are warnings. A missing dividend also moves
+                             that day's return, so the daily-return tolerance catches many of
+                             them anyway.
 """
 from __future__ import annotations
 
@@ -38,6 +51,7 @@ class Tolerances:
     dividend_abs: float = 0.0005
     dividend_rel: float = 0.01
     split_rel: float = 1e-6
+    dividends_per_10y: float = 2.0
 
 
 TOLERANCES = Tolerances()
@@ -52,8 +66,9 @@ def massive_frames(client: MassiveClient, ticker: str, start: date, end: date) -
     rows = [r for p in _fetch_bars(client, ticker, start, end) for r in (p.get("results") or [])]
     events = {kind: [r for p in _fetch_reference(client, kind, ticker) for r in (p.get("results") or [])]
               for kind in ("splits", "dividends")}
-    return (bars_frame(rows, None, ticker=ticker), _reference_frame("splits", events["splits"]),
-            _reference_frame("dividends", events["dividends"]))
+    return (bars_frame(rows, None, ticker=ticker), _in_span(_reference_frame("splits", events["splits"]), "known_date",
+                                                            start, end),
+            _in_span(_reference_frame("dividends", events["dividends"]), "known_date", start, end))
 
 
 def yahoo_frames(client: YahooClient, ticker: str, start: date, end: date, today: date) -> Frames:
@@ -62,11 +77,26 @@ def yahoo_frames(client: YahooClient, ticker: str, start: date, end: date, today
     return chart_frames(client.chart(ticker, start, today + timedelta(days=2)), ticker, through=end)
 
 
+def _as_day(value) -> date | None:
+    """A day from a date, a timestamp or an ISO string; None when there is none."""
+    if value is None:
+        return None
+    try:
+        ts = pd.Timestamp(value)
+    except (ValueError, TypeError):
+        return None
+    return None if pd.isna(ts) else ts.date()
+
+
 def _in_span(frame: pd.DataFrame, column: str, start: date, end: date) -> pd.DataFrame:
+    """The rows dated inside [start, end], with the day column as plain dates. Undated rows are dropped."""
     if not len(frame):
         return frame
-    days = pd.Series([pd.Timestamp(d).date() for d in frame[column]], index=frame.index)
-    return frame[(days >= start) & (days <= end)].assign(**{column: days})
+    days = [_as_day(v) for v in frame[column]]
+    keep = [d is not None and start <= d <= end for d in days]
+    out = frame[keep].copy()
+    out[column] = [d for d, k in zip(days, keep) if k]
+    return out
 
 
 def _closes(frames: Frames, start: date, end: date) -> tuple[pd.Series, pd.Series]:
@@ -84,18 +114,57 @@ def _closes(frames: Frames, start: date, end: date) -> tuple[pd.Series, pd.Serie
             pd.Series(market.column(sym, "raw_close"), index=days))
 
 
-def _split_list(frame: pd.DataFrame) -> list[tuple[date, float]]:
-    return sorted((pd.Timestamp(r.known_date).date(), float(r.split_from) / float(r.split_to))
-                  for r in frame.itertuples())
+class Split(tuple):
+    """(split_from, split_to) as numbers; compared by price ratio, printed as from:to."""
+
+    @property
+    def ratio(self) -> float:
+        f, t = self
+        return f / t if np.isfinite(f) and np.isfinite(t) and t > 0 else float("nan")
+
+    def __format__(self, spec) -> str:
+        f, t = self
+        return f"{f:g}:{t:g}" if np.isfinite(f) and np.isfinite(t) else "ratio not given"
+
+
+def _number(value) -> float:
+    try:
+        x = float(value)
+    except (TypeError, ValueError):
+        return float("nan")
+    return x
+
+
+def _split_list(frame: pd.DataFrame) -> list[tuple[date, Split]]:
+    """Splits by day: (day, Split(from, to)); two splits on one day are combined."""
+    by_day: dict[date, Split] = {}
+    for d, f, t in zip(frame["known_date"], frame["split_from"], frame["split_to"]):
+        f, t = _number(f), _number(t)
+        if d in by_day:
+            f, t = by_day[d][0] * f, by_day[d][1] * t
+        by_day[d] = Split((f, t))
+    return sorted(by_day.items())
 
 
 def _dividend_list(frame: pd.DataFrame) -> list[tuple[date, float]]:
-    return sorted((pd.Timestamp(r.known_date).date(), float(r.cash_amount)) for r in frame.itertuples())
+    """Dividends summed per ex-dividend day."""
+    by_day: dict[date, float] = {}
+    for d, a in zip(frame["known_date"], frame["cash_amount"]):
+        a = _number(a)
+        if np.isfinite(a):
+            by_day[d] = by_day.get(d, 0.0) + a
+    return sorted(by_day.items())
+
+
+def _same_split(a: Split, b: Split, rel: float) -> bool:
+    x, y = a.ratio, b.ratio
+    return bool(np.isfinite(x) and np.isfinite(y) and abs(x - y) <= rel * max(x, y))
 
 
 def compare_fund(ticker: str, massive: Frames, yahoo: Frames, start: date, end: date,
-                 tol: Tolerances = TOLERANCES) -> dict:
+                 tol: Tolerances | None = None) -> dict:
     """The comparison of one fund over [start, end], with a verdict and the reasons for it."""
+    tol = tol or TOLERANCES
     m_adj, m_raw = _closes(massive, start, end)
     y_adj, y_raw = _closes(yahoo, start, end)
     common = sorted(set(m_adj.index) & set(y_adj.index))
@@ -122,14 +191,17 @@ def compare_fund(ticker: str, massive: Frames, yahoo: Frames, start: date, end: 
     ms = _split_list(_in_span(massive[1], "known_date", start, end))
     ys = _split_list(_in_span(yahoo[1], "known_date", start, end))
     out["splits"] = (len(ms), len(ys))
-    out["split_mismatches"] = _mismatches(ms, ys, lambda a, b: abs(a - b) <= tol.split_rel * max(a, b))
+    out["split_mismatches"] = _mismatches(ms, ys, lambda a, b: _same_split(a, b, tol.split_rel))
     md = _dividend_list(_in_span(massive[2], "known_date", start, end))
     yd = _dividend_list(_in_span(yahoo[2], "known_date", start, end))
     out["dividends"] = (len(md), len(yd))
     out["dividend_mismatches"] = _mismatches(
         md, yd, lambda a, b: abs(a - b) <= max(tol.dividend_abs, tol.dividend_rel * max(abs(a), abs(b))))
 
-    reasons = []
+    years = (common[-1] - common[0]).days / 365.25 if len(common) >= 2 else 0.0
+    out["dividend_allowance"] = tol.dividends_per_10y * years / 10.0
+
+    reasons, warnings = [], []
     if len(common) < 2:
         reasons.append("fewer than two days in common")
     missing = len(out["missing_in_massive"]) + len(out["missing_in_yahoo"])
@@ -143,10 +215,17 @@ def compare_fund(ticker: str, massive: Frames, yahoo: Frames, start: date, end: 
                        f"(more than {tol.max_close_days})")
     if out["split_mismatches"]:
         reasons.append(f"{len(out['split_mismatches'])} split(s) do not match")
-    if out["dividend_mismatches"]:
-        reasons.append(f"{len(out['dividend_mismatches'])} dividend(s) do not match")
+    n_div = len(out["dividend_mismatches"])
+    if n_div > out["dividend_allowance"]:
+        reasons.append(f"{n_div} dividend(s) do not match (more than the {out['dividend_allowance']:.1f} allowed "
+                       f"for {years:.1f} years compared)")
+    elif n_div:
+        warnings.append(f"{n_div} dividend(s) do not match (within the {out['dividend_allowance']:.1f} allowed "
+                        f"for {years:.1f} years compared)")
     out["ok"] = not reasons
     out["reasons"] = reasons
+    out["warnings"] = warnings
+    out["verdict"] = "DIFFERS" if reasons else ("ok with warnings" if warnings else "ok")
     return out
 
 
@@ -167,7 +246,7 @@ def _pct(x: float) -> str:
 
 def format_result(r: dict, listed: int = 5) -> str:
     """A short table for one fund, with the first few differences listed."""
-    lines = [f"{r['ticker']}: {'ok' if r['ok'] else 'DIFFERS'}",
+    lines = [f"{r['ticker']}: {r['verdict']}",
              f"  days compared         {r['days_compared']}",
              f"  missing in Massive    {len(r['missing_in_massive'])}",
              f"  missing in Yahoo      {len(r['missing_in_yahoo'])}",
@@ -177,7 +256,7 @@ def format_result(r: dict, listed: int = 5) -> str:
              f"  splits                Massive {r['splits'][0]}, Yahoo {r['splits'][1]}, "
              f"mismatched {len(r['split_mismatches'])}",
              f"  dividends             Massive {r['dividends'][0]}, Yahoo {r['dividends'][1]}, "
-             f"mismatched {len(r['dividend_mismatches'])}"]
+             f"mismatched {len(r['dividend_mismatches'])} (allowed {r['dividend_allowance']:.1f})"]
     for label, items in (("missing in Massive", r["missing_in_massive"]), ("missing in Yahoo", r["missing_in_yahoo"])):
         if items:
             lines.append(f"    {label}: " + ", ".join(d.isoformat() for d in items[:listed])
@@ -192,12 +271,16 @@ def format_result(r: dict, listed: int = 5) -> str:
                          f"Yahoo {'none' if y is None else f'{y:g}'}")
     for reason in r["reasons"]:
         lines.append(f"  reason: {reason}")
+    for warning in r["warnings"]:
+        lines.append(f"  warning: {warning}")
     return "\n".join(lines)
 
 
-def tolerance_text(tol: Tolerances = TOLERANCES) -> str:
+def tolerance_text(tol: Tolerances | None = None) -> str:
+    tol = tol or TOLERANCES
     return (f"Tolerances: daily returns apart by more than {tol.return_diff:.2%} on more than {tol.max_return_days} "
             f"days; closes as traded apart by more than {tol.close_diff:.1%} on more than {tol.max_close_days} days; "
-            f"more than {tol.max_missing_days} days on one side only; any split that does not match; any dividend "
-            f"whose day differs or whose amounts are apart by more than {tol.dividend_abs:g} and "
-            f"{tol.dividend_rel:.0%}.")
+            f"more than {tol.max_missing_days} days on one side only; any split in the span that does not match; "
+            f"more than {tol.dividends_per_10y:g} dividend mismatches per ten years compared (a day's dividend totals "
+            f"on one side only, or apart by more than {tol.dividend_abs:g} and {tol.dividend_rel:.0%}); fewer are "
+            "warnings. Only events inside the span are compared; dividends are summed per day.")

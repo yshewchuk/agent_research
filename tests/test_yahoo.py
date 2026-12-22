@@ -15,7 +15,8 @@ from engine.cache import Cache
 from engine.config import Instance
 from engine.curated import build_curated, load_index, read_dataset
 from engine.ingest import yahoo
-from engine.ingest.compare import compare_fund
+from engine.ingest import compare
+from engine.ingest.compare import compare_fund, format_result
 from engine.ingest.massive import MassiveClient
 from engine.ingest.yahoo import YahooClient, YahooError, chart_frames, ingest_yahoo_funds
 from engine.instance import init_instance
@@ -359,7 +360,75 @@ def test_the_overlap_check_verdicts():
     assert changed(bars=lambda bars: bars[:3] + bars[5:])["ok"]                     # two days: tolerated
 
 
-def test_compare_sources_command(tmp_path, fakes, capsys):
+def steady_fund(start: date, years: float) -> dict:
+    """A quiet fund with a small dividend each quarter (0.04 on a price near 100, so a missing one
+    moves that day's return by less than the daily-return tolerance)."""
+    ds = [d for d in weekdays(start, start + timedelta(days=int(years * 365.25)))]
+    bars = [(d, 100.0, 100.5, 99.5, round(100.0 + (i % 7) * 0.1, 2), 1_000_000) for i, d in enumerate(ds)]
+    dividends = [(d, 0.04) for i, d in enumerate(ds) if i % 63 == 30]
+    return {"bars": bars, "splits": [], "dividends": dividends}
+
+
+def frames_over(fund: dict, ticker: str, start: date, until: date):
+    return chart_frames(FakeYahoo({ticker: fund}).chart(ticker, start, until), ticker)
+
+
+def test_only_splits_inside_the_span_are_compared():
+    fund = inverse_fund()
+    ds = [b[0] for b in fund["bars"]]
+    span = (ds[15], ds[34])
+    massive = frames_over(fund, "SQX", date(2021, 1, 1), date(2022, 1, 1))     # every split of the fund's life
+    yahoo_ = frames_over(fund, "SQX", ds[15], ds[39] + timedelta(days=1))      # only those from the span's start
+    assert len(massive[1]) == 3 and len(yahoo_[1]) == 2
+    massive[1]["split_from"] = massive[1]["split_from"].astype("int64")        # Massive's whole numbers
+    massive[1]["split_to"] = massive[1]["split_to"].astype("int64")
+    r = compare_fund("SQX", massive, yahoo_, *span)
+    assert r["verdict"] == "ok" and r["splits"] == (2, 2) and not r["split_mismatches"]
+    # a split inside the span that differs still fails, and both ratios are printed
+    other = (yahoo_[0], yahoo_[1].assign(split_from=[5.0, 1.0], split_to=[2.0, 2.0]), yahoo_[2])
+    r = compare_fund("SQX", massive, other, *span)
+    assert r["verdict"] == "DIFFERS" and len(r["split_mismatches"]) == 1
+    text = format_result(r)
+    assert f"split {ds[20].isoformat()}: Massive 5:1, Yahoo 5:2" in text and "nan" not in text
+
+
+def test_dividends_are_summed_per_day_before_they_are_compared():
+    fund = steady_fund(date(2015, 1, 5), 2)
+    one = frames_over(fund, "DIV", date(2015, 1, 1), date(2018, 1, 1))
+    first = fund["dividends"][0][0]
+    divs = one[2]
+    parts = pd.concat([divs.iloc[:1].assign(cash_amount=0.01), divs.iloc[:1].assign(cash_amount=0.03),  # regular
+                       divs.iloc[1:]], ignore_index=True)                                            # and special
+    two = (one[0], one[1], parts)
+    assert (two[2]["known_date"] == first).sum() == 2
+    r = compare_fund("DIV", two, one, date(2015, 1, 1), date(2016, 12, 31))
+    assert r["verdict"] == "ok" and not r["dividend_mismatches"]
+
+
+def test_a_few_dividend_differences_are_warnings_scaled_with_the_span():
+    fund = steady_fund(date(2010, 1, 4), 10.6)
+    span = (date(2010, 1, 1), date(2020, 8, 1))
+    full = frames_over(fund, "DIV", *span)
+
+    def without(*k):
+        divs = [d for i, d in enumerate(fund["dividends"]) if i not in k]
+        return frames_over(dict(fund, dividends=divs), "DIV", *span)
+
+    r = compare_fund("DIV", full, without(3, 20), *span)                     # one missing on each side would do too
+    assert r["verdict"] == "ok with warnings" and r["ok"] and len(r["dividend_mismatches"]) == 2
+    assert 2.0 <= r["dividend_allowance"] < 2.2 and not r["return_days"]
+    assert "warning: 2 dividend(s)" in format_result(r)
+    r = compare_fund("DIV", without(5), without(3, 20), *span)              # in both directions
+    assert r["verdict"] == "DIFFERS" and len(r["dividend_mismatches"]) == 3
+    assert any("dividend" in x for x in r["reasons"])
+    # over about five years the allowance is about one
+    half = (date(2010, 1, 1), date(2015, 3, 1))
+    r = compare_fund("DIV", full, without(3), *half)
+    assert r["verdict"] == "ok with warnings"
+    assert compare_fund("DIV", full, without(3, 15), *half)["verdict"] == "DIFFERS"
+
+
+def test_compare_sources_command(tmp_path, fakes, capsys, monkeypatch):
     massive, yfake = fakes
     inst = new_instance(tmp_path)
     I = ["--instance", str(inst.path), "--from", "2020-06-01", "--to", "2021-12-31"]
@@ -373,6 +442,11 @@ def test_compare_sources_command(tmp_path, fakes, capsys):
     assert cli.main(["compare-sources", *I, "--ticker", "AAA"]) == 1
     captured = capsys.readouterr()
     assert "AAA: DIFFERS" in captured.out and "dividend" in captured.out and "AAA" in captured.err
+    # with a wider allowance the same difference is a warning, and the command succeeds
+    monkeypatch.setattr(compare, "TOLERANCES", compare.Tolerances(dividends_per_10y=20))
+    assert cli.main(["compare-sources", *I, "--ticker", "AAA"]) == 0
+    out = capsys.readouterr().out
+    assert "AAA: ok with warnings" in out and "Agree, with warnings listed above: AAA" in out
     assert all("test-key" not in u for u, _ in massive.requests)
 
 
