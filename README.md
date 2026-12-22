@@ -41,14 +41,31 @@ uv run research install-hook             # optional: run the repository check be
    ```
    Both downloads are resumable and can be repeated safely. Download early: the plan's window rolls forward each day.
 
+### Optional five-minute bars
+
+Run `uv run research ingest intraday` for all funds in the universe, then repeat
+`uv run research build-curated` and `uv run research check-data`. Use `--to YYYY-MM-DD`
+on the download to stop earlier than yesterday in New York. It resumes by fund and
+date range. Keep running `ingest funds` for daily bars, splits and dividends.
+
+In `config/data.yaml`, `intraday.history_start` defaults to `"2017-01-01"` and
+`intraday.extended_hours` to `false`. Raw pages include all hours. Set the latter
+to `true` and rebuild to keep extended hours in monthly `bars_5m` Parquet too.
+The report lists short sessions, gaps, out-of-session bars and differences from
+daily bars. The defaults under `quality` are `intraday_price_tolerance: 0.01` in
+price units and `intraday_volume_tolerance: 0.01` as a fraction of daily volume.
+Volume outside regular hours can explain a difference. All four settings are optional.
+Runs still use daily bars. See the [intraday proposal](docs/intraday-design.md).
+
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `research init PATH [--kind research\|calibration]` | Create an instance from `templates/`. Refuses to overwrite. |
 | `research ingest funds [--universe FILE] [--to DATE] [--refresh-reference]` | Unadjusted daily bars, splits and dividends for each ticker into the raw zone, with a manifest. |
+| `research ingest intraday [--to DATE]` | Unadjusted five-minute bars for each fund, in resumable monthly ranges. |
 | `research ingest market-days [--from DATE] [--to DATE] [--retry-empty]` | Whole-market daily bars for every weekday; holidays are recorded. |
-| `research build-curated [--full]` | Raw to curated Parquet (`bars_daily`, `splits`, `dividends`, `market_daily`) and the index. Deterministic. |
+| `research build-curated [--full]` | Raw to curated Parquet (`bars_daily`, `bars_5m`, `splits`, `dividends`, `market_daily`) and the index. Deterministic. |
 | `research working-copy --cap DATE [--store S] [--dataset D] [--keep]` | Capped working copy under `cache/`, deleted afterwards unless `--keep`. |
 | `research build-calibration --source PATH --mode disguised\|noise --seed N` | Calibration store in a calibration instance, from a research instance's curated data. |
 | `research check-data [--store S]` | Quality report in `reports/`; exit 1 only on duplicates or non-positive prices. |

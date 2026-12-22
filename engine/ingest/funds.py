@@ -34,7 +34,7 @@ def _fetch_reference(client: MassiveClient, kind: str, ticker: str) -> list[dict
     return client.pages(url)
 
 
-def _recover(storage: Storage, key: str) -> tuple[str, int] | None:
+def recover_file(storage: Storage, key: str) -> tuple[str, int] | None:
     """An already-uploaded raw file (a run that died before saving its manifest): (sha256, rows)."""
     import gzip
 
@@ -87,7 +87,7 @@ def ingest_funds(
         start = date.fromisoformat(covered) + timedelta(days=1) if covered else history_start
         if start <= end:
             key = f"raw/funds/bars/{ticker}/{start.isoformat()}_{end.isoformat()}.json.gz"
-            found = _recover(storage, key)
+            found = recover_file(storage, key)
             if found is None:
                 pages = _fetch_bars(client, ticker, start, end)
                 gz = gzip_bytes(envelope(ticker, "bars", key, pages))
@@ -100,7 +100,7 @@ def ingest_funds(
             snap = f"raw/funds/{kind}/{ticker}/{today.isoformat()}.json.gz"
             if have and (not refresh_reference or any(f["key"] == snap for f in have)):
                 continue
-            found = _recover(storage, snap)
+            found = recover_file(storage, snap)
             if found is None:
                 pages = _fetch_reference(client, kind, ticker)
                 gz = gzip_bytes(envelope(ticker, kind, snap, pages))
