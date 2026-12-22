@@ -175,7 +175,7 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
     result = {"outcome": outcome, "baseline": baseline_name(spec), "bars": len(market),
               "measurements": m, "free_form": free_form, "trials_counted": counted}
     if market.clock is not None:
-        result["bars_are"] = "five-minute bars of the regular session; the 78 bars of a session count as one session"
+        result["bars_are"] = "five-minute bars of the regular session; all bars of a session count as one session"
     return Reply(result=result, trials=counted, outcome=outcome, measurements=m, record=record)
 
 

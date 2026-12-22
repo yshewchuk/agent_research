@@ -465,8 +465,12 @@ def market_from_columns(symbols: list[str], calendar: bool, store_kind: str, bar
         cols = dict(columns)
         codes = np.asarray(cols.pop("ticker"), dtype=np.int64)
         days = np.asarray(cols.pop(day_column), dtype=np.int64)
+        if clock is not None:
+            # Reuse the codes instead of creating a string for every bar in each look-ahead job.
+            return pd.DataFrame({"ticker": pd.Categorical.from_codes(codes, categories=names),
+                                 day_column: days, **cols}, copy=False)
         out = {"ticker": names[codes] if len(codes) else np.empty(0, dtype=object),
-               day_column: days.astype("datetime64[D]") if calendar and clock is None else days}
+               day_column: days.astype("datetime64[D]") if calendar else days}
         out.update({k: np.asarray(v, dtype=np.float64) for k, v in cols.items()})
         return pd.DataFrame(out)
 
