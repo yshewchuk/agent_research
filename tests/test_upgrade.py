@@ -298,7 +298,9 @@ def test_apply_rebuilds_configs_keeps_values_and_comments_and_backs_up(tmp_path,
     data = yaml.safe_load(data_text)
     assert data["history_start"] == "2020-01-01"
     assert data["funds_source"] == "massive"
-    assert data["intraday"] == {"history_start": "2017-01-01", "extended_hours": False}
+    # the whole intraday block comes from the template, whatever settings the template has there
+    assert data["intraday"]["history_start"] == "2017-01-01" and data["intraday"]["extended_hours"] is False
+    assert data["intraday"] == yaml.safe_load((TEMPLATES / "config" / "data.yaml").read_text(encoding="utf-8"))["intraday"]
     assert data["yahoo"]["min_seconds_between_requests"] == 1.0
     assert data["quality"]["jump_threshold"] == 0.30
     assert data["quality"]["intraday_price_tolerance"] == 0.01
