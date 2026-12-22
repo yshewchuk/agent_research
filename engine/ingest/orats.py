@@ -188,7 +188,7 @@ def series_name(ticker: str, measure: str) -> str:
     return series_rules.check_name(f"{ticker}.{measure}")
 
 
-def frames(doc: dict, ticker: str, through: date | None = None) -> pd.DataFrame:
+def frames(doc: dict, ticker: str) -> pd.DataFrame:
     """The rows of one fund's three series, in the `series_daily` schema. A measure with a missing
     or impossible input on a day has no row for that day; a day listed twice keeps its first row."""
     out, seen = [], set()
@@ -197,7 +197,7 @@ def frames(doc: dict, ticker: str, through: date | None = None) -> pd.DataFrame:
             trade = date.fromisoformat(str(row.get("tradeDate")))
         except ValueError:
             continue
-        if trade in seen or (through is not None and trade > through):
+        if trade in seen:
             continue
         seen.add(trade)
         known = _known_day(trade, row.get("updatedAt"))

@@ -7,7 +7,10 @@ raw file, unmodified apart from gzip, so the reading below can be corrected and 
 rebuilt without downloading again. Raw files are never rewritten: a download whose bytes differ
 from the last one is a new dated file, and the curated build reads each index's latest.
 
-Known date. An index's closing value is known the same day, after the close.
+Known date. An index's closing value is known the same day, after the close: Cboe calculates the
+index on the S&P 500 until 4:15 p.m. New York time, a quarter of an hour after the funds close,
+and SKEW once a day after the close. A trade on it is possible from the next open, which is where
+every return outcome begins.
 
 Publication. Cboe calculated many of these indices backwards when it launched them: "Index and
 benchmark values for dates or time periods prior to an index launch date, if any, are
@@ -278,8 +281,11 @@ def curated(storage: Storage) -> tuple[pd.DataFrame | None, dict[str, dict], lis
                 values.append(value)
         frames.append(pd.DataFrame({"ticker": name, "date": days, "known_date": days, "value": values}))
         info = INDICES[name]
-        note = (f"Cboe gives the launch as {info['launch']}; values before {info['published_from']} were calculated "
-                f"after the fact. {info.get('extra', '')}").strip()
+        note = f"Cboe gives the launch as {info['launch']}."
+        if min(days).isoformat() < info["published_from"]:
+            note += f" Values before {info['published_from']} were calculated after the fact."
+        if info.get("extra"):
+            note += " " + info["extra"]
         entries[name] = series_rules.entry(info["what"], info.get("unit", UNIT), SOURCE, min(days), max(days),
                                            series_rules.SAME_DAY, info["published_from"], note)
         entries[name]["plausible"] = list(info["plausible"])

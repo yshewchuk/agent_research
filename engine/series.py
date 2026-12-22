@@ -34,7 +34,6 @@ import re
 from datetime import date, timedelta
 
 DATASET = "series_daily"
-SOURCES = ("cboe", "events", "orats")
 # a series' name: capitals, digits, dot, dash and underscore, up to 24 characters. A source's
 # name is lower case, so the two cannot be confused in config/universe.yaml.
 NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9._\-]{0,23}$")

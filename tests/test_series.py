@@ -358,8 +358,8 @@ def test_a_series_that_starts_late_has_few_usable_bars_and_the_floor_stops_it_at
     m = tested["result"]["measurements"]
     assert m["usable_bars"] == YOUNG_BARS - 6           # from the day after its first day, to where outcomes end
     assert m["coverage"]["first_usable_bar"] == YOUNG_FIRST + 1
-    assert tested["result"]["registration"] == {"min_independent_windows": 50,
-                                               "independent_windows": m["independent_observations"], "enough": False}
+    assert tested["result"]["registration"] == {"min_independent_windows": 50, "independent_windows": 23, "enough": False}
+    assert m["independent_observations"] == pytest.approx((YOUNG_BARS - 6) / 5)
     before = len(ledger.trials(run_id))
     refused = tools.register_signal(inst, run_id, dict(CARD, title="Young", trial_id=tested["trial_id"]))
     assert refused["status"] == "rejected" and refused["rejection"]["check"] == "too_few_windows", refused
@@ -374,6 +374,17 @@ def test_a_series_that_starts_late_has_few_usable_bars_and_the_floor_stops_it_at
     assert card["series"][0]["name"] == "YOUNG" and card["series"][0]["first_day"] == YOUNG_FIRST
     assert card["measurements"]["usable_bars"] == YOUNG_BARS - 2
     assert card["measurements"]["coverage"]["first_usable_bar"] == YOUNG_FIRST + 1
+
+
+@needs_sandbox
+def test_the_floor_counts_windows_that_do_not_overlap_so_a_signal_on_event_days_is_not_shut_out(inst, run_id):
+    # a value every 15th bar: 5-bar windows never overlap, so each of the 60 is one, though 60 / 5 is only 12
+    code = ('def signal(data):\n    s = data.ref("LEAD")\n'
+            '    return s.where(np.arange(len(s)) % 15 == 1)\n')
+    tested = tools.test_signal(inst, run_id, {"code": code, "outcome": dict(OUTCOME, horizon=5)})
+    assert tested["status"] == "ok", tested
+    assert tested["result"]["measurements"]["independent_observations"] == pytest.approx(12)
+    assert tested["result"]["registration"] == {"min_independent_windows": 50, "independent_windows": 60, "enough": True}
 
 
 @needs_sandbox
@@ -395,9 +406,69 @@ def test_a_developer_is_offered_the_same_series_and_recomputes_the_signal_with_t
         end_run(inst, dev["id"])
 
 
+@needs_sandbox
+def test_a_series_can_be_neither_held_nor_predicted(inst, run_id):
+    reply = tools.test_signal(inst, run_id, {"code": HONEST.format(name="LEAD"), "outcome": dict(OUTCOME, symbol="LEAD")})
+    assert reply["status"] == "rejected" and "LEAD" in reply["rejection"]["message"]
+    dev = start_run(inst, open_storage(inst), "developer", "disguised")
+    try:
+        code = "PARAMS = {}\n\n\ndef decide(data, state, params):\n    return {'LEAD': 0.5}\n"
+        reply = tools.run_research_backtest(inst, dev["id"], {"code": code})
+        assert reply["status"] in ("rejected", "error") and "LEAD" in json.dumps(reply), reply
+        # and a strategy's code is not given a series to read
+        code = "PARAMS = {}\n\n\ndef decide(data, state, params):\n    data.ref('LEAD')\n    return {'FOL': 0.5}\n"
+        reply = tools.run_research_backtest(inst, dev["id"], {"code": code})
+        assert reply["status"] == "error" and "was not given to this code" in reply["error"]["message"], reply
+    finally:
+        end_run(inst, dev["id"])
+
+
 def test_ending_the_run_leaves_nothing_behind(inst, run_id):
     end_run(inst, run_id)
     assert not list(inst.cache_dir.glob("workingcopy-*"))
+
+
+# ---------- the five-minute track ----------
+
+def test_on_five_minute_bars_a_daily_value_is_read_from_the_next_session_on(tmp_path):
+    from datetime import date
+
+    from engine.curated import save_index, year_partition, write_dataset
+    from tests.intraday_market import Fund, make_market, write_market
+
+    inst = Instance(init_instance(tmp_path / "inst", "research"))
+    bars, daily, splits, dividends = make_market({"PLT": Fund()}, date(2019, 11, 1), date(2020, 3, 31), seed=1)
+    write_market(inst, bars, daily, splits, dividends, cap_date="2019-12-31",
+                 blocks={"discovery_start": "2019-11-01", "signal_test_start": "2020-01-01", "strategy_test_start": "2020-03-01"})
+    sessions = sorted(set(daily["date"]))
+    rows = lambda name, days: pd.DataFrame({"ticker": name, "date": days, "known_date": days,
+                                            "value": [float(d.toordinal()) for d in days]})
+    series = pd.concat([rows("VIX", sessions), rows("SHORT", [d for d in sessions if d < date(2020, 2, 1)])])
+    storage = open_storage(inst)
+    index = load_index(storage)
+    write_dataset(storage, index, "curated", "series_daily", series, year_partition, "test", source="test")
+    index["series"] = {name: made_up_entry(g) for name, g in series.groupby("ticker")}
+    save_index(storage, index)
+    set_config(inst, "universe", series=["VIX", "SHORT"])
+    set_config(inst, "research", finder_unseen_bars=0)
+    record = start_run(inst, storage, "finder", "intraday")
+    try:
+        assert [e["name"] for e in record["series"]["offered"]] == ["VIX"]
+        assert "ends on 2020-01-31" in record["series"]["not_offered"][0]["reason"]
+        ctx = open_run(inst, record["id"])
+        for data, last in ((ctx.data, date(2019, 12, 31)), (ctx.unseen_data(), date(2020, 2, 28))):
+            market = data.market()
+            session = market.clock["session"]
+            values = pd.Series(market.reference["VIX"])
+            by_session = values.groupby(session)
+            assert (by_session.nunique(dropna=False) == 1).all()             # one value, on every bar of the session
+            read = by_session.first()
+            in_run = [d for d in sessions if d <= last]
+            assert len(read) == len(in_run) and np.isnan(read.iloc[0])
+            assert list(read.iloc[1:]) == [float(d.toordinal()) for d in in_run[:-1]]        # the session before
+            assert data.series["known_date"].max() // 1440 - 1 == (last - date(1970, 1, 1)).days   # cut at the cap
+    finally:
+        end_run(inst, record["id"])
 
 
 # ---------- a store with nothing held back, and stores that hold no series ----------
@@ -441,6 +512,7 @@ def test_a_disguised_store_built_from_the_real_one_carries_no_series(tmp_path):
     write_store(source, "curated", bars, splits, dividends, cap=days[-1].isoformat(), series=series)
     for i in (source, cal):
         set_config(i, "universe", tradeable=["AAA", "BBB"], non_traded=[], benchmark_fund="AAA", series=["VIX"])
+        set_config(i, "research", finder_unseen_bars=0)
     assert "VIX" in load_index(open_storage(source))["series"]
     for mode in ("disguised", "noise"):
         build_calibration_store(cal, source, open_storage(source), open_storage(cal), mode, seed=3)

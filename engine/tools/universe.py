@@ -92,7 +92,8 @@ INTRADAY_INTERFACE = {
                         "the first bar of a full session, 41 on a 13:00 close)",
     "series, price, frame, signal": "as on daily bars, counted in five-minute bars",
     "ref(name, bars=None)": "a daily series joined by session: a value is first there in the session after the day "
-                            "it became known, and holds for every bar of that session",
+                            "it became known, and holds for every bar of that session; a count of days to an event is therefore "
+                            "the one of the session before (1 on the event's own day)",
 }
 
 
@@ -109,8 +110,8 @@ def series_section(ctx: RunContext) -> dict:
                         "publication began: earlier values were calculated afterwards and nobody saw them then."}
     floor = ctx.settings["min_independent_windows"]
     if floor and ctx.role == "finder":
-        out["registration_floor"] = (f"a signal needs at least {floor} independent windows (usable bars over the "
-                                     "horizon) in this run's data to be registered")
+        out["registration_floor"] = (f"a signal needs at least {floor} independent windows (outcome windows that do "
+                                     "not overlap) in this run's data to be registered")
     return out
 
 

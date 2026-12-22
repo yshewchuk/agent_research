@@ -5,9 +5,10 @@ its code names is recorded on the trial and on the card (`series`: for each its 
 first day, when its values become known and when publication began), because a signal is only
 as old as the youngest series it reads: its usable bars begin where that series does.
 
-The floor. `min_independent_windows` in config/research.yaml is the fewest independent windows
-(`independent_observations`: usable bars over the horizon) a signal needs in the finder's own
-data to be registered. A signal on a short series does not have them, whatever it shows; one
+The floor. `min_independent_windows` in config/research.yaml is the fewest independent windows a
+signal needs in the finder's own data to be registered: outcome windows that do not overlap,
+counted from its usable bars (`windows_behind`). For a signal with a value on every bar that is
+the usable bars over the horizon; one that speaks only on expiry days has a window for each. A signal on a short series does not have them, whatever it shows; one
 on a series a year or two shorter than the store usually does. 0 turns the floor off."""
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ import numpy as np
 from ..confirmation import confirmation
 from ..ledger import AlreadyRegistered, LedgerError
 from ..lookahead import equal_bands, registration_bands, run_lookahead_test, same_values, test_bands
-from ..measure import measure_signal, spearman
+from ..measure import independent_windows, measure_signal, spearman
 from ..outcomes import baseline_name, baseline_values, outcome_values, parse_outcome, session_spans
 from ..runner import RunnerError, series_named
 from ..runs import RunContext, UnseenUnavailable
@@ -141,6 +142,16 @@ def measure_on(ctx: RunContext, market, values: np.ndarray, spec, registered: li
                           sessions=sessions, end_sessions=end_sessions)
 
 
+def windows_behind(market, values: np.ndarray, spec, measurements: dict) -> int:
+    """How many outcome windows that do not overlap a signal's usable bars give, taken in time
+    order: what the registration floor counts. On daily bars the window of bar t ends where that
+    of bar t + horizon begins; on five-minute bars the measurements count whole sessions already."""
+    if market.clock is not None:
+        return int(measurements["independent_observations"])
+    usable = np.flatnonzero(np.isfinite(values) & np.isfinite(outcome_values(market, spec)))
+    return independent_windows(usable, usable + spec.horizon - 1)
+
+
 # ---------- test_signal ----------
 
 def test_signal(ctx: RunContext, args: dict) -> Reply:
@@ -191,9 +202,9 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
         result["series_read"] = read
     floor = ctx.settings["min_independent_windows"]
     if floor:
-        windows = m.get("independent_observations")
+        windows = record["independent_windows"] = windows_behind(market, test.full.arrays["signal"], spec, m)
         result["registration"] = {"min_independent_windows": floor, "independent_windows": windows,
-                                  "enough": windows is not None and windows >= floor}
+                                  "enough": windows >= floor}
     if market.clock is not None:
         result["bars_are"] = "five-minute bars of the regular session; the 78 bars of a session count as one session"
     return Reply(result=result, trials=counted, outcome=outcome, measurements=m, record=record)
@@ -353,12 +364,13 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
         raise Rejected("trial", f"that trial is already registered as {already[0]}")
 
     floor = ctx.settings["min_independent_windows"]
-    windows = (trial.get("measurements") or {}).get("independent_observations")
+    # a trial tested while the floor was off has no count of its own
+    windows = trial.get("independent_windows", (trial.get("measurements") or {}).get("independent_observations"))
     if floor and (windows is None or windows < floor):
         have = "none" if windows is None else f"{windows:.1f}".rstrip("0").rstrip(".")
         raise Rejected("too_few_windows",
-                       f"that signal has {have} independent windows in this run's data (usable bars over the "
-                       f"horizon) and registration needs at least {floor}. There is too little history behind it to "
+                       f"that signal has {have} independent windows in this run's data (outcome "
+                       f"windows that do not overlap) and registration needs at least {floor}. There is too little history behind it to "
                        "tell a real effect from luck: a series that starts late, a signal that is rarely defined, or "
                        "a long horizon each leave fewer windows. A shorter horizon, or a signal defined on more "
                        "bars, has more. No card was written and no trial is counted.",

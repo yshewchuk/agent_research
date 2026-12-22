@@ -8,10 +8,10 @@ bootstrap_seed: 20240229   # fixed, so the same signal always gets the same rang
 lookahead_bands: 5                     # cut-offs of the look-ahead test in test_signal, one per band of the history
 lookahead_bands_at_registration: 16    # the denser look-ahead test repeated when a signal is registered
 finder_unseen_bars: 504    # bars at the end of the development data a finder never sees; its signals are measured there at registration. 0: off
-# The fewest independent windows (usable bars divided by the horizon) a signal needs in the finder's own data
+# The fewest independent windows (outcome windows that do not overlap) a signal needs in the finder's own data
 # to be registered. It stops a signal that rests on a few months of a short series; with 504 bars held back
-# from ten years of bars, a signal on a series that starts two years late still has about 50 windows at a
-# 20-bar horizon and about 200 at 5 bars. 0: no floor.
+# from ten years of bars, a signal on a series that starts two years late still has about 75 windows at a
+# 20-bar horizon and about 300 at 5 bars. 0: no floor.
 min_independent_windows: 50
 # A developer's research backtest: walk-forward windows, in bars of the run's data.
 walk_forward_train_bars: 756   # the first training window; each later one also includes everything before it

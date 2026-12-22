@@ -138,7 +138,7 @@ TOOL_SPECS: dict[str, dict] = {
             "    returns = data.frame('close').pct_change()\n"
             "    return returns.corr().round(2)\n\n"
             f"{_CODE_NOTE} A registered signal's values are read with `data.signal(\"sig-0001\")`, the id "
-            "written out in the code.\n\n"
+            "written out in the code, and a series that list_universe offers with `data.ref(\"NAME\")`.\n\n"
             f"The reply holds `table` with `columns`, `index` and `rows`: at most {MAX_CELLS} cells, each a number, "
             f"true or false, null, or text of at most {MAX_TEXT} characters. Data rows never come back, so "
             "summarise inside the function. Each call counts 1 trial, and so does a call whose code fails "
@@ -152,7 +152,8 @@ TOOL_SPECS: dict[str, dict] = {
             "each series comes back; no values.\n\n"
             "Either send `series`, a list of stored series to plot, such as "
             '[{"symbol": "AAA"}, {"symbol": "BBB", "field": "volume"}] (the field is "close" unless you say '
-            f"otherwise; at most {MAX_SERIES} series), or send `code`, the text of a Python function `chart(data)` "
+            f"otherwise, and {{\"ref\": \"NAME\"}} plots a series that list_universe offers; at most {MAX_SERIES} "
+            "in all), or send `code`, the text of a Python function `chart(data)` "
             f"that returns up to {MAX_SERIES} named Series as a dict or a DataFrame. For example:\n\n"
             "def chart(data):\n"
             "    spread = np.log(data.series('AAA') / data.series('BBB'))\n"
@@ -167,8 +168,9 @@ TOOL_SPECS: dict[str, dict] = {
             "series": {"type": "array", "minItems": 1, "maxItems": MAX_SERIES,
                        "description": "Stored series to plot. Give this or `code`, not both.",
                        "items": _object({"symbol": {"type": "string"},
-                                         "field": {"type": "string", "description": 'Defaults to "close".'}},
-                                        ("symbol",))},
+                                         "field": {"type": "string", "description": 'Defaults to "close".'},
+                                         "ref": {"type": "string", "description": "A series from list_universe, "
+                                                 "instead of a symbol."}})},
             "code": {"type": "string", "description": "Text of a Python function chart(data). Give this or `series`, not both."},
             "rebase": {"type": "boolean"},
             "log": {"type": "boolean"},
