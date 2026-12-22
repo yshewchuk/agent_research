@@ -1,0 +1,25 @@
+# Record of template config defaults that changed over time.
+#
+# When a template default changes, an instance holding the old default cannot be
+# told apart from an owner who chose that value. `research upgrade-instance` flags
+# any instance setting equal to a recorded `old` value and leaves it alone on
+# `--apply` unless the owner passes `--take-new-defaults`.
+#
+# Each entry records:
+#   file:    config file name inside <instance>/config/ (e.g. evaluation.yaml)
+#   setting: dotted setting path inside that file (e.g. evidence.threshold)
+#   old:     previous template default value
+#   new:     new template default value
+#   commit:  commit in the repository history that changed the default (optional)
+#   why:     short explanation of why the default changed
+
+changes:
+  - file: evaluation.yaml
+    setting: evidence.threshold
+    old: 0.70
+    new: 0.20
+    commit: ce27523
+    why: >-
+      Gate 4 became a fixed screen (screen.min_t: 2.0) and holdout runs are
+      capped per family of strategies sharing a signal (holdout.max_tests_per_family: 3),
+      so the evidence check became a low floor (0.20 instead of 0.70).
