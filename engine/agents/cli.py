@@ -83,10 +83,11 @@ def add_parsers(sub, add_instance) -> None:
                         "compare (default: templates)")
     b.add_argument("--runs", type=int, default=3, metavar="N", help="finder runs for each set-up on each market (default 3)")
     b.add_argument("--seed", type=int, default=0, help="the seed both markets are made from (default 0)")
-    b.add_argument("--assignment", metavar="FILE", help="the finders' assignment (default: finder_open.md)")
+    b.add_argument("--assignment", metavar="FILE", help="the finders' assignment, unless the set-up's bench.yaml names one (default: finder_open.md)")
     b.add_argument("--variants", metavar="LIST", help="method paragraphs to use, one per run in turn, e.g. a,b,c")
-    b.add_argument("--model", metavar="M", help="model for every agent (default: the set-up's config/budgets.yaml)")
-    b.add_argument("--max-turns", type=int, metavar="N")
+    b.add_argument("--model", metavar="M", help="model for every agent of a set-up whose bench.yaml names none "
+                                               "(default: the set-up's config/budgets.yaml)")
+    b.add_argument("--max-turns", type=int, metavar="N", help="turns for every agent, unless the set-up's bench.yaml says")
     b.add_argument("--parallel", type=int, metavar="K", help="agents at once within a trial (default: config/agents.yaml)")
     b.add_argument("--evaluator", action="store_true",
                    help="also review the evaluator's control set under each set-up (builds it first: several minutes)")

@@ -46,6 +46,7 @@ by side. The strategy developer is not benched: docs/bench.md says what that wou
 from __future__ import annotations
 
 import io
+import itertools
 import json
 import math
 import os
@@ -83,9 +84,12 @@ SETUP_CONFIG = ("budgets", "agents", "runner")     # settings files a set-up may
 TEMPLATES = "templates"
 DAYS_PER_PARTITION = 250
 FAINT = 0.15          # an absent signal this close to a planted effect's series is noted as a faint form of it
-SPREAD_RULE = ("A difference is called larger than the spread when it is more than twice its standard error, which "
-               "comes from how much the runs of each set-up differ among themselves. With few runs that is a rough "
-               "guide: only a large difference can show.")
+CHANCE = 0.10         # a difference that dealing the runs at random reaches no more often than this is called larger
+DEALS = 20_000        # ways of dealing the runs into two groups that are tried: all of them when there are no more
+SPREAD_RULE = ("It is called larger than the spread when dealing the same runs into two groups at random gives a "
+               "difference as large in at most one deal of ten. With three runs a side that takes every run of one "
+               "set-up above every run of the other; with two a side nothing can qualify. Each line is judged on its "
+               "own, so of many lines a few can qualify by luck.")
 
 
 # ---------- the markets ----------
@@ -286,7 +290,7 @@ def finder_cell(manifest: dict, planted: list[str]) -> dict:
                 row["found"][effect] = int(bool(mine))
                 row["confirmed"][effect] = int(any(e.get("confirmation") == "confirmed" for e in mine))
             faint = [e for e in of["absent"] if (e.get("closest_fit") or {}).get("group") == "planted"
-                     and abs(e["closest_fit"]["rank_correlation"]) >= FAINT]
+                     and e["closest_fit"].get("sign_follows") and abs(e["closest_fit"]["rank_correlation"]) >= FAINT]
             row.update(registered=len(signals), duplicates=len(card["signals"]) - len(signals),
                        built_in=len(of["built_in"]), absent=len(of["absent"]), unscored=len(of["unscored"]),
                        absent_confirmed=sum(e.get("confirmation") == "confirmed" for e in of["absent"]),
@@ -333,20 +337,30 @@ def measure_keys(planted: list[str]) -> list[tuple[str, str, str]]:
 
 def compare(a: list, b: list) -> dict:
     """Two set-ups' values of one measure, one per run: the difference of the means (second
-    minus first), its standard error from the spread between runs, and what to call it."""
+    minus first) and whether it is larger than the spread between runs. `chance` is the share of
+    the ways of dealing all the runs into two groups of these sizes that give a difference at
+    least as large. It assumes nothing about how the values are distributed, so it serves counts,
+    yes-or-no measures and costs alike, and runs that happen to be identical claim nothing extra."""
     a = [float(v) for v in a if isinstance(v, (int, float)) and not isinstance(v, bool)]
     b = [float(v) for v in b if isinstance(v, (int, float)) and not isinstance(v, bool)]
     if not a or not b:
-        return {"difference": None, "standard_error": None, "verdict": "nothing to compare"}
+        return {"difference": None, "chance": None, "verdict": "nothing to compare"}
     difference = sum(b) / len(b) - sum(a) / len(a)
-    if len(a) < 2 or len(b) < 2:
-        return {"difference": difference, "standard_error": None, "verdict": "too few runs to say"}
-    error = math.sqrt(float(np.var(a, ddof=1)) / len(a) + float(np.var(b, ddof=1)) / len(b))
-    if difference == 0:
-        verdict = "no difference"
+    if abs(difference) < 1e-12:
+        return {"difference": 0.0, "chance": 1.0, "verdict": "no difference"}
+    values, deals = np.array(a + b), math.comb(len(a) + len(b), len(a))
+    if (2 if len(a) == len(b) else 1) / deals > CHANCE + 1e-9:       # even the clearest split would not qualify
+        return {"difference": difference, "chance": None, "verdict": "too few runs to say"}
+    if deals <= DEALS:
+        first = [list(chosen) for chosen in itertools.combinations(range(len(values)), len(a))]
     else:
-        verdict = "larger than the spread" if abs(difference) > 2 * error else "within the spread"
-    return {"difference": difference, "standard_error": error, "verdict": verdict}
+        rng = np.random.default_rng(0)
+        first = [list(range(len(a)))] + [rng.permutation(len(values))[:len(a)] for _ in range(DEALS - 1)]
+    sums = np.array([values[chosen].sum() for chosen in first])
+    dealt = (values.sum() - sums) / len(b) - sums / len(a)
+    chance = float(np.mean(np.abs(dealt) >= abs(difference) - 1e-9))
+    return {"difference": difference, "chance": chance,
+            "verdict": "larger than the spread" if chance <= CHANCE + 1e-9 else "within the spread"}
 
 
 def evaluator_cell(manifest: dict) -> dict:
@@ -400,11 +414,6 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int = 3, seed: int 
     started = now_utc()
     try:
         markets = build_markets(out, seed, bars, held_back, samples=samples, say=say)
-        if evaluator and control is None:
-            from .controls import build_control
-            say("building the evaluator's control set; its gates take several minutes")
-            build_control(out / "control", seed, say=lambda text: None)
-            control = Instance(out / "control")
         sources: dict[str, dict[str, Instance]] = {}
         brought: dict[str, list[str]] = {}
         for s in setups:
@@ -418,11 +427,18 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int = 3, seed: int 
                 resolve_assignment(source, s.assignment or assignment or "finder_open.md")
                 for v in s.variants or variants or ():
                     instance_text(source, "assignments", f"finder_method_{v}.md")
-            if evaluator:
+                if evaluator:
+                    model_for(source, "evaluator", s.model or model)
+        if evaluator:
+            from .controls import build_control
+            if control is None:
+                say("building the evaluator's control set; its gates take several minutes")
+                build_control(out / "control", seed, say=lambda text: None)
+                control = Instance(out / "control")
+            for s in setups:
                 source = make_trial_instance(control, out / "setups" / s.name / "evaluator", control)
                 apply_setup(source, s)
                 sources[s.name]["evaluator"] = source
-                model_for(source, "evaluator", s.model or model)
     except (AgentError, ConfigError):
         shutil.rmtree(out, ignore_errors=True)       # nothing has run yet: leave nothing half-made behind
         raise
@@ -444,32 +460,36 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int = 3, seed: int 
                            "planted": m["planted"], "plain_search": m["plain"]} for name, m in markets.items()},
         "cells": {s.name: {} for s in setups}, "comparison": None, "evaluator": None,
     }
-    for s in setups:
-        for name, market in markets.items():
-            say(f"{s.name} on the market '{name}': {runs} finder run(s)")
-            trial = out / "trials" / s.name / name
-            manifest = run_trial(sources[s.name][name], trial, STORE, s.assignment or assignment, "finder",
-                                 list(s.variants or variants or ()) or None, runs, market["answers"], parallel,
-                                 s.model or model, s.max_turns or max_turns, keep=keep,
-                                 say=lambda text, where=f"{s.name}/{name}": say(f"{where}: {text}"))
-            cell = finder_cell(manifest, planted if name == "planted" else [])
-            cell["report"] = str(trial / "report.txt")
-            card["cells"][s.name][name] = cell
-    if len(setups) == 2:
-        first, second = (card["cells"][s.name] for s in setups)
-        card["comparison"] = {
-            name: {key: compare(first[name]["values"][key], second[name]["values"][key])
-                   for key, _, _ in measure_keys(planted if name == "planted" else [])} for name in markets}
-    if evaluator:
-        from .controls import ANSWERS
-        card["evaluator"] = {"control": str(control.path), "setups": {}}
+    try:
         for s in setups:
-            say(f"{s.name} on the evaluator's control set")
-            manifest = run_trial(sources[s.name]["evaluator"], out / "trials" / s.name / "evaluator", STORE,
-                                 role="evaluator", answers_file=control.secrets_dir / ANSWERS, parallel=parallel,
-                                 model=s.model or model, max_turns=s.max_turns or max_turns, keep=keep,
-                                 each_strategy=True, say=lambda text, where=f"{s.name}/evaluator": say(f"{where}: {text}"))
-            card["evaluator"]["setups"][s.name] = evaluator_cell(manifest)
+            for name, market in markets.items():
+                say(f"{s.name} on the market '{name}': {runs} finder run(s)")
+                trial = out / "trials" / s.name / name
+                manifest = run_trial(sources[s.name][name], trial, STORE, s.assignment or assignment, "finder",
+                                     list(s.variants or variants or ()) or None, runs, market["answers"], parallel,
+                                     s.model or model, s.max_turns or max_turns, keep=keep,
+                                     say=lambda text, where=f"{s.name}/{name}": say(f"{where}: {text}"))
+                cell = finder_cell(manifest, planted if name == "planted" else [])
+                cell["report"] = str(trial / "report.txt")
+                card["cells"][s.name][name] = cell
+        if len(setups) == 2:
+            first, second = (card["cells"][s.name] for s in setups)
+            card["comparison"] = {
+                name: {key: compare(first[name]["values"][key], second[name]["values"][key])
+                       for key, _, _ in measure_keys(planted if name == "planted" else [])} for name in markets}
+        if evaluator:
+            from .controls import ANSWERS
+            card["evaluator"] = {"control": str(control.path), "setups": {}}
+            for s in setups:
+                say(f"{s.name} on the evaluator's control set")
+                manifest = run_trial(sources[s.name]["evaluator"], out / "trials" / s.name / "evaluator", STORE,
+                                     role="evaluator", answers_file=control.secrets_dir / ANSWERS, parallel=parallel,
+                                     model=s.model or model, max_turns=s.max_turns or max_turns, keep=keep,
+                                     each_strategy=True, say=lambda text, where=f"{s.name}/evaluator": say(f"{where}: {text}"))
+                card["evaluator"]["setups"][s.name] = evaluator_cell(manifest)
+    finally:
+        for f in (out / "setups").glob("*/*/.env"):      # it may hold a set-up's API key, which nothing needs any more
+            f.unlink()
     card["bench"]["finished"] = now_utc()
     _private(out / SCORECARD_JSON, (json.dumps(card, indent=2, ensure_ascii=False) + "\n").encode())
     _private(out / SCORECARD_TEXT, format_bench(card).encode())
@@ -599,7 +619,7 @@ EVALUATOR_LINES = (("finding_correct", "correct findings"), ("verdict_correct", 
 def _evaluator_lines(evaluator: dict, names: list[str]) -> list[str]:
     cells = [evaluator["setups"][n] for n in names]
     count = (cells[0]["summary"] or {}).get("strategies", 0)
-    rows = [[f"Evaluator's control set ({count} submissions, one evaluator each)", *names]]
+    rows = [[f"Evaluator's control set ({count} submission(s), one evaluator each)", *names]]
     for key, label in EVALUATOR_LINES:
         row = [label]
         for c in cells:

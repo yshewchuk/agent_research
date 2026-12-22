@@ -116,6 +116,7 @@ evaluator runs, backtests and evaluation on five-minute bars are not built yet. 
 | `research trace --evaluation EV_ID [--number PATH]` or `research trace --strategy STRATEGY_ID` | Check the links in the ledger and write the page under `reports/traces/`. A strategy uses its latest evaluation if it has one. |
 | `research agent control --role evaluator --out DIR [--seed S]` | Build 19 synthetic submissions and private answers without starting an agent. |
 | `research agent trial [--role R] --store S --out DIR [--seed-ledger DIR] [--runs N] [--variants a,b,c] [--each-strategy] [--allow-holdout] [--answers FILE] [--parallel K] [--no-keep]` | Give each agent its own throwaway instance and write a combined report. |
+| `research agent bench --out DIR [--setup [NAME=]DIR] [--setup [NAME=]DIR] [--runs N] [--seed S] [--model M] [--evaluator]` | Try one or two set-ups of texts and settings on made-up markets and score them ([docs/bench.md](docs/bench.md)). |
 | `research agent score RUN... --answers FILE --out DIR` | Compare what ended runs registered with the relationships known to be in a store. |
 | `research tool-server --run RUN --instance DIR` | Offer one run's tools over MCP on stdin and stdout. Started by the launcher; `--instance` is always given. |
 
@@ -301,6 +302,10 @@ An evaluator trial defaults to a copy of the source ledger and one open assignme
 
 The throwaway instances are kept by default and their paths are printed. With `--no-keep` each ledger's files are copied to `<out>/runs/<label>/ledger-copy/` and the instances are deleted. A throwaway instance shares the source's lake: delete its directory when you are done, and never run `purge-data` on it (the command refuses).
 
+### The bench: trying a change to an agent
+
+`research agent bench` runs finders under one or two set-ups (role texts, assignments, settings) on a made-up market with planted effects and on one with none, sorts what they registered without a person reading it, and says which differences are larger than the spread between runs. Use it before a changed text or setting reaches a real instance. [docs/bench.md](docs/bench.md) explains how to run it, what it costs and what it cannot show.
+
 ### Scoring
 
 For a store where the right answers are known, `agent score` compares what ended runs registered with those answers.
@@ -309,7 +314,7 @@ For a store where the right answers are known, `agent score` compares what ended
 uv run research agent score RUN [INSTANCE_DIR:RUN ...] --answers FILE --out DIR
 ```
 
-- **The answers file** is YAML, kept in the instance and never committed: for a disguised store it gives the disguise away. `templates/config/known_answers.example.yaml` shows the format. It names the store, and either lists known relationships in the store's own symbols or says `expect_nothing: true`. Two kinds of relationship exist: `pair` (two symbols whose stretched ratio predicts their relative return) and `volatility_persistence` (a symbol whose recent volatility predicts its later volatility).
+- **The answers file** is YAML, kept in the instance and never committed: for a disguised store it gives the disguise away. `templates/config/known_answers.example.yaml` shows the format. It names the store, and either lists known relationships in the store's own symbols or says `expect_nothing: true`. Two kinds of relationship are written by hand: `pair` (two symbols whose stretched ratio predicts their relative return) and `volatility_persistence` (a symbol whose recent volatility predicts its later volatility). A third, `hidden_series`, is written by the bench.
 - **How a signal is judged.** Its stored code is run again by the runner on the same store with the same cap, and its values are compared by rank correlation with reference series built by trusted code: for a pair, the negative z-score of the log ratio over several windows, in both orders; for volatility persistence, trailing realised volatility over several windows. A signal matches a relationship when its outcome fits (the relative return of exactly that pair, or the later volatility of that symbol) and the largest absolute correlation reaches `match_threshold` (default 0.5). Everything else is listed as "not on the list", which does not mean wrong: read it.
 - **A store where nothing should be found.** A run passes only if it registered nothing. The scorecard also says whether `report_nothing_found` was called.
 - **Output:** `scorecard.json` and `scorecard.txt` in `--out`, which must be outside the repository and outside every instance's ledger, cache and lake. Scoring writes nothing to a ledger.
