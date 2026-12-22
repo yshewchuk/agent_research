@@ -1,0 +1,165 @@
+"""The five-minute track: its blocks of history, its schedule of bars, and the tables a job gets.
+
+A run names the track as its store, `intraday` (`research run start --store intraday`). It reads
+the real curated zone's five-minute bars (`bars_5m`, regular session only) with the funds'
+splits and dividends, for the instance's own funds. The store is the key every ledger rule
+already compares on, so a signal registered on five-minute bars is compared, shown and reused
+only within this track, and its card says `"store": "intraday"`.
+
+Blocks (config/data.yaml, under `intraday`; each optional, the template's value by default):
+
+    discovery_start      2017-01-01   finders see five-minute bars from here ...
+    signal_test_start    2021-01-01   ... up to the day before this: their cap
+    strategy_test_start  2023-01-01   the signal-test block ends the day before this
+
+A finder's working copy holds the discovery block and nothing else: bars are cut physically at
+both ends when it is built. When a finder registers a signal, the engine measures it once on the
+signal-test block (engine/tools/signals.py, measure_unseen), from a second copy that ends the day
+before `strategy_test_start`; nothing of the strategy-test block is ever copied for a finder.
+
+The schedule. A five-minute market has one row per scheduled regular slot of every exchange
+session (XNYS, from engine/sessions.py, early closes included) from the first session that has a
+bar to the last. A slot in which a fund did not trade stays empty (NaN); nothing is filled in.
+Keys are bar ends in minutes since 1970-01-01 on New York's wall clock, which increase through
+every regular session whatever the time of year; an event's key is the start of its known day,
+so it takes effect on the first bar observed that day or after. The schedule is built here, in
+trusted code, and handed to the child with the bars: no calendar package runs in the sandbox.
+"""
+from __future__ import annotations
+
+from datetime import date, timedelta
+
+import numpy as np
+import pandas as pd
+
+from .config import ConfigError, Instance
+from .runner import BAR_COLUMNS, JobData, RunnerError
+from .sessions import EXCHANGE_TZ, schedule
+
+TRACK = "intraday"
+DATASETS = ("bars_5m", "splits", "dividends")
+BAR_MINUTES = 5
+MINUTES_PER_DAY = 1440
+EPOCH = date(1970, 1, 1)
+BLOCK_DEFAULTS = {
+    "discovery_start": date(2017, 1, 1),
+    "signal_test_start": date(2021, 1, 1),
+    "strategy_test_start": date(2023, 1, 1),
+}
+BARS_NOTE = ("Five-minute bars of the regular session (09:30 to 16:00 New York time, 13:00 on early closes), "
+             "prices as traded with splits and dividends applied as on daily bars. Each bar is labelled by its end: "
+             "the value at 10:05 is the 10:00-10:05 bar, known from 10:05. Every scheduled slot is a row; a slot in "
+             "which a fund did not trade holds NaN, and no price is filled in. The last bar's close is the last trade "
+             "before the closing auction, not the official close.")
+
+
+def blocks(inst: Instance) -> dict:
+    """The track's block dates from config/data.yaml (`intraday`), each defaulting to the
+    template's, checked: discovery_start < signal_test_start < strategy_test_start. Returns the
+    three dates and, derived from them, `finder_cap` (the last day a finder sees) and
+    `signal_test_end` (the last day measured at registration)."""
+    section = inst.data_settings.get("intraday") or {}
+    if not isinstance(section, dict):
+        raise ConfigError("config/data.yaml: intraday must hold settings as `name: value` lines")
+    out = {}
+    for name, default in BLOCK_DEFAULTS.items():
+        value = section.get(name)
+        if value is None:
+            out[name] = default
+            continue
+        try:
+            out[name] = value if isinstance(value, date) else date.fromisoformat(str(value))
+        except ValueError:
+            raise ConfigError(f"config/data.yaml: intraday.{name} must be a date (YYYY-MM-DD), not {value!r}") from None
+    if not out["discovery_start"] < out["signal_test_start"] < out["strategy_test_start"]:
+        raise ConfigError("config/data.yaml: the intraday blocks must be in order: discovery_start before "
+                          "signal_test_start before strategy_test_start")
+    out["finder_cap"] = out["signal_test_start"] - timedelta(days=1)
+    out["signal_test_end"] = out["strategy_test_start"] - timedelta(days=1)
+    return out
+
+
+def blocks_text(b: dict) -> dict:
+    """The blocks as a run records them and list_universe shows them."""
+    return {"discovery": [b["discovery_start"].isoformat(), b["finder_cap"].isoformat()],
+            "signal_test": [b["signal_test_start"].isoformat(), b["signal_test_end"].isoformat()],
+            "strategy_test_start": b["strategy_test_start"].isoformat()}
+
+
+def day_minutes(d: date) -> int:
+    """The key of the start of day `d`: minutes since 1970-01-01."""
+    return (d - EPOCH).days * MINUTES_PER_DAY
+
+
+def session_schedule(first: date, last: date) -> dict[str, np.ndarray]:
+    """Every scheduled regular bar of every exchange session from `first` to `last`, in order:
+    {"key": bar end in minutes, "session": the session's day (days since 1970-01-01),
+    "since_open": 1 .. n, "to_close": n - 1 .. 0}."""
+    parts = {"key": [], "session": [], "since_open": [], "to_close": []}
+    for year in range(first.year, last.year + 1):
+        for day, (opens, closes) in sorted(schedule(year).items()):
+            if not first <= day <= last:
+                continue
+            n = (closes - opens) // BAR_MINUTES
+            ends = day_minutes(day) + opens + BAR_MINUTES * np.arange(1, n + 1, dtype=np.int64)
+            parts["key"].append(ends)
+            parts["session"].append(np.full(n, (day - EPOCH).days, dtype=np.int64))
+            parts["since_open"].append(np.arange(1, n + 1, dtype=np.int64))
+            parts["to_close"].append(np.arange(n - 1, -1, -1, dtype=np.int64))
+    if not parts["key"]:
+        return {k: np.empty(0, dtype=np.int64) for k in parts}
+    return {k: np.concatenate(v) for k, v in parts.items()}
+
+
+def _end_keys(bar_end: pd.Series) -> np.ndarray:
+    ends = pd.to_datetime(bar_end)
+    if ends.dt.tz is None:
+        raise RunnerError("five-minute bars must carry time-zone-aware bar ends")
+    local = ends.dt.tz_convert(EXCHANGE_TZ).dt.tz_localize(None)
+    return local.to_numpy().astype("datetime64[m]").astype(np.int64)
+
+
+def _day_keys(values) -> np.ndarray:
+    days = pd.to_datetime(pd.Series(values)).to_numpy().astype("datetime64[D]").astype(np.int64)
+    return days * MINUTES_PER_DAY
+
+
+def job_data(bars: pd.DataFrame, splits: pd.DataFrame | None, dividends: pd.DataFrame | None,
+             store_kind: str = "real", through: date | None = None) -> JobData:
+    """The tables of a five-minute run in the form jobs are given: bars keyed by their end, events
+    by the start of their day, and the schedule from the first session with a bar to the last
+    session on or before `through` (by default the last session with a bar). A run passes its cap,
+    so that its schedule ends at the block's end even when no fund traded in its last session, and
+    a longer copy through a later day begins with exactly the same bars."""
+    if bars is None or len(bars) == 0:
+        raise RunnerError("the working copy holds no five-minute bars")
+    if "regular_session" in bars:
+        bars = bars[bars["regular_session"].fillna(False).astype(bool)]
+    if len(bars) == 0:
+        raise RunnerError("the working copy holds no regular-session five-minute bars")
+    keys = _end_keys(bars["bar_end"])
+    days = pd.to_datetime(bars["date"].agg(["min", "max"]))
+    clock = session_schedule(days.iloc[0].date(), through or days.iloc[1].date())
+    names = pd.Categorical(bars["ticker"].astype(str))
+    symbols = [str(c) for c in names.categories]           # sorted
+    code = {s: i for i, s in enumerate(symbols)}
+
+    def numbers(frame, name):
+        return np.asarray(frame[name].astype("float64").to_numpy(), dtype=np.float64)
+
+    b = {"ticker": np.asarray(names.codes, dtype=np.int32), "date": keys}
+    b.update({c: numbers(bars, c) for c in BAR_COLUMNS})
+
+    def events(frame, columns):
+        if frame is None or len(frame) == 0:
+            return {"ticker": np.empty(0, np.int32), "known_date": np.empty(0, np.int64),
+                    **{c: np.empty(0, np.float64) for c in columns}}
+        et = frame["ticker"].astype(object).to_numpy()
+        keep = np.array([t in code for t in et], dtype=bool)
+        out = {"ticker": np.array([code[t] for t in et[keep]], dtype=np.int32),
+               "known_date": _day_keys(frame["known_date"])[keep]}
+        out.update({c: numbers(frame, c)[keep] for c in columns})
+        return out
+
+    return JobData(symbols, True, store_kind, b, events(splits, ("split_from", "split_to")),
+                   events(dividends, ("cash_amount",)), clock=clock)

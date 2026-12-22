@@ -49,7 +49,7 @@ from mcp.server.stdio import stdio_server
 from .. import __version__
 from ..config import Instance
 from ..ledger import Ledger
-from ..outcomes import OUTCOME_KINDS
+from ..outcomes import OUTCOME_KINDS, WINDOWS
 from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
 from ..tools import MAX_FREE_FORM, call_tool
 from ..tools.common import json_safe, submitted_code
@@ -190,8 +190,9 @@ TOOL_SPECS: dict[str, dict] = {
             "    return ta.zscore(data.series('AAA'), 20)\n\n"
             f"{_CODE_NOTE}\n\n"
             'Send `outcome` as well, such as {"kind": "forward_return", "symbol": "AAA", "horizon": 5}; a '
-            "forward_relative_return also needs `symbol_b`. The kinds and the horizons allowed are in "
-            "list_universe's outcome menu. `note` is optional: a line for the record about why you tried this.\n\n"
+            "forward_relative_return also needs `symbol_b`. On five-minute bars the outcome also names a "
+            '`window`, such as {"kind": "forward_return", "symbol": "AAA", "window": "to_close"}. The kinds, '
+            "windows and horizons allowed are in list_universe's outcome menu. `note` is optional: a line for the record about why you tried this.\n\n"
             "The function may instead return a pair: the Series and a dict of named numbers of your own, which "
             f"comes back as `free_form`. Each of those numbers counts as one more trial, and there may be at most "
             f"{MAX_FREE_FORM}.\n\n"
@@ -220,7 +221,9 @@ TOOL_SPECS: dict[str, dict] = {
                 "symbol": {"type": "string"},
                 "symbol_b": {"type": "string", "description": "Only for forward_relative_return: the second symbol."},
                 "horizon": {"type": "integer", "minimum": 1, "description": "In bars."},
-            }, ("kind", "symbol", "horizon")),
+                "window": {"type": "string", "enum": list(WINDOWS),
+                           "description": "Five-minute bars only: bars (with horizon), to_close or overnight."},
+            }, ("kind", "symbol")),
             "note": _text("Optional line for the record.", 500),
         }, ("code", "outcome")),
     },

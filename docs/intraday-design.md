@@ -1,8 +1,43 @@
 # Five-minute bars for trades held from minutes to a day
 
-**Proposal for the owner.** The download, monthly files and quality report are built.
-Everything from the working copy onwards is a proposal. The daily tools, simulator,
-gates and role instructions still work as before.
+**Proposal for the owner.** The download, monthly files and quality report are built
+(slice 1), and so are the finder's tools on five-minute bars (slice 2, see "Built in
+slice 2" below). Strategies, backtests and evaluation on five-minute bars are still a
+proposal. The daily tools, simulator, gates and role instructions work as before.
+
+## Built in slice 2: finder tools
+
+The owner's decisions (2026-12-22) replace parts of this proposal: any five-minute
+boundary may be used, positions may be held overnight, and the blocks are 2017-2020,
+2021-2022 and 2023 on. What was built, and where it differs from the text below:
+
+- **The track is a store.** `research run start --role finder --store intraday`
+  (`engine/intraday.py`). Every ledger rule already compares on the store, so cards say
+  `"store": "intraday"` and are compared, listed and reused only within the track. The
+  blocks are `intraday.discovery_start`, `signal_test_start` and `strategy_test_start` in
+  `config/data.yaml`, each optional. The finder's cap is a date, the day before
+  `signal_test_start`; the bars are cut physically at both ends of the discovery block.
+  Developer and evaluator runs are refused on this track until slice 3.
+- **The grid** is every scheduled regular slot of every XNYS session in the run's span;
+  a missing bar is NaN. Keys are bar ends in New York wall-clock minutes, and the schedule
+  travels with the job (no calendar package in the child). The daily view is unchanged;
+  on five-minute bars `data.days` is the bar-end index and `data.clock()` gives the bar
+  start, session date, `bars_since_open` and `bars_to_close`. There is no mixed-frequency
+  view yet: no daily bars, `asof_daily`, `session_open` or `prior_close` helpers.
+- **Outcomes** follow the table in "Predictions and measurements" with these changes: a
+  `bars` window crosses into the next session instead of being dropped (overnight holding
+  is allowed); there is no "next session" window; horizons run to 78 bars. Ends at the
+  close use the last five-minute close, not the official close (see
+  `docs/measurements.md`).
+- **No predeclared decision slot.** Measurements pool every bar where the signal is
+  finite; a finder who wants one time of day returns NaN elsewhere. The time-of-day
+  baseline (same slot, previous 20 sessions) carries the opening-volume kind of effect.
+- **Measurements** resample whole sessions, count independent windows from sessions and
+  report stability by calendar year, as proposed. The look-ahead cut-offs are the daily
+  ones over bars, half moved inside a session and half to a session's close, so that
+  reading later in the day and reading the next session are both caught.
+- **Confirmation** uses the signal-test block in place of `finder_unseen_bars`, by the
+  existing rule.
 
 Give a finder the path prices took through the day. Give a strategy one or two
 prearranged chances to act on it. A person places each order. Both the RRSP and

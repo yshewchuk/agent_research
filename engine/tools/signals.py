@@ -9,7 +9,7 @@ from ..confirmation import confirmation
 from ..ledger import AlreadyRegistered, LedgerError
 from ..lookahead import equal_bands, registration_bands, run_lookahead_test, same_values, test_bands
 from ..measure import measure_signal, spearman
-from ..outcomes import BASELINE_NAMES, baseline_values, outcome_values, parse_outcome
+from ..outcomes import baseline_name, baseline_values, outcome_values, parse_outcome, session_spans
 from ..runner import RunnerError
 from ..runs import RunContext, UnseenUnavailable
 from .common import MAX_FREE_FORM, Inputs, Rejected, Reply, json_safe, no_later, static_check
@@ -118,6 +118,19 @@ def values_of(ctx: RunContext, ids: list[str]) -> dict[str, np.ndarray]:
     return {sid: known[sid] for sid in ids}
 
 
+def measure_on(ctx: RunContext, market, values: np.ndarray, spec, registered: list[dict] | None = None,
+               start: int = 0) -> dict:
+    """The standard measurements of `values` against the outcome `spec` on `market`, over bars
+    `start` onwards; on five-minute bars with whole sessions as the unit (engine/measure.py)."""
+    sessions = end_sessions = None
+    if market.clock is not None:
+        sessions, end_sessions = (a[start:] for a in session_spans(market, spec))
+    return measure_signal(values[start:], outcome_values(market, spec)[start:], baseline_values(market, spec)[start:],
+                          market.labels()[start:], market.calendar, spec.horizon, registered,
+                          seed=ctx.settings["bootstrap_seed"], samples=ctx.settings["bootstrap_samples"],
+                          sessions=sessions, end_sessions=end_sessions)
+
+
 # ---------- test_signal ----------
 
 def test_signal(ctx: RunContext, args: dict) -> Reply:
@@ -132,7 +145,7 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
     """
     inp = Inputs(args, "code", "outcome", "note")
     note = inp.text("note", 500, required=False)
-    spec = inp.take(parse_outcome, args.get("outcome"), ctx.market.symbols, ctx.settings["max_horizon"])
+    spec = inp.take(parse_outcome, args.get("outcome"), ctx.market.symbols, ctx.settings["max_horizon"], ctx.interval)
     outcome = spec.as_dict() if spec else None
     code = inp.code("signal")
     inp.check(outcome=outcome)
@@ -155,15 +168,15 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
     registered, failed = registered_values(ctx)
     for r in registered:
         r["same_outcome"] = r["outcome_key"] == spec.key()
-    m = measure_signal(test.full.arrays["signal"], outcome_values(market, spec), baseline_values(market, spec),
-                       market.labels(), market.calendar, spec.horizon, registered,
-                       seed=ctx.settings["bootstrap_seed"], samples=ctx.settings["bootstrap_samples"])
+    m = measure_on(ctx, market, test.full.arrays["signal"], spec, registered)
     m["registered"]["could_not_recompute"] = failed
     counted = 1 + len(free_form)
     record["free_form"] = free_form
-    return Reply(result={"outcome": outcome, "baseline": BASELINE_NAMES[spec.kind], "bars": len(market),
-                         "measurements": m, "free_form": free_form, "trials_counted": counted},
-                 trials=counted, outcome=outcome, measurements=m, record=record)
+    result = {"outcome": outcome, "baseline": baseline_name(spec), "bars": len(market),
+              "measurements": m, "free_form": free_form, "trials_counted": counted}
+    if market.clock is not None:
+        result["bars_are"] = "five-minute bars of the regular session; the 78 bars of a session count as one session"
+    return Reply(result=result, trials=counted, outcome=outcome, measurements=m, record=record)
 
 
 # ---------- the stretch a finder never sees ----------
@@ -181,6 +194,13 @@ def unseen_note(bars: int) -> str:
     return (f"The engine measures every signal registered in this run on the {bars} bars after the last bar this run "
             "can see, and records the result on the signal card for the strategy developer. The result is not "
             "shown to you, here or in search_ledger.")
+
+
+def unseen_note_intraday(first: str, last: str) -> str:
+    """The same on five-minute bars, where the held-back stretch is the signal-test block."""
+    return (f"The engine measures every signal registered in this run once on the signal-test block, the five-minute "
+            f"bars from {first} to {last}, and records the result on the signal card for the strategy developer. The "
+            "result is not shown to you, here or in search_ledger.")
 
 
 def measure_unseen(ctx: RunContext, code: str, outcome: dict, values: np.ndarray) -> tuple[dict, dict]:
@@ -232,18 +252,19 @@ def measure_unseen(ctx: RunContext, code: str, outcome: dict, values: np.ndarray
             "read_later_data": {"where": "the held-back bars", "bars_differing": test.bars_differing,
                                 "screen": screen}})
     try:
-        spec = parse_outcome(outcome, market.symbols, ctx.settings["max_horizon"])
-        labels = market.labels()[n:]
-        m = measure_signal(longer[n:], outcome_values(market, spec)[n:], baseline_values(market, spec)[n:],
-                           labels, market.calendar, spec.horizon, seed=ctx.settings["bootstrap_seed"],
-                           samples=ctx.settings["bootstrap_samples"])
+        spec = parse_outcome(outcome, market.symbols, ctx.settings["max_horizon"], ctx.interval)
+        m = measure_on(ctx, market, longer, spec, start=n)
     except Exception as e:  # noqa: BLE001
         return unavailable("the measurements could not be computed on the later bars", error=type(e).__name__)
     # the new signal is not compared with registered ones there: that would mean recomputing each
     # of them on the longer history, and it says nothing about whether this one holds up
     m.pop("registered", None)
-    block = {"first_day": labels[0], "last_day": labels[-1], "bars": len(labels), "measurements": json_safe(m)}
-    return block, {"bars": len(labels), "measured": True, "screen": screen}
+    if market.clock is not None:       # the block's sessions, as dates a cap can be compared with
+        first_day, last_day = market.session_label(n), market.session_label(len(market) - 1)
+    else:
+        first_day, last_day = market.label(n), market.label(len(market) - 1)
+    block = {"first_day": first_day, "last_day": last_day, "bars": len(market) - n, "measurements": json_safe(m)}
+    return block, {"bars": len(market) - n, "measured": True, "screen": screen}
 
 
 # ---------- register_signal ----------
@@ -368,6 +389,10 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
               "outcome": trial["outcome"], "measurements": trial["measurements"]}
     if unseen is not None:
         # the fact and the length of the stretch, never what was measured there (nor whether it could be)
-        bars = ctx.settings["finder_unseen_bars"]
-        result["unseen"] = {"bars": bars, "note": unseen_note(bars)}
+        if ctx.interval == "5m":
+            first, last = (ctx.record.get("blocks") or {}).get("signal_test") or [None, ctx.unseen_through]
+            result["unseen"] = {"from": first, "through": last, "note": unseen_note_intraday(first, last)}
+        else:
+            bars = ctx.settings["finder_unseen_bars"]
+            result["unseen"] = {"bars": bars, "note": unseen_note(bars)}
     return Reply(result=result, code=code, outcome=trial["outcome"], signal_id=card["signal_id"], record=record)

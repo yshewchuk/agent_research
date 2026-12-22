@@ -70,7 +70,11 @@ def build_working_copy(
     store: str = "curated",
     datasets: tuple[str, ...] = DEFAULT_DATASETS,
     tickers: list[str] | None = None,
+    start: date | None = None,
 ) -> WorkingCopy:
+    """`start`, if given, also leaves out bars (rows of a dataset with a `date` column) of trade
+    dates before it: the five-minute track's discovery block begins there. Splits and dividends
+    are kept from the beginning; an event before a fund's first bar moves nothing."""
     root = STORE_ROOTS[store]
     index, index_sha256 = load_index_document(storage, root)
     cache.check()
@@ -83,10 +87,16 @@ def build_working_copy(
             for e in sorted((e for e in index["files"] if e["dataset"] == ds), key=lambda e: e["partition"]):
                 if _starts_after(e["date_min"], cap):
                     continue
+                if start is not None and ds.startswith("bars") and isinstance(e.get("date_max"), str) \
+                        and e["date_max"] < start.isoformat():
+                    continue
                 cache.check(int(e["bytes"]) * 4)
                 table = pq.read_table(pa.BufferReader(storage.get(e["key"])))
                 mask = pc.less_equal(table["known_date"], _cap_scalar(cap, table.schema.field("known_date").type))
                 table = table.filter(mask)
+                if start is not None and "date" in table.column_names:
+                    first = pa.scalar(start, type=table.schema.field("date").type)
+                    table = table.filter(pc.greater_equal(table["date"], first))
                 if tickers is not None:
                     table = table.filter(pc.is_in(table["ticker"], pa.array(tickers, pa.string())))
                 if table.num_rows == 0:
@@ -97,7 +107,8 @@ def build_working_copy(
                 wc.rows[ds] += table.num_rows
                 cache.check()
         (path / "_workingcopy.json").write_text(json.dumps(
-            {"cap": cap.isoformat() if isinstance(cap, date) else cap, "store": store, "rows": wc.rows}))
+            {"cap": cap.isoformat() if isinstance(cap, date) else cap, "store": store, "rows": wc.rows,
+             **({"start": start.isoformat()} if start is not None else {})}))
     except BaseException:
         Cache.remove(path)
         raise

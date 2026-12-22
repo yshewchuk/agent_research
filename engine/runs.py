@@ -20,6 +20,12 @@ by that many bars of the store's own calendar, so its working copy and every fin
 there; the record keeps the store's cap as `unseen_through`. When the finder registers a signal,
 the engine measures it on the bars in between (engine/tools/signals.py), which the finder never
 sees. A developer run always sees through the store's cap.
+
+The five-minute track is started as the store `intraday` (engine/intraday.py). Its blocks are
+dates, not a count of bars: a finder run's cap is the day before `signal_test_start`, its bars
+begin at `discovery_start`, and `unseen_through` is the day before `strategy_test_start`, whatever
+`finder_unseen_bars` says. Only finder runs exist on this track so far; strategies on five-minute
+bars come later.
 """
 from __future__ import annotations
 
@@ -40,7 +46,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import yaml
 
-from . import __version__, measure
+from . import __version__, intraday, measure
 from .cache import Cache
 from .config import ConfigError, Instance
 from .curated import schema_for
@@ -227,7 +233,7 @@ def measured_with(inst: Instance) -> dict:
 def store_cap(inst: Instance, storage: Storage, store: str) -> tuple[date | int, list[int] | None]:
     """The cap for a store, and the store's own range of day numbers when its days are numbers."""
     if store not in STORE_ROOTS:
-        raise RunError(f"store must be one of: {', '.join(STORE_ROOTS)}")
+        raise RunError(f"store must be one of: {', '.join((*STORE_ROOTS, intraday.TRACK))}")
     if store == "curated":
         raw = inst.data_settings.get("cap_date")
         if not raw:
@@ -323,10 +329,58 @@ def new_run_id() -> str:
     return f"run-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}"
 
 
+def _read_assignment(assignment_file) -> dict | None:
+    if assignment_file is None:
+        return None
+    f = Path(assignment_file)
+    try:
+        if not f.is_file() or f.stat().st_size > MAX_ASSIGNMENT_BYTES:
+            raise RunError(f"assignment file {f} is missing or larger than {MAX_ASSIGNMENT_BYTES} bytes")
+        text = f.read_text(encoding="utf-8")
+    except OSError as e:
+        raise RunError(f"cannot read the assignment file {f}: {e.strerror or e}") from None
+    except UnicodeDecodeError:
+        raise RunError(f"cannot read the assignment file {f}: it is not UTF-8 text") from None
+    return {"file": f.name, "sha256": hashlib.sha256(text.encode()).hexdigest(), "text": text}
+
+
+def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file) -> dict:
+    """A finder run on five-minute bars: the discovery block, physically cut at both ends."""
+    if role != "finder":
+        raise RunError("the five-minute track has finder runs only so far: strategies, backtests and evaluation on "
+                       "five-minute bars are not built yet")
+    b = intraday.blocks(inst)
+    frozen = measured_with(inst)
+    assignment = _read_assignment(assignment_file)
+    wc = build_working_copy(storage, Cache(inst), b["finder_cap"], "curated", intraday.DATASETS, inst.all_tickers,
+                            start=b["discovery_start"])
+    try:
+        if wc.rows.get("bars_5m", 0) == 0:
+            raise RunError("the curated zone holds no five-minute bars in the discovery block "
+                           f"({b['discovery_start']} to {b['finder_cap']})")
+        frozen["store_index_sha256"] = wc.index_sha256
+        record = {
+            "id": new_run_id(), "role": role, "store": intraday.TRACK, "store_kind": "real", "interval": "5m",
+            "cap": b["finder_cap"].isoformat(), "unseen_through": b["signal_test_end"].isoformat(),
+            "blocks": intraday.blocks_text(b), "day_range": None, "status": "open", "started": now_utc(),
+            "ended": None, "assignment": assignment, "assignment_closed": None, "working_copy": wc.path.name,
+            "rows": wc.rows, "engine_version": __version__, "measured_with": frozen,
+        }
+        Ledger(inst.ledger_dir).write_run(record, f"run {record['id']}: started ({role}, {intraday.TRACK})")
+    except BaseException:
+        Cache.remove(wc.path)
+        raise
+    return record
+
+
 def start_run(inst: Instance, storage: Storage, role: str, store: str, assignment_file: str | Path | None = None,
               *, strategy_id: str | None = None) -> dict:
     if role not in ROLES:
         raise RunError(f"role must be one of: {', '.join(ROLES)}")
+    if store == intraday.TRACK:
+        if strategy_id is not None:
+            raise RunError("a strategy assignment is only for the evaluator")
+        return _start_intraday(inst, storage, role, assignment_file)
     cap, day_range = store_cap(inst, storage, store)
     frozen = measured_with(inst)             # checks config/research.yaml before anything is built
     held = frozen["settings"]["finder_unseen_bars"] if role == "finder" else 0
@@ -336,18 +390,7 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
     if role in ("developer", "evaluator"):
         from .simconfig import simulator_settings
         frozen["simulator"] = simulator_settings(inst)      # the account a developer's strategies are run in
-    assignment = None
-    if assignment_file is not None:
-        f = Path(assignment_file)
-        try:
-            if not f.is_file() or f.stat().st_size > MAX_ASSIGNMENT_BYTES:
-                raise RunError(f"assignment file {f} is missing or larger than {MAX_ASSIGNMENT_BYTES} bytes")
-            text = f.read_text(encoding="utf-8")
-        except OSError as e:
-            raise RunError(f"cannot read the assignment file {f}: {e.strerror or e}") from None
-        except UnicodeDecodeError:
-            raise RunError(f"cannot read the assignment file {f}: it is not UTF-8 text") from None
-        assignment = {"file": f.name, "sha256": hashlib.sha256(text.encode()).hexdigest(), "text": text}
+    assignment = _read_assignment(assignment_file)
     ledger = Ledger(inst.ledger_dir)
     if strategy_id is not None and role != "evaluator":
         raise RunError("a strategy assignment is only for the evaluator")
@@ -465,6 +508,7 @@ class RunContext:
         self.cap = record["cap"]                      # 'YYYY-MM-DD' or a day number
         self.unseen_through = record.get("unseen_through")   # a finder's held-back bars end here; or None
         self.day_range = tuple(record["day_range"]) if record.get("day_range") else None
+        self.interval: str = record.get("interval") or "1d"     # "5m" on the five-minute track
         self.settings = _run_settings(inst, record)
         self.runner = Runner(RunnerConfig.from_instance(inst))
         self.submitted = SubmittedRunner(self)        # for code submitted in this call
@@ -495,8 +539,12 @@ class RunContext:
     def data(self) -> JobData:
         """The run's capped tables, in the form jobs are given."""
         if self._data is None:
-            self._data = JobData.from_frames(self._table("bars_daily"), self._table("splits"),
-                                             self._table("dividends"), self.store_kind)
+            if self.interval == "5m":
+                self._data = intraday.job_data(self._table("bars_5m"), self._table("splits"),
+                                               self._table("dividends"), self.store_kind, parse_cap(self.cap))
+            else:
+                self._data = JobData.from_frames(self._table("bars_daily"), self._table("splits"),
+                                                 self._table("dividends"), self.store_kind)
         return self._data
 
     @property
@@ -524,6 +572,8 @@ class RunContext:
         UnseenUnavailable with a plain reason."""
         if self.unseen_through is None:
             raise UnseenUnavailable("this run holds no bars back")
+        if self.interval == "5m":
+            return _intraday_unseen(self)
         path = self.workdir / UNSEEN_DIR
         if not path.is_dir():
             # the real store's universe as the run was started with it: its own funds
@@ -557,6 +607,58 @@ class RunContext:
             raise UnseenUnavailable(f"the store does not hold the {held} bars after this run's cap that were counted "
                                     "when the run started")
         return data
+
+
+def _intraday_unseen(self: RunContext) -> JobData:
+    """unseen_data on the five-minute track: the discovery block and the signal-test block, from
+    a second copy built the same way through `unseen_through`. Its schedule must begin with this
+    run's own bars, and every later bar must lie after this run's cap and no later than
+    `unseen_through`: the strategy-test block is never copied."""
+    path = self.workdir / UNSEEN_DIR
+    blocks = self.record.get("blocks") or {}
+    try:
+        start = date.fromisoformat(blocks["discovery"][0])
+    except (KeyError, TypeError, IndexError, ValueError):
+        raise UnseenUnavailable("the run record does not say where its discovery block begins") from None
+    if not path.is_dir():
+        try:
+            wc = build_working_copy(open_storage(self.inst), Cache(self.inst), parse_cap(self.unseen_through),
+                                    "curated", intraday.DATASETS, list(self.market.symbols), start=start)
+        except Exception:  # noqa: BLE001 - the reason is recorded in plain words, without paths
+            raise UnseenUnavailable("the store's data after this run's cap could not be read") from None
+        try:
+            if wc.index_sha256 != (self.record.get("measured_with") or {}).get("store_index_sha256"):
+                raise UnseenUnavailable("the store has been rebuilt since this run started")
+            os.replace(wc.path, path)
+        except OSError:
+            if not path.is_dir():
+                raise UnseenUnavailable("the longer history could not be kept beside the run's data") from None
+        finally:
+            Cache.remove(wc.path)
+    tables = {}
+    for ds in intraday.DATASETS:
+        files = sorted((path / ds).glob("*.parquet"))
+        table = (pd.concat([pq.read_table(f).to_pandas() for f in files], ignore_index=True) if files
+                 else schema_for(ds).empty_table().to_pandas())
+        tables[ds] = table[table["ticker"].isin(self.market.symbols)].reset_index(drop=True)
+    through = parse_cap(self.unseen_through)
+    data = intraday.job_data(tables["bars_5m"], tables["splits"], tables["dividends"], self.store_kind, through)
+    longer, n = data.market(), len(self.market)
+    if longer.symbols != self.market.symbols or not np.array_equal(longer.keys[:n], self.market.keys):
+        raise UnseenUnavailable("the longer history does not consist of this run's own bars followed by later ones")
+    cap_end = intraday.day_minutes(parse_cap(self.cap) + timedelta(days=1))
+    through_end = intraday.day_minutes(through + timedelta(days=1))
+    if len(longer) == n or not cap_end <= longer.keys[n] or not longer.keys[-1] <= through_end:
+        raise UnseenUnavailable("the store holds no bars of the signal-test block, or holds bars outside it")
+    # the whole block or nothing, as on daily bars: its first and its last session must each hold a bar
+    sessions = longer.clock["session"][n:]
+    traded = np.zeros(len(sessions), dtype=bool)
+    for symbol in longer.symbols:
+        traded |= np.isfinite(longer.column(symbol, "close")[n:])
+    if not (traded[sessions == sessions[0]].any() and traded[sessions == sessions[-1]].any()):
+        raise UnseenUnavailable("the store's five-minute bars do not cover the whole signal-test block")
+    return data
+
 
 
 def open_run(inst: Instance, run_id: str) -> RunContext:

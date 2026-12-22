@@ -39,6 +39,22 @@ registered signals     rank correlation of the new signal with each registered s
                        outcome after removing every registered signal that targets the same
                        outcome
 coverage               first usable bar, and counts of missing (NaN) and non-finite signal values
+
+On five-minute bars (`sessions` given: each bar's session, and `end_sessions`: the session of the
+last bar its outcome reads) the 78 bars of a session move together, so whole sessions are the
+unit wherever independence matters:
+
+independent obs.       an upper bound: the number of outcome windows that share no session,
+                       taken greedily in time order (the first usable bar, then the first usable
+                       bar in a session after the last session of its window, and so on). Never
+                       counted from bars
+90% range              the block bootstrap above, over the usable SESSIONS in time order, with
+                       L = max(10, the longest outcome span in sessions) sessions; each drawn
+                       session brings all of its usable bars. The resampled correlation re-ranks
+                       the drawn bars (a session drawn twice counts twice) exactly as above.
+                       Not given with fewer than 2 L usable sessions
+stability              by calendar year, for years with at least 10 usable sessions
+everything else        as above, over bars
 """
 from __future__ import annotations
 
@@ -109,6 +125,80 @@ def bootstrap_range(x: np.ndarray, y: np.ndarray, block: int, seed: int = BOOTST
     return [float(lo), float(hi)]
 
 
+class _Ranker:
+    """The average ranks of one fixed series under any multiset of its elements, given as a count
+    per element: what `rank` gives on the resampled series, without sorting again."""
+
+    def __init__(self, x: np.ndarray):
+        order = np.argsort(x, kind="mergesort")
+        xs = x[order]
+        new_group = np.concatenate(([True], xs[1:] != xs[:-1]))
+        self.group = np.empty(len(x), dtype=np.int64)
+        self.group[order] = np.cumsum(new_group) - 1
+        self.groups = int(new_group.sum())
+
+    def ranks(self, weights: np.ndarray) -> np.ndarray:
+        size = np.bincount(self.group, weights=weights, minlength=self.groups)
+        before = np.cumsum(size) - size
+        return (before + (size + 1.0) / 2.0)[self.group]
+
+
+def _weighted_pearson(a: np.ndarray, b: np.ndarray, w: np.ndarray) -> float | None:
+    # plain sums, not matrix products: a product goes to the BLAS library, whose threads
+    # contend badly with other work on the machine for so small a sum
+    total = w.sum()
+    if total < MIN_PAIRS:
+        return None
+    da, db = a - (w * a).sum() / total, b - (w * b).sum() / total
+    wa, wb = w * da, w * db
+    denom = math.sqrt(float((wa * da).sum()) * float((wb * db).sum()))
+    if denom == 0.0 or not math.isfinite(denom):
+        return None
+    return float(max(-1.0, min(1.0, float((wa * db).sum()) / denom)))
+
+
+def session_bootstrap_range(x: np.ndarray, y: np.ndarray, sessions: np.ndarray, block: int,
+                            seed: int = BOOTSTRAP_SEED, samples: int = BOOTSTRAP_SAMPLES) -> list[float] | None:
+    """5th and 95th percentile of the rank correlation under a moving-block bootstrap of whole
+    sessions. `sessions` gives each observation's session, in time order. The S distinct sessions
+    are resampled as `bootstrap_range` resamples observations: ceil(S / L) block starts from
+    numpy's default_rng(seed).integers(0, S - L + 1), the first S sessions kept; every
+    observation of a drawn session comes along, once per draw. The correlation of the resample is
+    the Pearson correlation of its average ranks, computed from counts per observation."""
+    sessions = np.asarray(sessions)
+    if len(x) == 0 or samples < 1:
+        return None
+    position = np.concatenate(([0], np.cumsum(sessions[1:] != sessions[:-1])))   # 0 .. S-1, in order
+    count = int(position[-1]) + 1
+    if count < 2 * block:
+        return None
+    blocks = math.ceil(count / block)
+    starts = np.random.default_rng(seed).integers(0, count - block + 1, size=(samples, blocks))
+    offsets = np.arange(block)
+    rx, ry = _Ranker(x), _Ranker(y)
+    values = []
+    for row in starts:
+        drawn = (row[:, None] + offsets[None, :]).ravel()[:count]
+        w = np.bincount(drawn, minlength=count).astype(np.float64)[position]
+        r = _weighted_pearson(rx.ranks(w), ry.ranks(w), w)
+        if r is not None:
+            values.append(r)
+    if not values:
+        return None
+    lo, hi = np.quantile(np.array(values), [0.05, 0.95])
+    return [float(lo), float(hi)]
+
+
+def independent_windows(sessions: np.ndarray, end_sessions: np.ndarray) -> int:
+    """How many outcome windows share no session, taken greedily in time order: the first, then
+    the first whose session comes after the last session of the one before, and so on."""
+    count, i, n = 0, 0, len(sessions)
+    while i < n:
+        count += 1
+        i = int(np.searchsorted(sessions, end_sessions[i], side="right"))
+    return count
+
+
 def partial_spearman(x: np.ndarray, y: np.ndarray, controls: list[np.ndarray]) -> float | None:
     """Rank correlation of x and y after removing the controls: both are ranked, regressed on
     the controls' ranks (with a constant) by least squares, and the residuals correlated."""
@@ -144,13 +234,20 @@ def period_labels(labels: list, calendar: bool) -> tuple[list[str], str]:
 
 def measure_signal(signal: np.ndarray, outcome: np.ndarray, baseline: np.ndarray, labels: list, calendar: bool,
                    horizon: int, registered: list[dict] | None = None, seed: int = BOOTSTRAP_SEED,
-                   samples: int = BOOTSTRAP_SAMPLES) -> dict:
+                   samples: int = BOOTSTRAP_SAMPLES, sessions: np.ndarray | None = None,
+                   end_sessions: np.ndarray | None = None) -> dict:
     """All standard measurements.
 
     signal, outcome, baseline: one value per bar. labels: the bars' day labels ('YYYY-MM-DD' or
     numbers). registered: [{"signal_id", "title", "values", "same_outcome"}] for registered
     signals of the same store, their values recomputed on the same bars.
+
+    sessions, end_sessions (five-minute bars only): per bar, the ordinal of its session and of the
+    session of the last bar its outcome reads (see the module text).
     """
+    if sessions is not None:
+        return _measure_intraday(signal, outcome, baseline, labels, calendar, horizon, registered, seed, samples,
+                                 np.asarray(sessions, dtype=np.int64), np.asarray(end_sessions, dtype=np.int64))
     signal = np.asarray(signal, dtype=np.float64)
     outcome = np.asarray(outcome, dtype=np.float64)
     baseline = np.asarray(baseline, dtype=np.float64)
@@ -265,3 +362,44 @@ def measure_signal(signal: np.ndarray, outcome: np.ndarray, baseline: np.ndarray
             "outcome_missing": int((~np.isfinite(outcome)).sum()),
         },
     }
+
+
+def _measure_intraday(signal, outcome, baseline, labels, calendar, horizon, registered, seed, samples,
+                      sessions, end_sessions) -> dict:
+    """measure_signal on five-minute bars: the bar-level measurements as they are, and whole
+    sessions in place of bars for the range, the independent count and the stability periods."""
+    out = measure_signal(signal, outcome, baseline, labels, calendar, horizon or 1, registered, seed, 0)
+    signal = np.asarray(signal, dtype=np.float64)
+    outcome = np.asarray(outcome, dtype=np.float64)
+    baseline = np.asarray(baseline, dtype=np.float64)
+    usable = np.isfinite(signal) & np.isfinite(outcome)
+    spans = (end_sessions - sessions + 1)[usable]
+    block = max(MIN_BLOCK, int(spans.max()) if len(spans) else 1)
+    out["usable_sessions"] = len(np.unique(sessions[usable]))
+    out["independent_observations"] = independent_windows(sessions[usable], end_sessions[usable])
+    out["independent_observations_rule"] = ("an upper bound: outcome windows that share no session, counted in "
+                                            "time order")
+    out["rank_correlation_range_90"] = session_bootstrap_range(signal[usable], outcome[usable], sessions[usable],
+                                                               block, seed, samples)
+    out["bootstrap"] = {"samples": int(samples), "block_length": block, "block_unit": "sessions"}
+    common = usable & np.isfinite(baseline)
+    out["baseline"]["rank_correlation_range_90"] = session_bootstrap_range(
+        baseline[common], outcome[common], sessions[common], block, seed, samples)
+    out["baseline"]["usable_sessions"] = len(np.unique(sessions[common]))
+    rho = out["rank_correlation"]
+    periods, kind = period_labels(labels, calendar)
+    period_of = np.array(periods, dtype=object)
+    rows = []
+    for p in dict.fromkeys(periods):
+        inside = usable & (period_of == p)
+        k, days = int(inside.sum()), len(np.unique(sessions[inside]))
+        rows.append({"period": p, "usable_bars": k, "usable_sessions": days,
+                     "rank_correlation": spearman(signal[inside], outcome[inside]) if days >= MIN_PERIOD_BARS
+                     else None})
+    measured = [r for r in rows if r["rank_correlation"] is not None]
+    out["stability"] = {
+        "period": kind, "periods": rows, "periods_measured": len(measured),
+        "minimum_sessions": MIN_PERIOD_BARS,
+        "periods_same_sign": sum(1 for r in measured if _sign(rho) != 0 and _sign(r["rank_correlation"]) == _sign(rho)),
+    }
+    return out
