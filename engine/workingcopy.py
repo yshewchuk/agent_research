@@ -124,10 +124,11 @@ def working_copy(
     datasets: tuple[str, ...] = DEFAULT_DATASETS,
     tickers: list[str] | None = None,
     keep: bool = False,
+    start: date | None = None,
 ) -> Iterator[WorkingCopy]:
     """Context manager: the folder under cache/ exists inside the block and is deleted after,
     even on error (unless keep=True, for inspection)."""
-    wc = build_working_copy(storage, Cache(inst), parse_cap(cap), store, datasets, tickers)
+    wc = build_working_copy(storage, Cache(inst), parse_cap(cap), store, datasets, tickers, start=start)
     try:
         yield wc
     finally:

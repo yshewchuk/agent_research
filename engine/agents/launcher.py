@@ -55,7 +55,7 @@ from ..config import Instance
 from ..ledger import Ledger, LedgerError, now_utc
 from ..runs import ROLES, end_run, start_run
 from ..storage import open_storage
-from . import SERVER_NAME, AgentError, agent_tool_names
+from . import SERVER_NAME, AgentError, agent_tool_names, text_prefix
 from .settings import (AgentsConfig, Budget, check_outside, instance_text, load_agents_config, load_budget,
                        model_for)
 
@@ -374,6 +374,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
     say = say or (lambda text: print(text, file=sys.stderr, flush=True))
     if role not in ROLES:
         raise AgentError(f"role must be one of: {', '.join(ROLES)}")
+    prefix = text_prefix(role, store)
     assignment_source, assignment_text = resolve_assignment(inst, assignment)
     assignment_text = fill_signal(inst, role, store, assignment_text, signal_id)
     budget, config = load_budget(inst), load_agents_config(inst)
@@ -386,7 +387,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
     if executable is None:
         raise AgentError(f"Claude Code was not found ({config.command!r}); install it and log in once, or set "
                          "command in config/agents.yaml")
-    role_source, role_text = instance_text(inst, "roles", f"{role}.md")
+    role_source, role_text = instance_text(inst, "roles", f"{prefix}.md")
     if strategy_id is not None:
         if role != "evaluator" or "{strategy_id}" not in assignment_text:
             raise AgentError("a named strategy needs an evaluator assignment containing {strategy_id}")
@@ -398,7 +399,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         raise AgentError(f"the assignment in {assignment_source.name} begins with '-', which Claude Code would read as "
                          "an option on its command line; begin it with a word")
     if variant:
-        method_source, method = instance_text(inst, "assignments", f"{role}_method_{variant}.md")
+        method_source, method = instance_text(inst, "assignments", f"{prefix}_method_{variant}.md")
         prompt = prompt + "\n" + method.strip() + "\n"
 
     private = Path(tempfile.mkdtemp(prefix="research-agent-"))

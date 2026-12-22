@@ -38,7 +38,7 @@ from engine.runs import UnseenUnavailable, open_run, start_run
 from engine.sessions import EXCHANGE_TZ
 from engine.storage import open_storage
 from engine.tools.signals import measure_on
-from tests.intraday_market import Fund, make_market, write_market
+from engine.intraday_market import Fund, make_market, write_market
 from tests.stores import set_config
 
 WED, FRI, MON = date(2019, 11, 27), date(2019, 11, 29), date(2019, 12, 2)

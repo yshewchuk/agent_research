@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import shlex
 
-from . import confirmation
+from . import confirmation, intraday
 from .config import ConfigError, Instance
 from .evaluation import EVALUATION_FILE, _config as _evaluation_config
 from .ledger import LedgerError, _check_id, _run_of_trial, read_ledger
@@ -199,6 +199,11 @@ def _run(page, inst, ledger, run):
         page.field(key.capitalize(), run.get(key))
     if run.get("unseen_through") is not None:
         page.field("unseen_through", run["unseen_through"])
+    if run.get("store") == intraday.TRACK:
+        blocks = run["blocks"]
+        page.field("Discovery", " to ".join(blocks["discovery"]))
+        page.field("Signal test", " to ".join(blocks["signal_test"]))
+        page.field("Strategy test starts", blocks["strategy_test_start"])
     assignment = run.get("assignment") or {}
     page.field("Assignment", assignment.get("file"))
     page.block(assignment.get("text"))
@@ -507,6 +512,9 @@ def _release_setting(page, inst):
 
 def _next(page, inst, run, ids, held=None):
     page.section("What comes next")
+    if run["store"] == intraday.TRACK:
+        page.line("Only finders can run on five-minute bars. Backtests and evaluation come later.")
+        return
     if held:
         page.line("Not offered to a developer, because a strategy may read confirmed signals only: "
                   + ", ".join(f"`{sid}` ({_status_text(found)})" for sid, found in held.items()) + ".\n")
@@ -541,7 +549,9 @@ def handoff(inst: Instance, run_id: str | None, role: str | None) -> int:
             _store_confirmations(page, run["store"], [c for c in ledger.signals() if c.get("store") == run["store"]])
             _run(page, inst, ledger, run)
             ids = _finder(page, ledger, rid, cards, reports)
-            ids, held = _usable(inst, ledger, ids, run["store"])
+            held = {}
+            if run["store"] != intraday.TRACK:
+                ids, held = _usable(inst, ledger, ids, run["store"])
         elif run["role"] == "developer":
             specs = [s for s in ledger.strategies() if s.get("run") == rid]
             declines = [d for d in ledger.declines() if d.get("run") == rid]

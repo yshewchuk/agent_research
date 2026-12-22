@@ -11,7 +11,11 @@ Nothing here is reachable by an agent except the tool server's replies.
 """
 from __future__ import annotations
 
+from ..intraday import TRACK
 from ..tools import ROLE_TOOLS
+from ..workingcopy import STORE_ROOTS
+
+STORES = sorted((*STORE_ROOTS, TRACK))
 
 SERVER_NAME = "research"           # the MCP server's name, so tools reach the agent as mcp__research__<tool>
 
@@ -20,6 +24,15 @@ SERVER_NAME = "research"           # the MCP server's name, so tools reach the a
 
 class AgentError(Exception):
     """An agent run could not be set up, or ended in a way the caller must act on."""
+
+
+def text_prefix(role: str, store: str) -> str:
+    """Select a role's texts before either command creates a run or a trial copy."""
+    if store == TRACK:
+        if role != "finder":
+            raise AgentError("The five-minute track supports finder runs only. Backtests and evaluation come later.")
+        return "finder_intraday"
+    return role
 
 
 def agent_tool_names(role: str) -> list[str]:
