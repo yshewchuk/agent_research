@@ -482,8 +482,9 @@ def _evaluator(page, run, results):
         page.field("Verdict", ev.get("verdict"))
         page.field("Failure category", ev.get("failure_category"))
         if "measured_from" in ev:
+            missing = "price" if "funds_have_prices" in (ev.get("failure") or {}).get("checks", []) else "value"
             page.field("Measured from", _measured_from(ev["measured_from"]) or "no bar: "
-                       + ", ".join(ev.get("without_value") or []) + " never has a value on the development bars")
+                       + ", ".join(ev.get("without_value") or []) + f" never has a {missing} on the development bars")
             held = (ev.get("holdout") or {}).get("measured_from")
             if held:
                 page.field("Holdout measured from", f"{held['day']} (bar {held['bar']})")

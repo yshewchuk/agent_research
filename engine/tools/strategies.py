@@ -323,11 +323,17 @@ def _grid(value, declared: dict) -> dict | None:
     return distinct
 
 
-def _too_short(market, start: int, train: int) -> str:
-    return (f"the strategy is measured from day {market.label(start)}, the first on which every signal it reads has a "
+def _too_short(market, p: Prepared, train: int) -> str:
+    """Why too few bars are left. A stand-in is suggested only when signals alone set the start: it
+    cannot bring forward the first price of a fund."""
+    start, late = p.start, p.measured["last_to_start"]
+    text = (f"the strategy is measured from day {market.label(start)}, the first on which every signal it reads has a "
             f"value and every fund it may hold has a price. That leaves {len(market) - start} bars, too few for a "
-            f"walk-forward test whose first training window is {train} bars. A stand-in for the signal that starts "
-            f"late can cover the earlier bars: {STAND_IN_EXAMPLE}, beside SIGNALS")
+            f"walk-forward test whose first training window is {train} bars. Last to start: {', '.join(late)}")
+    if set(late) <= set(p.ids):
+        text += (". A stand-in for a signal that starts late can cover the earlier bars: "
+                 f"{STAND_IN_EXAMPLE}, beside SIGNALS")
+    return text
 
 
 def _finite(v) -> bool:
@@ -370,7 +376,7 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
         raise Rejected("walk_forward", f"the run's data has {len(m)} bars, too few for a walk-forward test whose first "
                                        f"training window is {train} bars")
     if train >= len(m) - start:
-        raise Rejected("walk_forward", _too_short(m, start, train))
+        raise Rejected("walk_forward", _too_short(m, p, train))
     make_source, declared = _factory(ctx, code, inputs, p.signals, funds)
     options = dict(starting_cash=local["starting_cash"], max_orders_per_week=local["max_orders_per_week"])
     parallel = ctx.runner.config.parallel

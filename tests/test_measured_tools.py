@@ -234,4 +234,14 @@ def test_too_few_measured_bars_for_a_walk_forward_test_are_refused_before_any_co
     reply = tools.run_research_backtest(inst, run, {"code": strategy([TOO_LATE])})
     assert reply["status"] == "rejected" and reply["trials"] == 0
     assert reply["rejection"]["check"] == "walk_forward"
-    assert f"measured from day {FIRST + 250}" in reply["rejection"]["message"]
+    message = reply["rejection"]["message"]
+    assert f"measured from day {FIRST + 250}" in message and f"Last to start: {TOO_LATE}. A stand-in" in message
+    # when a fund's first price sets the day, no stand-in could help and none is suggested
+    set_config(inst, "research", walk_forward_train_bars=350)
+    late = start_run(inst, open_storage(inst), "developer", "disguised")["id"]
+    set_config(inst, "research", walk_forward_train_bars=200)
+    reply = tools.run_research_backtest(inst, late, {"code": strategy([ON_BBB], fund="BBB")})
+    end_run(inst, late)
+    assert reply["rejection"]["check"] == "walk_forward" and reply["trials"] == 0
+    assert "Last to start: CCC" in reply["rejection"]["message"]
+    assert "STAND_INS" not in reply["rejection"]["message"]

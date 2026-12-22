@@ -727,7 +727,7 @@ def _measured_lines(record: dict) -> list[str]:
             text += f" The developer's backtest was measured from {reported.get('day')} (bar {reported.get('bar')})."
         elif reported is None and found["bar"] > 0:
             text += (" The developer's backtest recorded no first measured day: it was made before the rule, from "
-                     "the first bar, so its figures cannot be reproduced here.")
+                     "the first bar, so its figures can differ from those here.")
         lines.append(text)
     held = (record.get("holdout") or {}).get("measured_from")
     if held:

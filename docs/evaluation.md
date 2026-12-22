@@ -156,9 +156,11 @@ fund it may hold has had a price.
 The day is recorded as `measured_from` (day, bar, measured bars, and in `last_to_start` the
 signals and funds that set it) in the backtest's reply, the submission's development record, the
 evaluation's record and text report, and the owner's handoff page. A strategy submitted before
-this rule whose measurement now starts later than bar 0 fails the audit's `reproduces_report`,
-because its backtest ran from the first bar; the text report says so. Submit it again from a new
-developer run.
+this rule whose measurement now starts later than bar 0 is measured from the later bar, and fails
+the audit's `reproduces_report` if that changes its figures, because its backtest ran from the
+first bar; the text report says so. To submit it again, backtest it in a new developer run with
+some change to its code (a comment is enough): identical code returns the strategy already
+frozen, with its old figures.
 
 ## What a strategy may build on
 
