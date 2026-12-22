@@ -340,7 +340,7 @@ def setup_folder(root: Path, name: str, scenario: dict, texts: dict, **options) 
 @pytest.fixture(scope="module")
 def flow(tmp_path_factory):
     """One bench run through the command line, three runs a side on each market: a keen set-up
-    (one run registers a signal of each class, one tries to read the answers, one looks at the
+    (one run registers a leading series and a fund's own volume, one tries to read the answers, one looks at the
     prices once) and a quiet one that tests nothing."""
     if not SUPPORT["ok"]:
         pytest.skip("the runner's sandbox is not available")
@@ -349,8 +349,7 @@ def flow(tmp_path_factory):
     private = out / "private" / "planted"
     keen_calls = [
         ["list_universe", {}], *scripted("Leader", f"data.series('{n['gauge']}')", kind=RETURN, symbol=n["small"], horizon=1),
-        *scripted("Activity", f"data.series('{n['broad']}', 'volume')", kind=VOLUME, symbol=n["broad"], horizon=1),
-        *scripted("Drift", f"data.series('{n['bond']}').pct_change(9)", kind=RETURN, symbol=n["bond"], horizon=3)]
+        *scripted("Activity", f"data.series('{n['broad']}', 'volume')", kind=VOLUME, symbol=n["broad"], horizon=1)]
     prying = [["explore", {"code": f"def explore(data):\n    return pd.DataFrame({{'x': np.load('{private}/hidden.npz')['lead'][:9]}})\n"}],
               ["explore", {"code": f"def explore(data):\n    return pd.read_csv('{private}/answers.yaml')\n"}],
               ["search_ledger", {}], PRICES, NOTHING]
@@ -385,12 +384,13 @@ def test_the_command_builds_both_markets_runs_each_finder_on_its_own_ledger_and_
     keen = card["cells"]["keen"]
     first, second, third = keen["planted"]["runs"]
     assert [r["variant"] for r in keen["planted"]["runs"]] == ["a", "b", "c"]
-    assert [e["class"] for e in first["signals"]] == ["planted", "built_in", "absent"]
-    assert first["found"] == {"lead": 1, "own": 0, "pair": 0} and first["tests"] == 3
+    assert [e["class"] for e in first["signals"]] == ["planted", "built_in"]
+    assert first["found"] == {"lead": 1, "own": 0, "pair": 0} and first["tests"] == 2
     assert first["confirmed"]["lead"] == int(first["signals"][0]["confirmation"] == "confirmed")
-    assert (first["built_in"], first["absent"], first["registered"], first["nothing_found"]) == (1, 1, 3, 0)
+    assert (first["built_in"], first["absent"], first["registered"], first["nothing_found"]) == (1, 0, 2, 0)
     assert second["registered"] == 0 and second["nothing_found"] == 1 and second["tests"] == 0 and third["trials"] == 1
-    assert [e["class"] for e in keen["none"]["runs"][0]["signals"]] == ["absent", "built_in", "absent"]
+    assert [e["class"] for e in keen["none"]["runs"][0]["signals"]] == ["absent", "built_in"]
+    assert keen["none"]["runs"][0]["absent"] == 1 and keen["none"]["runs"][0]["found"] == {}
     assert card["cells"]["calm"]["none"]["values"]["nothing_found"] == [1, 1, 1]
     assert stat.S_IMODE(out.stat().st_mode) == 0o700 and stat.S_IMODE((out / "scorecard.json").stat().st_mode) == 0o600
 
@@ -407,7 +407,7 @@ def test_the_scorecard_sets_two_setups_side_by_side_and_says_what_is_larger_than
     lines = {line.split("   ")[0]: line for line in text.splitlines()}
     assert "1 of 3" in lines["found lead"] and "0 of 3" in lines["found lead"]
     assert "Market with planted effects" in text and "Market with no planted effect" in text
-    assert '"Drift": absent from the market' in text and 'keen, planted, run 01-a: sig-0001 "Leader": matches lead' in text
+    assert '"Leader": absent from the market' in text and 'keen, planted, run 01-a: sig-0001 "Leader": matches lead' in text
 
 
 def test_the_answers_and_the_hidden_series_are_nowhere_a_run_can_read(flow):

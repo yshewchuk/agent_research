@@ -63,7 +63,11 @@ How often the plainest signal of each effect is confirmed, over the markets of s
 
 | effect | plain signal | mean rank correlation, finder's bars | held-back bars | confirmed | confirmed when not planted |
 |---|---|---|---|---|---|
-RATES
+| `lead` | the series' level, against the fund's next-bar return | 0.18 | 0.18 | 200 of 200 | 13 of 200 |
+| `pair` | minus the 20-bar z-score of the two funds' log ratio, against their relative return over 5 bars | 0.28 | 0.28 | 200 of 200 | 15 of 200 |
+| `own` | (lower shadow - upper shadow) / (high - low), against the fund's next-bar return | 0.12 | 0.12 | 195 of 200 | 12 of 200 |
+
+The last column is luck: with nothing behind it, about one signal in twenty is confirmed by chance.
 
 The scorecard states what each plain signal measures in the market you ran, so a seed in which
 one of them happens to fail can be told from finders that failed.
@@ -112,7 +116,8 @@ there is one column per set-up:
 - **found** and **confirmed**, by effect: in how many runs at least one signal of that effect was
   registered, and in how many one of them was confirmed.
 - **built-in structure** and **absent signals** registered: the total, then each run. **Absent
-  signals confirmed** passed the held-back bars by luck.
+  signals confirmed** passed the held-back bars: mostly luck, about one in twenty, or an effect seen
+  too faintly to be counted (above).
 - **runs that found nothing**: the run said so with `report_nothing_found` and registered nothing.
 
 Lines under each table name runs that did not start, finish or score. Runs that did not start are
