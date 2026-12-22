@@ -28,6 +28,9 @@ FIRST, DEVELOPMENT, HOLDOUT = 5000, 512, 512
 ANSWERS = "evaluator_answers.json"
 
 
+CONTROL_TESTS_PER_FAMILY = 100
+
+
 def _configure(inst):
     # The rule on the funds a strategy may hold is on, as in the template; no bars are held back
     # from the finder, so there is no confirmation and every registered signal can be used.
@@ -38,6 +41,9 @@ def _configure(inst):
         ("costs", dict(cash_rate_source=None, cash_rate_flat_annual=0.02)),
         ("research", dict(finder_unseen_bars=0, walk_forward_train_bars=256, walk_forward_test_bars=256,
                           walk_forward_gap=2, strategy_funds_from_signals=True)),
+        # Most controls share one signal, and each is judged on its own merits, so a family's limit
+        # on tests would turn later answers into "no tests left". The bar still rises with each test.
+        ("evaluation", dict(holdout={"max_tests_per_family": CONTROL_TESTS_PER_FAMILY})),
     ):
         _update(inst, name, **changes)
 

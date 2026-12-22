@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import math
 from collections.abc import Mapping
 from functools import lru_cache
 
@@ -12,6 +13,10 @@ from engine.instance import TEMPLATES
 
 # Keys of evaluation.yaml that the wiring (engine/evaluation.py) reads, not the gates.
 NOT_THRESHOLDS = ("holdout_last_day", "agent_may_release_holdout")
+# Settings that no longer exist. An instance made before they were retired still has them in its
+# evaluation.yaml; they are ignored, so it keeps starting. `trials` held the alpha of the trial
+# adjustment, which the screen replaced.
+RETIRED = ("trials",)
 
 
 @lru_cache(maxsize=1)
@@ -27,7 +32,8 @@ def default_settings() -> dict:
 
 
 def resolve_settings(overrides: Mapping | None = None) -> dict:
-    """The defaults with any overrides applied. An unknown key is an error, not a silent default."""
+    """The defaults with any overrides applied. An unknown key is an error, not a silent default;
+    a retired one (RETIRED) is ignored. A setting left out takes the template's value."""
     def merge(base, extra, path):
         for key, value in extra.items():
             if key not in base:
@@ -40,7 +46,7 @@ def resolve_settings(overrides: Mapping | None = None) -> dict:
                 base[key] = copy.deepcopy(value)
 
     settings = default_settings()
-    merge(settings, overrides or {}, "")
+    merge(settings, {k: v for k, v in (overrides or {}).items() if k not in RETIRED}, "")
     _check(settings)
     return settings
 
@@ -74,7 +80,9 @@ def _check(s: dict) -> None:
     for step in st["nearby_steps"]:
         fraction(step, "stress.nearby_steps", 0.0, 0.99)
     fraction(st["nearby_median_share"], "stress.nearby_median_share", 0.0, 10.0)
-    fraction(s["trials"]["alpha"], "trials.alpha", 1e-12, 0.5)
+    screen = s["screen"]["min_t"]
+    if isinstance(screen, bool) or not isinstance(screen, (int, float)) or not math.isfinite(screen):
+        raise ValueError("evaluation setting screen.min_t must be a number")
     ev = s["evidence"]
     fraction(ev["alpha_holdout"], "evidence.alpha_holdout", 1e-12, 0.5)
     fraction(ev["edge_share"], "evidence.edge_share")
@@ -82,3 +90,4 @@ def _check(s: dict) -> None:
     count(ev["min_position_changes"], "evidence.min_position_changes", 0)
     count(ev["samples"], "evidence.samples")
     count(ev["max_holdout_bars"], "evidence.max_holdout_bars", 2)
+    count(s["holdout"]["max_tests_per_family"], "holdout.max_tests_per_family")

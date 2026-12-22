@@ -37,11 +37,12 @@ def chain(calibration_instance):
     review = dict(run="evaluator", finding="clean", checksum=checksum, evidence=[
         dict(source="strategy", quote="# a line", start_lines=[2, 3], why="Appears twice"),
         dict(source=ids[0], quote=SIGNAL, start_lines=[1], why="The calculation")])
-    gate = dict(gate=4, name="trial_adjustment", checks=[dict(name="edge_t", numbers={"t": 1.23456789, "trials": 7})])
+    gate = dict(gate=4, name="screen", numbers={"trials": 7},
+                checks=[dict(name="edge_t", numbers={"t": 1.23456789, "level": 2.0})])
     ev = dict(strategy_id=spec["strategy_id"], checksum=checksum, store="disguised", seen_through=654,
               params={}, signals=ids, verdict="holdout_not_released", failure_category=None, review=review,
               subject={"trials": {"total": 7}}, report={"gates": [gate]}, holdout_released=False,
-              thresholds={"trials": {"alpha": 0.05}}, measured_with={
+              thresholds={"screen": {"min_t": 2.0}}, measured_with={
                   "engine_commit": "engine-revision", "store_index_sha256": "index-hash",
                   "settings": {"max_horizon": 12}, "simulator": {"benchmark_fund": "PrivateName",
                   "tradeable": ["PrivateName"], "costs": {"spread_bps_by_fund": {"PrivateName": 3}}}})
@@ -122,8 +123,8 @@ def test_number_and_every_link(chain, capsys):
     ledger.write_evaluation(dict(ev, verdict="passed", holdout_released=True, release=used))
     text = trace(inst, capsys, number=NUMBER)
     for part in ("evaluations/ev-0001.json", "passed", "engine-revision", ledger.first_commit_id("evaluations/ev-0001.json"),
-                 NUMBER, "1.23456789", "trial_adjustment", ev["checksum"], "disguised", "index-hash", "max_horizon",
-                 "alpha", "strategies/str-0001/spec.json", "developer.md", "signals/sig-0001/card.json", "finder.md",
+                 NUMBER, "1.23456789", "screen", ev["checksum"], "disguised", "index-hash", "max_horizon",
+                 "min_t", "strategies/str-0001/spec.json", "developer.md", "signals/sig-0001/card.json", "finder.md",
                  "150", "654", "unseen_through", "duplicate_of", "sig-0042", "developer-t0002", "explore", "error",
                  "finder-t0001", "evaluator.md", "clean", "strategy lines 2, 3", "sig-0001 lines 1–2", SIGNAL,
                  "str-0011", "Earlier holdout runs counted (1)", used["time"], "3 (developer) + 4 (sig-0001) = 7"):
@@ -135,20 +136,20 @@ def test_number_and_every_link(chain, capsys):
             assert trial["code_sha256"] in text
     error = trace(inst, capsys, number="nonexistent", status=2)
     assert NUMBER in error and "seen_through" in error and "PrivateName" not in error
-    assert "report.gates.trial_adjustment.checks.edge_t.numbers.t" in error
+    assert "report.gates.screen.checks.edge_t.numbers.t" in error
 
 
-@pytest.mark.parametrize("gate,check", [("trial_adjustment", "edge_t"), ("trial_adjustment", "0"), ("0", "edge_t")])
+@pytest.mark.parametrize("gate,check", [("screen", "edge_t"), ("screen", "0"), ("0", "edge_t")])
 def test_gate_and_check_names_can_replace_positions(chain, capsys, gate, check):
     inst, ledger, ev = chain
     ledger.write_evaluation(ev)
     path = f"report.gates.{gate}.checks.{check}.numbers.t"
     text = trace(inst, capsys, number=path)
     assert f"`{path}` = 1.23456789" in text
-    assert "**Gate**  trial_adjustment" in text
+    assert "**Gate**  screen" in text
 
 
-def test_code_review_rejection_has_no_engine_commit_or_trial_adjustment(chain, capsys):
+def test_code_review_rejection_has_no_engine_commit_or_screen(chain, capsys):
     inst, ledger, ev = chain
     review = dict(ev["review"], finding="reject", category="history")
     ledger.write_evaluation(dict(strategy_id="str-0001", verdict="rejected", checksum=ev["checksum"],
@@ -164,7 +165,7 @@ def test_broken_links_exit_one_and_do_not_repair_anything(chain, capsys, damage)
     if damage == "quote":
         ev["review"]["evidence"][0]["start_lines"] = [1, 3]
     elif damage == "gate":
-        ev["report"]["gates"][0]["checks"][0]["numbers"]["trials"] += 1
+        ev["report"]["gates"][0]["numbers"]["trials"] += 1
     elif damage == "subject":
         ev["subject"]["trials"]["total"] += 1
     elif damage == "release":

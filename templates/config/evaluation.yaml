@@ -32,14 +32,21 @@ stress:
   nearby_median_share: 0.5         # median neighbour edge, as a share of the base edge
   seed: 0
 
-trials:
-  alpha: 0.05                      # bar for the development edge: z(1 - alpha / trials)
+# Gate 4. No trial count enters it: the count is reported, and decides nothing.
+screen:
+  min_t: 2.0                       # the development edge's t-statistic must reach this; 2.0 when absent
 
 evidence:
-  alpha_holdout: 0.10              # holdout bar: z(1 - alpha_holdout / (prior holdout runs + 1))
+  alpha_holdout: 0.10              # holdout bar: z(1 - alpha_holdout / k), k = earlier tests in the family + 1
   edge_share: 0.5                  # share of the development edge assumed to carry into the holdout
-  threshold: 0.70                  # share of resampled holdouts that must clear the bar
+  threshold: 0.20                  # share of resampled holdouts that must clear the bar: a low floor
   min_position_changes: 30         # expected bars with a fill in the holdout
   samples: 2000
   max_holdout_bars: 12600          # longest holdout searched when reporting the length needed
   seed: 0
+
+holdout:
+  # Tests per family: strategies that share a signal. Once a family has used this many holdout
+  # runs, the holdout is not run for another member, and the verdict is insufficient evidence
+  # (no tests left). 3 when absent.
+  max_tests_per_family: 3

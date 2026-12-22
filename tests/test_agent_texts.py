@@ -45,8 +45,8 @@ def test_the_role_text_covers_what_a_finder_has_to_know():
     text = (TEMPLATES / "roles" / "finder.md").read_text()
     for name in agent_tool_names("finder"):
         assert f"`{name.split('__')[-1]}`" in text
-    for phrase in ("You work alone", "nobody will answer", "counted as a trial", "discount", "baseline",
-                   "sub-periods", "near-copy", "Finding nothing is a valid and useful result", "disguised",
+    for phrase in ("You work alone", "nobody will answer", "counted as a trial", "baseline",
+                   "propose what predicts what", "measures it once", "You are not told the result", "sub-periods", "near-copy", "Finding nothing is a valid and useful result", "disguised",
                    "final report", "looked familiar", "someone else's job"):
         assert phrase in text, phrase
     assignment = (TEMPLATES / "assignments" / "finder_open.md").read_text()
@@ -57,7 +57,9 @@ def test_the_role_text_covers_what_a_developer_has_to_know():
     text = (TEMPLATES / "roles" / "developer.md").read_text()
     for name in agent_tool_names("developer"):
         assert f"`{name.split('__')[-1]}`" in text
-    for phrase in ("You work alone", "nobody will answer", "counted as a trial", "discount", "fixed mix",
+    for phrase in ("You work alone", "nobody will answer", "counted as a trial", "fixed mix",
+                   "Build only on confirmed signals", "only the funds named", "hand it back as an idea",
+                   "bars you never see", "three tests",
                    "invested, on average, as much as the strategy", "long only", "whole shares", "orders per week",
                    "walk-forward", "moved a little either way", "Declining is a normal and useful result",
                    "disguised", "final report", "how many backtests", "looked familiar", "data.signal(\"sig-0001\")"):
@@ -75,7 +77,8 @@ def test_the_evaluator_text_covers_evidence_and_fixed_gates():
         assert f"`{name.split('__')[-1]}`" in text
     for phrase in ("You work alone", "nobody will answer", "frozen strategy", "fixed gates", "holdout",
                    "warm-up", "false rejection", "neighbouring values", "whole lines", "final report",
-                   "failure category", "disguised", "looked familiar"):
+                   "failure category", "disguised", "looked familiar", "screen its development result",
+                   "`unconfirmed_signal`", "`fund_outside_signals`", "`no_tests_left`"):
         assert phrase in text
     assert "{strategy_id}" in (TEMPLATES / "assignments" / "evaluator_one.md").read_text()
     assert "nothing_to_evaluate" in (TEMPLATES / "assignments" / "evaluator_open.md").read_text()
@@ -137,10 +140,15 @@ def test_bad_agent_settings_are_refused(tmp_path, name, values, message):
 
 def test_the_developer_is_told_what_the_outlook_means_and_what_to_do_with_it():
     text = (TEMPLATES / "roles" / "developer.md").read_text()
-    for phrase in ("ends with an outlook", "trial-adjusted bar", "evidence share", "Do not submit it",
-                   "insufficient evidence", "followed on paper", "does not replace the walk-forward test",
-                   "checks the strategy's parameters, not the signal", "clears the trial-adjusted bar in the outlook"):
+    for phrase in ("ends with an outlook", "The screen is a fixed level", "no count of trials enters it",
+                   "evidence share", "Do not submit it", "insufficient evidence", "no test is spent",
+                   "followed on paper", "worth one of the family's tests", "does not replace the walk-forward test",
+                   "checks the strategy's parameters, not the signal", "passes the screen in the outlook"):
         assert phrase in text, phrase
+    for retired in ("trial-adjusted", "discount", "raises the bar"):
+        assert retired not in text and retired not in (TEMPLATES / "roles" / "finder.md").read_text(), retired
     description = TOOL_SPECS["run_research_backtest"]["description"]
-    for phrase in ("`outlook`", "`edge`", "`trial_adjustment`", "`evidence`", "`expected_result`", "counts no trial"):
+    for phrase in ("`outlook`", "`edge`", "`screen`", "`evidence`", "`family_tests`", "`expected_result`",
+                   "counts no trial"):
         assert phrase in description, phrase
+    assert "trial_adjustment" not in description

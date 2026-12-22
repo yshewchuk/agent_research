@@ -95,7 +95,9 @@ def inst(tmp_path_factory) -> Instance:
     f = inst.config_dir / "evaluation.yaml"
     settings = yaml.safe_load(f.read_text())
     settings["stress"].update(missed_order_seeds=5, resampling_samples=200)
-    settings["evidence"].update(samples=500)
+    # the share's threshold well above the template's 0.20, so that a 60-bar holdout falls short on
+    # the share and the search for the length that would be enough runs
+    settings["evidence"].update(samples=500, threshold=0.7)
     f.write_text(yaml.safe_dump(settings))
     runner = yaml.safe_load((inst.config_dir / "runner.yaml").read_text())
     runner["limits"].update(decision_seconds=5, simulation_seconds=120)
@@ -136,12 +138,13 @@ def assert_outlook_matches(outlook: dict, record: dict) -> None:
     assert edge["holding_period_bars"] == audit["holding_period_bars"] and edge["block_bars"] == audit["block_bars"]
     assert edge["fair_benchmark_weights"] == audit["average_weights"]
 
-    (t4,) = g["trial_adjustment"]["checks"]
-    ta = outlook["trial_adjustment"]
-    assert {k: ta[k] for k in ("t", "trials", "alpha", "bar")} == t4["numbers"]
-    assert ta["reaches_bar"] == t4["passed"] and ta["trials"] == record["subject"]["trials"]["total"]
-    assert ta["trials_this_run"] == record["subject"]["trials"]["run"]
-    assert ta["trials_behind_signals"] == record["subject"]["trials"]["signals"]
+    (t4,) = g["screen"]["checks"]
+    screen = outlook["screen"]
+    assert {"t": screen["t"], "level": screen["level"]} == t4["numbers"] and screen["passes"] == t4["passed"]
+    assert "trials" not in screen                                   # no trial count enters the screen
+    tests = outlook["family_tests"]
+    assert tests["used"] == record["subject"]["prior_holdout_runs"] and tests["limit"] == 3
+    assert tests["left"] == 3 - tests["used"] and tests["holdout_bar_next_test"] == outlook["evidence"]["holdout_bar"]
 
     shows, changes = (c["numbers"] for c in g["evidence"]["checks"])
     passed = [c["passed"] for c in g["evidence"]["checks"]]
@@ -191,14 +194,13 @@ def test_the_outlook_equals_what_the_evaluator_reports_for_the_strategy_submitte
     outlook = doc["result"]["outlook"]
     assert record["verdict"] == "holdout_not_released"
     assert_outlook_matches(outlook, record)
-    ta = outlook["trial_adjustment"]
-    assert ta["trials_this_run"] == doc["run_totals"]["trials"] == 1                  # this call
-    assert ta["trials"] == 1 + ta["trials_behind_signals"]["sig-0001"] and ta["trials_behind_signals"]["sig-0001"] >= 1
+    assert set(outlook) == {"note", "edge", "screen", "evidence", "family_tests", "expected_result"}
     assert outlook["evidence"]["holdout_bars"] == BARS - DEV and outlook["evidence"]["holdout_bars_needed"] is None
     text = outlook["expected_result"]["text"]
     assert text.startswith("Would go to the holdout: the edge's t-statistic of ")
     assert "account, audit and stress checks" in outlook["expected_result"]["assumes"]
-    assert "trial count at submission may be higher" in outlook["expected_result"]["assumes"]
+    assert "no other strategy sharing a signal" in outlook["expected_result"]["assumes"]
+    assert text.endswith("The test would be the family's 1 of 3.")
     # submit stores what the developer saw, as a record only: the checksum is over code, parameters and signals
     spec = ledger.read_strategy(done["result"]["strategy_id"])
     assert spec["development"]["outlook"] == outlook
@@ -208,7 +210,7 @@ def test_the_outlook_equals_what_the_evaluator_reports_for_the_strategy_submitte
     outlook = doc["result"]["outlook"]
     assert record["verdict"] == "insufficient_evidence"
     assert_outlook_matches(outlook, record)
-    assert outlook["trial_adjustment"]["trials_this_run"] == 2 and outlook["evidence"]["holdout_bars"] == 60
+    assert outlook["evidence"]["holdout_bars"] == 60
     needed = outlook["evidence"]["holdout_bars_needed"]
     assert needed is not None and needed > 60                   # the search for the length ran, as the evaluator's did
     text = outlook["expected_result"]["text"]
@@ -228,6 +230,7 @@ def test_an_earlier_holdout_run_on_the_signal_raises_the_holdout_bar_in_the_outl
     record = evaluate_strategy(inst, done["result"]["strategy_id"], release=False)
     outlook = doc["result"]["outlook"]
     assert outlook["evidence"]["prior_holdout_runs"] == 1 and outlook["evidence"]["holdout_runs_including_this"] == 2
+    assert outlook["family_tests"]["used"] == 1 and outlook["family_tests"]["left"] == 2
     assert_outlook_matches(outlook, record)
 
     # the strategy whose holdout was used cannot be evaluated again, and its outlook says so
@@ -235,7 +238,7 @@ def test_an_earlier_holdout_run_on_the_signal_raises_the_holdout_bar_in_the_outl
     again = backtest(inst, rid, good(0.8))["result"]["outlook"]
     end_run(inst, rid)
     assert again["evidence"]["prior_holdout_runs"] == 0                 # its own release is not an earlier run
-    assert again["trial_adjustment"]["reaches_bar"] is True
+    assert again["screen"]["passes"] is True
     assert again["expected_result"] == {"unavailable": "this exact strategy (the same code, parameters and signals) "
                                                        "has had its holdout run already, so the evaluator will not "
                                                        "evaluate it again"}
@@ -243,18 +246,39 @@ def test_an_earlier_holdout_run_on_the_signal_raises_the_holdout_bar_in_the_outl
 
 # ---------- counting ----------
 
-def test_the_trial_count_in_the_outlook_rises_with_each_counted_call_and_the_bar_with_it(inst):
+def test_the_outlook_does_not_change_with_the_trials_counted(inst):
     rid = new_run(inst)
-    first = backtest(inst, rid, FRESH)["result"]["outlook"]["trial_adjustment"]
+    first = backtest(inst, rid, FRESH)["result"]["outlook"]
     assert tools.check_constraints(inst, rid, {"code": FRESH})["trials"] == 1
     doc = backtest(inst, rid, FRESH, grid={"weight": [0.6, 0.7, 0.8]})
-    second = doc["result"]["outlook"]["trial_adjustment"]
+    second = doc["result"]["outlook"]
     end_run(inst, rid)
-    assert first["trials_this_run"] == 1
-    assert second["trials_this_run"] == 1 + 1 + 3 == doc["run_totals"]["trials"]
-    assert second["trials"] - first["trials"] == 4 and second["trials_behind_signals"] == first["trials_behind_signals"]
-    assert second["bar"] > first["bar"] and second["t"] == first["t"]    # the same full-period run
-    assert doc["trials"] == 3                                            # the outlook added no trial
+    assert doc["run_totals"]["trials"] == 1 + 1 + 3 and doc["trials"] == 3         # the outlook added no trial
+    assert second["screen"] == first["screen"] and second["family_tests"] == first["family_tests"]
+    assert second["expected_result"] == first["expected_result"]
+
+
+def test_a_family_with_no_tests_left_is_told_so(inst):
+    # one holdout run on sig-0001 so far; with a limit of one per family, none is left
+    f = inst.config_dir / "evaluation.yaml"
+    kept = f.read_text()
+    _evaluation_settings(inst, holdout={"max_tests_per_family": 1})
+    try:
+        rid = new_run(inst)
+        doc = backtest(inst, rid, good(0.7))
+        done = tools.submit_strategy(inst, rid, dict(FORM, code=good(0.7), title="no tests left"))
+        end_run(inst, rid)
+        record = evaluate_strategy(inst, done["result"]["strategy_id"])
+    finally:
+        f.write_text(kept)
+    outlook = doc["result"]["outlook"]
+    assert outlook["family_tests"] == {"used": 1, "limit": 1, "left": 0,
+                                       "holdout_bar_next_test": outlook["evidence"]["holdout_bar"]}
+    assert outlook["expected_result"]["result"] == "no_tests_left"
+    assert outlook["expected_result"]["text"].startswith("Parked as insufficient evidence, with no test left")
+    assert record["verdict"] == "insufficient_evidence" and record["failure_category"] == "no_tests_left"
+    assert not record["holdout_released"] and record["failure"] == {"gate": "holdout", "checks": ["tests_left"]}
+    assert Ledger(inst.ledger_dir).prior_holdout_runs({"signals": ["sig-0001"], "checksum": "x"}) == 1
 
 
 # ---------- nothing after the cap ----------
@@ -292,22 +316,21 @@ def test_a_strategy_that_never_trades_has_no_t_statistic_and_would_be_rejected(i
     end_run(inst, rid)
     outlook = doc["result"]["outlook"]
     assert doc["trials"] == 1 and outlook["edge"]["t"] is None and "never trades" in outlook["edge"]["t_unavailable"]
-    assert outlook["trial_adjustment"]["reaches_bar"] is False and outlook["trial_adjustment"]["t"] is None
-    assert outlook["expected_result"]["result"] == "rejected_at_trial_adjustment"
+    assert outlook["screen"]["passes"] is False and outlook["screen"]["t"] is None
+    assert outlook["expected_result"]["result"] == "rejected_at_screen"
     text = outlook["expected_result"]["text"]
-    assert text.startswith("Rejected at the trial adjustment: the edge has no t-statistic")
+    assert text.startswith("Rejected at the screen: the edge has no t-statistic")
 
 
-def test_rejected_at_the_trial_adjustment_names_the_t_statistic_and_the_bar(inst):
+def test_rejected_at_the_screen_names_the_t_statistic_and_the_level(inst):
     rid = new_run(inst)
     doc = backtest(inst, rid, INVERTED)              # trades against the planted relationship
     end_run(inst, rid)
     outlook = doc["result"]["outlook"]
-    t, bar, n = (outlook["trial_adjustment"][k] for k in ("t", "bar", "trials"))
-    assert n > 1 and t < 0 < bar and outlook["expected_result"]["result"] == "rejected_at_trial_adjustment"
+    t, level = outlook["screen"]["t"], outlook["screen"]["level"]
+    assert t < 0 < level == 2.0 and outlook["expected_result"]["result"] == "rejected_at_screen"
     assert outlook["expected_result"]["text"] == (
-        f"Rejected at the trial adjustment: the edge's t-statistic of {t:.2f} is below the bar of {bar:.2f} "
-        f"at {n} trials.")
+        f"Rejected at the screen: the edge's t-statistic of {t:.2f} is below the screen's level of {level:.2f}.")
 
 
 @pytest.mark.parametrize("last_day, reason", [
@@ -324,8 +347,8 @@ def test_no_bars_after_the_cap_leaves_the_evidence_unavailable_and_the_backtest_
         _evaluation_settings(inst, holdout_last_day=None)
     outlook = doc["result"]["outlook"]
     assert outlook["evidence"]["unavailable"].startswith(reason)
-    assert outlook["trial_adjustment"]["reaches_bar"] is True and outlook["edge"]["t"] > 0
-    assert outlook["expected_result"]["unavailable"].startswith("the edge clears the trial-adjusted bar, but the "
+    assert outlook["screen"]["passes"] is True and outlook["edge"]["t"] > 0
+    assert outlook["expected_result"]["unavailable"].startswith("the edge passes the screen, but the "
                                                                 "evidence check cannot be worked out: " + reason)
 
 
@@ -343,7 +366,7 @@ def test_a_store_without_its_calendar_leaves_the_evidence_unavailable(inst):
     outlook = doc["result"]["outlook"]
     assert outlook["evidence"]["unavailable"].startswith("the holdout's length cannot be counted: the store's calendar "
                                                          "could not be read")
-    assert outlook["edge"]["t"] > 0 and outlook["trial_adjustment"]["reaches_bar"] is True
+    assert outlook["edge"]["t"] > 0 and outlook["screen"]["passes"] is True
 
 
 def test_without_the_evaluation_settings_the_outlook_is_unavailable_and_the_backtest_whole(inst):

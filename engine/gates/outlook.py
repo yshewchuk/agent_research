@@ -1,13 +1,13 @@
-"""Gates 4 and 5 as numbers, worked out from a development run alone.
+"""Gates 4 and 5, and the holdout's bar, as numbers worked out from a development run alone.
 
-The trial adjustment (gate 4) and the evidence check (gate 5) see nothing but the development
-run, its fair benchmark, the trial count, the earlier holdout runs on the same signals and the
-holdout's length. The gates take their numbers from the functions here, and so does the
-developer's backtest (`engine.tools.outlook`), so what the developer is shown and what the
-evaluator judges by cannot drift apart.
+The screen (gate 4) and the evidence check (gate 5) see nothing but the development run, its
+fair benchmark, the earlier holdout runs of its family (strategies sharing a signal with it) and
+the holdout's length. No trial count enters either. The gates take their numbers from the
+functions here, and so does the developer's backtest (`engine.tools.outlook`), so what the
+developer is shown and what the evaluator judges by cannot drift apart.
 
-`outlook` gives all of it at once as plain data. `development_edge`, `trial_adjustment`,
-`holdout_bar` and `evidence` are its parts, which the gates call one at a time.
+`outlook` gives all of it at once as plain data. `development_edge`, `screen`, `holdout_bar`,
+`family_tests` and `evidence` are its parts, which the gates call one at a time.
 """
 from __future__ import annotations
 
@@ -26,15 +26,16 @@ from .edge import (Edge, average_weights, block_length, edge_of, evidence_share,
 # actual length, which decides gate 5, is never coarsened.
 QUICK_SEARCH = {"samples": 500, "precision": 20}
 
-# what the evaluator would do with a strategy, judged by gates 4 and 5 alone
-REJECTED_AT_TRIALS = "rejected_at_trial_adjustment"
+# what the evaluator would do with a strategy, judged by gates 4 and 5 and its family's tests alone
+REJECTED_AT_SCREEN = "rejected_at_screen"
 INSUFFICIENT_EVIDENCE = "insufficient_evidence"
+NO_TESTS_LEFT = "no_tests_left"
 TO_HOLDOUT = "holdout"
 
 
 def z_upper(tail: float) -> float:
-    """z(1 - tail), the standard normal quantile, computed from the tail so that a tail as
-    small as alpha over a very large trial count does not round to z(1)."""
+    """z(1 - tail), the standard normal quantile, computed from the tail so that a very small
+    tail does not round to z(1)."""
     return -statistics.NormalDist().inv_cdf(tail)
 
 
@@ -58,14 +59,12 @@ def development_edge(run: Simulation, inputs: Inputs, *, starting_cash: float, s
     return DevelopmentEdge(weights, holding, block, edge_of(run, mix, block, settings["bars_per_year"]))
 
 
-def trial_adjustment(edge: Edge, trials: int, settings: Mapping) -> dict:
-    """Gate 4: {"passed", "t", "trials", "alpha", "bar"}. The bar is z(1 - alpha / trials),
-    with at least one trial; a missing t-statistic does not pass."""
-    alpha = settings["trials"]["alpha"]
-    trials = max(1, int(trials))
-    bar = z_upper(alpha / trials)
+def screen(edge: Edge, settings: Mapping) -> dict:
+    """Gate 4: {"passed", "t", "level"}. The development edge's t-statistic must reach the
+    fixed level `screen.min_t`; a missing t-statistic does not pass. No trial count enters."""
+    level = float(settings["screen"]["min_t"])
     t = edge.t
-    return {"passed": t is not None and t >= bar, "t": t, "trials": trials, "alpha": alpha, "bar": bar}
+    return {"passed": t is not None and t >= level, "t": t, "level": level}
 
 
 def holdout_bar(prior_holdout_runs: int, settings: Mapping) -> tuple[float, int]:
@@ -73,6 +72,15 @@ def holdout_bar(prior_holdout_runs: int, settings: Mapping) -> tuple[float, int]
     holdout runs on strategies from the same signals."""
     k = max(0, int(prior_holdout_runs)) + 1
     return z_upper(settings["evidence"]["alpha_holdout"] / k), k
+
+
+def family_tests(prior_holdout_runs: int, settings: Mapping) -> dict:
+    """{"used", "limit", "left"}: the holdout runs already made by the family (other strategies
+    sharing a signal with this one), the most a family gets (`holdout.max_tests_per_family`),
+    and how many are left. With none left, the holdout is not run."""
+    used = max(0, int(prior_holdout_runs))
+    limit = int(settings["holdout"]["max_tests_per_family"])
+    return {"used": used, "limit": limit, "left": max(0, limit - used)}
 
 
 def evidence(edge: Edge, run: Simulation, holdout_bars: int, prior_holdout_runs: int, settings: Mapping, *,
@@ -110,32 +118,36 @@ def evidence(edge: Edge, run: Simulation, holdout_bars: int, prior_holdout_runs:
     }
 
 
-def expected_result(trials: dict, checks: dict | None) -> str | None:
-    """What the evaluator would do, judged by gates 4 and 5 alone: rejected at the trial
-    adjustment, parked as insufficient evidence, or on to the holdout. None when gate 4
-    passes and gate 5's numbers are not known."""
-    if not trials["passed"]:
-        return REJECTED_AT_TRIALS
+def expected_result(gate4: dict, checks: dict | None, tests: dict | None = None) -> str | None:
+    """What the evaluator would do, judged by gates 4 and 5 and the family's tests alone:
+    rejected at the screen, parked as insufficient evidence (also when the family has no tests
+    left), or on to the holdout. None when gate 4 passes and gate 5's numbers are not known."""
+    if not gate4["passed"]:
+        return REJECTED_AT_SCREEN
     if checks is None:
         return None
     if not all(c["passed"] for c in checks.values()):
         return INSUFFICIENT_EVIDENCE
+    if tests is not None and tests["left"] < 1:
+        return NO_TESTS_LEFT
     return TO_HOLDOUT
 
 
-def outlook(run: Simulation, inputs: Inputs, *, starting_cash: float, trials: int, prior_holdout_runs: int,
+def outlook(run: Simulation, inputs: Inputs, *, starting_cash: float, prior_holdout_runs: int,
             holdout_bars: int | None, settings: Mapping) -> dict:
-    """Gates 4 and 5 for a development run, as plain data: {"edge", "trial_adjustment",
-    "evidence" (None without a holdout length), "expected"}. `settings` are resolved
-    evaluation settings (`resolve_settings`); `holdout_bars` is the holdout's length as the
-    evaluator counts it, at least 2."""
+    """Gates 4 and 5 for a development run, as plain data: {"edge", "screen", "evidence" (None
+    without a holdout length), "family_tests", "expected"}. `settings` are resolved evaluation
+    settings (`resolve_settings`); `holdout_bars` is the holdout's length as the evaluator
+    counts it, at least 2."""
     dev = development_edge(run, inputs, starting_cash=starting_cash, settings=settings)
-    gate4 = trial_adjustment(dev.edge, trials, settings)
+    gate4 = screen(dev.edge, settings)
     gate5 = None
     if holdout_bars is not None:
         if type(holdout_bars) is not int or holdout_bars < 2:
             raise ValueError("holdout_bars must be a whole number of at least 2")
         gate5 = evidence(dev.edge, run, holdout_bars, prior_holdout_runs, settings)
+    tests = family_tests(prior_holdout_runs, settings)
     return {"edge": {**dev.edge.numbers(), "holding_period_bars": dev.holding_period,
                      "fair_benchmark_weights": dev.weights},
-            "trial_adjustment": gate4, "evidence": gate5, "expected": expected_result(gate4, gate5)}
+            "screen": gate4, "evidence": gate5, "family_tests": tests,
+            "expected": expected_result(gate4, gate5, tests)}

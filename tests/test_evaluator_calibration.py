@@ -136,12 +136,18 @@ def test_run_calibration_reports_shares_by_gate_and_verdict():
     assert set(summary["flaws"]) == {"lookahead", "exact_parameter", "short_lived"}
     assert all(f["caught_where_expected"] for f in summary["flaws"].values()), summary["flaws"]
     assert summary["known_good"]["verdict"] == PASSED
+    passed = summary["random"]["passed_gate"]
+    assert set(passed) == {*GATES, "whole_chain", "n"} and passed["n"] == 4
+    counts = [passed[g] for g in GATES]
+    assert counts == sorted(counts, reverse=True) and passed["whole_chain"] == passed["holdout"]
     rates = false_pass_report(result)
-    assert rates["reach_holdout"]["target_at_most"] == 0.05
-    assert rates["pass_overall"]["target_at_most"] == pytest.approx(0.005)
+    assert rates["reach_holdout"]["target_at_most"] is None
+    assert rates["pass_overall"]["target_at_most"] == pytest.approx(0.10)
+    assert rates["family_bound"] == {"tests": 3, "alpha_holdout": 0.10,
+                                     "at_most": pytest.approx(0.1 + 0.05 + 0.1 / 3)}
     assert rates["diagnostics"]["variant_t"]["n"] == sum(r["trials"] for r in result["rows"] if r["kind"] == "random")
-    assert rates["diagnostics"]["trial_adjustment_on_all"]["n"] == 4
-    assert rates["diagnostics"]["trial_adjustment_given_reached"]["target_at_most"] is None
+    assert rates["diagnostics"]["screen_on_all"]["n"] == 4 and rates["diagnostics"]["screen_on_all"]["level"] == 2.0
+    assert rates["diagnostics"]["screen_given_reached"]["target_at_most"] is None
     assert len([r for r in result["rows"] if r["kind"] == "random"]) == 4
 
 
