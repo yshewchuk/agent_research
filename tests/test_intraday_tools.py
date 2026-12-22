@@ -22,7 +22,7 @@ from engine.config import Instance
 from engine.confirmation import CONFIRMED
 from engine.instance import init_instance
 from engine.ledger import Ledger
-from engine.lookahead import registration_bands, run_lookahead_test
+from engine.lookahead import registration_bands, run_lookahead_test, test_bands
 from engine.runs import RunError, end_run, open_run, start_run
 from engine.sandbox import lockdown
 from engine.storage import open_storage
@@ -154,6 +154,19 @@ def test_the_registration_screen_catches_a_peek_within_or_past_a_session(inst, r
     to_close = ctx.market.clock["to_close"]
     ends = sum(1 for c in test.cutoffs if to_close[c] == 0)
     assert ends >= 8 and len(test.cutoffs) - ends >= 8
+
+
+@pytest.mark.parametrize("what", ["the session's close, read during the session",
+                                  "the next session's open, read at the close"])
+def test_one_band_still_has_both_kinds_of_cut_off(inst, run, what):
+    """The smallest setting the engine accepts (lookahead_bands: 1) draws one cut-off. It is used
+    for both kinds, so neither peek passes."""
+    ctx = open_run(inst, run["id"])
+    test = run_lookahead_test(ctx.runner, PEEKS[what], ctx.data, edges=test_bands(1))
+    to_close = ctx.market.clock["to_close"]
+    assert sum(1 for c in test.cutoffs if to_close[c] == 0) >= 1
+    assert sum(1 for c in test.cutoffs[:-1] if to_close[c] > 0) >= 1
+    assert not test.passed and test.bars_differing > 0
 
 
 @pytest.fixture(scope="module")

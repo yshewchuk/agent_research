@@ -121,22 +121,27 @@ def session_cutoffs(cutoffs: list[int], since_open: np.ndarray, to_close: np.nda
     its own day (the day's close, its high, a mean over the whole session) changes at a cut inside
     the session; a value at the close that reads the next session (its open, its gap) changes at
     a cut at the close. The second-to-last bar, which every test keeps, stays inside the last
-    session."""
+    session. When one cut-off only was drawn (one band), it is used for both kinds, so that every
+    test has both whatever the number of bands."""
     bars = len(to_close)
-    out = set()
-    for i, c in enumerate(sorted(cutoffs)):
-        if c == bars - 2:
-            out.add(c)
-        elif i % 2 == 0:
-            out.add(c - 1 if c >= 1 and to_close[c] == 0 and to_close[c - 1] > 0 else c)
-        elif to_close[c] == 0:
-            out.add(c)
-        elif c - since_open[c] >= 0:
-            out.add(int(c - since_open[c]))
-        elif c + to_close[c] <= bars - 2:
-            out.add(int(c + to_close[c]))
-        else:
-            out.add(c)
+
+    def inside(c: int) -> int:
+        return c - 1 if c >= 1 and to_close[c] == 0 and to_close[c - 1] > 0 else c
+
+    def at_close(c: int) -> int:
+        if to_close[c] == 0:
+            return c
+        if c - since_open[c] >= 0:
+            return int(c - since_open[c])
+        if c + to_close[c] <= bars - 2:
+            return int(c + to_close[c])
+        return c
+
+    drawn = [c for c in sorted(cutoffs) if c != bars - 2]
+    out = {c for c in cutoffs if c == bars - 2}
+    out.update(inside(c) if i % 2 == 0 else at_close(c) for i, c in enumerate(drawn))
+    if len(drawn) == 1:
+        out.add(at_close(drawn[0]))
     return sorted(out)
 
 

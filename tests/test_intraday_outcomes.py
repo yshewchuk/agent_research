@@ -369,6 +369,8 @@ def test_the_cut_offs_alternate_between_inside_a_session_and_at_its_close():
     assert session_cutoffs([2, 3, 7, 8, 10], since_open, to_close) == [1, 2, 7, 8, 10]
     # in the first session there is no close before: the session's own close
     assert session_cutoffs([0, 1], since_open, to_close) == [0, 2]
+    # one drawn cut-off (one band) is used for both kinds: 6 stays inside, and the close before it is 4
+    assert session_cutoffs([6, 10], since_open, to_close) == [4, 6, 10]
 
 
 # ---------- noise: a search confirms about as often as chance ----------
