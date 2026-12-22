@@ -76,9 +76,10 @@ def _load_market(input_dir: str, job: dict):
     if ids:
         stored = _table(input_dir, "signals")
         signals = {sid: stored[f"signal_{i}"] for i, sid in enumerate(ids)}
+    clock = _table(input_dir, "clock") if job.get("interval") == "5m" else None
     return market_from_columns(list(job["symbols"]), bool(job["calendar"]), job["store_kind"],
                                _table(input_dir, "bars"), _table(input_dir, "splits"), _table(input_dir, "dividends"),
-                               signals)
+                               signals, clock)
 
 
 def _load_book(input_dir: str, job: dict):
@@ -118,6 +119,10 @@ def _warm_up() -> None:
     pd.qcut(s, 4, labels=False), pd.concat([s, s], axis=1)
     np.linalg.lstsq(frame.to_numpy(), s.to_numpy(), rcond=None)
     np.random.default_rng(0).normal(size=3)
+    # what code on five-minute bars reaches for: a time index, its parts, grouping by session
+    t = pd.Series(np.arange(12.0), index=pd.date_range("2000-01-03 09:35", periods=12, freq="5min"))
+    t.index.time, t.index.normalize(), t.index.hour, t.index.minute, t.resample("1h").last()
+    t.groupby(t.index.normalize()).cumsum(), t.groupby(t.index.date).transform("first"), str(t)
 
 
 # ---------- turning what the submitted function returned into files ----------

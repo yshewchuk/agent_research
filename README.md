@@ -76,7 +76,17 @@ The report lists short sessions, gaps, out-of-session bars and differences from
 daily bars. The defaults under `quality` are `intraday_price_tolerance: 0.01` in
 price units and `intraday_volume_tolerance: 0.01` as a fraction of daily volume.
 Volume outside regular hours can explain a difference. All four settings are optional.
-Runs still use daily bars. See the [intraday proposal](docs/intraday-design.md).
+
+A finder can work on these bars: `uv run research run start --role finder --store intraday`.
+The run gets the regular-session bars of the discovery block (`intraday.discovery_start` to the
+day before `intraday.signal_test_start`; 2017 to 2020 in the template), with splits and
+dividends, and `list_universe`, `explore`, `chart`, `test_signal`, `register_signal` and
+`search_ledger` work on them as on daily bars. Each registered signal is measured once on the
+signal-test block (to the day before `intraday.strategy_test_start`; 2021 and 2022) and given
+its confirmation; the finder is not told. Measurements resample whole sessions. Developer and
+evaluator runs, backtests and evaluation on five-minute bars are not built yet. See
+[docs/measurements.md](docs/measurements.md#five-minute-bars) and the
+[intraday design](docs/intraday-design.md).
 
 ## Commands
 
@@ -96,7 +106,7 @@ Runs still use daily bars. See the [intraday proposal](docs/intraday-design.md).
 | `research install-hook [--repo PATH]` | Install `check-repo` as a git pre-commit hook. |
 | `research setup-runner [--dir PATH] [--user NAME] [--python PATH] [--copy-from-engine]` | As root: build the runtime and the system user that submitted code runs as. Safe to repeat. |
 | `research check-runner` | Report the runner's isolation layers, then prove them with hostile probes. Exit 1 if any probe gets through. |
-| `research run start --role finder\|developer\|evaluator --store curated\|disguised\|noise [--assignment FILE]` | Create a run with one capped working copy. Prints the run id. |
+| `research run start --role finder\|developer\|evaluator --store curated\|disguised\|noise\|intraday [--assignment FILE]` | Create a run with one capped working copy. Prints the run id. `intraday`: five-minute bars, finder runs only. |
 | `research run end RUN` | Delete the run's working copy and close its record. |
 | `research run list` | List runs. |
 | `research tool NAME --run RUN [--json TEXT \| --input FILE]` | Call one of the run's tools. Prints one JSON document. |

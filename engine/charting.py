@@ -155,12 +155,14 @@ def _line(fig, xs, ys, colour, width):
 
 def render_chart(path: str | Path, keys: np.ndarray, calendar: bool, series: list[tuple[str, np.ndarray]],
                  rebase: bool = False, log: bool = False, ratio: tuple[int, int] | None = None,
-                 title: str | None = None) -> dict:
+                 title: str | None = None, minutes: bool = False) -> dict:
     """Draw the series against their days and write a PNG. Returns {"width", "height"} in pixels.
 
     keys: one day key per bar (days since 1970-01-01 when `calendar`, else the store's day
     numbers). series: (name, one value per bar). ratio: positions of two series; their ratio
     (first over second, from the values as given, before rebasing) is drawn in a panel below.
+    minutes: the keys are five-minute bar ends in minutes since 1970-01-01 (New York time); the
+    x axis is then labelled as such.
     """
     import matplotlib
     matplotlib.use("Agg", force=False)
@@ -178,7 +180,7 @@ def render_chart(path: str | Path, keys: np.ndarray, calendar: bool, series: lis
     if not any(np.isfinite(v).any() for _n, v in drawn):
         raise ChartError("there is nothing to plot: no series has a usable value"
                          + (" (a log axis shows only positive values)" if log else ""))
-    x = keys.astype("datetime64[D]") if calendar else keys
+    x = keys.astype("datetime64[m]") if minutes else keys.astype("datetime64[D]") if calendar else keys
 
     height = HEIGHT_IN + (RATIO_PANEL_IN if ratio else 0.0)
     fig = Figure(figsize=(WIDTH_IN, height), dpi=DPI, facecolor=SURFACE)
@@ -229,6 +231,8 @@ def render_chart(path: str | Path, keys: np.ndarray, calendar: bool, series: lis
         locator = mdates.AutoDateLocator(minticks=4, maxticks=9)
         bottom.xaxis.set_major_locator(locator)
         bottom.xaxis.set_major_formatter(mdates.ConciseDateFormatter(locator))
+        if minutes:
+            bottom.set_xlabel("five-minute bars, by bar end (New York time)", color=INK_SECONDARY, fontsize=9)
     else:
         bottom.xaxis.set_major_locator(MaxNLocator(nbins=8, integer=True))
         bottom.xaxis.set_major_formatter(ScalarFormatter(useOffset=False))

@@ -37,6 +37,18 @@ dividends arrive.
 An event is applied on its known day: on the symbol's bar of that day, or on its first bar after
 it when the symbol has no bar that day. Events on or before a symbol's first bar do not move
 its prices (there is no earlier close to compare with).
+
+Five-minute bars
+----------------
+A five-minute market (`interval` "5m") has one row per scheduled regular-session slot of every
+session in its span, whether or not a symbol traded in it: a missing bar is a row of NaN, never a
+filled-in price. Its keys are the bars' END times, as minutes since 1970-01-01 on New York's wall
+clock; a bar's values are known only once it has ended, so that is the label they carry. The
+schedule (`clock`) is built by trusted code from the exchange calendar and handed over with the
+bars: per row, the session's date (days since 1970-01-01), the bars since the open (1 for the
+first bar of a session) and the bars still to come before the close (0 for the last). The same
+adjustment rule applies bar by bar, an event taking effect on the symbol's first bar on or after
+its known day, so a dividend or split moves the first observed bar of that session.
 """
 from __future__ import annotations
 
@@ -67,6 +79,7 @@ FIELD_NOTES = {
 # What submitted code is told about the store. A pure-noise calibration store is presented as
 # "disguised": telling the code which control it is running on would defeat the control.
 STORE_KINDS = ("real", "disguised")
+CLOCK_FIELDS = ("session", "since_open", "to_close")    # one int64 per row of a five-minute market
 
 
 def day_keys(values) -> tuple[np.ndarray, bool]:
@@ -100,10 +113,15 @@ class MarketData:
 
     def __init__(self, keys: np.ndarray, calendar: bool, symbols: list[str],
                  arrays: dict[str, np.ndarray], store_kind: str = "real",
-                 signals: dict[str, np.ndarray] | None = None):
+                 signals: dict[str, np.ndarray] | None = None, clock: dict[str, np.ndarray] | None = None):
         if store_kind not in STORE_KINDS:
             raise ValueError(f"store_kind must be one of {STORE_KINDS}")
         self.keys = np.asarray(keys, dtype=np.int64)
+        # a five-minute market's schedule (see the module text); None on daily bars
+        self.clock = None if clock is None else {f: np.asarray(clock[f], dtype=np.int64) for f in CLOCK_FIELDS}
+        if self.clock is not None and any(len(v) != len(self.keys) for v in self.clock.values()):
+            raise ValueError("the schedule must have one entry per bar")
+        self.interval = "1d" if self.clock is None else "5m"
         self.calendar = bool(calendar)
         self.symbols = list(symbols)
         self.arrays = arrays
@@ -118,6 +136,8 @@ class MarketData:
     def index(self, stop: int | None = None, start: int = 0) -> pd.Index:
         """Day labels for bars start..stop-1, as a new index that shares no memory with the store."""
         k = np.array(self.keys[start:stop], dtype=np.int64)
+        if self.clock is not None:
+            return pd.DatetimeIndex(k.astype("datetime64[m]").astype("datetime64[ns]"), name="bar_end")
         if self.calendar:
             return pd.DatetimeIndex(k.astype("datetime64[D]"), name="day")
         return pd.Index(k, dtype="int64", name="day")
@@ -129,6 +149,8 @@ class MarketData:
     def label(self, i: int):
         """A JSON-friendly label for bar i: 'YYYY-MM-DD' for calendar dates, the number otherwise."""
         k = int(self.keys[i])
+        if self.clock is not None:
+            return str(np.datetime64(k, "m")).replace("T", " ")      # 'YYYY-MM-DD HH:MM', the bar's end
         return str(np.datetime64(k, "D")) if self.calendar else k
 
     def labels(self) -> list:
@@ -144,8 +166,12 @@ class MarketData:
         except (KeyError, TypeError):
             raise KeyError(f"unknown symbol {symbol!r}; data.symbols lists the available ones") from None
 
+    def session_label(self, i: int) -> str:
+        """The session date of bar i of a five-minute market, as 'YYYY-MM-DD'."""
+        return str(np.datetime64(int(self.clock["session"][i]), "D"))
+
     def view(self, asof: int | None = None) -> "DataView":
-        return DataView(self, asof)
+        return DataView(self, asof) if self.clock is None else IntradayView(self, asof)
 
 
 def _check_field(field: str) -> str:
@@ -264,12 +290,54 @@ class DataView:
                          name=signal_id)
 
 
+class IntradayView(DataView):
+    """The `data` object on five-minute bars: everything a daily view offers, on bars instead of
+    days, and the schedule of each bar.
+
+        data.days       the bars' labels up to now: each bar's END, New York wall-clock time
+                        (a value labelled 10:05 is the 10:00-10:05 bar, known from 10:05 on)
+        data.interval   "5m"
+        data.clock(bars=None) -> DataFrame indexed like data.days, one row per bar up to now:
+            bar_start        the bar's start, New York time
+            session          the session's date
+            bars_since_open  1 for a session's first bar, 2 for the next ...
+            bars_to_close    bars of the session still to come: 77 after the first bar of a full
+                             session, 41 on a 13:00 close, 0 after the last
+
+    Only regular-session bars are present. A bar in which a symbol did not trade holds NaN.
+    """
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return (f"<data: {len(self._m.symbols)} symbols, {self._asof + 1} five-minute bars up to "
+                f"{self._m.label(self._asof)}, {self._m.store_kind} store>")
+
+    @property
+    def interval(self) -> str:
+        return "5m"
+
+    def clock(self, bars: int | None = None) -> pd.DataFrame:
+        stop = self._asof + 1
+        start = stop - _check_bars(bars, stop)
+        index = self._m.index(stop, start)
+        ends = np.array(self._m.keys[start:stop], dtype=np.int64)
+        c = self._m.clock
+        return pd.DataFrame({
+            "bar_start": pd.DatetimeIndex((ends - 5).astype("datetime64[m]").astype("datetime64[ns]")),
+            "session": pd.DatetimeIndex(np.array(c["session"][start:stop]).astype("datetime64[D]")
+                                        .astype("datetime64[ns]")),
+            "bars_since_open": np.array(c["since_open"][start:stop], dtype=np.int64),
+            "bars_to_close": np.array(c["to_close"][start:stop], dtype=np.int64),
+        }, index=index)
+
+
 def _numeric(frame, name: str) -> np.ndarray:
     return pd.to_numeric(frame[name], errors="coerce").to_numpy(dtype=np.float64, na_value=np.nan)
 
 
 def build_market(bars, splits=None, dividends=None, store_kind: str = "real",
-                 symbols: Iterable[str] | None = None) -> MarketData:
+                 symbols: Iterable[str] | None = None, clock: dict | None = None) -> MarketData:
     """Build the adjusted market from curated tables (prices as traded plus events).
 
     bars: ticker, date, open, high, low, close, volume, vwap.
@@ -280,10 +348,17 @@ def build_market(bars, splits=None, dividends=None, store_kind: str = "real",
     that have bars. With it, a symbol that has no bar in `bars` is still there, as a column of
     NaN: on history cut off before a fund's first bar the fund is known but has no values yet,
     which is not the same as an unknown symbol.
+
+    clock: a five-minute market's schedule, {"key": bar end in minutes, and CLOCK_FIELDS}, one
+    entry per scheduled bar. Then `date` and `known_date` hold minute keys (an event's key is the
+    start of its day), and the rows are the schedule's, not the days that have bars.
     """
     if bars is None or len(bars) == 0:
         raise ValueError("there are no bars")
-    keys, calendar = day_keys(bars["date"])
+    if clock is None:
+        keys, calendar = day_keys(bars["date"])
+    else:
+        keys, calendar = np.asarray(bars["date"], dtype=np.int64), True
     tickers = bars["ticker"].to_numpy(dtype=object)
     raw = {f: _numeric(bars, f) for f in ("open", "high", "low", "close", "volume", "vwap")}
     ok = np.isfinite(raw["close"]) & (raw["close"] > 0)
@@ -292,7 +367,18 @@ def build_market(bars, splits=None, dividends=None, store_kind: str = "real",
     if len(keys) == 0:
         raise ValueError("there are no bars with a positive close")
 
-    all_days = np.unique(keys)
+    if clock is None:
+        all_days = np.unique(keys)
+    else:
+        all_days = np.asarray(clock["key"], dtype=np.int64)
+        if len(all_days) == 0 or np.any(np.diff(all_days) <= 0):
+            raise ValueError("the schedule's keys must be increasing")
+        pos = np.minimum(np.searchsorted(all_days, keys), len(all_days) - 1)
+        scheduled = all_days[pos] == keys            # a bar off the schedule is not a regular bar
+        keys, tickers = keys[scheduled], tickers[scheduled]
+        raw = {f: v[scheduled] for f, v in raw.items()}
+        if len(keys) == 0:
+            raise ValueError("there are no bars on the schedule")
     present = sorted(set(tickers.tolist()))
     if symbols is None:
         symbols = present
@@ -303,8 +389,14 @@ def build_market(bars, splits=None, dividends=None, store_kind: str = "real",
     n, m = len(all_days), len(symbols)
     arrays = {f: np.full((n, m), np.nan, dtype=np.float64) for f in FIELDS}
 
-    split_keys = _event_keys(splits, calendar)
-    div_keys = _event_keys(dividends, calendar)
+    if clock is None:
+        split_keys = _event_keys(splits, calendar)
+        div_keys = _event_keys(dividends, calendar)
+    else:
+        split_keys = (np.asarray(splits["known_date"], dtype=np.int64) if splits is not None and len(splits)
+                      else np.empty(0, dtype=np.int64))
+        div_keys = (np.asarray(dividends["known_date"], dtype=np.int64) if dividends is not None and len(dividends)
+                    else np.empty(0, dtype=np.int64))
     split_tick = splits["ticker"].to_numpy(dtype=object) if len(split_keys) else np.empty(0, dtype=object)
     div_tick = dividends["ticker"].to_numpy(dtype=object) if len(div_keys) else np.empty(0, dtype=object)
     split_from = _numeric(splits, "split_from") if len(split_keys) else np.empty(0)
@@ -318,7 +410,7 @@ def build_market(bars, splits=None, dividends=None, store_kind: str = "real",
         k = keys[mine]
         order = np.argsort(k, kind="stable")
         k, mine = k[order], mine[order]
-        first = np.concatenate(([True], k[1:] != k[:-1]))  # one bar per day: keep the first
+        first = np.concatenate(([True], k[1:] != k[:-1]))  # one bar per day (or slot): keep the first
         k, mine = k[first], mine[first]
         count = len(k)
         r = {f: raw[f][mine] for f in raw}
@@ -356,11 +448,12 @@ def build_market(bars, splits=None, dividends=None, store_kind: str = "real",
             arrays["raw_" + f][rows, j] = r[f]
         arrays["dividend"][rows, j] = div
 
-    return MarketData(all_days, calendar, symbols, arrays, store_kind)
+    return MarketData(all_days, calendar, symbols, arrays, store_kind,
+                      clock=None if clock is None else {f: clock[f] for f in CLOCK_FIELDS})
 
 
 def market_from_columns(symbols: list[str], calendar: bool, store_kind: str, bars: dict, splits: dict,
-                        dividends: dict, signals: dict | None = None) -> MarketData:
+                        dividends: dict, signals: dict | None = None, clock: dict | None = None) -> MarketData:
     """Build the market from plain column arrays, the form in which a job's input tables travel.
 
     In every table `ticker` holds positions in `symbols` and the day column holds int64 day keys
@@ -373,14 +466,14 @@ def market_from_columns(symbols: list[str], calendar: bool, store_kind: str, bar
         codes = np.asarray(cols.pop("ticker"), dtype=np.int64)
         days = np.asarray(cols.pop(day_column), dtype=np.int64)
         out = {"ticker": names[codes] if len(codes) else np.empty(0, dtype=object),
-               day_column: days.astype("datetime64[D]") if calendar else days}
+               day_column: days.astype("datetime64[D]") if calendar and clock is None else days}
         out.update({k: np.asarray(v, dtype=np.float64) for k, v in cols.items()})
         return pd.DataFrame(out)
 
     # every symbol the job was given, whether or not it has a bar in these tables: the same code
     # run on shortened history must find the same symbols
     market = build_market(frame(bars, "date"), frame(splits, "known_date"), frame(dividends, "known_date"),
-                          store_kind=store_kind, symbols=list(symbols))
+                          store_kind=store_kind, symbols=list(symbols), clock=clock)
     for name, values in (signals or {}).items():
         values = np.asarray(values, dtype=np.float64)
         if values.shape != (len(market),):

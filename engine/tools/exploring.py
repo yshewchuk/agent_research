@@ -18,6 +18,8 @@ from .common import Inputs, Rejected, Reply, static_check
 from .signals import values_of
 
 MAX_SIGNALS_READ = 10
+BARS_ARE = ("five-minute bars of the regular session, labelled by bar end (New York time); data.clock() gives each "
+            "bar's start, session and place in the session")
 
 
 def signals_named(code: str) -> list[str]:
@@ -54,6 +56,8 @@ def explore(ctx: RunContext, args: dict) -> Reply:
     if not run.ok:
         return Reply(status="error", error=run.error)
     result = {"table": run.payload["table"]}
+    if ctx.interval == "5m":
+        result["bars_are"] = BARS_ARE
     return Reply(result=result, trials=1, output=result)
 
 
@@ -151,7 +155,8 @@ def chart(ctx: RunContext, args: dict) -> Reply:
     named = [(name, values[start:]) for name, values in named]
     path = _new_chart_file(ctx)
     try:
-        size = render_chart(path, keys[start:], market.calendar, named, rebase=rebase, log=log, ratio=ratio, title=title)
+        size = render_chart(path, keys[start:], market.calendar, named, rebase=rebase, log=log, ratio=ratio, title=title,
+                            minutes=market.clock is not None)
     except ChartError as e:
         path.unlink(missing_ok=True)
         return Reply(status="error", error={"type": "NothingToPlot", "message": str(e), "line": None})
@@ -165,6 +170,9 @@ def chart(ctx: RunContext, args: dict) -> Reply:
                         "first_day": market.label(start + int(have[0])) if len(have) else None,
                         "last_day": market.label(start + int(have[-1])) if len(have) else None})
     options = {"rebase": rebase, "log": log, "ratio": list(ratio) if ratio else None, "bars": bars, "title": title}
-    return Reply(result={"path": str(path), "width": size["width"], "height": size["height"], "series": summary,
-                         "options": options},
+    result = {"path": str(path), "width": size["width"], "height": size["height"], "series": summary,
+              "options": options}
+    if ctx.interval == "5m":
+        result["bars_are"] = BARS_ARE
+    return Reply(result=result,
                  trials=1, record={"chart": str(path.relative_to(ctx.inst.reports_dir)), "options": options})

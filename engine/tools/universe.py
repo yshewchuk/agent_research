@@ -30,7 +30,7 @@ def store_names(ctx: RunContext) -> dict[str, str]:
 def names_in_store(inst, store: str, store_symbols) -> dict[str, str]:
     """store_names for a store whose symbols are `store_symbols`."""
     symbols = set(store_symbols)
-    if store == "curated":
+    if store in ("curated", "intraday"):          # real tickers: the five-minute track reads the real store
         return {s: s for s in store_symbols}
     return {real: name for real, name in disguise_names(inst, store).items() if name in symbols}
 
@@ -55,10 +55,17 @@ def _symbols(ctx: RunContext, tradeable: dict) -> list[dict]:
     market, out = ctx.market, []
     for s in market.symbols:
         have = np.flatnonzero(np.isfinite(market.column(s, "raw_close")))
-        out.append({"symbol": s, "tradeable": tradeable.get(s),
-                    "first_day": market.label(int(have[0])) if len(have) else None,
-                    "last_day": market.label(int(have[-1])) if len(have) else None,
-                    "bars": int(len(have))})
+        row = {"symbol": s, "tradeable": tradeable.get(s),
+               "first_day": market.label(int(have[0])) if len(have) else None,
+               "last_day": market.label(int(have[-1])) if len(have) else None,
+               "bars": len(have)}
+        if market.clock is not None:
+            # how much of the schedule the fund fills, from its first bar on: a thin fund misses
+            # bars, and nothing is filled in for them
+            scheduled = len(market) - int(have[0]) if len(have) else 0
+            row["sessions"] = len(np.unique(market.clock["session"][have]))
+            row["share_of_scheduled_bars"] = round(len(have) / scheduled, 4) if scheduled else None
+        out.append(row)
     return out
 
 
@@ -70,6 +77,16 @@ DATA_INTERFACE = {
     "frame(field='close', symbols=None, bars=None)": "one column per symbol",
     "signal(signal_id, bars=None)": "a registered signal's values up to now, as a Series; name it by its id "
                                     "written out in the code, such as data.signal(\"sig-0001\")",
+}
+# what the data object adds on five-minute bars (engine/sandbox/market.py, IntradayView)
+INTRADAY_INTERFACE = {
+    "days": "the bars' labels up to now: each bar's END, New York time (10:05 labels the 10:00-10:05 bar)",
+    "now": "the end of the current bar",
+    "interval": "'5m'",
+    "clock(bars=None)": "DataFrame indexed like data.days: bar_start (New York time), session (the date), "
+                        "bars_since_open (1 for the first bar of a session), bars_to_close (0 for the last; 77 after "
+                        "the first bar of a full session, 41 on a 13:00 close)",
+    "series, price, frame, signal": "as on daily bars, counted in five-minute bars",
 }
 
 
@@ -160,6 +177,8 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
     """
     Inputs(args).check()
     market = ctx.market
+    if ctx.interval == "5m":
+        return Reply(result=_intraday_universe(ctx))
     if ctx.role == "evaluator":
         view = _developer_universe(ctx)
         view["interface"].pop("explore_and_chart")
@@ -211,3 +230,61 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
                     "0. Every call is logged.",
     }
     return Reply(result=result)
+
+
+def _intraday_universe(ctx: RunContext) -> dict:
+    """list_universe for a finder on five-minute bars (the only role on that track so far)."""
+    from ..intraday import BARS_NOTE
+    market, limits = ctx.market, ctx.runner.config.limits
+    blocks = ctx.record.get("blocks") or {}
+    sessions = market.clock["session"]
+    _days, bars_per_session = np.unique(sessions, return_counts=True)
+    interface = dict(DATA_INTERFACE)
+    interface.update(INTRADAY_INTERFACE)
+    return {
+        "store_kind": ctx.store_kind,
+        "store_note": REAL_NOTE,
+        "track": "intraday",
+        "bars": {"interval": "5m", "what": BARS_NOTE,
+                 "sessions": len(bars_per_session), "short_sessions": int((bars_per_session < 78).sum())},
+        "symbols": _symbols(ctx, tradeable_symbols(ctx)),
+        "fields": [{"field": f, "what": FIELD_NOTES[f]} for f in FIELDS],
+        "days": {"first": market.label(0), "last": market.label(len(market) - 1), "count": len(market),
+                 "labels": "bar end times, New York time (YYYY-MM-DD HH:MM)"},
+        "cap": ctx.cap,
+        "blocks": {"yours": blocks.get("discovery"),
+                   "signal_test": ("each signal you register is measured once on the five-minute bars from "
+                                   f"{(blocks.get('signal_test') or ['?', '?'])[0]} to "
+                                   f"{(blocks.get('signal_test') or ['?', '?'])[1]}; you are not shown the result")},
+        "outcome_menu": outcome_menu(interval="5m"),
+        "interface": {
+            "functions": {"explore": "explore(data) -> a small table (DataFrame, Series or dict)",
+                          "chart": "chart(data) -> named Series: a dict of name to Series, or a DataFrame",
+                          "signal": "signal(data) -> a Series with one value per bar, indexed by data.days; or a "
+                                    "pair (Series, dict of named numbers). Return NaN at bars you make no forecast "
+                                    "at: a forecast made only at 10:00 is a Series that is NaN everywhere else"},
+            "data": interface,
+            "ta": list(ta.__all__),
+            "also_available": ["np", "pd", "math"],
+            "imports_allowed": list(ALLOWED_IMPORTS),
+            "not_allowed": "other imports; fixed dates written into the code; reading files; any value for a bar "
+                           "that depends on later bars, including later bars of the same session",
+        },
+        "measurements": "as on daily bars, except that whole sessions are the unit where independence matters: the "
+                        "90% range resamples blocks of whole sessions, independent_observations counts outcome "
+                        "windows that share no session, and stability is by calendar year (years with at least 10 "
+                        "usable sessions)",
+        "limits": {
+            "code_bytes": MAX_CODE_BYTES,
+            "explore": {"max_cells": MAX_CELLS, "max_text_length": MAX_TEXT},
+            "chart": {"max_series": MAX_SERIES},
+            "test_signal": {"max_free_form_values": MAX_FREE_FORM},
+            "register_signal": {"duplicate_threshold": ctx.settings["duplicate_threshold"]},
+            "per_job": {"wall_seconds": limits.wall_seconds, "cpu_seconds": limits.cpu_seconds,
+                        "memory_mb": limits.memory_mb, "output_total_mb": limits.output_total_mb,
+                        "output_files": limits.output_files},
+        },
+        "counting": "as on daily bars: test_signal counts 1 trial plus 1 per free-form value; explore and chart "
+                    "count 1 each; a call that fails or is rejected after its code has run counts 1; a call refused "
+                    "before any code runs counts 0. Every call is logged.",
+    }

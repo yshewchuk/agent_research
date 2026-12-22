@@ -179,13 +179,20 @@ class JobData:
     """
 
     def __init__(self, symbols: list[str], calendar: bool, store_kind: str, bars: dict, splits: dict,
-                 dividends: dict, signals: dict | None = None):
+                 dividends: dict, signals: dict | None = None, clock: dict | None = None):
         self.symbols = list(symbols)
         self.calendar = bool(calendar)
         self.store_kind = store_kind
         self.bars, self.splits, self.dividends = bars, splits, dividends
         self.signals = dict(signals or {})       # registered signals' values, one per bar, by id
+        # five-minute bars: the schedule, {"key": bar end in minutes, "session", "since_open",
+        # "to_close"}, one entry per scheduled bar (engine/intraday.py); None on daily bars
+        self.clock = clock
         self._market: MarketData | None = None
+
+    @property
+    def interval(self) -> str:
+        return "1d" if self.clock is None else "5m"
 
     @classmethod
     def from_frames(cls, bars, splits, dividends, store_kind: str) -> "JobData":
@@ -222,14 +229,16 @@ class JobData:
         """The adjusted market, built by the same code the child uses."""
         if self._market is None:
             self._market = market_from_columns(self.symbols, self.calendar, self.store_kind, self.bars,
-                                               self.splits, self.dividends, self.signals)
+                                               self.splits, self.dividends, self.signals, self.clock)
         return self._market
 
     def with_signals(self, signals: dict) -> "JobData":
         """The same tables, with these registered signals' values given to the code as well."""
-        out = JobData(self.symbols, self.calendar, self.store_kind, self.bars, self.splits, self.dividends, signals)
+        out = JobData(self.symbols, self.calendar, self.store_kind, self.bars, self.splits, self.dividends, signals,
+                      self.clock)
         m = self.market()
-        out._market = MarketData(m.keys, m.calendar, m.symbols, m.arrays, m.store_kind, check_signal_values(m, signals))
+        out._market = MarketData(m.keys, m.calendar, m.symbols, m.arrays, m.store_kind, check_signal_values(m, signals),
+                                 m.clock)
         return out
 
     def truncated(self, last_key: int) -> "JobData":
@@ -238,14 +247,20 @@ class JobData:
             return {k: v[keep] for k, v in table.items()}
 
         kept = int(np.searchsorted(self.market().keys, last_key, side="right"))
+        # on five-minute bars the schedule is cut too: the shortened market ends at the cut, inside
+        # its session if that is where it falls, and holds no empty rows for the rest of the day
+        clock = None if self.clock is None else {k: v[:kept] for k, v in self.clock.items()}
         return JobData(self.symbols, self.calendar, self.store_kind, cut(self.bars, "date"),
                        cut(self.splits, "known_date"), cut(self.dividends, "known_date"),
-                       {k: v[:kept] for k, v in self.signals.items()})
+                       {k: v[:kept] for k, v in self.signals.items()}, clock)
 
     def write(self, input_dir: Path) -> None:
         for name, table in (("bars", self.bars), ("splits", self.splits), ("dividends", self.dividends)):
             with open(input_dir / f"{name}.npz", "wb") as fh:
                 np.savez(fh, allow_pickle=False, **table)
+        if self.clock is not None:
+            with open(input_dir / "clock.npz", "wb") as fh:
+                np.savez(fh, allow_pickle=False, **{k: np.asarray(v, dtype=np.int64) for k, v in self.clock.items()})
         if self.signals:
             with open(input_dir / "signals.npz", "wb") as fh:
                 np.savez(fh, allow_pickle=False, **{f"signal_{i}": np.asarray(v, dtype=np.float64)
@@ -550,7 +565,7 @@ class Runner:
             (job / "input" / "job.json").write_text(json.dumps({
                 "entry": entry, "symbols": data.symbols, "calendar": data.calendar,
                 "store_kind": data.store_kind, "limits": limits.as_dict(), "signals": list(data.signals),
-                "max_cells": MAX_CELLS, "max_text": MAX_TEXT, "max_series": MAX_SERIES,
+                "interval": data.interval, "max_cells": MAX_CELLS, "max_text": MAX_TEXT, "max_series": MAX_SERIES,
             }))
             self._hand_over(job, ident)
             result = self._execute(entry, job, ident, limits, bars)

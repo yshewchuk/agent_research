@@ -32,6 +32,11 @@ fall inside it, even when the stretch is wider than one band: two neighbouring c
 lie almost two bands apart. Look-ahead confined to the bars before the first band (the first
 10% of the history, 5% at registration) is not seen at all. Closing that would take one run
 per bar; the bar-by-bar strategy simulation is the check that cannot be fooled this way.
+
+On five-minute bars the same cut-offs are drawn over bars, and one that falls on a session's
+last bar is moved to the bar before it (`inside_sessions`): every shortened history ends inside
+a session, so code that reads a later bar of the same day is caught, not only code that reads
+the next day. The shortened history's schedule ends at the cut too.
 """
 from __future__ import annotations
 
@@ -106,6 +111,14 @@ def choose_cutoffs(bars: int, seed: int, edges: tuple[float, ...] = TEST_BANDS) 
     return sorted(picks)
 
 
+def inside_sessions(cutoffs: list[int], to_close: np.ndarray) -> list[int]:
+    """On five-minute bars: a cut-off that falls on a session's last bar is moved to the bar
+    before it, so that every cut-off ends the history inside a session. A value that reads a later
+    bar of its own day (the day's close, its high, a mean over the whole session) then changes on
+    the bars of that session before the cut, wherever in the day the cut falls."""
+    return sorted({c - 1 if c >= 1 and to_close[c] == 0 and to_close[c - 1] > 0 else c for c in cutoffs})
+
+
 def same_values(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """Element by element: equal within the relative tolerance, NaN equal to NaN."""
     return np.isclose(a, b, rtol=RELATIVE_TOLERANCE, atol=0.0, equal_nan=True)
@@ -121,6 +134,8 @@ def run_lookahead_test(runner: Runner, code: str, data: JobData, tag: str = "", 
     bars = len(market)
     try:
         out.cutoffs = choose_cutoffs(bars, seed, edges) if cutoffs is None else sorted({int(c) for c in cutoffs})
+        if cutoffs is None and market.clock is not None:
+            out.cutoffs = inside_sessions(out.cutoffs, market.clock["to_close"])
     except ValueError as e:
         out.error = {"type": "NotEnoughData", "message": str(e), "line": None}
         return out

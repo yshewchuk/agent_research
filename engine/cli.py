@@ -186,7 +186,8 @@ def build_parser() -> argparse.ArgumentParser:
     r = rsub.add_parser("start", help="create a run with one capped working copy; prints the run id")
     _add_instance(r)
     r.add_argument("--role", required=True, choices=list(ROLES))
-    r.add_argument("--store", required=True, choices=["curated", "disguised", "noise"])
+    r.add_argument("--store", required=True, choices=["curated", "disguised", "noise", "intraday"],
+                   help="intraday: five-minute bars of the real store (finder runs only, so far)")
     r.add_argument("--assignment", metavar="FILE", help="text of the assignment, recorded with the run")
     r.set_defaults(func=cmd_run_start)
     r = rsub.add_parser("end", help="delete the run's working copy and close its record")
@@ -443,7 +444,8 @@ def cmd_run_start(args) -> int:
     record = start_run(inst, open_storage(inst), args.role, args.store, args.assignment)
     print(record["id"])
     print(f"Run started: role {record['role']}, store {record['store']}, cap {record['cap']}, "
-          f"{record['rows'].get('bars_daily', 0)} bars in the working copy.", file=sys.stderr)
+          f"{record['rows'].get('bars_daily', record['rows'].get('bars_5m', 0))} bars in the working copy.",
+          file=sys.stderr)
     return 0
 
 

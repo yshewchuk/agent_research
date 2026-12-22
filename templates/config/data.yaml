@@ -9,6 +9,10 @@ market_days_start: "2016-12-22"  # first date the Massive plan returns: market-d
 intraday:
   history_start: "2017-01-01" # first trade date for five-minute bars
   extended_hours: false       # keep bars outside the regular session in curated data
+  # The five-minute track's blocks (`research run start --store intraday`); each may be left out.
+  discovery_start: "2017-01-01"      # finders see five-minute bars from here to the day before signal_test_start
+  signal_test_start: "2021-01-01"    # each registered signal is measured once from here to the day before strategy_test_start
+  strategy_test_start: "2023-01-01"  # never copied for a finder; for the strategy test (not built yet)
 cap_date: "2024-12-31"        # development data ends here; later data is the holdout
 cache_limit_mb: 2048          # size limit for <instance>/cache
 massive:
