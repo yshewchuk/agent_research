@@ -39,6 +39,7 @@ from .runs import ROLES, RunError, end_run, list_runs, start_run
 from .sessions import EXCHANGE_TZ
 from .storage import OutsideLakeError, StorageError, open_storage
 from .tools import TOOL_NAMES, ToolError, call_tool
+from .upgrade import UpgradeError, apply_upgrade, format_report as format_upgrade_report, inspect_instance
 from .util import parse_date
 from .workingcopy import DEFAULT_DATASETS, STORE_ROOTS, parse_cap, working_copy
 
@@ -97,6 +98,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("path")
     p.add_argument("--kind", choices=["research", "calibration"], default="research")
     p.set_defaults(func=cmd_init)
+
+    p = sub.add_parser("upgrade-instance",
+                       help="report what differs from the current templates, and optionally update the instance")
+    _add_instance(p)
+    p.add_argument("--apply", action="store_true", help="write the update (after backing up config/ and roles/)")
+    p.add_argument("--roles", action="store_true",
+                   help="with --apply, replace differing role texts in roles/ with the templates")
+    p.add_argument("--take-new-defaults", action="store_true",
+                   help="with --apply, update settings that still hold a recorded old template default")
+    p.set_defaults(func=cmd_upgrade_instance)
 
     p = sub.add_parser("ingest", help="download vendor data into the raw zone")
     isub = p.add_subparsers(dest="what", required=True)
@@ -249,6 +260,38 @@ def cmd_init(args) -> int:
     target = init_instance(args.path, args.kind)
     print(f"Created {args.kind} instance at {target}")
     print("Next: fill in .env, then edit config/storage.yaml, config/universe.yaml and config/data.yaml.")
+    return 0
+
+
+def cmd_upgrade_instance(args) -> int:
+    if args.roles and not args.apply:
+        raise ValueError("--roles requires --apply")
+    if args.take_new_defaults and not args.apply:
+        raise ValueError("--take-new-defaults requires --apply")
+    inst = resolve_instance(args.instance)
+    if not args.apply:
+        print(format_upgrade_report(inspect_instance(inst)), end="")
+        return 0
+    result = apply_upgrade(
+        inst,
+        update_roles=args.roles,
+        take_new_defaults=args.take_new_defaults,
+        on_backup=lambda p: print(f"Backup: {p}"),
+    )
+    if not result.changed:
+        print("Instance is already up to date; no files changed.")
+        return 0
+    if result.copied_configs:
+        print(f"Copied missing config files: {', '.join(result.copied_configs)}")
+    if result.updated_configs:
+        print(f"Updated config files: {', '.join(result.updated_configs)}")
+    if result.copied_roles:
+        print(f"Copied missing role texts: {', '.join(result.copied_roles)}")
+    if result.updated_roles:
+        print(f"Replaced role texts: {', '.join(result.updated_roles)}")
+    if result.copied_assignments:
+        print(f"Copied missing assignments: {', '.join(result.copied_assignments)}")
+    print("Validation passed.")
     return 0
 
 
@@ -538,7 +581,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return int(args.func(args) or 0)
     except (ConfigError, InitError, RepoCheckError, StorageError, MassiveError, CacheLimitExceeded, RunnerError,
-            RunError, LedgerError, ToolError, SetupError, AgentError, EvaluationError, YahooError, ValueError) as e:
+            RunError, LedgerError, ToolError, SetupError, AgentError, EvaluationError, YahooError, UpgradeError,
+            ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
 

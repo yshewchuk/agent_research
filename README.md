@@ -93,6 +93,7 @@ evaluator runs, backtests and evaluation on five-minute bars are not built yet. 
 | Command | What it does |
 |---|---|
 | `research init PATH [--kind research\|calibration]` | Create an instance from `templates/`. Refuses to overwrite. |
+| `research upgrade-instance [--apply] [--roles] [--take-new-defaults]` | Report how an instance's `config/`, `roles/` and `assignments/` differ from the current templates; with `--apply`, back up `config/` and `roles/`, rebuild settings files keeping owner values and inline comments, copy missing files, and validate every settings file (rolling back on failure). |
 | `research ingest funds [--universe FILE] [--to DATE] [--refresh-reference]` | Daily bars, splits and dividends for each ticker into the raw zone, as the source `funds_source` names sends them, with a manifest. Massive's raw bars are as traded; Yahoo's raw files hold its split-adjusted answer, and only the curated build puts those prices back as traded. |
 | `research ingest intraday [--to DATE]` | Unadjusted five-minute bars for each fund, in resumable monthly ranges. |
 | `research ingest market-days [--from DATE] [--to DATE] [--retry-empty]` | Whole-market daily bars for every weekday; holidays are recorded. |
@@ -119,6 +120,20 @@ evaluator runs, backtests and evaluation on five-minute bars are not built yet. 
 | `research tool-server --run RUN --instance DIR` | Offer one run's tools over MCP on stdin and stdout. Started by the launcher; `--instance` is always given. |
 
 All commands except `init`, `check-repo`, `install-hook` and `setup-runner` take `--instance PATH` or `RESEARCH_INSTANCE`; there is no default. `tool-server` takes `--instance` only.
+
+### Upgrading an existing instance
+
+As the engine adds settings, retires old keys or changes template defaults, bring an existing instance up to date without losing owner settings or comments:
+
+```sh
+uv run research upgrade-instance --instance ~/research-instance              # report only (changes nothing)
+uv run research upgrade-instance --instance ~/research-instance --apply      # back up, update configs & missing assignments, validate
+uv run research upgrade-instance --instance ~/research-instance --apply --take-new-defaults --roles
+```
+
+- **Default (report).** Lists missing settings (with template values and comments), retired and unknown keys, settings found in the wrong section, settings still holding a recorded old template default (tracked in `templates/changed_defaults.yaml`), owner choices that differ from the template, files whose comments or layout differ from the template, missing config files, differing or missing role texts (with a short diff), and missing template assignments. The instance's own assignments are never touched or listed.
+- **`--apply`.** Copies `config/` and `roles/` into a dated backup folder under `<instance>/backups/` and prints its path, rebuilds every settings file whose text differs from the template's layout and comments while keeping every value and inline comment the owner wrote, moves retired keys to a commented section at the end, keeps unknown keys under a marked instance-only section, and copies in missing config files, missing template assignments and missing role files. Every settings file is then checked with the engine's own readers; if any fails, the backup is restored and the error is printed.
+- **Opt-in flags.** Values matching a recorded old default are kept unless `--take-new-defaults` is passed, and existing role texts that differ from the templates are replaced only with `--roles`. Running `--apply` on an up-to-date instance changes nothing.
 
 ## Calibration instances
 

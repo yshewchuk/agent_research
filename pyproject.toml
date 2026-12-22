@@ -12,6 +12,7 @@ dependencies = [
     "matplotlib>=3.8",
     "mcp>=2,<3",
     "exchange-calendars>=4.9",
+    "ruamel-yaml>=0.18",
 ]
 
 [project.scripts]
