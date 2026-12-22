@@ -41,6 +41,16 @@ def test_open_run_and_latest_by_role(calibration_instance, capsys):
         assert main(["handoff", "--instance", str(inst.path), *args]) == 2
 
 
+def test_the_store_cap_comes_from_the_run_the_ledger_recorded_last_when_start_times_tie(calibration_instance):
+    from engine.handoff import _store_cap
+    ledger = Ledger(calibration_instance.ledger_dir)
+    run(ledger, "z", cap=2400)          # "z" sorts after "b" but was recorded first
+    run(ledger, "b", cap=2500)
+    run(ledger, "other", cap=9999, store="noise")
+    assert _store_cap(ledger, "disguised") == 2500
+    assert _store_cap(ledger, "real") is None
+
+
 def test_handoff_while_the_session_summary_is_being_written(calibration_instance, capsys):
     inst = calibration_instance
     run(Ledger(inst.ledger_dir), "f", status="closed", ended="later")

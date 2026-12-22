@@ -174,6 +174,12 @@ def _latest(ledger, role):
     runs = [r for r in ledger.runs() if role is None or r["role"] == role]
     if not runs:
         raise LedgerError(f"no runs for {role}" if role else "no runs in the ledger")
+    return _last_started(ledger, runs)
+
+
+def _last_started(ledger, runs):
+    """Of `runs`, the one that started last; a tie in the start time is settled by the order in
+    which the ledger recorded the runs."""
     latest = max(r["started"] for r in runs)
     tied = {r["id"]: r for r in runs if r["started"] == latest}
     if len(tied) == 1:
@@ -354,7 +360,10 @@ def _store_cap(ledger, store):
     runs = [r for r in ledger.runs() if r.get("store") == store and r.get("started")]
     if not runs:
         return None
-    last = max(runs, key=lambda r: (r["started"], r["id"]))
+    try:
+        last = _last_started(ledger, runs)
+    except LedgerError:
+        return None
     return last.get("unseen_through") if last.get("unseen_through") is not None else last.get("cap")
 
 
