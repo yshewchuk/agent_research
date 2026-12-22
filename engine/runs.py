@@ -82,6 +82,9 @@ DEFAULT_SETTINGS = {
     "walk_forward_gap": 5,              # bars left out between the end of training and the start of a test
     "max_strategies_per_signal": None,  # strategies that may be submitted on one signal; none: no limit
     "finder_unseen_bars": 0,            # bars at the end of the development data a finder never sees; 0: none
+    # a strategy may hold only the funds its signals' cards name, their inverse funds and cash
+    # (engine/sim/funds.py). On in the template, and on when the line is absent.
+    "strategy_funds_from_signals": True,
 }
 # the settings that are whole numbers, with the range each may take (None: no upper end)
 WHOLE_NUMBER_SETTINGS = {
@@ -97,6 +100,7 @@ WHOLE_NUMBER_SETTINGS = {
     "finder_unseen_bars": (0, None),
 }
 OPTIONAL_SETTINGS = ("max_strategies_per_signal",)     # null means none
+BOOLEAN_SETTINGS = ("strategy_funds_from_signals",)    # true or false
 # the instance config files a run depends on; those that exist are hashed into the run record
 CONFIG_FILES = ("research", "runner", "universe", "costs", "constraints", "budgets")
 
@@ -129,6 +133,12 @@ def check_settings(given, where: str) -> dict:
             problems.append(f"{key} must be {allowed}, not {value}")
         else:
             out[key] = value
+    for key in BOOLEAN_SETTINGS:
+        if key in given:
+            if isinstance(given[key], bool):
+                out[key] = given[key]
+            else:
+                problems.append(f"{key} must be true or false, not {given[key]!r}")
     if "duplicate_threshold" in given:
         value = given["duplicate_threshold"]
         if (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)

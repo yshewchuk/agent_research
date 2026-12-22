@@ -103,7 +103,7 @@ Runs still use daily bars. See the [intraday proposal](docs/intraday-design.md).
 | `research agent run --role finder\|developer\|evaluator --store S --assignment FILE [--signal ID] [--strategy ID] [--variant NAME] [--model M] [--max-turns N]` | Run one agent for one new run, with that run's tools and nothing else. Writes a transcript and a summary. |
 | `research handoff --run RUN_ID` or `research handoff --latest [--role ROLE]` | Show what an open or closed run produced and write the page under `reports/handoffs/`. |
 | `research trace --evaluation EV_ID [--number PATH]` or `research trace --strategy STRATEGY_ID` | Check the links in the ledger and write the page under `reports/traces/`. A strategy uses its latest evaluation if it has one. |
-| `research agent control --role evaluator --out DIR [--seed S]` | Build 17 synthetic submissions and private answers without starting an agent. |
+| `research agent control --role evaluator --out DIR [--seed S]` | Build 18 synthetic submissions and private answers without starting an agent. |
 | `research agent trial [--role R] --store S --out DIR [--seed-ledger DIR] [--runs N] [--variants a,b,c] [--each-strategy] [--allow-holdout] [--answers FILE] [--parallel K] [--no-keep]` | Give each agent its own throwaway instance and write a combined report. |
 | `research agent score RUN... --answers FILE --out DIR` | Compare what ended runs registered with the relationships known to be in a store. |
 | `research tool-server --run RUN --instance DIR` | Offer one run's tools over MCP on stdin and stdout. Started by the launcher; `--instance` is always given. |
@@ -132,7 +132,7 @@ Agents (and you, from the command line) never touch data files. They submit Pyth
 - **The runner.** Submitted code runs in a separate process that locks itself down before the code starts: a Landlock allow-list (read the Python runtime, write the job's output, nothing else, no TCP; the job's input is loaded before the lockdown and cannot be read afterwards), a seccomp filter (no sockets, no new processes, no changes to file modes or owners, no changes to scheduling priority, and more), limits on processor time, memory, file size and open files, no capabilities, an empty environment, and from outside a wall-clock limit and a limit on how much the job writes to its output folder in total. Only JSON and plain numeric arrays come back, and the engine checks them before use. This needs x86_64 Linux with Landlock and seccomp. Anywhere else the runner refuses to run submitted code.
 - **Automatic checks.** Before anything runs, code is rejected if it imports anything outside numpy, pandas, math, statistics, itertools, functools and collections, or names a fixed date (or, in a disguised store, a fixed day number). Every signal is then run a second time on the same history, and again on history cut off at random points spread from its early part to its second-to-last bar. It is rejected if any value changes: that catches look-ahead and non-determinism. The same test runs again, with more cut-offs, before a signal is registered. What these checks do not catch is listed under "Known limits of the checks" in [docs/measurements.md](docs/measurements.md).
 - **Measurements.** The same set for every signal, defined in [docs/measurements.md](docs/measurements.md).
-- **The trial log and the ledger.** Every tool call is written to the instance's `ledger/`, which is its own git repository with one commit per write. Charts go to `reports/runs/<run>/charts/`.
+- **The trial log and the ledger.** Every tool call is written to the instance's `ledger/`, which is its own git repository with one commit per write. The table each `explore` call returned is kept beside it, in `ledger/outputs/<run>/<trial>.json`, and the run's handoff page links each one. Charts go to `reports/runs/<run>/charts/`.
 
 ### Runner setup
 
@@ -202,7 +202,7 @@ A call that fails or is rejected after its code has run on the data counts one t
 | `chart` | `series`: up to six `{"symbol", "field"}` pairs, or `code`: `chart(data)` returning named Series; optional `rebase`, `log`, `ratio`, `title`, `bars` | The path of a PNG under `reports/runs/<run>/charts/`. Counts 1 trial. |
 | `test_signal` | `code`: `signal(data)` returning one value per bar, or a pair of that and a dict of at most 20 named numbers; `outcome`: `kind`, `symbol`, `horizon`, and `symbol_b` for a relative return | The standard measurements and the free-form result. Never signal values. Counts 1 trial plus 1 per free-form value. |
 | `register_signal` | `trial_id` of a passing `test_signal` call of the same run, `title`, `predicts`, `reason`, optional `sources`, `notes` | The new signal card's id. Measurements are copied from the trial by the engine. The look-ahead test is repeated with more cut-offs first, and a failure rejects the registration. A signal too close to a registered one is marked a duplicate. If some registered signals could not be recomputed for that comparison, the reply lists them in `not_compared_with` and the card's status is `registered_unchecked`, not `registered`. |
-| `search_ledger` | optional `query` | Titles, outcomes and statuses of all past signals and nothing-found reports in the same store. Measurements only for work seen through a date no later than the run's cap. |
+| `search_ledger` | optional `query` | Titles, outcomes and statuses of all past signals and nothing-found reports in the same store. Measurements only for work seen through a date no later than the run's cap. A finder is never shown whether a signal was confirmed, nor strategies and declines made on data after its cap. |
 | `report_nothing_found` | `summary`, `reasons`, `tried` | Records the report and closes the assignment. |
 
 The outcome kinds are `forward_return`, `forward_relative_return`, `forward_volatility` and `forward_volume`, each for a horizon of 1 to 20 bars. The same functions are available in Python as `engine.tools.call_tool(instance, run_id, name, input)`.
@@ -231,7 +231,7 @@ One-time setup:
 
 An instance made before this milestone has no `roles/`, `assignments/` or `config/agents.yaml`. The launcher then uses the repository's templates and the defaults. Copy `templates/roles` and `templates/assignments` into the instance if you want to edit the texts.
 
-A developer run also needs the account a strategy is simulated in: `starting_cash` in `config/constraints.yaml`, `benchmark_fund` in `config/universe.yaml` and `cash_rate_flat_annual` in `config/costs.yaml` (the templates hold placeholders). An instance made before these keys existed is told which ones to add when a developer run starts. The walk-forward lengths (`walk_forward_train_bars`, `walk_forward_test_bars`, `walk_forward_gap`) and an optional `max_strategies_per_signal` are in `config/research.yaml`; `decision_seconds`, `simulation_seconds` and `parallel_simulations` in `config/runner.yaml`. Fund names in configuration are real tickers; for a disguised store they are translated through the instance's mapping, and only the store's names reach the agent.
+A developer run also needs the account a strategy is simulated in: `starting_cash` in `config/constraints.yaml`, `benchmark_fund` in `config/universe.yaml` and `cash_rate_flat_annual` in `config/costs.yaml` (the templates hold placeholders). An instance made before these keys existed is told which ones to add when a developer run starts. Two rules decide what a strategy may build on ([docs/evaluation.md](docs/evaluation.md#what-a-strategy-may-build-on)). Where the store holds bars back from finders (`finder_unseen_bars` above 0), a strategy may read confirmed signals only. With `strategy_funds_from_signals` in `config/research.yaml` (true in the template, and true when the line is absent), a strategy may hold only the funds named in the outcomes of the signals it reads, their inverse funds and cash; the inverse funds come from `inverse_of` in `config/universe.yaml` (`{inverse fund: fund}`, `{}` when absent). The developer's tools refuse anything else, and the evaluation rejects it. The walk-forward lengths (`walk_forward_train_bars`, `walk_forward_test_bars`, `walk_forward_gap`) and an optional `max_strategies_per_signal` are in `config/research.yaml`; `decision_seconds`, `simulation_seconds` and `parallel_simulations` in `config/runner.yaml`. Fund names in configuration are real tickers; for a disguised store they are translated through the instance's mapping, and only the store's names reach the agent.
 
 ### One agent
 
@@ -297,7 +297,7 @@ Use one instance and store throughout. Set `RESEARCH_INSTANCE` and the shell var
    ```sh
    uv run research agent run --role finder --store "$STORE" --assignment finder_open.md
    ```
-2. Compare each signal's measurements on the finder's bars with the held-back stretch and choose a signal that is not a duplicate.
+2. Compare each signal's measurements on the finder's bars with the held-back stretch and choose a confirmed signal that is not a duplicate. The page gives each signal's confirmation and how many confirmations chance alone would give; it offers developer commands for the signals a strategy may read.
    ```sh
    uv run research handoff --latest --role finder
    ```
@@ -305,7 +305,7 @@ Use one instance and store throughout. Set `RESEARCH_INSTANCE` and the shell var
    ```sh
    uv run research agent run --role developer --store "$STORE" --assignment developer_one.md --signal SIGNAL_ID
    ```
-4. Read the rationale, walk-forward results and outlook, then check the current `agent_may_release_holdout` setting shown on the handoff before sending a submission on.
+4. Read the rationale, walk-forward results and outlook, then check the current `agent_may_release_holdout` setting shown on the handoff before sending a submission on. The page also lists any ideas the developer handed back to the finders; turning one into a finder assignment is your decision, and a signal found from one has not been tested on bars nobody saw until the strategy test.
    ```sh
    uv run research handoff --latest --role developer
    ```

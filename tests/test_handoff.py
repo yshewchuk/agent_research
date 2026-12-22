@@ -61,12 +61,14 @@ def test_finder_cards_summary_and_commands(calibration_instance, capsys):
     (folder / "agent_summary.json").write_text(json.dumps(dict(model="test-model", cost_usd=0.123456, turns=17)))
     code = "def signal(data):\n    return data.series('QAX')\n"
     trial = ledger.append_trial("f", dict(tool="test_signal", status="ok", trials=3), code)
-    fields = dict(run="f", title="Pressure", predicts="A rise", reason="Slow reaction", notes="Thin history",
+    fields = dict(run="f", store="disguised", title="Pressure", predicts="A rise", reason="Slow reaction",
+                  notes="Thin history",
                   outcome={"horizon": 3}, ancestry=[trial["id"]], measurements={
                       "bars": 1234, "rank_correlation": 0.456789, "usable_bars": 1200,
                       "baseline": {"partial_rank_correlation": 0.25}, "turnover": {"turnover": 0.3}})
     ledger.write_signal(dict(fields, trial_id=trial["id"], status="registered",
-                             unseen={"bars": 504, "measurements": {"rank_correlation": -0.123456}}), code)
+                             unseen={"bars": 504, "measurements": {"rank_correlation": -0.123456,
+                                                                   "rank_correlation_range_90": [-0.2, -0.05]}}), code)
     ledger.write_signal(dict(fields, status="duplicate", duplicate_of="sig-0001",
                              most_similar={"signal_id": "sig-0001", "rank_correlation": 0.987654},
                              unseen={"unavailable": "Short history"}), code)
@@ -81,10 +83,14 @@ def test_finder_cards_summary_and_commands(calibration_instance, capsys):
     assert "0.987654" not in text
     rows = [line for line in text.splitlines() if line.startswith("| `") and " | " in line]
     first = rows.index("| `rank_correlation` | 0.4568 | -0.1235 |")
-    assert [row.split("`")[1] for row in rows[first:first + 4]] == [
-        "rank_correlation", "baseline.partial_rank_correlation", "usable_bars", "bars"]
+    assert [row.split("`")[1] for row in rows[first:first + 5]] == [
+        "rank_correlation", "baseline.partial_rank_correlation", "usable_bars", "rank_correlation_range_90", "bars"]
     assert text.index("0.4568") < text.index("| `bars` |") < text.index("| `turnover.turnover` |")
-    assert "--signal sig-0001" in text and "--signal sig-0002" not in text
+    # the instance holds bars back from finders (the template's 504), so only a confirmed signal is offered: this
+    # one's range on the held-back bars lies on the other side of zero
+    assert "--signal sig-0001" not in text and "--signal sig-0002" not in text
+    assert "`sig-0001` (unconfirmed (opposite sign))" in text and "**Confirmation**  unconfirmed (opposite sign)" in text
+    assert "2 signals measured on held-back bars, 0 confirmed" in text and "about 0.1 (5% of those measured)" in text
     assert f"--instance {shlex.quote(str(inst.path))} --store disguised" in text
 
 
@@ -161,7 +167,8 @@ def test_top_summary_before_the_run(calibration_instance, capsys):
     trial = ledger.append_trial("f1", dict(tool="test_signal", status="ok", trials=1), code)
     ledger.write_signal(dict(run="f1", title="Pressure", trial_id=trial["id"], status="registered",
                              ancestry=[trial["id"]], measurements={"rank_correlation": 0.456789},
-                             unseen={"bars": 504, "measurements": {"rank_correlation": -0.123456}}), code)
+                             unseen={"bars": 504, "measurements": {"rank_correlation": -0.123456,
+                                                                   "rank_correlation_range_90": [-0.2, -0.05]}}), code)
     ledger.write_signal(dict(run="f1", title="Copy", status="duplicate", duplicate_of="sig-0001",
                              measurements={"rank_correlation": 0.45}, unseen={"unavailable": "Short history"}), code)
     top = page(inst, capsys, "f1").split("## The run", 1)[0]

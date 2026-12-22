@@ -4,3 +4,7 @@ tradeable: [SPY, QQQ, IWM, EEM, EFA, HYG, LQD, TLT, XLF, GDX]
 non_traded: [BIL]
 # The fund the benchmarks of a strategy backtest hold (buy and hold, trend, volatility target).
 benchmark_fund: SPY
+# Inverse funds, as {inverse fund: the fund it is the inverse of}. A strategy whose signals name
+# a fund may also hold that fund's inverse funds (see strategy_funds_from_signals in research.yaml).
+# Optional: {} when absent. For example {SH: SPY} once SH is tradeable.
+inverse_of: {}

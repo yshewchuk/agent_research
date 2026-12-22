@@ -7,6 +7,7 @@ from contextlib import contextmanager
 
 from ..ledger import HoldoutCountChanged, LedgerError, now_utc
 from .common import Inputs, Rejected, Reply, no_later
+from .records import _confirmation
 from .redaction import HIDDEN, Scrubber
 
 CATEGORIES = ("history", "hidden_number", "special_case", "neighbours", "description", "signal_use", "other")
@@ -68,8 +69,12 @@ def read_submission(ctx, args):
     signals = []
     for signal_id in spec["signals"]:
         card = ctx.ledger.read_signal(signal_id)
-        signals.append({"signal_id": signal_id, "code": code[signal_id], "predicts": card["predicts"],
-                        "reason": card["reason"]})
+        item = {"signal_id": signal_id, "code": code[signal_id], "predicts": card["predicts"],
+                "reason": card["reason"]}
+        found = _confirmation(ctx, card)
+        if found is not None:
+            item["confirmation"] = found          # the status and the reason's phrase, never a number
+        signals.append(item)
     result = {key: spec[key] for key in ("strategy_id", "title", "description", "rationale", "params")}
     result.update(code=code["strategy"], signals=signals, trials_behind=trials_behind(ctx.ledger, spec))
     return Reply(result=result, record={"strategy_id": sid})

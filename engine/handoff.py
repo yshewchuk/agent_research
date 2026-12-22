@@ -4,10 +4,15 @@ from __future__ import annotations
 import json
 import shlex
 
+from . import confirmation
 from .config import ConfigError, Instance
 from .evaluation import EVALUATION_FILE, _config as _evaluation_config
 from .ledger import LedgerError, _check_id, _run_of_trial, read_ledger
 from .owner import MISSING, Page, display, quote_lines
+from .runs import research_settings
+
+IDEAS_NOTE = ("These come from a developer run, which saw the bars held back from finders. A signal found from one "
+              "of them has therefore not been tested on bars nobody saw until the strategy test.")
 
 # Lead with the same three measures as search_ledger, then the range and stability.
 HEADLINES = ("rank_correlation", "baseline.partial_rank_correlation", "usable_bars",
@@ -82,12 +87,31 @@ def _finder_summary(page, run, cards, reports):
             held = f"held-back unavailable ({_one_line(unseen['unavailable'])})"
         else:
             held = f"held-back {MISSING}"
-        page.line(f"- {label}: rank correlation {own} on finder bars, {held}")
+        status = _status_text(confirmation.confirmation(card))
+        page.line(f"- {label}: rank correlation {own} on finder bars, {held}" + (f"; {status}" if status else ""))
     for report in reports:
         page.line(f"- Nothing found (`{report['report_id']}`): {_one_line(report.get('summary'))}")
 
 
-def _developer_summary(page, run, specs, declines):
+def _status_text(found) -> str | None:
+    if found is None:
+        return None
+    return found["status"] + (f" ({found['reason']})" if found.get("reason") else "")
+
+
+def _store_confirmations(page, store, cards):
+    """For the store: signals measured on held-back bars, those confirmed, and what chance gives."""
+    summary = confirmation.chance_summary(cards)
+    if not summary["registered"]:
+        return
+    page.blank()
+    page.line(f"Store `{store}`: {summary['registered']} signal{'s' if summary['registered'] != 1 else ''} measured on "
+              f"held-back bars, {summary['confirmed']} confirmed. If none of them had anything behind it, chance "
+              f"alone would confirm about {summary['expected_by_chance']:.3g} "
+              f"({summary['chance_share']:.0%} of those measured).")
+
+
+def _developer_summary(page, run, specs, declines, ideas=0):
     parts = []
     if specs:
         parts.append(f"{len(specs)} strateg{'y' if len(specs) == 1 else 'ies'} submitted")
@@ -95,6 +119,8 @@ def _developer_summary(page, run, specs, declines):
         parts.append(f"{len(declines)} decline{'s' if len(declines) != 1 else ''}")
     if not parts:
         parts.append("no strategies submitted")
+    if ideas:
+        parts.append(f"{ideas} idea{'s' if ideas != 1 else ''} handed back to the finders")
     page.blank()
     page.line(f"Developer run ({display(run.get('status'))}): {', '.join(parts)}.")
     for spec in specs:
@@ -175,6 +201,16 @@ def _run(page, inst, ledger, run):
         page.line("|---|---:|---:|")
     for name, by_tool in counts["by_tool"].items():
         page.line(f"| `{name}` | {by_tool['calls']} | {by_tool['trials']} |")
+    explored = [t for t in ledger.trials(rid) if t.get("tool") == "explore"]
+    if explored:
+        page.section("Explore calls", f"outputs/{rid}/", 4)
+        page.line("Each call's code and, when it ran to the end, the table it returned.\n")
+        page.line("| Trial | Status | Code | Output |")
+        page.line("|---|---|---|---|")
+        for trial in explored:
+            code = f"`ledger/code/{trial['code_sha256']}.py`" if trial.get("code_sha256") else MISSING
+            output = f"`ledger/{trial['output']}`" if trial.get("output") else "none"
+            page.line(f"| `{trial['id']}` | {display(trial.get('status'))} | {code} | {output} |")
 
     relative = f"runs/{rid}/agent_summary.json"
     path = inst.reports_dir / relative
@@ -276,6 +312,9 @@ def _finder(page, ledger, rid, cards, reports):
         page.section(sid, f"signals/{sid}/card.json", 3)
         for key in ("title", "predicts", "reason", "notes", "outcome", "status"):
             page.field(key.capitalize(), card.get(key))
+        found = confirmation.confirmation(card)
+        if found is not None:
+            page.field("Confirmation", _status_text(found))
         page.field("Test", card.get("trial_id"))
         behind = ledger.trials_behind_signal(sid)
         page.field("Trials behind it", behind["trials"] if card.get("ancestry") is not None else None)
@@ -296,6 +335,18 @@ def _finder(page, ledger, rid, cards, reports):
             page.section(f"Rejected registration {trial['id']}", f"trials/{rid}.jsonl", 3)
             page.field("Category", (trial.get("rejection") or {}).get("check"))
     return [c["signal_id"] for c in cards if not c.get("duplicate_of") and c.get("status") != "duplicate"]
+
+
+def _usable(inst, ledger, ids):
+    """The signals a developer may build on, by the instance's research settings now, and the
+    others with their confirmation."""
+    try:
+        settings = research_settings(inst)
+    except ConfigError:
+        return ids, {}
+    cards = {sid: ledger.read_signal(sid) for sid in ids}
+    kept = [sid for sid in ids if confirmation.usable(cards[sid], settings)]
+    return kept, {sid: confirmation.required(cards[sid], settings) for sid in ids if sid not in kept}
 
 
 def _development(page, results):
@@ -340,6 +391,15 @@ def _developer(page, ledger, rid, specs, declines):
         page.field("Signals", decline.get("signal_ids"))
         page.field("Reasons", decline.get("reasons"))
         page.field("Tried", decline.get("tried"))
+    ideas = ledger.ideas(rid)
+    page.section("Ideas handed back to the finders", f"ideas/{rid}.jsonl", 3)
+    if not ideas:
+        page.line("None.")
+    else:
+        page.line(IDEAS_NOTE + " Turning one into a finder assignment is the owner's decision.\n")
+        for idea in ideas:
+            source = idea.get("strategy_id") or idea.get("decline_id") or MISSING
+            page.line(f"- With `{source}`: {_one_line(idea.get('idea'), 500)}")
     page.section("Backtests", f"trials/{rid}.jsonl", 3)
     page.field("Backtests run", sum(t["tool"] == "run_research_backtest" and t["status"] == "ok"
                                    for t in ledger.trials(rid)))
@@ -410,8 +470,11 @@ def _release_setting(page, inst):
                   "`holdout_not_released`. The owner can still release the holdout.")
 
 
-def _next(page, inst, run, ids):
+def _next(page, inst, run, ids, held=None):
     page.section("What comes next")
+    if held:
+        page.line("Not offered to a developer, because a strategy may read confirmed signals only: "
+                  + ", ".join(f"`{sid}` ({_status_text(found)})" for sid, found in held.items()) + ".\n")
     instance = ["--instance", str(inst.path)]
     agent = ["uv", "run", "research", "agent", "run", *instance, "--store", run["store"]]
     commands = []
@@ -440,12 +503,14 @@ def handoff(inst: Instance, run_id: str | None, role: str | None) -> int:
             cards = [c for c in ledger.signals() if c.get("run") == rid]
             reports = [r for r in ledger.nothing_found() if r.get("run") == rid]
             _finder_summary(page, run, cards, reports)
+            _store_confirmations(page, run["store"], [c for c in ledger.signals() if c.get("store") == run["store"]])
             _run(page, inst, ledger, run)
             ids = _finder(page, ledger, rid, cards, reports)
+            ids, held = _usable(inst, ledger, ids)
         elif run["role"] == "developer":
             specs = [s for s in ledger.strategies() if s.get("run") == rid]
             declines = [d for d in ledger.declines() if d.get("run") == rid]
-            _developer_summary(page, run, specs, declines)
+            _developer_summary(page, run, specs, declines, len(ledger.ideas(rid)))
             _run(page, inst, ledger, run)
             ids = _developer(page, ledger, rid, specs, declines)
         else:
@@ -453,6 +518,6 @@ def handoff(inst: Instance, run_id: str | None, role: str | None) -> int:
             _evaluator_summary(page, run, results)
             _run(page, inst, ledger, run)
             ids = _evaluator(page, run, results)
-    _next(page, inst, run, ids)
+    _next(page, inst, run, ids, held if run["role"] == "finder" else {})
     page.publish(inst, "handoffs", rid)
     return 0

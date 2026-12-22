@@ -17,14 +17,19 @@ def _block_partition(df: pd.DataFrame) -> pd.Series:
 
 
 def write_store(inst, store: str, bars: pd.DataFrame, splits: pd.DataFrame, dividends: pd.DataFrame, cap,
-                mapping: dict | None = None, finder_unseen_bars: int | None = 0):
+                mapping: dict | None = None, finder_unseen_bars: int | None = 0,
+                strategy_funds_from_signals: bool | None = False):
     """Write bars, splits and dividends as store `store` of the instance, and set its cap:
     `cap_date` in config/data.yaml for the real store, `store.json` for a disguised or noise one.
     `mapping` ({real ticker: made-up name}) is written as the calibration mapping, if given.
 
     `finder_unseen_bars` is written to config/research.yaml unless it is None. It is 0 by
     default, so that a finder sees the whole store as it did before the setting existed: the
-    template's 504 bars held back are more than most test stores hold."""
+    template's 504 bars held back are more than most test stores hold.
+
+    `strategy_funds_from_signals` is written there too unless it is None. It is off by default,
+    so that a test strategy may hold any tradeable fund as before the rule existed: most test
+    strategies read no signal. The tests of the rule turn it on (tests/test_boundaries.py)."""
     storage = open_storage(inst)
     root = STORE_ROOTS[store]
     numbered = store != "curated"
@@ -50,6 +55,8 @@ def write_store(inst, store: str, bars: pd.DataFrame, splits: pd.DataFrame, divi
         f.write_text(yaml.safe_dump(settings))
     if finder_unseen_bars is not None:
         set_config(inst, "research", finder_unseen_bars=finder_unseen_bars)
+    if strategy_funds_from_signals is not None:
+        set_config(inst, "research", strategy_funds_from_signals=strategy_funds_from_signals)
     return storage
 
 

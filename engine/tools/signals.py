@@ -5,6 +5,7 @@ import io
 
 import numpy as np
 
+from ..confirmation import confirmation
 from ..ledger import AlreadyRegistered, LedgerError
 from ..lookahead import equal_bands, registration_bands, run_lookahead_test, same_values, test_bands
 from ..measure import measure_signal, spearman
@@ -274,7 +275,8 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     is cut short, the call is rejected with check `read_later_data` (counting one trial) and no
     card is written. Otherwise the card gains `unseen`, the measurements on the
     held-back bars, and the reply gains `unseen`: {"bars", "note"}, which says only that the
-    signal is measured there and how many bars that is.
+    signal is measured there and how many bars that is. The card also records its
+    `confirmation` (engine/confirmation.py), which the reply never gives.
 
     "status" is "duplicate" when the signal is too close to a registered one, else "registered".
     If some registered signals could not be recomputed for the comparison, their ids are in
@@ -349,6 +351,8 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     }
     if unseen is not None:
         fields["unseen"] = unseen
+        # recorded for the developer, the evaluator and the owner; the finder is never told it
+        fields["confirmation"] = confirmation(fields)
     try:
         card = ctx.ledger.write_signal(fields, code)
     except AlreadyRegistered as e:

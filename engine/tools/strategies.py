@@ -15,6 +15,12 @@ the code has run; its trial-log entry also records the simulations run and the g
 tried. The nearby-parameter runs are reported but not counted as trials. A call refused before
 any code runs counts 0. submit_strategy and
 decline run nothing and count 0.
+
+What a strategy may build on (docs/evaluation.md, "What a strategy may build on"): in a store
+that holds bars back from finders, it may read confirmed signals only (engine/confirmation.py),
+and with `strategy_funds_from_signals` on it may hold only the funds its signals' cards name,
+their inverse funds and cash (engine/sim/funds.py). check_constraints, run_research_backtest and
+submit_strategy refuse anything else, naming the signal or the fund.
 """
 from __future__ import annotations
 
@@ -26,6 +32,7 @@ from itertools import product
 
 import numpy as np
 
+from .. import confirmation
 from ..ledger import AssignmentClosed, LedgerError
 from ..runs import RunContext
 from ..sim.accounting import Inputs as SimInputs
@@ -33,6 +40,7 @@ from ..sim.accounting import RuleBreach, build_inputs, simulate
 from ..sim.benchmarks import compare_with_benchmarks
 from ..sim.constraints import check_constraints as run_constraint_check
 from ..sim.declared import DeclarationError, read_declarations, undeclared_numbers
+from ..sim.funds import FUND_RULE, FundRecord, allowed_funds, inverse_in_store
 from ..sim.sandboxed import sandbox_factory
 from ..sim.stats import stats as _stats_of
 from ..sim.walkforward import nearby_parameters, walk_forward
@@ -47,6 +55,8 @@ HEADLINE = ("total_return", "annualised_return", "annualised_volatility", "sharp
             "average_invested", "orders", "turnover")
 CHECK_NAMES = {"static": "the static check", "backtest": "a successful run_research_backtest of this exact code",
                "undeclared": "no undeclared numbers"}
+MAX_IDEAS = 5                # ideas handed back to the finders with one decline or submission
+MAX_IDEA_LENGTH = 500
 
 
 # ---------- the account ----------
@@ -111,12 +121,50 @@ def _declarations(code: str) -> tuple[dict, list[str]]:
         raise Rejected("declarations", str(e)) from None
 
 
-def prepared(ctx: RunContext, code: str) -> tuple[dict, list[str], dict]:
-    """Checks made before any code runs: the static check, the declarations, the signals.
-    Returns (declared parameters, signal ids, the signals' values)."""
+def _cards(ctx: RunContext, ids: list[str]) -> dict[str, dict]:
+    """The cards of the registered signals among `ids` (an unknown id is left for values_of to name)."""
+    cards = {}
+    for sid in ids:
+        try:
+            cards[sid] = ctx.ledger.read_signal(sid)
+        except LedgerError:
+            continue
+    return cards
+
+
+def check_confirmed(ctx: RunContext, ids: list[str]) -> None:
+    """Refuse, naming each, the signals a strategy may not read because they are unconfirmed.
+    In a store that holds nothing back every signal may be read. A signal whose held-back
+    measurement ends after this run's cap is refused without looking at that measurement, so
+    neither the refusal nor its reason tells the run anything about bars after its cap."""
+    problems = []
+    for sid, card in _cards(ctx, ids).items():
+        found = confirmation.required(card, ctx.settings,
+                                      after_cap=confirmation.measured_after(card, ctx.cap, no_later))
+        if found is not None and found["status"] != confirmation.CONFIRMED:
+            problems.append(confirmation.refusal(sid, found))
+    if problems:
+        raise Rejected("signals", "; ".join(problems))
+
+
+def fund_record(ctx: RunContext, ids: list[str]) -> FundRecord | None:
+    """The funds a strategy reading these signals may hold, in the store's own names, or None
+    when `strategy_funds_from_signals` is off."""
+    if not ctx.settings["strategy_funds_from_signals"]:
+        return None
+    inverse = inverse_in_store(ctx.simulator.get("inverse_of") or {}, store_names(ctx))
+    return FundRecord(allowed_funds(_cards(ctx, ids).values(), inverse))
+
+
+def prepared(ctx: RunContext, code: str) -> tuple[dict, list[str], dict, FundRecord | None]:
+    """Checks made before any code runs: the static check, the declarations, the signals (each
+    must be confirmed where confirmation applies). Returns (declared parameters, signal ids, the
+    signals' values, the record of the funds it may hold or None)."""
     static_check(ctx, code)
     declared, ids = _declarations(code)
-    return declared, ids, values_of(ctx, ids)
+    check_confirmed(ctx, ids)
+    values = values_of(ctx, ids)
+    return declared, ids, values, fund_record(ctx, ids)
 
 
 def _started(ctx: RunContext):
@@ -125,8 +173,23 @@ def _started(ctx: RunContext):
     return mark
 
 
-def _factory(ctx: RunContext, code: str, inputs: SimInputs, signals: dict):
-    return sandbox_factory(ctx.runner, code, inputs.market, signals, tag=ctx.run_id, on_start=_started(ctx))
+def _factory(ctx: RunContext, code: str, inputs: SimInputs, signals: dict, funds: FundRecord | None):
+    make, declared = sandbox_factory(ctx.runner, code, inputs.market, signals, tag=ctx.run_id, on_start=_started(ctx))
+    if funds is None:
+        return make, declared
+    return (lambda params: funds.guard(make(params))), declared
+
+
+def _funds_refused(funds: FundRecord | None, record: dict) -> None:
+    """Refuse a backtest in which any simulation reached a fund outside the allowed ones."""
+    if funds is not None and funds.breach is not None:
+        raise Rejected("funds", funds.message(), record=dict(record, funds=_funds_record(funds)))
+
+
+def _funds_record(funds: FundRecord | None) -> dict | None:
+    if funds is None:
+        return None
+    return {"allowed": sorted(funds.allowed), "targeted": sorted(funds.targeted), "breach": funds.breach}
 
 
 def _headline(stats: dict | None) -> dict | None:
@@ -159,21 +222,22 @@ def check_constraints(ctx: RunContext, args: dict) -> Reply:
     inp = Inputs(args, "code")
     code = inp.code("decide", "(data, state, params)")
     inp.check()
-    declared, ids, signals = prepared(ctx, code)
+    declared, ids, signals, funds = prepared(ctx, code)
     inputs, local = account(ctx)
-    make_source, declared = _factory(ctx, code, inputs, signals)
+    make_source, declared = _factory(ctx, code, inputs, signals, funds)
     source = make_source(declared)
     try:
         result = run_constraint_check(inputs, source, local["constraints"], starting_cash=local["starting_cash"])
     finally:
         source.close()
     m = inputs.market
+    detail = funds.message() if result.rule == FUND_RULE and funds is not None else result.detail
     breach = None if result.permitted else {"day": m.label(result.bar), "rule": result.rule,
-                                            "detail": (result.detail or "")[:300]}
+                                            "detail": (detail or "")[:600]}
     return Reply(result={"permitted": result.permitted, "breach": breach, "bars": len(m), "first_day": m.label(0),
                          "last_day": m.label(len(m) - 1)},
                  trials=1, record={"permitted": result.permitted, "breach": breach, "declared": declared,
-                                   "signals": ids})
+                                   "signals": ids, "funds": _funds_record(funds)})
 
 
 # ---------- run_research_backtest ----------
@@ -227,7 +291,7 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     inp = Inputs(args, "code", "grid")
     code = inp.code("decide", "(data, state, params)")
     inp.check()
-    declared, ids, signals = prepared(ctx, code)
+    declared, ids, signals, funds = prepared(ctx, code)
     grid = _grid(args.get("grid"), declared)
     inputs, local = account(ctx)
     m = inputs.market
@@ -236,7 +300,7 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     if train >= len(m):
         raise Rejected("walk_forward", f"the run's data has {len(m)} bars, too few for a walk-forward test whose first "
                                        f"training window is {train} bars")
-    make_source, declared = _factory(ctx, code, inputs, signals)
+    make_source, declared = _factory(ctx, code, inputs, signals, funds)
     options = dict(starting_cash=local["starting_cash"], max_orders_per_week=local["max_orders_per_week"])
     parallel = ctx.runner.config.parallel
     points = _distinct_points(declared, grid)
@@ -248,6 +312,7 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
         full = simulate(inputs, source, **options)        # kept for the outlook
         report = compare_with_benchmarks(inputs, full, benchmark_fund=local["benchmark_fund"], **options)
     except RuleBreach as exc:
+        _funds_refused(funds, record)
         raise Rejected("constraints", "the strategy breaks an account rule with its declared parameters: "
                                       f"day {m.label(exc.bar)}: {exc.rule}: {exc.detail[:300]}",
                        record=dict(record, breach=_breach(m, exc))) from None
@@ -257,10 +322,13 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
         wf = walk_forward(inputs, make_source, declared, train_bars=train, test_bars=test, gap=gap, grid=grid,
                           parallel=parallel, **options)
     except RuleBreach as exc:
+        _funds_refused(funds, record)
         raise Rejected("constraints", "the strategy breaks an account rule in a walk-forward simulation: "
                                       f"day {m.label(exc.bar)}: {exc.rule}: {exc.detail[:300]}",
                        record=dict(record, breach=_breach(m, exc))) from None
     near = nearby_parameters(inputs, make_source, declared, parallel=parallel, **options)
+    # a fund outside the signals' cards, reached in any simulation (a grid point or a neighbour)
+    _funds_refused(funds, record)
     undeclared = [{"line": n.line, "value": n.value} for n in undeclared_numbers(code)]
 
     benchmarks = {}
@@ -299,7 +367,7 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     result["outlook"] = backtest_outlook(ctx, full, inputs, local, code=code, declared=declared, ids=ids,
                                          trials_this_call=trials)
     record.update(simulations=simulations, grid_points_tried=wf.grid_points_tried, undeclared_numbers=len(undeclared),
-                  outlook_seconds=round(time.perf_counter() - clock, 3), backtest=result)
+                  outlook_seconds=round(time.perf_counter() - clock, 3), backtest=result, funds=_funds_record(funds))
     return Reply(result=result, trials=trials, record=record)
 
 
@@ -334,19 +402,35 @@ def _admissible(ctx: RunContext, limit: int | None, ids: list[str], store: str):
     return check
 
 
+def take_ideas(inp: Inputs, args: dict) -> list[str]:
+    """The optional `ideas`: at most MAX_IDEAS texts of at most MAX_IDEA_LENGTH characters, each a
+    relationship the developer thinks a finder should test. Kept for the owner; no tool returns them."""
+    value = args.get("ideas")
+    if value is None:
+        return []
+    if (not isinstance(value, list) or len(value) > MAX_IDEAS
+            or not all(isinstance(v, str) and 0 < len(v.strip()) and len(v) <= MAX_IDEA_LENGTH for v in value)):
+        inp.problem(f"ideas must be a list of at most {MAX_IDEAS} texts, each of 1 to {MAX_IDEA_LENGTH} characters")
+        return []
+    return [v.strip() for v in value]
+
+
 def submit_strategy(ctx: RunContext, args: dict) -> Reply:
-    """Input: {"code", "title", "description" (what it is meant to do), "rationale"}.
+    """Input: {"code", "title", "description" (what it is meant to do), "rationale", "ideas":
+    optional list of texts for the finders}.
 
     Refused, naming everything missing, unless: the static check passes; this exact code had a
     successful run_research_backtest in this run (which also means it kept to the account's
-    rules); and the code holds no undeclared numbers. Otherwise the spec is frozen in the
-    ledger for the evaluator. Output: {"strategy_id", "checksum", "seen_through", "signals",
-    "trials_behind"}. Nothing runs, so it counts no trials.
+    rules); and the code holds no undeclared numbers. Refused too when it reads an unconfirmed
+    signal, or its backtest held a fund its signals' cards do not name. Otherwise the spec is
+    frozen in the ledger for the evaluator. Output: {"strategy_id", "checksum", "seen_through",
+    "signals", "trials_behind", "ideas_recorded"}. Nothing runs, so it counts no trials.
     """
-    inp = Inputs(args, "code", "title", "description", "rationale")
+    inp = Inputs(args, "code", "title", "description", "rationale", "ideas")
     code = inp.code("decide", "(data, state, params)")
     title, description = inp.text("title", 120), inp.text("description", 2000)
     rationale = inp.text("rationale", 4000)
+    ideas = take_ideas(inp, args)
     inp.check()
     missing, problems = [], []
     if check_code(code, ctx.day_range):
@@ -356,7 +440,18 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
         declared, ids = read_declarations(code)
     except DeclarationError as e:
         raise Rejected("submit", f"cannot submit: {e}") from None
+    check_confirmed(ctx, ids)
     trial = _last_backtest(ctx, _sha(code))
+    funds = fund_record(ctx, ids)
+    if funds is not None and trial is not None:
+        held = (trial.get("funds") or {}).get("targeted")
+        outside = sorted(set(held or []) - funds.allowed)
+        if held is None:
+            raise Rejected("funds", "the backtest of this code did not record the funds it held; run "
+                                    "run_research_backtest again before submitting")
+        if outside:
+            funds.breach = {"fund": outside[0], "bar": None}
+            raise Rejected("funds", funds.message())
     if trial is None:
         missing.append("backtest")
         problems.append("this exact code has no successful run_research_backtest in this run")
@@ -400,30 +495,33 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
     }
     try:
         spec, created = ctx.ledger.write_strategy(spec, code, _admissible(ctx, ctx.settings["max_strategies_per_signal"],
-                                                                           ids, ctx.store))
+                                                                           ids, ctx.store), ideas=ideas)
     except Rejected as r:
         raise Rejected(r.check, r.message, code=code) from None
     result = {"strategy_id": spec["strategy_id"], "status": "submitted", "checksum": spec["checksum"],
-              "seen_through": ctx.cap, "params": declared, "signals": ids, "trials_behind": spec["trials"]}
+              "seen_through": ctx.cap, "params": declared, "signals": ids, "trials_behind": spec["trials"],
+              "ideas_recorded": len(ideas)}
     if not created:
         # the same code, parameters and signals on the same data were frozen before: that spec stands
         result["already_submitted"] = (f"this exact strategy was submitted before as {spec['strategy_id']}; "
                                        "nothing new was written")
     return Reply(result=result, code=code, record={"strategy_id": spec["strategy_id"], "checksum": spec["checksum"],
-                                                   "already_submitted": not created})
+                                                   "already_submitted": not created, "ideas": len(ideas)})
 
 
 # ---------- decline ----------
 
 def decline(ctx: RunContext, args: dict) -> Reply:
-    """Input: {"signal_ids": the registered signals considered, "reasons", "tried"}.
+    """Input: {"signal_ids": the registered signals considered, "reasons", "tried", "ideas":
+    optional list of texts for the finders}.
 
     Records that these signals were closed with no strategy, and why, and closes the run's
     assignment: after it only list_universe and search_ledger still answer. Output:
-    {"decline_id", "signal_ids", "assignment": "closed", "trials"}.
+    {"decline_id", "signal_ids", "assignment": "closed", "trials", "ideas_recorded"}.
     """
-    inp = Inputs(args, "signal_ids", "reasons", "tried")
+    inp = Inputs(args, "signal_ids", "reasons", "tried", "ideas")
     reasons, tried = inp.text("reasons", 4000), inp.text("tried", 4000)
+    ideas = take_ideas(inp, args)
     ids = args.get("signal_ids")
     if (not isinstance(ids, list) or not 1 <= len(ids) <= 20
             or not all(isinstance(i, str) and len(i) <= 40 for i in ids) or len(set(ids)) != len(ids)):
@@ -447,9 +545,9 @@ def decline(ctx: RunContext, args: dict) -> Reply:
             "seen_through": ctx.cap, "signal_ids": ids, "reasons": reasons, "tried": tried,
             "ancestry": [t["id"] for t in ctx.ledger.trials(ctx.run_id)], "trials": totals["trials"],
             "backtests": totals["by_tool"].get("run_research_backtest", {}).get("calls", 0),
-        })
+        }, ideas=ideas)
     except AssignmentClosed as e:
         raise Rejected("closed", f"{e}; start a new run") from None
     return Reply(result={"decline_id": entry["decline_id"], "signal_ids": ids, "assignment": "closed",
-                         "trials": totals["trials"]},
-                 record={"decline_id": entry["decline_id"]})
+                         "trials": totals["trials"], "ideas_recorded": len(ideas)},
+                 record={"decline_id": entry["decline_id"], "ideas": len(ideas)})

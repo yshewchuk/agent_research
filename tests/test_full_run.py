@@ -78,6 +78,8 @@ def chain(inst, store):
     runs.end_run(inst, finder["id"])
     unseen = ledger.read_signal(sid)["unseen"]
     assert unseen["bars"] == HELD and unseen["measurements"]
+    # the planted relationship holds on the held-back bars, so a developer may build on it
+    assert ledger.read_signal(sid)["confirmation"] == {"status": "confirmed", "reason": None}
     # The fact and length of the stretch are public. Its measurements and
     # dates must stay out of every reply the finder can act on.
     secret = set(numbers_in(unseen))
@@ -91,7 +93,7 @@ def chain(inst, store):
     prompt.write_text(fill_signal(inst, "developer", store, (assignments / prompt.name).read_text(), sid))
     developer = runs.start_run(inst, lake, "developer", store, prompt)
     assert developer["assignment"]["text"].count(sid) == 2
-    cases = controls._cases([sid, "sig-0002", "sig-0003", "sig-0004"], 0)
+    cases = controls._cases([sid, "sig-0002", "sig-0003", "sig-0004", "sig-0005", "sig-0006"], 0)
     fields = next(fields for fields, answer in cases if answer["kind"] == "known_good")
     call(inst, developer, "run_research_backtest", code=fields["code"])
     submitted = call(inst, developer, "submit_strategy", **fields)["result"]

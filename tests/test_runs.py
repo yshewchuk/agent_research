@@ -55,8 +55,9 @@ def research_file(inst) -> Path:
 # ---------- config/research.yaml is checked ----------
 
 def test_the_file_is_optional_and_an_empty_one_gives_the_defaults(inst):
-    # the file init copies holds the defaults, but for the bars a finder holds back, which write_store sets to 0
-    assert research_settings(inst) == {**DEFAULT_SETTINGS}
+    # the file init copies holds the defaults, but for the bars a finder holds back, which write_store sets to 0,
+    # and the rule on the funds a strategy may hold, which it turns off
+    assert research_settings(inst) == {**DEFAULT_SETTINGS, "strategy_funds_from_signals": False}
     research_file(inst).write_text("# nothing set\n")
     assert research_settings(inst) == DEFAULT_SETTINGS
     research_file(inst).unlink()
@@ -136,7 +137,8 @@ def test_the_run_record_says_what_the_run_is_measured_with(inst):
         assert Ledger(inst.ledger_dir).read_run(record["id"]) == record
         frozen = record["measured_with"]
         assert sorted(frozen) == ["config_sha256", "engine_commit", "engine_modified", "settings", "store_index_sha256", "versions"]
-        assert frozen["settings"] == {**DEFAULT_SETTINGS, "max_horizon": 6, "bootstrap_samples": 40, "lookahead_bands": 3}
+        assert frozen["settings"] == {**DEFAULT_SETTINGS, "max_horizon": 6, "bootstrap_samples": 40, "lookahead_bands": 3,
+                                      "strategy_funds_from_signals": False}
         assert frozen["store_index_sha256"] == sha256(storage.get("disguised/curated/index.json"))
         present = [n for n in CONFIG_FILES if n != "budgets"]
         assert present == ["research", "runner", "universe", "costs", "constraints"]

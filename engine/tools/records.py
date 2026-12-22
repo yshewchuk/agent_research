@@ -1,6 +1,7 @@
 """search_ledger and report_nothing_found."""
 from __future__ import annotations
 
+from .. import confirmation
 from ..ledger import now_utc
 from ..runs import RunContext
 from .common import Inputs, Rejected, Reply, no_later
@@ -21,6 +22,26 @@ def _unseen(ctx: RunContext, card: dict) -> dict | None:
     if ctx.role == "developer" and ("unavailable" in block or no_later(block.get("last_day"), ctx.cap)):
         return block
     return {"note": UNSEEN_NOTE}
+
+
+LATER_CAP = confirmation.LATER_CAP
+
+
+def _confirmation(ctx: RunContext, card: dict) -> dict | None:
+    """A signal's confirmation as a developer or evaluator is shown it (None where the store
+    holds nothing back, and always None for a finder: a finder never learns how a signal did on
+    the bars it never saw). A status that rests on bars after this run's cap is not given."""
+    if ctx.role == "finder":
+        return None
+    return confirmation.required(card, ctx.settings,
+                                 after_cap=confirmation.measured_after(card, ctx.cap, no_later))
+
+
+def _hidden_from_finder(ctx: RunContext, kind: str, rec: dict) -> bool:
+    """A finder is not shown strategies or declines made on data it cannot see: where the store
+    holds bars back, which signals were built on or declined would tell it which were confirmed."""
+    return (ctx.role == "finder" and kind in ("strategy", "decline")
+            and not no_later(rec.get("seen_through"), ctx.cap))
 
 
 def _signal_headline(card: dict) -> dict | None:
@@ -62,10 +83,10 @@ def _entries(ctx: RunContext) -> list[tuple[str, str, dict]]:
         if rep.get("store") == ctx.store:
             out.append(("nothing_found", rep["report_id"], rep))
     for spec in ctx.ledger.strategies():
-        if spec.get("store") == ctx.store:
+        if spec.get("store") == ctx.store and not _hidden_from_finder(ctx, "strategy", spec):
             out.append(("strategy", spec["strategy_id"], spec))
     for dec in ctx.ledger.declines():
-        if dec.get("store") == ctx.store:
+        if dec.get("store") == ctx.store and not _hidden_from_finder(ctx, "decline", dec):
             out.append(("decline", dec["decline_id"], dec))
     return out
 
@@ -81,6 +102,9 @@ def _compact(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
         item.update(title=rec.get("title"), outcome=rec.get("outcome"), status=rec.get("status"),
                     duplicate_of=rec.get("duplicate_of") if seen else None,
                     headline=_signal_headline(rec) if seen else None)
+        found = _confirmation(ctx, rec) if seen else None
+        if found is not None:
+            item["confirmation"] = found
     elif kind == "nothing_found":
         item.update(title=rec.get("summary"), status="nothing_found")
     elif kind == "strategy":
@@ -135,7 +159,11 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
     failure category. With `id`: {"cap", "rule", "item"}, that item's full card. Work seen through a later date than the run's cap
     shows only its id, kind, title, outcome and status, and "hidden" says why. A signal's full
     card may hold `unseen`, its measurements on bars its finder never saw: in full for a
-    developer, and for anyone else only a note that they exist.
+    developer, and for anyone else only a note that they exist. Where the store holds bars back
+    from finders, a developer's entry for each signal has `confirmation` ({"status", "reason"},
+    engine/confirmation.py); a finder's never does, and a finder is not shown strategies or
+    declines seen through a later date than its cap, since which signals were built on would
+    tell it which were confirmed.
     """
     inp = Inputs(args, "query", "id")
     query = (inp.text("query", 100, required=False) or "").lower()
