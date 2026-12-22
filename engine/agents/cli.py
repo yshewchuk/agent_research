@@ -18,7 +18,7 @@ def add_parsers(sub, add_instance) -> None:
     p.add_argument("--instance", required=True, metavar="DIR", help="instance directory; always given explicitly")
     p.set_defaults(func=cmd_tool_server)
 
-    p = sub.add_parser("agent", help="run an agent on a role's tools, score runs, run a trial")
+    p = sub.add_parser("agent", help="run an agent on a role's tools, score runs, run a trial or the bench")
     asub = p.add_subparsers(dest="what", required=True)
 
     r = asub.add_parser("run", help="run one agent for one new run; writes a transcript and a summary")
@@ -70,6 +70,31 @@ def add_parsers(sub, add_instance) -> None:
                    help="keep the throwaway instances afterwards (default); --no-keep copies each ledger's files "
                         "into the output folder and deletes them")
     t.set_defaults(func=cmd_agent_trial)
+
+    b = asub.add_parser("bench", help="try one or two set-ups of texts and settings on made-up markets and score them",
+                        description="Builds a made-up market with planted effects and one with none, runs finders on "
+                                    "each under every set-up, scores what they registered against the generator's own "
+                                    "series, and writes a scorecard. See docs/bench.md.")
+    b.add_argument("--out", required=True, metavar="DIR", help="a new or empty output folder, outside the repository")
+    b.add_argument("--setup", action="append", default=[], metavar="[NAME=]DIR",
+                   help="a folder laid out like an instance, holding what differs from the templates (roles/, "
+                        "assignments/, config/budgets.yaml, agents.yaml, runner.yaml, bench.yaml); an instance's own "
+                        "folder will do, and `templates` means the templates as they are. Give it once, or twice to "
+                        "compare (default: templates)")
+    b.add_argument("--runs", type=int, default=3, metavar="N", help="finder runs for each set-up on each market (default 3)")
+    b.add_argument("--seed", type=int, default=0, help="the seed both markets are made from (default 0)")
+    b.add_argument("--assignment", metavar="FILE", help="the finders' assignment (default: finder_open.md)")
+    b.add_argument("--variants", metavar="LIST", help="method paragraphs to use, one per run in turn, e.g. a,b,c")
+    b.add_argument("--model", metavar="M", help="model for every agent (default: the set-up's config/budgets.yaml)")
+    b.add_argument("--max-turns", type=int, metavar="N")
+    b.add_argument("--parallel", type=int, metavar="K", help="agents at once within a trial (default: config/agents.yaml)")
+    b.add_argument("--evaluator", action="store_true",
+                   help="also review the evaluator's control set under each set-up (builds it first: several minutes)")
+    b.add_argument("--evaluator-control", metavar="DIR",
+                   help="a control instance already built with `research agent control --role evaluator`, to review")
+    b.add_argument("--keep", action=argparse.BooleanOptionalAction, default=True,
+                   help="keep each run's throwaway instance (default); --no-keep keeps only its records")
+    b.set_defaults(func=cmd_agent_bench)
 
 
 def cmd_tool_server(args) -> int:
@@ -167,6 +192,35 @@ def cmd_agent_trial(args) -> int:
         print("The throwaway instances were kept. They share the source's data lake: delete their directories "
               "when you are done, and never run purge-data on them.")
     return 0 if all(r["ended"] == "finished" for r in manifest["runs"]) else 1
+
+
+def cmd_agent_bench(args) -> int:
+    from .bench import SCORECARD_TEXT, format_bench, read_setup, run_bench
+    from .launcher import terminate_as_interrupt
+
+    variants = [v.strip() for v in args.variants.split(",") if v.strip()] if args.variants else None
+
+    def say(text: str) -> None:
+        print(text, file=sys.stderr, flush=True)
+
+    try:
+        with terminate_as_interrupt():
+            card = run_bench(args.out, [read_setup(spec) for spec in args.setup], runs=args.runs, seed=args.seed,
+                             assignment=args.assignment, variants=variants, model=args.model,
+                             max_turns=args.max_turns, parallel=args.parallel, keep=args.keep,
+                             evaluator=args.evaluator, evaluator_control=args.evaluator_control, say=say)
+    except KeyboardInterrupt:
+        print(f"interrupted: the agents were stopped and their runs ended; the trials that had finished are under "
+              f"{args.out}/trials, and no scorecard was written", file=sys.stderr)
+        return 130
+    print(format_bench(card), end="")
+    print(f"\nWritten to {args.out}/{SCORECARD_TEXT}")
+    if args.keep:
+        print("The throwaway instances were kept: delete the output folder when you are done.")
+    cells = [cell for per_setup in card["cells"].values() for cell in per_setup.values()]
+    reviewed = list((card["evaluator"] or {}).get("setups", {}).values())
+    done = (all(c["finished"] == len(c["runs"]) for c in cells) and all(c["finished"] == c["sessions"] for c in reviewed))
+    return 0 if done else 1
 
 
 __all__ = ["add_parsers", "AgentError"]

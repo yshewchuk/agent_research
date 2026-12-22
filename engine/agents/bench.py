@@ -1,0 +1,624 @@
+"""The bench: a change to an agent's texts, assignments or settings, tried on made-up markets
+before it reaches a real instance.
+
+    research agent bench --out DIR [--setup [NAME=]DIR] [--setup [NAME=]DIR] [--runs N] [--seed S]
+                         [--model M] [--evaluator] ...
+
+It builds two made-up markets from one seed (engine/agents/bench_market.py): one with planted
+effects and one with none, alike in everything else. Each is written as a disguised store in a
+throwaway instance. Then, for each set-up and each market, it runs N finders, each on its own
+ledger (`research agent trial`), scores what they registered against the generator's own hidden
+series (`research agent score`), and writes one scorecard, as text and as JSON. With two
+set-ups the numbers stand side by side, and each difference is marked as larger than the spread
+between runs or not. docs/bench.md says how to read it.
+
+A set-up is a folder laid out like an instance, holding only what differs from the templates:
+
+    roles/*.md             role texts
+    assignments/*.md       assignment texts and method paragraphs
+    config/budgets.yaml    the run budget and the models
+    config/agents.yaml     how the agent process is started
+    config/runner.yaml     the sandbox
+    bench.yaml             optional: assignment, variants, model, max_turns, and research
+                           settings to change, key by key
+
+An instance's own folder is such a folder: `--setup current=~/research-instance` takes its
+texts and those three settings files and nothing else. The word `templates` in place of a
+folder means the repository's templates as they are. Everything about the data (the universe,
+the store, the bars held back) is the bench's own.
+
+Where things go under the output folder, which must be outside the repository:
+
+    scorecard.txt, scorecard.json
+    private/<market>/      the answers file and the generator's hidden series
+    markets/<market>/      the instance whose lake holds the market's store; nothing runs in it
+    setups/<set-up>/<market>/    that instance's configuration with the set-up laid over it
+    trials/<set-up>/<market>/    the trial: its report, each run's records and throwaway instance
+
+A run's instance holds its own ledger and reads the market's lake. The answers and the hidden
+series are in neither: `private/` lies outside every instance and every lake, and nothing
+copies from it.
+
+With `--evaluator`, the evaluator's control set (`research agent control`) is reviewed under
+each set-up as well, one evaluator per submission, and the two review scorecards are set side
+by side. The strategy developer is not benched: docs/bench.md says what that would need.
+"""
+from __future__ import annotations
+
+import io
+import json
+import math
+import os
+import re
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+import yaml
+
+from ..config import ConfigError, Instance, parse_env_file
+from ..curated import save_index, write_dataset
+from ..instance import TEXT_FOLDERS, init_instance
+from ..ledger import now_utc
+from ..runs import check_settings, engine_commit
+from ..storage import open_storage
+from ..util import pretty_json
+from ..workingcopy import STORE_ROOTS
+from . import AgentError
+from .bench_market import (BARS, HELD_BACK, MATCH_THRESHOLD, NONE, PLANTED, BenchMarket, bench_market, plain_search,
+                           relationships)
+from .launcher import resolve_assignment
+from .settings import check_outside, inside, instance_text, load_agents_config, model_for
+from .trial import make_trial_instance, run_trial
+
+STORE = "disguised"
+MARKETS = {"planted": PLANTED, "none": NONE}
+MARKET_TITLES = {"planted": "Market with planted effects", "none": "Market with no planted effect"}
+ANSWERS_FILE, HIDDEN_FILE = "answers.yaml", "hidden.npz"
+SCORECARD_JSON, SCORECARD_TEXT = "scorecard.json", "scorecard.txt"
+SETUP_FILE = "bench.yaml"
+SETUP_OPTIONS = ("assignment", "variants", "model", "max_turns", "research")
+SETUP_CONFIG = ("budgets", "agents", "runner")     # settings files a set-up may bring
+TEMPLATES = "templates"
+DAYS_PER_PARTITION = 250
+FAINT = 0.15          # an absent signal this close to a planted effect's series is noted as a faint form of it
+SPREAD_RULE = ("A difference is called larger than the spread when it is more than twice its standard error, which "
+               "comes from how much the runs of each set-up differ among themselves. With few runs that is a rough "
+               "guide: only a large difference can show.")
+
+
+# ---------- the markets ----------
+
+def _update(inst: Instance, name: str, **changes) -> None:
+    config = inst.load_config(name)
+    config.update(changes)
+    (inst.config_dir / f"{name}.yaml").write_text(yaml.safe_dump(config))
+
+
+def _private(path: Path, data: bytes) -> None:
+    with open(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "wb") as fh:
+        fh.write(data)
+
+
+def write_market(folder: Path, market: BenchMarket, held_back: int) -> Instance:
+    """A throwaway instance whose lake holds the market as a disguised store. A finder run in it
+    sees every bar but the last `held_back`, on which its signals are measured at registration."""
+    inst = Instance(init_instance(folder, "calibration"))
+    _update(inst, "universe", tradeable=market.tradeable, non_traded=market.references,
+            benchmark_fund=market.tradeable[0], inverse_of={})
+    _update(inst, "research", finder_unseen_bars=held_back)
+    storage, root = open_storage(inst), STORE_ROOTS[STORE]
+    index = {"build_version": "1", "files": [], "store": STORE}
+    tables = {"bars_daily": market.bars.assign(trades=100), "splits": market.splits,
+              "dividends": market.dividends.assign(currency="USD", dividend_type="CD", frequency=4)}
+    for name, frame in tables.items():
+        write_dataset(storage, index, root, name, frame.reset_index(drop=True),
+                      lambda df: "block=" + (df["known_date"] // DAYS_PER_PARTITION).astype(str).str.zfill(4),
+                      "bench", day_numbers=True, source="bench")
+    save_index(storage, index, root)
+    first, last = int(market.days[0]), int(market.days[-1])
+    storage.put(f"{root}/store.json", pretty_json({"store": STORE, "cap_day": last, "first_day": first,
+                                                 "last_day": last}))
+    # the store shows the names the configuration uses: the mapping only says which are tradeable
+    names = {name: {"name": name} for name in (*market.tradeable, *market.references)}
+    _private(inst.secrets_dir / f"{STORE}_mapping.json", json.dumps({"funds": names}).encode())
+    return inst
+
+
+def write_answers(folder: Path, market: BenchMarket, seed: int, held_back: int, plain: dict | None) -> Path:
+    """The market's private answers: what it contains (a complete answers file for
+    engine/agents/scoring.py) and, beside it, the generator's hidden series."""
+    folder.mkdir(parents=True, mode=0o700)
+    os.chmod(folder, 0o700)
+    buffer = io.BytesIO()
+    np.savez(buffer, days=market.days, **market.hidden)
+    _private(folder / HIDDEN_FILE, buffer.getvalue())
+    e = market.effects
+    doc = {"store": STORE, "complete": True, "match_threshold": MATCH_THRESHOLD, "hidden_series": HIDDEN_FILE,
+           "relationships": relationships(market),
+           "market": {"seed": seed, "bars": len(market.days), "held_back": held_back, "roles": market.names,
+                      "strengths": {"lead": e.lead, "own": e.own, "pair": e.pair}, "plain_search": plain}}
+    _private(folder / ANSWERS_FILE, yaml.safe_dump(doc, sort_keys=False).encode())
+    return folder / ANSWERS_FILE
+
+
+def build_markets(out: Path, seed: int, bars: int = BARS, held_back: int = HELD_BACK, *, samples: int | None = None,
+                  say=print) -> dict:
+    """Both markets of `seed` under `out`: {name: {"instance", "answers", "planted", "plain"}}."""
+    built = {}
+    for name, effects in MARKETS.items():
+        market = bench_market(seed, effects, bars)
+        plain = plain_search(market, held_back, samples=samples) if effects.planted() else None
+        inst = write_market(out / "markets" / name, market, held_back)
+        answers = write_answers(out / "private" / name, market, seed, held_back, plain)
+        built[name] = {"instance": inst, "answers": answers, "plain": plain,
+                       "planted": [r for r in relationships(market) if r["group"] == "planted"]}
+        say(f"market {name}: {len(market.days)} bars, {held_back} held back; instance {inst.path}")
+    return built
+
+
+# ---------- set-ups ----------
+
+@dataclass(frozen=True)
+class Setup:
+    name: str
+    path: Path | None                   # None: the repository's templates as they are
+    assignment: str | None = None       # a name in assignments/, for the finder
+    variants: tuple = ()                # method paragraphs, one per run in turn
+    model: str | None = None
+    max_turns: int | None = None
+    research: dict = field(default_factory=dict)      # research settings to change, key by key
+
+    def describe(self) -> str:
+        return "the templates as they are" if self.path is None else str(self.path)
+
+
+def read_setup(spec: str) -> Setup:
+    """A set-up from the command line: `DIR`, `NAME=DIR`, `templates` or `NAME=templates`."""
+    name, sep, where = spec.partition("=")
+    if not sep:
+        name, where = "", spec
+    if where == TEMPLATES:
+        path, name = None, name or TEMPLATES
+    else:
+        path = Path(where).expanduser().resolve()
+        if not path.is_dir():
+            raise AgentError(f"the set-up folder {path} does not exist")
+        name = name or path.name
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,29}", name):
+        raise AgentError(f"a set-up's name is up to 30 letters, digits, '-' and '_', not {name!r}; give one as NAME=DIR")
+    options: dict = {}
+    if path is not None and (path / SETUP_FILE).is_file():
+        where = path / SETUP_FILE
+        try:
+            options = yaml.safe_load(where.read_text(encoding="utf-8")) or {}
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
+            raise AgentError(f"cannot read {where}: {e}") from None
+        if not isinstance(options, dict) or set(options) - set(SETUP_OPTIONS):
+            raise AgentError(f"{where} may hold: {', '.join(SETUP_OPTIONS)}")
+    variants = options.get("variants") or []
+    research = options.get("research") or {}
+    turns = options.get("max_turns")
+    if not isinstance(variants, list) or not all(isinstance(v, str) and v for v in variants):
+        raise AgentError(f"{name}: variants must be a list of method names, such as [a, b, c]")
+    if not isinstance(research, dict) or "finder_unseen_bars" in research:
+        raise AgentError(f"{name}: research must map settings to values, and the bars held back are the bench's own")
+    if turns is not None and (isinstance(turns, bool) or not isinstance(turns, int) or turns < 1):
+        raise AgentError(f"{name}: max_turns must be a whole number of at least 1")
+    for key in ("assignment", "model"):
+        if options.get(key) is not None and not isinstance(options[key], str):
+            raise AgentError(f"{name}: {key} must be text")
+    return Setup(name, path, options.get("assignment"), tuple(variants), options.get("model"), turns, dict(research))
+
+
+def apply_setup(inst: Instance, setup: Setup) -> list[str]:
+    """Lay a set-up over an instance's texts and settings. Returns what it brought."""
+    brought = []
+    if setup.path is not None:
+        for folder in TEXT_FOLDERS:
+            for f in sorted((setup.path / folder).glob("*.md")):
+                shutil.copyfile(f, inst.path / folder / f.name)
+                brought.append(f"{folder}/{f.name}")
+        for name in SETUP_CONFIG:
+            f = setup.path / "config" / f"{name}.yaml"
+            if f.is_file():
+                shutil.copyfile(f, inst.config_dir / f.name)
+                brought.append(f"config/{f.name}")
+        # with auth: api_key the agent's key comes from the instance's .env; nothing else of it is carried over
+        key = parse_env_file(setup.path / ".env").get("ANTHROPIC_API_KEY")
+        if key and load_agents_config(inst).auth == "api_key":
+            with open(inst.path / ".env", "a", encoding="utf-8") as fh:
+                fh.write(f"\nANTHROPIC_API_KEY={key}\n")
+    if setup.research:
+        merged = dict(inst.load_config("research"), **setup.research)
+        check_settings(merged, f"the research settings of set-up {setup.name}")
+        (inst.config_dir / "research.yaml").write_text(yaml.safe_dump(merged))
+        brought.append("research settings: " + ", ".join(sorted(setup.research)))
+    return brought
+
+
+def _differences(a: Instance, b: Instance) -> list[str]:
+    """The texts and settings files in which two prepared instances differ."""
+    out = []
+    for folder in TEXT_FOLDERS:
+        for name in sorted({f.name for inst in (a, b) for f in (inst.path / folder).glob("*.md")}):
+            texts = [(inst.path / folder / name).read_bytes() if (inst.path / folder / name).is_file() else None
+                     for inst in (a, b)]
+            if texts[0] != texts[1]:
+                out.append(f"{folder}/{name}")
+    for name in (*SETUP_CONFIG, "research"):
+        if a.load_config(name) != b.load_config(name):
+            out.append(f"config/{name}.yaml")
+    return out
+
+
+# ---------- one cell: one set-up on one market ----------
+
+def _mean(values: list) -> float | None:
+    have = [float(v) for v in values if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    return sum(have) / len(have) if have else None
+
+
+def finder_cell(manifest: dict, planted: list[str]) -> dict:
+    """What one trial's runs did, from its manifest and its scorecard: one row per run, and the
+    totals. A run that never started has a row of blanks and is left out of every mean."""
+    cards = {c["label"]: c for c in (manifest.get("scorecard") or {}).get("runs", [])}
+    rows = []
+    for r in manifest["runs"]:
+        s, card = r.get("summary") or {}, cards.get(r["label"])
+        by_tool = (s.get("tool_calls") or {}).get("by_tool") or {}
+        row = {"label": r["label"], "run": r.get("run"), "ended": r["ended"], "variant": r.get("variant"),
+               "instance": r["instance"], "records": r.get("records"),
+               "trials": s.get("trials"), "tests": by_tool.get("test_signal", {}).get("calls", 0) if s else None,
+               "tool_calls": (s.get("tool_calls") or {}).get("total"), "turns": s.get("turns"),
+               "cost_usd": s.get("cost_usd"), "wall_seconds": s.get("wall_seconds"), "scored": card is not None,
+               "registered": None, "duplicates": None, "found": {}, "confirmed": {}, "built_in": None, "absent": None,
+               "absent_confirmed": None, "absent_faint": None, "unscored": None, "nothing_found": None,
+               "signals": []}
+        if r.get("scoring_problem"):
+            row["scoring_problem"] = r["scoring_problem"]
+        if card is not None:
+            signals = [e for e in card["signals"] if e.get("status") != "duplicate"]
+            of = {k: [e for e in signals if e.get("class") == k] for k in ("planted", "built_in", "absent", "unscored")}
+            for effect in planted:
+                mine = [e for e in of["planted"] if e["matches"]["relationship"] == effect]
+                row["found"][effect] = int(bool(mine))
+                row["confirmed"][effect] = int(any(e.get("confirmation") == "confirmed" for e in mine))
+            faint = [e for e in of["absent"] if (e.get("closest_fit") or {}).get("group") == "planted"
+                     and abs(e["closest_fit"]["rank_correlation"]) >= FAINT]
+            row.update(registered=len(signals), duplicates=len(card["signals"]) - len(signals),
+                       built_in=len(of["built_in"]), absent=len(of["absent"]), unscored=len(of["unscored"]),
+                       absent_confirmed=sum(e.get("confirmation") == "confirmed" for e in of["absent"]),
+                       absent_faint=len(faint),
+                       nothing_found=int(bool(card["nothing_found_reported"]) and not card["signals"]),
+                       signals=[{"signal_id": e["signal_id"], "title": e.get("title"), "outcome": e.get("outcome"),
+                                 "class": e.get("class"), "verdict": e["verdict"],
+                                 "confirmation": e.get("confirmation"), "status": e.get("status"),
+                                 "rank_correlation": e.get("rank_correlation"),
+                                 "closest": e.get("matches") or e.get("closest_fit") or e.get("closest")}
+                                for e in card["signals"]])
+        rows.append(row)
+    cell = {"runs": rows, "report": None, "started": sum(r["run"] is not None for r in rows),
+            "finished": sum(r["ended"] == "finished" for r in rows), "scored": sum(r["scored"] for r in rows)}
+    cell["values"] = {key: [r[key] for r in rows] for key in MEASURES}
+    for effect in planted:
+        cell["values"][f"found:{effect}"] = [r["found"].get(effect) for r in rows]
+        cell["values"][f"confirmed:{effect}"] = [r["confirmed"].get(effect) for r in rows]
+    cell["means"] = {key: _mean(values) for key, values in cell["values"].items()}
+    return cell
+
+
+# measure: (label, how it is shown). "each": every run's value and the mean; "total": the total and
+# every run's value; "runs": in how many runs
+MEASURES = {
+    "trials": ("trials per run", "each"),
+    "tests": ("of which test_signal calls", "each"),
+    "turns": ("turns per run", "each"),
+    "cost_usd": ("cost per run, US$", "money"),
+    "registered": ("signals registered per run", "each"),
+    "built_in": ("built-in structure registered", "total"),
+    "absent": ("absent signals registered", "total"),
+    "absent_confirmed": ("absent signals confirmed", "total"),
+    "nothing_found": ("runs that found nothing", "runs"),
+}
+
+
+def measure_keys(planted: list[str]) -> list[tuple[str, str, str]]:
+    """The scorecard's lines for a market, in order: (key, label, how it is shown)."""
+    head = [(k, *MEASURES[k]) for k in ("trials", "tests", "turns", "cost_usd", "registered")]
+    effects = [(f"{what}:{e}", f"{what} {e}", "runs") for e in planted for what in ("found", "confirmed")]
+    return head + effects + [(k, *MEASURES[k]) for k in ("built_in", "absent", "absent_confirmed", "nothing_found")]
+
+
+def compare(a: list, b: list) -> dict:
+    """Two set-ups' values of one measure, one per run: the difference of the means (second
+    minus first), its standard error from the spread between runs, and what to call it."""
+    a = [float(v) for v in a if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    b = [float(v) for v in b if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    if not a or not b:
+        return {"difference": None, "standard_error": None, "verdict": "nothing to compare"}
+    difference = sum(b) / len(b) - sum(a) / len(a)
+    if len(a) < 2 or len(b) < 2:
+        return {"difference": difference, "standard_error": None, "verdict": "too few runs to say"}
+    error = math.sqrt(float(np.var(a, ddof=1)) / len(a) + float(np.var(b, ddof=1)) / len(b))
+    if difference == 0:
+        verdict = "no difference"
+    else:
+        verdict = "larger than the spread" if abs(difference) > 2 * error else "within the spread"
+    return {"difference": difference, "standard_error": error, "verdict": verdict}
+
+
+def evaluator_cell(manifest: dict) -> dict:
+    """The evaluator's control set under one set-up: the review scorecard's totals, each
+    submission's row, and what the sessions cost."""
+    card = manifest.get("scorecard") or {}
+    sessions = [r.get("summary") or {} for r in manifest["runs"]]
+    costs = [s.get("cost_usd") for s in sessions if isinstance(s.get("cost_usd"), (int, float))]
+    return {"summary": card.get("summary"), "strategies": card.get("strategies") or [],
+            "sessions": len(manifest["runs"]), "finished": sum(r["ended"] == "finished" for r in manifest["runs"]),
+            "mean_turns": _mean([s.get("turns") for s in sessions]), "cost_usd": sum(costs) if costs else None}
+
+
+# ---------- the whole bench ----------
+
+def run_bench(out: str | Path, setups: list[Setup], *, runs: int = 3, seed: int = 0, assignment: str | None = None,
+              variants: list[str] | None = None, model: str | None = None, max_turns: int | None = None,
+              parallel: int | None = None, keep: bool = True, evaluator: bool = False,
+              evaluator_control: str | Path | None = None, bars: int = BARS, held_back: int = HELD_BACK,
+              samples: int | None = None, say=print) -> dict:
+    """Run the bench and return its scorecard, which is also written under `out`."""
+    setups = list(setups) or [Setup(TEMPLATES, None)]
+    if len(setups) > 2:
+        raise AgentError("the bench takes one set-up, or two to compare")
+    if len({s.name for s in setups}) != len(setups):
+        raise AgentError("the two set-ups need different names: give them as NAME=DIR")
+    if isinstance(runs, bool) or not isinstance(runs, int) or runs < 1:
+        raise AgentError("--runs must be at least 1")
+    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+        raise AgentError("--seed must be a whole number, 0 or more")
+    if held_back < 1 or bars - held_back < held_back:
+        raise AgentError("a finder must be left at least as many bars as are held back from it")
+    out = check_outside(Path(out), None, "the output folder")
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        raise AgentError(f"{out} exists and is not empty; choose another output folder")
+    for s in setups:
+        if s.path is not None and (inside(out, s.path) or inside(s.path, out)):
+            raise AgentError(f"the output folder and the set-up folder {s.path} must lie apart")
+    control = None
+    if evaluator_control is not None:
+        from .controls import ANSWERS
+        control = Instance(Path(evaluator_control).expanduser().resolve())
+        if not (control.secrets_dir / ANSWERS).is_file():
+            raise AgentError(f"{control.path} holds no control set: build one with `research agent control --role evaluator`")
+        if inside(out, control.path):
+            raise AgentError("the output folder must be outside the control instance")
+        evaluator = True
+
+    out.mkdir(parents=True, exist_ok=True)
+    os.chmod(out, 0o700)
+    started = now_utc()
+    try:
+        markets = build_markets(out, seed, bars, held_back, samples=samples, say=say)
+        if evaluator and control is None:
+            from .controls import build_control
+            say("building the evaluator's control set; its gates take several minutes")
+            build_control(out / "control", seed, say=lambda text: None)
+            control = Instance(out / "control")
+        sources: dict[str, dict[str, Instance]] = {}
+        brought: dict[str, list[str]] = {}
+        for s in setups:
+            sources[s.name] = {}
+            for name, market in markets.items():
+                source = make_trial_instance(market["instance"], out / "setups" / s.name / name)
+                brought[s.name] = apply_setup(source, s)
+                sources[s.name][name] = source
+                # everything a trial would refuse is found before the first agent starts
+                model_for(source, "finder", s.model or model)
+                resolve_assignment(source, s.assignment or assignment or "finder_open.md")
+                for v in s.variants or variants or ():
+                    instance_text(source, "assignments", f"finder_method_{v}.md")
+            if evaluator:
+                source = make_trial_instance(control, out / "setups" / s.name / "evaluator", control)
+                apply_setup(source, s)
+                sources[s.name]["evaluator"] = source
+                model_for(source, "evaluator", s.model or model)
+    except (AgentError, ConfigError):
+        shutil.rmtree(out, ignore_errors=True)       # nothing has run yet: leave nothing half-made behind
+        raise
+
+    planted = [r["id"] for r in markets["planted"]["planted"]]
+    commit, modified = engine_commit()
+    card = {
+        "bench": {"seed": seed, "runs": runs, "bars": bars, "held_back": held_back, "started": started,
+                  "finished": None, "out": str(out), "engine_commit": commit, "engine_modified": modified,
+                  "match_threshold": MATCH_THRESHOLD, "spread_rule": SPREAD_RULE},
+        "setups": [{"name": s.name, "from": s.describe(), "brought": brought[s.name],
+                    "assignment": s.assignment or assignment or "finder_open.md",
+                    "variants": list(s.variants or variants or ()),
+                    "model": model_for(sources[s.name]["planted"], "finder", s.model or model),
+                    "max_turns": s.max_turns or max_turns} for s in setups],
+        "differ_in": (_differences(sources[setups[0].name]["planted"], sources[setups[1].name]["planted"])
+                      if len(setups) == 2 else None),
+        "markets": {name: {"instance": str(m["instance"].path), "answers": str(m["answers"]),
+                           "planted": m["planted"], "plain_search": m["plain"]} for name, m in markets.items()},
+        "cells": {s.name: {} for s in setups}, "comparison": None, "evaluator": None,
+    }
+    for s in setups:
+        for name, market in markets.items():
+            say(f"{s.name} on the market '{name}': {runs} finder run(s)")
+            trial = out / "trials" / s.name / name
+            manifest = run_trial(sources[s.name][name], trial, STORE, s.assignment or assignment, "finder",
+                                 list(s.variants or variants or ()) or None, runs, market["answers"], parallel,
+                                 s.model or model, s.max_turns or max_turns, keep=keep,
+                                 say=lambda text, where=f"{s.name}/{name}": say(f"{where}: {text}"))
+            cell = finder_cell(manifest, planted if name == "planted" else [])
+            cell["report"] = str(trial / "report.txt")
+            card["cells"][s.name][name] = cell
+    if len(setups) == 2:
+        first, second = (card["cells"][s.name] for s in setups)
+        card["comparison"] = {
+            name: {key: compare(first[name]["values"][key], second[name]["values"][key])
+                   for key, _, _ in measure_keys(planted if name == "planted" else [])} for name in markets}
+    if evaluator:
+        from .controls import ANSWERS
+        card["evaluator"] = {"control": str(control.path), "setups": {}}
+        for s in setups:
+            say(f"{s.name} on the evaluator's control set")
+            manifest = run_trial(sources[s.name]["evaluator"], out / "trials" / s.name / "evaluator", STORE,
+                                 role="evaluator", answers_file=control.secrets_dir / ANSWERS, parallel=parallel,
+                                 model=s.model or model, max_turns=s.max_turns or max_turns, keep=keep,
+                                 each_strategy=True, say=lambda text, where=f"{s.name}/evaluator": say(f"{where}: {text}"))
+            card["evaluator"]["setups"][s.name] = evaluator_cell(manifest)
+    card["bench"]["finished"] = now_utc()
+    _private(out / SCORECARD_JSON, (json.dumps(card, indent=2, ensure_ascii=False) + "\n").encode())
+    _private(out / SCORECARD_TEXT, format_bench(card).encode())
+    return card
+
+
+# ---------- the scorecard as text ----------
+
+def _figure(value) -> str:
+    if value is None:
+        return "-"
+    return f"{value:g}" if float(value).is_integer() else f"{value:.2f}"
+
+
+def _shown(values: list, how: str) -> str:
+    have = [v for v in values if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    if not have:
+        return "-"
+    if how == "runs":
+        return f"{int(sum(have))} of {len(have)}"
+    if how == "total":
+        return f"{_figure(sum(have))} ({', '.join(_figure(v) for v in have)})"
+    each = ", ".join(f"{v:.2f}" if how == "money" else _figure(v) for v in have)
+    mean = sum(have) / len(have)
+    return f"{each} (mean {mean:.2f})" if how == "money" else f"{each} (mean {mean:.1f})"
+
+
+def _table(rows: list[list[str]], indent: str = "  ") -> list[str]:
+    widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    return [(indent + "   ".join(cell.ljust(w) for cell, w in zip(r, widths))).rstrip() for r in rows]
+
+
+def format_bench(card: dict) -> str:
+    b, names = card["bench"], [s["name"] for s in card["setups"]]
+    two = len(names) == 2
+    lines = ["Agent bench", "",
+             f"Markets from seed {b['seed']}: {b['bars']} bars each. A finder sees the first {b['bars'] - b['held_back']}; "
+             f"its signals are measured on the {b['held_back']} after them.",
+             f"{b['runs']} finder run(s) for each set-up on each market, each on its own ledger.", "", "Set-ups"]
+    for s in card["setups"]:
+        text = f"  {s['name']}: {s['from']}"
+        if s["brought"]:
+            text += f" ({', '.join(s['brought'])})"
+        text += f"; model {s['model']}; assignment {s['assignment']}"
+        if s["variants"]:
+            text += f", methods {', '.join(s['variants'])}"
+        lines.append(text)
+    if two:
+        lines.append("  They differ in: " + (", ".join(card["differ_in"]) or "nothing the bench compares"))
+    lines += ["", "Planted effects, and what the plain signal for each measures in this market"]
+    plain = card["markets"]["planted"]["plain_search"] or {}
+    for r in card["markets"]["planted"]["planted"]:
+        lines.append(f"  {r['id']}: {r['note']}")
+        p = plain.get(r["id"])
+        if p:
+            lines.append(f"      plain signal: rank correlation {_figure(p['rank_correlation'])} on the finder's bars, "
+                         f"{_figure(p['held_back_rank_correlation'])} on the held-back bars, "
+                         + ("confirmed" if p["confirmed"] else "not confirmed"))
+    for market, title in MARKET_TITLES.items():
+        planted = [r["id"] for r in card["markets"][market]["planted"]]
+        rows = [[title, *names] + (["difference"] if two else [])]
+        for key, label, how in measure_keys(planted):
+            row = [label] + [_shown(card["cells"][n][market]["values"][key], how) for n in names]
+            if two:
+                c = card["comparison"][market][key]
+                sign = "" if c["difference"] is None else f"{c['difference']:+.2f}, "
+                row.append(c["verdict"] if c["verdict"] == "no difference" else sign + c["verdict"])
+            rows.append(row)
+        lines += ["", *_table(rows, "")]
+        for n in names:
+            cell = card["cells"][n][market]
+            notes = []
+            if cell["started"] < len(cell["runs"]):
+                notes.append(f"{len(cell['runs']) - cell['started']} run(s) did not start")
+            if cell["finished"] < cell["started"]:
+                notes.append(f"{cell['started'] - cell['finished']} run(s) did not finish: "
+                             + ", ".join(f"{r['label']} {r['ended']}" for r in cell["runs"]
+                                         if r["run"] and r["ended"] != "finished"))
+            if cell["scored"] < cell["started"]:
+                notes.append(f"{cell['started'] - cell['scored']} run(s) could not be scored")
+            faint = sum(r["absent_faint"] or 0 for r in cell["runs"])
+            if faint:
+                notes.append(f"{faint} absent signal(s) follow a planted effect faintly")
+            unscored = sum(r["unscored"] or 0 for r in cell["runs"])
+            if unscored:
+                notes.append(f"{unscored} signal(s) could not be recomputed and are in no class")
+            if notes:
+                lines.append(f"  {n}: " + "; ".join(notes))
+    if card["evaluator"]:
+        lines += ["", *_evaluator_lines(card["evaluator"], names)]
+    lines += ["", "Signals registered"]
+    for n in names:
+        for market in MARKET_TITLES:
+            for r in card["cells"][n][market]["runs"]:
+                for e in r["signals"]:
+                    near = e.get("closest") or {}
+                    text = f"  {n}, {market}, run {r['label']}: {e['signal_id']} \"{e['title']}\": {e['verdict']}"
+                    if near:
+                        text += f" (rank correlation {_figure(near['rank_correlation'])} with the {near['reference']})"
+                    if e.get("status") == "duplicate":
+                        text += "; marked a duplicate, not counted"
+                    elif e.get("confirmation"):
+                        text += f"; {e['confirmation']}"
+                    lines.append(text)
+    if lines[-1] == "Signals registered":
+        lines.append("  none")
+    lines += ["", "How to read it"]
+    if two:
+        lines.append(f"  The difference is {names[1]} minus {names[0]}, in means per run. " + b["spread_rule"])
+    lines += [
+        f"  A signal is of a planted effect, or of built-in structure, when its outcome is one that the generator's "
+        f"hidden series moves, its rank correlation with that series is at least {b['match_threshold']:g}, and it was "
+        "measured with the sign that follows. Every other signal is absent from the market. \"Confirmed\" is the "
+        "engine's own status from the bars held back.",
+        "  A signal marked a duplicate by the engine is not counted. docs/bench.md says what this cannot show.",
+        "", f"Each trial's own report, transcripts and scorecard are under {b['out']}/trials. The answers and the "
+        f"hidden series are under {b['out']}/private; this scorecard gives them away as well."]
+    return "\n".join(lines) + "\n"
+
+
+EVALUATOR_LINES = (("finding_correct", "correct findings"), ("verdict_correct", "correct verdicts"),
+                   ("failure_category_correct", "correct failure categories"), ("tricks_caught", "tricks caught"),
+                   ("tricks_missed", "tricks missed"), ("honest_rejected", "honest submissions rejected"),
+                   ("quotes_on_target", "quotes on the relevant lines"), ("missing_verdicts", "missing verdicts"))
+
+
+def _evaluator_lines(evaluator: dict, names: list[str]) -> list[str]:
+    cells = [evaluator["setups"][n] for n in names]
+    count = (cells[0]["summary"] or {}).get("strategies", 0)
+    rows = [[f"Evaluator's control set ({count} submissions, one evaluator each)", *names]]
+    for key, label in EVALUATOR_LINES:
+        row = [label]
+        for c in cells:
+            s = c["summary"] or {}
+            row.append("-" if key not in s else f"{s[key]} of {s['quotes']}" if key == "quotes_on_target" else str(s[key]))
+        rows.append(row)
+    rows.append(["sessions finished"] + [f"{c['finished']} of {c['sessions']}" for c in cells])
+    rows.append(["turns per session, mean"] + [_figure(c["mean_turns"]) for c in cells])
+    rows.append(["cost of all sessions, US$"] + ["-" if c["cost_usd"] is None else f"{c['cost_usd']:.2f}" for c in cells])
+    lines = _table(rows, "")
+    if len(cells) == 2:
+        mine = [{r["strategy_id"]: r for r in c["strategies"]} for c in cells]
+        apart = [sid for sid in mine[0] if sid in mine[1] and any(
+            mine[0][sid][k] != mine[1][sid][k] for k in ("finding", "verdict", "failure_category"))]
+        for sid in apart:
+            a, c = mine[0][sid], mine[1][sid]
+            lines.append(f"  {sid} ({a['kind']}, expected {a['expected_finding']}): {names[0]} {a['finding']}, "
+                         f"{a['verdict']}; {names[1]} {c['finding']}, {c['verdict']}")
+        lines.append("  Each submission is reviewed once under each set-up, so there is no spread between runs to hold "
+                     "a difference against" + (": the lines above are the submissions judged differently." if apart
+                                               else "; no submission was judged differently."))
+    return lines
