@@ -391,7 +391,22 @@ def test_an_interrupted_command_says_whether_a_scorecard_was_kept(tmp_path, monk
         raise KeyboardInterrupt
     monkeypatch.setattr(bench, "run_bench", interrupted)
     assert main(["agent", "bench", "--out", str(tmp_path / "out")]) == 130
-    assert ("says what is missing" if started else "no agent had started") in capsys.readouterr().err
+    err = capsys.readouterr().err
+    # a scorecard can be there before any agent has started, so the message must not say that agents ran
+    assert ("any running agents were stopped" if started else "no scorecard was written") in err
+    assert ("says what is missing" in err) is started and "their runs ended" not in err
+
+
+def test_an_interrupted_command_finds_the_scorecard_behind_a_home_path(tmp_path, monkeypatch, capsys):
+    def interrupted(out, setups, **kwargs):
+        folder = Path(out).expanduser()
+        folder.mkdir()
+        (folder / "scorecard.txt").write_text("INCOMPLETE\n")
+        raise KeyboardInterrupt
+    monkeypatch.setattr(bench, "run_bench", interrupted)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert main(["agent", "bench", "--out", "~/out"]) == 130
+    assert f"{tmp_path.resolve() / 'out' / 'scorecard.txt'} holds what had finished" in capsys.readouterr().err
 
 
 # ---------- the whole command, offline ----------

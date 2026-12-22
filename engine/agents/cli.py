@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import argparse
-import os
 import sys
+from pathlib import Path
 
 from ..config import resolve_instance
 from ..runs import ROLES
@@ -224,9 +224,10 @@ def cmd_agent_bench(args) -> int:
                              max_turns=args.max_turns, parallel=args.parallel, keep=args.keep,
                              evaluator=args.evaluator, evaluator_control=args.evaluator_control, say=say)
     except KeyboardInterrupt:
-        kept = os.path.isfile(os.path.join(args.out, SCORECARD_TEXT))
-        print("interrupted: " + (f"the agents were stopped and their runs ended; {args.out}/{SCORECARD_TEXT} holds what "
-                                 "had finished and says what is missing" if kept else "no agent had started"),
+        # the folder run_bench wrote to; its first scorecard comes before the first agent, so one does not mean any ran
+        scorecard = Path(args.out).expanduser().resolve() / SCORECARD_TEXT
+        print(f"interrupted: any running agents were stopped; {scorecard} holds what had finished and says what is "
+              "missing" if scorecard.is_file() else "interrupted before any agent started; no scorecard was written",
               file=sys.stderr)
         return 130
     print(format_bench(card), end="")
