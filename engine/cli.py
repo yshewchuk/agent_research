@@ -37,7 +37,7 @@ from .runner import RunnerError, runner_for
 from .runner_setup import DEFAULT_DIR, DEFAULT_PYTHON, DEFAULT_USER, SetupError, setup_runner
 from .runnercheck import check_runner, format_report
 from .runs import ROLES, RunError, end_run, list_runs, start_run
-from .series import SeriesError, catalogue as series_catalogue
+from .series import SeriesError, catalogue as series_catalogue, series_settings
 from .sessions import EXCHANGE_TZ
 from .storage import OutsideLakeError, StorageError, open_storage
 from .tools import TOOL_NAMES, ToolError, call_tool
@@ -71,17 +71,6 @@ def make_yahoo_client(inst: Instance) -> YahooClient:
     if isinstance(interval, bool) or not isinstance(interval, (int, float)) or interval < 0.5:
         raise ConfigError("yahoo.min_seconds_between_requests in config/data.yaml must be a number of at least 0.5")
     return YahooClient(base_url=s.get("base_url", YAHOO_BASE_URL), min_interval=float(interval))
-
-
-def series_settings(inst: Instance) -> dict:
-    """`series` of config/data.yaml, checked: {"events": bool, "cboe": {...}, "orats": {...}}."""
-    section = inst.data_settings.get("series") or {}
-    if not isinstance(section, dict) or any(not isinstance(section.get(k) or {}, dict) for k in ("cboe", "orats")):
-        raise ConfigError("config/data.yaml: series must hold `events`, and the sections `cboe` and `orats`")
-    if not isinstance(section.get("events", False), bool):
-        raise ConfigError("config/data.yaml: series.events must be true or false")
-    return {"events": section.get("events", False), "cboe": section.get("cboe") or {},
-            "orats": section.get("orats") or {}}
 
 
 def make_cboe_client(inst: Instance) -> cboe.CboeClient:

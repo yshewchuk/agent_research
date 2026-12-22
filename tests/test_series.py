@@ -33,6 +33,7 @@ from engine.runs import DEFAULT_SETTINGS, check_settings, end_run, open_run, sta
 from engine.sandbox import lockdown
 from engine.sandbox.market import place_series
 from engine.storage import open_storage
+from engine.upgrade import validate_instance_configs
 from engine.workingcopy import SERIES_DATASET
 from tests.stores import made_up_entry, set_config, write_store
 from tests.synth import FIRST_DAY_NUMBER, bars_frame, dividends_frame, random_walk, splits_frame
@@ -231,6 +232,8 @@ def test_the_universe_list_is_checked(research_instance):
         set_config(research_instance, "universe", series=bad)
         with pytest.raises(ConfigError, match="series"):
             series_rules.wanted(research_instance)
+        with pytest.raises(ConfigError, match="series"):
+            validate_instance_configs(research_instance)         # an upgrade refuses it too
     f = research_instance.config_dir / "universe.yaml"
     settings = yaml.safe_load(f.read_text())
     settings.pop("series")
@@ -356,14 +359,15 @@ def test_a_series_that_starts_late_has_few_usable_bars_and_the_floor_stops_it_at
     tested = tools.test_signal(inst, run_id, {"code": code, "outcome": long_horizon})
     assert tested["status"] == "ok", tested
     m = tested["result"]["measurements"]
-    assert m["usable_bars"] == YOUNG_BARS - 6           # from the day after its first day, to where outcomes end
+    # its first value is read a day after its first day, and an outcome of bar t needs the open of t + 1 + 5
+    assert m["usable_bars"] == YOUNG_BARS - 1 - 6
     assert m["coverage"]["first_usable_bar"] == YOUNG_FIRST + 1
     assert tested["result"]["registration"] == {"min_independent_windows": 50, "independent_windows": 23, "enough": False}
-    assert m["independent_observations"] == pytest.approx((YOUNG_BARS - 6) / 5)
+    assert m["independent_observations"] == pytest.approx((YOUNG_BARS - 7) / 5)
     before = len(ledger.trials(run_id))
     refused = tools.register_signal(inst, run_id, dict(CARD, title="Young", trial_id=tested["trial_id"]))
     assert refused["status"] == "rejected" and refused["rejection"]["check"] == "too_few_windows", refused
-    assert "at least 50" in refused["rejection"]["message"] and refused["trials_counted"] == 0
+    assert "at least 50" in refused["rejection"]["message"] and refused["trials"] == 0
     assert len(ledger.trials(run_id)) == before + 1 and not [c for c in ledger.signals() if c["title"] == "Young"]
     # horizon 1: the same bars are more than 50 windows, and the card says how few bars it rests on
     tested = tools.test_signal(inst, run_id, {"code": code, "outcome": OUTCOME})
@@ -372,7 +376,7 @@ def test_a_series_that_starts_late_has_few_usable_bars_and_the_floor_stops_it_at
     assert reply["status"] == "ok", reply
     card = ledger.read_signal(reply["result"]["signal_id"])
     assert card["series"][0]["name"] == "YOUNG" and card["series"][0]["first_day"] == YOUNG_FIRST
-    assert card["measurements"]["usable_bars"] == YOUNG_BARS - 2
+    assert card["measurements"]["usable_bars"] == YOUNG_BARS - 1 - 2
     assert card["measurements"]["coverage"]["first_usable_bar"] == YOUNG_FIRST + 1
 
 
@@ -409,7 +413,8 @@ def test_a_developer_is_offered_the_same_series_and_recomputes_the_signal_with_t
 @needs_sandbox
 def test_a_series_can_be_neither_held_nor_predicted(inst, run_id):
     reply = tools.test_signal(inst, run_id, {"code": HONEST.format(name="LEAD"), "outcome": dict(OUTCOME, symbol="LEAD")})
-    assert reply["status"] == "rejected" and "LEAD" in reply["rejection"]["message"]
+    assert reply["status"] == "rejected" and "outcome.symbol must be one of the symbols" in \
+        reply["rejection"]["message"]
     dev = start_run(inst, open_storage(inst), "developer", "disguised")
     try:
         code = "PARAMS = {}\n\n\ndef decide(data, state, params):\n    return {'LEAD': 0.5}\n"

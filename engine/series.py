@@ -74,6 +74,19 @@ def wanted(inst) -> list[str]:
     return list(dict.fromkeys(given))
 
 
+def series_settings(inst) -> dict:
+    """`series` of config/data.yaml, checked: {"events": bool, "cboe": {...}, "orats": {...}}."""
+    from .config import ConfigError
+
+    section = inst.data_settings.get("series") or {}
+    if not isinstance(section, dict) or any(not isinstance(section.get(k) or {}, dict) for k in ("cboe", "orats")):
+        raise ConfigError("config/data.yaml: series must hold `events`, and the sections `cboe` and `orats`")
+    if not isinstance(section.get("events", False), bool):
+        raise ConfigError("config/data.yaml: series.events must be true or false")
+    return {"events": section.get("events", False), "cboe": section.get("cboe") or {},
+            "orats": section.get("orats") or {}}
+
+
 def catalogue(index: dict) -> dict[str, dict]:
     """The store's catalogue, from its index document: {name: entry}."""
     found = index.get("series") or {}
