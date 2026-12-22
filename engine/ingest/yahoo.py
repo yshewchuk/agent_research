@@ -285,8 +285,10 @@ def _recover(storage: Storage, key: str) -> tuple[str, int] | None:
 
 
 def latest_files(manifest: dict) -> list[tuple[str, dict]]:
-    """(ticker, the file the curated build uses) for each fund: its latest download, which holds
-    the fund's whole history up to that file's `to` day."""
+    """(ticker, the file the curated build uses) for each fund: its latest download (files are
+    listed in download order), which holds the fund's whole history from that file's `from` day
+    to its `to` day. A download is only made when it covers more than the one before it (an
+    earlier start, a later end) or is a refresh, so the latest is never the shorter."""
     return [(t, v["files"][-1]) for t, v in sorted((manifest.get("funds") or {}).items()) if v.get("files")]
 
 
@@ -300,10 +302,12 @@ def ingest_yahoo_funds(
     refresh: bool = False,
     today: date | None = None,
 ) -> dict:
-    """Resumable and idempotent. A fund is downloaded (its whole history from history_start, in
-    one request) when it has no file yet, when its latest file ends before `end` or starts after
-    `history_start`, or with `refresh`; otherwise it is left alone. Raw files are never rewritten:
-    each download is a new file, and the curated build reads each fund's latest one.
+    """Resumable and idempotent. A fund is downloaded (its whole history, in one request) when it
+    has no file yet, when its latest file ends before `end` or starts after `history_start`, or
+    with `refresh`; otherwise it is left alone. A new download never covers less than the latest
+    one: it starts at the earlier of history_start and that file's start, and ends at the later
+    of `end` and that file's end. Raw files are never rewritten: each download is a new file,
+    listed after the others, and the curated build reads each fund's latest one.
     Funds are fetched one after another, politely spaced by the client."""
     for t in tickers:
         check_ticker(t)
@@ -324,15 +328,17 @@ def ingest_yahoo_funds(
                     and last["from"] <= history_start.isoformat() and last.get("fetched_on")):
                 summary["up_to_date"] += 1
                 continue
-            key = f"raw/funds/yahoo/{ticker}/{today.isoformat()}_{history_start.isoformat()}_{end.isoformat()}.json.gz"
-            if last is not None and last["key"] == key:
+            first = min(history_start, date.fromisoformat(last["from"])) if last else history_start
+            to = max(end, date.fromisoformat(last["to"])) if last else end
+            key = f"raw/funds/yahoo/{ticker}/{today.isoformat()}_{first.isoformat()}_{to.isoformat()}.json.gz"
+            if any(f["key"] == key for f in have):
                 summary["up_to_date"] += 1    # already fetched today for this span (refresh asked twice)
                 continue
             try:
                 found = _recover(storage, key)
                 if found is None:
-                    request = {"from": history_start.isoformat(), "until": until.isoformat()}
-                    doc = client.chart(ticker, history_start, until)
+                    request = {"from": first.isoformat(), "until": until.isoformat()}
+                    doc = client.chart(ticker, first, until)
                     gz = gzip_bytes(envelope(ticker, request, doc))
                     cache.stage_and_upload(storage, key, gz)
                     found = (sha256_hex(gz), count_bars(doc))
@@ -341,10 +347,9 @@ def ingest_yahoo_funds(
                 continue
             slot = funds.setdefault(ticker, {"files": []})
             slot["files"].append({"key": key, "sha256": found[0], "rows": found[1], "source": SOURCE,
-                                  "from": history_start.isoformat(), "to": end.isoformat(),
+                                  "from": first.isoformat(), "to": to.isoformat(),
                                   "fetched_on": today.isoformat()})
-            slot["files"].sort(key=lambda f: (f["fetched_on"], f["to"], f["key"]))
-            slot["covered_to"] = slot["files"][-1]["to"]
+            slot["covered_to"] = slot["files"][-1]["to"]   # files stay in download order: the last is the latest
             summary["downloaded_files"] += 1
             manifest.save()
     finally:

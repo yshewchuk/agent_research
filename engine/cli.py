@@ -282,14 +282,18 @@ def cmd_compare_sources(args) -> int:
     tickers = sorted(set(args.ticker)) if args.ticker else _tickers(inst, args.universe)
     massive, yahoo = make_client(inst), make_yahoo_client(inst)
     today = datetime.now(timezone.utc).date()
-    failed = []
+    failed, warned = [], []
     for t in tickers:
         r = compare_fund(t, massive_frames(massive, t, start, end), yahoo_frames(yahoo, t, start, end, today),
                          start, end)
         print(format_result(r))
         if not r["ok"]:
             failed.append(t)
+        elif r["warnings"]:
+            warned.append(t)
     print(tolerance_text())
+    if warned:
+        print(f"Agree, with warnings listed above: {', '.join(warned)}")
     if failed:
         print(f"{len(failed)} of {len(tickers)} funds differ beyond the tolerances: {', '.join(failed)}", file=sys.stderr)
         return 1

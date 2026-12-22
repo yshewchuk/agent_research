@@ -15,11 +15,18 @@ Each person needs their own Massive subscription, and raw data must not be share
 `funds_source` in `config/data.yaml` says where `research ingest funds` gets each fund's daily bars, splits and dividends:
 
 - **`massive`** (the default): your Massive plan's window, ten years on the plan this was written for (from 2016-12-22). Bars come with a volume-weighted price and a trade count.
-- **`yahoo`**: Yahoo Finance's daily chart data, back to each fund's launch (1993 for SPY). One request per fund, spaced at least a second apart. Set `history_start` as early as you like, for example `"1993-01-01"`; a fund launched later starts at its first bar. Yahoo is **unofficial**: it has no licence or service promise, its endpoint can change or refuse requests without notice, and its data is for personal research only. Its prices are adjusted for splits; the curated build puts them back as traded with Yahoo's own split events, so the curated zone, every tool and the simulator see the same kind of data as from Massive. It has no volume-weighted price or trade count (left empty), and for a fund with large reverse splits the early volume cannot be recovered closely.
+- **`yahoo`**: Yahoo Finance's daily chart data, back to each fund's launch (1993 for SPY). One request per fund, spaced at least a second apart. Set `history_start` as early as you like, for example `"1993-01-01"`; a fund launched later starts at its first bar. Yahoo is **unofficial**: it has no licence or service promise, its endpoint can change or refuse requests without notice, and its data is for personal research only. Its prices, volume and dividends are adjusted for splits, and the raw files keep that answer as downloaded; only the curated build puts them back as traded, with Yahoo's own split events, so the curated zone, every tool and the simulator see the same kind of data as from Massive. It has no volume-weighted price or trade count (left empty), and for a fund with large reverse splits the early volume cannot be recovered closely.
 
 Whole-market days (`research ingest market-days`) always come from Massive and start at the later of `history_start` and `market_days_start` (the first day of the Massive plan). Fund history older than that is fine: the trading-day counts that use the market-days calendar (the evaluator's holdout, the bars a finder run holds back) only count days the calendar covers. The cash rate comes from `cash_rate_source` (BIL, launched in 2007); before that fund's first bar, idle cash earns `cash_rate_flat_annual`, so set that to a rate that suits the older years if you use them.
 
-To see how far the two sources agree, run `research compare-sources --from DATE --to DATE` (it needs `MASSIVE_API_KEY` and writes nothing to the lake). For each fund it prints the days compared and missing on either side, the largest and typical difference in daily total return, the largest difference in closes as traded, and the splits and dividends that do not match. It exits 1 when any fund differs beyond its tolerances: daily returns more than 0.1 percentage point apart on more than 5 days, closes more than 0.5% apart on more than 5 days, more than 3 days on one side only, or any split or dividend that does not match (dividend amounts may differ by 0.0005 or 1%, whichever is wider).
+To see how far the two sources agree, run `research compare-sources --from DATE --to DATE` (it needs `MASSIVE_API_KEY` and writes nothing to the lake). For each fund it prints the days compared and missing on either side, the largest and typical difference in daily total return, the largest difference in closes as traded, and the splits and dividends that do not match. Only splits and dividends dated inside the span are compared, and each side's dividends are summed per ex-dividend day. Each fund is "ok", "ok with warnings" or "DIFFERS", and the command exits 1 only when a fund DIFFERS. A fund differs when any of these holds:
+- daily returns are more than 0.1 percentage point apart on more than 5 days;
+- closes are more than 0.5% apart on more than 5 days;
+- more than 3 days have a bar on one side only;
+- a split inside the span does not match;
+- more than 2 dividends per ten years compared do not match (the allowance scales with the span). A day's dividend totals match when they are within 0.0005 or 1%, whichever is wider.
+
+Fewer dividend mismatches are listed as warnings.
 
 Switching the source of an instance that already has a curated zone: download with the new source, then `research build-curated` rebuilds the fund datasets from it. Raw files of both sources can sit in the same lake; only the chosen one is read.
 
@@ -59,7 +66,7 @@ uv run research install-hook             # optional: run the repository check be
 | Command | What it does |
 |---|---|
 | `research init PATH [--kind research\|calibration]` | Create an instance from `templates/`. Refuses to overwrite. |
-| `research ingest funds [--universe FILE] [--to DATE] [--refresh-reference]` | Unadjusted daily bars, splits and dividends for each ticker into the raw zone, with a manifest, from the source `funds_source` names. |
+| `research ingest funds [--universe FILE] [--to DATE] [--refresh-reference]` | Daily bars, splits and dividends for each ticker into the raw zone, as the source `funds_source` names sends them, with a manifest. Massive's raw bars are as traded; Yahoo's raw files hold its split-adjusted answer, and only the curated build puts those prices back as traded. |
 | `research ingest market-days [--from DATE] [--to DATE] [--retry-empty]` | Whole-market daily bars for every weekday; holidays are recorded. |
 | `research compare-sources --from DATE --to DATE [--universe FILE] [--ticker T]` | Compare Massive's and Yahoo's fund data over a span; exit 1 when a fund differs beyond the tolerances. |
 | `research build-curated [--full]` | Raw to curated Parquet (`bars_daily`, `splits`, `dividends`, `market_daily`) and the index. Deterministic. |
