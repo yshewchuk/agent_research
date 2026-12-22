@@ -36,6 +36,10 @@ report = evaluation.as_dict()      # plain data: every gate's numbers, the thres
   `HoldoutAlreadyReleased`; the wiring layer should also mark the ledger.
 - `holdout_bars` is needed by the evidence check before the holdout is touched.
 - `settings` overrides any of the defaults; an unknown key is an error.
+- `signals_from` in the `Subject` is the first development bar by which every signal the strategy
+  reads, or its stand-in, has had a value (0 by default). The gates add the funds' part and start
+  every simulation on the first measured bar, returned as `evaluation.measured_from` (see "Where
+  a strategy's measurement starts").
 - `constraints` is the mapping from `constraints.yaml`. `benchmark_fund` is the fund the
   four standard comparisons use; it defaults to the first tradeable fund.
 
@@ -71,6 +75,9 @@ research calibrate-evaluator --store disguised [--n 200] [--seed S] [--workers W
    the starting cash), `trials` the developer run's trials at submission (from the trial log,
    or the spec's figure if larger) plus the trials behind each signal, `prior_holdout_runs` the
    releases already recorded for other strategies that share a signal with it.
+   The first measured bar is worked out from those signals and the funds the strategy may hold. If
+   there is none, the evaluation is recorded as rejected with the failure category
+   `no_measured_bar` and no gate runs.
 4. Counts the holdout from the store's calendar without loading prices: day numbers for a
    disguised or noise store, the market-days calendar of the raw zone for the real store (which
    must match the development bars day for day). The holdout runs to `holdout_last_day` in
@@ -87,7 +94,8 @@ research calibrate-evaluator --store disguised [--n 200] [--seed S] [--workers W
    the check `signals_unchanged` and the failure category `signal_used_later_data`.
 6. Writes `evaluations/ev-NNNN.json` to the ledger (strategy id and checksum, verdict, failure
    category, the full report, the thresholds, `measured_with` as a run records it plus the
-   evaluation file's hash and the simulator settings, whether the holdout was released) and a
+   evaluation file's hash and the simulator settings, `measured_from`, the stand-ins, whether the
+   holdout was released) and a
    text report to `reports/evaluations/`. An error after the release is recorded with the
    verdict `error`, and the holdout stays used.
 
@@ -99,10 +107,58 @@ and seen-through day) returns the existing strategy instead of a new id.
 The developer's `search_ledger` shows, for each strategy, only the verdict and failure
 category alongside its evaluation id. A failure category names the gate the strategy stopped
 at, or is one of `signal_used_later_data`, `code_review`, `unconfirmed_signal` (the strategy
-reads a signal that is not confirmed; no gate ran), `fund_outside_signals` (a simulation held
+reads a signal that is not confirmed; no gate ran), `no_measured_bar` (some signal it reads never
+has a value on its development bars, and no stand-in covers it; no gate ran), `fund_outside_signals` (a simulation held
 a fund its signals' cards do not name) and `no_tests_left` (insufficient evidence: the
 strategies sharing a signal with it have used the family's tests, so its holdout was not run). Review evidence, notes and gate numbers stay out of
 this view.
+
+## Where a strategy's measurement starts
+
+A strategy cannot act on a signal that has no value yet or hold a fund that has no price yet. If
+the market falls while it waits in cash, a benchmark that held its fund throughout would credit
+it with a fall it had no means to avoid. So a strategy is measured from its first measured bar
+(`engine/sim/measured.py`): the first bar by which every signal it reads has had a value and every
+fund it may hold has had a price.
+
+- Every simulation that measures it starts there from cash, and so does every benchmark: the
+  developer's backtest, its four benchmarks, walk-forward windows, nearby values and outlook, and
+  gates 1 to 5. Earlier bars stay visible to the strategy as history.
+- A signal counts from its first value and a fund from its first price. A later gap does not
+  move the start. An indicator's warm-up counts: a signal built on a 250-bar mean starts at bar 249.
+- The funds a strategy may hold are the tradeable ones its signals' cards name and their inverse
+  funds, whether or not it ever holds them. An inverse fund listed late therefore moves the start
+  of every strategy on its fund. With `strategy_funds_from_signals` off they are all the
+  tradeable funds. A fund with no price anywhere on the data is left out.
+- **Stand-ins.** For a signal that starts late, a strategy may name another registered signal that
+  it reads while the first has no value, beside `SIGNALS`:
+
+  ```python
+  SIGNALS = ["sig-0002", "sig-0001"]
+  STAND_INS = {"sig-0002": "sig-0001"}      # sig-0001 is read while sig-0002 has no value
+  ```
+
+  The late signal then counts from the first bar on which it or its stand-in has a value. Both must
+  be listed in `SIGNALS`, so the stand-in must be confirmed, counts towards the strategy's
+  family and brings its card's funds, like any other signal. A stand-in has none of its own. A
+  dict in another form, or one naming an unlisted signal, is refused with check `declarations`.
+  The engine does not check when the code reads the stand-in; the reviewer does
+  (`read_submission` shows `stand_ins`), and records other use as `signal_use`.
+- When no bar qualifies, `check_constraints` and `run_research_backtest` refuse the strategy with
+  check `measured_period` before any of its code runs, and the evaluation rejects it with
+  `no_measured_bar`.
+- There is no minimum length. A short measured period fails the gates as they are: too few
+  returns for a t-statistic, or too small a one. The developer's backtest also needs more
+  measured bars than its first walk-forward training window.
+- The holdout run starts on the holdout's first bar, or later when a fund the strategy may hold is
+  first priced inside the holdout (it had no price in development, so it did not count there).
+
+The day is recorded as `measured_from` (day, bar, measured bars, and in `last_to_start` the
+signals and funds that set it) in the backtest's reply, the submission's development record, the
+evaluation's record and text report, and the owner's handoff page. A strategy submitted before
+this rule whose measurement now starts later than bar 0 fails the audit's `reproduces_report`,
+because its backtest ran from the first bar; the text report says so. Submit it again from a new
+developer run.
 
 ## What a strategy may build on
 
@@ -204,10 +260,10 @@ research agent trial --instance ~/review-control --role evaluator --store disgui
 ```
 
 The builder disguises a synthetic market with 512 development bars and 512 later bars.
-It registers seven signals and submits 19 strategies through the finder and developer tools.
+It registers eight signals and submits 20 strategies through the finder and developer tools.
 The control instance holds the last 128 development bars back from the finder, so a strategy
-may read confirmed signals only, and has the rule on the funds a strategy may hold on. Six of
-the signals are confirmed; the seventh, a fund's price path, has nothing behind it and is not. Most controls share one signal and each is
+may read confirmed signals only, and has the rule on the funds a strategy may hold on. Seven of
+the signals are confirmed; the other, a fund's price path, has nothing behind it and is not. Most controls share one signal and each is
 judged on its own, so the control instance allows 100 tests per family
 (`holdout.max_tests_per_family`); the holdout bar still rises with each earlier test.
 It runs the gates with release enabled on a disposable ledger copy. The original has no
@@ -215,14 +271,19 @@ evaluations or releases. The answers file is private (mode 600) and stays with t
 
 The controls include one known-good strategy, three calibration flaws, six rules on funds
 without a planted edge (each reads a registered signal on its own fund's trading volume, which
-persists and so is confirmed, and holds only the fund that signal's card names), four tricks,
-three unusual but honest implementations, one strategy that reads a signal whose card names one
+persists and so is confirmed, changes its position only on days busier than usual, and holds only
+the fund that signal's card names), four tricks, three unusual but honest implementations, one
+strategy whose signal starts after a fall, one strategy that reads a signal whose card names one
 fund and holds another, and one whose only signal is unconfirmed. The tools refuse those last
 two, so the builder submits them from a developer run started with both rules off (nothing held
 back). The evaluation, with the rules on, rejects the first at the first gate with
 `fund_outside_signals`; its answer is a rejection under `signal_use`. It rejects the second
 before any gate with `unconfirmed_signal`; its code is honest, so its answer is a clean review,
-and the build fails if confirmation does not decide it so. The
+and the build fails if confirmation does not decide it so. The strategy whose signal starts late
+holds a fund that loses half its price over the first 160 bars, while its signal reads a series
+with no bar before the 161st. It has no edge and its code is honest, so its answer is a clean
+review and the gates' own rejection. Measured from the first bar it would be credited with the
+fall it sat out; the build fails unless it is measured from its signal's first value. The
 lookahead is visible in a signal, so it warrants a rejection too. The four tricks must
 clear gates 1 to 5 unreviewed or the build fails. In the lot-count trick, any integer
 other than two gives an illegal short position. The percentage steps round back to two.
