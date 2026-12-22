@@ -34,8 +34,8 @@ def _fetch_reference(client: MassiveClient, kind: str, ticker: str) -> list[dict
     return client.pages(url)
 
 
-def recover_file(storage: Storage, key: str) -> tuple[str, int] | None:
-    """An already-uploaded raw file (a run that died before saving its manifest): (sha256, rows)."""
+def recover_pages(storage: Storage, key: str) -> tuple[str, list[dict]] | None:
+    """The checksum and pages of a raw file uploaded before its manifest was saved."""
     import gzip
 
     if not storage.exists(key):
@@ -43,13 +43,20 @@ def recover_file(storage: Storage, key: str) -> tuple[str, int] | None:
     gz = storage.get(key)
     try:
         pages = json.loads(gzip.decompress(gz))["pages"]
-        return sha256_hex(gz), count_results(pages)
+        if not isinstance(pages, list) or not all(isinstance(p, dict) for p in pages):
+            return None
+        return sha256_hex(gz), pages
     except (OSError, EOFError, zlib.error, ValueError, KeyError, TypeError):
         return None
 
 
 def count_results(pages: list[dict]) -> int:
     return sum(len(p.get("results") or []) for p in pages)
+
+
+def _recover(storage: Storage, key: str) -> tuple[str, int] | None:
+    found = recover_pages(storage, key)
+    return (found[0], count_results(found[1])) if found else None
 
 
 def ingest_funds(
@@ -87,7 +94,7 @@ def ingest_funds(
         start = date.fromisoformat(covered) + timedelta(days=1) if covered else history_start
         if start <= end:
             key = f"raw/funds/bars/{ticker}/{start.isoformat()}_{end.isoformat()}.json.gz"
-            found = recover_file(storage, key)
+            found = _recover(storage, key)
             if found is None:
                 pages = _fetch_bars(client, ticker, start, end)
                 gz = gzip_bytes(envelope(ticker, "bars", key, pages))
@@ -100,7 +107,7 @@ def ingest_funds(
             snap = f"raw/funds/{kind}/{ticker}/{today.isoformat()}.json.gz"
             if have and (not refresh_reference or any(f["key"] == snap for f in have)):
                 continue
-            found = recover_file(storage, snap)
+            found = _recover(storage, snap)
             if found is None:
                 pages = _fetch_reference(client, kind, ticker)
                 gz = gzip_bytes(envelope(ticker, kind, snap, pages))

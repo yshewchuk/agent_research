@@ -192,6 +192,27 @@ def test_overnight_and_repeated_bar(source):
     assert list(bars.regular_session) == [False, True]
 
 
+def test_month_end_overnight_overlap_and_recovery(source):
+    fake, storage, download, _ = source
+    march, april = "2027-03-31", "2027-04-01"
+    overnight = bar(march, "21:00")
+    # The April response includes the previous evening. Also simulate a
+    # page that overlaps it from March, including a bar unique to that page.
+    fake.rows["AAA"] = {march: [bar(march), overnight, bar(march, "21:05")], april: [overnight, bar(april)]}
+    download(april, april)
+    build_curated(storage, extended_hours=True)
+    assert len(read_dataset(storage, "bars_5m")) == 2
+    download(march, april)
+    assert build_curated(storage, extended_hours=True)["bars_5m"] == 2
+    files = load_index(storage)["files"]
+    assert [(e["partition"], e["rows"]) for e in files] == [("month=2027-03", 1), ("month=2027-04", 3)]
+    storage.delete(MANIFEST_KEY)
+    assert download(march, april)["downloaded_files"] == 0
+    assert build_curated(storage, extended_hours=True)["bars_5m"] == 0
+    build_curated(storage)
+    assert len(read_dataset(storage, "bars_5m")) == 2
+
+
 def test_cli_old_settings_and_non_traded_fund(research_instance, monkeypatch):
     inst = research_instance
     fake = Aggregates()

@@ -267,14 +267,32 @@ for annual return, volatility, Sharpe and cash. Retain intraday drawdown as
 a separate risk figure. An intraday round trip can have zero closing exposure
 every day, so closing weights alone are a poor benchmark.
 
-In `engine/gates/edge.py:average_weights` weight each regular interval and the
-overnight interval by its elapsed time between tradable boundaries. Include
-cash periods. Use these weights in `fair_benchmark`, rebalancing every 21
-sessions. Fix the development weights for the strategy test. Show a second
-comparison with a mechanical entry and exit at the same times every eligible day.
-Elapsed time can underweight a risky morning relative to a quiet night. The
-second comparison shows what merely being present at that hour buys. Keep the
+**Require the strategy to beat a rule with the same trading hours.** Consider a
+fund that usually rises in the morning. A strategy that buys every morning
+and sits in cash overnight can beat a fixed mix simply because the mix holds
+little of the fund during the rise. That tells us nothing about the signal's
+ability to choose mornings.
+
+In `engine/gates/edge.py` add a benchmark that holds each fund's mean
+development weight for each scheduled interval, including zero weights when
+the strategy stayed out. Give the overnight interval its own weights. For
+example, investing fully on half the mornings gives the comparison half the
+fund every morning, with the balance in cash. Use separate profiles for full
+and short sessions. Skip trading on short days if there is no development
+profile for them. Freeze the profiles before release. Compound the interval
+returns into one return per session. Charge the strategy its actual simulated
+costs and let the comparison hold fractional weights without friction. This
+sets a demanding bar without allowing a comparison that pays for unnecessary
+orders to flatter the strategy.
+
+Use the difference from this comparison as the edge in stress, screening,
+evidence and the strategy test. Recompute the profile for each development
+stress. Keep `average_weights` and `fair_benchmark` as a separate fixed-mix
+comparison, using elapsed time in each position, including cash, and rebalancing
+every 21 sessions. Require positive net edge against that mix too. Keep the
 other `engine/sim/benchmarks.py` rules on daily inputs and session counts.
+The cost of this choice is that a profitable fixed schedule alone cannot
+confirm a signal. The owner could test a schedule as a separate claim.
 
 For `holding_period` report actual elapsed minutes and overnight crossings from
 the fills. For blocking, use twice the sum of invested value times the length
@@ -300,7 +318,7 @@ implementation in this checkout.
 | 3. Stress | In `_stress` try 1×, 2× and 3× spread and slippage by slot, unchanged commissions. Require positive edge at 2× and one extra slot late. Report two slots late. Keep 10% missed orders over 20 seeds and positive edge in at least 80%. Also drop a whole decision window together to model a person unavailable. Keep nearby parameters, shift the times one slot, and resample paired session returns and edge in whole blocks for drawdowns. Show order breaches in stressed runs |
 | 4. Screen | Start with development t ≥ 2. Keep trials for the ledger and budget. Tying the threshold to the number of examples examined inside a tool would be unverifiable |
 | 5. Evidence | In `engine/gates/outlook.py:evidence` halve development edge, resample in session blocks to the strategy-test length and use the proposed 20% floor. Require at least 30 expected sessions with a position change. Multiple fills on one day count once. Otherwise park the strategy without spending the test |
-| 6. Strategy test | Run once from cash with the weekly limit, prefix checks, development benchmark weights and block length. Require t ≥ `z(1 − 0.10/k)`, with `k` including this test and earlier tests sharing a signal. Cap the family at three tests. A pass goes to forward paper trading |
+| 6. Strategy test | Run once from cash with the weekly limit, prefix checks, development benchmark weights and block length. Require positive net edge over the fixed mix and t ≥ `z(1 − 0.10/k)` against the frozen time-of-day profile. Count this test and earlier tests sharing a signal in `k`. Cap the family at three tests. A pass goes to forward paper trading |
 
 Keep developer outlook and evaluator calculations together. In
 `engine/evaluation.py:holdout_span` count eligible sessions from the calendar
@@ -357,6 +375,8 @@ before opening either test.
   memory peaks and execution times for the owner's universe are unknown.
 - `engine/ingest/intraday.py` requests at most one calendar month at a time.
   The 50,000 base-minute limit accommodates even 31 full days and an extra hour.
+  The manifest records every trade month a response contributes to, so even
+  an overlapping overnight bar is partitioned once by its trade date.
   `engine/curated.py` writes one file per nonempty trade month across funds,
   sorted by ticker and start. A changed raw file, session filter or calendar
   version invalidates the month. Yearly files are cheaper to list but expensive
@@ -398,7 +418,9 @@ before opening either test.
    child cannot see the next bar. Breach the order limit across a holiday.
 5. **Backtests and gates.** Add session folds, benchmarks and stresses.
    Plant an edge lost on a late fill and an apparent edge from repeated
-   copies of one session. Verify neither gains a pass. Exercise one-use
+   copies of one session. Also try buying every morning in a market that rises
+   every morning. The time-of-day comparison must remove that apparent edge.
+   Verify none of these strategies passes. Exercise one-use
    release, shared-signal limits, reproducibility and outlook agreement.
    Calibrate false passes on made-up tracks and time a ten-year run under
    the default limits before exposing this track to agents.
@@ -412,6 +434,8 @@ before opening either test.
   I would start with regular-hours orders and require explicit overnight permission.
 - Which funds need larger spreads or exclusion, and what commissions and cash
   rate to assume. Replace the illustrative costs with observations before use.
+- Whether the signal must add value beyond the trading schedule. I recommend
+  testing against the time-of-day profile and checking the fixed mix as well.
 - Whether to reserve 2017–2020, 2021–2022 and 2023 onward as proposed, accept
   the confirmation and family rules subject to calibration, and keep all
   later-informed ideas out of this track. Fix these choices before discovery.

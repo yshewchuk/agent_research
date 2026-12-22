@@ -221,14 +221,17 @@ def _fingerprint(parts: list[str]) -> str:
     return sha256_hex("\n".join(sorted(parts)).encode())
 
 
-def _intraday_month(storage: Storage, items, extended_hours: bool) -> tuple[pd.DataFrame, dict]:
+def _intraday_month(storage: Storage, month: str, items, extended_hours: bool) -> tuple[pd.DataFrame, dict]:
     rows = []
     coverage = {}
     for ticker, entry in items:
-        coverage.setdefault(ticker, []).append([entry["from"], entry["to"]])
+        if entry["from"][:7] == month:
+            coverage.setdefault(ticker, []).append([entry["from"], entry["to"]])
         for page in _load_raw(storage, entry["key"])["pages"]:
             rows.extend(dict(row, T=ticker) for row in page.get("results") or [])
-    df = bars_frame(rows, "T", intraday=True).drop_duplicates()
+    df = bars_frame(rows, "T", intraday=True)
+    if len(df):
+        df = df[month_partition(df) == f"month={month}"].drop_duplicates()
     if df.duplicated(SORT_KEYS["bars_5m"]).any():
         raise ValueError("conflicting five-minute bars for the same ticker and start")
     # Keep the requested dates even for a completely empty month. A missing
@@ -248,7 +251,8 @@ def _build_intraday(storage: Storage, index: dict, root: str, full: bool, extend
         slots = json.loads(storage.get(INTRADAY_MANIFEST))["bars_5m"]
         for ticker, slot in sorted(slots.items()):
             for entry in slot["files"]:
-                by_month.setdefault(entry["from"][:7], []).append((ticker, entry))
+                for month in entry.get("months", [entry["from"][:7]]):
+                    by_month.setdefault(month, []).append((ticker, entry))
 
     old = index.pop("intraday", {})
     have = {e["partition"]: e for e in index["files"] if e["dataset"] == "bars_5m"}
@@ -262,9 +266,7 @@ def _build_intraday(storage: Storage, index: dict, root: str, full: bool, extend
         previous = have.pop(part, None)
         info = old.get(part, {})
         if full or info.get("inputs_sha256") != fp:
-            df, info = _intraday_month(storage, items, extended_hours)
-            if any(d.isoformat()[:7] != month for d in df["date"].unique()):
-                raise ValueError(f"five-minute bars outside the requested month {month}")
+            df, info = _intraday_month(storage, month, items, extended_hours)
             info["inputs_sha256"] = fp
             sub_index = {"files": [previous] if previous else []}
             write_dataset(storage, sub_index, root, "bars_5m", df, month_partition, fp)
