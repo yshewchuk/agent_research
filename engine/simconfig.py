@@ -91,7 +91,9 @@ def simulator_settings(inst: Instance) -> dict:
     benchmark = files["universe"].get("benchmark_fund")
     if benchmark not in tradeable:
         problems.append("config/universe.yaml: benchmark_fund must be one of the tradeable funds")
-    inverse_of = files["universe"].get("inverse_of") or {}
+    inverse_of = files["universe"].get("inverse_of")
+    if inverse_of is None:
+        inverse_of = {}                               # absent, or written with no value
     known = set(tradeable) | set(inst.universe["non_traded"])
     if (not isinstance(inverse_of, dict)
             or not all(isinstance(k, str) and isinstance(v, str) and k != v for k, v in inverse_of.items())):

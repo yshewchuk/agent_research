@@ -385,16 +385,25 @@ def _failure_category(failure: dict | None) -> str | None:
 
 
 
+def _earlier_reviews(ledger: Ledger, strategy_id: str) -> list[dict]:
+    """Every review recorded for the strategy, for an evaluation the owner starts without one:
+    the owner sees each review, even if its run ended before calling evaluate."""
+    return [r["reviews"][strategy_id] for r in ledger.runs() if strategy_id in r.get("reviews", {})]
+
+
 def unconfirmed_signals(ledger: Ledger, spec: dict, settings: dict) -> dict[str, dict]:
     """{signal id: its confirmation} for each signal the strategy reads that it may not read,
-    by the research settings `settings` (none where the store holds nothing back)."""
+    by the research settings `settings` (none where the store holds nothing back). A held-back
+    measurement that ends after the strategy's seen-through day is not looked at, as in the
+    developer's tools: such a signal counts as unconfirmed for this strategy."""
     found = {}
     for sid in spec["signals"]:
         try:
             card = ledger.read_signal(sid)
         except LedgerError as e:
             raise EvaluationError(str(e)) from None
-        status = confirmation.required(card, settings)
+        status = confirmation.required(card, settings, after_cap=confirmation.measured_after(
+            card, spec.get("seen_through"), no_later))
         if status is not None and status["status"] != confirmation.CONFIRMED:
             found[sid] = status
     return found
@@ -452,6 +461,8 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
         }
         if review is not None:
             record.update(review=review, run=review["run"])
+        else:
+            record["reviews"] = _earlier_reviews(ledger, strategy_id)
         return _write(inst, ledger, record, None)
     if review is not None:
         if review["finding"] == "reject":
@@ -559,9 +570,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     if review is not None:
         record.update(review=review, run=review["run"])
     else:
-        # The owner sees each review, even if its run ended before calling evaluate.
-        record["reviews"] = [r["reviews"][strategy_id] for r in ledger.runs()
-                             if strategy_id in r.get("reviews", {})]
+        record["reviews"] = _earlier_reviews(ledger, strategy_id)
     try:
         evaluation = evaluate(subject, development, release_holdout=release_holdout if release else None,
                               settings=settings, constraints=local["constraints"],
