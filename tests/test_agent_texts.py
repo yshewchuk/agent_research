@@ -143,7 +143,10 @@ def test_the_developer_is_told_what_the_outlook_means_and_what_to_do_with_it():
     for phrase in ("ends with an outlook", "The screen is a fixed level", "no count of trials enters it",
                    "evidence share", "Do not submit it", "insufficient evidence", "no test is spent",
                    "followed on paper", "worth one of the family's tests", "does not replace the walk-forward test",
-                   "checks the strategy's parameters, not the signal", "passes the screen in the outlook"):
+                   "checks the strategy's parameters, not the signal", "passes the screen in the outlook",
+                   "carry different information can be combined", "signals that say the same thing add little",
+                   "act on a signal's negative predictions", "Sizing positions down when volatility is high",
+                   "Holding for about the horizon the signal predicts", "trying many and keeping the best"):
         assert phrase in text, phrase
     for retired in ("trial-adjusted", "discount", "raises the bar"):
         assert retired not in text and retired not in (TEMPLATES / "roles" / "finder.md").read_text(), retired

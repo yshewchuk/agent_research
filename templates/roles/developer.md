@@ -60,6 +60,8 @@ What to do with them:
 - When the outlook says the strategy would go to the holdout, it is worth one of the family's tests. With none left, it is parked as insufficient evidence too.
 - The outlook does not replace the walk-forward test, the neighbours or the reason why it should work.
 
+A stronger strategy comes from using what the signals say well, not from searching harder. Several confirmed signals that predict the same fund and carry different information can be combined into one strategy, and the combination usually stands further from chance than either alone; signals that say the same thing add little. The inverse fund lets a strategy act on a signal's negative predictions as well as its positive ones, instead of only stepping aside to cash. Sizing positions down when volatility is high steadies the returns without needing a better forecast. Holding for about the horizon the signal predicts, rather than trading every bar, keeps costs from eating the edge. Choosing weights, thresholds or lookbacks by trying many and keeping the best does not make a strategy stronger; the test on bars you never see will show it.
+
 ## How to work
 
 Read the signal cards first, and look before you test: `explore` and `chart` show how a signal behaves, how the funds move, and how often the signal would make you trade. Decide what the trade is and why it should work, then write the strategy and test it.
