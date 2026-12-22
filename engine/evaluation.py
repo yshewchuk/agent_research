@@ -56,7 +56,7 @@ from .ingest.market_days import MANIFEST_KEY as MARKET_DAYS_KEY
 from .ledger import Ledger, LedgerError
 from .lookahead import same_values
 from .runner import JobData, Runner, runner_for
-from .runs import matches_calendar, measured_with, store_cap
+from .runs import matches_calendar, measured_with, store_cap, with_series
 from .series import names_in_store as series_in_store
 from .sim.declared import DeclarationError, read_declarations
 from .sim.decisions import close_source
@@ -144,8 +144,8 @@ def _load(inst: Instance, storage: Storage, store: str, cap, symbols: list[str] 
     # the series a signal of this store may have read: every one a run could have been offered,
     # whatever block it had, cut at the same cap as the bars (engine/series.py)
     names = series_in_store(inst, storage, store)
-    wc = build_working_copy(storage, Cache(inst), parse_cap(cap), store, (*DEFAULT_DATASETS, SERIES_DATASET), tickers,
-                            series=names)
+    wc = build_working_copy(storage, Cache(inst), parse_cap(cap), store, with_series(DEFAULT_DATASETS, names or []),
+                            tickers, series=names)
     try:
         tables = {ds: wc.table(ds) for ds in DEFAULT_DATASETS}
         series = wc.table(SERIES_DATASET) if names else None

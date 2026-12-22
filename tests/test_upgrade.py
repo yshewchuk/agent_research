@@ -593,6 +593,7 @@ def test_calibration_instance_inverse_of_and_known_answers_example(tmp_path, cap
         "tradeable: [SPY, QQQ, SH]\n"
         "non_traded: [BIL]\n"
         "benchmark_fund: SPY\n"
+        "series: []\n"
         "inverse_of: {SH: SPY}  # only SH\n",
         encoding="utf-8",
     )

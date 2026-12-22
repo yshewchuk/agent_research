@@ -19,7 +19,7 @@ def _block_partition(df: pd.DataFrame) -> pd.Series:
 def write_store(inst, store: str, bars: pd.DataFrame, splits: pd.DataFrame, dividends: pd.DataFrame, cap,
                 mapping: dict | None = None, finder_unseen_bars: int | None = 0,
                 strategy_funds_from_signals: bool | None = False, series: pd.DataFrame | None = None,
-                catalogue: dict | None = None):
+                catalogue: dict | None = None, min_independent_windows: int | None = 0):
     """Write bars, splits and dividends as store `store` of the instance, and set its cap:
     `cap_date` in config/data.yaml for the real store, `store.json` for a disguised or noise one.
     `mapping` ({real ticker: made-up name}) is written as the calibration mapping, if given.
@@ -31,6 +31,9 @@ def write_store(inst, store: str, bars: pd.DataFrame, splits: pd.DataFrame, divi
     `strategy_funds_from_signals` is written there too unless it is None. It is off by default,
     so that a test strategy may hold any tradeable fund as before the rule existed: most test
     strategies read no signal. The tests of the rule turn it on (tests/test_boundaries.py).
+
+    `min_independent_windows` is written there too unless it is None: 0 by default, since most test
+    stores are too short for the template's floor of 50. tests/test_series.py turns it on.
 
     `series` (ticker, date, known_date, value) is written as `series_daily`, with a catalogue
     entry for each name: the one given in `catalogue`, or a plain made-up one."""
@@ -65,6 +68,8 @@ def write_store(inst, store: str, bars: pd.DataFrame, splits: pd.DataFrame, divi
         set_config(inst, "research", finder_unseen_bars=finder_unseen_bars)
     if strategy_funds_from_signals is not None:
         set_config(inst, "research", strategy_funds_from_signals=strategy_funds_from_signals)
+    if min_independent_windows is not None:
+        set_config(inst, "research", min_independent_windows=min_independent_windows)
     return storage
 
 

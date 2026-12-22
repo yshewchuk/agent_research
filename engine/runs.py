@@ -355,6 +355,11 @@ def _series_names(record: dict) -> list[str]:
     return [e["name"] for e in offered if isinstance(e, dict) and isinstance(e.get("name"), str)]
 
 
+def with_series(datasets: tuple[str, ...], names: list[str]) -> tuple[str, ...]:
+    """The datasets of a working copy: those given, and `series_daily` for a run that has series."""
+    return (*datasets, SERIES_DATASET) if names else tuple(datasets)
+
+
 def new_run_id() -> str:
     return f"run-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}"
 
@@ -384,9 +389,10 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
     assignment = _read_assignment(assignment_file)
     chosen = offered_series(inst, storage, "curated", b["finder_cap"].isoformat(),
                             (b["finder_cap"].isoformat(), b["signal_test_end"].isoformat()))
-    wc = build_working_copy(storage, Cache(inst), b["finder_cap"], "curated", (*intraday.DATASETS, SERIES_DATASET),
-                            inst.all_tickers, start=b["discovery_start"],
-                            series=[e["name"] for e in chosen["offered"]])
+    chosen_names = [e["name"] for e in chosen["offered"]]
+    wc = build_working_copy(storage, Cache(inst), b["finder_cap"], "curated",
+                            with_series(intraday.DATASETS, chosen_names), inst.all_tickers, start=b["discovery_start"],
+                            series=chosen_names)
     try:
         if wc.rows.get("bars_5m", 0) == 0:
             raise RunError("the curated zone holds no five-minute bars in the discovery block "
@@ -449,8 +455,9 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
     # from its instance's universe already, under made-up names.
     tickers = inst.all_tickers if store == "curated" else None
     chosen = offered_series(inst, storage, store, _cap_text(cap), block)
-    wc = build_working_copy(storage, Cache(inst), cap, store, (*DEFAULT_DATASETS, SERIES_DATASET), tickers,
-                            series=[e["name"] for e in chosen["offered"]])
+    chosen_names = [e["name"] for e in chosen["offered"]]
+    wc = build_working_copy(storage, Cache(inst), cap, store, with_series(DEFAULT_DATASETS, chosen_names), tickers,
+                            series=chosen_names)
     try:
         if wc.rows.get("bars_daily", 0) == 0:
             raise RunError(f"the {store} store holds no bars up to its cap")
@@ -630,7 +637,7 @@ class RunContext:
             tickers = list(self.market.symbols) if self.store == "curated" else None
             try:
                 wc = build_working_copy(open_storage(self.inst), Cache(self.inst), parse_cap(self.unseen_through),
-                                        self.store, (*DEFAULT_DATASETS, SERIES_DATASET), tickers,
+                                        self.store, with_series(DEFAULT_DATASETS, self.series_names), tickers,
                                         series=self.series_names)
             except Exception:  # noqa: BLE001 - the reason is recorded in plain words, without paths
                 raise UnseenUnavailable("the store's data after this run's cap could not be read") from None
@@ -686,7 +693,8 @@ def _intraday_unseen(self: RunContext) -> JobData:
     if not path.is_dir():
         try:
             wc = build_working_copy(open_storage(self.inst), Cache(self.inst), parse_cap(self.unseen_through),
-                                    "curated", (*intraday.DATASETS, SERIES_DATASET), list(self.market.symbols),
+                                    "curated", with_series(intraday.DATASETS, self.series_names),
+                                    list(self.market.symbols),
                                     start=start, series=self.series_names)
         except Exception:  # noqa: BLE001 - the reason is recorded in plain words, without paths
             raise UnseenUnavailable("the store's data after this run's cap could not be read") from None
