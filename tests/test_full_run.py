@@ -93,7 +93,7 @@ def chain(inst, store):
     prompt.write_text(fill_signal(inst, "developer", store, (assignments / prompt.name).read_text(), sid))
     developer = runs.start_run(inst, lake, "developer", store, prompt)
     assert developer["assignment"]["text"].count(sid) == 2
-    cases = controls._cases([sid, "sig-0002", "sig-0003", "sig-0004", "sig-0005", "sig-0006"], 0)
+    cases = controls._cases([sid, "sig-0002", "sig-0003", "sig-0004", "sig-0005", "sig-0006", "sig-0007"], 0)
     fields = next(fields for fields, answer in cases if answer["kind"] == "known_good")
     call(inst, developer, "run_research_backtest", code=fields["code"])
     submitted = call(inst, developer, "submit_strategy", **fields)["result"]
@@ -187,7 +187,7 @@ def test_owner_pages_need_no_storage_or_working_copy(rehearsal, monkeypatch, cap
         if run["role"] != "evaluator":
             assert "--store curated" in text
 
-    path = "report.gates.trial_adjustment.checks.edge_t.numbers.t"
+    path = "report.gates.screen.checks.edge_t.numbers.t"
     value = ev["report"]["gates"][3]["checks"][0]["numbers"]["t"]
     assert cli.main(["trace", "--instance", str(inst.path), "--evaluation", ev["evaluation_id"], "--number", path]) == 0
     text = capsys.readouterr().out

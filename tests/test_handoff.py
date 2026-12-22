@@ -185,13 +185,21 @@ def test_top_summary_before_the_run(calibration_instance, capsys):
 
     # Developer with submitted strategy (outlook expected result + edge t vs bar) and a decline-only run
     run(ledger, "d1", "developer", status="closed")
-    ledger.write_strategy(dict(run="d1", title="Switch", signals=["sig-0001"], params={}, development={
-        "outlook": {"edge": {"t": 3.4567}, "trial_adjustment": {"t": 3.4567, "bar": 2.3263},
+    ledger.write_strategy(dict(run="d1", title="Switch", signals=["sig-0001"], params={}, checksum="a" * 64,
+                               development={
+        "outlook": {"edge": {"t": 3.4567}, "screen": {"t": 3.4567, "level": 2.0, "passes": True},
                     "expected_result": {"result": "holdout"}}}),
         "def decide(data, state, params):\n    return None\n")
+    # a strategy frozen before the screen holds the trial adjustment's bar in its outlook
+    ledger.write_strategy(dict(run="d1", title="Older", signals=["sig-0001"], params={"w": 1}, checksum="b" * 64,
+                               development={
+        "outlook": {"edge": {"t": 3.4567}, "trial_adjustment": {"t": 3.4567, "bar": 2.3263},
+                    "expected_result": {"result": "holdout"}}}),
+        "def decide(data, state, params):\n    return {}\n")
     top = page(inst, capsys, "d1").split("## The run", 1)[0]
-    for part in ("1 strategy submitted", "`str-0001` (Switch): expected holdout, edge t 3.457 vs bar 2.326"):
-        assert part in top
+    for part in ("2 strategies submitted", "`str-0001` (Switch): expected holdout, edge t 3.457 vs screen 2",
+                 "`str-0002` (Older): expected holdout, edge t 3.457 vs bar 2.326"):
+        assert part in top, top
 
     run(ledger, "d2", "developer", status="closed")
     ledger.write_decline(dict(run="d2", signal_ids=["sig-0001"], reasons="Too costly", tried="Weekly"))

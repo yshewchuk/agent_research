@@ -41,14 +41,16 @@ def _expected_result(outlook):
 def _edge_vs_bar(outlook) -> str:
     if not isinstance(outlook, dict):
         return f"edge t {MISSING}"
-    ta = outlook.get("trial_adjustment") if isinstance(outlook.get("trial_adjustment"), dict) else {}
+    # the screen's level; a spec frozen before the screen holds the trial adjustment's bar
+    gate4 = outlook.get("screen") if "screen" in outlook else outlook.get("trial_adjustment")
+    ta = gate4 if isinstance(gate4, dict) else {}
     edge = outlook.get("edge") if isinstance(outlook.get("edge"), dict) else {}
     t = ta["t"] if "t" in ta else edge.get("t")
-    bar = ta.get("bar")
+    bar = ta.get("level", ta.get("bar"))
     t_text = ("unavailable" if t is None and (ta.get("t_unavailable") or edge.get("t_unavailable"))
               else display(t))
     if bar is not None:
-        return f"edge t {t_text} vs bar {display(bar)}"
+        return f"edge t {t_text} vs {'screen' if 'level' in ta else 'bar'} {display(bar)}"
     if t is not None:
         bar_text = "unavailable" if ta.get("unavailable") else MISSING
         return f"edge t {t_text}, bar {bar_text}"

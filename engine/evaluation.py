@@ -50,7 +50,7 @@ import yaml
 from . import confirmation
 from .cache import Cache
 from .config import ConfigError, Instance
-from .gates import (FUNDS_CHECK, HoldoutRejected, Subject, evaluate, render, resolve_settings)
+from .gates import (FUNDS_CHECK, GATES, NO_TESTS_LEFT, HoldoutRejected, Subject, evaluate, render, resolve_settings)
 from .gates.calibration import run_calibration
 from .ingest.market_days import MANIFEST_KEY as MARKET_DAYS_KEY
 from .ledger import Ledger, LedgerError
@@ -71,6 +71,7 @@ from .workingcopy import DEFAULT_DATASETS, STORE_ROOTS, build_working_copy, pars
 
 EVALUATION_FILE = "evaluation.yaml"
 SIGNAL_CHANGED = "signal_used_later_data"      # the failure category of a signal that read later data
+NO_TESTS = "no_tests_left"                     # insufficient evidence: the strategy's family used its tests
 ERROR = "error"                                # the verdict recorded when an evaluation fails after its release
 
 
@@ -381,6 +382,8 @@ def _failure_category(failure: dict | None) -> str | None:
         return SIGNAL_CHANGED
     if FUNDS_CHECK in failure["checks"]:
         return OUTSIDE_FUNDS
+    if failure["gate"] == "holdout" and NO_TESTS_LEFT in failure["checks"]:
+        return NO_TESTS
     return failure["gate"]
 
 
@@ -628,8 +631,8 @@ def report_text(record: dict, evaluation=None) -> str:
         f"Holdout: {record['holdout']['bars']} bars to {record['holdout']['last_day']}"
         f"{'' if record['holdout_requested'] else ' (not requested: --no-holdout)'}",
         f"Trials behind it: {t['total']} (developer run {t['run']}, signals "
-        f"{json.dumps(t['signals'], sort_keys=True)}); earlier holdout runs on its signals: "
-        f"{record['subject']['prior_holdout_runs']}",
+        f"{json.dumps(t['signals'], sort_keys=True)}; reported, deciding nothing); earlier holdout runs on its "
+        f"signals (its family's tests used): {record['subject']['prior_holdout_runs']}",
         f"Simulator settings the same as at submission: {'yes' if record['simulator_same_as_submission'] else 'NO'}",
         f"Failure category: {record.get('failure_category') or '-'}",
         f"Engine commit: {record['measured_with'].get('engine_commit')}"
@@ -711,6 +714,11 @@ def calibration_text(report: dict) -> str:
         "Share of random strategies stopped at each gate:",
     ]
     lines += [f"  {gate}: {_share(share)}" for gate, share in r["stopped_at"].items()]
+    passed = r.get("passed_gate")
+    if passed:
+        lines += ["", f"Random strategies (no edge) passing each gate, of {passed['n']}:"]
+        lines += [f"  {gate}: {passed[gate]}" for gate in GATES]
+        lines.append(f"  whole chain: {passed['whole_chain']}")
     lines += ["", "Share of random strategies by verdict:"]
     lines += [f"  {verdict}: {_share(share)}" for verdict, share in r["verdicts"].items()]
     if r["failed_checks"]:
@@ -728,6 +736,10 @@ def calibration_text(report: dict) -> str:
 
     rate("reaching the holdout", fp["reach_holdout"])
     rate("passing overall", fp["pass_overall"])
+    if "family_bound" in fp:
+        fb = fp["family_bound"]
+        lines.append(f"  a family with no edge, over its {fb['tests']} tests, passes some test at most "
+                     f"{_share(fb['at_most'])} of the time (alpha_holdout {fb['alpha_holdout']:g})")
     for name, item in fp["diagnostics"].items():
         rate(name.replace("_", " "), item)
     lines += ["", "Planted flaws:"]
@@ -742,6 +754,6 @@ def calibration_text(report: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-__all__ = ["EvaluationError", "SIGNAL_CHANGED", "unconfirmed_signals", "calibrate_evaluator", "checked_spec", "combined_trials",
+__all__ = ["EvaluationError", "NO_TESTS", "SIGNAL_CHANGED", "unconfirmed_signals", "calibrate_evaluator", "checked_spec", "combined_trials",
            "evaluate_strategy", "evaluation_config", "holdout_span", "prior_holdout_runs", "report_text",
            "signal_trials", "trials_behind"]

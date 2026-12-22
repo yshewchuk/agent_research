@@ -254,8 +254,8 @@ owner (`ideas/<run id>.jsonl`) and returned by no tool.
 ### The outlook
 
 The backtest's reply ends with `outlook` (`engine/tools/outlook.py`): how the evaluator will
-measure the full-period run at the declared values at its trial adjustment and evidence check
-(gates 4 and 5 in `docs/evaluation.md`). It is worked out on the trusted side from the
+measure the full-period run at the declared values at its screen and evidence check (gates 4
+and 5 in `docs/evaluation.md`), and whether the strategy's family has a test left (gate 6). It is worked out on the trusted side from the
 simulation the backtest already made, by the functions the gates themselves call
 (`engine.gates.outlook`), so it runs no strategy code, counts no trial and reads no bar after
 the run's cap. Grid points, walk-forward blocks and neighbours get none.
@@ -263,10 +263,8 @@ the run's cap. Grid points, walk-forward blocks and neighbours get none.
 - `edge`: the annual edge over the fair benchmark (the fixed mix at the run's own average
   weights, as the evaluator builds it), its yearly volatility, their ratio, the t-statistic,
   the number of returns, the block length, the holding period and the benchmark's weights.
-- `trial_adjustment`: `trials_this_run` (the run's counted trials so far, this call
-  included), `trials_behind_signals` (through each signal's ancestry), `trials` (the two
-  combined as `trials_behind` combines them at submission), `alpha`, the `bar`
-  z(1 − alpha / trials), `t` and `reaches_bar`.
+- `screen`: the `level` (`screen.min_t`), `t` and whether it `passes`. No trial count enters
+  it, so the outlook does not change as the run's trials grow.
 - `evidence`: `holdout_bars`, counted as the evaluator would count it now (`holdout_span`,
   from the store's calendar and `holdout_last_day`, never from prices); `prior_holdout_runs`
   on strategies sharing a signal (`prior_holdout_runs`) and the `holdout_bar` they give; the
@@ -278,18 +276,21 @@ the run's cap. Grid points, walk-forward blocks and neighbours get none.
   and to within 5% (`QUICK_SEARCH` in `engine/gates/outlook.py`), where the evaluator uses
   `evidence.samples` (2,000) and 1%, because the full search alone can take several seconds.
   `holdout_bars_needed_is` says so. The share at the holdout's own length is never coarsened.
-- `expected_result`: `result` (`rejected_at_trial_adjustment`, `insufficient_evidence` or
-  `holdout`), the same in words, and what it assumes: that the account, audit and stress
-  checks pass, and that the trial count at submission may be higher.
+- `family_tests`: the holdout runs already `used` by strategies sharing a signal with this
+  one, the `limit` (`holdout.max_tests_per_family`), how many are `left`, and
+  `holdout_bar_next_test`, the bar this strategy's test would have to reach.
+- `expected_result`: `result` (`rejected_at_screen`, `insufficient_evidence`,
+  `no_tests_left` or `holdout`), the same in words, and what it assumes: that the account,
+  audit and stress checks pass, and that no other strategy sharing a signal uses a test
+  before this one is evaluated.
 
 Settings come from the instance's `config/evaluation.yaml` through `evaluation_config`, the
 evaluator's own loader. A part that cannot be worked out is `{"unavailable": reason}`: no
 t-statistic (a run that never trades, or one shorter than two blocks), no bars after the
-cap, a store calendar that cannot be read, trials behind a signal the ledger cannot trace, or
-a missing settings file (the whole outlook). An error inside the outlook never fails the
+cap, a store calendar that cannot be read, or a missing settings file (the whole outlook). An error inside the outlook never fails the
 backtest. The trial-log entry records `outlook_seconds`. For the same strategy submitted
 straight after the backtest, every number but `holdout_bars_needed` equals what
-`research evaluate --no-holdout` reports at gates 2, 4 and 5, when the evaluation reaches them
+`research evaluate --no-holdout` reports at gates 2, 4, 5 and 6, when the evaluation reaches them
 (a test checks it field by field). A strategy stopped by the account, audit or stress checks
 gets no gate 4 or 5 numbers from the evaluator, so the outlook assumes those checks pass. If
 this exact strategy's holdout has been run already, `expected_result` says the evaluator will

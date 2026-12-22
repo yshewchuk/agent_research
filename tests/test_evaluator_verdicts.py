@@ -75,7 +75,7 @@ def test_known_good_strategy_passes_and_the_holdout_is_released_exactly_once():
     evaluation, release = run(subject, inputs)
     assert evaluation.verdict == PASSED, render(evaluation)
     assert release.calls == 1 and evaluation.holdout_released
-    assert [g["name"] for g in evaluation.gates] == ["account_fit", "audit", "stress", "trial_adjustment",
+    assert [g["name"] for g in evaluation.gates] == ["account_fit", "audit", "stress", "screen",
                                                      "evidence", "holdout"]
     assert all(g["passed"] for g in evaluation.gates)
 
@@ -93,7 +93,11 @@ def test_holdout_is_not_touched_when_an_earlier_gate_fails():
 
 def test_insufficient_evidence_reports_the_share_and_the_length_needed_without_the_holdout():
     inputs, subject = good(0.25)
-    evaluation, release = run(subject, inputs)
+    # at the template's floor of 0.20 this weaker edge goes on to the holdout; at 0.70 it is parked
+    floor, _ = run(subject, inputs, release=None)
+    assert floor.verdict == NOT_RELEASED, render(floor)
+    assert 0.2 <= check(floor, "evidence", "edge_shows")["numbers"]["share"] < 0.7
+    evaluation, release = run(subject, inputs, settings={**FAST, "evidence": {**FAST["evidence"], "threshold": 0.7}})
     assert evaluation.verdict == INSUFFICIENT, render(evaluation)
     assert release.calls == 0
     shows = check(evaluation, "evidence", "edge_shows")["numbers"]
@@ -158,14 +162,40 @@ def test_a_breach_of_the_account_rules_stops_at_account_fit():
     assert release.calls == 0
 
 
-def test_trials_raise_the_bar_on_the_development_edge():
+def test_the_screen_is_a_fixed_level_and_the_trial_count_decides_nothing():
     inputs, subject = good()
     many = Subject(subject.make_source, subject.declared, trials=10 ** 40)
     evaluation, release = run(many, inputs)
-    assert evaluation.failure == {"gate": "trial_adjustment", "checks": ["edge_t"]}
-    numbers = check(evaluation, "trial_adjustment", "edge_t")["numbers"]
-    assert numbers["bar"] > numbers["t"] > 0 and numbers["trials"] == 10 ** 40
-    assert release.calls == 0
+    assert evaluation.verdict == PASSED and release.calls == 1
+    screen = gate(evaluation, "screen")
+    assert screen["numbers"] == {"trials": 10 ** 40}                     # reported, for information
+    numbers = check(evaluation, "screen", "edge_t")["numbers"]
+    assert set(numbers) == {"t", "level"} and numbers["level"] == 2.0 and numbers["t"] > 2
+    # a level above the development t-statistic stops it there, before the holdout
+    high = run(many, inputs, settings={**FAST, "screen": {"min_t": numbers["t"] + 0.01}})[0]
+    assert high.failure == {"gate": "screen", "checks": ["edge_t"]} and not high.holdout_released
+
+
+def test_a_family_with_its_tests_used_gets_no_more_and_is_parked():
+    inputs, subject = good()
+    for prior, verdict in ((2, PASSED), (3, INSUFFICIENT), (7, INSUFFICIENT)):
+        family = Subject(subject.make_source, subject.declared, prior_holdout_runs=prior)
+        evaluation, release = run(family, inputs)
+        assert evaluation.verdict == verdict, render(evaluation)
+        if verdict == INSUFFICIENT:
+            assert evaluation.failure == {"gate": "holdout", "checks": ["tests_left"]}
+            assert release.calls == 0 and not evaluation.holdout_released
+            numbers = check(evaluation, "holdout", "tests_left")["numbers"]
+            assert numbers == {"used": prior, "limit": 3, "left": 0}
+        else:
+            assert release.calls == 1
+    # the limit is a setting; with none given, a family gets 3
+    family = Subject(subject.make_source, subject.declared, prior_holdout_runs=3)
+    evaluation, release = run(family, inputs, settings={**FAST, "holdout": {"max_tests_per_family": 4}})
+    assert evaluation.verdict == PASSED and release.calls == 1
+    # without a release given, a family with no tests left is parked all the same
+    evaluation, _ = run(Subject(subject.make_source, subject.declared, prior_holdout_runs=3), inputs, release=None)
+    assert evaluation.verdict == INSUFFICIENT and evaluation.failure["checks"] == ["tests_left"]
 
 
 def test_earlier_holdout_runs_raise_the_holdout_bar():
@@ -250,7 +280,7 @@ def test_report_is_plain_data_with_thresholds_and_renders_as_text():
     evaluation, _ = run(subject, inputs)
     report = evaluation.as_dict()
     assert json.loads(json.dumps(report)) == report
-    assert report["settings"]["evidence"]["threshold"] == 0.7
+    assert report["settings"]["evidence"]["threshold"] == 0.2
     assert report["settings"]["stress"]["missed_order_seeds"] == 5
     text = render(evaluation)
     for words in ("Verdict: passed", "Gate 3: stress: passed", "late_fills", "nearby_parameters",
@@ -267,10 +297,18 @@ def test_report_is_plain_data_with_thresholds_and_renders_as_text():
 
 
 def test_settings_reject_unknown_keys_and_inconsistent_values():
-    assert resolve_settings()["evidence"]["threshold"] == 0.7
-    assert resolve_settings({"trials": {"alpha": 0.01}})["trials"]["alpha"] == 0.01
+    defaults = resolve_settings()
+    assert defaults["evidence"]["threshold"] == 0.2 and defaults["screen"] == {"min_t": 2.0}
+    assert defaults["holdout"] == {"max_tests_per_family": 3} and "trials" not in defaults
+    assert resolve_settings({"screen": {"min_t": 2.5}})["screen"]["min_t"] == 2.5
+    # the trial adjustment's setting, in an instance made before the screen, is ignored
+    assert resolve_settings({"trials": {"alpha": 0.01}}) == defaults
     with pytest.raises(ValueError, match="unknown"):
-        resolve_settings({"trials": {"alfa": 0.01}})
+        resolve_settings({"screen": {"alpha": 0.01}})
+    with pytest.raises(ValueError, match="screen.min_t"):
+        resolve_settings({"screen": {"min_t": "2"}})
+    with pytest.raises(ValueError, match="max_tests_per_family"):
+        resolve_settings({"holdout": {"max_tests_per_family": 0}})
     with pytest.raises(ValueError, match="cost_pass_multiple"):
         resolve_settings({"stress": {"cost_pass_multiple": 4}})
     with pytest.raises(ValueError, match="threshold"):

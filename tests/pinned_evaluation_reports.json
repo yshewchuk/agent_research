@@ -339,22 +339,22 @@
    },
    {
     "gate": 4,
-    "name": "trial_adjustment",
+    "name": "screen",
     "passed": true,
     "checks": [
      {
       "name": "edge_t",
       "passed": true,
-      "rule": "development edge t-statistic at least z(1 - 0.05 / trials)",
+      "rule": "development edge t-statistic at least 2",
       "numbers": {
        "t": 7.679456954673295,
-       "trials": 7,
-       "alpha": 0.05,
-       "bar": 2.4499976606027283
+       "level": 2.0
       }
      }
     ],
-    "numbers": {}
+    "numbers": {
+     "trials": 7
+    }
    },
    {
     "gate": 5,
@@ -364,7 +364,7 @@
      {
       "name": "edge_shows",
       "passed": true,
-      "rule": "share of resampled holdouts, with 0.5 of the edge, whose t-statistic reaches z(1 - 0.1 / 2) is at least 0.7",
+      "rule": "share of resampled holdouts, with 0.5 of the edge, whose t-statistic reaches z(1 - 0.1 / 2) is at least 0.2",
       "numbers": {
        "share": 0.886,
        "holdout_bars": 504,
@@ -460,17 +460,20 @@
     "nearby_median_share": 0.5,
     "seed": 0
    },
-   "trials": {
-    "alpha": 0.05
+   "screen": {
+    "min_t": 2.0
    },
    "evidence": {
     "alpha_holdout": 0.1,
     "edge_share": 0.5,
-    "threshold": 0.7,
+    "threshold": 0.2,
     "min_position_changes": 30,
     "samples": 500,
     "max_holdout_bars": 12600,
     "seed": 0
+   },
+   "holdout": {
+    "max_tests_per_family": 3
    }
   },
   "holdout_released": true
@@ -480,7 +483,6 @@
   "failure": {
    "gate": "evidence",
    "checks": [
-    "edge_shows",
     "position_changes"
    ]
   },
@@ -821,22 +823,22 @@
    },
    {
     "gate": 4,
-    "name": "trial_adjustment",
+    "name": "screen",
     "passed": true,
     "checks": [
      {
       "name": "edge_t",
       "passed": true,
-      "rule": "development edge t-statistic at least z(1 - 0.05 / trials)",
+      "rule": "development edge t-statistic at least 2",
       "numbers": {
        "t": 10.320842188692637,
-       "trials": 1,
-       "alpha": 0.05,
-       "bar": 1.6448536269514726
+       "level": 2.0
       }
      }
     ],
-    "numbers": {}
+    "numbers": {
+     "trials": 1
+    }
    },
    {
     "gate": 5,
@@ -845,14 +847,14 @@
     "checks": [
      {
       "name": "edge_shows",
-      "passed": false,
-      "rule": "share of resampled holdouts, with 0.5 of the edge, whose t-statistic reaches z(1 - 0.1 / 1) is at least 0.7",
+      "passed": true,
+      "rule": "share of resampled holdouts, with 0.5 of the edge, whose t-statistic reaches z(1 - 0.1 / 1) is at least 0.2",
       "numbers": {
        "share": 0.472,
        "holdout_bars": 60,
        "bar": 1.2815515655446008,
        "holdout_runs_including_this": 1,
-       "holdout_bars_needed": 175,
+       "holdout_bars_needed": null,
        "searched_up_to_bars": 12600,
        "samples": 500,
        "block_bars": 10
@@ -908,17 +910,20 @@
     "nearby_median_share": 0.5,
     "seed": 0
    },
-   "trials": {
-    "alpha": 0.05
+   "screen": {
+    "min_t": 2.0
    },
    "evidence": {
     "alpha_holdout": 0.1,
     "edge_share": 0.5,
-    "threshold": 0.7,
+    "threshold": 0.2,
     "min_position_changes": 30,
     "samples": 500,
     "max_holdout_bars": 12600,
     "seed": 0
+   },
+   "holdout": {
+    "max_tests_per_family": 3
    }
   },
   "holdout_released": false
@@ -1268,22 +1273,22 @@
    },
    {
     "gate": 4,
-    "name": "trial_adjustment",
+    "name": "screen",
     "passed": true,
     "checks": [
      {
       "name": "edge_t",
       "passed": true,
-      "rule": "development edge t-statistic at least z(1 - 0.05 / trials)",
+      "rule": "development edge t-statistic at least 2",
       "numbers": {
        "t": 4.404656611668799,
-       "trials": 1,
-       "alpha": 0.05,
-       "bar": 1.6448536269514726
+       "level": 2.0
       }
      }
     ],
-    "numbers": {}
+    "numbers": {
+     "trials": 1
+    }
    },
    {
     "gate": 5,
@@ -1355,8 +1360,8 @@
     "nearby_median_share": 0.5,
     "seed": 0
    },
-   "trials": {
-    "alpha": 0.05
+   "screen": {
+    "min_t": 2.0
    },
    "evidence": {
     "alpha_holdout": 0.1,
@@ -1366,14 +1371,17 @@
     "samples": 500,
     "max_holdout_bars": 12600,
     "seed": 0
+   },
+   "holdout": {
+    "max_tests_per_family": 3
    }
   },
   "holdout_released": false
  },
- "rejected_at_trials": {
+ "rejected_at_screen": {
   "verdict": "rejected",
   "failure": {
-   "gate": "trial_adjustment",
+   "gate": "screen",
    "checks": [
     "edge_t"
    ]
@@ -1414,8 +1422,8 @@
       "rule": "no developer statistics were given",
       "numbers": {
        "rerun": {
-        "final_equity": 187037.29477092897,
-        "total_return": 0.8703729477092896,
+        "final_equity": 131165.8490780215,
+        "total_return": 0.3116584907802151,
         "orders": 84
        }
       }
@@ -1428,24 +1436,24 @@
      }
     ],
     "numbers": {
-     "final_equity": 187037.29477092897,
-     "total_return": 0.8703729477092896,
+     "final_equity": 131165.8490780215,
+     "total_return": 0.3116584907802151,
      "orders": 84,
      "bars": 1008,
      "bars_with_fills": 84,
      "average_weights": {
       "EQ": 0.0,
-      "SC": 0.280372509113885,
+      "SC": 0.27953166339339275,
       "IN": 0.0,
       "BD": 0.0
      },
-     "holding_period_bars": 8.672253866082489,
+     "holding_period_bars": 8.518610940841908,
      "block_bars": 10,
      "edge": {
-      "annual_edge": 0.16227094927792418,
-      "annual_edge_volatility": 0.07149174617607158,
-      "edge_ratio": 2.269785785876308,
-      "t": 4.404656611668799,
+      "annual_edge": 0.06320312944135162,
+      "annual_edge_volatility": 0.07059648568800687,
+      "edge_ratio": 0.8952730270550668,
+      "t": 1.7791983787953218,
       "returns": 1007,
       "block_bars": 10
      }
@@ -1464,28 +1472,28 @@
        "runs": [
         {
          "multiple": 1,
-         "annual_edge": 0.16227094927792418,
-         "annual_edge_volatility": 0.07149174617607158,
-         "edge_ratio": 2.269785785876308,
-         "t": 4.404656611668799,
+         "annual_edge": 0.06320312944135162,
+         "annual_edge_volatility": 0.07059648568800687,
+         "edge_ratio": 0.8952730270550668,
+         "t": 1.7791983787953218,
          "returns": 1007,
          "block_bars": 10
         },
         {
          "multiple": 2,
-         "annual_edge": 0.1573188694567022,
-         "annual_edge_volatility": 0.07159558735709452,
-         "edge_ratio": 2.197326333424,
-         "t": 4.2712137468329825,
+         "annual_edge": 0.05820498606415062,
+         "annual_edge_volatility": 0.07070481378763645,
+         "edge_ratio": 0.8232110792197354,
+         "t": 1.639973146684032,
          "returns": 1007,
          "block_bars": 10
         },
         {
          "multiple": 3,
-         "annual_edge": 0.15235149293601366,
-         "annual_edge_volatility": 0.0717249095109955,
-         "edge_ratio": 2.1241085415751977,
-         "t": 4.136354728436055,
+         "annual_edge": 0.053223021256107554,
+         "annual_edge_volatility": 0.0708231543223688,
+         "edge_ratio": 0.7514918216414089,
+         "t": 1.5003954028767075,
          "returns": 1007,
          "block_bars": 10
         }
@@ -1497,10 +1505,10 @@
       "passed": true,
       "rule": "edge positive with every order filled 1 bar(s) late",
       "numbers": {
-       "annual_edge": 0.14923620864384932,
-       "annual_edge_volatility": 0.07099520101855905,
-       "edge_ratio": 2.102060512580802,
-       "t": 3.8779131014038364,
+       "annual_edge": 0.06676795596831422,
+       "annual_edge_volatility": 0.06984471370841022,
+       "edge_ratio": 0.9559485954378604,
+       "t": 1.7885066839734995,
        "returns": 1007,
        "block_bars": 10
       }
@@ -1512,11 +1520,11 @@
       "numbers": {
        "positive_share": 1.0,
        "annual_edges": [
-        0.16302881728357707,
-        0.16499351699712847,
-        0.15126823684583715,
-        0.16812293188443087,
-        0.16223764122166787
+        0.06574682856674752,
+        0.06784396010801125,
+        0.05537901218002462,
+        0.06987238460919441,
+        0.0657645485536193
        ],
        "errors": []
       }
@@ -1529,14 +1537,14 @@
        "samples": 200,
        "block_bars": 10,
        "annual_edge": {
-        "p5": 0.09991563590373546,
-        "p50": 0.1562425614809299,
-        "p95": 0.22527905700051273
+        "p5": 0.0022060927160086046,
+        "p50": 0.05985364521347977,
+        "p95": 0.12033259385497452
        },
        "max_drawdown": {
-        "p5": 0.05539540337826295,
-        "p50": 0.08394148277495347,
-        "p95": 0.1417964271212343
+        "p5": 0.06926341687300222,
+        "p50": 0.11930406648542523,
+        "p95": 0.2094512257222808
        }
       }
      },
@@ -1554,10 +1562,10 @@
          ],
          "positive_required": false,
          "permitted": true,
-         "annual_edge": 0.16403544781901194,
-         "annual_edge_volatility": 0.07250780973870219,
-         "edge_ratio": 2.2623142032582377,
-         "t": 4.375919088866834,
+         "annual_edge": 0.05742150338719769,
+         "annual_edge_volatility": 0.07160929309449142,
+         "edge_ratio": 0.8018722278326033,
+         "t": 1.5828164549679469,
          "returns": 1007,
          "block_bars": 10
         },
@@ -1569,10 +1577,10 @@
          ],
          "positive_required": false,
          "permitted": true,
-         "annual_edge": 0.163682473981048,
-         "annual_edge_volatility": 0.07065693837554739,
-         "edge_ratio": 2.316580335126641,
-         "t": 4.423423393433724,
+         "annual_edge": 0.06971420069814117,
+         "annual_edge_volatility": 0.06974143180087644,
+         "edge_ratio": 0.9996095419604659,
+         "t": 1.9287070440753697,
          "returns": 1007,
          "block_bars": 10
         },
@@ -1584,10 +1592,10 @@
          ],
          "positive_required": false,
          "permitted": true,
-         "annual_edge": 0.12971150919368693,
-         "annual_edge_volatility": 0.05731230613756195,
-         "edge_ratio": 2.2632400951089147,
-         "t": 4.393134875589343,
+         "annual_edge": 0.05031867129244344,
+         "annual_edge_volatility": 0.05648817627706052,
+         "edge_ratio": 0.8907823655988257,
+         "t": 1.7700433109938425,
          "returns": 1007,
          "block_bars": 10
         },
@@ -1599,10 +1607,10 @@
          ],
          "positive_required": true,
          "permitted": true,
-         "annual_edge": 0.1459824707028646,
-         "annual_edge_volatility": 0.06441262550452291,
-         "edge_ratio": 2.2663642346423845,
-         "t": 4.398926155915222,
+         "annual_edge": 0.05669739416335698,
+         "annual_edge_volatility": 0.06353250785964693,
+         "edge_ratio": 0.8924154904857563,
+         "t": 1.7733712133404307,
          "returns": 1007,
          "block_bars": 10
         },
@@ -1614,10 +1622,10 @@
          ],
          "positive_required": true,
          "permitted": true,
-         "annual_edge": 0.178525596945516,
-         "annual_edge_volatility": 0.07855021434487874,
-         "edge_ratio": 2.272757603966429,
-         "t": 4.40982287237251,
+         "annual_edge": 0.06966344676082989,
+         "annual_edge_volatility": 0.07764337237949538,
+         "edge_ratio": 0.8972233511488626,
+         "t": 1.7834885562370941,
          "returns": 1007,
          "block_bars": 10
         },
@@ -1629,10 +1637,10 @@
          ],
          "positive_required": false,
          "permitted": true,
-         "annual_edge": 0.19481495168168217,
-         "annual_edge_volatility": 0.085603769773155,
-         "edge_ratio": 2.2757753799620093,
-         "t": 4.415444846328765,
+         "annual_edge": 0.07620299748491324,
+         "annual_edge_volatility": 0.08469759399460301,
+         "edge_ratio": 0.8997067554217532,
+         "t": 1.7885540092420085,
          "returns": 1007,
          "block_bars": 10
         }
@@ -1640,8 +1648,8 @@
        "tried": 6,
        "not_permitted": 0,
        "parameters_without_permitted_neighbour": [],
-       "median_annual_edge": 0.16385896090002997,
-       "base_annual_edge": 0.16227094927792418
+       "median_annual_edge": 0.06354247507401378,
+       "base_annual_edge": 0.06320312944135162
       }
      },
      {
@@ -1651,21 +1659,21 @@
       "numbers": {
        "fair_benchmark_weights": {
         "EQ": 0.0,
-        "SC": 0.280372509113885,
+        "SC": 0.27953166339339275,
         "IN": 0.0,
         "BD": 0.0
        },
-       "base_annual_edge": 0.16227094927792418,
+       "base_annual_edge": 0.06320312944135162,
        "report": {
         "strategy": {
-         "total_return": 0.8703729477092896,
-         "annualised_return": 0.16963286433764058,
-         "annualised_volatility": 0.09255518572201032,
-         "sharpe": 1.523554072812056,
-         "max_drawdown": 0.06447691456387696,
-         "average_invested": 0.280372509113885,
+         "total_return": 0.3116584907802151,
+         "annualised_return": 0.07024804741630919,
+         "annualised_volatility": 0.09064211879139548,
+         "sharpe": 0.5737585941563327,
+         "max_drawdown": 0.14122464462253762,
+         "average_invested": 0.27953166339339275,
          "orders": 84,
-         "turnover": 70.5272561657935
+         "turnover": 69.39813099625061
         },
         "buy_and_hold": {
          "total_return": 0.18359469509950266,
@@ -1678,14 +1686,14 @@
          "turnover": 0.8953761664905453
         },
         "fixed_mix": {
-         "total_return": -0.010241441888690472,
-         "annualised_return": -0.002572801902574917,
-         "annualised_volatility": 0.05136539044476578,
-         "sharpe": -0.4138607519033344,
-         "max_drawdown": 0.08130856244713609,
-         "average_invested": 0.2793472097125058,
-         "orders": 46,
-         "turnover": 0.7105915114357053
+         "total_return": 0.030636202805768953,
+         "annualised_return": 0.0075801476342853835,
+         "annualised_volatility": 0.05006046215951494,
+         "sharpe": -0.2236582386429509,
+         "max_drawdown": 0.06511708013201092,
+         "average_invested": 0.2787210484423403,
+         "orders": 48,
+         "turnover": 0.6567499304296482
         },
         "moving_average": {
          "total_return": 0.2736292143810517,
@@ -1715,22 +1723,22 @@
    },
    {
     "gate": 4,
-    "name": "trial_adjustment",
+    "name": "screen",
     "passed": false,
     "checks": [
      {
       "name": "edge_t",
       "passed": false,
-      "rule": "development edge t-statistic at least z(1 - 0.05 / trials)",
+      "rule": "development edge t-statistic at least 2",
       "numbers": {
-       "t": 4.404656611668799,
-       "trials": 1000000000,
-       "alpha": 0.05,
-       "bar": 6.466951087240515
+       "t": 1.7791983787953218,
+       "level": 2.0
       }
      }
     ],
-    "numbers": {}
+    "numbers": {
+     "trials": 1
+    }
    }
   ],
   "settings": {
@@ -1768,17 +1776,490 @@
     "nearby_median_share": 0.5,
     "seed": 0
    },
-   "trials": {
-    "alpha": 0.05
+   "screen": {
+    "min_t": 2.0
    },
    "evidence": {
     "alpha_holdout": 0.1,
     "edge_share": 0.5,
-    "threshold": 0.7,
+    "threshold": 0.2,
     "min_position_changes": 30,
     "samples": 500,
     "max_holdout_bars": 12600,
     "seed": 0
+   },
+   "holdout": {
+    "max_tests_per_family": 3
+   }
+  },
+  "holdout_released": false
+ },
+ "no_tests_left": {
+  "verdict": "insufficient_evidence",
+  "failure": {
+   "gate": "holdout",
+   "checks": [
+    "tests_left"
+   ]
+  },
+  "gates": [
+   {
+    "gate": 1,
+    "name": "account_fit",
+    "passed": true,
+    "checks": [
+     {
+      "name": "account_rules",
+      "passed": true,
+      "rule": "every order is permitted by the account rules",
+      "numbers": {
+       "bar": null,
+       "breach": null,
+       "detail": null
+      }
+     }
+    ],
+    "numbers": {}
+   },
+   {
+    "gate": 2,
+    "name": "audit",
+    "passed": true,
+    "checks": [
+     {
+      "name": "repeatable",
+      "passed": true,
+      "rule": "two fresh runs of the frozen parameters agree exactly",
+      "numbers": {}
+     },
+     {
+      "name": "reproduces_report",
+      "passed": null,
+      "rule": "no developer statistics were given",
+      "numbers": {
+       "rerun": {
+        "final_equity": 387113.36528352334,
+        "total_return": 2.8711336528352334,
+        "orders": 84
+       }
+      }
+     },
+     {
+      "name": "declared_numbers",
+      "passed": null,
+      "rule": "no strategy text was given",
+      "numbers": {}
+     }
+    ],
+    "numbers": {
+     "final_equity": 387113.36528352334,
+     "total_return": 2.8711336528352334,
+     "orders": 84,
+     "bars": 1008,
+     "bars_with_fills": 84,
+     "average_weights": {
+      "EQ": 0.0,
+      "SC": 0.28202598122667155,
+      "IN": 0.0,
+      "BD": 0.0
+     },
+     "holding_period_bars": 8.996791861541055,
+     "block_bars": 10,
+     "edge": {
+      "annual_edge": 0.3621129760121752,
+      "annual_edge_volatility": 0.0770274726365747,
+      "edge_ratio": 4.701088632632019,
+      "t": 7.679456954673295,
+      "returns": 1007,
+      "block_bars": 10
+     }
+    }
+   },
+   {
+    "gate": 3,
+    "name": "stress",
+    "passed": true,
+    "checks": [
+     {
+      "name": "costs",
+      "passed": true,
+      "rule": "edge positive at 2 times spread and slippage",
+      "numbers": {
+       "runs": [
+        {
+         "multiple": 1,
+         "annual_edge": 0.3621129760121752,
+         "annual_edge_volatility": 0.0770274726365747,
+         "edge_ratio": 4.701088632632019,
+         "t": 7.679456954673295,
+         "returns": 1007,
+         "block_bars": 10
+        },
+        {
+         "multiple": 2,
+         "annual_edge": 0.3571730293623117,
+         "annual_edge_volatility": 0.07712291798451236,
+         "edge_ratio": 4.6312177844987445,
+         "t": 7.571146727306059,
+         "returns": 1007,
+         "block_bars": 10
+        },
+        {
+         "multiple": 3,
+         "annual_edge": 0.3522357590696273,
+         "annual_edge_volatility": 0.07723296039265817,
+         "edge_ratio": 4.5606921873619015,
+         "t": 7.4620431042689335,
+         "returns": 1007,
+         "block_bars": 10
+        }
+       ]
+      }
+     },
+     {
+      "name": "late_fills",
+      "passed": true,
+      "rule": "edge positive with every order filled 1 bar(s) late",
+      "numbers": {
+       "annual_edge": 0.3150601256558103,
+       "annual_edge_volatility": 0.07747562015914308,
+       "edge_ratio": 4.066571200187151,
+       "t": 6.487223766576052,
+       "returns": 1007,
+       "block_bars": 10
+      }
+     },
+     {
+      "name": "missed_orders",
+      "passed": true,
+      "rule": "edge positive in at least 80% of 5 seeds with each order missed with probability 0.1",
+      "numbers": {
+       "positive_share": 1.0,
+       "annual_edges": [
+        0.3591717153714085,
+        0.36085068127602277,
+        0.34445722595658734,
+        0.36617064554671286,
+        0.3567017808793893
+       ],
+       "errors": []
+      }
+     },
+     {
+      "name": "resampling",
+      "passed": null,
+      "rule": "reported only",
+      "numbers": {
+       "samples": 200,
+       "block_bars": 10,
+       "annual_edge": {
+        "p5": 0.2807867269373382,
+        "p50": 0.3501223284877239,
+        "p95": 0.4382227112061296
+       },
+       "max_drawdown": {
+        "p5": 0.0437613908030769,
+        "p50": 0.05805180124317727,
+        "p95": 0.08951201666074883
+       }
+      }
+     },
+     {
+      "name": "nearby_parameters",
+      "passed": true,
+      "rule": "edge positive at every permitted neighbour \u00b110%, median permitted neighbour edge at least 0.5 of the base edge, and every parameter with neighbours has at least one the account permits",
+      "numbers": {
+       "neighbours": [
+        {
+         "parameter": "lookback",
+         "value": 2,
+         "steps": [
+          -0.2
+         ],
+         "positive_required": false,
+         "permitted": true,
+         "annual_edge": 0.3791066562079096,
+         "annual_edge_volatility": 0.07770929955867097,
+         "edge_ratio": 4.878523656254061,
+         "t": 7.995232205683121,
+         "returns": 1007,
+         "block_bars": 10
+        },
+        {
+         "parameter": "lookback",
+         "value": 4,
+         "steps": [
+          0.2
+         ],
+         "positive_required": false,
+         "permitted": true,
+         "annual_edge": 0.353102883958555,
+         "annual_edge_volatility": 0.07631845821517086,
+         "edge_ratio": 4.6267035814982425,
+         "t": 7.5918858847112904,
+         "returns": 1007,
+         "block_bars": 10
+        },
+        {
+         "parameter": "weight",
+         "value": 0.6400000000000001,
+         "steps": [
+          -0.2
+         ],
+         "positive_required": false,
+         "permitted": true,
+         "annual_edge": 0.29123403082954286,
+         "annual_edge_volatility": 0.062030358001260374,
+         "edge_ratio": 4.695024181927587,
+         "t": 7.664338321588537,
+         "returns": 1007,
+         "block_bars": 10
+        },
+        {
+         "parameter": "weight",
+         "value": 0.7200000000000001,
+         "steps": [
+          -0.1
+         ],
+         "positive_required": true,
+         "permitted": true,
+         "annual_edge": 0.3267650171771267,
+         "annual_edge_volatility": 0.06955278221967434,
+         "edge_ratio": 4.698086931232708,
+         "t": 7.671690073912838,
+         "returns": 1007,
+         "block_bars": 10
+        },
+        {
+         "parameter": "weight",
+         "value": 0.8800000000000001,
+         "steps": [
+          0.1
+         ],
+         "positive_required": true,
+         "permitted": true,
+         "annual_edge": 0.3972363938611934,
+         "annual_edge_volatility": 0.08445331137523049,
+         "edge_ratio": 4.703621295513817,
+         "t": 7.686230097748083,
+         "returns": 1007,
+         "block_bars": 10
+        },
+        {
+         "parameter": "weight",
+         "value": 0.96,
+         "steps": [
+          0.2
+         ],
+         "positive_required": false,
+         "permitted": true,
+         "annual_edge": 0.43219626042402504,
+         "annual_edge_volatility": 0.09183247697005761,
+         "edge_ratio": 4.706355253435498,
+         "t": 7.693714071714857,
+         "returns": 1007,
+         "block_bars": 10
+        }
+       ],
+       "tried": 6,
+       "not_permitted": 0,
+       "parameters_without_permitted_neighbour": [],
+       "median_annual_edge": 0.3661047700832323,
+       "base_annual_edge": 0.3621129760121752
+      }
+     },
+     {
+      "name": "benchmarks",
+      "passed": true,
+      "rule": "edge over the fair benchmark positive at one times costs",
+      "numbers": {
+       "fair_benchmark_weights": {
+        "EQ": 0.0,
+        "SC": 0.28202598122667155,
+        "IN": 0.0,
+        "BD": 0.0
+       },
+       "base_annual_edge": 0.3621129760121752,
+       "report": {
+        "strategy": {
+         "total_return": 2.8711336528352334,
+         "annualised_return": 0.4031544548245496,
+         "annualised_volatility": 0.10221377475748766,
+         "sharpe": 3.1712328406480905,
+         "max_drawdown": 0.045869249794395626,
+         "average_invested": 0.28202598122667155,
+         "orders": 84,
+         "turnover": 71.897919347829
+        },
+        "buy_and_hold": {
+         "total_return": 0.18359469509950266,
+         "annualised_return": 0.04308314082348308,
+         "annualised_volatility": 0.12914925194829383,
+         "sharpe": 0.23629257919955468,
+         "max_drawdown": 0.2372970204695444,
+         "average_invested": 0.9658680329516559,
+         "orders": 1,
+         "turnover": 0.8953761664905453
+        },
+        "fixed_mix": {
+         "total_return": -0.07542887163269463,
+         "annualised_return": -0.019434461372281553,
+         "annualised_volatility": 0.05757574285185205,
+         "sharpe": -0.6594669014053752,
+         "max_drawdown": 0.20481835126931636,
+         "average_invested": 0.2805206530822871,
+         "orders": 48,
+         "turnover": 0.9549094788384485
+        },
+        "moving_average": {
+         "total_return": 0.2736292143810517,
+         "annualised_return": 0.06239698928545945,
+         "annualised_volatility": 0.11027081203094906,
+         "sharpe": 0.4226762047766976,
+         "max_drawdown": 0.12862052397069534,
+         "average_invested": 0.5725431549875544,
+         "orders": 13,
+         "turnover": 12.92448527768407
+        },
+        "volatility_target": {
+         "total_return": 0.1617138465742347,
+         "annualised_return": 0.0382237349363892,
+         "annualised_volatility": 0.100716288281323,
+         "sharpe": 0.2241910603610769,
+         "max_drawdown": 0.165401466346092,
+         "average_invested": 0.7830615268000477,
+         "orders": 157,
+         "turnover": 11.70268782314572
+        }
+       }
+      }
+     }
+    ],
+    "numbers": {}
+   },
+   {
+    "gate": 4,
+    "name": "screen",
+    "passed": true,
+    "checks": [
+     {
+      "name": "edge_t",
+      "passed": true,
+      "rule": "development edge t-statistic at least 2",
+      "numbers": {
+       "t": 7.679456954673295,
+       "level": 2.0
+      }
+     }
+    ],
+    "numbers": {
+     "trials": 1
+    }
+   },
+   {
+    "gate": 5,
+    "name": "evidence",
+    "passed": true,
+    "checks": [
+     {
+      "name": "edge_shows",
+      "passed": true,
+      "rule": "share of resampled holdouts, with 0.5 of the edge, whose t-statistic reaches z(1 - 0.1 / 4) is at least 0.2",
+      "numbers": {
+       "share": 0.816,
+       "holdout_bars": 504,
+       "bar": 1.9599639845400538,
+       "holdout_runs_including_this": 4,
+       "holdout_bars_needed": null,
+       "searched_up_to_bars": 12600,
+       "samples": 500,
+       "block_bars": 10
+      }
+     },
+     {
+      "name": "position_changes",
+      "passed": true,
+      "rule": "expected bars with a fill in the holdout at least 30",
+      "numbers": {
+       "expected": 42.0,
+       "development_rate": 0.08333333333333333,
+       "holdout_bars": 504,
+       "holdout_bars_needed": 360
+      }
+     }
+    ],
+    "numbers": {}
+   },
+   {
+    "gate": 6,
+    "name": "holdout",
+    "passed": false,
+    "checks": [
+     {
+      "name": "tests_left",
+      "passed": false,
+      "rule": "the strategy's family (strategies sharing a signal with it) has used fewer than 3 holdout runs",
+      "numbers": {
+       "used": 3,
+       "limit": 3,
+       "left": 0
+      }
+     }
+    ],
+    "numbers": {
+     "note": "the family has no tests left, so the holdout was not run"
+    }
+   }
+  ],
+  "settings": {
+   "bars_per_year": 252,
+   "edge": {
+    "min_block_bars": 10,
+    "holding_period_bars": [
+     1,
+     126
+    ],
+    "fixed_mix_every_bars": 21
+   },
+   "audit": {
+    "tolerance": 1e-09
+   },
+   "stress": {
+    "cost_multiples": [
+     1,
+     2,
+     3
+    ],
+    "cost_pass_multiple": 2,
+    "fill_delay_bars": 1,
+    "missed_order_probability": 0.1,
+    "missed_order_seeds": 5,
+    "missed_order_pass_share": 0.8,
+    "resampling_samples": 200,
+    "nearby_steps": [
+     0.1,
+     0.2
+    ],
+    "nearby_positive_steps": [
+     0.1
+    ],
+    "nearby_median_share": 0.5,
+    "seed": 0
+   },
+   "screen": {
+    "min_t": 2.0
+   },
+   "evidence": {
+    "alpha_holdout": 0.1,
+    "edge_share": 0.5,
+    "threshold": 0.2,
+    "min_position_changes": 30,
+    "samples": 500,
+    "max_holdout_bars": 12600,
+    "seed": 0
+   },
+   "holdout": {
+    "max_tests_per_family": 3
    }
   },
   "holdout_released": false

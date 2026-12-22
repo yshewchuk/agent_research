@@ -1,5 +1,6 @@
 """The outlook at the end of run_research_backtest's reply: how the evaluator will measure the
-strategy at gates 4 and 5, worked out from the run's own data.
+strategy at gates 4 and 5, and whether its family has a test left, worked out from the run's
+own data.
 
 Everything here runs on the trusted side, from the full-period simulation the backtest has
 already made with the declared values. It runs no strategy code, so it counts no trial, and it
@@ -7,30 +8,28 @@ reads nothing after the run's cap: the edge comes from the run's own inputs, and
 length from the store's calendar (`engine.evaluation.holdout_span`), never from its prices.
 
 The numbers come from the evaluator's own code: the settings from the instance's
-config/evaluation.yaml through `evaluation_config`, the edge, the trial adjustment and the
-evidence check from `engine.gates.outlook` (which gates 4 and 5 call), the trial count combined
-as `trials_behind` combines it at submission, and the earlier holdout runs as
-`prior_holdout_runs` counts them. A part that cannot be worked out is given as
-{"unavailable": reason}; the outlook never makes a backtest fail.
+config/evaluation.yaml through `evaluation_config`, the edge, the screen, the evidence check and
+the family's tests from `engine.gates.outlook` (which the gates call), and the earlier holdout
+runs as `prior_holdout_runs` counts them. No trial count enters. A part that cannot be worked
+out is given as {"unavailable": reason}; the outlook never makes a backtest fail.
 """
 from __future__ import annotations
 
 from ..config import ConfigError
-from ..evaluation import (EVALUATION_FILE, EvaluationError, combined_trials, evaluation_config, holdout_span,
-                          prior_holdout_runs, signal_trials)
-from ..gates.outlook import (INSUFFICIENT_EVIDENCE, QUICK_SEARCH, REJECTED_AT_TRIALS, TO_HOLDOUT, development_edge,
-                             evidence, expected_result, trial_adjustment)
+from ..evaluation import EVALUATION_FILE, EvaluationError, evaluation_config, holdout_span, prior_holdout_runs
+from ..gates.outlook import (INSUFFICIENT_EVIDENCE, NO_TESTS_LEFT, QUICK_SEARCH, REJECTED_AT_SCREEN, TO_HOLDOUT,
+                             development_edge, evidence, expected_result, family_tests, screen)
 from ..ledger import LedgerError
 from ..runs import RunContext
 from ..sim.accounting import Inputs, Simulation
 from ..storage import open_storage
 from .strategies import code_checksum
 
-NOTE = ("How the evaluator will measure this strategy at its trial adjustment and evidence check, worked out by the "
-        "evaluator's own code from this run's data alone, for the full period at the declared values. Nothing after "
-        "the run's last day is read, and the outlook counts no trial.")
+NOTE = ("How the evaluator will measure this strategy at its screen and evidence check, and whether its family has a "
+        "test left, worked out by the evaluator's own code from this run's data alone, for the full period at the "
+        "declared values. Nothing after the run's last day is read, and the outlook counts no trial.")
 ASSUMES = ("This assumes the strategy also passes the account, audit and stress checks, which the outlook does not "
-           "run. The trial count at submission may be higher than it is now, and every further trial raises the bar.")
+           "run, and that no other strategy sharing a signal with it uses a test before it is evaluated.")
 NO_T = ("the edge has no t-statistic: the run is shorter than two blocks or its edge does not vary (a strategy that "
         "never trades has none), and a rule that needs one fails")
 
@@ -46,16 +45,15 @@ def _reason(exc: Exception, ctx: RunContext, otherwise: str) -> str:
 
 
 def backtest_outlook(ctx: RunContext, run: Simulation, inputs: Inputs, local: dict, *, code: str, declared: dict,
-                     ids: list[str], trials_this_call: int) -> dict:
+                     ids: list[str]) -> dict:
     """The outlook for the backtest's full-period run `run` on `inputs`. Never raises."""
     try:
-        return _outlook(ctx, run, inputs, local, code=code, declared=declared, ids=ids,
-                        trials_this_call=trials_this_call)
+        return _outlook(ctx, run, inputs, local, code=code, declared=declared, ids=ids)
     except Exception as exc:  # noqa: BLE001 - the outlook must never make a backtest fail
         return {"note": NOTE, "unavailable": _reason(exc, ctx, "the outlook could not be worked out")}
 
 
-def _outlook(ctx, run, inputs, local, *, code, declared, ids, trials_this_call) -> dict:
+def _outlook(ctx, run, inputs, local, *, code, declared, ids) -> dict:
     if not (ctx.inst.config_dir / EVALUATION_FILE).is_file():
         return {"note": NOTE, "unavailable": "the evaluator's settings file is missing, so its thresholds are not "
                                              "known"}
@@ -69,30 +67,27 @@ def _outlook(ctx, run, inputs, local, *, code, declared, ids, trials_this_call) 
     if edge["t"] is None:
         edge["t_unavailable"] = NO_T
 
-    try:
-        signals = signal_trials(ctx.ledger, ids)
-    except Exception as exc:  # noqa: BLE001
-        gate4, trials = None, {"unavailable": "the trials behind the signals are not known: "
-                                              + _reason(exc, ctx, "the ledger could not be read")}
-    else:
-        run_trials = int(ctx.ledger.run_totals(ctx.run_id)["trials"]) + int(trials_this_call)
-        gate4 = trial_adjustment(dev.edge, combined_trials(run_trials, signals), settings)
-        trials = {"trials": gate4["trials"], "trials_this_run": run_trials, "trials_behind_signals": signals,
-                  "alpha": gate4["alpha"], "bar": gate4["bar"], "t": gate4["t"], "reaches_bar": gate4["passed"]}
-        if gate4["t"] is None:
-            trials["t_unavailable"] = NO_T
+    gate4 = screen(dev.edge, settings)
+    shown4 = {"level": gate4["level"], "t": gate4["t"], "passes": gate4["passed"]}
+    if gate4["t"] is None:
+        shown4["t_unavailable"] = NO_T
 
     checksum = code_checksum(code, declared, ids)
-    gate5, shown = _evidence(ctx, run, inputs, dev, settings, last_setting, checksum=checksum, ids=ids)
-    expected = _expected(gate4, gate5, shown)
+    prior = prior_holdout_runs(ctx.ledger, {"signals": ids, "checksum": checksum})
+    tests = family_tests(prior, settings)
+    gate5, shown = _evidence(ctx, run, inputs, dev, settings, last_setting, prior=prior)
+    expected = _expected(gate4, gate5, shown, tests)
     if ctx.ledger.holdout_release(checksum) is not None:
         # the evaluator refuses a strategy whose holdout was used, before any gate
         expected = {"unavailable": "this exact strategy (the same code, parameters and signals) has had its holdout "
                                    "run already, so the evaluator will not evaluate it again"}
-    return {"note": NOTE, "edge": edge, "trial_adjustment": trials, "evidence": shown, "expected_result": expected}
+    return {"note": NOTE, "edge": edge, "screen": shown4, "evidence": shown,
+            "family_tests": {"used": tests["used"], "limit": tests["limit"], "left": tests["left"],
+                             "holdout_bar_next_test": shown.get("holdout_bar")},
+            "expected_result": expected}
 
 
-def _evidence(ctx, run, inputs, dev, settings, last_setting, *, checksum, ids) -> tuple[dict | None, dict]:
+def _evidence(ctx, run, inputs, dev, settings, last_setting, *, prior) -> tuple[dict | None, dict]:
     ev = settings["evidence"]
     try:
         _last, holdout_bars = holdout_span(ctx.inst, open_storage(ctx.inst), ctx.store, ctx.cap, last_setting,
@@ -103,7 +98,6 @@ def _evidence(ctx, run, inputs, dev, settings, last_setting, *, checksum, ids) -
     if holdout_bars < 2:
         return None, {"unavailable": f"the holdout after this run's last day has {holdout_bars} bar(s), and the "
                                      "evaluator needs at least 2"}
-    prior = prior_holdout_runs(ctx.ledger, {"signals": ids, "checksum": checksum})
     gate5 = evidence(dev.edge, run, holdout_bars, prior, settings, quick_search=True)
     shows, changes = gate5["edge_shows"], gate5["position_changes"]
     return gate5, {
@@ -128,18 +122,15 @@ def _part(share: float) -> str:
     return "half the edge" if share == 0.5 else f"{share:.0%} of the edge"
 
 
-def _expected(gate4: dict | None, gate5: dict | None, shown: dict) -> dict:
-    if gate4 is None:
-        return {"unavailable": "the trial count, and so the trial adjustment, is not known"}
-    result = expected_result(gate4, gate5)
+def _expected(gate4: dict, gate5: dict | None, shown: dict, tests: dict) -> dict:
+    result = expected_result(gate4, gate5, tests)
     if result is None:
-        return {"unavailable": "the edge clears the trial-adjusted bar, but the evidence check cannot be worked out: "
+        return {"unavailable": "the edge passes the screen, but the evidence check cannot be worked out: "
                                + shown["unavailable"]}
-    if result == REJECTED_AT_TRIALS:
+    if result == REJECTED_AT_SCREEN:
         why = (NO_T if gate4["t"] is None else
-               f"the edge's t-statistic of {gate4['t']:.2f} is below the bar of {gate4['bar']:.2f} at "
-               f"{gate4['trials']} trial{'' if gate4['trials'] == 1 else 's'}")
-        text = f"Rejected at the trial adjustment: {why}."
+               f"the edge's t-statistic of {gate4['t']:.2f} is below the screen's level of {gate4['level']:.2f}")
+        text = f"Rejected at the screen: {why}."
     elif result == INSUFFICIENT_EVIDENCE:
         reasons = []
         if not shown["edge_shows"]:
@@ -153,11 +144,15 @@ def _expected(gate4: dict | None, gate5: dict | None, shown: dict) -> dict:
             reasons.append(f"{shown['expected_position_changes']:.1f} position changes are expected in the holdout, "
                            f"short of {shown['min_position_changes']}")
         text = "Parked as insufficient evidence: " + "; and ".join(reasons) + "."
+    elif result == NO_TESTS_LEFT:
+        text = (f"Parked as insufficient evidence, with no test left: strategies sharing a signal with this one have "
+                f"used all {tests['limit']} of the family's tests, so the holdout would not be run.")
     else:
         assert result == TO_HOLDOUT
-        text = (f"Would go to the holdout: the edge's t-statistic of {gate4['t']:.2f} clears the bar of "
-                f"{gate4['bar']:.2f}, {_part(shown['edge_share'])} reaches the holdout bar in {shown['share']:.0%} of "
-                f"resampled holdouts (at least {shown['threshold']:.0%} required), and "
-                f"{shown['expected_position_changes']:.1f} position changes are expected (at least "
-                f"{shown['min_position_changes']}).")
+        text = (f"Would go to the holdout: the edge's t-statistic of {gate4['t']:.2f} passes the screen's level of "
+                f"{gate4['level']:.2f}, {_part(shown['edge_share'])} reaches the holdout bar of "
+                f"{shown['holdout_bar']:.2f} in {shown['share']:.0%} of resampled holdouts (at least "
+                f"{shown['threshold']:.0%} required), and {shown['expected_position_changes']:.1f} position changes "
+                f"are expected (at least {shown['min_position_changes']}). The test would be the family's "
+                f"{tests['used'] + 1} of {tests['limit']}.")
     return {"result": result, "text": text, "assumes": ASSUMES}

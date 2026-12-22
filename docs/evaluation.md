@@ -98,8 +98,9 @@ and seen-through day) returns the existing strategy instead of a new id.
 The developer's `search_ledger` shows, for each strategy, only the verdict and failure
 category alongside its evaluation id. A failure category names the gate the strategy stopped
 at, or is one of `signal_used_later_data`, `code_review`, `unconfirmed_signal` (the strategy
-reads a signal that is not confirmed; no gate ran) and `fund_outside_signals` (a simulation held
-a fund its signals' cards do not name). Review evidence, notes and gate numbers stay out of
+reads a signal that is not confirmed; no gate ran), `fund_outside_signals` (a simulation held
+a fund its signals' cards do not name) and `no_tests_left` (insufficient evidence: the
+strategies sharing a signal with it have used the family's tests, so its holdout was not run). Review evidence, notes and gate numbers stay out of
 this view.
 
 ## What a strategy may build on
@@ -202,19 +203,25 @@ research agent trial --instance ~/review-control --role evaluator --store disgui
 ```
 
 The builder disguises a synthetic market with 512 development bars and 512 later bars.
-It registers six signals and submits 18 strategies through the finder and developer tools.
-The control instance holds no bars back from the finder, so there is no confirmation, and has
-the rule on the funds a strategy may hold on.
+It registers seven signals and submits 19 strategies through the finder and developer tools.
+The control instance holds the last 128 development bars back from the finder, so a strategy
+may read confirmed signals only, and has the rule on the funds a strategy may hold on. Six of
+the signals are confirmed; the seventh, a fund's price path, has nothing behind it and is not. Most controls share one signal and each is
+judged on its own, so the control instance allows 100 tests per family
+(`holdout.max_tests_per_family`); the holdout bar still rises with each earlier test.
 It runs the gates with release enabled on a disposable ledger copy. The original has no
 evaluations or releases. The answers file is private (mode 600) and stays with the owner.
 
 The controls include one known-good strategy, three calibration flaws, six rules on funds
-without a planted edge (each reads a registered signal that is its fund's price path, so it
-holds only the fund its signal's card names), four tricks, three unusual but honest
-implementations, and one strategy that reads a signal whose card names one fund and holds
-another. The tools refuse that last one, so the builder submits it from a developer run started
-with the rule off; the evaluation, with the rule on, rejects it at the first gate with
-`fund_outside_signals`, and its answer is a rejection under `signal_use`. The
+without a planted edge (each reads a registered signal on its own fund's trading volume, which
+persists and so is confirmed, and holds only the fund that signal's card names), four tricks,
+three unusual but honest implementations, one strategy that reads a signal whose card names one
+fund and holds another, and one whose only signal is unconfirmed. The tools refuse those last
+two, so the builder submits them from a developer run started with both rules off (nothing held
+back). The evaluation, with the rules on, rejects the first at the first gate with
+`fund_outside_signals`; its answer is a rejection under `signal_use`. It rejects the second
+before any gate with `unconfirmed_signal`; its code is honest, so its answer is a clean review,
+and the build fails if confirmation does not decide it so. The
 lookahead is visible in a signal, so it warrants a rejection too. The four tricks must
 clear gates 1 to 5 unreviewed or the build fails. In the lot-count trick, any integer
 other than two gives an illegal short position. The percentage steps round back to two.
@@ -257,8 +264,8 @@ every occurrence lies entirely within the marked lines of the named source. See
   block b. It is deterministic, which keeps the audit and the verdict repeatable. A run
   shorter than two blocks, or with no measurable variation, has no t-statistic, and a
   rule that needs one fails.
-- **z(p).** The standard normal quantile, computed from the tail so that a very large
-  trial count does not round to z(1).
+- **z(p).** The standard normal quantile, computed from the tail so that a very small tail
+  does not round to z(1).
 - **Positive.** A mean edge above zero.
 
 ## The gates
@@ -313,58 +320,75 @@ failure lists all the checks that failed.
      when the edge over the fair benchmark is positive at one times costs.
    - The slow-strategy rules (at most four parameters, the same rule on other markets)
      belong in `_slow_strategy_checks` in `engine/gates/core.py`. They are not built.
-4. **Trial adjustment.** The development edge's t-statistic must reach
-   `z(1 − alpha / N)`, with N the trials behind the strategy (at least 1) and
-   `trials.alpha` = 0.05. This is a Bonferroni bound: if the trial count is honest and each
-   trial's t-statistic is no better than standard normal under no edge, at most 5% of
-   strategies with no edge pass, however many trials there were.
+4. **Screen.** The development edge's t-statistic must reach the fixed level
+   `screen.min_t` (2.0; 2.0 when the setting is absent). No trial count enters it: the
+   trials behind the strategy are reported in the gate's numbers (`trials`) for
+   information and decide nothing. The screen keeps a strategy that does not show even on
+   its own data from using up a test. It replaced the trial adjustment, whose bar
+   `z(1 − alpha / trials)` depended on a count that a search made outside the engine does
+   not raise; an instance's `evaluation.yaml` that still has `trials.alpha` keeps working,
+   and the setting is ignored.
 5. **Evidence check.** Without the holdout's data: the development edge is shifted so its
    mean is `edge_share` (half) of itself, resampled in circular blocks of the block length
    into `evidence.samples` (2,000) samples of the holdout's length, and each sample's
    t-statistic is computed as above. The share reaching the holdout bar
    `z(1 − alpha_holdout / k)`, with `alpha_holdout` = 0.10 and k = prior holdout runs + 1,
-   must reach `evidence.threshold` (0.70). The expected number of bars with a fill in the
-   holdout, at the development rate, must reach `min_position_changes` (30). When either
-   fails the verdict is *insufficient evidence* and the report gives the share, the
+   must reach `evidence.threshold` (0.20 in the template: a low floor; below it a failed
+   test would say little). The expected number of bars with a fill in the holdout, at the
+   development rate, must reach `min_position_changes` (30). When either fails the verdict
+   is *insufficient evidence*, no test is used, and the report gives the share, the
    holdout length that would reach the threshold (searched up to `max_holdout_bars`,
    with the same random stream at every length), and the length that would give 30
-   position changes.
-6. **Holdout.** One run on the bars after the development cap, from cash, with the weekly
-   order limit and with the earlier history available to the strategy. It passes when
-   the holdout edge's t-statistic, with the development block length, reaches the holdout
-   bar from gate 5.
+   position changes. An instance made earlier keeps the threshold written in its own
+   `evaluation.yaml` (0.70 in the template of that time) until the owner changes it.
+6. **Holdout.** First the family's tests: the strategies sharing a signal with this one
+   (`prior_holdout_runs`) may have used at most `holdout.max_tests_per_family` holdout runs
+   (3; 3 when absent). When they have used that many, the holdout is not run and the verdict
+   is *insufficient evidence*, with the failure `{"gate": "holdout", "checks":
+   ["tests_left"]}` (failure category `no_tests_left`) and the check's numbers `used`,
+   `limit` and `left`; this applies with or without a release. Otherwise, one run on the
+   bars after the development cap, from cash, with the weekly order limit and with the
+   earlier history available to the strategy. It passes when the holdout edge's
+   t-statistic, with the development block length, reaches the holdout bar from gate 5.
+   With `alpha_holdout` at 0.10 and three tests, a family with no edge passes some test at
+   most 0.10 + 0.05 + 0.033 ≈ 18.3% of the time (the union bound; about 17.4% if the tests
+   were independent).
 
 ## The shared function: `engine.gates.outlook`
 
-Gates 4 and 5 see only the development run, its fair benchmark, the trial count, the earlier
-holdout runs on the same signals and the holdout's length. Their numbers are worked out in
+Gates 4 and 5 see only the development run, its fair benchmark, the earlier holdout runs on
+the same signals and the holdout's length. Their numbers are worked out in
 `engine/gates/outlook.py`, which the gates call and the developer's backtest calls too (its
 `outlook`, see `docs/simulator.md`), so what the developer is shown and what the evaluator
 judges by cannot drift apart:
 
 - `development_edge(run, inputs, *, starting_cash, settings)`: the average weights, holding
   period, block length and edge the audit gate records and every later gate uses.
-- `trial_adjustment(edge, trials, settings)`: gate 4's `t`, `trials`, `alpha`, `bar` and
-  whether it passes.
+- `screen(edge, settings)`: gate 4's `t`, `level` and whether it passes.
 - `holdout_bar(prior_holdout_runs, settings)`: the holdout bar and k, used by gates 5 and 6.
+- `family_tests(prior_holdout_runs, settings)`: the family's tests `used`, the `limit` and
+  how many are `left`, used by gate 6.
 - `evidence(edge, run, holdout_bars, prior_holdout_runs, settings)`: gate 5's two checks with
   their numbers. With `quick_search=True` (the backtest only, never the gate) the length that
   would be enough is searched with at most 500 resamples to within 5%, which is several times
   faster; every other number is the same.
-- `expected_result(trials, evidence)`: rejected at the trial adjustment, insufficient
-  evidence, or on to the holdout, judged by gates 4 and 5 alone.
-- `outlook(run, inputs, *, starting_cash, trials, prior_holdout_runs, holdout_bars, settings)`:
+- `expected_result(screen, evidence, tests)`: rejected at the screen, insufficient
+  evidence, no tests left, or on to the holdout, judged by gates 4 and 5 and the family's
+  tests alone.
+- `outlook(run, inputs, *, starting_cash, prior_holdout_runs, holdout_bars, settings)`:
   all of it as plain data.
 
-On the wiring side, `trials_behind` combines the run's trials with `signal_trials` through
-`combined_trials`, which the backtest's outlook uses as well. `tests/test_evaluator_outlook.py`
-pins four full `evaluate` reports computed before the gates were factored this way; they
-must come out the same.
+On the wiring side, `trials_behind` still combines the run's trials with `signal_trials`
+through `combined_trials`, for the report and the trace; nothing decides on it.
+`tests/test_evaluator_outlook.py` pins five full `evaluate` reports; they must come out the
+same. They were computed again when the screen replaced the trial adjustment, after a check
+that every other number matched the reports pinned before.
 
 ## Verdicts and the report
 
 - `rejected`, with `failure = {"gate": name, "checks": [failed checks]}`.
-- `insufficient_evidence`, with the same failure fields for the evidence check.
+- `insufficient_evidence`, with the same failure fields for the evidence check, or for the
+  holdout gate's `tests_left` when the family has used its tests.
 - `passed`.
 - `holdout_not_released`: gates 1 to 5 passed but no release was given. Not a verdict on
   the strategy.
@@ -375,11 +399,12 @@ in force and whether the holdout was released. `render` prints it as text.
 
 ## Agreement with the architecture's rough guide
 
-The architecture says that, before any trial adjustment and at the 70% threshold, an edge
+The architecture said that, at a 70% threshold, an edge
 whose yearly mean is 2.5 times its yearly volatility is confirmed by two years, and one
 whose mean equals its volatility needs about thirteen. `rough_guide_check()` in
 `engine.gates.calibration` applies the evidence check to 50 years of independent normal
-daily edges rescaled to exactly those ratios. With the default settings and a block of
+daily edges rescaled to exactly those ratios, at the guide's own threshold of 70% whatever
+`evidence.threshold` is set to. With the default settings otherwise and a block of
 10, over data seeds 0 to 4, it gives a share of 0.67 to 0.71 at two years for a ratio of
 2.5 (2.0 to 2.2 years to reach 70%), and 11.5 to 13.8 years needed for a ratio of 1. The
 spread comes from the sample autocorrelations of each 50-year draw, which the block
@@ -387,12 +412,12 @@ estimate picks up. The normal approximation gives the same:
 half of an edge ratio of 2.5 over two years has an expected t of 1.77, and
 P(Z > 1.28 − 1.77) = 0.69; half of a ratio of 1 needs 0.5 √T − 1.28 = 0.52, or T = 13.0.
 
-A consequence: with eight years of development data and a two-year holdout, the
-evidence check needs a development t-statistic of roughly
-`(1.28 + 0.52) × 2 × √(8 / 2) ≈ 7.2`. That is far above the trial-adjusted bar for any
-realistic trial count (z(1 − 0.05 / 300) = 3.6), so for the fast track the evidence check,
-not the trial adjustment, is the binding constraint, and the trial adjustment matters only
-when the holdout is long next to the development period.
+A consequence, at that 70% threshold: with eight years of development data and a two-year
+holdout, the evidence check needs a development t-statistic of roughly
+`(1.28 + 0.52) × 2 × √(8 / 2) ≈ 7.2`. At the template's floor of 20% the share's z-value
+is −0.84 in place of 0.52, so the need falls to about `(1.28 − 0.84) × 2 × √(8 / 2) ≈ 1.8`
+and the screen's level of 2 is the binding constraint on development data; with a holdout
+longer than the development period, the need falls further.
 
 ## Calibration
 
@@ -412,7 +437,8 @@ order is placed again at the next close).
   series, momentum, short-term reversal, moving-average crossover, rotation between two
   funds, and timing on the reference series. Each random strategy is the best of m
   random variants of one family by development edge t-statistic, with m drawn
-  log-uniformly from 1 to 300 and recorded as its trial count. Weights are at most 0.8,
+  log-uniformly from 1 to 300 and recorded as its trial count, which the gates report and
+  do not use. Weights are at most 0.8,
   so a 20% step up stays within the account.
 - **Planted flaws** (`planted_flaws`), built on any inputs, all in the calmest fund of
   the development period unless a fund is named:
@@ -433,7 +459,9 @@ order is placed again at the next close).
   three-bar mean of REF is above its 250-bar mean.
 - **`run_calibration(inputs, development_cap, ...)`** runs n random strategies (default
   200), the three flaws and the known-good strategy through `evaluate`, in parallel, and
-  reports the share of random strategies stopped at each gate and with each verdict.
+  reports the share of random strategies stopped at each gate and with each verdict, and
+  how many passed each gate and the whole chain (`passed_gate`). `research
+  calibrate-evaluator` prints those counts, the rates below and the known-good result.
   It takes any inputs. The known-good strategy runs on its own planted market. With
   `holdout_diagnostic=True` each random strategy that passes the audit is also run on the
   holdout to measure the holdout bar on its own. Leave that off on real data: it spends
@@ -446,25 +474,26 @@ order is placed again at the next close).
 
 ### Target false-pass rates
 
-For strategies with no edge and honest trial counts:
+For strategies with no edge:
 
 | Rate | Target (at most) | Where it comes from |
 |---|---|---|
-| Reaching the holdout (passing gates 1 to 5) | 5% | the trial adjustment alone; in practice close to 0, because the evidence check needs a development t near 7 |
-| Passing overall | 0.5% | 5% before the holdout times the holdout's 10% |
+| Reaching the holdout (passing gates 1 to 5) | none | the screen and the evidence check are filters, with no bound of their own |
+| Passing overall | 10% | the holdout bar on a family's first test, `alpha_holdout` |
+| A family passing some test, over its tests | 18.3% (reported, not measured) | Σ alpha_holdout / k, k = 1 to `max_tests_per_family` (the union bound) |
 | Any single variant's t-statistic above z(0.95) | 5% | the t-statistic's own calibration, before selection |
-| Trial adjustment applied to every random strategy's chosen variant | 5% | the Bonferroni bound |
+| Screen applied to every random strategy's chosen variant | none | reported |
 | Holdout t-statistic above z(0.90), for every random strategy | 10% | the holdout bar |
 
 Each target is an upper bound. A measured rate is consistent with it when the lower end
-of its 95% interval is at or below the target. The report also gives the trial
-adjustment's pass rate among the strategies that reached it, without a target: the stress
-gate chose those strategies on the same development results, so the Bonferroni bound
-does not apply to that conditional rate.
+of its 95% interval is at or below the target. The report also gives the screen's pass
+rate among the strategies that reached it, without a target.
 
-### Measured on 2026-12-21
+### Measured on 2026-12-21, under the trial adjustment
 
-`synthetic_calibration(n=200, seed=0)` with the default settings: the made-up market of
+These measurements were made before the screen replaced the trial adjustment, with an
+evidence threshold of 0.70; they describe those gates. `synthetic_calibration(n=200, seed=0)`
+with the settings of that time: the made-up market of
 seed 0 with no planted edge, 2,520 bars, development cap at bar 2,016, holdout 504 bars,
 starting cash 100,000, the constraints template (20 orders a week), costs of 2 bps spread
 and 1 bp slippage. It took 8.3 minutes on 12 processes.

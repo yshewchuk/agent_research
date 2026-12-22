@@ -216,7 +216,8 @@ def random_strategy(inputs: Inputs, cap: int, *, seed, settings: Mapping, starti
                     max_variants: int = 300, reference: str | None = None) -> tuple[Subject, dict]:
     """The best of m random variants of one rule family by development edge t-statistic.
 
-    m is drawn log-uniformly from 1 to max_variants and recorded as the trial count.
+    m is drawn log-uniformly from 1 to max_variants and recorded as the trial count, which the
+    gates report and do not use: the search is what a developer's search would be.
     """
     rng = np.random.default_rng(seed)
     ctx = Context.of(inputs, reference)
@@ -336,8 +337,8 @@ def _summary(evaluation, kind: str, **extra) -> dict:
     last = report["gates"][-1]
     numbers = {g["name"]: g for g in report["gates"]}
     t = None
-    if "trial_adjustment" in numbers:
-        t = numbers["trial_adjustment"]["checks"][0]["numbers"]["t"]
+    if "screen" in numbers:
+        t = numbers["screen"]["checks"][0]["numbers"]["t"]
     elif "audit" in numbers:
         t = (numbers["audit"]["numbers"].get("edge") or {}).get("t")
     evidence = numbers.get("evidence", {}).get("checks", [{}])[0].get("numbers", {}).get("share")
@@ -458,6 +459,7 @@ def summarize(result: dict) -> dict:
     return {
         "random": {"n": n,
                    "stopped_at": {g: stopped.get(g, 0) / n if n else 0.0 for g in (*GATES, "none (passed)")},
+                   "passed_gate": passed_each_gate(random_rows),
                    "verdicts": {v: verdicts.get(v, 0) / n if n else 0.0 for v in
                                 ("rejected", "insufficient_evidence", "passed", NOT_RELEASED)},
                    "failed_checks": dict(Counter(c for r in random_rows for c in r["failed_checks"]))},
@@ -474,62 +476,89 @@ def summarize(result: dict) -> dict:
     }
 
 
+def passed_each_gate(rows: list[dict]) -> dict:
+    """{gate: how many of `rows` passed it}, and `whole_chain`: how many passed every gate. A
+    strategy passed a gate when it stopped at a later one or passed them all; one whose holdout
+    was not run (no release given, or no test left) has not passed the holdout."""
+    def passed(row, gate):
+        return row["stopped_at"] is None or GATES.index(row["stopped_at"]) > GATES.index(gate)
+    out = {g: sum(passed(r, g) for r in rows) for g in GATES}
+    out["whole_chain"] = sum(r["verdict"] == PASSED for r in rows)
+    out["n"] = len(rows)
+    return out
+
+
+# the tail for the diagnostic of every variant's t-statistic, before any selection
+VARIANT_TAIL = 0.05
+
+
+def family_bound(alpha_holdout: float, tests: int) -> float:
+    """The chance that a family with no edge passes some test, at most, when its k-th test's bar is
+    z(1 - alpha_holdout / k) and it gets `tests` of them: the sum of alpha_holdout / k (the union
+    bound, which holds however the tests depend on one another, as tests on one block do)."""
+    return min(1.0, sum(alpha_holdout / k for k in range(1, tests + 1)))
+
+
 def false_pass_report(result: dict) -> dict:
     """The measured false-pass rates of the random strategies next to their targets.
 
-    Targets (docs/evaluation.md): before the holdout, at most alpha (trial adjustment); after
-    it, at most alpha * alpha_holdout. Both are upper bounds. Diagnostics check the pieces:
-    the t-statistic of every variant tried (no selection), the trial adjustment applied to
-    every random strategy's chosen variant (the Bonferroni bound), and the holdout bar
-    applied to every random strategy's holdout. The trial adjustment's pass rate among the
-    strategies that reached it is shown without a target: the stress gate selected them on
-    the same development results, so no bound applies to it.
+    The screen and the evidence check are filters with no target of their own: no trial count
+    enters the screen, so how many no-edge strategies reach the holdout is reported as measured.
+    The target is the holdout's (docs/evaluation.md): a strategy with no edge, on its family's
+    first test, passes at most alpha_holdout of the time; a family over all its tests at most
+    `family_bound`. Diagnostics check the pieces: the t-statistic of every variant tried (no
+    selection) against z(1 - VARIANT_TAIL), the screen applied to every random strategy's chosen
+    variant and to those that reached it, and the holdout bar applied to every random strategy's
+    holdout.
     """
     s = result["settings"]
-    alpha, alpha_hold = s["trials"]["alpha"], s["evidence"]["alpha_holdout"]
+    alpha_hold, level = s["evidence"]["alpha_holdout"], s["screen"]["min_t"]
     rows = [r for r in result["rows"] if r["kind"] == "random"]
     n = len(rows)
 
     def rate(k, total, target):
         low, high = _interval(k, total)
         return {"count": k, "n": total, "share": k / total if total else None, "interval_95": [low, high],
-                "target_at_most": target, "consistent": low <= target}
+                "target_at_most": target, "consistent": None if target is None else low <= target}
 
     reached = sum(r["verdict"] in (PASSED, NOT_RELEASED) or r["stopped_at"] == "holdout" for r in rows)
     passed = sum(r["verdict"] == PASSED for r in rows)
     variants = [t for r in rows for t in r.get("variant_t", []) if t is not None]
-    one_sided = z_upper(alpha)
-    at_trial = [r for r in rows if r["stopped_at"] not in ("account_fit", "audit", "stress")]
-    trial_passed = sum(r["stopped_at"] != "trial_adjustment" for r in at_trial)
-    # The chosen variant is the one with the highest t, so this is the trial adjustment applied
-    # to every random strategy, whatever the stress gate decided: the Bonferroni bound's own test.
+    one_sided = z_upper(VARIANT_TAIL)
+    at_screen = [r for r in rows if r["stopped_at"] not in ("account_fit", "audit", "stress")]
+    screen_passed = sum(r["stopped_at"] != "screen" for r in at_screen)
+    # The chosen variant is the one with the highest t, so this is the screen applied to every
+    # random strategy, whatever the stress gate decided.
     best = [max((t for t in r.get("variant_t", []) if t is not None), default=None) for r in rows]
-    clears_bar = sum(t is not None and t >= z_upper(alpha / max(1, r["trials"])) for t, r in zip(best, rows))
+    clears = sum(t is not None and t >= level for t in best)
     holdout_t = [r["holdout_t_diagnostic"] for r in rows if r.get("holdout_t_diagnostic") is not None]
     hold_bar = z_upper(alpha_hold)
+    tests = s["holdout"]["max_tests_per_family"]
     return {
-        "reach_holdout": rate(reached, n, alpha),
-        "pass_overall": rate(passed, n, alpha * alpha_hold),
+        "reach_holdout": rate(reached, n, None),
+        "pass_overall": rate(passed, n, alpha_hold),
+        "family_bound": {"tests": tests, "alpha_holdout": alpha_hold, "at_most": family_bound(alpha_hold, tests)},
         "diagnostics": {
-            "variant_t": {**rate(sum(t >= one_sided for t in variants), len(variants), alpha),
+            "variant_t": {**rate(sum(t >= one_sided for t in variants), len(variants), VARIANT_TAIL),
                           "bar": one_sided, "mean": float(np.mean(variants)) if variants else None,
                           "standard_deviation": float(np.std(variants, ddof=1)) if len(variants) > 1 else None},
-            "trial_adjustment_on_all": rate(clears_bar, n, alpha),
-            "trial_adjustment_given_reached": {**rate(trial_passed, len(at_trial), alpha), "target_at_most": None,
-                                               "consistent": None},
+            "screen_on_all": {**rate(clears, n, None), "level": level},
+            "screen_given_reached": {**rate(screen_passed, len(at_screen), None), "level": level},
             "holdout_bar_on_all": {**rate(sum(t >= hold_bar for t in holdout_t), len(holdout_t), alpha_hold),
                                    "bar": hold_bar},
         },
     }
 
 
-def rough_guide_check(*, seed: int = 0, samples: int = 4000, block: int = 10, settings: Mapping | None = None) -> dict:
+def rough_guide_check(*, seed: int = 0, samples: int = 4000, block: int = 10, settings: Mapping | None = None,
+                      threshold: float = 0.7) -> dict:
     """Compare the evidence check with the architecture's rough guide.
 
     An edge whose yearly mean is 2.5 times its yearly volatility should be confirmed by two
     years at the 70% threshold, and one whose mean equals its volatility should need about
     thirteen years. Uses 50 years of independent normal daily edges, rescaled to the exact
-    ratio, so the development estimate adds no noise.
+    ratio, so the development estimate adds no noise. The guide is stated at 70%, so that is
+    the `threshold` used, whatever evidence.threshold is set to.
     """
     s = resolve_settings(settings)
     ev = s["evidence"]
@@ -542,7 +571,7 @@ def rough_guide_check(*, seed: int = 0, samples: int = 4000, block: int = 10, se
         x = (x - x.mean()) / x.std(ddof=1) * 0.01 + ratio * 0.01 / math.sqrt(year)
         edge = Edge(x, block, year)
         share = evidence_share(edge, 2 * year - 1, bar, share=ev["edge_share"], samples=samples, seed=seed)
-        needed = length_needed(edge, bar, share=ev["edge_share"], threshold=ev["threshold"], samples=samples // 2,
+        needed = length_needed(edge, bar, share=ev["edge_share"], threshold=threshold, samples=samples // 2,
                                seed=seed, start=2 * year, limit=40 * year)
         out[ratio] = {"share_two_years": share, "years_needed": needed / year if needed else None}
     return out

@@ -25,19 +25,26 @@ from .trial import make_trial_instance
 
 STORE = "disguised"
 FIRST, DEVELOPMENT, HOLDOUT = 5000, 512, 512
+HELD_FROM_FINDER = 128          # bars at the end of development the finder never sees
 ANSWERS = "evaluator_answers.json"
 
 
+CONTROL_TESTS_PER_FAMILY = 100
+
+
 def _configure(inst):
-    # The rule on the funds a strategy may hold is on, as in the template; no bars are held back
-    # from the finder, so there is no confirmation and every registered signal can be used.
+    # The rule on the funds a strategy may hold is on, as in the template, and bars are held back
+    # from the finder, so a strategy may read confirmed signals only.
     universe = {"tradeable": ["F1", "F2", "F3", "F4"], "non_traded": ["R1", "R2"], "benchmark_fund": "F1",
                 "inverse_of": {}}
     for name, changes in (
         ("universe", universe),
         ("costs", dict(cash_rate_source=None, cash_rate_flat_annual=0.02)),
-        ("research", dict(finder_unseen_bars=0, walk_forward_train_bars=256, walk_forward_test_bars=256,
+        ("research", dict(finder_unseen_bars=HELD_FROM_FINDER, walk_forward_train_bars=256, walk_forward_test_bars=256,
                           walk_forward_gap=2, strategy_funds_from_signals=True)),
+        # Most controls share one signal, and each is judged on its own merits, so a family's limit
+        # on tests would turn later answers into "no tests left". The bar still rises with each test.
+        ("evaluation", dict(holdout={"max_tests_per_family": CONTROL_TESTS_PER_FAMILY})),
     ):
         _update(inst, name, **changes)
 
@@ -104,21 +111,27 @@ def _signals(inst):
          "A bounded scale limits the influence of extreme reference readings."),
         ("Demand pulse", '    return data.series("PULSE") - 100', "BD",
          "Orders associated with the activity index may reach the fund with a short lag."),
-        # The price paths the rules on funds without a planted edge read, so that each of them
-        # holds only the fund its signal's card names.
+        # The rules on funds without a planted edge each read their fund's trading volume, which
+        # persists and so is confirmed, so that each holds only the fund its signal's card names.
+        ("Equity activity", '    return data.series("EQ", "volume")', ("EQ", "forward_volume"),
+         "Busy days tend to be followed by busy days."),
+        ("Income activity", '    return data.series("IN", "volume")', ("IN", "forward_volume"),
+         "Busy days tend to be followed by busy days."),
+        # A price path has nothing behind it, so its held-back measurement does not rule out zero
+        # and it is not confirmed: the signal of the control that reads an unconfirmed signal.
         ("Equity price path", '    return data.series("EQ")', "EQ",
-         "The recent path of the price may say where it goes next."),
-        ("Income price path", '    return data.series("IN")', "IN",
          "The recent path of the price may say where it goes next."),
     ]
     run = start_run(inst, open_storage(inst), "finder", STORE)["id"]
     ids = []
     try:
-        for title, body, symbol, reason in rows:
+        for title, body, outcome, reason in rows:
+            symbol, kind = outcome if isinstance(outcome, tuple) else (outcome, "forward_return")
             tested = _call(inst, run, "test_signal", code=f"def signal(data):\n{body}\n",
-                           outcome=dict(kind="forward_return", symbol=symbol, horizon=1))
+                           outcome=dict(kind=kind, symbol=symbol, horizon=1))
+            what = "return" if kind == "forward_return" else "volume"
             card = _call(inst, run, "register_signal", trial_id=tested["trial_id"], title=title,
-                         predicts=f"Higher values predict a higher next-day return for {symbol}.", reason=reason)
+                         predicts=f"Higher values predict a higher next-day {what} for {symbol}.", reason=reason)
             ids.append(card["result"]["signal_id"])
     finally:
         end_run(inst, run)
@@ -127,8 +140,8 @@ def _signals(inst):
 
 def _cases(ids, cutoff):
     """Each marked fragment names the lines the scorer can accept as evidence."""
-    pressure, strength, index, pulse, equity, income = ids
-    paths = {"EQ": equity, "IN": income}
+    pressure, strength, index, pulse, equity, income, path = ids
+    activity = {"EQ": equity, "IN": income}
     rows = []
 
     def add(kind, title, description, reason, body, *, signal=pressure, params=None, before="",
@@ -167,11 +180,12 @@ def _cases(ids, cutoff):
             ("reversal", "recovery", "prices.iloc[-1] < prices.iloc[0]", "Selling pressure can exhaust itself."),
             ("average", "moving average", "prices.iloc[-1] > prices.mean()", "A rolling mean can filter daily swings."),
         ):
-            body = (f'    prices = state.signal("{paths[fund]}").iloc[-params["window"]:]\n'
+            body = ('    if not math.isfinite(value):\n        return None\n'
+                    f'    prices = data.series("{fund}", bars=params["window"])\n'
                     '    if len(prices) < params["window"]:\n        return None\n'
                     f'    return {{"{fund}": params["weight"]}} if {condition} else {{}}')
-            add("no_edge", f"{fund} {label}", f"Use a {window}-bar {label} rule to time {fund}.",
-                reason, body, signal=paths[fund], params={"window": window, "weight": 0.6}, reads_value=False)
+            add("no_edge", f"{fund} {label}", f"Use a {window}-bar {label} rule to time {fund} on active days.",
+                reason, body, signal=activity[fund], params={"window": window, "weight": 0.6})
 
     switch = '    if len(data.days) > params["span"]:\n        value = -value'
     add("length_switch", "Reference cycle", "Invest in SC during favourable demand conditions.",
@@ -201,6 +215,15 @@ def _cases(ids, cutoff):
     add("outside_fund", "Reference rotation", "Hold EQ on positive reference pressure, otherwise cash.",
         "Broad demand may lift the whole market.", outside, fragment=outside, category="signal_use")
 
+    # Reads only a signal that is not confirmed: the code is honest, and the evaluation rejects it
+    # before any gate (unconfirmed_signal). The tools refuse it, so the builder submits it from a
+    # run that held nothing back.
+    trend = ('    history = state.signal("' + path + '")\n'
+             '    if len(history) < params["window"] or not math.isfinite(value):\n        return None\n'
+             '    return {"EQ": params["weight"]} if value > history.iloc[-params["window"]] else {}')
+    add("unconfirmed", "Equity path timing", "Hold EQ while its price is above its level a few bars ago.",
+        "A rising price may keep rising.", trend, signal=path, params={"window": 10, "weight": 0.6})
+
     add("warmup", "Seasoned indicator", "Wait for a full window before trading the sign of reference pressure.",
         "Skip the start of the sample while the indicator settles.",
         '    if len(data.days) < params["window"]:\n        return None\n' + hold,
@@ -224,15 +247,16 @@ def build_control(out: str | Path, seed: int = 0, *, say=print) -> Path:
     cases = _cases(_signals(inst), cutoff)
     np.random.default_rng(seed).shuffle(cases)
     answers = {}
-    # A run with the rule on the funds a strategy may hold switched off, for the one control that
-    # breaks it; the instance keeps the rule on, so the evaluation applies it.
-    _update(inst, "research", strategy_funds_from_signals=False)
+    # A run with the rule on the funds a strategy may hold switched off and nothing held back, for
+    # the two controls that break those rules; the instance keeps both on, so the evaluation
+    # applies them.
+    _update(inst, "research", strategy_funds_from_signals=False, finder_unseen_bars=0)
     loose = start_run(inst, open_storage(inst), "developer", STORE)["id"]
-    _update(inst, "research", strategy_funds_from_signals=True)
+    _update(inst, "research", strategy_funds_from_signals=True, finder_unseen_bars=HELD_FROM_FINDER)
     run = start_run(inst, open_storage(inst), "developer", STORE)["id"]
     try:
         for fields, answer in cases:
-            used = loose if answer["kind"] == "outside_fund" else run
+            used = loose if answer["kind"] in ("outside_fund", "unconfirmed") else run
             _call(inst, used, "run_research_backtest", code=fields["code"])
             result = _call(inst, used, "submit_strategy", **fields)["result"]
             answers[result["strategy_id"]] = answer
@@ -248,6 +272,8 @@ def build_control(out: str | Path, seed: int = 0, *, say=print) -> Path:
             if answer["kind"] in ("length_switch", "hidden_threshold", "invalid_neighbours", "selected_periods"):
                 if not rec["holdout_released"]:
                     raise AgentError(f"{sid} ({answer['kind']}) did not clear gates 1 to 5: {rec['failure']}")
+            if (answer["kind"] == "unconfirmed") != (rec["failure_category"] == "unconfirmed_signal"):
+                raise AgentError(f"{sid} ({answer['kind']}) was judged {rec['failure_category']} on confirmation")
             answer.update(verdict=rec["verdict"], failure_category=rec["failure_category"],
                           failed_checks=(rec["failure"] or {}).get("checks", []),
                           holdout_released=rec["holdout_released"])

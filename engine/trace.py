@@ -259,19 +259,19 @@ class Trace(Page):
         self.section("The trial count")
         total = combined_trials(developer, signals)
         parts = [f"{developer} (developer)", *(f"{n} ({sid})" for sid, n in signals.items())]
-        self.line(" + ".join(parts) + f" = {developer + sum(signals.values())}. The gate uses at least one trial.\n")
+        self.line(" + ".join(parts) + f" = {developer + sum(signals.values())}. It is reported at the screen and "
+                  "decides nothing.\n")
         recorded = ((ev.get("subject") or {}).get("trials") or {}).get("total")
         gates = (ev.get("report") or {}).get("gates", [])
-        adjustment = next((g for g in gates if g["name"] == "trial_adjustment"), None)
-        if recorded is None and adjustment is None:
+        screen = next((g for g in gates if g["name"] == "screen"), None)
+        if recorded is None and screen is None:
             self.field("Evaluation trial count", None)
             return
         if recorded is not None:
             self.check(f"Trial count {total} against the evaluation's {recorded}", self.complete and total == recorded)
-        if adjustment is not None:
-            count = next((c["numbers"]["trials"] for c in adjustment.get("checks", [])
-                          if "trials" in c.get("numbers", {})), None)
-            self.check(f"Trial count {total} against the gate's {display(count)}", self.complete and total == count)
+        if screen is not None:
+            count = (screen.get("numbers") or {}).get("trials")
+            self.check(f"Trial count {total} against the screen's {display(count)}", self.complete and total == count)
 
 
 def _collect(ledger, ident, strategy_id, number):

@@ -158,7 +158,16 @@ def gate_names(record: dict) -> list[str]:
 def test_init_copies_the_evaluation_settings_and_an_instance_without_them_is_told_which_file(tmp_path):
     inst = Instance(init_instance(tmp_path / "inst", "research"))
     settings, last, _raw = evaluation_config(inst)
-    assert last is None and "holdout_last_day" not in settings and settings["evidence"]["threshold"] == 0.7
+    assert last is None and "holdout_last_day" not in settings and settings["evidence"]["threshold"] == 0.2
+    # an instance made before the screen: its file has the trial adjustment's alpha and no screen
+    # or holdout section; the alpha is ignored and the template's values stand in
+    old = yaml.safe_load((inst.config_dir / "evaluation.yaml").read_text())
+    old.pop("screen"), old.pop("holdout")
+    old["trials"] = {"alpha": 0.05}
+    (inst.config_dir / "evaluation.yaml").write_text(yaml.safe_dump(old))
+    earlier, _, _ = evaluation_config(inst)
+    assert earlier == settings and earlier["screen"] == {"min_t": 2.0}
+    assert earlier["holdout"] == {"max_tests_per_family": 3}
     (inst.config_dir / "evaluation.yaml").unlink()
     with pytest.raises(ConfigError, match="config/evaluation.yaml is missing.*templates/config/evaluation.yaml"):
         evaluation_config(inst)
@@ -252,7 +261,7 @@ def test_insufficient_evidence_leaves_the_holdout_untouched_and_a_pass_spends_it
     printed = capsys.readouterr().out
     record = ledger.evaluations(ids["good"])[-1]
     assert record["verdict"] == "passed" and record["failure_category"] is None and record["holdout_released"]
-    assert gate_names(record) == ["account_fit", "audit", "stress", "trial_adjustment", "evidence", "holdout"]
+    assert gate_names(record) == ["account_fit", "audit", "stress", "screen", "evidence", "holdout"]
     holdout = record["report"]["gates"][-1]
     assert holdout["passed"] and holdout["numbers"]["first_bar"] == DEV and holdout["numbers"]["bars"] == BARS - DEV
     assert loads == [CAP, CAP, LAST] and record["holdout"]["bars"] == BARS - DEV
@@ -327,7 +336,7 @@ def test_a_signal_that_reads_later_data_is_caught_when_the_holdout_is_released(s
     ledger = Ledger(inst.ledger_dir)
     dry = evaluate_strategy(inst, ids["peeking"], release=False)
     assert dry["verdict"] == "holdout_not_released" and dry["failure_category"] is None
-    assert gate_names(dry) == ["account_fit", "audit", "stress", "trial_adjustment", "evidence", "holdout"]
+    assert gate_names(dry) == ["account_fit", "audit", "stress", "screen", "evidence", "holdout"]
     assert dry["report"]["gates"][-1]["passed"] is None and not dry["holdout_released"]
     assert ledger.holdout_release(dry["checksum"]) is None and loads == [CAP]
 
@@ -383,9 +392,13 @@ def test_calibration_runs_on_the_development_data_only_and_writes_its_report(set
     summary = report["summary"]
     assert summary["random"]["n"] == 2 and set(summary["random"]["stopped_at"]) >= {"stress", "holdout"}
     assert set(summary["flaws"]) == {"lookahead", "exact_parameter", "short_lived"}
-    assert summary["false_pass"]["reach_holdout"]["target_at_most"] == 0.05
+    assert summary["false_pass"]["reach_holdout"]["target_at_most"] is None
+    assert summary["random"]["passed_gate"]["n"] == 2
     assert json_file.with_suffix(".txt").read_text() in printed
     assert "Measured rates next to their targets" in printed and "Planted flaws" in printed
+    for part in ("Random strategies (no edge) passing each gate, of 2:", "  screen: ", "  whole chain: ",
+                 "over its 3 tests, passes some test at most 18.3%", "Known-good strategy"):
+        assert part in printed, part
 
     direct = calibrate_evaluator(inst, "disguised", n=1, seed=4, workers=1)
     assert direct["n"] == 1 and loads == [CAP, CAP]

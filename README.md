@@ -103,7 +103,7 @@ Runs still use daily bars. See the [intraday proposal](docs/intraday-design.md).
 | `research agent run --role finder\|developer\|evaluator --store S --assignment FILE [--signal ID] [--strategy ID] [--variant NAME] [--model M] [--max-turns N]` | Run one agent for one new run, with that run's tools and nothing else. Writes a transcript and a summary. |
 | `research handoff --run RUN_ID` or `research handoff --latest [--role ROLE]` | Show what an open or closed run produced and write the page under `reports/handoffs/`. |
 | `research trace --evaluation EV_ID [--number PATH]` or `research trace --strategy STRATEGY_ID` | Check the links in the ledger and write the page under `reports/traces/`. A strategy uses its latest evaluation if it has one. |
-| `research agent control --role evaluator --out DIR [--seed S]` | Build 18 synthetic submissions and private answers without starting an agent. |
+| `research agent control --role evaluator --out DIR [--seed S]` | Build 19 synthetic submissions and private answers without starting an agent. |
 | `research agent trial [--role R] --store S --out DIR [--seed-ledger DIR] [--runs N] [--variants a,b,c] [--each-strategy] [--allow-holdout] [--answers FILE] [--parallel K] [--no-keep]` | Give each agent its own throwaway instance and write a combined report. |
 | `research agent score RUN... --answers FILE --out DIR` | Compare what ended runs registered with the relationships known to be in a store. |
 | `research tool-server --run RUN --instance DIR` | Offer one run's tools over MCP on stdin and stdout. Started by the launcher; `--instance` is always given. |
@@ -217,7 +217,7 @@ uv run research evaluate --strategy str-0001                # and the holdout, o
 uv run research calibrate-evaluator --store disguised --n 200
 ```
 
-The thresholds and `holdout_last_day` come from `config/evaluation.yaml`. The holdout release is committed to the ledger before any holdout bar is loaded, and a strategy whose holdout was released cannot be evaluated again. Each evaluation is recorded as `evaluations/ev-NNNN.json` in the ledger with a text report under `reports/evaluations/`; `search_ledger` shows a developer only the verdicts and failure categories. [docs/evaluation.md](docs/evaluation.md) has the details.
+The thresholds and `holdout_last_day` come from `config/evaluation.yaml`. Gate 4 is a screen at a fixed development t-statistic (`screen.min_t`, 2.0) that no trial count enters; the evidence check's floor is `evidence.threshold` (0.20); and a family of strategies sharing a signal gets at most `holdout.max_tests_per_family` (3) holdout runs, after which a member's verdict is insufficient evidence (`no_tests_left`). Each of these takes the template's value when absent; an older file's `trials.alpha` is ignored, and its own `evidence.threshold` stays in force until the owner changes it. The holdout release is committed to the ledger before any holdout bar is loaded, and a strategy whose holdout was released cannot be evaluated again. Each evaluation is recorded as `evaluations/ev-NNNN.json` in the ledger with a text report under `reports/evaluations/`; `search_ledger` shows a developer only the verdicts and failure categories. [docs/evaluation.md](docs/evaluation.md) has the details.
 
 ## Running an agent
 
@@ -322,7 +322,7 @@ Use one instance and store throughout. Set `RESEARCH_INSTANCE` and the shell var
    uv run research trace --evaluation EV_ID
    ```
 
-Use `handoff --run RUN_ID` to select a particular run. To follow one number, add `--number report.gates.trial_adjustment.checks.edge_t.numbers.t` to the trace command for an evaluation that reached the trial adjustment. Gate and check names can also be given as zero-based positions, as in `report.gates.3.checks.0.numbers.t`. A missing path prints the available paths.
+Use `handoff --run RUN_ID` to select a particular run. To follow one number, add `--number report.gates.screen.checks.edge_t.numbers.t` to the trace command for an evaluation that reached the screen. Gate and check names can also be given as zero-based positions, as in `report.gates.3.checks.0.numbers.t`. A missing path prints the available paths.
 
 ## Tests and checks
 

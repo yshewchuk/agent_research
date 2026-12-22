@@ -1,7 +1,8 @@
 """The evaluator's gates as fixed code.
 
 A strategy stops at the first gate it fails. Gates 1 to 5 see only the development
-inputs. The holdout is released, once, only after they have all passed.
+inputs. The holdout is released, once, only after they have all passed, and only while the
+strategy's family (the strategies sharing a signal with it) has tests left.
 """
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ from engine.sim.declared import undeclared_numbers
 from engine.sim.funds import FundRecord
 from engine.sim.stats import stats
 from .edge import Edge, average_weights, daily_returns, edge_of, fair_benchmark, resampled_outcomes
-from .outlook import development_edge, evidence, holdout_bar, trial_adjustment
+from .outlook import development_edge, evidence, family_tests, holdout_bar, screen
 from .outlook import z_upper  # noqa: F401 - re-exported
 from .settings import resolve_settings
 
@@ -31,7 +32,9 @@ SourceFactory = Callable[[Params, MarketData], DecisionSource]
 
 REJECTED, INSUFFICIENT, PASSED = "rejected", "insufficient_evidence", "passed"
 NOT_RELEASED = "holdout_not_released"      # gates 1 to 5 passed, but no holdout release was given
-GATES = ("account_fit", "audit", "stress", "trial_adjustment", "evidence", "holdout")
+GATES = ("account_fit", "audit", "stress", "screen", "evidence", "holdout")
+# the check of the holdout gate when the family has used its tests: the verdict is insufficient evidence
+NO_TESTS_LEFT = "tests_left"
 # the check added to the gate in which a simulation held a fund outside Subject.allowed_funds
 FUNDS_CHECK = "funds_named_by_signals"
 
@@ -42,8 +45,8 @@ class Subject:
     declared: Params                 # the frozen parameter values
     code: str | None = None          # the strategy text, for the undeclared-number check
     reported: dict | None = None     # final_equity, total_return and orders the developer reported
-    trials: int = 1                  # trials behind the strategy
-    prior_holdout_runs: int = 0      # earlier holdout runs on strategies from the same signals
+    trials: int = 1                  # trials behind the strategy: reported at the screen, deciding nothing
+    prior_holdout_runs: int = 0      # earlier holdout runs on strategies from the same signals (its family)
     # the only funds the strategy may hold (its signals' funds and their inverse funds), or None
     # for no such rule. Every simulation the gates run is guarded (engine/sim/funds.py).
     allowed_funds: frozenset[str] | None = None
@@ -396,11 +399,13 @@ def _numbers(result: dict) -> dict:
     return {k: v for k, v in result.items() if k != "passed"}
 
 
-def _trial_adjustment(r: _Run) -> dict:
+def _screen(r: _Run) -> dict:
     # the numbers come from engine.gates.outlook, which the developer's backtest uses too
-    found = trial_adjustment(r.edge, r.subject.trials, r.settings)
-    rule = f"development edge t-statistic at least z(1 - {found['alpha']:g} / trials)"
-    return _gate("trial_adjustment", [_check("edge_t", found["passed"], rule, **_numbers(found))])
+    found = screen(r.edge, r.settings)
+    rule = f"development edge t-statistic at least {found['level']:g}"
+    # the trial count is reported for information; it decides nothing
+    return _gate("screen", [_check("edge_t", found["passed"], rule, **_numbers(found))],
+                 trials=int(r.subject.trials))
 
 
 def _with_funds_check(r: _Run, gate: dict) -> dict:
@@ -460,7 +465,9 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
     `development` must end at the development cap; use cut_inputs. `holdout_bars` is the
     length of the holdout that release_holdout would add; the evidence check needs it before
     the holdout is touched. release_holdout returns the full inputs, development bars first.
-    It is called at most once, and only when gates 1 to 5 have passed. If it raises
+    It is called at most once, and only when gates 1 to 5 have passed and the family has a test
+    left (fewer than holdout.max_tests_per_family earlier holdout runs; otherwise the verdict is
+    insufficient evidence, with the holdout gate's check NO_TESTS_LEFT). If it raises
     HoldoutRejected, the strategy is rejected at the holdout gate with that check, and the
     holdout counts as released.
 
@@ -485,7 +492,7 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
     def failed(gate):
         return {"gate": gate["name"], "checks": [c["name"] for c in gate["checks"] if c["passed"] is False]}
 
-    for step in (_account_fit, _audit, _stress, _trial_adjustment):
+    for step in (_account_fit, _audit, _stress, _screen):
         gate = _with_funds_check(r, step(r))
         gates.append(gate)
         if not gate["passed"]:
@@ -495,6 +502,13 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
     if not gate["passed"]:
         return finish(INSUFFICIENT, failed(gate))
 
+    tests = family_tests(subject.prior_holdout_runs, s)
+    if tests["left"] < 1:
+        gate = _gate("holdout", [_check(NO_TESTS_LEFT, False, f"the strategy's family (strategies sharing a signal "
+                                        f"with it) has used fewer than {tests['limit']} holdout runs", **tests)],
+                     note="the family has no tests left, so the holdout was not run")
+        gates.append(gate)
+        return finish(INSUFFICIENT, failed(gate))
     if release_holdout is None:
         gates.append({"gate": 6, "name": "holdout", "passed": None, "checks": [],
                       "numbers": {"note": "gates 1 to 5 passed; no holdout release was given, so the holdout "
