@@ -263,6 +263,18 @@ Found while trying a change to the role texts on made-up markets (a market with 
 - **A standing test bench for changes to agents.** That trial was assembled by hand. Needed as one command: the same assignments on a made-up market with planted effects and on one with none, repeated runs on separate ledgers, and a scorecard of tests made, planted effects found and confirmed, and signals registered that the market does not contain. No change to a role text, an assignment or a tool's reply should reach a real instance without it.
 - **The evaluator's control set marks a correct review as wrong.** Its six no-edge strategies name a signal they never read, so that the funds rule lets them hold their fund, and the reviewer rightly records `signal_use`; the answers file expects a clean review. The verdicts are unaffected. Make those strategies read their signal, or expect the finding. The fixed level in the control's reference signal, noted before, still draws a `hidden_number` finding on whichever strategy the reviewer looks at hardest, the known-good one included.
 
+### A strategy's edge is measured from when its pieces exist (decided 2026-12-22)
+
+Found on a real run: a strategy read a signal built on a fund that was listed part-way through the history. Before the listing the signal had no value, the strategy held cash, and the market fell; the benchmark it is compared with held its fund throughout. The edge the developer saw, and the one gates 4 and 5 would use, credited the strategy with a fall it never had the means to avoid or to suffer. No gate catches this today.
+
+The rule, decided by the owner:
+
+- **A strategy is measured from the first bar on which every signal it reads has a value** (and every fund it may hold has a price). Earlier bars are left out of the strategy's returns and the benchmark's alike: in the developer's backtest and its outlook, in the stress, screen and evidence gates, and in the benchmarks shown beside them. The first measured day is recorded with the result and shown to the developer.
+- **A stand-in may cover the early bars.** A strategy may name, for a signal with a late start, another registered signal that stands in for it while it has no value; the measured period then starts where each signal or its stand-in has a value. A stand-in is a signal like any other: it must be confirmed, it counts towards the strategy's families, and the funds rule applies to it. The reviewer checks that the code uses the stand-in only where the signal itself has no value.
+- **Too short a measured period fails as too little evidence,** by the gates as they are, not by a new rule.
+
+To build: the start-of-measurement in the simulator's accounting and the gates; the declaration of stand-ins beside `SIGNALS`; the developer's reply and role text; a control strategy for the evaluator's set whose signal starts after a fall (expected: no credit for the fall); and the same case tried on a made-up market before real use. The strategy test is unaffected where every piece exists before it starts; where one does not, the same rule applies there.
+
 ### Before runs with different data caps share a ledger (the slow track)
 
 - A signal's seen-through date is set to the run's cap. It should be the latest of the cap, the publication dates of its sources and the dates of the work it builds on, which needs sources stored with dates and ancestry that crosses runs.
