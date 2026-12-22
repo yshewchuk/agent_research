@@ -125,9 +125,12 @@ def _day_keys(values) -> np.ndarray:
 
 
 def job_data(bars: pd.DataFrame, splits: pd.DataFrame | None, dividends: pd.DataFrame | None,
-             store_kind: str = "real") -> JobData:
+             store_kind: str = "real", through: date | None = None) -> JobData:
     """The tables of a five-minute run in the form jobs are given: bars keyed by their end, events
-    by the start of their day, and the schedule from the first to the last session with a bar."""
+    by the start of their day, and the schedule from the first session with a bar to the last
+    session on or before `through` (by default the last session with a bar). A run passes its cap,
+    so that its schedule ends at the block's end even when no fund traded in its last session, and
+    a longer copy through a later day begins with exactly the same bars."""
     if bars is None or len(bars) == 0:
         raise RunnerError("the working copy holds no five-minute bars")
     if "regular_session" in bars:
@@ -136,7 +139,7 @@ def job_data(bars: pd.DataFrame, splits: pd.DataFrame | None, dividends: pd.Data
         raise RunnerError("the working copy holds no regular-session five-minute bars")
     keys = _end_keys(bars["bar_end"])
     days = pd.to_datetime(bars["date"].agg(["min", "max"]))
-    clock = session_schedule(days.iloc[0].date(), days.iloc[1].date())
+    clock = session_schedule(days.iloc[0].date(), through or days.iloc[1].date())
     names = pd.Categorical(bars["ticker"].astype(str))
     symbols = [str(c) for c in names.categories]           # sorted
     code = {s: i for i, s in enumerate(symbols)}

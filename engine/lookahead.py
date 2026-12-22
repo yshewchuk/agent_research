@@ -33,10 +33,11 @@ lie almost two bands apart. Look-ahead confined to the bars before the first ban
 10% of the history, 5% at registration) is not seen at all. Closing that would take one run
 per bar; the bar-by-bar strategy simulation is the check that cannot be fooled this way.
 
-On five-minute bars the same cut-offs are drawn over bars, and one that falls on a session's
-last bar is moved to the bar before it (`inside_sessions`): every shortened history ends inside
-a session, so code that reads a later bar of the same day is caught, not only code that reads
-the next day. The shortened history's schedule ends at the cut too.
+On five-minute bars the same cut-offs are drawn over bars and then made into two kinds
+(`session_cutoffs`): every other one ends the history inside a session, so code that reads a
+later bar of the same day is caught, and the rest end it exactly at a session's close, so code
+that reads the next session (its open, the overnight gap) at the close is caught. Both kinds
+are in every test. The shortened history's schedule ends at the cut too.
 """
 from __future__ import annotations
 
@@ -111,12 +112,32 @@ def choose_cutoffs(bars: int, seed: int, edges: tuple[float, ...] = TEST_BANDS) 
     return sorted(picks)
 
 
-def inside_sessions(cutoffs: list[int], to_close: np.ndarray) -> list[int]:
-    """On five-minute bars: a cut-off that falls on a session's last bar is moved to the bar
-    before it, so that every cut-off ends the history inside a session. A value that reads a later
-    bar of its own day (the day's close, its high, a mean over the whole session) then changes on
-    the bars of that session before the cut, wherever in the day the cut falls."""
-    return sorted({c - 1 if c >= 1 and to_close[c] == 0 and to_close[c - 1] > 0 else c for c in cutoffs})
+def session_cutoffs(cutoffs: list[int], since_open: np.ndarray, to_close: np.ndarray) -> list[int]:
+    """On five-minute bars: the drawn cut-offs made into both kinds a session calls for. Taken
+    in order, the first, third, ... end the history inside a session (one that falls on a
+    session's last bar moves to the bar before it), and the second, fourth, ... end it exactly at
+    a session's close (one that falls inside a session moves to the last bar of the session
+    before, or of its own session when there is none before). A value that reads a later bar of
+    its own day (the day's close, its high, a mean over the whole session) changes at a cut inside
+    the session; a value at the close that reads the next session (its open, its gap) changes at
+    a cut at the close. The second-to-last bar, which every test keeps, stays inside the last
+    session."""
+    bars = len(to_close)
+    out = set()
+    for i, c in enumerate(sorted(cutoffs)):
+        if c == bars - 2:
+            out.add(c)
+        elif i % 2 == 0:
+            out.add(c - 1 if c >= 1 and to_close[c] == 0 and to_close[c - 1] > 0 else c)
+        elif to_close[c] == 0:
+            out.add(c)
+        elif c - since_open[c] >= 0:
+            out.add(int(c - since_open[c]))
+        elif c + to_close[c] <= bars - 2:
+            out.add(int(c + to_close[c]))
+        else:
+            out.add(c)
+    return sorted(out)
 
 
 def same_values(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -135,7 +156,7 @@ def run_lookahead_test(runner: Runner, code: str, data: JobData, tag: str = "", 
     try:
         out.cutoffs = choose_cutoffs(bars, seed, edges) if cutoffs is None else sorted({int(c) for c in cutoffs})
         if cutoffs is None and market.clock is not None:
-            out.cutoffs = inside_sessions(out.cutoffs, market.clock["to_close"])
+            out.cutoffs = session_cutoffs(out.cutoffs, market.clock["since_open"], market.clock["to_close"])
     except ValueError as e:
         out.error = {"type": "NotEnoughData", "message": str(e), "line": None}
         return out

@@ -76,14 +76,14 @@ def make_market(funds: dict[str, Fund], first: date, last: date, seed: int, mark
         # events, as traded: a dividend lowers the price from its ex date's open on, a split divides it
         raw_factor = np.ones(n)
         cash = np.zeros(n)
-        for ex, amount in f.dividends:
-            at = int(np.searchsorted(day, (pd.Timestamp(ex) - pd.Timestamp("1970-01-01")).days))
-            cash[at:] += amount
-            dividend_rows.append((name, ex, amount))
         for when, a, b in f.splits:
             at = int(np.searchsorted(day, (pd.Timestamp(when) - pd.Timestamp("1970-01-01")).days))
             raw_factor[at:] *= a / b             # as traded: split_from / split_to (engine/sandbox/market.py)
             split_rows.append((name, when, float(a), float(b)))
+        for ex, amount in f.dividends:
+            at = int(np.searchsorted(day, (pd.Timestamp(ex) - pd.Timestamp("1970-01-01")).days))
+            cash[at:] += amount / raw_factor[at]  # paid per share as traded on the ex date
+            dividend_rows.append((name, ex, amount))
         open_ = (open_ - cash) * raw_factor
         close = (close - cash) * raw_factor
         high = np.maximum(open_, close) * (1 + np.abs(rng.normal(0, 0.0003, n)))

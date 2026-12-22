@@ -18,7 +18,7 @@ from engine import intraday
 from engine.config import ConfigError, Instance
 from engine.confirmation import CHANCE_SHARE, CONFIRMED, confirmation
 from engine.instance import init_instance
-from engine.lookahead import inside_sessions
+from engine.lookahead import session_cutoffs
 from engine.measure import (
     bootstrap_range,
     independent_windows,
@@ -34,9 +34,11 @@ from engine.outcomes import (
     same_slot_baseline,
     session_spans,
 )
+from engine.runs import UnseenUnavailable, open_run, start_run
 from engine.sessions import EXCHANGE_TZ
+from engine.storage import open_storage
 from engine.tools.signals import measure_on
-from tests.intraday_market import Fund, make_market
+from tests.intraday_market import Fund, make_market, write_market
 from tests.stores import set_config
 
 WED, FRI, MON = date(2019, 11, 27), date(2019, 11, 29), date(2019, 12, 2)
@@ -143,6 +145,34 @@ def test_the_blocks_default_to_the_template_and_must_be_in_order(tmp_path):
     set_config(inst, "data", intraday={"signal_test_start": "June 2021"})
     with pytest.raises(ConfigError, match="must be a date"):
         intraday.blocks(inst)
+
+
+SHORT_BLOCKS = {"discovery_start": "2019-10-01", "signal_test_start": "2020-01-01", "strategy_test_start": "2020-04-01"}
+
+
+def finder_run(tmp_path, last: date, drop_days=()):
+    """A finder run on a small made-up store that ends on `last`, with every bar of `drop_days` removed."""
+    inst = Instance(init_instance(tmp_path / "inst", "research"))
+    bars, daily, splits, dividends = make_market({"AAA": Fund(), "THN": Fund(missing=0.2)}, date(2019, 9, 2), last,
+                                                 seed=5)
+    bars = bars[~bars["date"].isin(set(drop_days))]
+    write_market(inst, bars, daily, splits, dividends, blocks=SHORT_BLOCKS, cap_date="2019-12-31")
+    return open_run(inst, start_run(inst, open_storage(inst), "finder", "intraday")["id"])
+
+
+def test_a_signal_test_block_the_store_does_not_cover_to_its_end_is_not_measured(tmp_path):
+    ctx = finder_run(tmp_path, date(2020, 2, 28))
+    with pytest.raises(UnseenUnavailable, match="whole signal-test block"):
+        ctx.unseen_data()
+
+
+def test_the_blocks_meet_at_the_cap_even_when_no_fund_traded_in_the_last_discovery_session(tmp_path):
+    ctx = finder_run(tmp_path, date(2020, 3, 31), drop_days=[date(2019, 12, 31)])
+    m = ctx.market
+    assert m.label(len(m) - 1) == "2019-12-31 16:00" and np.isnan(m.column("AAA", "close")[-78:]).all()
+    longer = ctx.unseen_data().market()
+    assert np.array_equal(longer.keys[:len(m)], m.keys) and longer.session_label(len(m)) == "2020-01-02"
+    assert longer.session_label(len(longer) - 1) == "2020-03-31"
 
 
 # ---------- outcomes, by hand ----------
@@ -331,9 +361,14 @@ def test_measure_counts_sessions_and_years_on_five_minute_bars():
     assert out["quintiles"]["counts"] and out["turnover"]["rank_autocorrelation_lag1"] is not None
 
 
-def test_cut_offs_on_a_sessions_last_bar_move_inside_the_session():
-    to_close = np.array([2, 1, 0, 1, 0, 3, 2, 1, 0])
-    assert inside_sessions([2, 4, 6, 7], to_close) == [1, 3, 6, 7]
+def test_the_cut_offs_alternate_between_inside_a_session_and_at_its_close():
+    since_open = np.array([1, 2, 3, 1, 2, 1, 2, 3, 4, 1, 2, 3])
+    to_close = np.array([2, 1, 0, 1, 0, 3, 2, 1, 0, 2, 1, 0])
+    # 2 is a close: moved inside; 3 is inside: moved to the close before; 7 stays inside; 8 is a
+    # close and stays; 10, the second-to-last bar, always stays
+    assert session_cutoffs([2, 3, 7, 8, 10], since_open, to_close) == [1, 2, 7, 8, 10]
+    # in the first session there is no close before: the session's own close
+    assert session_cutoffs([0, 1], since_open, to_close) == [0, 2]
 
 
 # ---------- noise: a search confirms about as often as chance ----------
@@ -375,18 +410,19 @@ MARKETS = 20
 def test_a_search_of_noise_is_confirmed_about_as_often_as_chance():
     """Twenty made-up markets of two independent funds, with nothing to find. In each, six candidates
     predict one fund's return to the close or overnight from a signal of the other. Each is measured
-    on the discovery half-year for its sign, and once on the signal-test half-year as
-    register_signal measures it (engine/tools/signals.py, measure_on), and confirmed by the rule
-    in engine/confirmation.py. Every fund shares each session's volatility, and the bars of a
-    session overlap in their outcomes, so a session's bars are far from independent."""
-    ctx = SimpleNamespace(settings={"bootstrap_seed": 20240229, "bootstrap_samples": 200})
+    on a discovery half-year for its sign, and once on a signal-test year as register_signal
+    measures it (engine/tools/signals.py, measure_on, with the template's 1,000 resamples), and
+    confirmed by the rule in engine/confirmation.py. Every fund shares each session's volatility,
+    and the bars of a session overlap in their outcomes, so a session's bars are far from
+    independent."""
+    ctx = SimpleNamespace(settings={"bootstrap_seed": 20240229, "bootstrap_samples": 1000})
     confirmed = naive = tried = 0
     for seed in range(MARKETS):
         funds = {"N0": Fund(beta=0.0, idio=0.0008, gap=0.004), "N1": Fund(beta=0.0, idio=0.0008, gap=0.004)}
-        bars, _daily, splits, dividends = make_market(funds, date(2018, 1, 1), date(2018, 12, 31), seed=100 + seed,
+        bars, _daily, splits, dividends = make_market(funds, date(2017, 7, 1), date(2018, 12, 31), seed=100 + seed,
                                                       session_vol=0.6)
         market = intraday.job_data(bars, splits, dividends).market()
-        split = int(np.searchsorted(market.keys, intraday.day_minutes(date(2018, 7, 1))))
+        split = int(np.searchsorted(market.keys, intraday.day_minutes(date(2018, 1, 1))))
         for make in NOISE_SIGNALS.values():
             values = make(market, "N1")
             for window in ("to_close", "overnight"):
@@ -405,8 +441,8 @@ def test_a_search_of_noise_is_confirmed_about_as_often_as_chance():
                                                  samples=200)
                 naive += (rho > 0 and lo > 0) or (rho < 0 and hi < 0)
     expected = CHANCE_SHARE * tried                             # 6 of 120
-    # The percentile range of a block bootstrap is a little too narrow: over 1,200 such candidates
-    # with a signal-test year, about 8% were confirmed, not 5% (11 of these 120). Within two and a half times
-    # chance, then, and far fewer than when the bars are taken as independent (22 here).
-    assert confirmed <= 2.5 * expected, (confirmed, tried)
+    # Over 3,000 such candidates on other seeds, 5.7% were confirmed (5% +- 0.8% by chance alone).
+    # These 120 confirm 12: within three standard deviations of chance, and half as many as when
+    # the bars are taken as independent (26 here).
+    assert confirmed <= expected + 3 * math.sqrt(tried * CHANCE_SHARE * (1 - CHANCE_SHARE)), (confirmed, tried)
     assert naive >= 3 * expected and naive >= confirmed + 8, (naive, confirmed)

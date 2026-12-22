@@ -34,7 +34,8 @@ boundary may be used, positions may be held overnight, and the blocks are 2017-2
   baseline (same slot, previous 20 sessions) carries the opening-volume kind of effect.
 - **Measurements** resample whole sessions, count independent windows from sessions and
   report stability by calendar year, as proposed. The look-ahead cut-offs are the daily
-  ones over bars, moved inside a session when one falls on a session's last bar.
+  ones over bars, half moved inside a session and half to a session's close, so that
+  reading later in the day and reading the next session are both caught.
 - **Confirmation** uses the signal-test block in place of `finder_unseen_bars`, by the
   existing rule.
 

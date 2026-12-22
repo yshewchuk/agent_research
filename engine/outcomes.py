@@ -212,8 +212,9 @@ def outcome_menu(max_horizon: int = DEFAULT_MAX_HORIZON, interval: str = "1d") -
             "windows": WINDOW_NOTES,
             "horizon": {"min": 1, "max": INTRADAY_MAX_HORIZON, "unit": "five-minute bars", "only_with_window": "bars"},
             "timing": "a signal value for a bar is computed once that bar has ended; outcomes start at the next bar",
-            "missing": "a window with a missing price, volume or bar, or one that runs past the end of the data, has "
-                       "no outcome; nothing is filled in",
+            "missing": "a return has no outcome when its entry or exit price is missing (a `bars` return reads only "
+                       "the two opens); volatility and volume have none when any bar inside the window is missing; "
+                       "a window that runs past the end of the data has none; nothing is filled in",
             "example": {"kind": "forward_return", "symbol": "...", "window": "to_close"},
         }
     return {

@@ -541,7 +541,7 @@ class RunContext:
         if self._data is None:
             if self.interval == "5m":
                 self._data = intraday.job_data(self._table("bars_5m"), self._table("splits"),
-                                               self._table("dividends"), self.store_kind)
+                                               self._table("dividends"), self.store_kind, parse_cap(self.cap))
             else:
                 self._data = JobData.from_frames(self._table("bars_daily"), self._table("splits"),
                                                  self._table("dividends"), self.store_kind)
@@ -641,14 +641,22 @@ def _intraday_unseen(self: RunContext) -> JobData:
         table = (pd.concat([pq.read_table(f).to_pandas() for f in files], ignore_index=True) if files
                  else schema_for(ds).empty_table().to_pandas())
         tables[ds] = table[table["ticker"].isin(self.market.symbols)].reset_index(drop=True)
-    data = intraday.job_data(tables["bars_5m"], tables["splits"], tables["dividends"], self.store_kind)
+    through = parse_cap(self.unseen_through)
+    data = intraday.job_data(tables["bars_5m"], tables["splits"], tables["dividends"], self.store_kind, through)
     longer, n = data.market(), len(self.market)
     if longer.symbols != self.market.symbols or not np.array_equal(longer.keys[:n], self.market.keys):
         raise UnseenUnavailable("the longer history does not consist of this run's own bars followed by later ones")
     cap_end = intraday.day_minutes(parse_cap(self.cap) + timedelta(days=1))
-    through_end = intraday.day_minutes(parse_cap(self.unseen_through) + timedelta(days=1))
+    through_end = intraday.day_minutes(through + timedelta(days=1))
     if len(longer) == n or not cap_end <= longer.keys[n] or not longer.keys[-1] <= through_end:
         raise UnseenUnavailable("the store holds no bars of the signal-test block, or holds bars outside it")
+    # the whole block or nothing, as on daily bars: its first and its last session must each hold a bar
+    sessions = longer.clock["session"][n:]
+    traded = np.zeros(len(sessions), dtype=bool)
+    for symbol in longer.symbols:
+        traded |= np.isfinite(longer.column(symbol, "close")[n:])
+    if not (traded[sessions == sessions[0]].any() and traded[sessions == sessions[-1]].any()):
+        raise UnseenUnavailable("the store's five-minute bars do not cover the whole signal-test block")
     return data
 
 

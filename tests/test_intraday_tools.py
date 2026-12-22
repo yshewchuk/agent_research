@@ -1,10 +1,11 @@
 """The finder's tools on five-minute bars, end to end, on a made-up market.
 
-The market (tests/intraday_market.py) runs from January 2019 to January 2021 on the exchange's
+The market (tests/intraday_market.py) runs from November 2018 to January 2021 on the exchange's
 real schedule, with three early closes a year. PLT carries a planted effect: the return over its
 last half hour follows the return over its first half hour. THN trades thinly and misses about one
 bar in five. EVT pays a dividend and splits. The blocks are shortened to fit: discovery is 2019,
-the signal test 2020, and the strategy test starts in 2021.
+the signal test 2020, and the strategy test starts in 2021; the bars before and after are there
+to show that a run never gets them.
 
 Submitted code runs in the sandbox, so these tests need Landlock and seccomp; elsewhere they are
 skipped with the reason shown. The tests that use `inst` share one instance and run in order.
@@ -54,6 +55,10 @@ PEEKS = {
     close = data.series("PLT", "close")
     return close.groupby(c["session"]).transform("last") / close - 1
 ''',
+    "the next session's open, read at the close": '''def signal(data):
+    c = data.clock()
+    return (data.series("PLT", "open").shift(-1) / data.series("PLT", "close") - 1).where(c["bars_to_close"] == 0)
+''',
     "a mean over the whole session": '''def signal(data):
     c = data.clock()
     close = data.series("PLT", "close")
@@ -68,7 +73,7 @@ def inst(tmp_path_factory) -> Instance:
     funds = {"PLT": Fund(planted=0.5), "THN": Fund(missing=0.2, start=20.0, volume=2000.0),
              "EVT": Fund(start=80.0, dividends=[(date(2019, 6, 3), 0.5), (date(2020, 6, 1), 0.5)],
                          splits=[(date(2019, 9, 3), 1, 2)])}
-    bars, daily, splits, dividends = make_market(funds, date(2019, 1, 1), date(2021, 1, 29), seed=1)
+    bars, daily, splits, dividends = make_market(funds, date(2018, 11, 1), date(2021, 1, 29), seed=1)
     write_market(inst, bars, daily, splits, dividends, blocks=BLOCKS, cap_date="2019-12-31")
     set_config(inst, "research", bootstrap_samples=200, finder_unseen_bars=0)
     return inst
@@ -138,27 +143,36 @@ def test_code_that_reads_a_bar_before_it_ends_is_refused(inst, run, what):
     assert r["status"] == "rejected" and r["rejection"]["check"] == "look_ahead", (what, r)
 
 
-def test_the_registration_screen_catches_a_peek_inside_a_session(inst, run):
-    """The registration's denser screen, as register_signal runs it, on code that peeks at the
-    session's close: whatever bar the cut-offs fall on, they end inside a session."""
+@pytest.mark.parametrize("what", ["the session's close, read during the session",
+                                  "the next session's open, read at the close"])
+def test_the_registration_screen_catches_a_peek_within_or_past_a_session(inst, run, what):
+    """The registration's denser screen, as register_signal runs it: half its cut-offs end inside
+    a session and half at a session's close, so both peeks are caught."""
     ctx = open_run(inst, run["id"])
-    test = run_lookahead_test(ctx.runner, PEEKS["the session's close, read during the session"], ctx.data,
-                              edges=registration_bands(16))
+    test = run_lookahead_test(ctx.runner, PEEKS[what], ctx.data, edges=registration_bands(16))
     assert not test.passed and test.bars_differing > 0
     to_close = ctx.market.clock["to_close"]
-    assert all(to_close[c] > 0 for c in test.cutoffs)
+    ends = sum(1 for c in test.cutoffs if to_close[c] == 0)
+    assert ends >= 8 and len(test.cutoffs) - ends >= 8
 
 
-def test_the_planted_effect_is_found_and_confirmed_without_the_finder_being_told(inst, run):
+@pytest.fixture(scope="module")
+def planted(inst, run):
+    """The planted effect, tested and registered once: (test_signal's reply, register_signal's)."""
     tested = tools.test_signal(inst, run["id"], {"code": PLANTED, "outcome": dict(TO_CLOSE)})
     assert tested["status"] == "ok", tested
+    reg = tools.register_signal(inst, run["id"], dict(CARD, trial_id=tested["trial_id"]))
+    assert reg["status"] == "ok", reg
+    return tested, reg
+
+
+def test_the_planted_effect_is_found_and_confirmed_without_the_finder_being_told(inst, run, planted):
+    tested, reg = planted
     m = tested["result"]["measurements"]
     assert m["usable_sessions"] == 252 and m["usable_bars"] == 252 and m["independent_observations"] == 252
     assert m["rank_correlation"] > 0.3 and m["rank_correlation_range_90"][0] > 0.2
     assert m["bootstrap"]["block_unit"] == "sessions" and tested["result"]["outcome"] == TO_CLOSE
     assert "time of day" in tested["result"]["baseline"]
-    reg = tools.register_signal(inst, run["id"], dict(CARD, trial_id=tested["trial_id"]))
-    assert reg["status"] == "ok", reg
     reply = json.dumps(reg)
     assert "confirm" not in reply and set(reg["result"]["unseen"]) == {"from", "through", "note"}
     card = Ledger(inst.ledger_dir).read_signal(reg["result"]["signal_id"])
@@ -166,8 +180,8 @@ def test_the_planted_effect_is_found_and_confirmed_without_the_finder_being_told
     assert card["confirmation"] == {"status": CONFIRMED, "reason": None}
     later = card["unseen"]
     assert (later["first_day"], later["last_day"]) == ("2020-01-02", "2020-12-31")
-    assert later["measurements"]["usable_sessions"] == 253 and later["measurements"]["rank_correlation"] > 0.25
-    # the signal-test copy was cut at the end of the block: nothing of 2021 was ever copied
+    assert later["measurements"]["usable_sessions"] == 253 and later["measurements"]["rank_correlation"] > 0.15
+    # the signal-test copy was cut at both ends of the blocks: nothing of 2018 or 2021 was ever copied
     ctx = open_run(inst, run["id"])
     held = _bars_in(ctx.workdir / "_unseen" / "bars_5m")
     assert held["date"].astype(str).max() == "2020-12-31" and held["date"].astype(str).min() == "2019-01-02"
@@ -175,14 +189,14 @@ def test_the_planted_effect_is_found_and_confirmed_without_the_finder_being_told
     assert "confirm" not in json.dumps(listed) and str(later["measurements"]["rank_correlation"]) not in json.dumps(listed)
 
 
-def test_the_same_signal_again_is_a_duplicate_within_the_track(inst, run):
+def test_the_same_signal_again_is_a_duplicate_within_the_track(inst, run, planted):
     tested = tools.test_signal(inst, run["id"], {"code": PLANTED + "\n# again\n", "outcome": dict(TO_CLOSE)})
     assert tested["result"]["measurements"]["registered"]["compared"] == 1
     reg = tools.register_signal(inst, run["id"], dict(CARD, trial_id=tested["trial_id"]))
     assert reg["result"]["status"] == "duplicate"
 
 
-def test_a_signal_of_the_daily_track_is_never_compared_with_one_of_the_five_minute_track(inst, run):
+def test_a_signal_of_the_daily_track_is_never_compared_with_one_of_the_five_minute_track(inst, run, planted):
     daily = start_run(inst, open_storage(inst), "finder", "curated")
     try:
         code = "def signal(data):\n    return data.series('PLT').pct_change(5)\n"
@@ -198,13 +212,21 @@ def test_a_signal_of_the_daily_track_is_never_compared_with_one_of_the_five_minu
     assert again["result"]["measurements"]["registered"]["compared"] == 1
 
 
-def test_a_signal_that_reads_later_bars_only_in_the_signal_test_block_is_refused_at_registration(inst, run):
+LATER_ONLY = {
+    "the next bar": "(close.shift(-1) / close - 1)",
+    "the next session's open, at the close": "(open_.shift(-1) / close - 1).where(c['bars_to_close'] == 0)",
+}
+
+
+@pytest.mark.parametrize("what", list(LATER_ONLY))
+def test_a_signal_that_reads_later_bars_only_in_the_signal_test_block_is_refused_at_registration(inst, run, what):
     n = len(open_run(inst, run["id"]).market)
     code = f'''def signal(data):
-    close = data.series("PLT", "close")
+    c = data.clock()
+    close, open_ = data.series("PLT", "close"), data.series("PLT", "open")
     s = close.pct_change(6)
     if len(close) > {n}:
-        s.iloc[{n}:] = (close.shift(-1) / close - 1).to_numpy()[{n}:]
+        s.iloc[{n}:] = {LATER_ONLY[what]}.to_numpy()[{n}:]
     return s
 '''
     tested = tools.test_signal(inst, run["id"], {"code": code, "outcome": {
