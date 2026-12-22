@@ -41,7 +41,7 @@ from ..ledger import Ledger, now_utc, read_ledger
 from ..runs import ROLES, store_cap
 from ..storage import open_storage
 from ..workingcopy import STORE_ROOTS
-from . import AgentError
+from . import STORES, AgentError, text_prefix
 from .launcher import resolve_assignment, run_agent
 from .review_scoring import combine_reviews, load_review_answers, score_reviews
 from .scoring import check_output_dir, combine, format_scorecard, load_answers, score_run, write_scorecard
@@ -195,14 +195,15 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
     """Run a trial and return its manifest. Everything is written under `out`."""
     if role not in ROLES:
         raise AgentError(f"role must be one of: {', '.join(ROLES)}")
-    if store not in STORE_ROOTS:
-        raise AgentError(f"store must be one of: {', '.join(STORE_ROOTS)}")
+    if store not in STORES:
+        raise AgentError(f"store must be one of: {', '.join(STORES)}")
+    prefix = text_prefix(role, store)
     evaluator = role == "evaluator"
     if not evaluator and (each_strategy or allow_holdout):
         raise AgentError("--each-strategy and --allow-holdout are only for an evaluator trial")
     if evaluator and (variants or runs not in (None, 1)):
         raise AgentError("an evaluator trial has one assignment or one per strategy, without variants")
-    assignment = assignment or ("evaluator_one.md" if each_strategy else f"{role}_open.md")
+    assignment = assignment or ("evaluator_one.md" if each_strategy else f"{prefix}_open.md")
     variants = list(variants) if variants else [None]
     count = int(runs) if runs else len(variants)
     if count < 1:
@@ -230,7 +231,7 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
     if evaluator and each_strategy != ("{strategy_id}" in assignment_text):
         raise AgentError("use {strategy_id} in the assignment exactly when using --each-strategy")
     for v in {v for v in plan if v}:
-        instance_text(source, "assignments", f"{role}_method_{v}.md")
+        instance_text(source, "assignments", f"{prefix}_method_{v}.md")
     workers = int(parallel) if parallel else load_agents_config(source).parallel
     if workers < 1:
         raise AgentError("--parallel must be at least 1")

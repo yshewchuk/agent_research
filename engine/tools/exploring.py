@@ -66,8 +66,9 @@ def explore(ctx: RunContext, args: dict) -> Reply:
 
 
 def series_record(ctx: RunContext, code: str) -> dict:
-    """For the trial log: the series a piece of code names, if any ({"series": [...]} or {})."""
-    names = series_named(code, ctx.series_names)
+    """For the trial log: the series a piece of code names, if any ({"series": [...]} or {}). Kept
+    for `common.call` too, which logs them when the call fails in a way that carries no record."""
+    names = ctx.cache["series_named"] = series_named(code, ctx.series_names)
     return {"series": names} if names else {}
 
 

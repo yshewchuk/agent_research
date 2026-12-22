@@ -33,7 +33,7 @@ def write_store(inst, store: str, bars: pd.DataFrame, splits: pd.DataFrame, divi
     strategies read no signal. The tests of the rule turn it on (tests/test_boundaries.py).
 
     `min_independent_windows` is written there too unless it is None: 0 by default, since most test
-    stores are too short for the template's floor of 50. tests/test_series.py turns it on.
+    stores are too short for the template's floor of 30. tests/test_series.py turns it on.
 
     `series` (ticker, date, known_date, value) is written as `series_daily`, with a catalogue
     entry for each name: the one given in `catalogue`, or a plain made-up one."""

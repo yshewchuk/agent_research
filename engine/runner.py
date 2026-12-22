@@ -641,7 +641,9 @@ class Runner:
         limits = limits or self.config.limits
         ident = self._identity()
         data = data.naming(code)            # of the series, only those the code names
-        bars = len(data.market())
+        # The five-minute schedule already gives the exact row count. Avoid building
+        # a second full market in the parent for every shortened look-ahead job.
+        bars = len(data.clock["key"]) if data.clock is not None else len(data.market())
         job = self._make_job_dir(re.sub(r"[^A-Za-z0-9_.-]", "", tag)[:60], ident)
         started = time.monotonic()
         try:

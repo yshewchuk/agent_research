@@ -6,10 +6,7 @@ import sys
 
 from ..config import resolve_instance
 from ..runs import ROLES
-from ..workingcopy import STORE_ROOTS
-from . import AgentError
-
-STORES = sorted(STORE_ROOTS)
+from . import STORES, AgentError
 
 
 def add_parsers(sub, add_instance) -> None:
@@ -26,10 +23,10 @@ def add_parsers(sub, add_instance) -> None:
     r.add_argument("--role", required=True, choices=list(ROLES))
     r.add_argument("--signal", help="the developer's assigned signal to fill in for {signal_id}")
     r.add_argument("--strategy", help="one evaluator submission to fill in for {strategy_id}")
-    r.add_argument("--store", required=True, choices=STORES)
+    r.add_argument("--store", required=True, choices=STORES, help="intraday offers five-minute bars for finders only")
     r.add_argument("--assignment", required=True, metavar="FILE",
                    help="the assignment text: a file, or a name in the instance's assignments/ folder")
-    r.add_argument("--variant", metavar="NAME", help="append the method paragraph assignments/<role>_method_<NAME>.md")
+    r.add_argument("--variant", metavar="NAME", help="append the method paragraph for this role and store")
     r.add_argument("--model", metavar="M", help="model to use (default: models.<role> in config/budgets.yaml)")
     r.add_argument("--max-turns", type=int, metavar="N", help="default: per_run.max_turns in config/budgets.yaml")
     r.set_defaults(func=cmd_agent_run)
@@ -47,10 +44,16 @@ def add_parsers(sub, add_instance) -> None:
     c.add_argument("--seed", type=int, default=0)
     c.set_defaults(func=cmd_agent_control)
 
+    m = asub.add_parser("intraday-market", help="make a throwaway five-minute market and private finder answers")
+    m.add_argument("--out", required=True, metavar="DIR", help="new instance directory outside the repository")
+    m.add_argument("--market", required=True, choices=["planted", "noise"])
+    m.add_argument("--seed", type=int, default=0)
+    m.set_defaults(func=cmd_intraday_market)
+
     t = asub.add_parser("trial", help="run independent agents, each on its own ledger, and report")
     add_instance(t)
     t.add_argument("--role", default="finder", choices=list(ROLES))
-    t.add_argument("--store", required=True, choices=STORES)
+    t.add_argument("--store", required=True, choices=STORES, help="intraday offers five-minute bars for finders only")
     t.add_argument("--out", required=True, metavar="DIR", help="output folder, outside the repository and the instance")
     t.add_argument("--assignment", metavar="FILE",
                    help="default: the role's open assignment, or evaluator_one.md with --each-strategy")
@@ -133,6 +136,15 @@ def cmd_agent_control(args) -> int:
     path = build_control(args.out, args.seed)
     print(f"Control instance: {path.parent.parent} (store: disguised)")
     print(f"Private answers: {path}")
+    return 0
+
+
+def cmd_intraday_market(args) -> int:
+    from ..intraday_market import build_intraday_market
+
+    inst, answers = build_intraday_market(args.out, args.seed, planted=args.market == "planted")
+    print(f"Finder instance: {inst.path} (store: intraday)")
+    print(f"Private answers: {answers}")
     return 0
 
 

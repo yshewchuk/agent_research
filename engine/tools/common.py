@@ -244,6 +244,9 @@ def call(inst, run_id: str, name: str, args, tools: dict[str, Callable[[RunConte
     if reply.error:
         entry["error"] = reply.error
     entry.update(reply.record)
+    if ctx.cache.get("series_named"):
+        # which series the submitted code names, however the call ended after that was known
+        entry.setdefault("series", ctx.cache["series_named"])
     code = reply.code if reply.code is not None else submitted_code(args)
     logged = ctx.ledger.append_trial(run_id, json_safe(entry), code,
                                      json_safe(reply.output) if reply.output is not None else None)

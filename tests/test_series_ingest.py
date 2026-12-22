@@ -92,7 +92,7 @@ def test_cboe_files_are_stored_once_and_a_changed_file_is_kept_beside_the_old_on
     assert list(frame[frame.ticker == "VIX"]["value"]) == [18.0, 28.0]      # the latest file
     assert (frame["known_date"] == frame["date"]).all()
     assert entries["VIX"]["published_from"] == "2003-09-22" and entries["VIX"]["last_day"] == "2021-11-26"
-    assert "after the fact" not in entries["VIX"]["note"]          # this made-up file begins after publication did
+    assert "calculated_afterwards" not in series_rules.shown("VIX", entries["VIX"])    # it begins after publication did
 
 
 def test_values_from_before_publication_are_said_to_be_calculated_after_the_fact(research_instance, tmp_path):
@@ -101,7 +101,10 @@ def test_values_from_before_publication_are_said_to_be_calculated_after_the_fact
     cboe.ingest_cboe(cboe_client(fake), storage, Cache(research_instance), ["VIX9D"], today=TODAY)
     entry = cboe.curated(storage)[1]["VIX9D"]
     assert entry["first_day"] == "2011-01-04" and entry["published_from"] == "2013-10-31"
-    assert "before 2013-10-31 were calculated after the fact" in entry["note"] and "October 2013" in entry["note"]
+    assert "October 2013" in entry["note"]
+    # list_universe says so in words; the value keeps its own day as its known date and can be used
+    assert "from 2011-01-04 to the day before 2013-10-31" in series_rules.shown("VIX9D", entry)["calculated_afterwards"]
+    assert list(cboe.curated(storage)[0]["known_date"]) == [date(2011, 1, 4)]
 
 
 def test_cboe_failures_are_retried_or_explained_and_other_indices_are_kept(research_instance, tmp_path):
@@ -146,7 +149,7 @@ def test_one_request_a_fund_asks_for_the_documented_fields_and_the_token_is_stor
     fake = FakeSource({"SPY": answer(*(summary(d) for d in DAYS))})
     run = lambda end, **k: orats.ingest_orats(orats_client(fake), storage, cache, ["SPY", "ZZZ"], end, **{"today": TODAY, **k})
     s = run(DAYS[-1])
-    assert s == {"requests": 2, "downloaded_files": 1, "up_to_date": 0, "no_history": ["ZZZ"]}
+    assert s == {"requests": 2, "downloaded_files": 1, "unchanged": 0, "up_to_date": 0, "no_history": ["ZZZ"]}
     url = urlparse(fake.urls[0])
     query = {k: v[0] for k, v in parse_qs(url.query).items()}
     assert (url.scheme, url.netloc, url.path) == ("https", "api.orats.io", "/datav2/hist/summaries")
@@ -154,6 +157,14 @@ def test_one_request_a_fund_asks_for_the_documented_fields_and_the_token_is_stor
                      "fields": "ticker,tradeDate,iv30d,iv90d,dlt25Iv30d,dlt75Iv30d,updatedAt"}
     assert run(DAYS[-1])["requests"] == 0                                    # nothing new is wanted
     assert run(TODAY, today=TODAY + timedelta(days=1))["downloaded_files"] == 1      # a later day is
+    # a second download on one day: only with refresh, and beside the first file
+    later = TODAY + timedelta(days=1)
+    assert run(TODAY, today=later)["requests"] == 0
+    assert run(TODAY, today=later, refresh=True)["unchanged"] == 1
+    fake.answers["SPY"] = answer(*(summary(d, iv30=0.3) for d in DAYS))
+    assert run(TODAY, today=later, refresh=True)["downloaded_files"] == 1
+    assert len(storage.list("raw/series/orats/summaries/SPY/")) == 3
+    assert orats.curated(storage)[0]["value"].iloc[0] == 0.3
     for key in storage.list(""):
         assert TOKEN.encode() not in (orats.gzip.decompress(storage.get(key)) if key.endswith(".gz") else storage.get(key))
     entry = orats.curated(storage)[1]["SPY.IVSKEW"]
@@ -209,6 +220,13 @@ def test_a_release_that_was_moved_counts_on_its_scheduled_day_and_nothing_is_cou
     assert series_of(frame, "CPI.TO")[date(2013, 10, 16)] == 0 and series_of(frame, "CPI.TO")[date(2013, 10, 30)] != 0
     assert entries["FOMC.TO"]["first_day"] == entries["FOMC.SINCE"]["first_day"] == "2007-01-31"
     assert entries["OPEX.TO"]["first_day"] == "2006-06-01"
+
+
+def test_nothing_is_counted_after_the_last_listed_day_of_a_table():
+    frame, entries = events.build(date(2027, 10, 1), date(2027, 12, 31))
+    assert entries["FOMC.SINCE"]["last_day"] == entries["FOMC.TO"]["last_day"] == "2027-11-17"
+    assert series_of(frame, "FOMC.SINCE").iloc[-1] == 0
+    assert entries["JOBS.SINCE"]["last_day"] == "2027-12-03" and entries["OPEX.SINCE"]["last_day"] == "2027-12-31"
 
 
 def test_the_table_of_scheduled_days_holds_whole_years_of_weekdays():
@@ -273,6 +291,11 @@ def test_the_data_check_reports_each_kind_of_fault():
     assert [x.split(":")[0] for x in found["series_implausible_values"]] == ["WILD"] and "900" in found["series_implausible_values"][0]
     assert [x.split(":")[0] for x in found["series_not_in_catalogue"]] == ["STRAY", "EMPTY"]
     assert r.hard_errors == 2
+    bare = Report()
+    check_series(bare, good.iloc[:0], {"GOOD": catalogue["GOOD"]})
+    assert bare.findings["series_not_in_catalogue"] == ["GOOD: a catalogue entry and no rows"]
+    check_series(bare, good.iloc[:0], {})
+    assert not any(bare.findings.values())
     clean = Report()
     check_series(clean, good, {"GOOD": catalogue["GOOD"]})
     assert clean.hard_errors == 0 and not any(clean.findings.values())

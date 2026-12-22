@@ -99,7 +99,7 @@ DEFAULT_SETTINGS = {
     # (engine/sim/funds.py). On in the template, and on when the line is absent.
     "strategy_funds_from_signals": True,
     # the fewest independent windows a signal needs in the finder's own data to be registered
-    # (engine/tools/signals.py); 0: no floor. 50 in the template.
+    # (engine/tools/signals.py); 0: no floor. 30 in the template.
     "min_independent_windows": 0,
 }
 # the settings that are whole numbers, with the range each may take (None: no upper end)
@@ -350,7 +350,8 @@ def offered_series(inst: Instance, storage: Storage, store: str, cap, block) -> 
     return chosen
 
 
-def _series_names(record: dict) -> list[str]:
+def offered_names(record: dict) -> list[str]:
+    """The series a run was offered, from its record; none in a record from before series."""
     offered = (record.get("series") or {}).get("offered") or []
     return [e["name"] for e in offered if isinstance(e, dict) and isinstance(e.get("name"), str)]
 
@@ -387,11 +388,12 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
     b = intraday.blocks(inst)
     frozen = measured_with(inst)
     assignment = _read_assignment(assignment_file)
+    tickers = inst.all_tickers
     chosen = offered_series(inst, storage, "curated", b["finder_cap"].isoformat(),
                             (b["finder_cap"].isoformat(), b["signal_test_end"].isoformat()))
     chosen_names = [e["name"] for e in chosen["offered"]]
     wc = build_working_copy(storage, Cache(inst), b["finder_cap"], "curated",
-                            with_series(intraday.DATASETS, chosen_names), inst.all_tickers, start=b["discovery_start"],
+                            with_series(intraday.DATASETS, chosen_names), tickers, start=b["discovery_start"],
                             series=chosen_names)
     try:
         if wc.rows.get("bars_5m", 0) == 0:
@@ -401,7 +403,8 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
         record = {
             "id": new_run_id(), "role": role, "store": intraday.TRACK, "store_kind": "real", "interval": "5m",
             "cap": b["finder_cap"].isoformat(), "unseen_through": b["signal_test_end"].isoformat(),
-            "blocks": intraday.blocks_text(b), "day_range": None, "status": "open", "started": now_utc(),
+            "blocks": intraday.blocks_text(b), "tickers": tickers, "day_range": None,
+            "status": "open", "started": now_utc(),
             "ended": None, "assignment": assignment, "assignment_closed": None, "working_copy": wc.path.name,
             "rows": wc.rows, "engine_version": __version__, "measured_with": frozen, "series": chosen,
         }
@@ -570,7 +573,7 @@ class RunContext:
         self.cache: dict = {}                         # what tools of this call work out once (the account, signals)
         # the series this run may read, as decided when it started: {"offered", "not_offered"}
         self.series: dict = record.get("series") or {"offered": [], "not_offered": []}
-        self.series_names: list[str] = _series_names(record)
+        self.series_names: list[str] = offered_names(record)
 
     @property
     def simulator(self) -> dict:

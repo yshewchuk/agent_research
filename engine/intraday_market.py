@@ -1,4 +1,4 @@
-"""A made-up market of five-minute bars, and a test instance that holds it. Every number is
+"""A made-up market of five-minute bars, and a throwaway instance that holds it. Every number is
 generated here; nothing comes from a vendor.
 
 The market follows the exchange's real schedule of sessions (holidays, 13:00 early closes,
@@ -10,23 +10,26 @@ clock changes), and reproduces what the vendor's bars are known to do:
 - a thinly traded fund misses bars on most sessions, several an hour; those bars are simply
   absent, as in the curated data.
 
-All funds share a market shock in every bar and a volatility level for each session, so the bars
-of a session move together. Each fund may have its own planted effect.
+By default all funds share a market shock in every bar and a volatility level for each session,
+so the bars of a session move together. Each fund may have its own planted effect.
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from datetime import date
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import yaml
 
-from engine.curated import month_partition, save_index, write_dataset, year_partition
-from engine.intraday import session_schedule
-from engine.sessions import EXCHANGE_TZ
-from engine.storage import open_storage
-from tests.stores import set_config
+from .config import ConfigError, Instance
+from .curated import month_partition, save_index, write_dataset, year_partition
+from .instance import init_instance
+from .intraday import TRACK, blocks, session_schedule
+from .sessions import EXCHANGE_TZ
+from .storage import open_storage
 
 
 @dataclass
@@ -41,12 +44,14 @@ class Fund:
     # over the first `planted_bars` bars, plus the usual noise
     planted: float = 0.0
     planted_bars: int = 6
+    reversion: float = 0.0        # fraction of the deviation from the shared path removed per bar
+    log_vol_sd: float = 0.0       # standard deviation of the fund's own log volatility by session
     dividends: list = field(default_factory=list)    # (ex date, cash per share)
     splits: list = field(default_factory=list)       # (date, split_from, split_to)
 
 
 def make_market(funds: dict[str, Fund], first: date, last: date, seed: int, market_vol: float = 0.0008,
-                session_vol: float = 0.5, gap_vol: float = 0.004):
+                session_vol: float = 0.5, gap_vol: float = 0.004, uniform_bars: bool = False):
     """(bars_5m, bars_daily, splits, dividends) frames, in the curated layout."""
     rng = np.random.default_rng(seed)
     clock = session_schedule(first, last)
@@ -60,16 +65,29 @@ def make_market(funds: dict[str, Fund], first: date, last: date, seed: int, mark
     ends = pd.to_datetime(keys, unit="m").tz_localize(EXCHANGE_TZ)
     dates = pd.to_datetime(day, unit="D").date
     profile = 1.0 + 2.5 * np.exp(-(since - 1) / 6.0) + 1.5 * np.exp(-to_close / 6.0)   # U-shaped volume
+    if uniform_bars:
+        profile = 1.0
     frames, daily = [], []
     split_rows, dividend_rows = [], []
     for name, f in funds.items():
         r = f.beta * common + rng.normal(0.0, f.idio, n) * level
+        if f.log_vol_sd:
+            r *= np.exp(rng.normal(0.0, f.log_vol_sd, len(sessions)))[which]
         if f.planted:
             k = f.planted_bars
             opening_return = np.bincount(which, weights=np.where(since <= k, r, 0.0), minlength=len(sessions))
             r = r + np.where(to_close < k, f.planted * opening_return[which] / k, 0.0)
         own_gaps = rng.normal(0.0, f.gap, len(sessions)) if f.gap else 0.0
-        opening = np.where(first_bar, (gaps * f.beta + own_gaps)[which], rng.normal(0.0, 0.0001, n))
+        opening = rng.normal(0.0, 0.0001, n)
+        if not uniform_bars:
+            opening = np.where(first_bar, (gaps * f.beta + own_gaps)[which], opening)
+        if f.reversion:
+            # Both legs follow the same path plus an AR(1) deviation. Apply the correction
+            # after the next open, so it is in the measured open-to-open relative return.
+            deviation = 0.0
+            for i, shock in enumerate(opening + r - f.beta * common):
+                r[i] -= f.reversion * deviation
+                deviation = (1 - f.reversion) * deviation + shock
         log_close = np.log(f.start) + np.cumsum(opening + r)
         close = np.exp(log_close)
         open_ = np.exp(log_close - r)
@@ -126,11 +144,59 @@ def write_market(inst, bars5: pd.DataFrame, daily: pd.DataFrame, splits: pd.Data
     save_index(storage, index, "curated")
     symbols = sorted(set(bars5["ticker"]))
     traded = symbols if tradeable is None else tradeable
-    set_config(inst, "universe", tradeable=traded, non_traded=[s for s in symbols if s not in traded],
-               benchmark_fund=traded[0])
+    universe = dict(tradeable=traded, non_traded=[s for s in symbols if s not in traded],
+                    benchmark_fund=traded[0], inverse_of={})
+    (inst.config_dir / "universe.yaml").write_text(yaml.safe_dump(universe))
     f = inst.config_dir / "data.yaml"
     settings = yaml.safe_load(f.read_text())
     settings.setdefault("intraday", {}).update(blocks or {})
     if cap_date:
         settings["cap_date"] = cap_date
     f.write_text(yaml.safe_dump(settings))
+
+
+REVERSION = 0.04
+LOG_VOL_SD = 0.07
+
+
+def trial_market(first: date, last: date, seed: int, *, planted: bool, funds: int = 5):
+    """Return the four market tables and a private answers document for the finder scorer.
+
+    No daily volume profile, common volatility level or special distribution of overnight
+    jumps. In the noise version every fund has independent returns and volumes throughout.
+    """
+    if funds < 3:
+        raise ValueError("a trial market needs at least three funds")
+    names = [f"FABLE-{i:02d}" for i in range(1, funds + 1)]
+    a, b, c = names[:3]
+    universe = {name: Fund(beta=0.0) for name in names}
+    answers = {"store": TRACK, "expect_nothing": not planted}
+    if planted:
+        universe[a] = Fund(reversion=REVERSION)
+        universe[b] = Fund(reversion=REVERSION)
+        universe[c] = Fund(beta=0.0, log_vol_sd=LOG_VOL_SD)
+        answers["relationships"] = [
+            {"id": "spread", "kind": "pair", "symbols": [a, b],
+             "note": f"Higher 60-bar z-score of log({a}/{b}) predicts lower {a} minus {b} return "
+                     f"over the next 10 bars. Each bar removes {REVERSION:.0%} of the deviation."},
+            {"id": "scale", "kind": "volatility_persistence", "symbol": c,
+             "note": f"Higher standard deviation of {c} log returns over 10 bars predicts higher "
+                     f"volatility over the next 10 bars. Session log volatility has SD {LOG_VOL_SD}."},
+        ]
+    tables = make_market(universe, first, last, seed, session_vol=0.0, uniform_bars=True)
+    return tables, answers
+
+
+def build_intraday_market(out: str | Path, seed: int = 0, *, planted: bool, funds: int = 5) -> tuple[Instance, Path]:
+    """Build both finder blocks, returning the new instance and its private answers file."""
+    if seed < 0 or funds < 3:
+        raise ConfigError("the market needs a non-negative seed and at least three funds")
+    inst = Instance(init_instance(out, "calibration"))
+    dates = blocks(inst)
+    tables, answers = trial_market(dates["discovery_start"], dates["signal_test_end"], seed,
+                                   planted=planted, funds=funds)
+    write_market(inst, *tables)
+    path = inst.secrets_dir / "intraday_answers.yaml"
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+        yaml.safe_dump(answers, f, sort_keys=False)
+    return inst, path

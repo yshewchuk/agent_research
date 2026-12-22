@@ -19,7 +19,7 @@ A series is one number per day that is not a fund's bar: a volatility index, a f
 
 Every source ends in the same two places:
 
-- the curated dataset **`series_daily`**, with a row per series and day: `ticker` (the series' name), `date` (the day the value describes), `known_date` (the first day on which it could have been read) and `value`. A missing day is a missing row. It sits in the same index as the bars;
+- the curated dataset **`series_daily`**, with a row per series and day: `ticker` (the series' name), `date` (the day the value describes), `known_date` (the day from which a run may read it) and `value`. A missing day is a missing row. It sits in the same index as the bars;
 - the **catalogue**, under `series` in the curated `index.json`: for each name, what it is, its unit, its source, its first and last day, when its values become known, and the day publication began if early values were calculated later. It also holds the range the data check uses.
 
 The working copy is cut by the same filter as the bars, on `known_date`. The look-ahead test cuts series with the bars: a value not yet known at a cut-off is not in the job's files.
@@ -49,7 +49,7 @@ A series is offered to a run only if it covers the signal-test block: the bars a
 
 **The registration floor.** `min_independent_windows` in `config/research.yaml` is the fewest independent windows a signal needs in the finder's own data to be registered. A window is the stretch of bars an outcome covers; the count takes, in time order, those that do not overlap. A signal with a value on every bar has about one window for every *horizon* bars. A signal with a value only on expiry days has one for each expiry, if they lie further apart than the horizon. `independent_observations` in the measurements is the usable bars over the horizon, so it is lower for such a signal. On five-minute bars windows are counted in whole sessions, as there. `test_signal` returns the count and whether it is enough, and `register_signal` refuses a trial below the floor before any code runs, so no trial is counted.
 
-The template sets it to 50. Ten years of bars less the 504 held back leave a finder about 2,000 bars:
+The template sets it to 30. Ten years of bars less the 504 held back leave a finder about 2,000 bars:
 
 | A signal with a value on every bar of | horizon 1 | horizon 5 | horizon 20 |
 |---|---|---|---|
@@ -57,7 +57,9 @@ The template sets it to 50. Ten years of bars less the 504 held back leave a fin
 | a series that starts two years late (1,500) | 1,500 | 300 | 75 |
 | a series with six months (125) | 125 | 25: refused | 6: refused |
 
-With 50 windows a rank correlation has a standard error of about 0.14, so a weaker effect cannot be told from luck. The floor does not stop a short series at a horizon of one bar. The range of its correlation and the signal test must judge that. An instance without the setting has no floor.
+A signal that speaks only at quarterly events has one window for each, about 32 in 2,000 bars, and is let through.
+
+With 30 windows a rank correlation has a standard error of about 0.19, so a weaker effect cannot be told from luck. The floor does not stop a short series at a horizon of one bar. The range of its correlation and the signal test must judge that. An instance without the setting has no floor.
 
 ## Disguised and noise stores
 
@@ -84,7 +86,7 @@ They hold no series. `research build-calibration` copies bars, splits and divide
 | `OVX` crude oil fund (USO) | 2009-09-18 | 2008-12-31 (2008) |
 | `GVZ` gold fund (GLD) | 2009-09-18 | 2008-12-31 (2008) |
 
-The dates of publication come from the "Launch Date" column of Cboe's [methodology documents](https://www.cboe.com/indices/governance/). Where Cboe gives a month or a year, its last day is used. Values before that day were calculated afterwards, by the method in force at the launch, and nobody saw them at the time. An effect found only there may owe something to that.
+The dates of publication come from the "Launch Date" column of Cboe's [methodology documents](https://www.cboe.com/indices/governance/). Where Cboe gives a month or a year, its last day is used. Values before that day were calculated afterwards, by the method in force at the launch, and nobody saw them at the time. They keep the same known date and can be used: `list_universe` and a signal's card say which they are, under `calculated_afterwards`. An effect found only there may owe something to that.
 
 Two things to know. The first months of `VVIX` have gaps of weeks, which the data check lists. And Cboe consulted in 2026 on a new method for `SKEW`, under which values before 2013-01-22 would no longer be published; a later download may differ from an earlier one.
 

@@ -45,7 +45,7 @@ def test_init_copies_the_runner_and_research_settings(instance):
                                             "walk_forward_test_bars": 252, "walk_forward_gap": 5,
                                             "max_strategies_per_signal": None,
                                             "finder_unseen_bars": 0,     # init copies 504; write_store sets 0
-                                            "min_independent_windows": 0,     # init copies 50; write_store sets 0
+                                            "min_independent_windows": 0,     # init copies 30; write_store sets 0
                                             "strategy_funds_from_signals": False}    # init copies true; write_store
                                                                                      # sets false
 

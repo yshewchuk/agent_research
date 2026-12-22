@@ -145,7 +145,8 @@ def _aligned(obj, data, what: str):
             except Exception:
                 unknown = len(obj.index)
             if unknown:
-                raise ValueError(f"{what}: the Series must be indexed by data.days; {unknown} of its labels are not days")
+                unit = "bar ends" if getattr(data, "interval", None) == "5m" else "days"
+                raise ValueError(f"{what}: the Series must be indexed by data.days; {unknown} of its labels are not {unit}")
             obj = obj.reindex(days)
         try:
             return obj.to_numpy(dtype=np.float64, na_value=np.nan)
@@ -232,6 +233,16 @@ def _result_table(out, data, job) -> dict:
     rows, cols = out.shape
     if rows * cols > max_cells:
         raise ValueError(f"the table has {rows} rows x {cols} columns = {rows * cols} cells; at most {max_cells} are returned")
+    if job.get("interval") == "5m":
+        ends = data.days
+        # A summary can have as many funds as there are bars. Look for the bar ends
+        # themselves, including after a transpose, a sort or reset_index().
+        def covers_bars(labels):
+            return len(labels) >= len(ends) and ends.isin(labels).all()
+
+        timestamps = (col for _, col in out.items() if pd.api.types.is_datetime64_any_dtype(col))
+        if covers_bars(out.index) or covers_bars(out.columns) or any(covers_bars(col) for col in timestamps):
+            raise ValueError("summarise the five-minute bars before returning a table, even on a short history")
     return {"table": {
         "columns": [_cell(c, limit) for c in out.columns],
         "index": [_cell(i, limit) for i in out.index],

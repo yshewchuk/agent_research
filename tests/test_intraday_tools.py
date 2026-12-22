@@ -1,6 +1,6 @@
 """The finder's tools on five-minute bars, end to end, on a made-up market.
 
-The market (tests/intraday_market.py) runs from November 2018 to January 2021 on the exchange's
+The market (engine/intraday_market.py) runs from November 2018 to January 2021 on the exchange's
 real schedule, with three early closes a year. PLT carries a planted effect: the return over its
 last half hour follows the return over its first half hour. THN trades thinly and misses about one
 bar in five. EVT pays a dividend and splits. The blocks are shortened to fit: discovery is 2019,
@@ -26,7 +26,7 @@ from engine.lookahead import registration_bands, run_lookahead_test, test_bands
 from engine.runs import RunError, end_run, open_run, start_run
 from engine.sandbox import lockdown
 from engine.storage import open_storage
-from tests.intraday_market import Fund, make_market, write_market
+from engine.intraday_market import Fund, make_market, write_market
 from tests.stores import set_config
 
 SUPPORT = lockdown.support()

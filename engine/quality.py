@@ -178,6 +178,7 @@ def check_series(r: Report, series: pd.DataFrame, catalogue: dict, max_gap_days:
     r.summary["series"] = int(series["ticker"].nunique()) if len(series) else 0
     r.summary["series_rows"] = len(series)
     if not len(series):
+        r.findings["series_not_in_catalogue"] = [f"{name}: a catalogue entry and no rows" for name in sorted(catalogue)]
         return
     early = series[series["known_date"] < series["date"]]
     r.findings["series_known_before_date"] = [

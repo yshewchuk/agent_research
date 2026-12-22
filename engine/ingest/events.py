@@ -141,8 +141,10 @@ def build(first: date, last: date) -> tuple[pd.DataFrame, dict[str, dict]]:
     def both(kind: str, events: list[date], what: str, known: str, note: str, table: bool = False) -> None:
         to, since = counts(padded, events)
         if table:
-            # before the table's first day there were events it does not list: no count is right there
-            to = np.where(np.isfinite(since), to, np.nan)
+            # before the table's first day and after its last there are events it does not list: no
+            # count is right there. Between them both counts exist.
+            inside_table = np.isfinite(to) & np.isfinite(since)
+            to, since = np.where(inside_table, to, np.nan), np.where(inside_table, since, np.nan)
         add(f"{kind}.TO", to, f"trading days to the next of: {what} (0 on the day itself)", known, note)
         add(f"{kind}.SINCE", since, f"trading days since the last of: {what} (0 on the day itself)", known, note)
 

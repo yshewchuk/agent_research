@@ -246,7 +246,7 @@ def ingest_orats(client: OratsClient, storage: Storage, cache: Cache, tickers: l
     today = today or datetime.now(timezone.utc).date()
     manifest = Manifest(storage, MANIFEST_KEY, {"source": SOURCE, "funds": {}})
     funds = manifest.data.setdefault("funds", {})
-    summary = {"requests": 0, "downloaded_files": 0, "up_to_date": 0, "no_history": []}
+    summary = {"requests": 0, "downloaded_files": 0, "unchanged": 0, "up_to_date": 0, "no_history": []}
     error: Exception | None = None
     try:
         for ticker in tickers:
@@ -258,8 +258,9 @@ def ingest_orats(client: OratsClient, storage: Storage, cache: Cache, tickers: l
                     summary["no_history"].append(ticker)
                 continue
             key = f"raw/series/orats/summaries/{ticker}/{today.isoformat()}.json.gz"
-            if any(f["key"] == key for f in slot["files"]):
-                summary["up_to_date"] += 1          # already fetched today
+            fetched_today = any(f["key"] == key for f in slot["files"])
+            if fetched_today and not refresh:
+                summary["up_to_date"] += 1
                 continue
             try:
                 summary["requests"] += 1
@@ -271,12 +272,18 @@ def ingest_orats(client: OratsClient, storage: Storage, cache: Cache, tickers: l
                     manifest.save()
                     continue
                 gz = gzip_bytes(envelope(ticker, doc))
+                sha = sha256_hex(gz)
+                if fetched_today:                   # asked for again: beside the first file, unless it is the same
+                    if last["sha256"] == sha:
+                        summary["unchanged"] += 1
+                        continue
+                    key = f"raw/series/orats/summaries/{ticker}/{today.isoformat()}_{sha[:12]}.json.gz"
                 cache.stage_and_upload(storage, key, gz)
             except Exception as e:      # keep what other funds finished, then report
                 error = error or e
                 continue
             slot.pop("no_history", None)
-            slot["files"].append({"key": key, "sha256": sha256_hex(gz), "rows": rows, "source": SOURCE,
+            slot["files"].append({"key": key, "sha256": sha, "rows": rows, "source": SOURCE,
                                   "from": first, "to": to, "fetched_on": today.isoformat()})
             summary["downloaded_files"] += 1
             manifest.save()

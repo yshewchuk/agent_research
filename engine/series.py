@@ -4,14 +4,19 @@ A series is one number per day that is not a fund's bar: a volatility index, a f
 volatility, the trading days to the next option expiry. Every source comes in through one door:
 
 - one curated dataset, `series_daily`, with a row per series and day: `ticker` (the series'
-  name), `date` (the day the value describes), `known_date` (the first day on which it could
-  have been read) and `value`. It lives in the same index as the bars and is cut by the same
+  name), `date` (the day the value describes), `known_date` (the day from which a run may read
+  it: when a value for that day is known once the series is published) and `value`. It lives in the same index as the bars and is cut by the same
   working-copy filter, on `known_date`;
 - a catalogue in the store's `index.json`, under `series`: for each name what it is, its unit,
   its source, its first and last day, when its values become known and, where the publisher
   computed early values after the fact, the day publication began;
 - `series:` in config/universe.yaml, beside `non_traded`: the series a run of this instance may
   read, as names (`VIX`) or whole sources (`cboe`, `events`, `orats`).
+
+Values from before publication began. Some publishers calculated early values afterwards, when
+they launched a series. Those values keep the same rule, so they can be used, although nobody
+could have read them on their `known_date`. The catalogue gives the day publication began, and
+`list_universe` and a signal's card say in words which values are of that kind.
 
 A series is not a symbol. It is never in `data.symbols`, has no prices, cannot be the fund of an
 outcome and cannot be held: submitted code reads it with `data.ref(name)`, where each value sits
@@ -36,8 +41,8 @@ from datetime import date, timedelta
 DATASET = "series_daily"
 # a series' name: capitals, digits, dot, dash and underscore, up to 24 characters. A source's
 # name is lower case, so the two cannot be confused in config/universe.yaml.
-NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9._\-]{0,23}$")
-SOURCE_RE = re.compile(r"^[a-z][a-z0-9_]{0,23}$")
+NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9._\-]{0,23}\Z")
+SOURCE_RE = re.compile(r"^[a-z][a-z0-9_]{0,23}\Z")
 CATALOGUE_FIELDS = ("what", "unit", "source", "first_day", "last_day", "known", "published_from", "note", "fund")
 SHOWN_FIELDS = ("what", "unit", "source", "first_day", "known", "published_from", "note")
 SLACK = {"days": 7, "day_numbers": 5}       # how far short of the block's end a series may stop
@@ -111,7 +116,13 @@ def _text(day):
 
 def shown(name: str, e: dict) -> dict:
     """A catalogue entry as list_universe and a signal's card show it."""
-    return {"name": name, **{k: e.get(k) for k in SHOWN_FIELDS if k != "note" or e.get("note")}}
+    out = {"name": name, **{k: e.get(k) for k in SHOWN_FIELDS if k != "note" or e.get("note")}}
+    first, published = e.get("first_day"), e.get("published_from")
+    if first is not None and published is not None and _same_kind(first, published) and first < published:
+        out["calculated_afterwards"] = (f"values from {first} to the day before {published} were calculated by the "
+                                        "publisher after the fact; they can be used here, but nobody could read them "
+                                        "at the time")
+    return out
 
 
 def _before(day, days: int):

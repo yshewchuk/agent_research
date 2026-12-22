@@ -19,7 +19,8 @@ with the methodology in place on the launch date" (Cboe's index methodology docu
 catalogue therefore records, beside each index's first day, the day publication began, read from
 the "First Value Date / Launch Date" tables of those documents. Where Cboe gives only a month
 or a year, the last day of it is recorded, and the note keeps Cboe's wording. Values before
-that day were not seen by anyone at the time. Cboe supplies the history "without responsibility
+that day were not seen by anyone at the time; they keep the same known date and can be used, and
+`list_universe` says which they are. Cboe supplies the history "without responsibility
 for accuracy".
 
 The base address is the one Cboe's own pages redirect to. The engine's transport does not follow
@@ -282,8 +283,6 @@ def curated(storage: Storage) -> tuple[pd.DataFrame | None, dict[str, dict], lis
         frames.append(pd.DataFrame({"ticker": name, "date": days, "known_date": days, "value": values}))
         info = INDICES[name]
         note = f"Cboe gives the launch as {info['launch']}."
-        if min(days).isoformat() < info["published_from"]:
-            note += f" Values before {info['published_from']} were calculated after the fact."
         if info.get("extra"):
             note += " " + info["extra"]
         entries[name] = series_rules.entry(info["what"], info.get("unit", UNIT), SOURCE, min(days), max(days),

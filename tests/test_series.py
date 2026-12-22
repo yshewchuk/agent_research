@@ -24,11 +24,12 @@ import yaml
 
 from engine import series as series_rules
 from engine import tools
+from engine.agents.scoring import store_data
 from engine.config import ConfigError, Instance
 from engine.curated import load_index, read_dataset
 from engine.instance import init_instance
 from engine.ledger import Ledger
-from engine.runner import JobData, series_named
+from engine.runner import JobData, runner_for, series_named
 from engine.runs import DEFAULT_SETTINGS, check_settings, end_run, open_run, start_run
 from engine.sandbox import lockdown
 from engine.sandbox.market import place_series
@@ -48,6 +49,8 @@ FINDER_CAP = STORE_CAP - HELD
 YOUNG_BARS = 120                                    # YOUNG's values inside the finder's data
 YOUNG_FIRST = FINDER_CAP - YOUNG_BARS + 1
 UNBORN_FIRST = FINDER_CAP + 50
+AFTERWARDS = (f"values from {FIRST_DAY_NUMBER} to the day before {FIRST_DAY_NUMBER + 400} were calculated by the "
+              "publisher after the fact; they can be used here, but nobody could read them at the time")
 MAPPING = {"SPY": "FOL", "TLT": "OTH"}
 OUTCOME = {"kind": "forward_return", "symbol": "FOL", "horizon": 1}
 CARD = {"title": "The lead series", "predicts": "FOL's next bar", "reason": "made up"}
@@ -89,12 +92,22 @@ def make_instance(folder, **research) -> Instance:
 
 @pytest.fixture(scope="module")
 def inst(tmp_path_factory) -> Instance:
-    return make_instance(tmp_path_factory.mktemp("series") / "inst", min_independent_windows=50)
+    return make_instance(tmp_path_factory.mktemp("series") / "inst", min_independent_windows=30)
 
 
 @pytest.fixture(scope="module")
 def run_id(inst) -> str:
     return start_run(inst, open_storage(inst), "finder", "disguised")["id"]
+
+
+@pytest.fixture(scope="module")
+def lead_signal(inst, run_id) -> tuple[dict, dict]:
+    """The honest signal on LEAD, tested and registered: the replies of the two tools."""
+    tested = tools.test_signal(inst, run_id, {"code": HONEST.format(name="LEAD"), "outcome": OUTCOME})
+    assert tested["status"] == "ok", tested
+    reply = tools.register_signal(inst, run_id, dict(CARD, trial_id=tested["trial_id"]))
+    assert reply["status"] == "ok", reply
+    return tested, reply
 
 
 # ---------- placement: a value sits on the first bar on or after the day it became known ----------
@@ -228,7 +241,7 @@ def test_the_universe_names_series_or_whole_sources_and_a_funds_series_follows_t
 def test_the_universe_list_is_checked(research_instance):
     set_config(research_instance, "universe", series=["cboe", "VIX", "cboe"])
     assert series_rules.wanted(research_instance) == ["cboe", "VIX"]
-    for bad in ("VIX", [1], ["Vix"], ["no spaces"]):
+    for bad in ("VIX", [1], ["Vix"], ["VIX\n"], ["cboe\n"], ["no spaces"]):
         set_config(research_instance, "universe", series=bad)
         with pytest.raises(ConfigError, match="series"):
             series_rules.wanted(research_instance)
@@ -243,10 +256,10 @@ def test_the_universe_list_is_checked(research_instance):
 
 # ---------- the registration floor ----------
 
-def test_the_floor_is_off_in_code_50_in_the_template_and_a_whole_number_of_0_or_more():
+def test_the_floor_is_off_in_code_30_in_the_template_and_a_whole_number_of_0_or_more():
     from pathlib import Path
     template = yaml.safe_load((Path(__file__).resolve().parent.parent / "templates" / "config" / "research.yaml").read_text())
-    assert DEFAULT_SETTINGS["min_independent_windows"] == 0 and template["min_independent_windows"] == 50
+    assert DEFAULT_SETTINGS["min_independent_windows"] == 0 and template["min_independent_windows"] == 30
     assert check_settings({"min_independent_windows": 30}, "x")["min_independent_windows"] == 30
     for bad in (-1, 2.5, "50", True):
         with pytest.raises(ConfigError, match="min_independent_windows"):
@@ -275,14 +288,14 @@ def test_list_universe_gives_the_catalogue_and_says_why_a_series_is_not_offered(
     lead = next(e for e in section["offered"] if e["name"] == "LEAD")
     assert lead == {"name": "LEAD", "what": "a made-up series that leads FOL", "unit": "points", "source": "made_up",
                     "first_day": FIRST_DAY_NUMBER + 0, "known": "the next trading day",
-                    "published_from": FIRST_DAY_NUMBER + 400}
+                    "published_from": FIRST_DAY_NUMBER + 400, "calculated_afterwards": AFTERWARDS}
     young = next(e for e in section["offered"] if e["name"] == "YOUNG")
-    assert young["first_day"] == YOUNG_FIRST and young["published_from"] is None
+    assert young["first_day"] == YOUNG_FIRST and young["published_from"] is None and "calculated_afterwards" not in young
     assert section["not_offered"][0]["name"] == "UNBORN" and "does not cover the signal-test block" in \
         section["not_offered"][0]["reason"]
-    assert "data.ref(name" in section["how"] and "50 independent windows" in section["registration_floor"]
+    assert "data.ref(name" in section["how"] and "30 independent windows" in section["registration_floor"]
     assert "ref(name, bars=None)" in reply["result"]["interface"]["data"]
-    assert reply["result"]["limits"]["register_signal"]["min_independent_windows"] == 50
+    assert reply["result"]["limits"]["register_signal"]["min_independent_windows"] == 30
     assert [s["symbol"] for s in reply["result"]["symbols"]] == ["FOL", "OTH"]     # a series is not a symbol
     # nothing the finder is shown reaches past its own last day
     assert not [e for e in section["offered"] if e["first_day"] > FINDER_CAP]
@@ -290,25 +303,35 @@ def test_list_universe_gives_the_catalogue_and_says_why_a_series_is_not_offered(
 
 
 @needs_sandbox
-def test_with_the_right_lag_the_effect_is_found_and_confirmed_and_the_card_names_the_series(inst, run_id):
-    tested = tools.test_signal(inst, run_id, {"code": HONEST.format(name="LEAD"), "outcome": OUTCOME})
-    assert tested["status"] == "ok", tested
+def test_with_the_right_lag_the_effect_is_found_and_confirmed_and_the_card_names_the_series(inst, lead_signal):
+    tested, reply = lead_signal
     m = tested["result"]["measurements"]
     assert m["rank_correlation"] > 0.3 and m["rank_correlation_range_90"][0] > 0.2
     assert tested["result"]["series_read"] == ["LEAD"]
     assert tested["result"]["registration"]["enough"] is True
     trial = Ledger(inst.ledger_dir).find_trial(tested["trial_id"])
     assert trial["series"] == ["LEAD"]
-    reply = tools.register_signal(inst, run_id, dict(CARD, trial_id=tested["trial_id"]))
-    assert reply["status"] == "ok", reply
     card = Ledger(inst.ledger_dir).read_signal(reply["result"]["signal_id"])
     assert card["series"] == [{"name": "LEAD", "what": "a made-up series that leads FOL", "unit": "points",
                                "source": "made_up", "first_day": FIRST_DAY_NUMBER, "known": "the next trading day",
-                               "published_from": FIRST_DAY_NUMBER + 400}]
+                               "published_from": FIRST_DAY_NUMBER + 400, "calculated_afterwards": AFTERWARDS}]
     # measured once on the bars the finder never saw, with the series cut at their end: confirmed
     assert card["unseen"]["bars"] == HELD and card["unseen"]["measurements"]["rank_correlation"] > 0.3
     assert card["confirmation"] == {"status": "confirmed", "reason": None}
     assert "series" not in json.dumps(reply["result"].get("unseen"))
+
+
+@needs_sandbox
+def test_the_scorer_computes_a_signal_that_reads_a_series_again(inst, run_id):
+    record = Ledger(inst.ledger_dir).read_run(run_id)
+    with store_data(inst, record) as data:
+        assert data.series_names == ["LEAD", "TRAP", "YOUNG"]
+        ran = runner_for(inst).run("signal", HONEST.format(name="LEAD"), data)
+        assert ran.ok, ran.error
+        assert np.array_equal(ran.arrays["signal"], open_run(inst, run_id).market.reference["LEAD"], equal_nan=True)
+    old = {k: v for k, v in record.items() if k != "series"}        # a run from before series
+    with store_data(inst, old) as data:
+        assert data.series_names == []
 
 
 @needs_sandbox
@@ -346,6 +369,13 @@ def test_explore_and_chart_read_series_and_record_which(inst, run_id):
     reply = tools.chart(inst, run_id, {"series": [{"ref": "LEAD"}, {"symbol": "FOL"}]})
     assert reply["status"] == "ok", reply
     assert reply["result"]["series"][0]["name"] == "LEAD" and reply["result"]["series"][0]["points"] == CAPPED - HELD - 1
+    # a chart that fails after its code has run is logged with the series the code named
+    fails = {"nothing to plot": ('{"a": data.ref("LEAD") * np.nan}', {}),
+             "no second series": ('{"a": data.ref("LEAD")}', {"ratio": True})}
+    for what, (returned, options) in fails.items():
+        reply = tools.chart(inst, run_id, dict(options, code=f"def chart(data):\n    return {returned}\n"))
+        assert reply["status"] in ("error", "rejected") and reply["trials"] == 1, (what, reply)
+        assert Ledger(inst.ledger_dir).find_trial(reply["trial_id"])["series"] == ["LEAD"], what
     reply = tools.chart(inst, run_id, {"series": [{"ref": "UNBORN"}]})
     assert reply["status"] == "rejected" and "unknown series" in reply["rejection"]["message"]
 
@@ -354,7 +384,7 @@ def test_explore_and_chart_read_series_and_record_which(inst, run_id):
 def test_a_series_that_starts_late_has_few_usable_bars_and_the_floor_stops_it_at_a_long_horizon(inst, run_id):
     ledger = Ledger(inst.ledger_dir)
     code = HONEST.format(name="YOUNG")
-    # horizon 5: about 120 usable bars are 24 windows, below the floor of 50
+    # horizon 5: about 120 usable bars are 23 windows, below the floor of 30
     long_horizon = dict(OUTCOME, horizon=5)
     tested = tools.test_signal(inst, run_id, {"code": code, "outcome": long_horizon})
     assert tested["status"] == "ok", tested
@@ -362,14 +392,14 @@ def test_a_series_that_starts_late_has_few_usable_bars_and_the_floor_stops_it_at
     # its first value is read a day after its first day, and an outcome of bar t needs the open of t + 1 + 5
     assert m["usable_bars"] == YOUNG_BARS - 1 - 6
     assert m["coverage"]["first_usable_bar"] == YOUNG_FIRST + 1
-    assert tested["result"]["registration"] == {"min_independent_windows": 50, "independent_windows": 23, "enough": False}
+    assert tested["result"]["registration"] == {"min_independent_windows": 30, "independent_windows": 23, "enough": False}
     assert m["independent_observations"] == pytest.approx((YOUNG_BARS - 7) / 5)
     before = len(ledger.trials(run_id))
     refused = tools.register_signal(inst, run_id, dict(CARD, title="Young", trial_id=tested["trial_id"]))
     assert refused["status"] == "rejected" and refused["rejection"]["check"] == "too_few_windows", refused
-    assert "at least 50" in refused["rejection"]["message"] and refused["trials"] == 0
+    assert "at least 30" in refused["rejection"]["message"] and refused["trials"] == 0
     assert len(ledger.trials(run_id)) == before + 1 and not [c for c in ledger.signals() if c["title"] == "Young"]
-    # horizon 1: the same bars are more than 50 windows, and the card says how few bars it rests on
+    # horizon 1: the same bars are more than 30 windows, and the card says how few bars it rests on
     tested = tools.test_signal(inst, run_id, {"code": code, "outcome": OUTCOME})
     assert tested["result"]["registration"]["enough"] is True
     reply = tools.register_signal(inst, run_id, dict(CARD, title="Young", trial_id=tested["trial_id"]))
@@ -382,25 +412,24 @@ def test_a_series_that_starts_late_has_few_usable_bars_and_the_floor_stops_it_at
 
 @needs_sandbox
 def test_the_floor_counts_windows_that_do_not_overlap_so_a_signal_on_event_days_is_not_shut_out(inst, run_id):
-    # a value every 15th bar: 5-bar windows never overlap, so each of the 60 is one, though 60 / 5 is only 12
+    # 38 events, as many as a finder's data has quarters: each is a window, though 38 / 5 is only 7.6
     code = ('def signal(data):\n    s = data.ref("LEAD")\n'
-            '    return s.where(np.arange(len(s)) % 15 == 1)\n')
+            '    return s.where(np.arange(len(s)) % 23 == 1).iloc[:38 * 23].reindex(data.days)\n')
     tested = tools.test_signal(inst, run_id, {"code": code, "outcome": dict(OUTCOME, horizon=5)})
     assert tested["status"] == "ok", tested
-    assert tested["result"]["measurements"]["independent_observations"] == pytest.approx(12)
-    assert tested["result"]["registration"] == {"min_independent_windows": 50, "independent_windows": 60, "enough": True}
+    assert tested["result"]["measurements"]["independent_observations"] == pytest.approx(38 / 5)
+    assert tested["result"]["registration"] == {"min_independent_windows": 30, "independent_windows": 38, "enough": True}
 
 
 @needs_sandbox
-def test_a_developer_is_offered_the_same_series_and_recomputes_the_signal_with_them(inst, run_id):
+def test_a_developer_is_offered_the_same_series_and_recomputes_the_signal_with_them(inst, lead_signal):
     dev = start_run(inst, open_storage(inst), "developer", "disguised")
     try:
         assert [e["name"] for e in dev["series"]["offered"]] == ["LEAD", "TRAP", "YOUNG"]
         ctx = open_run(inst, dev["id"])
         assert ctx.table(SERIES_DATASET)["known_date"].max() == STORE_CAP
-        lead = next(c for c in Ledger(inst.ledger_dir).signals() if c["title"] == CARD["title"])
         code = ('def explore(data):\n    s = data.signal("%s")\n'
-                '    return {"values": int(s.notna().sum())}\n' % lead["signal_id"])
+                '    return {"values": int(s.notna().sum())}\n' % lead_signal[1]["result"]["signal_id"])
         reply = tools.explore(inst, dev["id"], {"code": code})
         assert reply["status"] == "ok" and reply["result"]["table"]["rows"] == [[CAPPED - 1]], reply
         shown = tools.list_universe(inst, dev["id"], {})["result"]
@@ -439,12 +468,12 @@ def test_on_five_minute_bars_a_daily_value_is_read_from_the_next_session_on(tmp_
     from datetime import date
 
     from engine.curated import save_index, year_partition, write_dataset
-    from tests.intraday_market import Fund, make_market, write_market
+    from engine.intraday_market import Fund, make_market, write_market
 
     inst = Instance(init_instance(tmp_path / "inst", "research"))
     bars, daily, splits, dividends = make_market({"PLT": Fund()}, date(2019, 11, 1), date(2020, 3, 31), seed=1)
     write_market(inst, bars, daily, splits, dividends, cap_date="2019-12-31",
-                 blocks={"discovery_start": "2019-11-01", "signal_test_start": "2020-01-01", "strategy_test_start": "2020-03-01"})
+                 blocks={"discovery_start": "2019-12-02", "signal_test_start": "2020-01-01", "strategy_test_start": "2020-03-01"})
     sessions = sorted(set(daily["date"]))
     rows = lambda name, days: pd.DataFrame({"ticker": name, "date": days, "known_date": days,
                                             "value": [float(d.toordinal()) for d in days]})
@@ -468,10 +497,16 @@ def test_on_five_minute_bars_a_daily_value_is_read_from_the_next_session_on(tmp_
             by_session = values.groupby(session)
             assert (by_session.nunique(dropna=False) == 1).all()             # one value, on every bar of the session
             read = by_session.first()
-            in_run = [d for d in sessions if d <= last]
-            assert len(read) == len(in_run) and np.isnan(read.iloc[0])
-            assert list(read.iloc[1:]) == [float(d.toordinal()) for d in in_run[:-1]]        # the session before
+            in_run = [d for d in sessions if date(2019, 12, 2) <= d <= last]
+            # each session reads the value of the one before it; the first, one from before the block
+            before = [d for d in sessions if d < last][-len(in_run):]
+            assert before[0] == date(2019, 11, 29) and list(read) == [float(d.toordinal()) for d in before]
             assert data.series["known_date"].max() // 1440 - 1 == (last - date(1970, 1, 1)).days   # cut at the cap
+        with store_data(inst, record) as again:                              # what the scorer rebuilds is the same
+            assert np.array_equal(again.market().reference["VIX"], ctx.market.reference["VIX"], equal_nan=True)
+            if SUPPORT["ok"]:
+                ran = runner_for(inst).run("signal", HONEST.format(name="VIX"), again)
+                assert ran.ok and np.array_equal(ran.arrays["signal"], ctx.market.reference["VIX"], equal_nan=True)
     finally:
         end_run(inst, record["id"])
 

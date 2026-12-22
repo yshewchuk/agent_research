@@ -175,7 +175,7 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
     test = run_lookahead_test(ctx.submitted, code, ctx.data, tag=ctx.run_id,
                               edges=test_bands(ctx.settings["lookahead_bands"]))
     record = {"outcome_key": spec.key(), "lookahead": test.record(), "note": note}
-    read = series_named(code, ctx.series_names)
+    read = ctx.cache["series_named"] = series_named(code, ctx.series_names)
     if read:
         record["series"] = read
     if test.error:
@@ -206,7 +206,7 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
         result["registration"] = {"min_independent_windows": floor, "independent_windows": windows,
                                   "enough": windows >= floor}
     if market.clock is not None:
-        result["bars_are"] = "five-minute bars of the regular session; the 78 bars of a session count as one session"
+        result["bars_are"] = "five-minute bars of the regular session; all bars of a session count as one session"
     return Reply(result=result, trials=counted, outcome=outcome, measurements=m, record=record)
 
 
@@ -379,6 +379,7 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     # a second, denser look-ahead test before anything is written: more cut-offs than test_signal
     # uses, from a fresh hidden seed. Its full run also gives the values to compare with.
     code = ctx.ledger.read_code(trial["code_sha256"])
+    read = ctx.cache["series_named"] = series_named(code, ctx.series_names)
     test = run_lookahead_test(ctx.submitted, code, ctx.data, tag=ctx.run_id,
                               edges=registration_bands(ctx.settings["lookahead_bands_at_registration"]))
     record = {"registered_from": trial_id, "lookahead": test.record()}
@@ -418,7 +419,6 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
         "run": ctx.run_id, "role": ctx.role, "trial_id": trial_id, "ancestry": ancestry,
         "measurements": trial["measurements"], "free_form": trial.get("free_form") or {},
     }
-    read = series_named(code, ctx.series_names)
     if read:
         # what the signal read besides bars, with the facts that date it
         offered = {e["name"]: e for e in ctx.series.get("offered") or []}

@@ -437,7 +437,7 @@ def cmd_ingest_orats(args) -> int:
     end = parse_date(args.to) if args.to else _yesterday()
     s = orats.ingest_orats(client, open_storage(inst), Cache(inst), tickers, end, refresh=args.refresh)
     print(f"ORATS implied volatility: {len(tickers)} funds up to {end}; {s['requests']} requests made, "
-          f"{s['downloaded_files']} raw files downloaded, {s['up_to_date']} up to date.")
+          f"{s['downloaded_files']} raw files downloaded, {s['unchanged']} unchanged, {s['up_to_date']} up to date.")
     if s["no_history"]:
         print(f"ORATS has no history for: {', '.join(s['no_history'])}")
     return 0
