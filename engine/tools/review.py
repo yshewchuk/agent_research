@@ -77,6 +77,9 @@ def read_submission(ctx, args):
         signals.append(item)
     result = {key: spec[key] for key in ("strategy_id", "title", "description", "rationale", "params")}
     result.update(code=code["strategy"], signals=signals, trials_behind=trials_behind(ctx.ledger, spec))
+    if spec.get("stand_ins"):
+        # {signal: its stand-in}: the code may read the stand-in only where the signal has no value
+        result["stand_ins"] = spec["stand_ins"]
     return Reply(result=result, record={"strategy_id": sid})
 
 

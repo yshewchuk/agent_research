@@ -49,13 +49,15 @@ class DevelopmentEdge:
 
 
 def development_edge(run: Simulation, inputs: Inputs, *, starting_cash: float, settings: Mapping) -> DevelopmentEdge:
-    """The edge of `run` (a simulation from bar 0 of `inputs`) over the fixed mix at its own
-    average weights, on the same inputs and costs, with the block from its holding period."""
+    """The edge of `run` (a simulation of `inputs` from the strategy's first measured bar,
+    engine/sim/measured.py) over the fixed mix at its own average weights, on the same inputs
+    and costs and from the same bar, with the block from its holding period."""
     e = settings["edge"]
     weights = average_weights(run)
     holding = holding_period(run, e["holding_period_bars"])
     block = block_length(holding, e["min_block_bars"])
-    mix = fair_benchmark(inputs, weights, starting_cash=starting_cash, every=e["fixed_mix_every_bars"])
+    mix = fair_benchmark(inputs, weights, starting_cash=starting_cash, start=run.start,
+                         every=e["fixed_mix_every_bars"])
     return DevelopmentEdge(weights, holding, block, edge_of(run, mix, block, settings["bars_per_year"]))
 
 

@@ -29,6 +29,7 @@ Trace the decision from the input data to the orders. Read each signal as carefu
 - A special case for one fund or one stretch of time can select a winning episode after the fact. Ask whether the stated rule actually explains the exception. Use `special_case`.
 - Check what happens when a parameter moves a little either way. Code that makes neighbouring values break an account rule can hide a result that holds at only one setting. Use `neighbours`.
 - Compare how the strategy uses a signal with what its card says it predicts. A different horizon, direction or fund may mean the claimed relationship is never traded. Use `signal_use`.
+- A strategy is measured from the first day on which every signal it reads has a value, and for a signal that starts late it may name another as a stand-in, in `STAND_INS` beside `SIGNALS`; `read_submission` lists them. Check that the code reads a stand-in only where the signal itself has no value, and use `signal_use` if it does otherwise. A strategy with no day to be measured from is rejected with the failure category `no_measured_bar`.
 - Trace the exits and exceptions too. Code that does more than the description promises, or something else entirely, can make the stated explanation irrelevant to the trades. Use `description`. For a different problem use `other`.
 
 ## The standard of proof

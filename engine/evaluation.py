@@ -31,6 +31,15 @@ gate runs, with the failure category `unconfirmed_signal`. With `strategy_funds_
 every simulation the gates run, the holdout run included, may hold only the funds its signals'
 cards name, their inverse funds and cash; a strategy that holds any other is rejected with the
 failure category `fund_outside_signals`.
+
+A strategy is measured from its first measured bar (engine/sim/measured.py): the first bar by
+which every signal it reads, or the signal's stand-in (`STAND_INS` in its code), has had a
+value and every fund it holds has had a price. The signals' part is worked out here, from the
+signals as recomputed on the development bars; the gates add the funds' part and start every
+simulation, and every benchmark, on that bar. The record keeps it as `measured_from` (day and
+bar), and the holdout's own first bar under `holdout`. A strategy with a signal that never has
+a value on the development bars, and no stand-in that does, has no bar to be measured from: it
+is rejected before any gate runs, with the failure category `no_measured_bar`.
 """
 from __future__ import annotations
 
@@ -57,9 +66,10 @@ from .ledger import Ledger, LedgerError
 from .lookahead import same_values
 from .runner import JobData, Runner, runner_for
 from .runs import matches_calendar, measured_with, store_cap
-from .sim.declared import DeclarationError, read_declarations
+from .sim.declared import DeclarationError, read_declarations, read_stand_ins
 from .sim.decisions import close_source
 from .sim.funds import OUTSIDE_FUNDS, allowed_funds, inverse_in_store
+from .sim.measured import NO_MEASURED_BAR, signals_from, without_value
 from .sim.sandboxed import sandbox_factory
 from .simconfig import simulator_settings
 from .storage import Storage, open_storage
@@ -246,6 +256,9 @@ def checked_spec(ledger: Ledger, strategy_id: str) -> tuple[dict, str]:
         declared, ids = read_declarations(code)
         if declared != params or ids != signals:
             problems.append("the code's declarations differ from the spec's parameters or signals")
+        # a spec frozen before stand-ins existed records none, and its code declares none
+        if read_stand_ins(code) != (spec.get("stand_ins") or {}):
+            problems.append("the code's stand-ins differ from the spec's")
     except DeclarationError as e:
         problems.append(f"the code's declarations cannot be read: {e}")
     # every field of the spec (the trial counts and ancestry too, which the checksum does not
@@ -412,6 +425,15 @@ def unconfirmed_signals(ledger: Ledger, spec: dict, settings: dict) -> dict[str,
     return found
 
 
+def _reported_start(spec: dict) -> dict | None:
+    """The first measured day the developer's backtest recorded, as {"day", "bar"}; None for a
+    strategy submitted before the day was recorded (its backtest ran from bar 0)."""
+    found = (spec.get("development") or {}).get("measured_from")
+    if not isinstance(found, dict):
+        return None
+    return {"day": found.get("day"), "bar": found.get("bar")}
+
+
 def _remove_jobs(runner: Runner, tag: str) -> None:
     jobs = runner.config.jobs_dir
     if jobs.is_dir():
@@ -510,6 +532,25 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
         dev_signals = _signal_values(runner, codes, dev.data, tag)
     except ValueError as e:
         raise EvaluationError(f"{e}; the strategy cannot be run on its development data") from None
+    stand_ins = read_stand_ins(code)
+    floor = signals_from(dev_signals, stand_ins)
+    if floor is None:
+        # no bar on which every signal, or its stand-in, has a value: nothing can be measured
+        _remove_jobs(runner, tag)
+        record = {
+            "strategy_id": strategy_id, "checksum": checksum, "title": spec["title"], "store": store,
+            "seen_through": seen_through, "signals": spec["signals"], "stand_ins": stand_ins, "started": started,
+            "finished": _now(), "verdict": "rejected", "failure_category": NO_MEASURED_BAR,
+            "failure": {"gate": "measured_period", "checks": ["every_signal_has_a_value"]},
+            "without_value": without_value(dev_signals, stand_ins), "measured_from": None,
+            "holdout_requested": False, "holdout_released": False, "release": None, "report": {"gates": []},
+            "measured_with": frozen,
+        }
+        if review is not None:
+            record.update(review=review, run=review["run"])
+        else:
+            record["reviews"] = _earlier_reviews(ledger, strategy_id)
+        return _write(inst, ledger, record, None)
     sources = _Sources(runner, code, tag)
     sources.prepare(development.market, dev_signals)
 
@@ -528,9 +569,9 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
         inverse = inverse_in_store(sim.get("inverse_of") or {}, names_in_store(inst, store, dev.market.symbols))
         allowed = allowed_funds([ledger.read_signal(sid) for sid in spec["signals"]], inverse)
     subject = Subject(make_source=sources, declared=dict(spec["params"]), code=code, reported=reported,
-                      trials=trials["total"], prior_holdout_runs=prior, allowed_funds=allowed)
+                      trials=trials["total"], prior_holdout_runs=prior, allowed_funds=allowed, signals_from=floor)
 
-    state: dict = {"released": None, "holdout": None}
+    state: dict = {"released": None, "holdout": None, "label": None}
 
     def release_holdout():
         # Reached only from inside evaluate, after gates 1 to 5 passed, and at most once.
@@ -543,6 +584,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
         # From here on the holdout counts as used, whatever happens.
         full = _load(inst, storage, store, last_day, symbols=list(dev.market.symbols))
         state["holdout"] = {"store_index_sha256": full.index_sha256, "bars_loaded": len(full.market)}
+        state["label"] = full.market.label
         inputs, _ = _account(inst, store, full, sim)
         try:
             full_signals = _signal_values(runner, codes, full.data, tag)
@@ -566,7 +608,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     record = {
         "strategy_id": strategy_id, "checksum": checksum, "title": spec.get("title"), "store": store,
         "store_kind": spec.get("store_kind"), "seen_through": seen_through, "signals": spec["signals"],
-        "params": spec["params"], "holdout_requested": release,
+        "stand_ins": stand_ins, "params": spec["params"], "holdout_requested": release,
         "holdout": {"last_day": last_day, "bars": holdout_bars},
         "subject": {"trials": trials, "prior_holdout_runs": prior, "reported": reported},
         "funds": {"rule": allowed is not None, "allowed": None if allowed is None else sorted(allowed)},
@@ -595,11 +637,18 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
         sources.close()
         _remove_jobs(runner, tag)
     report = evaluation.as_dict()
+    first = evaluation.measured_from
     record.update(verdict=evaluation.verdict, failure_category=_failure_category(evaluation.failure),
                   failure=evaluation.failure, report=report, thresholds=evaluation.settings,
                   holdout_released=evaluation.holdout_released, release=state["released"],
+                  measured_from={"day": development.market.label(first), "bar": first, "bars": n_dev - first,
+                                 "development_bars": n_dev, "reported": _reported_start(spec)},
                   finished=_now(), seconds=time.perf_counter() - clock)
     record["holdout"].update(state["holdout"] or {})
+    holdout_first = next((g["numbers"].get("first_bar") for g in report["gates"] if g["name"] == "holdout"), None)
+    if holdout_first is not None and state["label"] is not None:
+        # the holdout run's own first bar: the holdout's first, or later by the same rule
+        record["holdout"]["measured_from"] = {"day": state["label"](holdout_first), "bar": holdout_first}
     return _write(inst, ledger, record, evaluation)
 
 
@@ -624,6 +673,13 @@ def report_text(record: dict, evaluation=None) -> str:
         return "\n".join([f"Evaluation {record['evaluation_id']} of {record['strategy_id']}", *review_lines,
                           "Verdict: rejected: the strategy reads a signal that is not confirmed on the bars its "
                           "finder never saw.", *lines, "No gates ran. No holdout released."]) + "\n"
+    if record.get("failure_category") == NO_MEASURED_BAR:
+        return "\n".join([f"Evaluation {record['evaluation_id']} of {record['strategy_id']}", *review_lines,
+                          "Verdict: rejected: no bar to measure the strategy from. A strategy is measured from the "
+                          "first bar on which every signal it reads, or the signal's stand-in, has a value.",
+                          f"  never has a value on the development bars: {', '.join(record.get('without_value') or [])}",
+                          f"  stand-ins declared: {json.dumps(record.get('stand_ins') or {}, sort_keys=True)}",
+                          "No gates ran. No holdout released."]) + "\n"
     t = record["subject"]["trials"]
     lines = [
         f"Evaluation {record.get('evaluation_id')} of {record['strategy_id']}: {record.get('title')}",
@@ -631,6 +687,7 @@ def report_text(record: dict, evaluation=None) -> str:
         *review_lines,
         f"Store: {record['store']}, seen through {record['seen_through']}; signals: "
         f"{', '.join(record['signals']) or 'none'}; parameters: {json.dumps(record['params'], sort_keys=True)}",
+        *_measured_lines(record),
         f"Holdout: {record['holdout']['bars']} bars to {record['holdout']['last_day']}"
         f"{'' if record['holdout_requested'] else ' (not requested: --no-holdout)'}",
         f"Trials behind it: {t['total']} (developer run {t['run']}, signals "
@@ -649,6 +706,29 @@ def report_text(record: dict, evaluation=None) -> str:
     else:
         lines.append(render(evaluation if evaluation is not None else record["report"]))
     return "\n".join(lines) + "\n"
+
+
+def _measured_lines(record: dict) -> list[str]:
+    """The lines of the report that say where the measurement starts."""
+    lines = []
+    if record.get("stand_ins"):
+        lines.append("Stand-ins: " + ", ".join(f"{stand_in} for {sid}" for sid, stand_in in record["stand_ins"].items()))
+    found = record.get("measured_from")
+    if found:
+        text = (f"Measured from: {found['day']} (bar {found['bar']}; {found['bars']} of {found['development_bars']} "
+                "development bars), the first day on which every signal it reads has a value and every fund it "
+                "holds has a price. Every gate's simulations and benchmarks start there.")
+        reported = found.get("reported")
+        if reported is not None and reported.get("bar") != found["bar"]:
+            text += f" The developer's backtest was measured from {reported.get('day')} (bar {reported.get('bar')})."
+        elif reported is None and found["bar"] > 0:
+            text += (" The developer's backtest recorded no first measured day: it was made before the rule, from "
+                     "the first bar, so its figures cannot be reproduced here.")
+        lines.append(text)
+    held = (record.get("holdout") or {}).get("measured_from")
+    if held:
+        lines.append(f"Holdout measured from: {held['day']} (bar {held['bar']})")
+    return lines
 
 
 # ---------- calibration on an instance's own data ----------

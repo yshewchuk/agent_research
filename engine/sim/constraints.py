@@ -17,8 +17,9 @@ class ConstraintResult:
 
 
 def check_constraints(inputs: Inputs, source: DecisionSource, settings: Mapping, *,
-                      starting_cash: float) -> ConstraintResult:
-    """Use the mapping from constraints.yaml and the tradeable list in inputs.
+                      starting_cash: float, start: int = 0) -> ConstraintResult:
+    """Use the mapping from constraints.yaml and the tradeable list in inputs. The strategy runs
+    from cash at `start` (its first measured bar, engine/sim/measured.py).
 
     Only a long-only cash account is supported. A different account would need a
     different fill model. Configuration and strategy errors propagate to the caller.
@@ -30,7 +31,7 @@ def check_constraints(inputs: Inputs, source: DecisionSource, settings: Mapping,
     if limit is None:
         raise ValueError("max_orders_per_week is required")
     try:
-        simulate(inputs, source, starting_cash=starting_cash, max_orders_per_week=limit)
+        simulate(inputs, source, starting_cash=starting_cash, start=start, max_orders_per_week=limit)
     except RuleBreach as exc:
         return ConstraintResult(False, exc.bar, exc.rule, exc.detail)
     return ConstraintResult(True)
