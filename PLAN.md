@@ -227,6 +227,22 @@ Order of work:
 9. **Assignments.** For the new library they come from a neutral list of territories and methods, written without reference to what the first library found, because those results came from years now used for testing. This makes the assignment grid (below) one of this build's controls, not only a convenience. First form, written by hand on 2026-12-21: every combination of a list of targets (each group of funds, and each kind of relative return between groups) and a list of sources of predictors (the fund's own prices, its own volume and bar shape, the other funds, the calendar), one assignment per combination with identical wording, each run once.
 10. **New finder rounds**, then developers, then the evaluator, with the owner reviewing each handoff. The first finder round on the new dates ran on 2026-12-21, ahead of steps 3 to 8: registration already measures each signal on the held-back bars, so the confirmation rule can be applied to those cards when it is built. Developers wait for steps 3 to 8.
 
+### Five-minute bars (decided 2026-12-22)
+
+A second track for trades held from minutes to about a day, on five-minute bars from the owner's data vendor. The design proposal is `docs/intraday-design.md` (pull request 14, with the data layer). The owner decided:
+
+- **No limit on times of day.** The owner is flexible about when to act, so a strategy may decide at any five-minute boundary. Find what works first; look for strategies that are more convenient to follow afterwards.
+- **Positions may be held overnight and over weekends.** Most intraday strategies will not want to, but nothing forbids it.
+- **Blocks:** discovery 2017 to 2020, signal test 2021 to 2022, strategy test from 2023. The vendor's window rolls forward, so discovery shortens each year; fix the cut before each campaign.
+- **Built in slices, each verified before the next,** on a made-up market with a planted intraday effect first. Full scope to be settled as the slices show what is needed.
+
+Order of slices, each its own pull request:
+
+1. **Data layer.** Download and curated monthly files (pull request 14).
+2. **Finder tools on five-minute bars.** The store as numbered bars with their times, so `explore`, `chart`, `test_signal` and registration work as they do on daily bars. Measurements resample whole sessions, because 78 bars of one day move together; confirmation on the signal-test block.
+3. **Backtests.** The simulator on five-minute bars: orders counted per week of sessions, costs, cash interest once per session, and enough speed for a ten-year run inside the sandbox's limits.
+4. **Evaluation.** Session blocks for every t-statistic, a benchmark that holds the same funds at the same times of day, and calibration on made-up markets before any real strategy test.
+
 ### Deferred during the first real runs (2026-12-21)
 
 The proof of concept's real runs started without these. Each matters before the system runs at scale or unattended.
