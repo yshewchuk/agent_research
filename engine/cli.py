@@ -11,6 +11,7 @@ import os
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import yaml
 
@@ -22,18 +23,20 @@ from .config import ENV_VAR, ConfigError, Instance, resolve_instance
 from .curated import FUNDS_SOURCES, build_curated, load_index, read_dataset
 from .evaluation import EvaluationError, calibrate_evaluator, calibration_text, evaluate_strategy
 from .ingest.funds import ingest_funds
+from .ingest.intraday import ingest_intraday
 from .ingest.market_days import ingest_market_days
 from .ingest.massive import MassiveClient, MassiveError
 from .ingest.yahoo import BASE_URL as YAHOO_BASE_URL, YahooClient, YahooError, ingest_yahoo_funds
 from .instance import InitError, init_instance
 from .ledger import LedgerError
 from .purge import purge_data
-from .quality import run_checks, write_report
+from .quality import check_intraday, run_checks, write_report
 from .repocheck import RepoCheckError, check_repo, install_hook
 from .runner import RunnerError, runner_for
 from .runner_setup import DEFAULT_DIR, DEFAULT_PYTHON, DEFAULT_USER, SetupError, setup_runner
 from .runnercheck import check_runner, format_report
 from .runs import ROLES, RunError, end_run, list_runs, start_run
+from .sessions import EXCHANGE_TZ
 from .storage import OutsideLakeError, StorageError, open_storage
 from .tools import TOOL_NAMES, ToolError, call_tool
 from .util import parse_date
@@ -104,6 +107,10 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--refresh-reference", action="store_true",
                    help="fetch splits and dividends again as a new dated file (Yahoo: the whole history again)")
     f.set_defaults(func=cmd_ingest_funds)
+    i = isub.add_parser("intraday", help="unadjusted five-minute bars for the universe")
+    _add_instance(i)
+    i.add_argument("--to", metavar="DATE", help="last completed trade date (default: yesterday, New York)")
+    i.set_defaults(func=cmd_ingest_intraday)
     m = isub.add_parser("market-days", help="whole-market daily bars, one raw file per weekday")
     _add_instance(m)
     m.add_argument("--from", dest="start", metavar="DATE",
@@ -301,6 +308,31 @@ def cmd_compare_sources(args) -> int:
     return 0
 
 
+def _intraday_settings(inst: Instance) -> dict:
+    settings = inst.data_settings.get("intraday", {})
+    if not isinstance(settings, dict):
+        raise ConfigError("intraday must be a mapping in config/data.yaml")
+    if not isinstance(settings.get("extended_hours", False), bool):
+        raise ConfigError("intraday.extended_hours must be true or false in config/data.yaml")
+    return settings
+
+
+def cmd_ingest_intraday(args) -> int:
+    inst = resolve_instance(args.instance)
+    tickers = inst.all_tickers
+    if not tickers:
+        raise ConfigError("the universe is empty")
+    settings = _intraday_settings(inst)
+    start = parse_date(settings.get("history_start", "2017-01-01"))
+    today = datetime.now(ZoneInfo(EXCHANGE_TZ)).date()
+    end = parse_date(args.to) if args.to else today - timedelta(days=1)
+    if end >= today:
+        raise ValueError("choose a completed date before today in New York")
+    s = ingest_intraday(make_client(inst), open_storage(inst), Cache(inst), tickers, start, end)
+    print(f"Five-minute bars: {len(tickers)} tickers up to {end}, {s['downloaded_files']} raw files downloaded.")
+    return 0
+
+
 def cmd_ingest_market(args) -> int:
     inst = resolve_instance(args.instance)
     storage = open_storage(inst)
@@ -314,7 +346,9 @@ def cmd_ingest_market(args) -> int:
 
 def cmd_build_curated(args) -> int:
     inst = resolve_instance(args.instance)
-    report = build_curated(open_storage(inst), full=args.full, funds_source=funds_source(inst))
+    extended = _intraday_settings(inst).get("extended_hours", False)
+    report = build_curated(open_storage(inst), full=args.full, funds_source=funds_source(inst),
+                           extended_hours=extended)
     idx = load_index(open_storage(inst))
     print(f"Curated zone built: {len(idx['files'])} files in the index. Rebuilt: {report}")
     return 0
@@ -350,8 +384,12 @@ def cmd_check_data(args) -> int:
     idx = load_index(storage, root)
     dn = args.store != "curated"
     q = inst.data_settings.get("quality") or {}
-    r = run_checks(read_dataset(storage, "bars_daily", root, idx, dn), read_dataset(storage, "splits", root, idx, dn),
+    daily = read_dataset(storage, "bars_daily", root, idx, dn)
+    r = run_checks(daily, read_dataset(storage, "splits", root, idx, dn),
                    read_dataset(storage, "dividends", root, idx, dn), float(q.get("jump_threshold", 0.25)))
+    if not dn:
+        check_intraday(r, storage, idx, daily, float(q.get("intraday_price_tolerance", 0.01)),
+                       float(q.get("intraday_volume_tolerance", 0.01)))
     path = write_report(r, inst.reports_dir, args.store, int(q.get("max_listed_items", 25)))
     print(f"Report: {path}")
     for k, items in r.findings.items():

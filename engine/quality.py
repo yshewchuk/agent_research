@@ -2,10 +2,16 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from pathlib import Path
 
 import pandas as pd
+
+from .curated import empty_frame, read_parquet_bytes
+from .sessions import BAR, regular_mask, schedule
+from .storage import Storage
 
 HARD = ("duplicate_rows", "non_positive_prices")
 
@@ -89,6 +95,78 @@ def run_checks(bars: pd.DataFrame, splits: pd.DataFrame, dividends: pd.DataFrame
     return r
 
 
+def _differences(actual, daily, price_tolerance, volume_tolerance) -> list[str]:
+    differences = []
+    for name in ("open", "high", "low", "close", "volume"):
+        a, b = getattr(actual, name), getattr(daily, name)
+        limit = abs(b) * volume_tolerance if name == "volume" else price_tolerance
+        if not math.isclose(a, b, rel_tol=0, abs_tol=limit + 1e-10):
+            differences.append(f"{name} {a:g} vs {b:g}")
+    return differences
+
+
+def _check_month(r: Report, bars: pd.DataFrame, info: dict, daily: dict,
+                 price_tolerance: float, volume_tolerance: float) -> None:
+    # Recheck the clock independently of the stored flag. Report extended bars
+    # even when they were left out of the Parquet file at build time.
+    outside = r.findings["intraday_outside_session"]
+    for ticker, excluded in info["excluded"].items():
+        outside.append(f"{ticker}: {excluded['count']} excluded, first {excluded['first']}")
+    valid = (regular_mask(bars.bar_start) & (bars.bar_end == bars.bar_start + BAR)
+             & (bars.bar_start.dt.date == bars.date)) if len(bars) else bars.regular_session
+    for ticker, group in bars[~valid].groupby("ticker"):
+        outside.append(f"{ticker}: {len(group)} retained, first {group.bar_start.min().isoformat()}")
+
+    regular = bars[valid].sort_values("bar_start")
+    groups = regular.groupby(["ticker", "date"])
+    # Daily volume can include extended trading. Sum all retained volume, but
+    # never use extended prices for the regular day's open, high, low or close.
+    totals = groups.agg(open=("open", "first"), high=("high", "max"), low=("low", "min"), close=("close", "last"))
+    totals["volume"] = bars.groupby(["ticker", "date"])["volume"].sum(min_count=1)
+    for row in totals.itertuples():
+        if row.Index in daily:
+            changes = _differences(row, daily[row.Index], price_tolerance, volume_tolerance)
+            if changes:
+                ticker, day = row.Index
+                r.findings["intraday_daily_mismatch"].append(f"{ticker} {day}: " + ", ".join(changes))
+
+    minutes = regular.bar_start.dt.hour * 60 + regular.bar_start.dt.minute
+    observed = minutes.groupby([regular.ticker, regular.date]).agg(set).to_dict()
+    for ticker, ranges in info["coverage"].items():
+        for first, last in ranges:
+            day, stop = date.fromisoformat(first), date.fromisoformat(last)
+            while day <= stop:
+                hours = schedule(day.year).get(day)
+                if hours:
+                    expected = range(*hours, 5)
+                    have = observed.get((ticker, day), set())
+                    if len(have) < len(expected):
+                        missing = [m for m in expected if m not in have]
+                        times = ", ".join(f"{m // 60:02d}:{m % 60:02d}" for m in missing[:5])
+                        r.findings["intraday_short_sessions"].append(
+                            f"{ticker} {day}: {len(have)} of {len(expected)} regular bars")
+                        r.findings["intraday_gaps"].append(f"{ticker} {day}: {len(missing)} missing, first {times}")
+                day += timedelta(days=1)
+
+
+def check_intraday(r: Report, storage: Storage, index: dict, daily: pd.DataFrame,
+                   price_tolerance: float = 0.01, volume_tolerance: float = 0.01) -> None:
+    """Check one built month at a time. Missing bars can be genuine, so these are warnings."""
+    if not index.get("intraday"):
+        return
+    if any(not math.isfinite(v) or v < 0 for v in (price_tolerance, volume_tolerance)):
+        raise ValueError("intraday tolerances must be finite and non-negative")
+    for name in INTRADAY_TITLES:
+        r.add(name, [])
+    r.summary["bars_5m"] = 0
+    reference = {(row.ticker, row.date): row for row in daily.itertuples()}
+    files = {e["partition"]: e["key"] for e in index["files"] if e["dataset"] == "bars_5m"}
+    for part, info in sorted(index["intraday"].items()):
+        bars = read_parquet_bytes(storage.get(files[part])) if part in files else empty_frame("bars_5m")
+        r.summary["bars_5m"] += len(bars)
+        _check_month(r, bars, info, reference, price_tolerance, volume_tolerance)
+
+
 TITLES = {
     "duplicate_rows": "Duplicate rows (hard error)",
     "non_positive_prices": "Non-positive prices (hard error)",
@@ -99,14 +177,26 @@ TITLES = {
     "dividend_date_without_bar": "Dividend ex-dates with no bar (to explain)",
 }
 
+INTRADAY_TITLES = {
+    "intraday_short_sessions": "Sessions with too few regular bars",
+    "intraday_outside_session": "Bars outside the regular session",
+    "intraday_gaps": "Missing five-minute windows by fund (New York time)",
+    "intraday_daily_mismatch": "Differences from daily bars (regular prices and all retained volume vs daily)",
+}
+
 
 def write_report(report: Report, reports_dir: Path, label: str, max_items: int = 25) -> Path:
     reports_dir.mkdir(exist_ok=True)
     lines = [f"# Data quality report: {label}", "", f"Hard errors: {report.hard_errors}", "",
              "Rows: " + ", ".join(f"{k}={v}" for k, v in report.summary.items()), ""]
-    for k, title in TITLES.items():
+    for k, title in (TITLES | INTRADAY_TITLES).items():
+        if k in INTRADAY_TITLES and k not in report.findings:
+            continue
+        if k == "intraday_short_sessions":
+            lines += ["## Five-minute bars", ""]
         items = report.findings.get(k, [])
-        lines.append(f"## {title}: {len(items)}")
+        level = "###" if k in INTRADAY_TITLES else "##"
+        lines.append(f"{level} {title}: {len(items)}")
         lines += [f"- {i}" for i in items[:max_items]]
         if len(items) > max_items:
             lines.append(f"- ... and {len(items) - max_items} more (see the JSON report)")

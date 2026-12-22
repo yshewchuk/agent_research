@@ -4,7 +4,7 @@ Layout (relative to the lake folder):
     curated/<dataset>/<partition>/part.parquet
     curated/index.json
 
-Partition grain: bars_daily, splits and dividends by year; market_daily by month.
+Partition grain: bars_daily, splits and dividends by year; market_daily and bars_5m by month.
 Builds are deterministic: no timestamps, fixed row order, fixed Parquet settings.
 """
 from __future__ import annotations
@@ -13,6 +13,7 @@ import gzip
 import io
 import json
 from datetime import date
+from importlib.metadata import version
 from typing import Callable
 
 import pandas as pd
@@ -21,7 +22,9 @@ import pyarrow.parquet as pq
 
 from .ingest import yahoo
 from .ingest.funds import MANIFEST_KEY as FUNDS_MANIFEST
+from .ingest.intraday import MANIFEST_KEY as INTRADAY_MANIFEST
 from .ingest.market_days import MANIFEST_KEY as MARKET_MANIFEST
+from .sessions import BAR, EXCHANGE_TZ, regular_mask, trade_dates
 from .storage import Storage
 from .util import pretty_json, sha256_hex
 
@@ -39,6 +42,10 @@ def schema_for(dataset: str, day_numbers: bool = False) -> pa.Schema:
             ("close", pa.float64()), ("volume", pa.float64()), ("vwap", pa.float64()), ("trades", pa.int64())]
     if dataset in ("bars_daily", "market_daily"):
         return pa.schema([("ticker", pa.string())] + bars)
+    if dataset == "bars_5m":
+        instant = pa.timestamp("ms", tz=EXCHANGE_TZ)
+        return pa.schema([("ticker", pa.string()), *bars[:2], ("bar_start", instant), ("bar_end", instant),
+                          ("regular_session", pa.bool_()), *bars[2:]])
     if dataset == "splits":
         return pa.schema([("ticker", pa.string()), ("known_date", d), ("split_from", pa.float64()),
                           ("split_to", pa.float64())])
@@ -50,6 +57,7 @@ def schema_for(dataset: str, day_numbers: bool = False) -> pa.Schema:
 
 SORT_KEYS = {
     "bars_daily": ["ticker", "date"],
+    "bars_5m": ["ticker", "date", "bar_start"],
     "market_daily": ["ticker", "date"],
     "splits": ["ticker", "known_date", "split_from", "split_to"],
     "dividends": ["ticker", "known_date", "cash_amount"],
@@ -182,13 +190,20 @@ def _ms_to_date(series: pd.Series) -> list[date]:
 
 
 def bars_frame(rows: list[dict], ticker_field: str | None, ticker: str | None = None,
-               fixed_date: date | None = None) -> pd.DataFrame:
+               fixed_date: date | None = None, *, intraday: bool = False) -> pd.DataFrame:
     if not rows:
-        return empty_frame("bars_daily")
+        return empty_frame("bars_5m" if intraday else "bars_daily")
     raw = pd.DataFrame(rows)
     out = pd.DataFrame(index=raw.index)
     out["ticker"] = raw[ticker_field] if ticker_field else ticker
-    out["date"] = [fixed_date] * len(raw) if fixed_date else _ms_to_date(raw["t"])
+    if intraday:
+        starts = pd.to_datetime(raw["t"], unit="ms", utc=True).dt.tz_convert(EXCHANGE_TZ)
+        out["date"] = trade_dates(starts)
+        out["bar_start"] = starts
+        out["bar_end"] = starts + BAR
+        out["regular_session"] = regular_mask(starts)
+    else:
+        out["date"] = [fixed_date] * len(raw) if fixed_date else _ms_to_date(raw["t"])
     out["known_date"] = out["date"]
     for name, src in BAR_FIELDS:
         col = raw[src] if src in raw else pd.Series([None] * len(raw))
@@ -206,13 +221,72 @@ def _fingerprint(parts: list[str]) -> str:
     return sha256_hex("\n".join(sorted(parts)).encode())
 
 
+def _intraday_month(storage: Storage, month: str, items, extended_hours: bool) -> tuple[pd.DataFrame, dict]:
+    rows = []
+    coverage = {}
+    for ticker, entry in items:
+        if entry["from"][:7] == month:
+            coverage.setdefault(ticker, []).append([entry["from"], entry["to"]])
+        for page in _load_raw(storage, entry["key"])["pages"]:
+            rows.extend(dict(row, T=ticker) for row in page.get("results") or [])
+    df = bars_frame(rows, "T", intraday=True)
+    if len(df):
+        df = df[month_partition(df) == f"month={month}"].drop_duplicates()
+    if df.duplicated(SORT_KEYS["bars_5m"]).any():
+        raise ValueError("conflicting five-minute bars for the same ticker and start")
+    # Keep the requested dates even for a completely empty month. A missing
+    # session and one nobody requested are different in the quality report.
+    info = {"coverage": coverage, "excluded": {}}
+    if not extended_hours:
+        outside = df[~df["regular_session"]]
+        for ticker, group in outside.groupby("ticker"):
+            info["excluded"][ticker] = {"count": len(group), "first": group["bar_start"].min().isoformat()}
+        df = df[df["regular_session"]]
+    return df, info
+
+
+def _build_intraday(storage: Storage, index: dict, root: str, full: bool, extended_hours: bool) -> int:
+    by_month = {}
+    if storage.exists(INTRADAY_MANIFEST):
+        slots = json.loads(storage.get(INTRADAY_MANIFEST))["bars_5m"]
+        for ticker, slot in sorted(slots.items()):
+            for entry in slot["files"]:
+                for month in entry.get("months", [entry["from"][:7]]):
+                    by_month.setdefault(month, []).append((ticker, entry))
+
+    old = index.pop("intraday", {})
+    have = {e["partition"]: e for e in index["files"] if e["dataset"] == "bars_5m"}
+    index["files"] = [e for e in index["files"] if e["dataset"] != "bars_5m"]
+    built = 0
+    for month, items in sorted(by_month.items()):
+        part = f"month={month}"
+        inputs = [f"{f['key']}:{f['sha256']}" for _, f in items]
+        inputs.extend([f"extended_hours={extended_hours}", f"XNYS={version('exchange-calendars')}"])
+        fp = _fingerprint(inputs)
+        previous = have.pop(part, None)
+        info = old.get(part, {})
+        if full or info.get("inputs_sha256") != fp:
+            df, info = _intraday_month(storage, month, items, extended_hours)
+            info["inputs_sha256"] = fp
+            sub_index = {"files": [previous] if previous else []}
+            write_dataset(storage, sub_index, root, "bars_5m", df, month_partition, fp)
+            index["files"].extend(sub_index["files"])
+            built += 1
+        elif previous:
+            index["files"].append(previous)
+        index.setdefault("intraday", {})[part] = info
+    for stale in have.values():
+        storage.delete(stale["key"])
+    return built
+
+
 def build_curated(storage: Storage, full: bool = False, root: str = CURATED_ROOT,
-                  funds_source: str = "massive") -> dict:
+                  funds_source: str = "massive", *, extended_hours: bool = False) -> dict:
     """Build every curated dataset from the raw zone. Datasets and months whose raw inputs
     are unchanged since the last build are left as they are, unless full=True.
 
     funds_source: where the fund datasets (bars_daily, splits, dividends) come from, "massive"
-    or "yahoo" (`funds_source` in config/data.yaml). Whole-market days always come from Massive."""
+    or "yahoo" (`funds_source` in config/data.yaml). Whole-market days and five-minute bars always come from Massive."""
     index = load_index(storage, root)
     if index.get("build_version") != BUILD_VERSION and index["files"]:
         full = True  # the transformation changed since these files were written
@@ -266,6 +340,9 @@ def build_curated(storage: Storage, full: bool = False, root: str = CURATED_ROOT
     index["files"] = kept + new_entries
     report["market_daily"] = built_months
 
+    built = _build_intraday(storage, index, root, full, extended_hours)
+    if index.get("intraday"):
+        report["bars_5m"] = built
     save_index(storage, index, root)
     return report
 

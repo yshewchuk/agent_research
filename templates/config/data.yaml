@@ -6,6 +6,9 @@
 funds_source: massive
 history_start: "2016-12-22"   # first fund bar to download; may be earlier with funds_source: yahoo, e.g. "1993-01-01"
 market_days_start: "2016-12-22"  # first date the Massive plan returns: market-days start at the later of this and history_start
+intraday:
+  history_start: "2017-01-01" # first trade date for five-minute bars
+  extended_hours: false       # keep bars outside the regular session in curated data
 cap_date: "2024-12-31"        # development data ends here; later data is the holdout
 cache_limit_mb: 2048          # size limit for <instance>/cache
 massive:
@@ -15,5 +18,7 @@ yahoo:
   base_url: "https://query2.finance.yahoo.com"
   min_seconds_between_requests: 1.0   # one request per fund, one at a time; at least 0.5
 quality:
+  intraday_price_tolerance: 0.01    # absolute difference from each daily price
+  intraday_volume_tolerance: 0.01   # as a fraction of daily volume
   jump_threshold: 0.25        # flag day-to-day close changes beyond this fraction with no split
   max_listed_items: 25        # items shown per check in the report
