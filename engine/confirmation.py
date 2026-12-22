@@ -100,8 +100,8 @@ def measured_after(card: Mapping, cap, no_later) -> bool:
     return last is not None and not no_later(last, cap)
 
 
-def usable(card: Mapping, settings: Mapping) -> bool:
-    found = required(card, settings)
+def usable(card: Mapping, settings: Mapping, *, after_cap: bool = False) -> bool:
+    found = required(card, settings, after_cap=after_cap)
     return found is None or found["status"] == CONFIRMED
 
 
@@ -115,11 +115,12 @@ def refusal(signal_id: str, found: Mapping) -> str:
 
 
 def chance_summary(cards: Iterable[Mapping]) -> dict:
-    """For the owner: of the signals measured on held-back bars, how many are registered, how
-    many confirmed, and how many confirmations chance alone would give if none had anything
-    behind it."""
+    """For the owner: how many signals were measured on held-back bars, how many of those are
+    confirmed, and how many confirmations chance alone would give if none had anything behind
+    it; and how many were registered in a run that held bars back but have no usable
+    measurement there (unconfirmed, measurement unavailable), counted apart from the measured."""
     statuses = [c for c in (confirmation(card) for card in cards) if c is not None]
-    registered = len(statuses)
-    confirmed = sum(1 for c in statuses if c["status"] == CONFIRMED)
-    return {"registered": registered, "confirmed": confirmed, "expected_by_chance": CHANCE_SHARE * registered,
-            "chance_share": CHANCE_SHARE}
+    measured = [c for c in statuses if c["reason"] != UNAVAILABLE]
+    confirmed = sum(1 for c in measured if c["status"] == CONFIRMED)
+    return {"measured": len(measured), "confirmed": confirmed, "unavailable": len(statuses) - len(measured),
+            "expected_by_chance": CHANCE_SHARE * len(measured), "chance_share": CHANCE_SHARE}

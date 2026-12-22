@@ -56,7 +56,7 @@ from .ingest.market_days import MANIFEST_KEY as MARKET_DAYS_KEY
 from .ledger import Ledger, LedgerError
 from .lookahead import same_values
 from .runner import JobData, Runner, runner_for
-from .runs import matches_calendar, measured_with, research_settings, store_cap
+from .runs import matches_calendar, measured_with, store_cap
 from .sim.declared import DeclarationError, read_declarations
 from .sim.decisions import close_source
 from .sim.funds import OUTSIDE_FUNDS, allowed_funds, inverse_in_store
@@ -452,7 +452,12 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
         refuse(earlier, checksum)
     if review is not None and (review["strategy_id"] != strategy_id or review["checksum"] != checksum):
         raise EvaluationError("the review does not cover this frozen strategy")
-    research = research_settings(inst)
+    # One reading of the research settings, and one of the evaluation settings, both for what is
+    # enforced and for the record of what the evaluation was measured with.
+    frozen = measured_with(inst)
+    research = frozen["settings"]
+    settings, last_setting, raw, allowed = _config(inst)
+    frozen["config_sha256"]["evaluation"] = hashlib.sha256(raw).hexdigest()
     unconfirmed = unconfirmed_signals(ledger, spec, research)
     if unconfirmed:
         record = {
@@ -461,6 +466,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
             "verdict": "rejected", "failure_category": confirmation.UNCONFIRMED_SIGNAL,
             "failure": {"gate": "signal_confirmation", "checks": ["confirmed"]}, "unconfirmed": unconfirmed,
             "holdout_requested": False, "holdout_released": False, "release": None, "report": {"gates": []},
+            "measured_with": frozen,
         }
         if review is not None:
             record.update(review=review, run=review["run"])
@@ -478,7 +484,6 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
             }, None)
         if review["finding"] != "clean":
             raise EvaluationError("a clean review is required before the gates can run")
-    settings, last_setting, raw, allowed = _config(inst)
     if review is not None:
         release = release and allowed
     store, seen_through = spec["store"], spec["seen_through"]
@@ -487,8 +492,6 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     storage = storage or open_storage(inst)
     runner = runner or runner_for(inst)
     sim = simulator_settings(inst)
-    frozen = measured_with(inst)
-    frozen["config_sha256"]["evaluation"] = hashlib.sha256(raw).hexdigest()
     frozen["simulator"] = sim
     codes = signal_codes(ledger, spec)
     trials = trials_behind(ledger, spec)
