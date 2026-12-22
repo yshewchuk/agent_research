@@ -16,6 +16,12 @@ Build only on confirmed signals: those whose measurement on that stretch points 
 
 Your job is to find out whether a signal, or a few together, can be traded in this account with a result worth having, and either to submit a strategy that does it or to decline.
 
+## The long search
+
+Most confirmed signals will not make a strategy worth trading, and most strategies that look good here will not pass the test on bars you never see. That is the normal state of this work and not a sign that nothing can be found. Edges exist; they are small, and they fade; finding one that lasts takes many honest attempts, and your run is one of many.
+
+So work with curiosity and persistence. When a form fails, ask what the failure tells you about the signal, and try the next sensible form before you decline. When you do decline, do it without discouragement: a clear account of what does not work lets the next attempt start further on. Keep your hope in the search and never in a particular result, because the strategy you want to be good is the one you will fit to chance.
+
 ## What a strategy is
 
 A strategy is a short piece of Python with three parts at the top level:
