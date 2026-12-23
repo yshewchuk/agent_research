@@ -346,7 +346,9 @@ def _spell_lengths(mask: np.ndarray) -> tuple[list[int], list[int]]:
 
 def random_spell_masks(mask: np.ndarray, draws: int = RANDOM_FILTER_DRAWS, seed: int = BOOTSTRAP_SEED) -> np.ndarray | None:
     """Generate `draws` random binary masks with the exact same count of True days and the
-    exact same multiset of True-spell and False-spell lengths as `mask`."""
+    exact same multiset of True-spell and False-spell lengths as `mask`, except when `mask`
+    has a single True spell or a single False spell. In that case the single spell keeps its
+    length and is placed uniformly at any start, so the complementary spell lengths may change."""
     mask = np.asarray(mask, dtype=bool)
     n = len(mask)
     n_true = int(mask.sum())
@@ -547,8 +549,13 @@ def question_naive_capture(effect: QEffect, market: MarketData, hidden: dict[str
                 return 0.0
             cov = sum(s in effect.group_funds for s in syms) / float(len(effect.group_funds))
             return min(1.0, (ms / mid) ** 2) * cov
+        # Single-fund outcome: 20-bar trailing volatility of that fund (defaulting to effect.target
+        # when outcome is None). Pair outcome (forward_relative_return): difference of the two
+        # funds' 20-bar trailing volatilities (symbol minus symbol_b), matching the group branch.
         spec = OutcomeSpec(**outcome) if outcome else OutcomeSpec("forward_return", effect.target, 1)
-        x = naive(effect, market)
+        x = trailing_volatility(market.column(spec.symbol, "close"), 20)
+        if spec.kind == "forward_relative_return" and spec.symbol_b:
+            x = x - trailing_volatility(market.column(spec.symbol_b, "close"), 20)
         y = outcome_values(market, spec)
         usable = np.isfinite(x) & np.isfinite(y)
         measured = spearman(x[usable], y[usable]) or 0.0

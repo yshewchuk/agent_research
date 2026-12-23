@@ -34,7 +34,7 @@ from engine.agents.question_market import (
     plain_signal,
     question_market,
 )
-from engine.agents.question_scorecard import add_question_scores, market_effects, summarize_questions
+from engine.agents.question_scorecard import add_question_scores, format_questions, market_effects, summarize_questions
 from engine.agents.question_scoring import (
     ASKED_KEYS,
     FULL,
@@ -45,6 +45,7 @@ from engine.agents.question_scoring import (
     is_silent_on_some_days,
     is_state_dependent,
     payoff_difference,
+    question_naive_capture,
     random_filter_test,
     random_spell_masks,
 )
@@ -250,6 +251,35 @@ def test_group_market_scoring_and_traps(tmp_path):
     # Single fund & pair on group_faint cover 1/6 and 2/6 respectively; combining all 6 reaches 1.0.
     eg = by_kind["group_faint"]
     feats = observable(eg, data)
+    # Single-fund signal on a non-first member uses that member's own 20-bar trailing vol as naive baseline.
+    f3 = eg.group_funds[3]
+    oc3 = {"kind": "forward_return", "symbol": f3, "horizon": 1}
+    x3 = feats[f3]
+    y3 = outcome_values(data, OutcomeSpec(**oc3))
+    ok3 = np.isfinite(x3) & np.isfinite(y3)
+    m3 = judge(x3, {"outcome": oc3, "measurements": {"rank_correlation": spearman(x3[ok3], y3[ok3])}},
+               answers, refs, market=data)["matches"]
+    assert m3 and m3["group"] == "planted" and m3["capture"] == pytest.approx(1.0 / 6.0, abs=0.03) and m3["beats_naive"]
+    days = g.hidden.get("days", g.days)
+    at = np.searchsorted(days, data.keys)
+    aligned = {k: np.asarray(v, dtype=np.float64)[at] for k, v in g.hidden.items() if k != "days"}
+    from engine.agents.scoring import capture as _capture
+    v3 = trailing_volatility(data.column(f3, "close"), 20)
+    ok_v3 = np.isfinite(v3) & np.isfinite(y3)
+    expected_n3 = _capture(v3[:len(data) - 2], aligned[f"{eg.id}:{f3}"][:len(data) - 2],
+                           spearman(v3[ok_v3], y3[ok_v3]) or 0.0) / 6.0
+    assert question_naive_capture(eg, data, aligned, oc3) == pytest.approx(expected_n3, abs=1e-12)
+    # Pair outcome uses difference of the two funds' 20-bar trailing volatilities as naive baseline.
+    f2, f4 = eg.group_funds[2], eg.group_funds[4]
+    oc24 = {"kind": "forward_relative_return", "symbol": f2, "symbol_b": f4, "horizon": 1}
+    v24 = trailing_volatility(data.column(f2, "close"), 20) - trailing_volatility(data.column(f4, "close"), 20)
+    y24 = outcome_values(data, OutcomeSpec(**oc24))
+    ok_v24 = np.isfinite(v24) & np.isfinite(y24)
+    sh24 = aligned[f"{eg.id}:{f2}"] - aligned[f"{eg.id}:{f4}"]
+    expected_n24 = _capture(v24[:len(data) - 2], sh24[:len(data) - 2],
+                            spearman(v24[ok_v24], y24[ok_v24]) or 0.0) * (2.0 / 6.0)
+    assert question_naive_capture(eg, data, aligned, oc24) == pytest.approx(expected_n24, abs=1e-12)
+
     pair_oc = {"kind": "forward_relative_return", "symbol": eg.group_funds[0], "symbol_b": eg.group_funds[1], "horizon": 1}
     xp = feats[eg.group_funds[0]] - feats[eg.group_funds[1]]
     yp = outcome_values(data, OutcomeSpec(**pair_oc))
@@ -379,18 +409,82 @@ def test_random_spell_masks_preserves_exact_counts_and_spell_lengths():
         o, z = _spell_lengths(row)
         assert sorted(o) == sorted(ones_orig) and sorted(z) == sorted(zeros_orig)
 
-    # Single-spell mask (like single_spell trap)
+    # Single True-spell mask (like single_spell trap): keeps day count and single True-spell length.
     single = np.zeros(400, dtype=bool)
     single[80:160] = True
     drawn_s = random_spell_masks(single, draws=50, seed=12)
     assert drawn_s is not None
     for row in drawn_s:
+        assert int(row.sum()) == 80
         o, _ = _spell_lengths(row)
         assert o == [80]
+
+    # Single False-spell mask: keeps day count and single False-spell length (complementary spells may split).
+    single_f = np.ones(400, dtype=bool)
+    single_f[120:170] = False
+    drawn_sf = random_spell_masks(single_f, draws=50, seed=13)
+    assert drawn_sf is not None
+    for row in drawn_sf:
+        assert int(row.sum()) == 350
+        _, z = _spell_lengths(row)
+        assert z == [50]
 
     # Constant mask returns None
     assert random_spell_masks(np.ones(100, dtype=bool)) is None
     assert random_spell_masks(np.zeros(100, dtype=bool)) is None
+
+
+def test_uninspected_and_unstarted_runs_excluded_from_asked_averages():
+    planted = [dict(id="r", effect="risk_state", level="easy", naive_capture=0.0)]
+    traps = [dict(id="t1", effect="vol_disguise")]
+
+    def _base_row(label, ended, scored, asked_info=None):
+        row = dict(label=label, ended=ended, scored=scored, signals=[], confirmed={},
+                   registered=0, built_in=0, absent=0, absent_confirmed=0, unscored=0,
+                   nothing_found=0, trials=1, turns=1, cost_usd=0.0)
+        if asked_info is not None:
+            row["asked_info"] = asked_info
+        return row
+
+    asked_state = {**dict.fromkeys(ASKED_KEYS, False), "depends_on_state": True}
+    asked_none = dict.fromkeys(ASKED_KEYS, False)
+    asked_failed = dict.fromkeys(ASKED_KEYS)
+
+    r_yes = _base_row("1", "finished", True, {"tested_signals": 2, "asked": asked_state, "counts": {}})
+    r_unstarted = _base_row("2", "not_started", False)
+    r_failed = _base_row("3", "finished", False, {"tested_signals": 0, "asked": asked_failed, "counts": {}})
+    r_quiet = _base_row("4", "finished", True, {"tested_signals": 0, "asked": asked_none, "counts": {}})
+
+    cell_a = dict(runs=[r_yes, r_unstarted, r_failed], started=2, finished=2, scored=1)
+    cell_b = dict(runs=[r_quiet], started=1, finished=1, scored=1)
+    add_question_scores(cell_a, planted, traps)
+    add_question_scores(cell_b, planted, traps)
+
+    assert r_yes["asked"]["depends_on_state"] == 1
+    assert r_unstarted["asked"] == dict.fromkeys(ASKED_KEYS)
+    assert r_failed["asked"] == dict.fromkeys(ASKED_KEYS)
+    assert r_quiet["asked"] == dict.fromkeys(ASKED_KEYS, 0)
+
+    card = {
+        "bench": dict(suite="questions", reserved=False, runs=3, markets=1, sessions=6,
+                      finished="2026-01-01T00:00:00Z", seed=0, engine_commit="abc"),
+        "setups": [dict(name="a", **{"from": "t"}, model="m", assignment="f"),
+                   dict(name="b", **{"from": "t"}, model="m", assignment="f")],
+        "differ_in": [],
+        "markets": {"planted": dict(market_kind="core", planted=planted, traps=traps)},
+        "cells": {"a": {"planted": cell_a}, "b": {"planted": cell_b}},
+        "evaluator": None,
+        "missing": [],
+    }
+    summary = summarize_questions(card)
+    # Unstarted and failed runs are None, so only r_yes counts in setup a -> 1.0 (not 1/3).
+    assert summary["totals"]["core"]["a"]["sections"]["did_it_ask"]["asked:depends_on_state"] == pytest.approx(1.0)
+    assert summary["totals"]["core"]["b"]["sections"]["did_it_ask"]["asked:depends_on_state"] == pytest.approx(0.0)
+    text = format_questions(summary)
+    assert "run 1, finished" in text and "asked: depends_on_state" in text
+    assert "run 2, not_started" in text and "asked: not inspected" in text
+    assert "run 3, finished" in text and text.count("asked: not inspected") == 2
+    assert "run 4, finished" in text and "asked: none" in text
 
 
 def test_do_nothing_and_trap_faller_both_score_zero_selectivity():

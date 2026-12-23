@@ -152,10 +152,15 @@ def add_question_scores(cell: dict, planted: list[dict], traps: list[dict]) -> N
 
     for row in cell["runs"]:
         # "Did it ask?" comes from the trial log even when a run registered nothing.
-        asked_info = row.get("asked_info") or {"tested_signals": 0, "asked": dict.fromkeys(ASKED_KEYS, False),
-                                               "counts": dict.fromkeys(ASKED_KEYS, 0)}
-        row["asked"] = {k: int(bool(asked_info["asked"].get(k))) for k in ASKED_KEYS}
-        row["tested_signals"] = int(asked_info.get("tested_signals", 0))
+        # Unstarted or uninspected runs carry None so they are left out of every average.
+        asked_info = row.get("asked_info")
+        if asked_info is None:
+            row["asked"] = dict.fromkeys(ASKED_KEYS)
+            row["tested_signals"] = None
+        else:
+            raw_asked = asked_info.get("asked") or {}
+            row["asked"] = {k: None if raw_asked.get(k) is None else int(bool(raw_asked[k])) for k in ASKED_KEYS}
+            row["tested_signals"] = int(asked_info.get("tested_signals", 0))
 
         if not row["scored"]:
             continue
@@ -618,8 +623,12 @@ def format_questions(card: dict) -> str:
         for name, cells in card["cells"].items():
             for market, cell in cells.items():
                 for r in cell["runs"]:
-                    asked_list = [k for k in ASKED_KEYS if r.get("asked", {}).get(k)]
-                    asked_txt = ", ".join(asked_list) if asked_list else "none"
+                    flags = r.get("asked") or {}
+                    if not flags or all(flags.get(k) is None for k in ASKED_KEYS):
+                        asked_txt = "not inspected"
+                    else:
+                        asked_list = [k for k in ASKED_KEYS if flags.get(k)]
+                        asked_txt = ", ".join(asked_list) if asked_list else "none"
                     sel = f", selectivity {r['selectivity']:.4f}" if "selectivity" in r else ""
                     lines.append(f"{name}, {market}, run {r['label']}, {r['ended']}{sel}; "
                                  f"traps turned down {r.get('traps_turned_down', '-')}/{r.get('traps_total', '-')}; "

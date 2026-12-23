@@ -528,7 +528,7 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
             problem = f"the signals could not be recomputed: {e}"[:300]
             if answers.questions and "asked_info" not in card:
                 from .question_scoring import ASKED_KEYS
-                card["asked_info"] = {"tested_signals": 0, "asked": dict.fromkeys(ASKED_KEYS, False),
+                card["asked_info"] = {"tested_signals": 0, "asked": dict.fromkeys(ASKED_KEYS),
                                       "counts": dict.fromkeys(ASKED_KEYS, 0)}
     elif answers.questions:
         from .question_scoring import ASKED_KEYS

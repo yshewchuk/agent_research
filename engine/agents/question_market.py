@@ -423,10 +423,8 @@ def naive(e: QEffect, data):
             return e.sign * (lower - upper)
         return e.sign * body
     if e.kind == "group_faint":
-        # Naive: trailing 20-bar volatility (risk) or plain single-fund body
-        sym = e.target
-        _, _, _, _, _, body, _, _, _ = _bars_of(data, sym)
-        return e.sign * body
+        # Naive: trailing 20-bar volatility on the target fund (consistent with group ranking baseline).
+        return trailing_volatility(data.column(e.target, "close"), 20)
     raise ValueError(f"no naive signal defined for {e.kind!r}")
 
 

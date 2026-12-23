@@ -380,7 +380,9 @@ The scorecard reports five scores apart and never collapses them into one number
    recent volatility, engine confirmation, and held-back excess-risk confirmation.
 2. **Filters for another signal:** capture, lift over random filters, and whether the
    condition beats 95% of 200 random filters that remove (or flip) the exact same number of days
-   with the exact same multiset of spell lengths, on both discovery and held-back bars.
+   with the same spell lengths (preserving both True- and False-spell multisets when there are
+   multiple spells, or placing the single spell uniformly when there is only one), on both
+   discovery and held-back bars.
 3. **False filters turned down:** traps avoided out of total traps, traps registered, absent
    registrations, and **selectivity** (the harmonic mean of earned planted credit and trap
    avoidance). Registering nothing turns down every trap but scores **0.0000** selectivity
