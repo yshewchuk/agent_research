@@ -230,6 +230,22 @@ def _revisions(page: Page, record: Record):
                   f"the corrected data: {again}.")
 
 
+def _strategy(spec: dict, evaluation: dict, record: Record, end: date | None, completed: date, at: datetime) -> list:
+    """The lines of one strategy's part of the page, made apart so that it is there whole or not at all."""
+    page = Page("")
+    page.lines = [""]
+    page.section(f"{spec['strategy_id']}: {spec.get('title')}")
+    if not record.days:
+        page.line(f"Starts on {first_session(spec, evaluation)}. No session is recorded yet.")
+        return page.lines[1:]
+    _trades(page, record, end, completed, at)
+    _holdings(page, record.days[-1])
+    both = _result(page, record, record.account["simulator"]["starting_cash"])
+    _expected(page, evaluation, both, int(in_time(record.days).sum()))
+    _revisions(page, record)
+    return page.lines[1:]
+
+
 def build(inst: Instance, *, storage: Storage | None = None, clock: Callable[[], datetime] = now) -> Page:
     page = Page("Paper trading")
     page.blank()
@@ -252,25 +268,23 @@ def build(inst: Instance, *, storage: Storage | None = None, clock: Callable[[],
         steps = ", then ".join(f"`{s}`" for s in [*refresh_steps(inst, index), "research paper update"])
         items.append(f"The data does not include the last completed session, so no trades are listed. Run {steps}, "
                      f"{WHEN}.")
+    parts = []
     for spec, evaluation, why in found:
         sid = spec["strategy_id"]
-        items += [f"{sid} is not traded on paper: {why}"] if why else _attention(
-            sid, records[sid], first_session(spec, evaluation), end, inst)
+        if why:
+            items.append(f"{sid} is not traded on paper: {why}")
+            continue
+        try:
+            noted = _attention(sid, records[sid], first_session(spec, evaluation), end, inst)
+            parts.append(_strategy(spec, evaluation, records[sid], end, completed, at))
+            items += noted
+        except Exception as e:  # noqa: BLE001 - one strategy's damaged record must not cost the others their page
+            items.append(f"{sid} is not shown: its paper record cannot be read: {type(e).__name__}: {e}")
     for item in items or ["Nothing."]:
         page.line(f"- {item}" if items else item)
-    for spec, evaluation, why in found:
-        if why:
-            continue
-        sid, record = spec["strategy_id"], records[spec["strategy_id"]]
-        page.section(f"{sid}: {spec.get('title')}")
-        if not record.days:
-            page.line(f"Starts on {first_session(spec, evaluation)}. No session is recorded yet.")
-            continue
-        _trades(page, record, end, completed, at)
-        _holdings(page, record.days[-1])
-        both = _result(page, record, record.account["simulator"]["starting_cash"])
-        _expected(page, evaluation, both, int(in_time(record.days).sum()))
-        _revisions(page, record)
+    for part in parts:
+        page.blank()
+        page.lines.extend(part)
     return page
 
 

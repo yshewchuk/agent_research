@@ -108,12 +108,12 @@ def kept_out(ledger: Ledger, spec: dict) -> str | None:
     try:
         frozen, _ = checked_spec(ledger, spec["strategy_id"])
         signal_codes(ledger, frozen)
-    except (EvaluationError, OSError, ValueError) as e:
-        return f"{e}"
+    except Exception as e:  # noqa: BLE001 - whatever is wrong with one strategy must not stop the others
+        return f"{e}" or type(e).__name__
     try:
         changed = altered(ledger, spec["strategy_id"])
         read_record(ledger, spec["strategy_id"])
-    except (OSError, ValueError, TypeError, LookupError, AttributeError) as e:   # not text, not JSON, or not a record
+    except Exception as e:  # noqa: BLE001 - not text, not JSON, or not a record
         return f"its paper record cannot be read: {e}"
     if changed:
         return (f"its paper record was changed after it was written ({', '.join(changed[:3])}"

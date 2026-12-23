@@ -268,6 +268,31 @@ def test_a_record_that_cannot_be_read_stops_only_its_strategy(world, which, cont
     assert f"{broken} is not traded on paper: its paper record cannot be read" in text and f"## {fine}" in text
 
 
+@pytest.mark.parametrize("damage", ["day", "note", "signal"])
+def test_damage_inside_a_record_costs_only_its_strategy_the_page(world, damage):
+    """Every field is there, and one holds something the page or the ledger cannot use."""
+    world.signal()
+    broken, fine = world.strategy(SWITCH), world.strategy(HOLD)
+    world.evening(START)
+    folder = world.ledger.path / "paper" / broken
+    if damage == "signal":
+        card = world.ledger.path / "signals" / "sig-0001" / "card.json"
+        card.write_text(json.dumps({**json.loads(card.read_text()), "code_sha256": "bad"}))
+    elif damage == "day":
+        file = folder / "days" / f"{START}.json"
+        file.write_text(json.dumps({**json.loads(file.read_text()), "shares": None}))
+        world.ledger._git("add", "-A")
+        world.ledger._git("commit", "--amend", "-q", "--no-edit")           # as it was first recorded
+    else:
+        (folder / "notes").mkdir(exist_ok=True)
+        (folder / "notes" / "0001.json").write_text(json.dumps(
+            {"kind": "revision", "through": str(START), "changes": [], "equity": {}, "written": "2026-01-01"}))
+    text = world.page()
+    assert f"- {broken} is not " in text and f"## {broken}" not in text and f"## {fine}" in text
+    outcomes = {o.strategy_id: o for o in world.evening(days_from(2)[-1])}
+    assert not outcomes[fine].failed
+
+
 def test_a_file_that_exists_is_never_replaced(world):
     world.strategy(HOLD)
     world.evening(START)
