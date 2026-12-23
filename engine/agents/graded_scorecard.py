@@ -455,6 +455,25 @@ def _is_unfinished(doc: dict) -> str | None:
         return f"missing {len(missing)} part(s)"
     if isinstance(missing, int) and missing > 0:
         return f"missing {missing} part(s)"
+    totals = doc.get("totals")
+    if isinstance(totals, dict):
+        for group, setups in totals.items():
+            if not isinstance(setups, dict):
+                continue
+            for name, stats in setups.items():
+                if not isinstance(stats, dict):
+                    continue
+                planned, finished = stats.get("sessions"), stats.get("finished")
+                if isinstance(planned, int) and isinstance(finished, int) and finished < planned:
+                    return f"{name} on {group}: only {finished} of {planned} session(s) finished"
+    evaluator = doc.get("evaluator")
+    if isinstance(evaluator, dict) and isinstance(evaluator.get("setups"), dict):
+        for name, stats in evaluator["setups"].items():
+            if not isinstance(stats, dict):
+                continue
+            planned, finished = stats.get("sessions"), stats.get("finished")
+            if isinstance(planned, int) and isinstance(finished, int) and finished < planned:
+                return f"{name} on evaluator: only {finished} of {planned} session(s) finished"
     return None
 
 

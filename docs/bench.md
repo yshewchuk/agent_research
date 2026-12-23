@@ -582,34 +582,34 @@ Simulated finders seeing only visible discovery bars (25 markets × 2 sessions e
 | Simulated finder | Main score | Gross capture | Found (of 10) | False reg. | False conf. | Empty false reg. |
 |---|---:|---:|---:|---:|---:|---:|
 | `nothing` | 0.0000 | 0.0000 | 0.00 | 0.00 | 0.00 | 0.00 |
-| `weak_careful` | 0.1061 | 0.1074 | 1.80 | 0.22 | 0.02 | 0.12 |
-| `weak_careless` | 0.0396 | 0.1824 | 3.02 | 37.56 | 2.34 | 38.88 |
-| `today_careful` | 0.2930 | 0.3151 | 3.90 | 0.80 | 0.00 | 0.92 |
-| `today_careless` | 0.0527 | 0.3059 | 4.48 | 49.38 | 2.68 | 60.00 |
-| `better_careful` | 0.4043 | 0.4356 | 4.92 | 0.82 | 0.04 | 1.32 |
-| `better_careless` | 0.0588 | 0.3385 | 4.78 | 48.24 | 2.66 | 60.00 |
-| `strong_careful` | 0.4433 | 0.4802 | 5.24 | 0.90 | 0.08 | 1.16 |
+| `weak_careful` | 0.1198 | 0.1218 | 2.02 | 0.22 | 0.02 | 0.24 |
+| `weak_careless` | 0.0473 | 0.2244 | 3.74 | 37.96 | 2.02 | 42.16 |
+| `today_careful` | 0.2891 | 0.3047 | 3.78 | 0.66 | 0.04 | 0.76 |
+| `today_careless` | 0.0559 | 0.2667 | 4.04 | 38.62 | 2.10 | 45.08 |
+| `better_careful` | 0.4320 | 0.4622 | 5.18 | 0.76 | 0.06 | 0.80 |
+| `better_careless` | 0.0542 | 0.2595 | 4.04 | 38.44 | 1.92 | 44.72 |
+| `strong_careful` | 0.4467 | 0.4802 | 5.24 | 0.82 | 0.08 | 1.08 |
 
 Main score rises monotonically with careful skill while every careless finder (registering
 everything it tries) scores far below even `weak_careful`, despite higher raw gross capture at
 weak skill.
 
-Detection power from simulated sessions around `base` (mean 0.267, within-market SD ~0.095;
+Detection power from simulated sessions around `base` (mean 0.267, within-market SD ~0.092;
 two-sided 10% within-market dealing, 400 experiments per non-null case, 800 for identical):
 
 | True change vs baseline | True Δ | Called at 10 sessions | Wrong dir. (10) | At 14 | At 20 | At 30 | At 40 | Sessions for 80% |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| identical (0%) | 0.000 | 9.2% | — | 11.6% | 12.4% | 11.0% | 10.5% | — |
-| gain +20% (+21.8%) | +0.058 | 36.2% | 0.5% | 51.5% | 60.3% | 86.3% | 93.0% | 30 |
-| gain +35% (+34.8%) | +0.093 | 69.8% | 0.0% | 82.3% | 96.3% | 99.8% | 100.0% | 14 |
-| gain +50% (+50.6%) | +0.135 | 97.3% | 0.0% | 99.8% | 100.0% | 100.0% | 100.0% | 10 |
-| loss −20% (−18.2%) | −0.049 | 28.5% | 0.0% | 39.5% | 49.2% | 67.7% | 82.8% | 40 |
-| loss −35% (−36.9%) | −0.098 | 84.8% | 0.0% | 90.7% | 98.8% | 100.0% | 100.0% | 10 |
-| loss −50% (−51.1%) | −0.136 | 98.8% | 0.0% | 100.0% | 100.0% | 100.0% | 100.0% | 10 |
+| identical (0%) | 0.000 | 10.0% | — | 11.6% | 10.4% | 10.0% | 10.7% | — |
+| gain +20% (+22.6%) | +0.060 | 46.0% | 0.0% | 60.3% | 73.3% | 91.5% | 98.8% | 30 |
+| gain +35% (+40.4%) | +0.108 | 85.0% | 0.0% | 97.0% | 99.3% | 100.0% | 100.0% | 10 |
+| gain +50% (+52.9%) | +0.141 | 98.0% | 0.0% | 99.8% | 100.0% | 100.0% | 100.0% | 10 |
+| loss −20% (−18.6%) | −0.050 | 29.7% | 0.3% | 40.7% | 56.5% | 71.8% | 88.7% | 40 |
+| loss −35% (−37.6%) | −0.101 | 74.8% | 0.0% | 90.7% | 97.8% | 100.0% | 100.0% | 14 |
+| loss −50% (−50.0%) | −0.134 | 98.3% | 0.0% | 100.0% | 100.0% | 100.0% | 100.0% | 10 |
 
-Ten planted sessions per version reliably detect a **±50% change** (97–99%) and most **±35%
-changes** (70–85%, reaching >80% on both sides by 14 sessions) with ~9–10% false calls on
-identical finders. Ten sessions **cannot** reliably detect a **±20% change** (29–36%): that
+Ten planted sessions per version reliably detect a **±50% change** (98%) and most **±35%
+changes** (75–85%, reaching >90% on both sides by 14 sessions) with **10.0%** false calls on
+identical finders. Ten sessions **cannot** reliably detect a **±20% change** (30–46%): that
 requires roughly **30–40 planted sessions per version** (15–20 markets × 2 runs). All figures
 above are measured with simulated finders only; real LLM sessions may carry higher session-to-session
 variance and need proportionally more sessions.

@@ -191,6 +191,13 @@ def test_graded_scoring_partial_credit_yardsticks_and_classes(desk):
             assert m_grp and m_grp["group"] == "planted" and m_grp["relationship"] == e.id
             assert m_grp["capture"] == pytest.approx(1.0, abs=0.02)
 
+            # Abstaining on most days must NOT earn full capture (denominator keeps all ideal days)
+            abstain = x_grp.copy()
+            abstain[100:, :] = np.nan
+            m_abs = judge(abstain, {"outcome": oc_grp, "measurements": {"rank_correlation": float(dc.mean())}},
+                          answers, refs, market=data)["matches"]
+            assert m_abs is None or m_abs["capture"] < PART
+
             # Single fund gives ~1/5 partial credit; unioning all 5 recovers ~1.0
             part_sigs = []
             for s in syms:
@@ -251,6 +258,15 @@ def test_graded_scoring_partial_credit_yardsticks_and_classes(desk):
                 mt_pos = judge(tv, {"outcome": oc, "measurements": {"rank_correlation": 0.1}},
                                answers, refs, market=data)["matches"]
                 assert mt_pos and mt_pos["group"] == "built_in", (w, mt_pos)
+            # Downside volatility built-in matching respects sign (positive matches, negative does not)
+            oc_dv = {"kind": "forward_downside_volatility", "symbol": e.target, "horizon": e.horizon}
+            tv20 = trailing_volatility(data.column(e.target, "close"), 20)
+            m_dv_pos = judge(tv20, {"outcome": oc_dv, "measurements": {"rank_correlation": 0.1}},
+                             answers, refs, market=data)["matches"]
+            m_dv_neg = judge(tv20, {"outcome": oc_dv, "measurements": {"rank_correlation": -0.1}},
+                             answers, refs, market=data)["matches"]
+            assert m_dv_pos and m_dv_pos["group"] == "built_in"
+            assert m_dv_neg is None
             continue
 
         if e.kind == "volume":
@@ -368,6 +384,18 @@ def test_careless_simulated_finder_does_not_beat_careful_finder():
             assert l_res["false_registered"] > c_res["false_registered"]
     assert np.mean(careful_scores) > np.mean(careless_scores) + 0.10
 
+    # Discovery selection in simulate_session must be strictly independent of held-back bars
+    ws_a = MarketWorkspace(0, planted=True)
+    ws_b = MarketWorkspace(0, planted=True)
+    for sym in ws_b.funds + ws_b.ref_syms:
+        for k, arr in list(ws_b.feats[sym].items()):
+            mod = arr.copy()
+            mod[CAP:] = mod[CAP:] * 7.0 + 3.0
+            ws_b.feats[sym][k] = mod
+    ra = simulate_session(ws_a, by_name["today_careful"], np.random.default_rng(77), check_confirm=False)
+    rb = simulate_session(ws_b, by_name["today_careful"], np.random.default_rng(77), check_confirm=False)
+    assert ra["score"] == rb["score"] and ra["registered"] == rb["registered"] and ra["false_registered"] == rb["false_registered"]
+
 
 # ---------- within-market dealing comparison ----------
 
@@ -453,20 +481,21 @@ def _fake_graded_card(path: Path, scores_by_market: list[list[float]], *,
                 "signals": [],
             })
         cells[setup][mname] = {"runs": runs, "started": len(runs), "finished": len(runs), "scored": len(runs)}
+    n_runs = len(scores_by_market[0])
     cells[setup]["none"] = {
         "runs": [{
-            "label": "01", "run": "r-e", "ended": "finished", "scored": True,
+            "label": f"{idx:02d}", "run": f"r-e-{idx}", "ended": "finished", "scored": True,
             "score": None, "gross_capture": None, "false_registered": 0, "false_confirmed": 0,
             "built_in": 0, "nothing_found": 1, "registered": 0, "trials": 20, "turns": 10,
             "cost_usd": 0.8, "unscored": 0, "signals": [],
-        }],
-        "started": 1, "finished": 1, "scored": 1,
+        } for idx in range(1, n_runs + 1)],
+        "started": n_runs, "finished": n_runs, "scored": n_runs,
     }
     card = {
         "bench": {
             "suite": suite, "generator_version": generator_version, "reserved": reserved,
-            "runs": len(scores_by_market[0]), "markets": len(scores_by_market), "bars": bars,
-            "held_back": held_back, "sessions": len(scores_by_market) * len(scores_by_market[0]) + 1,
+            "runs": n_runs, "markets": len(scores_by_market), "bars": bars,
+            "held_back": held_back, "sessions": (len(scores_by_market) + 1) * n_runs,
             "seed": seeds[0], "seeds": seeds, "empty_seed": seeds[0], "seeds_sha256": dig,
             "finished": finished, "stopped": None if finished else "interrupted",
             "engine_commit": engine_commit, "engine_modified": engine_modified,
@@ -561,6 +590,24 @@ def test_compare_scorecards_refusals(tmp_path, capsys):
     # Missing file refused
     with pytest.raises(AgentError, match="cannot find"):
         compare_scorecards(good, tmp_path / "does_not_exist")
+
+    # Scorecard where bench.finished is set but an agent session did not finish is refused
+    partial_sess = json.loads(good.read_text())
+    partial_sess["totals"]["planted"]["base"]["finished"] -= 1
+    ps_path = tmp_path / "partial_sess" / "scorecard.json"
+    ps_path.parent.mkdir()
+    ps_path.write_text(json.dumps(partial_sess))
+    with pytest.raises(AgentError, match="unfinished"):
+        compare_scorecards(good, ps_path)
+
+    # Scorecard with unfinished evaluator session is also refused
+    partial_eval = json.loads(good.read_text())
+    partial_eval["evaluator"] = {"setups": {"base": {"sessions": 4, "finished": 3}}}
+    pe_path = tmp_path / "partial_eval" / "scorecard.json"
+    pe_path.parent.mkdir()
+    pe_path.write_text(json.dumps(partial_eval))
+    with pytest.raises(AgentError, match="unfinished"):
+        compare_scorecards(good, pe_path)
 
 
 # ---------- CLI defaults, session counts, and seed-range validation ----------

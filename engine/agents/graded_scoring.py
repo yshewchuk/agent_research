@@ -25,7 +25,7 @@ from typing import Any
 
 import numpy as np
 
-from ..groups import daily_correlations
+from ..groups import daily_terms
 from ..measure import partial_spearman, rank, spearman
 from ..outcomes import GROUP_KIND, OutcomeSpec, outcome_values, trailing_volatility, trailing_volume
 from ..sandbox.market import MarketData
@@ -171,9 +171,31 @@ def _graded_outcome_fits(rel, outcome: dict | None) -> bool:
     return outcome_fits(rel, outcome)
 
 
+def _graded_net_move(rel, outcome: dict | None) -> int:
+    from .scoring import net_move
+
+    if (rel.kind == "hidden_series" and isinstance(outcome, dict)
+            and rel.predicts == "forward_volatility"
+            and outcome.get("kind") == "forward_downside_volatility"):
+        return dict(rel.moves).get(outcome.get("symbol"), 0)
+    return net_move(rel, outcome)
+
+
+def _graded_sign_follows(rel, card: dict, best: dict) -> bool:
+    if rel.kind != "hidden_series":
+        return True
+    measured = (card.get("measurements") or {}).get("rank_correlation")
+    if not isinstance(measured, (int, float)) or isinstance(measured, bool) or measured == 0:
+        return False
+    nm = _graded_net_move(rel, card.get("outcome"))
+    if nm == 0:
+        return False
+    return (measured > 0) == (best["rank_correlation"] * nm > 0)
+
+
 def graded_judge(values: np.ndarray, card: dict, answers, references: dict, *, market: MarketData) -> dict:
     """Judge one registered signal against all relationships in a graded market."""
-    from .scoring import _sign_follows, best_reference, capture, net_move
+    from .scoring import best_reference, capture, net_move
 
     outcome = card.get("outcome")
     measured = _measured_direction(card)
@@ -196,7 +218,7 @@ def graded_judge(values: np.ndarray, card: dict, answers, references: dict, *, m
             best = best_reference(values, references[rel.id])
             if not best:
                 continue
-            follows = _sign_follows(rel, card, best)
+            follows = _graded_sign_follows(rel, card, best)
             if abs(best["rank_correlation"]) >= answers.threshold and follows:
                 key = (0, abs(best["rank_correlation"]))
                 if best_key is None or key > best_key:
@@ -251,10 +273,12 @@ def graded_judge(values: np.ndarray, card: dict, answers, references: dict, *, m
                     aligned[f"{rel.id}:{s}"][:end] if s in gset else np.zeros(end, dtype=np.float64)
                     for s in syms
                 ])
-                dc_s = daily_correlations(x_mat, s_mat)
-                dc_id = daily_correlations(s_mat, s_mat)
-                if len(dc_s) < 3 or len(dc_id) < 3:
+                terms_s, counts_s = daily_terms(x_mat, s_mat)
+                terms_id, counts_id = daily_terms(s_mat, s_mat)
+                if int(counts_s.sum()) < 3 or int(counts_id.sum()) < 3:
                     continue
+                dc_s = terms_s.sum(axis=1)[counts_id]
+                dc_id = terms_id.sum(axis=1)[counts_id]
                 ms, mid = float(dc_s.mean()), float(dc_id.mean())
                 if ms * measured <= 0.0 or mid <= 0.0:
                     continue
@@ -269,7 +293,7 @@ def graded_judge(values: np.ndarray, card: dict, answers, references: dict, *, m
                     "raw_capture": float(raw_share),
                     "covered_funds": covered,
                     "total_funds": len(gfunds),
-                    "bars": int(len(dc_s)),
+                    "bars": int(counts_s.sum()),
                     "rank_correlation": float(ms),
                     "group": "planted",
                     "relationship": rel.id,

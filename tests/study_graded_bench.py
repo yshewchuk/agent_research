@@ -30,7 +30,8 @@ from engine.agents.graded_scorecard import add_graded_scores, compare_graded
 from engine.agents.graded_scoring import YARDSTICK_WINDOWS, graded_judge
 from engine.agents.scoring import load_answers, reference_series
 from engine.confirmation import CONFIRMED, confirmation
-from engine.groups import daily_correlations, date_range
+from engine.groups import daily_correlations, date_range, similarity as group_similarity
+from engine.runs import DEFAULT_SETTINGS
 from engine.heldback import judge as heldback_judge, stretch as heldback_stretch
 from engine.measure import partial_spearman, rank, spearman
 from engine.outcomes import GroupSpec, OutcomeSpec, outcome_values, trailing_volatility, trailing_volume
@@ -298,17 +299,27 @@ def _block_agreement_vec(u: np.ndarray, v: np.ndarray, sign: float) -> int:
     return same
 
 
-def _perturb_signal(x: np.ndarray, noise_sd: float, rng: np.random.Generator) -> np.ndarray:
+def _perturb_signal(x: np.ndarray, noise_sd: float, rng: np.random.Generator,
+                    held_rng: np.random.Generator | None = None) -> np.ndarray:
+    """Perturb visible bars using only visible-bar scale and `rng`, keeping discovery strictly
+    independent of held-back bars. Perturb held-back bars using a separate generator."""
     if noise_sd <= 0.0:
         return x
     out = x.copy()
-    ok = np.isfinite(out)
-    if ok.sum() < 10:
+    vis = out[:CAP]
+    ok_vis = np.isfinite(vis)
+    if ok_vis.sum() < 10:
         return out
-    sd = float(np.std(out[ok]))
+    sd = float(np.std(vis[ok_vis]))
     if sd <= 1e-12:
         return out
-    out[ok] = out[ok] + rng.normal(0.0, noise_sd * sd, size=int(ok.sum()))
+    vis[ok_vis] = vis[ok_vis] + rng.normal(0.0, noise_sd * sd, size=int(ok_vis.sum()))
+    if len(out) > CAP:
+        held = out[CAP:]
+        ok_held = np.isfinite(held)
+        if ok_held.any():
+            hr = held_rng if held_rng is not None else np.random.default_rng(0)
+            held[ok_held] = held[ok_held] + hr.normal(0.0, noise_sd * sd, size=int(ok_held.sum()))
     return out
 
 
@@ -441,6 +452,8 @@ def simulate_session(ws: MarketWorkspace, spec: FinderSpec, rng: np.random.Gener
     """Run one simulated finder session strictly on visible discovery data and score it."""
     candidates: list[tuple[dict, np.ndarray, float, float, int]] = []
     n_trials = 0
+    # Separate RNG for held-back noise so held-back bars never advance the discovery stream.
+    held_rng = np.random.default_rng(int(rng.integers(0, 2**32 - 1)))
 
     def _cutoff(family_tests: int) -> float:
         # Multiplicity-aware z cutoff: stricter on huge scans, sharper on focused scans.
@@ -449,7 +462,7 @@ def simulate_session(ws: MarketWorkspace, spec: FinderSpec, rng: np.random.Gener
     def _eval_return(outcome: dict, full_x: np.ndarray, y_u: np.ndarray, family_tests: int) -> None:
         nonlocal n_trials
         n_trials += 1
-        x_p = _perturb_signal(full_x, spec.noise_sd, rng)
+        x_p = _perturb_signal(full_x, spec.noise_sd, rng, held_rng)
         h = int(outcome["horizon"])
         cut = CAP - h - 1
         xs = x_p[:cut]
@@ -488,7 +501,7 @@ def simulate_session(ws: MarketWorkspace, spec: FinderSpec, rng: np.random.Gener
                        y_ok: np.ndarray, family_tests: int) -> None:
         nonlocal n_trials
         n_trials += 1
-        x_p = _perturb_signal(full_x, spec.noise_sd, rng)
+        x_p = _perturb_signal(full_x, spec.noise_sd, rng, held_rng)
         cut = CAP - int(outcome["horizon"])
         xs = x_p[:cut]
         ok = np.isfinite(xs) & y_ok
@@ -565,7 +578,7 @@ def simulate_session(ws: MarketWorkspace, spec: FinderSpec, rng: np.random.Gener
             y_mat = np.column_stack([ws.ret1[s] for s in syms])
             for fkey in ("body", "shadow", "gap"):
                 n_trials += 1
-                raw = np.column_stack([_perturb_signal(ws.feats[s][fkey], spec.noise_sd, rng) for s in syms])
+                raw = np.column_stack([_perturb_signal(ws.feats[s][fkey], spec.noise_sd, rng, held_rng) for s in syms])
                 dc = daily_correlations(raw[:CAP - 2], y_mat[:CAP - 2])
                 if len(dc) < 40:
                     continue
@@ -650,16 +663,44 @@ def simulate_session(ws: MarketWorkspace, spec: FinderSpec, rng: np.random.Gener
             order = rng.permutation(len(selected))[:60]
             selected = [selected[i] for i in order]
 
-    # Score through the REAL graded_judge and add_graded_scores!
+    # Score through the REAL graded_judge and add_graded_scores, applying the engine's duplicate rule!
+    dup_threshold = float(DEFAULT_SETTINGS["duplicate_threshold"])
+    registered_1d: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    registered_group: list[tuple[tuple[str, ...], np.ndarray]] = []
     signals = []
     confirmed_map: dict[str, int] = {}
     for oc, full_x, metric in selected:
         x_vis = full_x[:CAP]
+        is_dup = False
+        if oc["kind"] == "forward_group_return":
+            syms_t = tuple(oc["symbols"])
+            for prev_syms, prev_vals in registered_group:
+                _, rho_dup = group_similarity(x_vis, syms_t, prev_vals, prev_syms)
+                if rho_dup is not None and abs(rho_dup) > dup_threshold:
+                    is_dup = True
+                    break
+            if not is_dup:
+                registered_group.append((syms_t, x_vis))
+        else:
+            ok_x = np.isfinite(x_vis)
+            u_x = _rank_unit(x_vis)
+            for prev_x, prev_ok, prev_u in registered_1d:
+                if np.array_equal(ok_x, prev_ok):
+                    rho_dup = float(u_x @ prev_u) if ok_x.sum() >= 3 else None
+                else:
+                    both = ok_x & prev_ok
+                    rho_dup = spearman(x_vis[both], prev_x[both]) if both.sum() >= 3 else None
+                if rho_dup is not None and abs(rho_dup) > dup_threshold:
+                    is_dup = True
+                    break
+            if not is_dup:
+                registered_1d.append((x_vis, ok_x, u_x))
+
         card = {"outcome": oc, "measurements": {"rank_correlation": metric}}
         match = graded_judge(x_vis, card, ws.answers, ws.refs, market=ws.finder)["matches"]
         cls = match["group"] if match else "absent"
         conf_status = "unconfirmed"
-        if check_confirm:
+        if check_confirm and not is_dup:
             if oc["kind"] == "forward_group_return":
                 y_g = np.column_stack([outcome_values(ws.full, OutcomeSpec("forward_return", s, int(oc["horizon"])))
                                        for s in oc["symbols"]])
@@ -675,10 +716,10 @@ def simulate_session(ws: MarketWorkspace, spec: FinderSpec, rng: np.random.Gener
                 late = spearman(full_x[CAP:][ok_h], y_full[CAP:][ok_h]) if ok_h.sum() >= 3 else None
                 if _confirm_single(full_x, ws.finder, ws.full, ospec, metric, late):
                     conf_status = CONFIRMED
-        if cls == "planted" and conf_status == CONFIRMED:
+        if not is_dup and cls == "planted" and conf_status == CONFIRMED:
             confirmed_map[match["relationship"]] = 1
         signals.append({
-            "status": "registered",
+            "status": "duplicate" if is_dup else "registered",
             "class": cls,
             "closest": match or {},
             "capture": match.get("capture", 0.0) if cls == "planted" else 0.0,
@@ -764,13 +805,13 @@ def run_finders(seeds: int, sessions: int, workers: int) -> pd.DataFrame:
 # Calibrated skill levels along `skill_spec` whose true mean scores on graded markets sit at
 # 0.50x, 0.65x, 0.80x, 1.00x, 1.20x, 1.35x, and 1.50x of the baseline (`base` ~0.27).
 POWER_LEVELS: dict[str, float] = {
-    "-50%": 0.242,
+    "-50%": 0.245,
     "-35%": 0.340,
-    "-20%": 0.415,
-    "base": 0.550,
-    "+20%": 0.648,
-    "+35%": 0.750,
-    "+50%": 0.850,
+    "-20%": 0.425,
+    "base": 0.520,
+    "+20%": 0.665,
+    "+35%": 0.760,
+    "+50%": 0.880,
 }
 
 
