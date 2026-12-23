@@ -202,7 +202,7 @@ Keep the relative return option for funds with both endpoints available.
 | Window at a completed decision bar | Return endpoints | Volatility and volume |
 |---|---|---|
 | Next `h` slots | Next open to the open `h` slots later, in this session | The `h` intervening intervals |
-| To the close | Next open to this session's last regular close | Remaining intervals, including the last |
+| To the close | Next open to this session's last regular close (built: every return runs between two reachable fills, see [measurements](measurements.md#five-minute-bars)) | Remaining intervals, including the last |
 | Overnight | This regular close to the next session's open, forecast before the close | Absolute log gap. No regular volume exists between those prices |
 | Next session | Next regular open to that session's close | Its scheduled intervals, including a short session |
 

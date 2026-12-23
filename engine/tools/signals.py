@@ -15,6 +15,7 @@ from __future__ import annotations
 import io
 from collections.abc import Callable
 from datetime import date
+from functools import partial
 
 import numpy as np
 
@@ -26,12 +27,14 @@ from ..intraday import session_schedule
 from ..ledger import AlreadyRegistered, LedgerError
 from ..lookahead import equal_bands, registration_bands, run_lookahead_test, same_bars, test_bands
 from ..measure import independent_windows, measure_signal, spearman
-from ..outcomes import (GroupSpec, baseline_name, baseline_values, group_of, outcome_values, parse_outcome,
-                        session_spans, target_of)
+from ..outcomes import (FIRST_DEFINITION, RETURN_KINDS, GroupSpec, baseline_name, baseline_values, group_of, measured_by,
+                        outcome_values, parse_outcome, session_spans, stored_outcome, target_of)
 from ..payoff import displayed, fuller_reply
 from ..runner import RunnerError, series_named
 from ..runs import RunContext, UnseenUnavailable
+from ..sim.accounting import load_costs
 from ..sim.funds import inverse_in_store
+from ..sizes import size_and_cost
 from .common import MAX_FREE_FORM, Inputs, Rejected, Reply, json_safe, no_later, static_check
 from .universe import store_names
 
@@ -188,18 +191,29 @@ def values_of(ctx: RunContext, ids: list[str]) -> dict:
     return {sid: known[sid] for sid in ids}
 
 
+def fund_costs(ctx: RunContext) -> dict | None:
+    """{fund, by its name in this store: what a fill in it costs}, or None when the run has no costs."""
+    if "fund_costs" not in ctx.cache:
+        names = store_names(ctx) if ctx.costs else {}
+        ctx.cache["fund_costs"] = {names[f]: c for f, c in load_costs(ctx.costs, names).items()} if names else None
+    return ctx.cache["fund_costs"]
+
+
 def measure_on(ctx: RunContext, market, values: np.ndarray, spec, registered: list[dict] | None = None,
                start: int = 0, held_back: int | None = None) -> dict:
     """The standard measurements of `values` against the outcome `spec` on `market`, over bars
     `start` onwards; on five-minute bars with whole sessions as the unit (engine/measure.py), and
     for a group day by day across its funds (engine/groups.py). Beside them, except for a group, the fuller
-    reply (engine/payoff.py); `held_back` is the number of units held back from a finder."""
+    reply (engine/payoff.py); `held_back` is the number of units held back from a finder. For a
+    return, the size of the move beside the cost (engine/sizes.py), except where a signal is measured
+    under the first definition, whose cards did not have it."""
     if isinstance(spec, GroupSpec):
-        return groups.measure_group(
+        m = groups.measure_group(
             values[start:], groups.group_outcomes(market, spec)[start:],
             {name: b[start:] for name, b in groups.group_baselines(market, spec).items()}, market.labels()[start:],
             market.calendar, spec, registered, seed=ctx.settings["bootstrap_seed"],
             samples=ctx.settings["bootstrap_samples"])
+        return dict(m, size_and_cost=size_and_cost(market, values, spec, start, fund_costs(ctx)))
     sessions = end_sessions = None
     if market.clock is not None:
         sessions, end_sessions = (a[start:] for a in session_spans(market, spec))
@@ -209,6 +223,8 @@ def measure_on(ctx: RunContext, market, values: np.ndarray, spec, registered: li
                        sessions=sessions, end_sessions=end_sessions)
     m.update(fuller_reply(market, values, spec, start, m["independent_observations"], ctx.settings["bootstrap_seed"],
                           ctx.settings["bootstrap_samples"], held_back))
+    if spec.kind in RETURN_KINDS and spec.definition != FIRST_DEFINITION:
+        m["size_and_cost"] = size_and_cost(market, values, spec, start, fund_costs(ctx))
     return m
 
 
@@ -266,7 +282,8 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
     """
     inp = Inputs(args, "code", "outcome", "note")
     note = inp.text("note", 500, required=False)
-    spec = inp.take(parse_outcome, args.get("outcome"), ctx.market.symbols, ctx.settings["max_horizon"], ctx.interval)
+    spec = inp.take(partial(parse_outcome, placement_bars=ctx.placement_bars), args.get("outcome"), ctx.market.symbols,
+                    ctx.settings["max_horizon"], ctx.interval)
     outcome = spec.as_dict() if spec else None
     inp.take(_mirrored, ctx, spec)
     code = inp.code("signal")
@@ -276,7 +293,7 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
     read = ctx.cache["series_named"] = series_named(code, ctx.series_names)
     test = run_lookahead_test(ctx.submitted, code, ctx.data, tag=ctx.run_id,
                               edges=test_bands(ctx.settings["lookahead_bands"]), group=group_of(outcome))
-    record = {"outcome_key": spec.key(), "lookahead": test.record(), "note": note}
+    record = {"outcome_key": spec.key(), "measured_by": measured_by(spec, ctx.interval), "lookahead": test.record(), "note": note}
     if read:
         record["series"] = read
     if test.error:
@@ -357,8 +374,8 @@ def held_back_block(ctx: RunContext, market, values: np.ndarray, longer: np.ndar
     return block
 
 
-def measure_unseen(ctx: RunContext, code: str, outcome: dict, values: np.ndarray) -> tuple[dict, dict]:
-    """The signal measured on the bars a finder run holds back: (the card's `unseen` block, what
+def measure_unseen(ctx: RunContext, code: str, trial: dict, values: np.ndarray) -> tuple[dict, dict]:
+    """The signal of a passing trial measured on the bars a finder run holds back: (the card's `unseen` block, what
     the trial log records of it, which holds no measurement).
 
     The code runs through the run's submitted-code runner on the store's data through
@@ -374,6 +391,7 @@ def measure_unseen(ctx: RunContext, code: str, outcome: dict, values: np.ndarray
     def unavailable(reason: str, **more) -> tuple[dict, dict]:
         return {"unavailable": reason}, {"unavailable": reason, **more}
 
+    outcome = trial["outcome"]
     try:
         data = ctx.unseen_data()
     except UnseenUnavailable as e:
@@ -406,7 +424,7 @@ def measure_unseen(ctx: RunContext, code: str, outcome: dict, values: np.ndarray
             "read_later_data": {"where": "the held-back bars", "bars_differing": test.bars_differing,
                                 "screen": screen}})
     try:
-        spec = parse_outcome(outcome, market.symbols, ctx.settings["max_horizon"], ctx.interval)
+        spec = stored_outcome(trial, market.symbols, ctx.settings["max_horizon"], ctx.interval)
         block = held_back_block(ctx, market, values, longer, spec)
     except Exception as e:  # noqa: BLE001
         return unavailable("the measurements could not be computed on the later bars", error=type(e).__name__)
@@ -515,7 +533,7 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     unseen = None
     if ctx.unseen_through is not None:
         try:
-            unseen, record["unseen"] = measure_unseen(ctx, code, trial["outcome"], values)
+            unseen, record["unseen"] = measure_unseen(ctx, code, trial, values)
         except Rejected as r:
             r.record = dict(record, **r.record)
             raise
@@ -541,6 +559,8 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
         "run": ctx.run_id, "role": ctx.role, "trial_id": trial_id, "ancestry": ancestry,
         "measurements": trial["measurements"], "free_form": trial.get("free_form") or {},
     }
+    if trial.get("measured_by"):
+        fields["measured_by"] = trial["measured_by"]      # what was measured (engine/outcomes.py, definitions)
     if read:
         # what the signal read besides bars, with the facts that date it
         offered = {e["name"]: e for e in ctx.series.get("offered") or []}

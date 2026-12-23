@@ -70,6 +70,8 @@ from typing import Iterable
 import numpy as np
 import pandas as pd
 
+from .fills import DEFAULT_PLACEMENT_BARS
+
 ADJUSTED_PRICE_FIELDS = ("open", "high", "low", "close", "vwap")
 RAW_PRICE_FIELDS = ("raw_open", "raw_high", "raw_low", "raw_close")
 FIELDS = ADJUSTED_PRICE_FIELDS + ("volume",) + RAW_PRICE_FIELDS + ("raw_volume", "dividend")
@@ -127,7 +129,7 @@ class MarketData:
     def __init__(self, keys: np.ndarray, calendar: bool, symbols: list[str],
                  arrays: dict[str, np.ndarray], store_kind: str = "real",
                  signals: dict[str, np.ndarray] | None = None, clock: dict[str, np.ndarray] | None = None,
-                 reference: dict[str, np.ndarray] | None = None):
+                 reference: dict[str, np.ndarray] | None = None, placement_bars: int = DEFAULT_PLACEMENT_BARS):
         if store_kind not in STORE_KINDS:
             raise ValueError(f"store_kind must be one of {STORE_KINDS}")
         self.keys = np.asarray(keys, dtype=np.int64)
@@ -136,6 +138,8 @@ class MarketData:
         if self.clock is not None and any(len(v) != len(self.keys) for v in self.clock.values()):
             raise ValueError("the schedule must have one entry per bar")
         self.interval = "1d" if self.clock is None else "5m"
+        # five-minute bars: how long an order takes to place by hand (fills.py), for what `study` measures
+        self.placement_bars = placement_bars
         self.calendar = bool(calendar)
         self.symbols = list(symbols)
         self.arrays = arrays
@@ -534,7 +538,8 @@ def place_series(keys: np.ndarray, known: np.ndarray, dates: np.ndarray, values:
 
 def market_from_columns(symbols: list[str], calendar: bool, store_kind: str, bars: dict, splits: dict,
                         dividends: dict, signals: dict | None = None, clock: dict | None = None,
-                        series: dict | None = None, series_names: list[str] | None = None) -> MarketData:
+                        series: dict | None = None, series_names: list[str] | None = None,
+                        placement_bars: int = DEFAULT_PLACEMENT_BARS) -> MarketData:
     """Build the market from plain column arrays, the form in which a job's input tables travel.
 
     In every table `ticker` holds positions in `symbols` and the day column holds int64 day keys
@@ -563,6 +568,7 @@ def market_from_columns(symbols: list[str], calendar: bool, store_kind: str, bar
     # run on shortened history must find the same symbols
     market = build_market(frame(bars, "date"), frame(splits, "known_date"), frame(dividends, "known_date"),
                           store_kind=store_kind, symbols=list(symbols), clock=clock)
+    market.placement_bars = placement_bars
     for name, values in (signals or {}).items():
         values = np.asarray(values, dtype=np.float64)
         if values.shape != (len(market),):

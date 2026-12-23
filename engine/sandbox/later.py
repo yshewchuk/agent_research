@@ -17,6 +17,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .fills import DEFAULT_PLACEMENT_BARS, shortest_hold, window
+
 KINDS = ("forward_return", "forward_relative_return", "forward_volatility", "forward_downside_volatility",
          "forward_volume")
 GROUP_KIND = "forward_group_return"      # ranks funds against each other day by day; test_signal alone measures it
@@ -48,10 +50,11 @@ def _listed(value) -> list:
     return list(value) if isinstance(value, (list, tuple)) else [value]
 
 
-def parse(doc: dict, symbols: list[str], intraday: bool) -> list[Outcome]:
+def parse(doc: dict, symbols: list[str], intraday: bool, placement_bars: int = DEFAULT_PLACEMENT_BARS) -> list[Outcome]:
     """The outcomes an object asks for. It is the object `test_signal` takes, and `kind`, `symbol`,
-    `horizon` and `window` may also be lists: then every combination is meant. Raises ValueError
-    naming the first two things that are wrong, which is what fits a reply."""
+    `horizon` and `window` may also be lists: then every combination is meant. `placement_bars`:
+    how long an order takes to place (fills.py). Raises ValueError naming the first two things that
+    are wrong, which is what fits a reply."""
     problems = []
     # a claim says which figure of a test is judged; what came after each bar is the same
     unknown = sorted(str(k)[:40] for k in set(doc) - set(_FIELDS) - {"claim"})
@@ -78,6 +81,9 @@ def parse(doc: dict, symbols: list[str], intraday: bool) -> list[Outcome]:
     horizons = _listed(doc["horizon"]) if doc.get("horizon") is not None else []
     if any(isinstance(h, bool) or not isinstance(h, (int, np.integer)) or h < 1 for h in horizons):
         problems.append("horizon must be a whole number of bars, 1 or more, or a list of them")
+    elif intraday and any(h < shortest_hold(placement_bars) for h in horizons) and set(kinds) & set(RETURNS):
+        problems.append(f"horizon must be {shortest_hold(placement_bars)} or more for a return: the order that leaves "
+                        "can be placed only once the one that enters has filled")
     in_bars = not intraday or "bars" in windows
     if in_bars != bool(horizons):
         problems.append("horizon is needed: how many bars the outcome runs" if in_bars
@@ -162,16 +168,12 @@ def _sum_over(x: np.ndarray, first: np.ndarray, last: np.ndarray) -> np.ndarray:
     return np.where(ok & (gaps[b] - gaps[a] == 0), total[b] - total[a], np.nan)
 
 
-def _five_minute(read, to_close: np.ndarray, o: Outcome, symbol: str) -> np.ndarray:
+def _five_minute(read, to_close: np.ndarray, o: Outcome, symbol: str, placement_bars: int) -> np.ndarray:
     t = np.arange(len(to_close))
     last = t + to_close                                       # the last bar of each bar's session
     if o.kind in RETURNS:
-        op, c = read(symbol, "open"), read(symbol, "close")
-        if o.window == "bars":
-            return _at(op, t + 1 + o.horizon) / _at(op, t + 1) - 1.0
-        if o.window == "to_close":
-            return np.where(t < last, _at(c, last) / _at(op, t + 1) - 1.0, np.nan)
-        return _at(op, last + 1) / _at(c, last) - 1.0
+        op, (enter, leave) = read(symbol, "open"), window(o.window, to_close, o.horizon, placement_bars)
+        return _at(op, leave) / _at(op, enter) - 1.0
     if o.window == "overnight":
         night = np.log(_at(read(symbol, "open"), last + 1) / _at(read(symbol, "close"), last))
         return np.abs(np.minimum(night, 0.0) if o.kind == "forward_downside_volatility" else night)
@@ -193,8 +195,8 @@ def values(market, bars: int, o: Outcome) -> np.ndarray:
         if market.clock is None:
             return _daily(read, o)
         to_close = market.clock["to_close"][:bars]
-        out = _five_minute(read, to_close, o, o.symbol)
-        return out if o.symbol_b is None else out - _five_minute(read, to_close, o, o.symbol_b)
+        out = _five_minute(read, to_close, o, o.symbol, market.placement_bars)
+        return out if o.symbol_b is None else out - _five_minute(read, to_close, o, o.symbol_b, market.placement_bars)
 
 
 # ---------- rank correlation (the arithmetic of engine/measure.py) ----------

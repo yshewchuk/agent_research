@@ -48,8 +48,10 @@ import numpy as np
 import yaml
 
 from .sandbox import lockdown
+from .sandbox.fills import DEFAULT_PLACEMENT_BARS
 from .sandbox.market import CLOCK_FIELDS, FIELDS, MarketData, day_keys, market_from_columns
 from .sandbox.strategy import HEADER, MAX_REPLY_BYTES, write_frame
+from .sandbox.tables import MAX_NAME
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ENGINE_MODULE = "engine.sandbox.child"
@@ -181,7 +183,8 @@ class JobData:
 
     def __init__(self, symbols: list[str], calendar: bool, store_kind: str, bars: dict, splits: dict,
                  dividends: dict, signals: dict | None = None, clock: dict | None = None,
-                 series: dict | None = None, series_names: list[str] | None = None):
+                 series: dict | None = None, series_names: list[str] | None = None,
+                 placement_bars: int = DEFAULT_PLACEMENT_BARS):
         self.symbols = list(symbols)
         self.calendar = bool(calendar)
         self.store_kind = store_kind
@@ -190,6 +193,7 @@ class JobData:
         # five-minute bars: the schedule, {"key": bar end in minutes, "session", "since_open",
         # "to_close"}, one entry per scheduled bar (engine/intraday.py); None on daily bars
         self.clock = clock
+        self.placement_bars = placement_bars     # how long an order takes to place (engine/sandbox/fills.py)
         # series that are read and never held: their rows, {"name": positions in series_names,
         # "date", "known_date", "value"}. A job is given only those its code names (`naming`).
         self.series_names = list(series_names or [])
@@ -243,16 +247,16 @@ class JobData:
         if self._market is None:
             self._market = market_from_columns(self.symbols, self.calendar, self.store_kind, self.bars,
                                                self.splits, self.dividends, self.signals, self.clock,
-                                               self.series, self.series_names)
+                                               self.series, self.series_names, self.placement_bars)
         return self._market
 
     def with_signals(self, signals: dict) -> "JobData":
         """The same tables, with these registered signals' values given to the code as well."""
         out = JobData(self.symbols, self.calendar, self.store_kind, self.bars, self.splits, self.dividends, signals,
-                      self.clock, self.series, self.series_names)
+                      self.clock, self.series, self.series_names, self.placement_bars)
         m = self.market()
         out._market = MarketData(m.keys, m.calendar, m.symbols, m.arrays, m.store_kind, check_signal_values(m, signals),
-                                 m.clock, m.reference)
+                                 m.clock, m.reference, m.placement_bars)
         return out
 
     def naming(self, code: str) -> "JobData":
@@ -268,11 +272,11 @@ class JobData:
         keep = codes >= 0
         table = {k: (codes[keep].astype(np.int32) if k == "name" else v[keep]) for k, v in self.series.items()}
         out = JobData(self.symbols, self.calendar, self.store_kind, self.bars, self.splits, self.dividends,
-                      self.signals, self.clock, table, wanted)
+                      self.signals, self.clock, table, wanted, self.placement_bars)
         if self._market is not None:
             m = self._market
             out._market = MarketData(m.keys, m.calendar, m.symbols, m.arrays, m.store_kind, m.signals, m.clock,
-                                     {name: m.reference[name] for name in wanted})
+                                     {name: m.reference[name] for name in wanted}, m.placement_bars)
         return out
 
     def truncated(self, last_key: int) -> "JobData":
@@ -289,7 +293,7 @@ class JobData:
         return JobData(self.symbols, self.calendar, self.store_kind, cut(self.bars, "date"),
                        cut(self.splits, "known_date"), cut(self.dividends, "known_date"),
                        {k: v[:kept] for k, v in self.signals.items()}, clock,
-                       cut(self.series, "known_date"), self.series_names)
+                       cut(self.series, "known_date"), self.series_names, self.placement_bars)
 
     def write(self, input_dir: Path) -> None:
         for name, table in (("bars", self.bars), ("splits", self.splits), ("dividends", self.dividends)):
@@ -463,6 +467,21 @@ def _check_cell(v, what: str):
     raise _BadOutput(f"{what} holds something other than a number or a string of at most {MAX_TEXT} characters")
 
 
+def _check_table(t) -> tuple[dict, int]:
+    """A table from the child, checked, and how many cells it counts for."""
+    if not isinstance(t, dict) or not all(isinstance(t.get(k), list) for k in ("columns", "index", "rows")):
+        raise _BadOutput("the table is malformed")
+    cols, idx, rows = t["columns"], t["index"], t["rows"]
+    if len(rows) != len(idx) or any(not isinstance(r, list) or len(r) != len(cols) for r in rows):
+        raise _BadOutput("the table's rows do not match its columns and index")
+    if len(rows) * len(cols) > MAX_CELLS or len(rows) > MAX_CELLS or len(cols) > MAX_CELLS:
+        raise _BadOutput(f"the table has more than {MAX_CELLS} cells")
+    return ({"columns": [_check_cell(c, "a column label") for c in cols],
+             "index": [_check_cell(i, "a row label") for i in idx],
+             "rows": [[_check_cell(v, "a cell") for v in r] for r in rows]},
+            max(1, len(rows), len(cols), len(rows) * len(cols)))
+
+
 def _check_error(e) -> dict:
     if not isinstance(e, dict):
         raise _BadOutput("the error report is malformed")
@@ -501,18 +520,15 @@ def _validate(entry: str, doc, output: Path, bars: int, columns: int | None = No
         arrays = {f"series_{i}": _load_array(output / f"series_{i}.npy", bars) for i in range(len(names))}
         return JobResult(ok=True, arrays=arrays, payload={"names": list(names)})
     if entry == "explore":
-        t = doc.get("table")
-        if not isinstance(t, dict) or not all(isinstance(t.get(k), list) for k in ("columns", "index", "rows")):
-            raise _BadOutput("the table is malformed")
-        cols, idx, rows = t["columns"], t["index"], t["rows"]
-        if len(rows) != len(idx) or any(not isinstance(r, list) or len(r) != len(cols) for r in rows):
-            raise _BadOutput("the table's rows do not match its columns and index")
-        if len(rows) * len(cols) > MAX_CELLS or len(rows) > MAX_CELLS or len(cols) > MAX_CELLS:
-            raise _BadOutput(f"the table has more than {MAX_CELLS} cells")
-        table = {"columns": [_check_cell(c, "a column label") for c in cols],
-                 "index": [_check_cell(i, "a row label") for i in idx],
-                 "rows": [[_check_cell(v, "a cell") for v in r] for r in rows]}
-        return JobResult(ok=True, payload={"table": table})
+        if "tables" not in doc:
+            return JobResult(ok=True, payload={"table": _check_table(doc.get("table"))[0]})
+        given = doc["tables"]
+        if not isinstance(given, dict) or not 1 <= len(given) <= MAX_CELLS or not all(len(k) <= MAX_NAME for k in given):
+            raise _BadOutput("the tables are malformed")
+        checked = {name: _check_table(t) for name, t in given.items()}
+        if sum(cells for _, cells in checked.values()) > MAX_CELLS:
+            raise _BadOutput(f"the tables have more than {MAX_CELLS} cells")
+        return JobResult(ok=True, payload={"tables": {name: t for name, (t, _) in checked.items()}})
     if entry == "probe":
         return JobResult(ok=True, payload={"value": doc.get("value")})
     raise _BadOutput("unknown entry")
@@ -659,7 +675,8 @@ class Runner:
                 "store_kind": data.store_kind, "limits": limits.as_dict(), "signals": list(data.signals),
                 "series": data.series_names,
                 **({"group": list(group)} if group else {}),
-                "interval": data.interval, "max_cells": MAX_CELLS, "max_text": MAX_TEXT, "max_series": MAX_SERIES,
+                "interval": data.interval, "placement_bars": data.placement_bars,
+                "max_cells": MAX_CELLS, "max_text": MAX_TEXT, "max_series": MAX_SERIES,
             }))
             self._hand_over(job, ident)
             result = self._execute(entry, job, ident, limits, bars, len(group) if group else None)

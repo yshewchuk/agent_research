@@ -2,6 +2,7 @@
 often a claim with nothing behind it is confirmed. Everything here is made up."""
 import json
 import math
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -12,7 +13,7 @@ from engine.confirmation import CHANCE_SHARE, CHANCE_SHARE_BEFORE, CONFIRMED, UN
 from engine.gates.market import synthetic_market
 from engine.ledger import Ledger
 from engine.measure import independent_windows, measure_signal, spearman
-from engine.outcomes import (OutcomeSpec, baseline_name, baseline_values, forward_downside_volatility, forward_return,
+from engine.outcomes import (FIRST_DEFINITION, OutcomeSpec, baseline_name, baseline_values, forward_downside_volatility, forward_return,
                              outcome_menu, outcome_values, parse_outcome, session_spans, target_of,
                              trailing_volatility)
 from engine.sandbox import build_market
@@ -191,14 +192,19 @@ def test_delay_on_five_minute_bars_keeps_the_exit_at_the_close_and_leaves_out_ov
     n = len(m)
     signal = (np.arange(n) % 2).astype(float)
     got = reply_5m(m, signal, "to_close")["delay"]
-    assert got["bars"] == (78 - 6) * 2 + (42 - 6)             # a bar needs an entry five bars later, before the close
-    o, c = m.column("AAA", "open"), m.column("AAA", "close")
+    assert got["bars"] == (78 - 9) * 2 + (42 - 9)             # entered five bars later there must still be room to leave
+    o = m.column("AAA", "open")
     close = np.arange(n) + m.clock["to_close"]
-    bars = [t for t in range(n) if m.clock["to_close"][t] >= 6]
-    y = np.array([c[close[t]] / o[t + 6] - 1 for t in bars])
+    bars = [t for t in range(n) if m.clock["to_close"][t] >= 9]
+    y = np.array([o[close[t]] / o[t + 7] - 1 for t in bars])
     odd = np.array(bars) % 2 == 1
     assert got["entered"][3]["mean_difference"] == pytest.approx(y[odd].mean() - y[~odd].mean())
     assert reply_5m(m, signal, "overnight")["delay"] is None
+
+
+def first(*args):
+    """An outcome as it was measured before returns began at a price an order can get."""
+    return OutcomeSpec(*args, definition=FIRST_DEFINITION)
 
 
 def reply_5m(m, signal, window, kind="forward_return", horizon=None):
@@ -235,8 +241,8 @@ def test_the_way_there_of_a_pair_is_the_difference_of_the_two_returns_at_each_cl
     assert drop[0] == pytest.approx(min(steps)) and gain[0] == pytest.approx(max(steps))
 
 
-def test_the_way_there_on_five_minute_bars():
-    m = hand_market()
+def test_the_way_there_on_five_minute_bars_under_the_first_definition():
+    m, OutcomeSpec = hand_market(), first
     o, c, low, high = (m.column("AAA", f) for f in ("open", "close", "low", "high"))
     t, close = at(1, 30), at(1, 41)
     drop, gain = payoff.extremes(m, OutcomeSpec("forward_return", "AAA", None, None, "to_close"))
@@ -303,8 +309,11 @@ def test_downside_volatility_counts_falls_only_and_is_zero_where_nothing_falls()
     spec = parse_outcome({"kind": "forward_downside_volatility", "symbol": "AAA", "horizon": 5}, m.symbols)
     got = outcome_values(m, spec)
     assert np.isnan(got[25:31]).all() and np.isfinite(got[[24, 31]]).all()                # a missing day
-    np.testing.assert_array_equal(baseline_values(m, spec), trailing_volatility(m.column("AAA", "close")))
-    assert baseline_name(spec) == "trailing 20-bar realised volatility"
+    old = replace(spec, definition=FIRST_DEFINITION)
+    np.testing.assert_array_equal(baseline_values(m, old), trailing_volatility(m.column("AAA", "close")))
+    assert baseline_name(old) == "trailing 20-bar realised volatility"
+    # today's is made of moves both ways too: what volatility says, with weights of its own
+    assert "both ways" in baseline_name(spec) and np.isfinite(baseline_values(m, spec)[20:]).all()
 
 
 def test_downside_volatility_on_five_minute_bars():
@@ -321,7 +330,8 @@ def test_downside_volatility_on_five_minute_bars():
     night = outcome_values(m, OutcomeSpec("forward_downside_volatility", "AAA", None, None, "overnight"))
     assert night[at(0, 3)] == pytest.approx(-math.log(m.column("AAA", "open")[at(1, 0)] / c[at(0, 77)]))
     assert night[at(1, 3)] == 0.0
-    assert "forward_volatility" in baseline_name(fall)
+    assert "forward_volatility" in baseline_name(replace(fall, definition=FIRST_DEFINITION))
+    assert "both ways" in baseline_name(fall)
 
 
 # ---------- the claim ----------
@@ -398,7 +408,7 @@ def test_the_standard_set_is_untouched_and_only_the_new_fields_are_rounded():
     from types import SimpleNamespace
 
     from engine.tools.signals import measure_on
-    ctx = SimpleNamespace(settings={"bootstrap_seed": 1, "bootstrap_samples": 50})
+    ctx = SimpleNamespace(cache={}, costs=None, settings={"bootstrap_seed": 1, "bootstrap_samples": 50})
     made = synthetic_market(400, seed=3)
     daily = build_market(made.bars, made.splits, made.dividends, "real")
     for m, spec in ((daily, OutcomeSpec("forward_return", "SC", 5)), (daily, OutcomeSpec("forward_volume", "SC", 5)),
@@ -408,7 +418,8 @@ def test_the_standard_set_is_untouched_and_only_the_new_fields_are_rounded():
         want = measure_signal(signal, outcome_values(m, spec), baseline_values(m, spec), m.labels(), m.calendar,
                               spec.horizon, None, seed=1, samples=50, **spans)
         got = measure_on(ctx, m, signal, spec)
-        assert {k: got[k] for k in want} == want and set(got) == set(want) | set(payoff.ADDED)
+        assert {k: got[k] for k in want} == want and set(got) - set(want) - {"size_and_cost"} == set(payoff.ADDED)
+        assert ("size_and_cost" in got) == (spec.kind == "forward_return")
         shown = payoff.displayed(got)
         assert {k: shown[k] for k in want} == want
         assert shown["high_low"]["high"]["mean"] == float(f"{got['high_low']['high']['mean']:.4g}")

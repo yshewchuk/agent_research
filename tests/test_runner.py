@@ -134,7 +134,7 @@ def test_explore_returns_a_small_table_and_refuses_a_large_one(runner, data):
     assert r.ok
     t = r.payload["table"]
     assert t["columns"] == ["AAA", "BBB", "note"] and t["index"] == ["AAA", "BBB"]
-    assert t["rows"][0][0] == pytest.approx(1.0) and t["rows"][0][2] == "n" * 40   # text cut to 40 characters
+    assert t["rows"][0][0] == pytest.approx(1.0) and t["rows"][0][2] == "n" * 39 + "\u2026"   # cut, and it shows
     r = runner.run("explore", "def explore(data):\n    return data.frame('close')\n", data)   # 80 x 2 cells: fine
     assert r.ok and len(r.payload["table"]["rows"]) == 80
     assert r.payload["table"]["index"][0] == "2021-01-04"

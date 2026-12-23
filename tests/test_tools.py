@@ -21,7 +21,7 @@ from engine.config import Instance
 from engine.instance import init_instance
 from engine.ledger import Ledger
 from engine.lookahead import choose_cutoffs, registration_bands, test_bands
-from engine.payoff import ADDED, displayed
+from engine.payoff import SHORTENED, displayed
 from engine.runner import JobResult, Runner, RunnerError
 from engine.runs import RunError, end_run, list_runs, open_run, start_run
 from engine.sandbox import lockdown
@@ -200,7 +200,7 @@ def test_sound_signal_passes_and_every_measurement_matches_the_hand_calculation(
     want = handcalc.expected_measurements(signal, outcome, baseline, labels, False, 3, BOOTSTRAP_SEED, BOOTSTRAP_SAMPLES)
     want["registered"]["could_not_recompute"] = []
     got = doc["result"]["measurements"]
-    assert set(got) - set(want) == set(ADDED)                # the fuller reply (tests/test_payoff.py)
+    assert set(got) - set(want) == set(SHORTENED)                # the fuller reply (tests/test_payoff.py)
     handcalc.assert_same({k: got[k] for k in want}, want)
 
     # a few of them spelled out: 5 bars have no signal yet, the last 4 have no outcome
