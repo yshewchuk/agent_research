@@ -293,15 +293,24 @@ class Years:
             return YEAR if stop is not None and 0 < stop <= 4 and first in (0, 2) else OTHER       # "2031-05-06"[:4]
         held = self.of(node.value)
         if held in YEARS:
+            written, at = self._written(node.value)[0], _whole(node.slice)
+            if isinstance(written, ast.Tuple) and at is not None and -len(written.elts) <= at < len(written.elts):
+                return self._last(written.elts[at])                                                # (year, month)[1]
             return self._position(node.slice)
         return self._looked_up(node.value, node.slice) if held == FIXED and self.of(node.slice) == FIXED else OTHER
 
     def _written(self, node: ast.AST) -> tuple[ast.AST, list[str]]:
-        """Where what a name holds is written out, if in one place; and the names on the way there."""
+        """Where what a name holds, or a function of the code's own returns, is written out, if in one
+        place; and the names on the way there."""
         names: list[str] = []
-        while isinstance(node, ast.Name) and len(names) < HOPS:
-            names.append(node.id)
-            given = self.given.get(node.id) or []
+        while len(names) < HOPS:
+            if isinstance(node, ast.Name):
+                names.append(node.id)
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in self.functions:
+                names.append(node.func.id + "()")
+            else:
+                break
+            given = self.given.get(names[-1]) or []
             if len(given) != 1 or not isinstance(given[0], ast.AST):
                 break
             node = given[0]

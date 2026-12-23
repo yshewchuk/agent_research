@@ -273,6 +273,9 @@ def test_a_year_is_followed_out_of_the_codes_own_functions():
             "def signal(data):\n    s = data.series('A')\n    y = years(s)\n    return s.where({})\n")
     assert rules(code.format("y - y.min() == 3")) == [("fixed_date", 6)]
     assert rules(code.format("y - y.shift(1) == 1")) == []
+    parts = ("def parts(d):\n    return d.year, d.month\n"
+             "def signal(data):\n    s = data.series('A')\n    return s.where(parts(s.index)[{}] == {})\n")
+    assert rules(parts.format(1, 12)) == [] and rules(parts.format(0, "1010 * 2")) == [("fixed_date", 5)]
     # functions that call each other, or themselves, end the search like any others
     assert rules("def f(y):\n    return g(y)\ndef g(y):\n    return f(y) if len(y) else y.year % 100\n"
                  "def signal(data):\n    return f(data.days) == 20\n") == [("fixed_date", 6)]
