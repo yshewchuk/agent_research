@@ -917,22 +917,28 @@ def session(s, clock, how, back):
     return at.series(table, s)
 
 
+@_offer(INTRADAY_FAMILY, "how as for session, over bars first to last of this session, counted from 1 at the open; NaN "
+        "until bar last has ended")
+def session_part(s, clock, how, first, last):
+    s, first, last = _num(s), _length(first), _length(last)
+    if how not in SO_FAR:
+        raise ValueError(f"how must be one of {', '.join(SO_FAR)}")
+    if first > last:
+        raise ValueError(f"first must not come after last; {first} and {last} were given")
+    at = _Sessions(clock, s.index)
+    out = np.full(at.shape, np.nan)
+    if last <= at.shape[1]:
+        out[:, last - 1:] = SO_FAR[how](at.table(s)[:, first - 1:last])[:, -1:]
+        if at.place[0] >= first:                       # the history begins after the stretch does
+            out[0] = np.nan
+    return at.series(out, s)
+
+
 @_offer(INTRADAY_FAMILY, "sum of price * volume since the open / sum of volume since the open")
 def session_vwap(price, volume, clock):
     price, volume = _num(price, "price"), _num(volume, "volume")
     traded = session(price * volume, clock, "sum", 0)
     return _over(traded, session(volume.where(price.notna()), clock, "sum", 0))
-
-
-@_offer(INTRADAY_FAMILY, "columns high and low: highest high and lowest low of the session's first n bars, from the "
-        "end of the n-th bar on")
-def opening_range(high, low, clock, n):
-    high, low, n = _num(high, "high"), _num(low, "low"), _length(n)
-    at = _Sessions(clock, high.index)
-    early = pd.Series(at.place < n, index=high.index)
-    over = at.place >= n - 1
-    return pd.DataFrame({"high": session(high.where(early), clock, "highest", 0).where(over),
-                         "low": session(low.where(early), clock, "lowest", 0).where(over)})
 
 
 @_offer(INTRADAY_FAMILY, "columns usual = mean of s at this time of day over the previous n sessions (at least half of "

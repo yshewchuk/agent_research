@@ -520,13 +520,6 @@ def test_session_functions_against_plain_loops(fund):
     want = [over(math.fsum(p * q for p, q in zip(of_session(xs, t), of_session(vs, t))), math.fsum(of_session(vs, t))) for t in some]
     np.testing.assert_allclose(got[some], want, rtol=1e-9, equal_nan=True)
 
-    high, low = FIVE.series(fund, "high"), FIVE.series(fund, "low")
-    got = ta.opening_range(high, low, CLOCK, 6)
-    for part, s, fn in (("high", high.tolist(), max), ("low", low.tolist(), min)):
-        want = [fn(w) if ROWS[t][1] >= 6 and (w := [s[i] for i in range(t - ROWS[t][1] + 1, t - ROWS[t][1] + 7) if ok(s[i])]) else NAN
-                for t in some]
-        np.testing.assert_allclose(got[part].to_numpy()[some], want, rtol=0, equal_nan=True)
-
     got, n = ta.same_time(vol, CLOCK, 5), 5
     days = list(dict.fromkeys(s for s, _k in ROWS))
     place = {r: i for i, r in enumerate(ROWS)}
@@ -540,13 +533,47 @@ def test_session_functions_against_plain_loops(fund):
         np.testing.assert_allclose(got.iloc[t].to_numpy(), want, rtol=1e-8, atol=1e-9, equal_nan=True, err_msg=str(t))
 
 
+@pytest.mark.parametrize("fund", ["AAA", "BBB", "CCC"])
+def test_a_part_of_a_session_against_a_plain_loop(fund):
+    """Over bars first to last of the session, and nothing before bar last has ended. (37, 60) runs
+    past the end of a session that closes after 42 bars; there it never ends."""
+    x = FIVE.series(fund)
+    xs = x.tolist()
+    place = {r: i for i, r in enumerate(ROWS)}
+    for first, last in ((20, 31), (40, 40), (37, 60), (71, 78), (70, 79)):
+        for how, fn in {**SUMMARY, "count": len}.items():
+            by_day = {}
+            for day in dict.fromkeys(s for s, _k in ROWS):
+                if (day, last) in place:
+                    w = [xs[place[day, k]] for k in range(first, last + 1)]
+                    w = [v for v in w if ok(v)]
+                    by_day[day] = float(fn(w)) if w or how == "count" else NAN
+            want = [by_day[day] if k >= last else NAN for day, k in ROWS]
+            got = ta.session_part(x, CLOCK, how, first, last)
+            np.testing.assert_allclose(got.to_numpy(), want, rtol=1e-9, equal_nan=True, err_msg=f"{how} {first} to {last}")
+            assert last > 78 or np.isfinite(want).any()
+    for k in (1, 25, 78):                                       # up to bar k, at bar k: the session so far
+        at = (CLOCK["bars_since_open"] == k).to_numpy()
+        pd.testing.assert_series_equal(ta.session_part(x, CLOCK, "mean", 1, k)[at], ta.session(x, CLOCK, "mean", 0)[at])
+
+
+def test_a_part_of_a_session_is_known_when_all_its_bars_are_in_the_history():
+    whole = ta.session_part(FIVE.series("AAA"), CLOCK, "sum", 30, 50)
+    for bars in range(30, 110, 7):                              # the history begins before, inside and after the part
+        x, clock = FIVE.series("AAA", bars=bars), FIVE.clock(bars=bars)
+        got, begins = ta.session_part(x, clock, "sum", 30, 50), int(clock["bars_since_open"].iloc[0])
+        want = whole.iloc[-bars:].copy()
+        if begins > 30:
+            want[(clock["session"] == clock["session"].iloc[0]).to_numpy()] = NAN
+        np.testing.assert_allclose(got.to_numpy(), want.to_numpy(), rtol=1e-9, equal_nan=True, err_msg=str(bars))
+
+
 def test_a_history_cut_inside_a_session_gives_nothing_that_needs_its_open():
     x = FIVE.series("AAA", bars=100)
     clock = FIVE.clock(bars=100)                                # begins inside a session: its open is not known
     first = int((clock["session"] == clock["session"].iloc[0]).sum())
     assert clock["bars_since_open"].iloc[0] > 1
-    for got in (ta.session(x, clock, "highest", 0), ta.session_vwap(x, FIVE.series("AAA", "volume", bars=100), clock),
-                ta.opening_range(x, x, clock, 3)["high"]):
+    for got in (ta.session(x, clock, "highest", 0), ta.session_vwap(x, FIVE.series("AAA", "volume", bars=100), clock)):
         assert got.iloc[:first].isna().all() and got.iloc[first + 3:].notna().all()
     assert ta.session(x, clock, "last", 1).isna().all()         # and the session before is not whole either
 
@@ -559,7 +586,8 @@ def calls(data, daily_bars: bool) -> dict:
     a, f, up = data.series("AAA"), data.frame(), data.series("AAA").diff() > 0
     given = {"s": s["close"], "a": s["close"], "b": a, "line": a, "price": s["close"], "frame": f, "level": f.mean(axis=1),
              "state": up, "on": up, "off": ~up, "values": [s["close"], a], **s, "n": 7, "fast": 3, "slow": 9, "signal": 4, "width": 2.0,
-             "smooth": 3, "lag": 2, "method": "yang_zhang", "scale": "zscore", "how": "mean", "back": 1}
+             "smooth": 3, "lag": 2, "method": "yang_zhang", "scale": "zscore", "how": "mean", "back": 1,
+             "first": 20, "last": 31}
     if not daily_bars:
         given["clock"] = data.clock()
     out = {}
@@ -584,7 +612,7 @@ def test_no_function_reads_ahead(bars):
             a[[40, 41, 99, 180], 1] = NAN
     full = calls(m.view(), bars == "daily")
     assert {k.split(" ")[0] for k in full} == set(ta.__all__) - (set() if bars == "five-minute" else {
-        "session", "session_vwap", "opening_range", "same_time"})
+        "session", "session_vwap", "session_part", "same_time"})
     cuts = [0, 1, 5, 8, 39, 40, 41, 100, 181, 257, 258] if bars == "daily" else \
         [0, 5, 77, 78, 79, 400, 1000, 78 * 29 - 1, 78 * 29 + 20, 78 * 29 + 41, 78 * 29 + 42, len(m) - 2]
     for cut in cuts:
@@ -646,6 +674,9 @@ def test_constant_values_and_no_volume_give_no_error_and_no_infinity():
     (lambda: ta.ratio(c, c.iloc[5:]), ValueError, ("do not cover the same bars",)),
     (lambda: ta.session(c, None, "first", 0), TypeError, ("clock must be data.clock()",)),
     (lambda: ta.session(FIVE.series("AAA"), CLOCK, "open", 0), ValueError, ("how must be one of first, last",)),
+    (lambda: ta.session_part(FIVE.series("AAA"), CLOCK, "highest", 31, 20), ValueError,
+     ("first must not come after last", "ta.session_part(s, clock, how, first, last)")),
+    (lambda: ta.session_part(FIVE.series("AAA"), CLOCK, "highest", 20), TypeError, ("missing a required argument: 'last'",)),
     (lambda: ta.range_vol(o, h, l, c, 5, "rs"), ValueError, ("parkinson, garman_klass, yang_zhang",)),
     (lambda: ta.williams_r(h, l, c, 5), AttributeError, ("stochastic(high, low, close, n, 1)",)),
     (lambda: ta.bolinger(c, 5, 2), AttributeError, ("bollinger", "list_universe")),
