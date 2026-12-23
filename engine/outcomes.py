@@ -18,16 +18,25 @@ r[u] = ln(c[u] / c[u-1]):
     forward_relative_return  the same for symbol A, minus the same for symbol B
     forward_volatility       sqrt(252) * sample standard deviation of r[t+1] .. r[t+h];
                              for h = 1, sqrt(252) * |r[t+1]|
+    forward_downside_volatility
+                             sqrt(252) * sqrt(mean(d[t+1]^2 .. d[t+h]^2)) with d = min(r, 0): the
+                             falls only, rises counting as zero. A window with no falling bar is 0
     forward_volume           mean(v[t+1] .. v[t+h])
 
 Baselines (what a signal is compared with), all known at the close of bar t:
 
     return kinds   trailing return over h bars: c[t] / c[t-h] - 1  (A minus B for the relative kind)
     volatility     trailing realised volatility: sqrt(252) * sample standard deviation of r[t-19] .. r[t]
+                   (for forward_downside_volatility too: volatility, not its falling half)
     volume         trailing mean volume: mean(v[t-19] .. v[t])
 
 Volume and volatility persist, so their baselines are strong predictors. That is the point of
 them: the partial rank correlation shows what a signal adds once the baseline is removed.
+
+A return outcome also carries the finder's claim, declared before the test: "order" (higher values
+come before higher outcomes: the rank correlation, the default) or "payoff" (the mean outcome where
+the signal is high differs from the mean where it is low, engine/payoff.py). It says which statistic
+the held-back bars must confirm and changes nothing in the outcome itself.
 
 Five-minute bars (a market with a schedule, engine/intraday.py) have their own menu: the same
 kinds, each over a `window`, and a baseline that knows the time of day. See `intraday_values`
@@ -36,13 +45,22 @@ and docs/measurements.md ("Five-minute bars").
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from .sandbox.market import MarketData
 
-OUTCOME_KINDS = ("forward_return", "forward_relative_return", "forward_volatility", "forward_volume")
+OUTCOME_KINDS = ("forward_return", "forward_relative_return", "forward_volatility", "forward_downside_volatility",
+                 "forward_volume")
+RETURN_KINDS = ("forward_return", "forward_relative_return")
+CLAIMS = ("order", "payoff")
+CLAIM_NOTES = {
+    "order": "higher signal values come before higher outcomes (or before lower ones): the rank correlation. This is "
+             "the default",
+    "payoff": "the mean outcome where the signal is high differs from the mean where it is low: high_low.mean_difference. "
+              "For return outcomes only",
+}
 DEFAULT_MAX_HORIZON = 20
 PERIODS_PER_YEAR = 252
 BASELINE_VOLATILITY_BARS = 20
@@ -52,6 +70,8 @@ OUTCOME_NOTES = {
     "forward_return": "return of `symbol` from the open of the next bar to the open `horizon` bars after that",
     "forward_relative_return": "forward_return of `symbol` minus forward_return of `symbol_b`",
     "forward_volatility": "annualised volatility of `symbol`'s daily log returns over the next `horizon` bars",
+    "forward_downside_volatility": "annualised root mean square of `symbol`'s daily log returns over the next `horizon` "
+                                   "bars, with rises counted as zero; 0 when no bar falls",
     "forward_volume": "mean volume of `symbol` over the next `horizon` bars (split-adjusted; nothing from the "
                       "current bar or earlier is in it)",
 }
@@ -59,6 +79,7 @@ BASELINE_NAMES = {
     "forward_return": "trailing return over the horizon",
     "forward_relative_return": "trailing relative return over the horizon",
     "forward_volatility": "trailing 20-bar realised volatility",
+    "forward_downside_volatility": "trailing 20-bar realised volatility",
     "forward_volume": "trailing mean volume over the last 20 bars",
 }
 
@@ -85,11 +106,18 @@ INTRADAY_NOTES = {
     ("forward_volatility", "to_close"): "the same over the bars left in this session",
     ("forward_volatility", "overnight"): "absolute log change from this session's last close to the next session's "
                                          "first open",
+    ("forward_downside_volatility", "bars"): "square root of the sum of squared bar-to-bar log returns of the closes "
+                                             "over the next `horizon` bars, with rises counted as zero; 0 when no "
+                                             "bar falls",
+    ("forward_downside_volatility", "to_close"): "the same over the bars left in this session",
+    ("forward_downside_volatility", "overnight"): "size of the log fall from this session's last close to the next "
+                                                  "session's first open; 0 when it does not fall",
     ("forward_volume", "bars"): "mean split-adjusted volume of the next `horizon` bars",
     ("forward_volume", "to_close"): "mean split-adjusted volume of the bars left in this session",
 }
 INTRADAY_BASELINE = ("the same outcome at the same time of day (bars since the open), averaged over the previous "
                      f"{SAME_SLOT_SESSIONS} sessions where it was known by this bar")
+INTRADAY_DOWNSIDE_BASELINE = INTRADAY_BASELINE.replace("the same outcome", "forward_volatility over the same window", 1)
 
 
 @dataclass(frozen=True)
@@ -99,6 +127,7 @@ class OutcomeSpec:
     horizon: int | None
     symbol_b: str | None = None
     window: str | None = None          # five-minute bars only: one of WINDOWS
+    claim: str = "order"               # one of CLAIMS; "payoff" for RETURN_KINDS only
 
     def key(self) -> str:
         """Identifies the outcome: two signals target the same thing exactly when their keys
@@ -109,6 +138,8 @@ class OutcomeSpec:
         parts = [self.kind, self.symbol] + ([self.symbol_b] if self.symbol_b else []) + [self.horizon]
         if self.window is not None:        # five-minute bars: the window too, as in ["forward_return","AAA",null,"to_close"]
             parts.append(self.window)
+        if self.claim != "order":          # an object, which no symbol, horizon or window can look like
+            parts.append({"claim": self.claim})
         return json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
 
     def as_dict(self) -> dict:
@@ -119,7 +150,29 @@ class OutcomeSpec:
             d["horizon"] = self.horizon
         if self.symbol_b:
             d["symbol_b"] = self.symbol_b
+        if self.claim != "order":
+            d["claim"] = self.claim
         return d
+
+
+def target_of(key: str | None) -> str | None:
+    """An outcome key without its claim: what the signal predicts, however it is confirmed."""
+    try:
+        parts = json.loads(key)
+    except (TypeError, ValueError):
+        return key
+    if isinstance(parts, list) and parts and isinstance(parts[-1], dict):
+        return json.dumps(parts[:-1], ensure_ascii=False, separators=(",", ":"))
+    return key
+
+
+def _claim(doc: dict, problems: list[str]) -> str:
+    claim = doc.get("claim", "order")
+    if claim not in CLAIMS:
+        problems.append(f"outcome.claim must be one of: {', '.join(CLAIMS)}")
+    elif claim != "order" and doc.get("kind") in OUTCOME_KINDS and doc.get("kind") not in RETURN_KINDS:
+        problems.append(f"outcome.claim '{claim}' is only for return outcomes: {', '.join(RETURN_KINDS)}")
+    return claim
 
 
 def parse_outcome(doc, symbols: list[str], max_horizon: int = DEFAULT_MAX_HORIZON, interval: str = "1d") -> OutcomeSpec:
@@ -147,12 +200,13 @@ def parse_outcome(doc, symbols: list[str], max_horizon: int = DEFAULT_MAX_HORIZO
             problems.append("forward_relative_return needs outcome.symbol_b: a second, different symbol")
     elif symbol_b is not None and kind in OUTCOME_KINDS:
         problems.append("outcome.symbol_b is only used with forward_relative_return")
-    unknown = sorted(str(k)[:40] for k in set(doc) - {"kind", "symbol", "symbol_b", "horizon"})
+    claim = _claim(doc, problems)
+    unknown = sorted(str(k)[:40] for k in set(doc) - {"kind", "symbol", "symbol_b", "horizon", "claim"})
     if unknown:
         problems.append(f"outcome has unknown field(s): {', '.join(unknown[:10])}")
     if problems:
         raise ValueError("; ".join(problems))
-    return OutcomeSpec(kind, symbol, horizon, symbol_b if kind == "forward_relative_return" else None)
+    return OutcomeSpec(kind, symbol, horizon, symbol_b if kind == "forward_relative_return" else None, claim=claim)
 
 
 def _parse_intraday(doc, symbols: list[str]) -> OutcomeSpec:
@@ -185,16 +239,19 @@ def _parse_intraday(doc, symbols: list[str]) -> OutcomeSpec:
             problems.append("forward_relative_return needs outcome.symbol_b: a second, different symbol")
     elif symbol_b is not None and kind in OUTCOME_KINDS:
         problems.append("outcome.symbol_b is only used with forward_relative_return")
-    unknown = sorted(str(k)[:40] for k in set(doc) - {"kind", "symbol", "symbol_b", "horizon", "window"})
+    claim = _claim(doc, problems)
+    unknown = sorted(str(k)[:40] for k in set(doc) - {"kind", "symbol", "symbol_b", "horizon", "window", "claim"})
     if unknown:
         problems.append(f"outcome has unknown field(s): {', '.join(unknown[:10])}")
     if problems:
         raise ValueError("; ".join(problems))
     return OutcomeSpec(kind, symbol, horizon if window == "bars" else None,
-                       symbol_b if kind == "forward_relative_return" else None, window)
+                       symbol_b if kind == "forward_relative_return" else None, window, claim)
 
 
 def baseline_name(spec: OutcomeSpec) -> str:
+    if spec.window is not None and spec.kind == "forward_downside_volatility":
+        return INTRADAY_DOWNSIDE_BASELINE
     return INTRADAY_BASELINE if spec.window is not None else BASELINE_NAMES[spec.kind]
 
 
@@ -206,10 +263,13 @@ def outcome_menu(max_horizon: int = DEFAULT_MAX_HORIZON, interval: str = "1d") -
             windows = {w: INTRADAY_NOTES[(base, w)] for w in WINDOWS if (base, w) in INTRADAY_NOTES}
             if k == "forward_relative_return":
                 windows = {w: f"{t}, minus the same for `symbol_b`" for w, t in windows.items()}
-            kinds.append({"kind": k, "windows": windows, "baseline": INTRADAY_BASELINE})
+            kinds.append({"kind": k, "windows": windows,
+                          "baseline": INTRADAY_DOWNSIDE_BASELINE if k == "forward_downside_volatility"
+                          else INTRADAY_BASELINE})
         return {
             "kinds": kinds,
             "windows": WINDOW_NOTES,
+            "claims": CLAIM_NOTES,
             "horizon": {"min": 1, "max": INTRADAY_MAX_HORIZON, "unit": "five-minute bars", "only_with_window": "bars"},
             "timing": "a signal value for a bar is computed once that bar has ended; outcomes start at the next bar",
             "missing": "a return has no outcome when its entry or exit price is missing (a `bars` return reads only "
@@ -220,6 +280,7 @@ def outcome_menu(max_horizon: int = DEFAULT_MAX_HORIZON, interval: str = "1d") -
     return {
         "kinds": [{"kind": k, "what": OUTCOME_NOTES[k], "baseline": BASELINE_NAMES[k]} for k in OUTCOME_KINDS],
         "horizon": {"min": 1, "max": int(max_horizon), "unit": "bars"},
+        "claims": CLAIM_NOTES,
         "timing": "a signal value for a bar is computed after that bar's close; outcomes start at the next bar",
     }
 
@@ -272,6 +333,15 @@ def forward_volatility(close: np.ndarray, h: int) -> np.ndarray:
     return out * np.sqrt(PERIODS_PER_YEAR)
 
 
+def forward_downside_volatility(close: np.ndarray, h: int) -> np.ndarray:
+    n = len(close)
+    out = np.full(n, np.nan)
+    if n > h:
+        falls = np.minimum(_log_returns(close)[1:], 0.0)
+        out[: n - h] = np.sqrt((_windows(falls, h) ** 2).mean(axis=1))
+    return out * np.sqrt(PERIODS_PER_YEAR)
+
+
 def forward_volume(volume: np.ndarray, h: int) -> np.ndarray:
     """mean(v[t+1] .. v[t+h]) at t: later bars only. It is not divided by trailing volume, which
     is known at t and would make the outcome predictable from itself."""
@@ -313,15 +383,20 @@ def outcome_values(market: MarketData, spec: OutcomeSpec) -> np.ndarray:
                 - forward_return(market.column(spec.symbol_b, "open"), h))
     if spec.kind == "forward_volatility":
         return forward_volatility(market.column(spec.symbol, "close"), h)
+    if spec.kind == "forward_downside_volatility":
+        return forward_downside_volatility(market.column(spec.symbol, "close"), h)
     if spec.kind == "forward_volume":
         return forward_volume(market.column(spec.symbol, "volume"), h)
     raise ValueError(f"unknown outcome kind {spec.kind!r}")
 
 
-def baseline_values(market: MarketData, spec: OutcomeSpec) -> np.ndarray:
-    """The baseline predictor for an outcome, one value per bar, known at that bar's close."""
+def baseline_values(market: MarketData, spec: OutcomeSpec, close: np.ndarray | None = None) -> np.ndarray:
+    """The baseline predictor for an outcome, one value per bar, known at that bar's close.
+    `close` (five-minute bars, one fund) stands in for the fund's closes."""
     if market.clock is not None:
-        values, ends = intraday_values(market, spec)
+        if spec.kind == "forward_downside_volatility":
+            spec = replace(spec, kind="forward_volatility")
+        values, ends = intraday_values(market, spec, close)
         return same_slot_baseline(values, ends, market.clock["since_open"])
     h = spec.horizon
     if spec.kind == "forward_return":
@@ -329,7 +404,7 @@ def baseline_values(market: MarketData, spec: OutcomeSpec) -> np.ndarray:
     if spec.kind == "forward_relative_return":
         return (trailing_return(market.column(spec.symbol, "close"), h)
                 - trailing_return(market.column(spec.symbol_b, "close"), h))
-    if spec.kind == "forward_volatility":
+    if spec.kind in ("forward_volatility", "forward_downside_volatility"):
         return trailing_volatility(market.column(spec.symbol, "close"))
     if spec.kind == "forward_volume":
         return trailing_volume(market.column(spec.symbol, "volume"))
@@ -350,6 +425,7 @@ def baseline_values(market: MarketData, spec: OutcomeSpec) -> np.ndarray:
 #                                 volume      mean(v[t+1] .. v[L])
 #   window "overnight"            return      o[L+1] / c[L] - 1     (L+1: the next session's first bar)
 #                                 volatility  |ln(o[L+1] / c[L])|
+#   forward_downside_volatility   the volatility of each window with min(r, 0) in place of r
 #
 # Positions count scheduled bars, so "h bars later" means the same for every fund and a window
 # that reaches the close carries on at the next session's first bar, over a weekend if need be.
@@ -380,11 +456,12 @@ def _at(x: np.ndarray, idx: np.ndarray) -> np.ndarray:
     return out
 
 
-def _intraday_one(market: MarketData, symbol: str, kind: str, window: str, h: int | None) -> np.ndarray:
+def _intraday_one(market: MarketData, symbol: str, kind: str, window: str, h: int | None,
+                  close: np.ndarray | None = None) -> np.ndarray:
     n = len(market)
     t = np.arange(n)
     last = t + market.clock["to_close"]                 # the last bar of each bar's session
-    o, c = market.column(symbol, "open"), market.column(symbol, "close")
+    o, c = market.column(symbol, "open"), market.column(symbol, "close") if close is None else close
     with np.errstate(divide="ignore", invalid="ignore"):
         if kind in ("forward_return", "forward_relative_return"):
             if window == "bars":
@@ -392,11 +469,15 @@ def _intraday_one(market: MarketData, symbol: str, kind: str, window: str, h: in
             if window == "to_close":
                 return np.where(t < last, _at(c, last) / _at(o, t + 1) - 1.0, np.nan)
             return _at(o, last + 1) / _at(c, last) - 1.0
-        if kind == "forward_volatility":
+        if kind in ("forward_volatility", "forward_downside_volatility"):
+            falls = kind == "forward_downside_volatility"
             if window == "overnight":
-                return np.abs(np.log(_at(o, last + 1) / _at(c, last)))
+                gap = np.log(_at(o, last + 1) / _at(c, last))
+                return np.abs(np.minimum(gap, 0.0) if falls else gap)
             r = np.full(n, np.nan)
             r[1:] = np.log(c[1:] / c[:-1])
+            if falls:
+                r = np.minimum(r, 0.0)
             stop = t + h if window == "bars" else np.where(t < last, last, -1)
             return np.sqrt(_sum_over(r * r, t + 1, stop))
         if kind == "forward_volume":
@@ -418,10 +499,11 @@ def outcome_ends(market: MarketData, spec: OutcomeSpec) -> np.ndarray:
     return last + 1
 
 
-def intraday_values(market: MarketData, spec: OutcomeSpec) -> tuple[np.ndarray, np.ndarray]:
+def intraday_values(market: MarketData, spec: OutcomeSpec,
+                    close: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
     """A five-minute outcome per bar (NaN where there is none), and the position of the last bar
     each one reads."""
-    values = _intraday_one(market, spec.symbol, spec.kind, spec.window, spec.horizon)
+    values = _intraday_one(market, spec.symbol, spec.kind, spec.window, spec.horizon, close)
     if spec.kind == "forward_relative_return":
         values = values - _intraday_one(market, spec.symbol_b, spec.kind, spec.window, spec.horizon)
     return values, outcome_ends(market, spec)

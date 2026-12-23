@@ -311,7 +311,7 @@ def _intraday_universe(ctx: RunContext) -> dict:
         "measurements": "as on daily bars, except that whole sessions are the unit where independence matters: the "
                         "90% range resamples blocks of whole sessions, independent_observations counts outcome "
                         "windows that share no session, and stability is by calendar year (years with at least 10 "
-                        "usable sessions)",
+                        "usable sessions). The range of high_low.mean_difference resamples whole sessions too",
         "limits": {
             "code_bytes": MAX_CODE_BYTES,
             "explore": {"max_cells": MAX_CELLS, "max_text_length": MAX_TEXT},

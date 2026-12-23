@@ -21,6 +21,7 @@ from engine.config import Instance
 from engine.instance import init_instance
 from engine.ledger import Ledger
 from engine.lookahead import choose_cutoffs, registration_bands, test_bands
+from engine.payoff import ADDED, displayed
 from engine.runner import JobResult, Runner, RunnerError
 from engine.runs import RunError, end_run, list_runs, open_run, start_run
 from engine.sandbox import lockdown
@@ -198,7 +199,8 @@ def test_sound_signal_passes_and_every_measurement_matches_the_hand_calculation(
     want = handcalc.expected_measurements(signal, outcome, baseline, labels, False, 3, BOOTSTRAP_SEED, BOOTSTRAP_SAMPLES)
     want["registered"]["could_not_recompute"] = []
     got = doc["result"]["measurements"]
-    handcalc.assert_same(got, want)
+    assert set(got) - set(want) == set(ADDED)                # the fuller reply (tests/test_payoff.py)
+    handcalc.assert_same({k: got[k] for k in want}, want)
 
     # a few of them spelled out: 5 bars have no signal yet, the last 4 have no outcome
     assert got["usable_bars"] == CAPPED - 5 - 4 == 61 and got["independent_observations"] == pytest.approx(61 / 3)
@@ -229,7 +231,7 @@ def test_sound_signal_passes_and_every_measurement_matches_the_hand_calculation(
     assert entry["id"] == doc["trial_id"] and entry["tool"] == "test_signal" and entry["status"] == "ok"
     assert entry["trials"] == 3 and entry["outcome"] == OUTCOME and entry["role"] == "finder"
     assert entry["store"] == "disguised" and entry["cap"] == CAP_DAY and entry["signal_id"] is None
-    handcalc.assert_same(entry["measurements"], want)
+    handcalc.assert_same({k: entry["measurements"][k] for k in want}, want)
     assert Ledger(cal.ledger_dir).read_code(entry["code_sha256"]) == SOUND
     # the look-ahead seed is recorded in the log and never shown to the caller
     seed = entry["lookahead"]["seed"]
@@ -508,7 +510,7 @@ def test_register_signal_copies_the_trial_and_refuses_anything_else(cal, run):
         assert commits(cal) == before + 2                                       # the card, then the log line
         r = doc["result"]
         assert r["signal_id"] == "sig-0001" and r["status"] == "registered" and r["duplicate_of"] is None
-        assert r["seen_through"] == CAP_DAY and r["measurements"] == passing["measurements"]
+        assert r["seen_through"] == CAP_DAY and r["measurements"] == displayed(passing["measurements"])
         card = ledger.read_signal("sig-0001")
         assert card["measurements"] == passing["measurements"] and card["outcome"] == OUTCOME
         assert card["free_form"] == passing["free_form"] and card["seen_through"] == CAP_DAY

@@ -13,14 +13,17 @@ on a series a year or two shorter than the store usually does. 0 turns the floor
 from __future__ import annotations
 
 import io
+from datetime import date
 
 import numpy as np
 
 from ..confirmation import confirmation
+from ..intraday import session_schedule
 from ..ledger import AlreadyRegistered, LedgerError
 from ..lookahead import equal_bands, registration_bands, run_lookahead_test, same_values, test_bands
 from ..measure import independent_windows, measure_signal, spearman
-from ..outcomes import baseline_name, baseline_values, outcome_values, parse_outcome, session_spans
+from ..outcomes import baseline_name, baseline_values, outcome_values, parse_outcome, session_spans, target_of
+from ..payoff import displayed, fuller_reply
 from ..runner import RunnerError, series_named
 from ..runs import RunContext, UnseenUnavailable
 from .common import MAX_FREE_FORM, Inputs, Rejected, Reply, json_safe, no_later, static_check
@@ -130,16 +133,31 @@ def values_of(ctx: RunContext, ids: list[str]) -> dict[str, np.ndarray]:
 
 
 def measure_on(ctx: RunContext, market, values: np.ndarray, spec, registered: list[dict] | None = None,
-               start: int = 0) -> dict:
+               start: int = 0, held_back: int | None = None) -> dict:
     """The standard measurements of `values` against the outcome `spec` on `market`, over bars
-    `start` onwards; on five-minute bars with whole sessions as the unit (engine/measure.py)."""
+    `start` onwards; on five-minute bars with whole sessions as the unit (engine/measure.py). Beside them, the fuller
+    reply (engine/payoff.py); `held_back` is the number of units held back from a finder."""
     sessions = end_sessions = None
     if market.clock is not None:
         sessions, end_sessions = (a[start:] for a in session_spans(market, spec))
-    return measure_signal(values[start:], outcome_values(market, spec)[start:], baseline_values(market, spec)[start:],
-                          market.labels()[start:], market.calendar, spec.horizon, registered,
-                          seed=ctx.settings["bootstrap_seed"], samples=ctx.settings["bootstrap_samples"],
-                          sessions=sessions, end_sessions=end_sessions)
+    m = measure_signal(values[start:], outcome_values(market, spec)[start:], baseline_values(market, spec)[start:],
+                       market.labels()[start:], market.calendar, spec.horizon, registered,
+                       seed=ctx.settings["bootstrap_seed"], samples=ctx.settings["bootstrap_samples"],
+                       sessions=sessions, end_sessions=end_sessions)
+    m.update(fuller_reply(market, values, spec, start, m["independent_observations"], ctx.settings["bootstrap_seed"],
+                          ctx.settings["bootstrap_samples"], held_back))
+    return m
+
+
+def held_back_units(ctx: RunContext) -> int | None:
+    """How many bars (sessions on five-minute bars) this run's finder is kept from, counted from
+    the settings or the calendar and never from the data."""
+    if ctx.unseen_through is None:
+        return None
+    if ctx.interval == "5m":
+        first, last = (date.fromisoformat(d) for d in ctx.record["blocks"]["signal_test"])
+        return len(np.unique(session_schedule(first, last)["session"]))
+    return ctx.settings["finder_unseen_bars"]
 
 
 def windows_behind(market, values: np.ndarray, spec, measurements: dict) -> int:
@@ -155,8 +173,9 @@ def windows_behind(market, values: np.ndarray, spec, measurements: dict) -> int:
 # ---------- test_signal ----------
 
 def test_signal(ctx: RunContext, args: dict) -> Reply:
-    """Input: {"code": text of `signal(data)`, "outcome": {"kind", "symbol", "horizon", and
-    "symbol_b" for forward_relative_return}, "note": optional text}.
+    """Input: {"code": text of `signal(data)`, "outcome": {"kind", "symbol", "horizon",
+    "symbol_b" for forward_relative_return, and optionally "claim": "order" (default) or
+    "payoff"}, "note": optional text}.
 
     The code passes the static check and the look-ahead test, or the call is rejected (a
     look-ahead rejection counts one trial, since the code ran). Output:
@@ -191,13 +210,13 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
     market = ctx.market
     registered, failed = registered_values(ctx)
     for r in registered:
-        r["same_outcome"] = r["outcome_key"] == spec.key()
-    m = measure_on(ctx, market, test.full.arrays["signal"], spec, registered)
+        r["same_outcome"] = target_of(r["outcome_key"]) == target_of(spec.key())
+    m = measure_on(ctx, market, test.full.arrays["signal"], spec, registered, held_back=held_back_units(ctx))
     m["registered"]["could_not_recompute"] = failed
     counted = 1 + len(free_form)
     record["free_form"] = free_form
     result = {"outcome": outcome, "baseline": baseline_name(spec), "bars": len(market),
-              "measurements": m, "free_form": free_form, "trials_counted": counted}
+              "measurements": displayed(m), "free_form": free_form, "trials_counted": counted}
     if read:
         result["series_read"] = read
     floor = ctx.settings["min_independent_windows"]
@@ -290,6 +309,7 @@ def measure_unseen(ctx: RunContext, code: str, outcome: dict, values: np.ndarray
     # the new signal is not compared with registered ones there: that would mean recomputing each
     # of them on the longer history, and it says nothing about whether this one holds up
     m.pop("registered", None)
+    m.pop("smallest_effect", None)     # about the test the finder ran, not about these bars
     if market.clock is not None:       # the block's sessions, as dates a cap can be compared with
         first_day, last_day = market.session_label(n), market.session_label(len(market) - 1)
     else:
@@ -314,7 +334,7 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     predicts), "reason" (the economic reason), "sources": optional list of texts, "notes":
     optional text}.
 
-    The engine copies the code, the outcome and the measurements from the trial; the caller
+    The engine copies the code, the outcome (its claim included) and the measurements from the trial; the caller
     cannot supply them. Before anything is written the look-ahead test is run again on that code
     with a denser set of cut-offs; if it fails, the call is rejected (counting one trial) and no
     card is written. Output: {"signal_id", "status", "duplicate_of", "most_similar" ({signal_id,
@@ -440,7 +460,7 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     result = {"signal_id": card["signal_id"], "status": card["status"], "duplicate_of": card["duplicate_of"],
               "most_similar": most, "not_compared_with": not_compared, "seen_through": ctx.cap,
               "trials_behind": {"trial_ids": len(behind["trial_ids"]), "trials": behind["trials"]},
-              "outcome": trial["outcome"], "measurements": trial["measurements"]}
+              "outcome": trial["outcome"], "measurements": displayed(trial["measurements"])}
     if unseen is not None:
         # the fact and the length of the stretch, never what was measured there (nor whether it could be)
         if ctx.interval == "5m":

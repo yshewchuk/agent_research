@@ -170,7 +170,8 @@ rules keep the developer to that, and the engine enforces both.
 - **Confirmed signals only.** In a store that holds bars back from finders
   (`finder_unseen_bars` above 0), each signal is measured once at registration on bars its
   finder never saw, and it is confirmed when the 90% range of its rank correlation there lies
-  wholly on the side the finder's bars point to (`docs/measurements.md`, "Confirmation"). A
+  wholly on the side the finder's bars point to (`docs/measurements.md`, "Confirmation"; a signal
+  that claims a payoff is judged the same way on that statistic). A
   strategy may read confirmed signals only: `check_constraints`, `run_research_backtest` and
   `submit_strategy` refuse any other with check `signals`, naming it, and the evaluation rejects
   it with `unconfirmed_signal`. In a store that holds nothing back, every registered signal can
