@@ -186,12 +186,21 @@ def format_report(manifest: dict, scorecard: dict | None) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def review_queue(source: Instance, ledger: Ledger, store: str) -> list[str]:
+    """Use the same pending submissions to count and schedule evaluator sessions."""
+    from ..evaluation import awaiting
+
+    cap, _ = store_cap(source, open_storage(source), store)
+    cap = cap if isinstance(cap, int) else cap.isoformat()
+    return [s["strategy_id"] for s in awaiting(ledger, store, cap)]
+
+
 def run_trial(source: Instance, out: str | Path, store: str, assignment: str | None = None, role: str = "finder",
               variants: list[str | None] | None = None, runs: int | None = None, answers_file: str | Path | None = None,
               parallel: int | None = None, model: str | None = None, max_turns: int | None = None,
               instances_dir: str | Path | None = None, keep: bool = True, say=print,
               seed_ledger: str | Path | None = None, *, each_strategy: bool = False,
-              allow_holdout: bool = False) -> dict:
+              allow_holdout: bool = False, totals_only: bool = False) -> dict:
     """Run a trial and return its manifest. Everything is written under `out`."""
     if role not in ROLES:
         raise AgentError(f"role must be one of: {', '.join(ROLES)}")
@@ -243,11 +252,7 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
         review_answers = None
         ids = []
         if evaluator:
-            from ..evaluation import awaiting
-
-            cap, _ = store_cap(source, open_storage(source), store)
-            cap = cap if isinstance(cap, int) else cap.isoformat()
-            ids = [s["strategy_id"] for s in awaiting(initial, store, cap)]
+            ids = review_queue(source, initial, store)
             if each_strategy:
                 plan = [None] * len(ids)
             if answers_file:
@@ -326,11 +331,12 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
     if review_answers is not None and interrupted is None:
         scorecard = combine_reviews(rows)
         manifest["scorecard"] = scorecard
-    if scorecard is not None:
+    if scorecard is not None and not totals_only:
         write_scorecard(scorecard, out)
     manifest["finished"] = now_utc()
-    _write(out / MANIFEST, json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
-    _write(out / REPORT, format_report(manifest, scorecard))
+    if not totals_only:  # A reserved bench publishes only the aggregate, never these detailed reports.
+        _write(out / MANIFEST, json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
+        _write(out / REPORT, format_report(manifest, scorecard))
     if interrupted is not None:
         raise interrupted
     manifest["scorecard"] = scorecard
