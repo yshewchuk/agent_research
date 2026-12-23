@@ -63,7 +63,8 @@ FAIR_MIX = "fair_mix"
 # Two readings of one value are the same within a millionth: less than a cent on any fund, and more
 # than the rounding left when Yahoo's prices are put back as traded after a later split.
 TOLERANCE = 1e-6
-DAILY = 5                       # a series with a value on each of so many sessions running has one every session
+DAILY = 5                       # a series with a value on each of so many sessions running has one every session,
+                                # and one that then has none for longer than so many has stopped
 FIVE_MINUTE = "it trades on five-minute bars, and paper trading covers daily bars only so far"
 MADE_UP = "it was developed on made-up day numbers, which have no next session to wait for"
 
@@ -391,13 +392,24 @@ def _day(key: int) -> date:
     return date(1970, 1, 1) + timedelta(days=int(key))
 
 
+def _late(has: np.ndarray) -> bool:
+    """Whether a series, given on which days it has a value, has one every session but not on the
+    newest: it had one on each of the DAILY sessions up to its last, and that is at most DAILY
+    sessions ago."""
+    known = np.flatnonzero(has)
+    if not len(known) or has[-1]:
+        return False
+    end = known[-1] + 1
+    return bool(len(has) - end <= DAILY <= end and has[end - DAILY:end].all())
+
+
 def _recordable(market, start: date, first: int, series: list[str]) -> tuple[int, str | None, bool]:
     """(how many of the days from bar `first`, the session of `start`, can be recorded, what stops the
     next one, whether that is a fault). A record is never changed, so a day is written only on data
     that looks complete: every earlier session is there, and on the newest day so is each fund that
     had a bar the day before (any of them: code can read a fund it does not name), and each of
-    `series` that had a value on every day of the week before. Once a later session is in the
-    store, what is missing is taken as such."""
+    `series` that `_late` finds behind. Once a later session is in the store, what is missing is
+    taken as such."""
     days = [_day(k) for k in market.keys[first:]]
     for i, (have, due) in enumerate(zip_longest(days, sessions_between(start, days[-1]))):
         if have == due:
@@ -409,8 +421,7 @@ def _recordable(market, start: date, first: int, series: list[str]) -> tuple[int
     last = len(market) - 1
     absent = [f for f in market.symbols if last and math.isfinite(market.column(f, "raw_close")[last - 1])
               and not math.isfinite(market.column(f, "raw_close")[last])]
-    silent = [s for s in series if last >= DAILY and math.isnan(market.reference[s][last])
-              and np.isfinite(market.reference[s][last - DAILY:last]).all()]
+    silent = [s for s in series if _late(np.isfinite(market.reference[s]))]
     if absent or silent:
         what = [f"no {kind} for {', '.join(names)}" for kind, names in (("bar", absent), ("value", silent)) if names]
         return len(days) - 1, (f"{' and '.join(what)} on {days[-1]} yet: the day is recorded once it arrives, or the next "

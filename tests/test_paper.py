@@ -538,6 +538,23 @@ def test_a_series_whose_newest_value_is_not_there_yet(world):
     assert world.record(waits).days[1]["signals"]["sig-0001"] == (len(all_days) - 2) % 7
 
 
+def test_a_series_several_days_behind_holds_back_only_the_newest_session(world):
+    """Without a value for days running, each newest session still waits, and is recorded without it once the
+    next one is in the store. A series silent for longer has stopped, and is not waited for."""
+    world.signal('def signal(data):\n    return data.ref("MOOD").ffill() - 20\n')
+    sid = world.strategy(SWITCH)
+    d = days_from(paper.DAILY + 2)
+    values = pd.DataFrame([{"ticker": "MOOD", "date": day, "known_date": day, "value": 20.0 + i % 7}
+                           for i, day in enumerate(sessions_between(FIRST, d[0]))])
+    world.evening(d[0], series=values)
+    for n, day in enumerate(d[1:-1], start=1):
+        outcome, = world.evening(day, series=values)
+        assert f"no value for MOOD on {day} yet" in outcome.text and not outcome.failed
+        assert len(world.record(sid).days) == n
+    world.evening(d[-1], series=values)
+    assert len(world.record(sid).days) == len(d)
+
+
 def test_a_missing_day_stops_the_record_before_it(world):
     world.strategy(HOLD)
     d = days_from(5)
