@@ -529,6 +529,10 @@ def levels(data, values, outcome, levels, periods=1):
     cells = int(np.prod([_cut(np.empty(0), how)[1] for how in hows]))
     advice = "Ask for fewer levels, outcomes or periods."
     _check_size((cells + 1) * len(outcomes) * len(stretches), 10 if len(values) == 1 else 8, advice)
+    # a row is named after its levels: long names of values are cut, never the numbers of the levels
+    room = (MAX_NAME + 2) // len(values) - 5
+    short = [v.name if sum(len(w.name) + 5 for w in values) <= MAX_NAME + 2 else v.name[:room].rstrip()
+             for v in values]
     rows, index, asks = [], [], []
     for period, inside in stretches:
         for y in outcomes:
@@ -542,7 +546,7 @@ def levels(data, values, outcome, levels, periods=1):
                 chosen = cell == c
                 place = np.unravel_index(c, shape)
                 name = f"{place[0] + 1} of {shape[0]}" if len(values) == 1 else \
-                    ", ".join(f"{v.name} {p + 1}" for v, p in zip(values, place))
+                    ", ".join(f"{v} {p + 1}" for v, p in zip(short, place))
                 row = {"period": period, "outcome": y.name if len(outcomes) > 1 else None}
                 if len(values) == 1:
                     x = values[0].x[usable][chosen]
@@ -554,7 +558,7 @@ def levels(data, values, outcome, levels, periods=1):
                 share = chosen.mean() if len(chosen) else 0.0
                 ask = _Ask(np.where(usable, at.astype(np.float64), np.nan), whole)
                 rows.append((row, y.span, ask, here.std() * np.sqrt((1 - share) / share) if share > 0 else np.nan))
-                index.append(name[:MAX_NAME])
+                index.append(name)
                 if 0 < share < 1:
                     asks.append(ask)
             row = {"period": period, "outcome": y.name if len(outcomes) > 1 else None}

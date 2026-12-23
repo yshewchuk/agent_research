@@ -187,6 +187,17 @@ def test_levels_by_cut_points_and_of_two_values():
     assert list(t.index) == ["x 1, up 1", "x 1, up 2", "x 2, up 1", "x 2, up 2", "all"]
 
 
+def test_levels_of_values_with_long_names_can_be_told_apart():
+    names = ["distance from the average", "volume against its usual", "place among the funds"]
+    for k, parts in ((2, 5), (3, 2)):
+        t = study.levels(D, dict(zip(names, (X, A.diff(), D.series("CCC").diff()))) if k == 3 else
+                         dict(zip(names, (X, A.diff()))), RET, parts)
+        assert t.index.is_unique and len(t) == parts ** k + 1 and max(map(len, t.index)) <= 40
+        assert t.index[-2] == ("distance from th 5, volume against i 5" if k == 2 else "distance 2, volume ag 2, place amo 2")
+    wide = study.levels(D, {"a" * 16: X, "b" * 16: A.diff()}, {**RET, "symbol": "AAA"}, {"a" * 16: 12, "b" * 16: [0]})
+    assert max(map(len, wide.index)) <= 40 and wide.index[-2] == "a" * 16 + " 12, " + "b" * 16 + " 2"
+
+
 def test_states_against_a_plain_calculation():
     on = A > ta.sma(A, 30)
     t = study.states(D, on, RET, value=X)
