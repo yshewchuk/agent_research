@@ -306,11 +306,11 @@ A review of published research on return predictability, on methods of discovery
 - A source that starts much later gets its own track with later blocks, as five-minute bars have.
 - Where a publisher computed early values after the fact, the series records the day publication began, and agents are shown it.
 
-### Wider questions for the finders (proposed 2026-12-22, revised the same day)
+### Wider questions for the finders (decided 2026-12-22)
 
-A proposal for the owner's review. Nothing here is built until the owner says so. The revision follows a review of documented strategies, taken apart rule by rule to see which question would have revealed each rule.
+Agreed by the owner. The proposal follows a review of documented strategies, taken apart rule by rule to see which question would have revealed each rule.
 
-**The gap.** A signal is graded on one question: do higher values come before higher outcomes, for one fund or one pair, over a fixed number of bars? Documented strategies are mostly made of other things. Of 34 with fully stated rules (our own count), 20 leave a trade because of something that happened after entry, 14 use a separate condition in the main rule or a tested variant, and 10 set their size from volatility or the distance to a stop. Finders rightly turn such rules down today, because the question they are given cannot see them. That today's test misses them is reasoning so far: step 0 checks it.
+**The gap.** A signal is graded on one question: do higher values come before higher outcomes, for one fund or one pair, over a fixed number of bars? Documented strategies are mostly made of other things. Of 34 with fully stated rules (our own count), 20 leave a trade because of something that happened after entry, 14 use a separate condition in the main rule or a tested variant, and 10 set their size from volatility or the distance to a stop. Finders rightly turn such rules down today, because the question they are given cannot see them. A check on made-up markets, below, shows which of them today's test can already see.
 
 **The principle (decided by the owner).** Widen the questions, never supply the answers. There is no list of standard filters. Finders work out what matters in a market and look for signals on it. Tool descriptions and role texts say what is measured and name no pattern, state or event, because examples become a menu.
 
@@ -349,27 +349,40 @@ A proposal for the owner's review. Nothing here is built until the owner says so
 
 **Judging strategies at equal risk.** A strategy is compared with a fixed mix that holds as much on average. Proposed: a second comparison, with a mix scaled to the same volatility, reported beside the first. It changes no gate until it has been calibrated on made-up markets like the others; that step is its own decision.
 
-**Order.** Each slice is its own pull request, with a planted effect that only its question can find and traps beside it, in a later round of the bench's hard suite. For each, the ideal signal must be confirmed in at least 80% of 200 seeds, and today's questions must fail on it, or the new question is not needed.
+**What a check on made-up markets showed (2026-12-22).** Known kinds of rule were planted in 200 made-up markets each, at sizes fixed beforehand, with about nine and a half years of daily bars for the finder and three held back. Each was put to today's test in several forms and to the better question. The formulas were given, so this shows what a test can see and not what a finder would think of. Shares are of markets where the rule was confirmed on the held-back bars; with nothing planted, nearly all were 6% or less.
 
-| Step | What | Planted effect | Traps |
-|---|---|---|---|
-| 0 | Run a few well-known kinds of rule, planted in made-up markets, through today's test and record which it accepts. If it finds them, this plan is rethought. | | |
-| 1 | The fuller reply: shape, delay, worst drop beside volatility, the smallest effect the test could see; downside volatility as an outcome; a declared confirmation statistic | a few large gains among many small losses | only volatility is predictable; an effect that is over before an order can be filled |
-| 2 | Conditions | a signal that works in one fast state and reverses in the other | one long spell makes the difference; a state that only marks volatility |
-| 3 | Groups of funds. Takes the place of "outcomes that rank the funds against each other" in step 5 of the build order above | an effect too faint in one fund and clear across several | one fund supplies it all; the riskiest fund ranks first in a rising market |
-| 4 | Events and the path after them | a gain that builds over several bars and then stops | events that bunch in rough markets; overlapping events counted as many |
-| 5 | What is left in an open position | the reason for a trade ends at a random time | a random walk, where any stop only holds less; losses that tend to recover |
+| Planted rule | Today's test, best form | The better question |
+|---|---|---|
+| Works in one fast state and reverses in the other | 83% | 66% |
+| A gain that builds after an event | 78% | 76% |
+| When to leave an open position | 82% | 84% |
+| Faint in each of six funds | 34% one fund, 56% a pair | 98% |
+| A few large gains among many small losses | 4% | 48% |
+| Slow trend filter, for return | 3% | 2% |
+| Slow trend filter, for risk | 22% | 10% |
+| Breakout with a trailing exit | 3% | 3% one fund, 10% six funds |
 
-The equal-risk comparison can be built at any point after step 1.
+So conditions, events and exit conditions can be found today when a finder writes them into its formula. Groups gain most from a new question. Large gains need a new measure, and one fund is often too little for them. Slow filters and breakouts lack separate spells and trades, whatever the question. The figures depend on how the markets were made, most of all for the last three rows.
 
-**Decided by the owner.** Steps 1 and 2 may run in parallel with the developer's tools on five-minute bars. Real finder runs are paused until the questions are clearer.
+**Order (revised, agreed by the owner).** Each step is its own pull request.
+
+1. **Say what may be asked.** The finder's texts say that a signal may speak only some of the time, may depend on the state of the market, and may say when an effect has ended. No examples.
+2. **Groups of funds.** One ranking a day against later relative returns, first for finders and then for the strategies that read them. This takes the place of "outcomes that rank the funds against each other" in step 5 of the build order above.
+3. **The fuller reply.** Shape, delay, the worst drop beside volatility, the smallest effect the test could see; downside volatility as an outcome; and a confirmation statistic a finder declares before testing, so that large gains can be confirmed.
+4. **What a condition adds.** The difference between states, the number of separate spells, and a random filter that removes as many cases.
+5. **Slow filters, tested by developers for risk.** A finder need not confirm one as a signal. A developer may use one to lower risk, and it is judged against a mix at equal risk and a random filter with spells as long.
+
+Paths after events and what is left in an open position wait until finders have shown what they do with step 1.
+
+The bench gets markets for these questions once its hard suite is merged and before finders use the new questions. It scores apart: whether a filter lowers risk beyond what recent volatility says, whether it improves another signal, and whether the finder turns down false ones. For each new question the ideal signal should be confirmed in at least 80% of 200 seeds and today's questions should fail; where the evidence cannot reach that, the scorecard says so.
+
+**Decided by the owner.** This order, and the worst drop shown and not predicted. The steps may run in parallel with the developer's tools on five-minute bars. Real finder runs are paused until the questions are clearer.
 
 **Open for the owner.**
 
-- Whether this order and the change to the worst drop are right.
-- When real finder runs resume. Proposed: after steps 1 and 2 pass on made-up markets.
+- When real finder runs resume. Proposed: after steps 1 and 2 have been tried on made-up markets.
 - What counts as enough separate spells for a condition, and enough evidence for a group. To be proposed from made-up markets, not picked here.
-- Whether earlier signals that failed alone may be tried again as conditions once step 2 exists. Each try would count as a new trial.
+- Whether earlier signals that failed alone may be tried again as conditions once step 4 exists. Each try would count as a new trial.
 
 ### Before runs with different data caps share a ledger (the slow track)
 
