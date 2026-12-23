@@ -69,8 +69,8 @@ def _bar_span(pages: list[dict]) -> tuple[str | None, str | None]:
     return day(min(stamps)), day(max(stamps))
 
 
-def _recover(storage: Storage, prefix: str, slot: dict) -> set[str]:
-    """Recover interrupted uploads, including retries made with a different end date."""
+def _recover(storage: Storage, prefix: str, slot: dict, history_start: date) -> tuple[date, set[str]]:
+    """Recover interrupted uploads and return the next request start and every occupied key."""
     files = slot["files"]
     # Older manifests used the requested end. Read the last nonempty legacy file
     # once if it could extend the coverage we already know from actual bars.
@@ -86,25 +86,28 @@ def _recover(storage: Storage, prefix: str, slot: dict) -> set[str]:
         legacy["last_bar"] = last
         covered = max(covered, last) if covered else last
     slot["covered_to"] = covered
+    start = date.fromisoformat(covered) + timedelta(days=1) if covered else history_start
 
-    # A different end date may have been downloaded since the interruption.
-    # Leave overlapping files out of the manifest and fetch any missing tail below.
+    # Only recover the next request in sequence. An earlier start risks duplicate
+    # bars and a later one skips a gap. Use the request start even on a weekend,
+    # when the first returned bar may be several days later.
     keys = set(storage.list(prefix))
     for key in sorted(keys - {f["key"] for f in files}):
         match = re.fullmatch(r"(\d{4}-\d\d-\d\d)_(\d{4}-\d\d-\d\d)(?:_retry\d+)?\.json\.gz", key.split("/")[-1])
-        if not match or (slot["covered_to"] and match[2] <= slot["covered_to"]):
+        if not match or match[1] != str(start):
             continue
         if found := recover_pages(storage, key):
             sha, pages = found
             first, last = _bar_span(pages)
-            if first and slot["covered_to"] and first <= slot["covered_to"]:
+            if first and (first < match[1] or last > match[2]):
                 continue
             files.append({"key": key, "sha256": sha, "rows": count_results(pages), "last_bar": last,
                           "from": match[1], "to": match[2]})
             if last:
                 slot["covered_to"] = last
+                start = date.fromisoformat(last) + timedelta(days=1)
     files.sort(key=lambda f: f["key"])
-    return keys
+    return start, keys
 
 
 def ingest_funds(
@@ -140,12 +143,12 @@ def ingest_funds(
     def one(ticker: str) -> None:
         prefix = f"raw/funds/bars/{ticker}"
         slot = manifest.data["bars"].setdefault(ticker, {"files": []})
-        keys = _recover(storage, prefix, slot)
-        covered = slot["covered_to"]
-        start = date.fromisoformat(covered) + timedelta(days=1) if covered else history_start
+        start, keys = _recover(storage, prefix, slot, history_start)
         if start <= end:
             pages = _fetch_bars(client, ticker, start, end)
-            _, last = _bar_span(pages)
+            first, last = _bar_span(pages)
+            if first and (first < str(start) or last > str(end)):
+                raise MassiveError(f"daily bars for {ticker} outside the requested dates {start} to {end}")
             # Keep one empty answer per open tail, even if the requested end keeps moving.
             if last or not any(f["from"] == str(start) and not f["rows"] for f in slot["files"]):
                 stem = f"{prefix}/{start}_{end}"

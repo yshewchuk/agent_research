@@ -152,6 +152,31 @@ def test_recovery_keeps_daily_bars_unique(research_instance, tmp_path, listed_en
     assert list(bars.date) == list(weekdays(day(1), day(11)))
 
 
+@pytest.mark.parametrize("listed", [True, False])
+def test_recovery_cannot_jump_over_an_unreadable_download(research_instance, tmp_path, listed):
+    fake = FakeMassive()
+    client, storage, cache, _ = make(research_instance, fake, tmp_path)
+    first = date(2022, 2, 1)
+    args = (client, storage, cache, ["AAA"], first)
+    if listed:
+        ingest_funds(*args, date(2022, 2, 4))
+    start = date(2022, 2, 5) if listed else first
+    broken = f"raw/funds/bars/AAA/{start}_2022-02-08.json.gz"
+    storage.put(broken, b"unreadable")
+    later = "raw/funds/bars/AAA/2022-02-09_2022-02-10.json.gz"
+    pages = [{"results": [bar("AAA", date(2022, 2, n)) for n in (9, 10)]}]
+    storage.put(later, gzip_bytes(envelope("AAA", "bars", later, pages)))
+    end = date(2022, 2, 10)
+    ingest_funds(*args, end)
+    assert fake.count(f"day/{start}/{end}") == 1
+    slot = json.loads(storage.get(FUNDS_MANIFEST))["bars"]["AAA"]
+    assert slot["covered_to"] == str(end)
+    assert not {broken, later}.intersection(f["key"] for f in slot["files"])
+    assert storage.get(broken) == b"unreadable"
+    build_curated(storage)
+    assert list(read_dataset(storage, "bars_daily").date) == list(weekdays(first, end))
+
+
 def test_an_empty_fund_retries_without_accumulating_files(research_instance, tmp_path):
     first = date(2022, 2, 1)
     fake = FakeMassive(holidays={date(2022, 2, day) for day in range(1, 6)})
