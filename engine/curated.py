@@ -16,7 +16,7 @@ from __future__ import annotations
 import gzip
 import io
 import json
-from datetime import date
+from datetime import date, timedelta
 from importlib.metadata import version
 from typing import Callable
 
@@ -26,7 +26,7 @@ import pyarrow.parquet as pq
 
 from .ingest import yahoo
 from .ingest.funds import MANIFEST_KEY as FUNDS_MANIFEST
-from .ingest.intraday import MANIFEST_KEY as INTRADAY_MANIFEST
+from .ingest.intraday import MANIFEST_KEY as INTRADAY_MANIFEST, revision_order as intraday_revision_order
 from .ingest.market_days import MANIFEST_KEY as MARKET_MANIFEST
 from .sessions import BAR, EXCHANGE_TZ, regular_mask, trade_dates
 from .storage import Storage
@@ -228,22 +228,43 @@ def _fingerprint(parts: list[str]) -> str:
     return sha256_hex("\n".join(sorted(parts)).encode())
 
 
+def _merge_date_ranges(ranges: list[list[str]]) -> list[list[str]]:
+    if not ranges:
+        return []
+    pairs = sorted((date.fromisoformat(a), date.fromisoformat(b)) for a, b in ranges)
+    merged = [pairs[0]]
+    for a, b in pairs[1:]:
+        pa, pb = merged[-1]
+        if a <= pb + timedelta(days=1):
+            merged[-1] = (pa, max(pb, b))
+        else:
+            merged.append((a, b))
+    return [[a.isoformat(), b.isoformat()] for a, b in merged]
+
+
 def _intraday_month(storage: Storage, month: str, items, extended_hours: bool) -> tuple[pd.DataFrame, dict]:
-    rows = []
-    coverage = {}
-    for ticker, entry in items:
+    frames = []
+    coverage: dict[str, list[list[str]]] = {}
+    for ticker, entry in sorted(items, key=lambda x: (x[0], intraday_revision_order(x[1]))):
         if entry["from"][:7] == month:
             coverage.setdefault(ticker, []).append([entry["from"], entry["to"]])
-        for page in _load_raw(storage, entry["key"])["pages"]:
-            rows.extend(dict(row, T=ticker) for row in page.get("results") or [])
-    df = bars_frame(rows, "T", intraday=True)
+        rows = [dict(row, T=ticker) for page in _load_raw(storage, entry["key"])["pages"]
+                for row in (page.get("results") or [])]
+        if not rows:
+            continue
+        part_df = bars_frame(rows, "T", intraday=True)
+        part_df = part_df[month_partition(part_df) == f"month={month}"].drop_duplicates()
+        if part_df.duplicated(SORT_KEYS["bars_5m"]).any():
+            raise ValueError("conflicting five-minute bars for the same ticker and start")
+        if len(part_df):
+            frames.append(part_df)
+    df = _concat(frames, "bars_5m")
     if len(df):
-        df = df[month_partition(df) == f"month={month}"].drop_duplicates()
-    if df.duplicated(SORT_KEYS["bars_5m"]).any():
-        raise ValueError("conflicting five-minute bars for the same ticker and start")
+        # Overlapping retries keep the later file's bar so bars are never counted twice.
+        df = df.drop_duplicates(subset=SORT_KEYS["bars_5m"], keep="last").reset_index(drop=True)
     # Keep the requested dates even for a completely empty month. A missing
     # session and one nobody requested are different in the quality report.
-    info = {"coverage": coverage, "excluded": {}}
+    info = {"coverage": {t: _merge_date_ranges(r) for t, r in sorted(coverage.items())}, "excluded": {}}
     if not extended_hours:
         outside = df[~df["regular_session"]]
         for ticker, group in outside.groupby("ticker"):

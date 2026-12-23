@@ -13,10 +13,11 @@ from engine.confirmation import CHANCE_SHARE, CHANCE_SHARE_BEFORE, CONFIRMED, UN
 from engine.gates.market import synthetic_market
 from engine.ledger import Ledger
 from engine.measure import independent_windows, measure_signal, spearman
-from engine.outcomes import (FIRST_DEFINITION, OutcomeSpec, baseline_name, baseline_values, forward_downside_volatility, forward_return,
-                             outcome_menu, outcome_values, parse_outcome, session_spans, target_of,
+from engine.outcomes import (DEFINITION, FIRST_DEFINITION, OutcomeSpec, baseline_name, baseline_values, forward_downside_volatility, forward_return,
+                             outcome_menu, outcome_values, parse_outcome, return_window, session_spans, target_of,
                              trailing_volatility)
 from engine.sandbox import build_market
+from engine.sandbox.market import FIELDS, MarketData
 from tests.synth import bars_frame, dividends_frame, random_walk, splits_frame
 from tests.test_handoff import page, run
 from tests.test_intraday_outcomes import at, hand_market
@@ -170,13 +171,13 @@ def test_a_side_that_rests_on_one_spell_gets_no_range():
 
 # ---------- entered later ----------
 
-def test_delay_enters_the_same_outcome_later_on_the_same_bars():
+def test_under_an_earlier_definition_delay_moves_the_whole_window():
     n = 40
     opens = random_walk(n, 5)
     m = market_of({"AAA": opens, "BBB": opens}, opens={"AAA": opens}, drop={"AAA": [12]})
     signal = (np.arange(n) % 3 == 0).astype(float)
     o = m.column("AAA", "open")
-    got = reply(m, signal, OutcomeSpec("forward_return", "AAA", 2))["delay"]
+    got = reply(m, signal, OutcomeSpec("forward_return", "AAA", 2, definition=2))["delay"]
     every = [t for t in range(n - 8) if all(12 not in (t + 1 + d, t + 3 + d) for d in (0, 1, 2, 5))]
     assert got["bars"] == len(every) and [r["bars_later"] for r in got["entered"]] == [0, 1, 2, 5]
     for row in got["entered"]:
@@ -187,11 +188,11 @@ def test_delay_enters_the_same_outcome_later_on_the_same_bars():
         assert row["rank_correlation"] == pytest.approx(spearman(signal[every], np.array(list(y.values()))))
 
 
-def test_delay_on_five_minute_bars_keeps_the_exit_at_the_close_and_leaves_out_overnight():
+def test_an_earlier_definition_on_five_minute_bars_gives_the_delay_it_gave():
     m = hand_market()
     n = len(m)
     signal = (np.arange(n) % 2).astype(float)
-    got = reply_5m(m, signal, "to_close")["delay"]
+    got = reply_5m(m, signal, "to_close", definition=2)["delay"]
     assert got["bars"] == (78 - 9) * 2 + (42 - 9)             # entered five bars later there must still be room to leave
     o = m.column("AAA", "open")
     close = np.arange(n) + m.clock["to_close"]
@@ -199,7 +200,104 @@ def test_delay_on_five_minute_bars_keeps_the_exit_at_the_close_and_leaves_out_ov
     y = np.array([o[close[t]] / o[t + 7] - 1 for t in bars])
     odd = np.array(bars) % 2 == 1
     assert got["entered"][3]["mean_difference"] == pytest.approx(y[odd].mean() - y[~odd].mean())
-    assert reply_5m(m, signal, "overnight")["delay"] is None
+    assert reply_5m(m, signal, "overnight", definition=2)["delay"] is None
+
+
+def test_delay_moves_the_entry_and_keeps_the_exit():
+    n = 60
+    opens = random_walk(n, 5)
+    m = market_of({"AAA": opens, "BBB": opens}, opens={"AAA": opens}, drop={"AAA": [12]})
+    signal = (np.arange(n) % 3 == 0).astype(float)
+    o = m.column("AAA", "open")
+    got = reply(m, signal, OutcomeSpec("forward_return", "AAA", 3))["delay"]
+    every = [t for t in range(n - 4) if 12 not in (t + 1, t + 2, t + 3, t + 4)]
+    assert got["bars"] == len(every) and [r["opens_waited"] for r in got["entered"]] == [0, 1, 2, 5]
+    assert "needs_fast_action" not in got                     # on daily bars the next open is the hand-placed one
+    for row in got["entered"][:3]:
+        y = np.array([o[t + 4] / o[t + 1 + row["opens_waited"]] - 1 for t in every])
+        yes = np.array(every) % 3 == 0
+        assert row["mean_difference"] == pytest.approx(y[yes].mean() - y[~yes].mean())
+        assert row["rank_correlation"] == pytest.approx(spearman(signal[every], y))
+    assert got["entered"][3]["rank_correlation"] is None and got["entered"][3]["bars_that_can_enter"] == 0     # over by then
+
+
+@pytest.mark.parametrize("window, horizon", [("bars", 6), ("to_close", None), ("overnight", None)])
+def test_delay_on_five_minute_bars_keeps_the_exit_too(window, horizon):
+    m = hand_market()
+    n, (o, to_close) = len(m), (m.column("AAA", "open"), m.clock["to_close"])
+    signal = np.random.default_rng(1).normal(size=n)
+    for entry in ("by_hand", "next_open"):
+        spec = OutcomeSpec("forward_return", "AAA", horizon, None, window, entry=entry)
+        got = payoff.fuller_reply(m, signal, spec, 0, 3, 7, 50)["delay"]
+        enter, leave = return_window(m, spec)
+        assert [(r["opens_waited"], r["by_hand"]) for r in got["entered"]] == [(0, False), (1, True), (2, False), (5, False)]
+        rows = {}
+        for wait in (0, 1, 2, 5):
+            for t in range(n):
+                last = t + to_close[t]
+                into = t + 1 + wait
+                if wait == spec.placement_bars and window == "bars":
+                    into = min(into, last + 1)        # by hand, no fill left today: the next session's first open
+                if window != "bars" and into > last:
+                    continue
+                into = last if window == "overnight" else into
+                if 0 <= enter[t] and leave[t] < n and into < leave[t]:
+                    rows.setdefault(wait, {})[t] = o[leave[t]] / o[into] - 1
+        common = sorted(set.intersection(*(set(r) for r in rows.values())))
+        assert got["bars"] == len(common)
+        for row in got["entered"]:
+            y = [rows[row["opens_waited"]][t] for t in common]
+            assert row["rank_correlation"] == pytest.approx(spearman(signal[common], np.array(y)))
+            assert row["bars_that_can_enter"] == len(rows[row["opens_waited"]])
+
+
+def test_waits_over_the_end_of_a_session_stay_apart():
+    """A signal at a session's last bar, 77: the exit is at 81, and each wait counts its opens."""
+    signal, o = quick_market(3, 0.0, 0.0)
+    m = five_minutes(o)
+    spec = OutcomeSpec("forward_return", "AAA", 3, None, "bars", entry="next_open")
+    got = {wait: payoff._entered(m, spec, wait)[77] for wait in (0, 1, 2, 5)}
+    assert got[0] == pytest.approx(o[81] / o[78] - 1) == outcome_values(m, spec)[77]
+    assert got[1] == got[0]                           # by hand: the order waits for that same first open
+    assert got[2] == pytest.approx(o[81] / o[80] - 1) and np.isnan(got[5])
+
+
+def quick_market(sessions, first, later, seed=5):
+    """Five-minute opens of whole sessions; the signal of a bar moves the price by `first` over the
+    bar after the next open and by `later` over the one after that."""
+    rng = np.random.default_rng(seed)
+    n = 78 * sessions
+    signal = rng.normal(size=n)
+    move = rng.normal(0, 0.001, n)                    # from the open of bar t to the open of bar t + 1
+    move[1:] += first * signal[:-1]
+    move[2:] += later * signal[:-2]
+    o = 100 * np.exp(np.concatenate(([0.0], np.cumsum(move)[:-1])))
+    return signal, o
+
+
+def five_minutes(o):
+    n = len(o)
+    slot, close = np.arange(n) % 78, np.append(o[1:], o[-1])
+    prices = {"open": o, "close": close, "high": np.maximum(o, close), "low": np.minimum(o, close)}
+    arrays = {f: prices.get(f.removeprefix("raw_"), np.ones(n))[:, None].copy() for f in FIELDS}
+    return MarketData(np.arange(n), False, ["AAA"], arrays, "disguised",
+                      clock={"session": np.arange(n) // 78, "since_open": slot + 1, "to_close": 77 - slot})
+
+
+@pytest.mark.parametrize("first, later, claim, fast", [
+    (0.0005, 0.0, None, True), (0.0005, 0.0, "payoff", True), (0.0005, 0.0005, None, False), (0.0, 0.0005, None, False),
+    (0.0, 0.0, None, False)])
+def test_needs_fast_action_says_that_the_effect_is_gone_by_hand(first, later, claim, fast):
+    signal, o = quick_market(40, first, later)
+    m = five_minutes(o)
+    for entry in ("by_hand", "next_open"):
+        spec = OutcomeSpec("forward_return", "AAA", 3, None, "bars", claim, entry=entry)
+        got = payoff.fuller_reply(m, signal, spec, 0, 10, 7, 200)["delay"]
+        assert got["needs_fast_action"] is fast
+    # a window that is over before an order placed by hand could fill
+    spec = OutcomeSpec("forward_return", "AAA", 1, None, "bars", claim, entry="next_open")
+    got = payoff.fuller_reply(m, signal, spec, 0, 10, 7, 200)["delay"]
+    assert got["needs_fast_action"] is (first > 0) and got["entered"][1]["rank_correlation"] is None
 
 
 def first(*args):
@@ -207,8 +305,8 @@ def first(*args):
     return OutcomeSpec(*args, definition=FIRST_DEFINITION)
 
 
-def reply_5m(m, signal, window, kind="forward_return", horizon=None):
-    spec = OutcomeSpec(kind, "AAA", horizon, None, window)
+def reply_5m(m, signal, window, kind="forward_return", horizon=None, definition=DEFINITION):
+    spec = OutcomeSpec(kind, "AAA", horizon, None, window, definition=definition)
     return payoff.fuller_reply(m, np.asarray(signal, dtype=float), spec, 0, 3, 7, 50)
 
 
@@ -418,8 +516,8 @@ def test_the_standard_set_is_untouched_and_only_the_new_fields_are_rounded():
         want = measure_signal(signal, outcome_values(m, spec), baseline_values(m, spec), m.labels(), m.calendar,
                               spec.horizon, None, seed=1, samples=50, **spans)
         got = measure_on(ctx, m, signal, spec)
-        assert {k: got[k] for k in want} == want and set(got) - set(want) - {"size_and_cost"} == set(payoff.ADDED)
-        assert ("size_and_cost" in got) == (spec.kind == "forward_return")
+        assert {k: got[k] for k in want} == want and set(got) - set(want) - {"move_size", "trading_cost"} == set(payoff.ADDED)
+        assert ("move_size" in got) == ("trading_cost" in got) == (spec.kind == "forward_return")
         shown = payoff.displayed(got)
         assert {k: shown[k] for k in want} == want
         assert shown["high_low"]["high"]["mean"] == float(f"{got['high_low']['high']['mean']:.4g}")
@@ -520,7 +618,8 @@ def test_trap_2_an_effect_over_before_the_next_open_shows_nothing_at_any_delay()
     assert spearman(signal[:-1], (opens[1:] / close[:-1])) > 0.9
     got = reply(m, signal, OutcomeSpec("forward_return", "AAA", 1))
     limit = 3 / math.sqrt(n)
-    assert all(abs(row["rank_correlation"]) < limit for row in got["delay"]["entered"])
+    assert abs(got["delay"]["entered"][0]["rank_correlation"]) < limit
+    assert all(row["rank_correlation"] is None for row in got["delay"]["entered"][1:])      # one bar: over by then
     low, high = got["high_low"]["mean_difference_range_90"]
     assert low < 0 < high
 

@@ -277,7 +277,7 @@ def _ledger_view(inst: Instance, run_id: str, budget: Budget) -> dict:
     by_tool: dict[str, dict] = {}
     for t in ledger.trials(run_id):
         tool = by_tool.setdefault(t["tool"], {"calls": 0, "ok": 0, "rejected": 0, "error": 0, "trials": 0})
-        tool["calls"] += 1
+        tool["calls"] += t.get("uses_call", True)          # as in Ledger.run_totals; the statuses count every one
         tool[t["status"]] += 1
         tool["trials"] += int(t.get("trials", 0))
     totals = ledger.run_totals(run_id)
@@ -417,7 +417,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         role_file.write_text(role_text, encoding="utf-8")
         prompt_file = private / (assignment_source.stem + (f"+{variant}" if variant else "") + assignment_source.suffix)
         prompt_file.write_text(prompt, encoding="utf-8")
-        record = start_run(inst, open_storage(inst), role, store, prompt_file, strategy_id=strategy_id)
+        record = start_run(inst, open_storage(inst), role, store, prompt_file, strategy_id=strategy_id, max_turns=turns)
         run_id = record["id"]
         out_dir = inst.reports_dir / "runs" / run_id
         out_dir.mkdir(parents=True, exist_ok=True)

@@ -30,10 +30,12 @@ from engine.sim.declared import undeclared_numbers
 from engine.sim.funds import FundRecord
 from engine.sim.measured import funds_from, may_hold
 from engine.sim.stats import stats
-from .claims import CLAIMS, LOWER_RISK, RETURN, Comparison, compare, figures, lower_risk_evidence, rules, stands
+from .claims import CLAIMS, FALLING, RETURN, Comparison, compare
 from .edge import Edge, average_weights, daily_returns, edge_of, fair_benchmark, resampled_outcomes
+from .jobs import ASKED, Judge
 from .outlook import development_edge, evidence, family_tests, holdout_bar, position_changes, screen
 from .outlook import z_upper  # noqa: F401 - re-exported
+from .risk import checked, maximum_risk, within
 from .settings import resolve_settings
 
 # A fresh decision source, with fresh strategy state, for these parameter values on this market.
@@ -46,6 +48,10 @@ GATES = ("account_fit", "audit", "stress", "screen", "evidence", "holdout")
 NO_TESTS_LEFT = "tests_left"
 # the check added to the gate in which a simulation held a fund outside Subject.allowed_funds
 FUNDS_CHECK = "funds_named_by_signals"
+# the check of the falling-markets claim that the market fell often enough: the verdict is insufficient evidence
+TOO_FEW_DECLINES = "enough_declines"
+# the check on the maximum risk a strategy declared, added wherever a simulation could pass it
+RISK_CHECK = "maximum_risk"
 
 
 @dataclass(frozen=True)
@@ -66,6 +72,9 @@ class Subject:
     # what the strategy claims (engine/gates/claims.py): the claim every gate from the stress
     # checks on judges, and no other
     claim: str = RETURN
+    # the most the strategy says it will risk (engine/gates/risk.py), as a share of the account, or
+    # None. A strategy that declares nothing is measured and never failed for it.
+    max_risk: float | None = None
 
 
 @dataclass(frozen=True)
@@ -79,10 +88,12 @@ class Evaluation:
     # there. Kept beside the report, not in it, so a report reads the same as before for a
     # strategy measured from bar 0.
     measured_from: int = 0
-    # the claim judged, and both claims' figures side by side for each period reached
-    # ({"development": ..., "holdout": ...}, engine.gates.claims.figures). Kept beside the report too.
+    # the claim judged, and every claim's figures side by side for each period reached
+    # ({"development": ..., "holdout": ...}, engine.gates.jobs.Judge.figures). Kept beside the report too.
     claim: str = RETURN
     figures: dict = field(default_factory=dict)
+    # maximum risk for each period reached (engine.gates.risk.maximum_risk), whatever was declared
+    maximum_risk: dict = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         return _plain({"verdict": self.verdict, "failure": self.failure, "gates": self.gates,
@@ -221,15 +232,9 @@ def _neighbours(declared: Params, steps) -> list[tuple[str, int | float, list[fl
 @dataclass(frozen=True)
 class _Reading:
     """One simulation measured by the strategy's claim, for the stress checks."""
-    holds: bool                      # return: edge positive. lower_risk: engine.gates.claims.stands
-    size: float                      # the annual edge, or the reduction in downside swings
+    holds: bool                      # return: edge positive. The others: engine.gates.jobs.Judge.reading
+    size: float                      # the annual edge, or the claim's own measure
     numbers: dict
-
-
-# What the stress checks ask of a run, in words, and the names of the median rule's numbers.
-_ASKED = {RETURN: ("edge positive", "edge", "annual_edge"),
-          LOWER_RISK: ("downside swings smaller than the fixed mix's and no more yearly return given up than that is worth",
-                       "reduction in downside swings", "downside_reduction")}
 
 
 @dataclass
@@ -250,10 +255,17 @@ class _Run:
     start: int = 0                   # the first measured bar of the development inputs
     comparison: Comparison | None = None     # the base run beside its fair benchmark
     figures: dict = field(default_factory=dict)
+    risks: dict = field(default_factory=dict)        # maximum risk for each period reached
+    found: object = None             # the base run measured by a claim other than return
+    judge: Judge = field(init=False)
+
+    def __post_init__(self):
+        self.judge = Judge(self.subject.claim, self.settings, self.benchmark_fund, self.starting_cash)
 
     @property
-    def lower_risk(self) -> bool:
-        return self.subject.claim == LOWER_RISK
+    def other_claim(self) -> bool:
+        """Whether the claim is one of those engine/gates/jobs.py measures, and not `return`."""
+        return self.subject.claim != RETURN
 
     def source(self, params: Params | None = None, market: MarketData | None = None) -> DecisionSource:
         chosen = dict(self.subject.declared if params is None else params)
@@ -279,22 +291,27 @@ class _Run:
 
     def reading_of(self, run: Simulation, inputs: Inputs | None = None) -> _Reading:
         """This run measured by the strategy's claim, for the stress checks."""
-        if self.lower_risk:
-            return self.risk_reading(compare(run, self.mix_of(run, inputs), self.block, self.settings))
+        if self.other_claim:
+            return self.claim_reading(self.measured(run, self.mix_of(run, inputs), inputs))
         return self.edge_reading(self.edge_of(run, inputs))
+
+    def measured(self, run: Simulation, mix: Simulation, inputs: Inputs | None = None):
+        """This run measured by a claim other than return."""
+        return self.judge.measure(run, mix, self.development if inputs is None else inputs, self.block)
 
     def edge_reading(self, edge: Edge) -> _Reading:
         return _Reading(edge.mean > 0, edge.annual_mean, edge.numbers())
 
-    def risk_reading(self, found: Comparison) -> _Reading:
-        change = found.numbers["downside_change"]
-        return _Reading(stands(found, self.settings), -math.inf if change is None else -change,
-                        {k: found.numbers[k] for k in ("downside_change", "downside_t", "return_difference",
-                                                       "return_may_be_given_up", "worst_fall", "mix_worst_fall")})
+    def claim_reading(self, found) -> _Reading:
+        return _Reading(*self.judge.reading(found))
 
     def try_reading(self, params=None, inputs=None, **options) -> tuple[_Reading | None, dict]:
         try:
-            reading = self.reading_of(self.run(params, inputs, **options), inputs)
+            run = self.run(params, inputs, **options)
+            if self.subject.max_risk is not None:
+                highest = maximum_risk(run, self.development if inputs is None else inputs, self.settings)["highest"]
+                self.risks["stress"] = max(highest, self.risks.get("stress", 0.0))
+            reading = self.reading_of(run, inputs)
         except Exception as exc:  # a strategy error or breach under stress fails the check
             return None, _error(exc)
         return reading, reading.numbers
@@ -393,13 +410,27 @@ def _audit(r: _Run) -> dict:
     dev = development_edge(first, r.development, starting_cash=r.starting_cash, settings=s)
     r.weights, holding, r.block, r.edge = dev.weights, dev.holding_period, dev.block, dev.edge
     r.comparison = compare(first, dev.mix, r.block, s)
-    r.figures["development"] = figures(r.comparison, r.block)
-    more = {"lower_risk": r.comparison.numbers} if r.lower_risk else {}
+    r.figures["development"] = r.judge.figures(r.comparison, first, dev.mix, r.development, r.block)
+    r.risks["development"] = maximum_risk(first, r.development, s)
+    checks.extend(_risk_check(r, r.risks["development"]["highest"], "in development"))
+    more = {}
+    if r.other_claim:
+        r.found = r.measured(first, dev.mix)
+        more = {r.subject.claim: r.found.numbers}
     fill_bars = len({f.bar for f in first.fills})
     return _gate("audit", checks, final_equity=rerun["final_equity"], total_return=rerun["total_return"],
                  orders=rerun["orders"], bars=len(first.equity), bars_with_fills=fill_bars,
                  average_weights=r.weights, holding_period_bars=holding, block_bars=r.block,
                  edge=r.edge.numbers(), **more)
+
+
+def _risk_check(r: _Run, highest: float, where: str) -> list[dict]:
+    """The check on the maximum risk the strategy declared; none when it declared nothing."""
+    declared = r.subject.max_risk
+    if declared is None:
+        return []
+    return [_check(RISK_CHECK, within({"highest": highest}, declared), f"maximum risk at most the {declared:.1%} declared, "
+                   f"{where}", highest=highest, declared=declared)]
 
 
 def _slow_strategy_checks(r: _Run) -> list[dict]:
@@ -410,8 +441,8 @@ def _slow_strategy_checks(r: _Run) -> list[dict]:
 
 def _stress(r: _Run) -> dict:
     st = r.settings["stress"]
-    base = r.risk_reading(r.comparison) if r.lower_risk else r.edge_reading(r.edge)
-    asked, sized, key = _ASKED[r.subject.claim]
+    base = r.claim_reading(r.found) if r.other_claim else r.edge_reading(r.edge)
+    asked, sized, key = ASKED[r.subject.claim]
     checks = []
 
     rows = []
@@ -438,7 +469,7 @@ def _stress(r: _Run) -> dict:
         held += found is not None and found.holds
         rows.append(numbers)
     share = held / seeds
-    if r.lower_risk:
+    if r.other_claim:
         shown = {"share": share, "runs_missed": rows}
     else:
         shown = {"positive_share": share, "annual_edges": [n.get("annual_edge") for n in rows],
@@ -487,10 +518,12 @@ def _stress(r: _Run) -> dict:
         report = {name: {k: v for k, v in result.items() if k != "by_year"} for name, result in report.items()}
     except Exception as exc:
         report = _error(exc)
-    rule = f"{asked} at one times costs" if r.lower_risk else "edge over the fair benchmark positive at one times costs"
+    rule = f"{asked} at one times costs" if r.other_claim else "edge over the fair benchmark positive at one times costs"
     checks.append(_check("benchmarks", base.holds, rule, fair_benchmark_weights=r.weights,
                          **{f"base_{key}": base.size}, report=report))
 
+    if r.subject.max_risk is not None:
+        checks.extend(_risk_check(r, r.risks.pop("stress", 0.0), "with dearer, late and missed orders"))
     checks.extend(_slow_strategy_checks(r))
     return _gate("stress", checks)
 
@@ -500,14 +533,14 @@ def _numbers(result: dict) -> dict:
 
 
 def _rule_checks(found: dict[str, dict]) -> list[dict]:
-    """The lower-risk claim's rules (engine.gates.claims.rules) as checks of a gate."""
+    """The rules of a claim other than return as checks of a gate."""
     return [_check(name, part["passed"], part["rule"], **{k: v for k, v in part.items() if k not in ("passed", "rule")})
             for name, part in found.items()]
 
 
 def _screen(r: _Run) -> dict:
-    if r.lower_risk:
-        return _gate("screen", _rule_checks(rules(r.comparison, r.settings["lower_risk"]["min_t"], r.settings)),
+    if r.other_claim:
+        return _gate("screen", _rule_checks(r.judge.rules(r.found, r.judge.min_t())),
                      trials=int(r.subject.trials))
     # the numbers come from engine.gates.outlook, which the developer's backtest uses too
     found = screen(r.edge, r.settings)
@@ -532,14 +565,14 @@ def _holdout_bar(r: _Run) -> tuple[float, int]:
 
 def _evidence(r: _Run, holdout_bars: int) -> dict:
     ev = r.settings["evidence"]
-    if r.lower_risk:
+    if r.other_claim:
         bar, k = _holdout_bar(r)
-        shows = lower_risk_evidence(r.comparison, holdout_bars, bar, r.settings)
+        shows = r.judge.evidence(r.found, holdout_bars, bar)
+        part, of = r.judge.kept()
         changes = position_changes(r.base, holdout_bars, r.settings)
         return _gate("evidence", [
             _check("claim_shows", shows["passed"],
-                   f"share of resampled holdouts, with {r.settings['lower_risk']['reduction_share']:g} of the reduction in "
-                   f"downside swings, that pass every rule of the claim at a bar of z(1 - {ev['alpha_holdout']:g} / {k}) "
+                   f"share of resampled holdouts, with {part:g} of {of}, that pass every rule of the claim at a bar of z(1 - {ev['alpha_holdout']:g} / {k}) "
                    f"is at least {ev['threshold']:g}", holdout_runs_including_this=k, **_numbers(shows)),
             _check("position_changes", changes["passed"], "expected bars with a fill in the holdout at least "
                    f"{ev['min_position_changes']}", **_numbers(changes))])
@@ -553,6 +586,14 @@ def _evidence(r: _Run, holdout_bars: int) -> dict:
         _check("position_changes", changes["passed"],
                f"expected bars with a fill in the holdout at least {ev['min_position_changes']}", **_numbers(changes)),
     ])
+
+
+def _too_few_declines(r: _Run) -> dict:
+    """Gate 5 on its own for the falling-markets claim when the market fell too seldom in development to
+    judge it: the stress checks and the screen would only measure noise."""
+    rule = r.judge.rules(r.found, r.judge.min_t())[TOO_FEW_DECLINES]
+    return _gate("evidence", _rule_checks({TOO_FEW_DECLINES: rule}),
+                 note="too few declines in development to judge this claim, so the stress checks and the screen were not run")
 
 
 def _holdout(r: _Run, full: Inputs) -> dict:
@@ -571,34 +612,37 @@ def _holdout(r: _Run, full: Inputs) -> dict:
     edge = edge_of(run, mix, r.block, r.settings["bars_per_year"])
     t = edge.t
     summary = stats(run)
-    if r.lower_risk:
-        return _lower_risk_holdout(r, full, run, bar, k, summary)
-    r.figures["holdout"] = figures(compare(run, mix, r.block, r.settings), r.block)
+    r.risks["holdout"] = maximum_risk(run, full, r.settings)
+    if r.other_claim:
+        return _claim_holdout(r, full, run, bar, k, summary)
+    r.figures["holdout"] = r.judge.figures(compare(run, mix, r.block, r.settings), run, mix, full, r.block)
     return _gate("holdout", [_check("edge_t", t is not None and t >= bar,
                                     f"holdout edge t-statistic at least z(1 - "
                                     f"{r.settings['evidence']['alpha_holdout']:g} / {k})",
-                                    bar=bar, fair_benchmark_weights=r.weights, **edge.numbers())],
+                                    bar=bar, fair_benchmark_weights=r.weights, **edge.numbers()),
+                             *_risk_check(r, r.risks["holdout"]["highest"], "in the test")],
                  first_bar=start, bars=len(run.equity), orders=summary["orders"],
                  total_return=summary["total_return"], max_drawdown=summary["max_drawdown"])
 
 
-def _lower_risk_holdout(r: _Run, full: Inputs, run: Simulation, bar: float, k: int, summary: dict) -> dict:
-    """The strategy test of the lower-risk claim: the same rules on the test's bars, and the yearly return
-    once more at a multiple of the costs. The mix holds the run's own average weights in the test, not
+def _claim_holdout(r: _Run, full: Inputs, run: Simulation, bar: float, k: int, summary: dict) -> dict:
+    """The strategy test of a claim other than return: the same rules on the test's bars, and once more at a
+    multiple of the costs: the yearly return for lower risk, whether the claim stands for the others. The mix holds the run's own average weights in the test, not
     the development ones: against those, a strategy that merely held less in the test would seem calmer
     (docs/evaluation.md)."""
-    comparison = compare(run, r.mix_of(run, full), r.block, r.settings)
-    r.figures["holdout"] = figures(comparison, r.block)
-    checks = _rule_checks(rules(comparison, bar, r.settings))
+    mix = r.mix_of(run, full)
+    r.figures["holdout"] = r.judge.figures(compare(run, mix, r.block, r.settings), run, mix, full, r.block)
+    checks = _rule_checks(r.judge.rules(r.measured(run, mix, full), bar, holdout=True))
     multiple = r.settings["stress"]["cost_pass_multiple"]
     dear = scale_costs(full, multiple)
     try:
         again = r.run(inputs=dear, start=run.start, max_orders_per_week=r.limit)
-        found = rules(compare(again, r.mix_of(again, dear), r.block, r.settings), bar, r.settings)["yearly_return"]
+        found = r.judge.test_costs(r.measured(again, r.mix_of(again, dear), dear), bar)
         words, passed, numbers = found["rule"], found["passed"], {n: v for n, v in found.items() if n not in ("passed", "rule")}
     except Exception as exc:
         words, passed, numbers = "the run completes", False, _error(exc)
     checks.append(_check("costs", passed, f"{words}, at {multiple:g} times spread and slippage", **numbers))
+    checks.extend(_risk_check(r, r.risks["holdout"]["highest"], "in the test"))
     return _gate("holdout", checks, first_bar=run.start, bars=len(run.equity), orders=summary["orders"],
                  total_return=summary["total_return"], max_drawdown=summary["max_drawdown"],
                  holdout_runs_including_this=k, fair_benchmark_weights=average_weights(run))
@@ -627,13 +671,24 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
     the strategy may hold, and returned as `Evaluation.measured_from`.
 
     The gates from the stress checks on judge `subject.claim` and no other. For `return` they are,
-    and the report is, what they were before there was a second claim.
+    and the report is, what they were before there was a second claim. A strategy with the falling-markets
+    claim has insufficient evidence when the benchmark fund had too few declines: in development, where
+    the stress checks and the screen are then not run, or in the holdout, which then counts as used.
+    Maximum risk is measured for every strategy and fails only one that declared `subject.max_risk`.
+
+    Funds in `settings` (the plain mix, the kinds of fund) are named as `development` names them
+    (engine.gates.settings.in_store). Raises CannotJudge, before anything is released, when the
+    claim is steady growth and the plain mix cannot be formed.
     """
     s = resolve_settings(settings)
     if subject.claim not in CLAIMS:
         raise ValueError(f"the claim must be one of {', '.join(CLAIMS)}, not {subject.claim!r}")
     # the thresholds in force are those that decide something for this claim
-    shown = s if subject.claim == LOWER_RISK else {k: v for k, v in s.items() if k != "lower_risk"}
+    shown = {k: v for k, v in s.items() if k not in (*CLAIMS, "maximum_risk") or k == subject.claim}
+    if "plain_mix" in shown.get(subject.claim, {}):
+        # which funds these are is for the owner: on a disguised store it would tell a fund's kind
+        shown[subject.claim] = {k: v for k, v in shown[subject.claim].items() if k != "plain_mix"}
+    subject = dataclasses.replace(subject, max_risk=checked(subject.max_risk))
     if type(holdout_bars) is not int or holdout_bars < 2:
         raise ValueError("holdout_bars must be a whole number of at least 2")
     fund = development.tradeable[0] if benchmark_fund is None else benchmark_fund
@@ -646,7 +701,8 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
     gates = []
 
     def finish(verdict, failure=None, released=False):
-        return Evaluation(verdict, failure, _plain(gates), shown, released, r.start, subject.claim, _plain(r.figures))
+        return Evaluation(verdict, failure, _plain(gates), shown, released, r.start, subject.claim, _plain(r.figures),
+                          _plain(r.risks))
 
     def failed(gate):
         return {"gate": gate["name"], "checks": [c["name"] for c in gate["checks"] if c["passed"] is False]}
@@ -656,6 +712,9 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
         gates.append(gate)
         if not gate["passed"]:
             return finish(REJECTED, failed(gate))
+        if step is _audit and r.judge.too_few_declines(r.found):
+            gates.append(_too_few_declines(r))
+            return finish(INSUFFICIENT, failed(gates[-1]))
     gate = _evidence(r, holdout_bars)
     gates.append(gate)
     if not gate["passed"]:
@@ -684,5 +743,9 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
     gate = _with_funds_check(r, _holdout(r, full))
     gates.append(gate)
     if not gate["passed"]:
-        return finish(REJECTED, failed(gate), released=True)
+        found = failed(gate)
+        if subject.claim == FALLING and TOO_FEW_DECLINES in found["checks"] and not {
+                FUNDS_CHECK, RISK_CHECK} & set(found["checks"]):
+            return finish(INSUFFICIENT, found, released=True)
+        return finish(REJECTED, found, released=True)
     return finish(PASSED, released=True)

@@ -7,7 +7,8 @@ import shlex
 from . import confirmation, intraday
 from .config import ConfigError, Instance
 from .evaluation import EVALUATION_FILE, _config as _evaluation_config
-from .gates.claims import DESCRIBED, LOWER_RISK, claim_of, figure_lines
+from .gates.claims import DESCRIBED, FALLING, LOWER_RISK, STEADY, claim_of, figure_lines
+from .gates.risk import lines as risk_lines
 from .ledger import LedgerError, _check_id, _run_of_trial, read_ledger
 from .owner import MISSING, Page, display, quote_lines
 from .runs import research_settings
@@ -52,6 +53,12 @@ def _edge_vs_bar(outlook) -> str:
         change, gate4 = outlook["figures"]["difference"], outlook.get("screen") or {}
         return (f"downside swings {display(change.get('downside_swings'))} against the fixed mix, "
                 f"t {display(change.get('downside_t'))} vs screen {display(gate4.get('level'))}")
+    if claim_of(outlook) in (STEADY, FALLING) and isinstance(outlook.get("figures"), dict):
+        gate4 = outlook.get("screen") or {}
+        n = outlook["figures"].get("steady" if claim_of(outlook) == STEADY else "declines") or {}
+        what = (f"12-month stretches beating cash {display(n.get('share_beating_cash'))}" if claim_of(outlook) == STEADY else
+                f"declines {display(n.get('declines'))}, beating cash in {display(n.get('declines_beating_cash'))}")
+        return f"{what}, t {display(gate4.get('t'))} vs screen {display(gate4.get('level'))}"
     # the screen's level; a spec frozen before the screen holds the trial adjustment's bar
     gate4 = outlook.get("screen") if "screen" in outlook else outlook.get("trial_adjustment")
     ta = gate4 if isinstance(gate4, dict) else {}
@@ -443,6 +450,8 @@ def _developer(page, ledger, rid, specs, declines):
         for key in ("title", "description", "rationale", "signals"):
             page.field(key.capitalize(), spec.get(key))
         page.field("Claim", DESCRIBED.get(claim_of(spec), claim_of(spec)))
+        if spec.get("max_risk") is not None:
+            page.field("Maximum risk declared", spec["max_risk"])
         page.line("\nParameters")
         page.data(spec.get("params"))
         _code(page, ledger, f"strategies/{sid}")
@@ -502,7 +511,9 @@ def _evaluator(page, run, results):
             page.field("Claim", DESCRIBED.get(ev["claim"], ev["claim"]))
         for period, found in (ev.get("figures") or {}).items():
             page.line(f"\nBeside the fixed mix, {period}\n")
-            page.block("\n".join(line.strip() for line in figure_lines(found)))
+            risk = (ev.get("maximum_risk") or {}).get(period)
+            page.block("\n".join(line.strip() for line in (
+                *figure_lines(found), *(risk_lines(risk, ev.get("max_risk")) if risk else ()))))
         if "measured_from" in ev:
             missing = "price" if "funds_have_prices" in (ev.get("failure") or {}).get("checks", []) else "value"
             page.field("Measured from", _measured_from(ev["measured_from"]) or "no bar: "

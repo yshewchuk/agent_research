@@ -36,6 +36,18 @@ def shortest_hold(placement_bars: int) -> int:
     return placement_bars + 1
 
 
+def entry(kind: str, to_close: np.ndarray, waited: int) -> np.ndarray:
+    """For a signal known at the end of each bar: the bar at whose open a window of this kind is
+    entered when `waited` whole bars pass first, -1 where the session no longer allows it. An
+    overnight window has one entry, the session's last fill, and the wait decides who can still get it."""
+    t = np.arange(len(to_close))
+    last = t + to_close
+    due = fill_bar(t, last, waited)
+    if kind == "bars":
+        return due
+    return np.where(due <= last_fill(last), last_fill(last) if kind == "overnight" else due, -1)
+
+
 def window(kind: str, to_close: np.ndarray, horizon: int | None, placement_bars: int) -> tuple[np.ndarray, np.ndarray]:
     """For a signal known at the end of each bar: the bar at whose open the window is entered and the
     bar at whose open it is left, -1 for both where it cannot be entered.

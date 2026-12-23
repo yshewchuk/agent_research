@@ -8,6 +8,7 @@ from ..gates.claims import claim_of
 from ..ledger import TooManyRequests, now_utc
 from ..payoff import displayed
 from ..outcomes import definition_note
+from ..sizes import without_costs
 from ..runs import RunContext
 from .common import Inputs, Rejected, Reply, no_later
 
@@ -122,6 +123,8 @@ def _compact(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
         item.update(title=rec.get("title"), outcome=rec.get("outcome"), status=rec.get("status"),
                     duplicate_of=rec.get("duplicate_of") if seen else None,
                     headline=_signal_headline(rec) if seen else None)
+        if seen and rec.get("needs_fast_action") is not None:
+            item["needs_fast_action"] = rec["needs_fast_action"]
         found = _confirmation(ctx, rec) if seen else None
         if found is not None:
             item["confirmation"] = found
@@ -146,6 +149,13 @@ def _compact(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
     return item
 
 
+def _measured(ctx: RunContext, card: dict) -> dict | None:
+    """A card's measurements on its finder's bars. What a trade costs is for the developer: it depends
+    on how the signal is traded, and a finder does not decide that."""
+    m = card.get("measurements")
+    return m if ctx.role == "developer" else without_costs(m)
+
+
 def _full(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
     item = _compact(ctx, kind, ident, rec)
     if "hidden" in item:
@@ -154,7 +164,7 @@ def _full(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
     if kind == "signal":
         behind = ctx.ledger.trials_behind_signal(ident)
         item.update(predicts=rec.get("predicts"), reason=rec.get("reason"), sources=rec.get("sources"),
-                    notes=rec.get("notes"), trials_behind=behind["trials"], measurements=displayed(rec.get("measurements")),
+                    notes=rec.get("notes"), trials_behind=behind["trials"], measurements=displayed(_measured(ctx, rec)),
                     free_form=rec.get("free_form"))
         note = definition_note(rec, ctx.interval, ctx.placement_bars)
         if note:

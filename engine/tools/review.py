@@ -32,7 +32,7 @@ def list_submissions(ctx, args):
     rows = []
     for spec in _pending(ctx):
         sid = spec["strategy_id"]
-        rows.append({"strategy_id": sid, "title": spec["title"], "claim": claim_of(spec), "signals": spec["signals"],
+        rows.append({"strategy_id": sid, "title": spec["title"], "claim": claim_of(spec), "max_risk": spec.get("max_risk"), "signals": spec["signals"],
                      "evaluations": [{"verdict": e["verdict"], "failure_category": e["failure_category"]}
                                      for e in earlier if e["strategy_id"] == sid]})
     return Reply(result={"submissions": rows})
@@ -77,7 +77,7 @@ def read_submission(ctx, args):
             item["confirmation"] = found          # the status and the reason's phrase, never a number
         signals.append(item)
     result = {key: spec[key] for key in ("strategy_id", "title", "description", "rationale", "params")}
-    result.update(claim=claim_of(spec), code=code["strategy"], signals=signals, trials_behind=trials_behind(ctx.ledger, spec))
+    result.update(claim=claim_of(spec), max_risk=spec.get("max_risk"), code=code["strategy"], signals=signals, trials_behind=trials_behind(ctx.ledger, spec))
     if spec.get("stand_ins"):
         # {signal: its stand-in}: the code may read the stand-in only where the signal has no value
         result["stand_ins"] = spec["stand_ins"]
@@ -173,8 +173,12 @@ def evaluate(ctx, args):
             _close(ctx, "evaluate")
     result = {k: record[k] for k in ("strategy_id", "evaluation_id", "verdict", "failure_category",
                                       "holdout_released", "report")}
-    # what the gates judged, and both claims' figures side by side; none when no gate ran
-    result.update(claim=claim_of(ctx.ledger.read_strategy(sid)), figures=record.get("figures") or {})
+    # what the gates judged, every claim's figures side by side, and maximum risk without the kind of
+    # each fund, which a disguised store keeps to itself; none when no gate ran
+    risk = {period: {k: v for k, v in found.items() if k != "funds"}
+            for period, found in (record.get("maximum_risk") or {}).items()}
+    result.update(claim=claim_of(ctx.ledger.read_strategy(sid)), figures=record.get("figures") or {},
+                  maximum_risk=risk)
     return Reply(result=result, record={"strategy_id": sid, "evaluation_id": record["evaluation_id"]})
 
 

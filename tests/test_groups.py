@@ -269,7 +269,7 @@ def test_a_scripted_finder_lists_tests_and_registers_and_never_sees_the_held_bac
     m = r["measurements"]
     assert docs["test"]["trials"] == 2 == r["trials_counted"] and r["free_form"] == {"funds": 6.0}    # one test, one number
     assert r["outcome"] == GROUP and m["rank_correlation_range_90"][0] > 0
-    assert not set(ADDED) & set(m)                                # the fuller reply is for one fund or one pair
+    assert set(ADDED) & set(m) == {"delay"} and "trading_cost" not in m    # the rest of the fuller reply is for one fund or pair
     bars = BARS - HELD
     assert m["bars"] == bars and m["usable_bars"] == bars - 2 == r["registration"]["independent_windows"]
     assert {f["symbol"]: f["days"] for f in m["funds"]} == dict.fromkeys(STORE[:5], bars - 2) | {"F6": bars - 2 - LATE}
@@ -358,8 +358,8 @@ def test_duplicates_and_comparison_between_groups_and_not_with_one_fund_signals(
     one = {"kind": "forward_return", "symbol": "F2", "horizon": 1}
     before, single = add('def signal(data):\n    return data.series("F2", "volume")\n', one)
     assert before["compared"] == 0 and single["status"] == "registered" and single["most_similar"] is None
-    # one fund more, another horizon: the same ranking again
-    seen, wider = add(SOUND % names(STORE[:7]), dict(GROUP, symbols=STORE[:7], horizon=2))
+    # one fund more: the same ranking again
+    seen, wider = add(SOUND % names(STORE[:7]), dict(GROUP, symbols=STORE[:7]))
     assert seen["compared"] == 1 and seen["most_similar"]["shared_funds"] == 6
     assert wider["status"] == "duplicate" and wider["duplicate_of"] == "sig-0001"
     # the same group with another formula: compared, and not a duplicate

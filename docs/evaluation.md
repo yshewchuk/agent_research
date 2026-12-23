@@ -115,8 +115,10 @@ category alongside its evaluation id. A failure category names the gate the stra
 at, or is one of `signal_used_later_data`, `code_review`, `unconfirmed_signal` (the strategy
 reads a signal that is not confirmed; no gate ran), `no_measured_bar` (some signal it reads never
 has a value on its development bars, and no stand-in covers it; no gate ran), `fund_outside_signals` (a simulation held
-a fund its signals' cards do not name) and `no_tests_left` (insufficient evidence: the
-strategy's signal families have used up the tests, so its holdout was not run). Review
+a fund its signals' cards do not name), `no_tests_left` (insufficient evidence: the
+strategy's signal families have used up the tests, so its holdout was not run),
+`too_few_declines` (insufficient evidence: the market fell too seldom to judge the claim
+`falling_markets`) and `over_declared_risk` (it went past the maximum risk it declared). Review
 evidence, notes and gate numbers stay out of this view.
 
 ### Which strategies share tests
@@ -371,7 +373,7 @@ every occurrence lies entirely within the marked lines of the named source. See
 Applied in this order. A strategy stops at the first gate it fails, and each gate it
 reached reports its numbers whether it passed or not. Inside a gate every check runs, so a
 failure lists all the checks that failed. The rules below are those of the claim `return`; a strategy
-submitted with the claim `lower_risk` is judged by "The lower-risk claim" from gate 3 on.
+submitted with another claim is judged by that claim's own section from gate 3 on.
 
 1. **Account fit.** `check_constraints` on the development period. A strategy that raises
    an error is rejected here, not passed through as an evaluator crash.
@@ -432,7 +434,7 @@ submitted with the claim `lower_risk` is judged by "The lower-risk claim" from g
    not raise; an instance's `evaluation.yaml` that still has `trials.alpha` keeps working,
    and the setting is ignored.
 5. **Evidence check.** Without the holdout's data: the development edge is shifted so its
-   mean is `edge_share` (half) of itself, resampled in circular blocks of the block length
+   mean is `edge_share` (a quarter) of itself, resampled in circular blocks of the block length
    into `evidence.samples` (2,000) samples of the holdout's length, and each sample's
    t-statistic is computed as above. The share reaching the holdout bar
    `z(1 − alpha_holdout / k)`, with `alpha_holdout` = 0.10 and k = prior holdout runs + 1,
@@ -459,16 +461,18 @@ submitted with the claim `lower_risk` is judged by "The lower-risk claim" from g
 
 ## The lower-risk claim
 
-A strategy states one of two claims when it is backtested and again when it is submitted:
+A strategy states one of four claims when it is backtested and again when it is submitted:
 
 - `return` (the default, and what a submission without the field makes): it earns more than its
   fair benchmark. Everything under "The gates" describes this claim.
 - `lower_risk`: it loses clearly less than its fair benchmark for little or no lost return.
+- `steady_growth`: it beats cash dependably ("The steady-growth claim").
+- `falling_markets`: it earns while the market falls ("The falling-markets claim").
 
 The claim is frozen in the specification. A strategy makes one claim and gets one test: the
 checksum covers code, parameters and signals and not the claim, so a holdout is spent whatever was
-claimed; the same strategy submitted again with the other claim is refused (check `claim`), also
-when only its text differs and every headline figure of its backtest is the same; and both kinds
+claimed; the same strategy submitted again with another claim is refused (check `claim`), also
+when only its text differs and every headline figure of its backtest is the same; and all claims
 share the family's limit. A change that alters the trades makes another strategy, and its test counts
 towards the same family. Five-minute strategies can make the `return` claim only.
 
@@ -518,13 +522,13 @@ What each gate does for this claim:
   base's) and `benchmarks` ask that in place of a positive edge.
 - **Screen.** All five checks on the development run.
 - **Evidence** (`claim_shows`). The development reduction is cut to `reduction_share` (0.65) of itself by
-  shrinking the falling days; an edge above zero is cut to `evidence.edge_share` (half) and one below zero is
+  shrinking the falling days; an edge above zero is cut to `evidence.edge_share` (a quarter) and one below zero is
   kept whole. The share of resampled holdouts that pass all five checks together must reach
   `evidence.threshold`. `position_changes` is the same.
 - **Holdout.** All five checks on the test's bars, and `costs`, `yearly_return` again at twice the costs. The mix
   is at the strategy's own average weights *in the test*.
 
-Both claims' figures are recorded beside every report, whichever is made: yearly return, edge, the
+The figures of every claim are recorded beside every report, whichever is made. For this claim and `return` they are: yearly return, edge, the
 return given up and what may be, downside swings, worst fall, the average of the worst 5% of 21-bar months, and the most ever invested. Only the figures of
 the stated claim are judged.
 
@@ -591,6 +595,307 @@ reader sees what a sudden fall could cost.
   carried into the test when the market stayed as it was, and about 0.6 with weak spells or when the market changed (`share`). 0.65 is near the
   lower figures. At 0.65 the evidence check's share averages 0.32 to 0.43, against 0.24 to 0.59 of tests passed.
 
+## The steady-growth claim
+
+`steady_growth` is for a strategy that grows a little, dependably, whatever the market does. It asks for no
+amount. `engine/gates/steady.py` measures it, with the settings of `steady_growth`.
+
+Everything is growth above cash, in months of 21 bars. A *stretch* is 12 months in a row, and one starts every
+month. *Steadiness* is the average yearly growth above cash over its yearly variation. The strategy is set beside
+two mixes: the fixed mix at its own average holdings (in the test, its holdings in the test), and the plain mix
+of stocks and bonds in `plain_mix`, rebalanced as often and at the same costs.
+
+| Check | Passes when | Setting |
+| --- | --- | --- |
+| `beats_cash` | at least 70% of stretches beat cash, and no smaller a share than for either mix | `min_share` |
+| `steadier` | steadiness at least 0.2 higher than either mix's | `min_gain` |
+| `steadier_t` | the t-statistic of that gain reaches 2.0 in development and the holdout bar in the test, against each mix | `min_t` |
+| `worst_stretch` | the worst stretch is no worse than the plain mix's at the strategy's volatility above cash | |
+
+Overlapping stretches are nearly the same stretch, so they are never counted as evidence. The t-statistic is the
+gain over its spread when the paired months of all three accounts are resampled together, `samples` (1,000) times,
+in blocks of `min_block_bars` (63) or the evaluation's own block if that is longer.
+
+What each gate does:
+
+- **Stress.** The claim *stands* when the steadiness is above both mixes'. `nearby_parameters` also asks that the
+  median gain be at least half the base's.
+- **Screen.** All four checks on the development run.
+- **Evidence.** The growth over the fixed mix is cut to `steady_growth.carried_share` (half). The share of resampled tests that
+  pass all four checks must reach `evidence.threshold`.
+- **Holdout.** All four checks on the test's bars, and `costs`: the claim still stands at twice the costs.
+
+The plain mix's funds must be tradeable in the store and have a price where the measurement starts. If not, the
+evaluation is refused before anything is released, and nothing is recorded.
+
+### Choices, and what they rest on
+
+- **Steadiness carries the "clearly".** The first plan was to ask that the share of good stretches and the worst stretch
+  each be clearly better. That test has almost no power: of strategies with a true steadiness near 1, 1% passed
+  both periods, against 19% for the rule used. The share is a count of a few separate years, and the worst stretch
+  is a single one. Steadiness measures what the share measures, smoothly. The share and the worst stretch must still be good.
+- **The plain mix is brought to the strategy's volatility** for the worst stretch. Otherwise an account that is mostly cash
+  would always win it. The strategy's own mix is not used there. For one that holds stocks and their inverse, that mix
+  is almost cash, and nothing could be calmer.
+- **70% of stretches.** At 60%, 23% of usual skill passes both periods, at 70%, 19%, and at 80%, 9% (`settings`). No
+  choice lets no-skill strategies through. It is a statement of what "steady" means, so it is a setting.
+- **At least 0.2 steadier.** Two accounts that hold nearly the same can differ by a tiny amount with great certainty. This stops that.
+
+## The falling-markets claim
+
+`falling_markets` is for a strategy that earns while the market falls and may sit in cash the rest of the time.
+`engine/gates/declines.py` measures it, with the settings of `falling_markets`.
+
+**A decline** is a fall of the benchmark fund of at least `min_fall` (10%) from a high, counted from that high to the
+low. It has ended once the fund is back at the high, or `rise_to_end` (20%) above the low. The rule is one for every
+strategy. Finding highs and lows takes hindsight. That is fair for judging, since no strategy sees them.
+
+Declines are found on the fund's whole history, up to the end of the period judged, so they do not move with the bar a
+strategy's measurement starts on. One that is already under way at that bar, or when the test begins, counts from there if what is left of it is
+itself a fall of at least `min_fall`. Otherwise its days belong to no decline.
+
+The strategy is compared with cash and with the fixed mix at its average holdings of the *whole* period. A strategy
+that always holds Treasuries is that mix, so a good past for Treasuries earns it nothing.
+
+| Check | Passes when | Setting |
+| --- | --- | --- |
+| `enough_declines` | at least 4 declines in development, 3 in the test; with fewer the verdict is *insufficient evidence* | `min_declines`, `min_declines_in_test` |
+| `beats_cash` | more than cash in at least 60% of the declines | `min_share` |
+| `above_cash_t` | the t-statistic of the growth above cash during them reaches 2.0, or the holdout bar | `min_t` |
+| `own_choice` | at least a quarter of that growth is beyond the fixed mix | `min_edge_share` |
+| `beyond_mix_t` | the t-statistic of the growth beyond the mix during them reaches the same bar | `min_t` |
+| `given_back` | what it lost against cash outside the declines is no more than what it earned in them | `max_given_back` |
+
+The decline is the unit for counting, for the share of successes and for the evidence check. The two t-statistics use block
+means of the daily figures (blocks of 63 bars), with every day outside a decline counted as zero.
+
+What each gate does:
+
+- **Too few declines in development.** The evaluation stops after the audit with *insufficient evidence* (check
+  `enough_declines`, failure category `too_few_declines`). No test is used.
+- **Stress.** The claim *stands* when growth in the declines is above cash and above the mix, and `given_back` holds.
+- **Screen.** All six checks on the development run.
+- **Evidence.** The growth beyond the mix is cut to `falling_markets.carried_share` (half). Tests are made by drawing whole
+  declines, each with the stretch before it. Declines are then found again in each, so a test with too few does not pass.
+  `own_choice` is read before the cut ("How much is assumed to carry over").
+- **Holdout.** All six checks, and `costs`: the claim still stands at twice the costs. With too few declines in the test the
+  verdict is *insufficient evidence*, but **the test is used**: nothing after the cap is read before the release, not
+  even to count declines.
+
+### Choices, and what they rest on
+
+- **A rise of 20% ends a decline.** Waiting for the old high gives too few: 57% of ten-year periods then have fewer than
+  four, against 15% with this rule. Ending one after a rise of 10% gives more declines and more power (28% of strong skill passes both
+  periods, against 17%), but it cuts one long fall into several, which are then not separate successes, and it lets through
+  more accounts that only follow the trend (1.6% against 0.4% in development).
+- **Growth during declines needs a limit outside them.** An account that holds the inverse after every fall earns in declines
+  and loses it at the turns, even where nothing can be forecast. Without the limit such accounts pass twice as often (7.2% against
+  3.3% in the test), and one that loses overall could pass.
+- **The t-statistics use days, not declines.** A t-statistic over four to six declines passed strong skill in both periods in
+  2% of markets, against 17% with blocks of days. It is the stricter of the two: without skill it passed 0.3% in
+  development, against 0.9%. Both are below the 2.3% that a t of 2.0 allows.
+- **A quarter by choice.** A fund held always and its rebalanced mix differ a little, and that little can look certain.
+
+## How often the two claims pass
+
+`python -m tests.study_strategy_jobs noskill` and `skill`: made-up markets in which stocks rise in long spells and
+fall in shorter, wilder ones, ten years of development and seven of test. Each cell gives the share passing every rule in development,
+in the test, and in both. The stress and evidence checks are not in these figures, so the evaluator passes fewer.
+
+No skill, 2,000 markets each:
+
+| Strategy | Steady growth: dev, test, both | Falling markets: dev, test, both |
+| --- | --- | --- |
+| random amounts of stocks | 0.1%, 1.1%, 0.0% | 0.0%, 0.0%, 0.0% |
+| random amounts of bonds | 0.0%, 0.3%, 0.0% | 0.2%, 2.2%, 0.0% |
+| random amounts of the inverse | 0.0%, 0.1%, 0.0% | 0.2%, 1.4%, 0.0% |
+| between stocks and bonds at random | 0.1%, 0.7%, 0.0% | 0.0%, 0.0%, 0.0% |
+| between stocks and inverse at random | 0.1%, 1.0%, 0.0% | 0.4%, 3.6%, 0.0% |
+| trading daily at random | 0.0%, 0.1%, 0.0% | 0.1%, 0.9%, 0.0% |
+| a shelter, moved in time | 0.0%, 0.2%, 0.0% | 0.2%, 2.4%, 0.0% |
+| steady skill, moved in time | 0.0%, 0.0%, 0.0% | 0.0%, 0.0%, 0.0% |
+| holding less at random | 0.2%, 1.4%, 0.0% | 0.0%, 0.0%, 0.0% |
+| always bonds | 0.0%, 0.0%, 0.0% | 0.0%, 0.0%, 0.0% |
+| always stocks | 0.0%, 0.0%, 0.0% | 0.0%, 0.0%, 0.0% |
+| always a mix | 0.0%, 0.0%, 0.0% | 0.0%, 0.0%, 0.0% |
+| always the inverse | 0.0%, 0.0%, 0.0% | 0.0%, 0.0%, 0.0% |
+| mostly cash, always | 0.0%, 0.0%, 0.0% | 0.0%, 0.0%, 0.0% |
+| best of 20 random, by steadiness | 1.6%, 0.9%, 0.0% | 1.7%, 0.7%, 0.2% |
+| best of 20 random, by declines | 0.4%, 0.5%, 0.0% | 4.2%, 1.8%, 0.1% |
+| inverse on a trend, where none lasts | 0.0%, 0.1%, 0.0% | 0.4%, 3.6%, 0.1% |
+| bonds on a trend, where none lasts | 0.0%, 0.1%, 0.0% | 1.1%, 6.0%, 0.1% |
+| hidden crash, one in 2 years | 0.4%, 1.9%, 0.0% | 4.3%, 10.5%, 0.3% |
+| hidden crash, one in 5 years | 3.2%, 10.4%, 0.4% | 2.1%, 6.8%, 0.1% |
+| hidden crash, one in 20 years | 0.6%, 3.8%, 0.1% | 0.2%, 1.8%, 0.0% |
+
+Real skill, 1,000 markets each:
+
+| Strategy | Steady growth: dev, test, both | Falling markets: dev, test, both |
+| --- | --- | --- |
+| steady: stocks or inverse daily, weak | 8.1%, 16.0%, 1.3% | 27.5%, 44.2%, 11.7% |
+| steady: stocks or inverse daily, usual | 18.5%, 33.6%, 4.6% | 44.8%, 58.8%, 26.2% |
+| steady: stocks or inverse daily, strong | 58.6%, 62.3%, 34.5% | 75.3%, 73.2%, 53.7% |
+| steady: leans stocks or bonds, weak | 5.9%, 13.1%, 0.5% | 0.0%, 0.0%, 0.0% |
+| steady: leans stocks or bonds, usual | 39.4%, 44.2%, 15.0% | 0.0%, 0.2%, 0.0% |
+| steady: leans stocks or bonds, strong | 88.8%, 85.7%, 75.0% | 0.3%, 1.9%, 0.0% |
+| falls: inverse on a warning, weak | 0.2%, 0.8%, 0.0% | 3.2%, 12.4%, 0.2% |
+| falls: inverse on a warning, usual | 0.8%, 4.1%, 0.0% | 14.4%, 28.0%, 4.2% |
+| falls: inverse on a warning, strong | 3.3%, 6.7%, 0.3% | 35.4%, 46.7%, 17.4% |
+| falls: bonds on a warning, weak | 0.0%, 0.4%, 0.0% | 0.3%, 3.2%, 0.0% |
+| falls: bonds on a warning, usual | 0.0%, 0.0%, 0.0% | 0.1%, 3.9%, 0.0% |
+| falls: bonds on a warning, strong | 0.0%, 0.3%, 0.0% | 0.9%, 4.5%, 0.0% |
+| falls: daily trades on a warning, weak | 0.4%, 1.4%, 0.0% | 1.6%, 8.7%, 0.2% |
+| falls: daily trades on a warning, usual | 1.8%, 7.0%, 0.1% | 7.3%, 22.5%, 1.5% |
+| falls: daily trades on a warning, strong | 13.0%, 25.0%, 3.7% | 33.1%, 46.3%, 14.3% |
+
+**What this means.**
+
+- *Steady growth can be tested* when the steadiness is about 1.5 (three quarters of strategies that lean between stocks and bonds
+  pass both periods, a third of those that trade stocks and their inverse daily). At about 1 it is 5% to 15%, and at 0.6 almost none.
+  A plain mix has about 0.4 here.
+- *Earning in falling markets cannot be tested with useful power* in ten years and seven, unless the skill is far stronger than a
+  good warning. An account in the inverse on 85% of the days of falling spells and 6% of the others passes both periods
+  17% of the time. One that moves to bonds almost never passes, because bonds gain too little in a fall to stand out. In about 15% of
+  ten-year periods and 20% of seven-year tests there are too few declines at all. The rule has not been loosened for this.
+- *More years help.* With 20 and 14 years, that strong warning passes both periods 58% of the time and the usual one 25%; steadiness near 1 passes 13% to 50%.
+- An account that earns every day in both directions passes `falling_markets` too, and more often than `steady_growth`.
+
+**A hidden crash.** The last rows hold a fund that pays a steady premium and loses 20% in a day once in some years, with no
+true gain. When the crash is in the data, `steady_growth` passed in none of them. When it is not, up to 9% passed in development and
+20% in the test. Nothing in past returns shows a loss that has not happened. Maximum risk shows what it would cost.
+
+**The evaluator itself**, on 30 simulated accounts of each kind (`full`):
+
+| Account | Claim | Passed | Stopped at |
+| --- | --- | --- | --- |
+| leans between stocks and bonds on a lasting forecast | `steady_growth` | 16 | screen 4, evidence 2, test 8 |
+| the same, moved in time | `steady_growth` | 0 | stress 27, screen 3 |
+| always a mix | `steady_growth` | 0 | stress 27, screen 3 |
+| the inverse on a very good warning | `falling_markets` | 3 | stress 1, screen 12, evidence 11 and test 3 (both insufficient evidence) |
+| the same, moved in time | `falling_markets` | 0 | stress 23, screen 5, evidence 2 |
+| always bonds | `falling_markets` | 0 | stress 26, screen 2, evidence 2 |
+
+### How much is assumed to carry over
+
+Part of any development result is luck, so the evidence check asks whether the test could still show it if only part carried
+over. Each claim has its own part. For the two new ones it is `carried_share`, 0.5 in the template, and
+`evidence.edge_share` does not touch them. `python -m tests.study_strategy_jobs carried` takes accounts that pass
+development (at most 60 of each kind from 1,000 markets, 200 resamples each) and gives the share that the check lets on to a seven-year test:
+
+| Accounts that passed development | Measured | At 0.25 | At 0.35 | At 0.5 |
+| --- | --- | --- | --- | --- |
+| **`steady_growth`** | | | | |
+| stocks or inverse daily: weak | 60 | 5% | 23% | 60% |
+| stocks or inverse daily: usual | 60 | 8% | 28% | 68% |
+| stocks or inverse daily: strong | 60 | 2% | 18% | 65% |
+| leans stocks or bonds: weak | 60 | 0% | 2% | 43% |
+| leans stocks or bonds: usual | 60 | 0% | 5% | 53% |
+| leans stocks or bonds: strong | 60 | 7% | 50% | 93% |
+| no skill: best of 20 random | 20 | 5% | 25% | 60% |
+| no skill: hidden crash | 40 | 15% | 30% | 62% |
+| no skill: all others | 14 | 0% | 14% | 36% |
+| **`falling_markets`** | | | | |
+| inverse on a warning: weak | 29 | 14% | 28% | 66% |
+| inverse on a warning: usual | 60 | 38% | 58% | 85% |
+| inverse on a warning: strong | 60 | 42% | 65% | 88% |
+| bonds on a warning, all three | 24 | 21% | 46% | 75% |
+| daily trades on a warning: weak | 16 | 25% | 38% | 75% |
+| daily trades on a warning: usual | 60 | 20% | 52% | 90% |
+| daily trades on a warning: strong | 60 | 28% | 57% | 80% |
+| some of the inverse always, more on a warning | 60 | 32% | 60% | 92% |
+| no skill: best of 20 random | 38 | 29% | 39% | 74% |
+| no skill: hidden crash | 69 | 28% | 41% | 61% |
+| no skill: all others | 28 | 21% | 32% | 75% |
+
+- **At 0.25 `steady_growth` hardly ever reaches its test,** even with strong skill. A quarter of a gain near 1 is about the 0.2
+  that `steadier` asks for, so the rule itself is then out of reach.
+- **A lower value does not tell skill from luck.** It stops both. This check asks whether a test is long enough to be
+  worth spending. Development and the test keep out strategies without skill.
+- The groups without skill are small, because few of them pass development. Read their figures as rough.
+
+**`own_choice` and the cut.** The cut is taken only from what the strategy chose, so it also lowers the part of the growth that is
+its own. Read after a cut to 0.5, the rule would ask for about 40% in development and not 25%. That did matter at 0.5: of 16 accounts that always
+hold some of the inverse and more on a warning, which owe 37% of their growth to their choices, 50% were let on with the rule and 88% without it. The check
+now reads this one rule on the resampled growth before the cut. It then lets on the same share with and without the rule for every kind of account
+with skill. The screen and the test apply the rule in full, as before.
+
+### Choosing the claim after the fact
+
+`choice` measures all four claims on each account. "Frozen" is the average claim, stated beforehand. "Any" is whichever claim
+turns out to pass.
+
+| Strategy | Frozen, both periods | Best in development, both | Any, both | Frozen, test | Any, test |
+| --- | --- | --- | --- | --- | --- |
+| random amounts of stocks | 0.1% | 0.2% | 0.2% | 3.1% | 10.6% |
+| random amounts of bonds | 0.0% | 0.0% | 0.0% | 1.7% | 5.4% |
+| random amounts of the inverse | 0.0% | 0.0% | 0.0% | 3.0% | 10.2% |
+| between stocks and bonds at random | 0.0% | 0.0% | 0.0% | 1.5% | 5.4% |
+| between stocks and inverse at random | 0.1% | 0.2% | 0.2% | 4.4% | 13.8% |
+| trading daily at random | 0.0% | 0.0% | 0.0% | 0.2% | 1.0% |
+| a shelter, moved in time | 0.1% | 0.2% | 0.2% | 3.1% | 10.4% |
+| steady skill, moved in time | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% |
+| holding less at random | 0.1% | 0.6% | 0.6% | 3.5% | 12.6% |
+| always bonds | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% |
+| always stocks | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% |
+| always a mix | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% |
+| always the inverse | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% |
+| mostly cash, always | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% |
+| best of 20 random, by steadiness | 0.1% | 0.2% | 0.4% | 1.9% | 6.4% |
+| best of 20 random, by declines | 0.4% | 1.4% | 1.4% | 3.2% | 11.2% |
+| inverse on a trend, where none lasts | 0.0% | 0.0% | 0.0% | 1.6% | 5.4% |
+| bonds on a trend, where none lasts | 0.1% | 0.2% | 0.2% | 2.8% | 9.0% |
+| hidden crash, one in 2 years | 0.7% | 2.0% | 2.2% | 7.2% | 21.8% |
+| hidden crash, one in 5 years | 0.5% | 1.6% | 2.0% | 13.0% | 30.2% |
+| hidden crash, one in 20 years | 6.5% | 25.6% | 25.6% | 14.5% | 49.6% |
+| steady: stocks or inverse daily, weak | 14.4% | 44.2% | 47.2% | 31.0% | 74.0% |
+| steady: stocks or inverse daily, usual | 27.4% | 77.4% | 79.6% | 44.8% | 91.0% |
+| steady: stocks or inverse daily, strong | 46.4% | 100.0% | 100.0% | 60.2% | 100.0% |
+| steady: leans stocks or bonds, weak | 1.9% | 7.0% | 7.2% | 12.6% | 39.2% |
+| steady: leans stocks or bonds, usual | 22.4% | 70.2% | 71.0% | 32.3% | 84.0% |
+| steady: leans stocks or bonds, strong | 43.6% | 99.0% | 99.2% | 46.7% | 99.6% |
+| falls: inverse on a warning, weak | 0.4% | 1.2% | 1.6% | 6.5% | 21.0% |
+| falls: inverse on a warning, usual | 3.6% | 11.4% | 13.0% | 19.1% | 49.8% |
+| falls: inverse on a warning, strong | 15.3% | 44.2% | 46.4% | 33.8% | 78.4% |
+| falls: bonds on a warning, weak | 0.0% | 0.0% | 0.0% | 1.9% | 6.4% |
+| falls: bonds on a warning, usual | 0.0% | 0.0% | 0.0% | 1.8% | 5.6% |
+| falls: bonds on a warning, strong | 0.0% | 0.0% | 0.0% | 2.8% | 9.4% |
+| falls: daily trades on a warning, weak | 0.2% | 1.0% | 1.0% | 7.2% | 21.6% |
+| falls: daily trades on a warning, usual | 4.0% | 13.2% | 13.8% | 19.9% | 51.8% |
+| falls: daily trades on a warning, strong | 22.9% | 72.4% | 73.0% | 39.9% | 88.2% |
+
+Picking the best claim after seeing the test would let an account with no skill pass it three to four times as often. The frozen
+claim stops that, because a strategy is judged on one claim and its test is spent whatever it claimed. Choosing by the development figures and
+keeping the choice is also a search, but a mild one: strategies without skill then pass both periods in 1.4% of cases at most, hidden crashes
+aside. The one hidden in 20 years passes some claim in both periods in 26% of markets, nearly always `lower_risk`: a fund whose
+crash is not in the data looks like a holding that loses less.
+
+## Maximum risk
+
+What would the account lose if every fund it holds had a terrible day at once? `engine/gates/risk.py` works it out at
+every close, for every strategy whatever its claim: the sum over its holdings of the weight times the fund's terrible day.
+
+- **A terrible day** is the worse of the fund's worst day so far in the data and a floor for its kind, both close to close. The
+  floors are in `maximum_risk.terrible_day` and the kinds in `maximum_risk.kind_of_fund`. They are placeholders: about 20% for US
+  stocks, as in October 1987.
+- **A fund without a kind** gets `otherwise` (35%), and the report names it.
+- **"So far"** means up to that close. A crash raises the figure from its day on, never before.
+- **No credit for spreading.** In a crash funds fall together.
+- **No credit for stops.** They cannot act overnight, and an order here fills at the next open.
+- **Inverse funds** have a terrible day of their own: a sharp rise in what they are the inverse of.
+
+The report and the developer's outlook give the highest day, the usual (median) day, the average, and the yearly return above cash
+for each unit of the highest. High risk alone rejects nothing. It is recorded as `maximum_risk` beside the gate report, so
+the report of a strategy that declares nothing reads as before.
+
+**A declared limit.** A developer may state `max_risk`, a share of the account, in the backtest and the submission. It is frozen
+with the specification, and the same strategy cannot be submitted again with another. The check `maximum_risk` then runs on the development run (gate 2), on
+the runs with dearer, late and missed orders (gate 3) and in the test. Going past it anywhere rejects the strategy with the failure category
+`over_declared_risk`. The runs with nearby parameter values are not held to it: a larger holding is a different strategy. A
+crash in the test can raise a fund's terrible day and so break the limit without a trade.
+
+On a disguised store the reply to an agent leaves out each fund's kind and floor, which would hint at what it is. The owner's record has them.
+Maximum risk is not measured on five-minute bars yet.
+
 ## The shared function: `engine.gates.outlook`
 
 Gates 4 and 5 see only the development run, its fair benchmark, the earlier holdout runs on
@@ -625,7 +930,8 @@ that every other number matched the reports pinned before.
 
 - `rejected`, with `failure = {"gate": name, "checks": [failed checks]}`.
 - `insufficient_evidence`, with the same failure fields for the evidence check, or for the
-  holdout gate's `tests_left` when the family has used its tests.
+  holdout gate's `tests_left` when the family has used its tests, or for `enough_declines` when the
+  market fell too seldom to judge the claim `falling_markets` (in the holdout, the test is then used).
 - `passed`.
 - `holdout_not_released`: gates 1 to 5 passed but no release was given. Not a verdict on
   the strategy.

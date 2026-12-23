@@ -675,16 +675,18 @@ class Ledger:
     # ----- the two counts -----
 
     def run_totals(self, run_id: str) -> dict:
-        """Totals for one run: calls and counted trials, by tool and by status."""
+        """Totals for one run: calls and counted trials, by tool and by status. A call refused for
+        its form (`uses_call` false, engine/tools/common.py) is in the log and in `by_status`, and
+        is not one of the calls."""
         trials = self.trials(run_id)
         by_tool: dict[str, dict] = {}
         by_status = {s: 0 for s in STATUSES}
         for t in trials:
             tool = by_tool.setdefault(t["tool"], {"calls": 0, "trials": 0})
-            tool["calls"] += 1
+            tool["calls"] += t.get("uses_call", True)
             tool["trials"] += int(t.get("trials", 0))
             by_status[t["status"]] += 1
-        return {"run": run_id, "calls": len(trials), "trials": sum(int(t.get("trials", 0)) for t in trials),
+        return {"run": run_id, "calls": sum(t.get("uses_call", True) for t in trials), "trials": sum(int(t.get("trials", 0)) for t in trials),
                 "by_tool": by_tool, "by_status": by_status}
 
     def trials_behind_signal(self, signal_id: str) -> dict:

@@ -11,6 +11,7 @@ from typing import Callable
 from ..runner import MAX_MESSAGE, RunnerError, StrategyError
 from ..runs import RunContext, open_run
 from ..staticcheck import check_code, rejection_message
+from ..workingcopy import parse_cap
 
 MAX_CODE_BYTES = 50_000
 MAX_FREE_FORM = 20
@@ -152,8 +153,24 @@ def static_check(ctx: RunContext, code: str, outcome: dict | None = None, reads_
     the code is for explore or chart, which may use `study`."""
     problems = check_code(code, ctx.day_range, reads_later)
     if problems:
+        if ctx.day_range and problems != check_code(code, (ctx.day_range[0], parse_cap(ctx.cap)), reads_later):
+            # a day number after this run's cap: whether it is refused says how far the store goes on
+            ctx.cache["looked_further"] = True
         raise Rejected("static", rejection_message(problems), [p.as_dict() for p in problems], outcome=outcome)
     return code
+
+
+FORM_CHECKS = ("input", "static", "declarations", "schedule")
+
+
+def refused_for_its_form(ctx: RunContext, reply: Reply) -> bool:
+    """Whether a call was refused for how it was written, before anything ran. Such a call uses up
+    no tool call. It can tell nothing about the data: what these checks look at is the call's own
+    text, the engine's limits and what list_universe says. A refusal that rests on anything else
+    (the ledger, how much history a signal has, a day after the run's cap) does use one up, and so
+    does every call whose code ran."""
+    return (reply.status == "rejected" and not ctx.code_ran and (reply.rejection or {}).get("check") in FORM_CHECKS
+            and not ctx.cache.get("looked_further"))
 
 
 def no_later(seen_through, cap) -> bool:
@@ -196,7 +213,8 @@ def trials_counted(status: str, trials: int, code_ran: bool) -> int:
     So: an exception raised by the code, output the engine refuses, a time, processor, memory
     or output limit, a crash, and a `look_ahead` or `free_form` rejection each count 1. A call
     refused before any code runs (`input`, `static`, `closed`, `trial`), and a call in which the
-    sandbox did not start (`RunnerError`), count 0.
+    sandbox did not start (`RunnerError`), count 0. A refusal for the call's form also uses up no
+    tool call: see `refused_for_its_form`.
     """
     if status == "ok":
         return int(trials)
@@ -249,6 +267,8 @@ def call(inst, run_id: str, name: str, args, tools: dict[str, Callable[[RunConte
     if reply.error:
         entry["error"] = reply.error
     entry.update(reply.record)
+    if refused_for_its_form(ctx, reply):
+        entry["uses_call"] = False
     if ctx.cache.get("series_named"):
         # which series the submitted code names, however the call ended after that was known
         entry.setdefault("series", ctx.cache["series_named"])

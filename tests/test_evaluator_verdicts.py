@@ -178,9 +178,10 @@ def test_the_screen_is_a_fixed_level_and_the_trial_count_decides_nothing():
 
 def test_a_family_with_its_tests_used_gets_no_more_and_is_parked():
     inputs, subject = good()
+    half = {**FAST, "evidence": {**FAST["evidence"], "edge_share": 0.5}}        # so that a second test's bar is within reach
     for prior, verdict in ((2, PASSED), (3, INSUFFICIENT), (7, INSUFFICIENT)):
         family = Subject(subject.make_source, subject.declared, prior_holdout_runs=prior)
-        evaluation, release = run(family, inputs)
+        evaluation, release = run(family, inputs, settings=half)
         assert evaluation.verdict == verdict, render(evaluation)
         if verdict == INSUFFICIENT:
             assert evaluation.failure == {"gate": "holdout", "checks": ["tests_left"]}
@@ -191,10 +192,11 @@ def test_a_family_with_its_tests_used_gets_no_more_and_is_parked():
             assert release.calls == 1
     # the limit is a setting; with none given, a family gets 3
     family = Subject(subject.make_source, subject.declared, prior_holdout_runs=3)
-    evaluation, release = run(family, inputs, settings={**FAST, "holdout": {"max_tests_per_family": 4}})
+    evaluation, release = run(family, inputs, settings={**half, "holdout": {"max_tests_per_family": 4}})
     assert evaluation.verdict == PASSED and release.calls == 1
     # without a release given, a family with no tests left is parked all the same
-    evaluation, _ = run(Subject(subject.make_source, subject.declared, prior_holdout_runs=3), inputs, release=None)
+    evaluation, _ = run(Subject(subject.make_source, subject.declared, prior_holdout_runs=3), inputs, release=None,
+                        settings=half)
     assert evaluation.verdict == INSUFFICIENT and evaluation.failure["checks"] == ["tests_left"]
 
 
