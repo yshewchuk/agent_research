@@ -247,6 +247,22 @@ def test_a_group_entered_later_keeps_its_exit():
     assert got["days"] == len(days)
 
 
+def test_an_entry_few_days_can_make_does_not_take_the_days_of_the_others():
+    from tests.study_luck import market
+    m = market(np.random.default_rng(3), n=60, funds=MIN_FUNDS)
+    spec = GroupSpec(tuple(m.symbols), 3)
+    values = np.full((60, MIN_FUNDS), np.nan)
+    spoken = np.arange(0, 56, 5)
+    values[spoken] = np.random.default_rng(4).normal(size=(len(spoken), MIN_FUNDS))
+    m.arrays["open"][spoken + 3, 0] = np.nan          # one fund has no open three days after each signal
+    o = m.arrays["open"]
+    got = group_delay(m, spec, values)
+    assert got["days"] == len(spoken)
+    for row, wait in zip(got["entered"], (0, 1, 2, 5)):
+        each = [spearman(values[t], o[t + 4] / o[t + 1 + wait]) for t in spoken] if wait < 2 else None
+        assert row["opens_waited"] == wait and row["rank_correlation"] == (each and pytest.approx(np.mean(each)))
+
+
 def test_the_costs_of_a_run_come_from_the_instance_and_are_checked(tmp_path):
     inst = Instance(init_instance(tmp_path / "inst", "research"))
     assert trading_costs(inst)["spread_bps"] == 2.0

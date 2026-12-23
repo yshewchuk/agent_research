@@ -49,6 +49,7 @@ def test_a_call_refused_for_its_form_uses_nothing_up(inst):  # noqa: F811
     try:
         listed = tools.list_universe(inst, rid)["result"]
         assert listed["limits"]["session"]["turns"] == 77 and used(inst, rid) == 1
+        assert "usd" not in listed["limits"]["session"]            # no cost limit is set
         date = "def signal(data):\n    return data.series('AAA') * (data.days[-1] > '2020-03-16')\n"
         for name, args, check in (("test_signal", {"code": SIGNAL, "outcome": dict(ORDER, horizon=99)}, "input"),
                                   ("test_signal", {"code": date, "outcome": ORDER}, "static"),
@@ -80,12 +81,13 @@ def test_a_call_refused_for_its_form_uses_nothing_up(inst):  # noqa: F811
 
 @needs_sandbox
 def test_the_limits_a_reader_is_told_are_the_ones_enforced(inst):  # noqa: F811
-    (inst.config_dir / "budgets.yaml").write_text("per_run:\n  max_tool_calls: 9\n  max_trials: 7\n")
+    (inst.config_dir / "budgets.yaml").write_text("per_run:\n  max_tool_calls: 9\n  max_trials: 7\n  max_usd: 2.5\n")
     set_config(inst, "research", max_horizon=12)
     rid = start_run(inst, open_storage(inst), "finder", "disguised")["id"]
     try:
         limits = tools.list_universe(inst, rid)["result"]["limits"]
         assert (limits["session"]["tool_calls"], limits["session"]["trials"]) == (9, 7)
+        assert limits["session"]["usd"] == 2.5
         assert limits["test_signal"]["max_horizon"] == 12 and limits["test_signal"]["funds_in_a_group"] == [5, 30]
         most = limits["register_signal"]["max_sources"]
         doc = tools.register_signal(inst, rid, {"trial_id": "x", "title": "t", "predicts": "p", "reason": "r",

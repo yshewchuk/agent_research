@@ -235,7 +235,9 @@ def test_delay_on_five_minute_bars_keeps_the_exit_too(window, horizon):
         for wait in (0, 1, 2, 5):
             for t in range(n):
                 last = t + to_close[t]
-                into = t + 1 + wait if t + 1 + wait <= last else last + 1        # no fill left: the next session's open
+                into = t + 1 + wait
+                if wait == spec.placement_bars and window == "bars":
+                    into = min(into, last + 1)        # by hand, no fill left today: the next session's first open
                 if window != "bars" and into > last:
                     continue
                 into = last if window == "overnight" else into
@@ -247,6 +249,17 @@ def test_delay_on_five_minute_bars_keeps_the_exit_too(window, horizon):
             y = [rows[row["opens_waited"]][t] for t in common]
             assert row["rank_correlation"] == pytest.approx(spearman(signal[common], np.array(y)))
             assert row["bars_that_can_enter"] == len(rows[row["opens_waited"]])
+
+
+def test_waits_over_the_end_of_a_session_stay_apart():
+    """A signal at a session's last bar, 77: the exit is at 81, and each wait counts its opens."""
+    signal, o = quick_market(3, 0.0, 0.0)
+    m = five_minutes(o)
+    spec = OutcomeSpec("forward_return", "AAA", 3, None, "bars", entry="next_open")
+    got = {wait: payoff._entered(m, spec, wait)[77] for wait in (0, 1, 2, 5)}
+    assert got[0] == pytest.approx(o[81] / o[78] - 1) == outcome_values(m, spec)[77]
+    assert got[1] == got[0]                           # by hand: the order waits for that same first open
+    assert got[2] == pytest.approx(o[81] / o[80] - 1) and np.isnan(got[5])
 
 
 def quick_market(sessions, first, later, seed=5):

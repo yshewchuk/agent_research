@@ -109,13 +109,14 @@ def _aliases(tree: ast.AST) -> dict[str, str]:
                     if isinstance(target, ast.Name) and target.id != original:
                         found[target.id] = original
     # a name for a name for a constructor: follow the chain, but not round a loop
-    resolved = {}
+    resolved: dict[str, str] = {}
     for name in found:
         seen, current = {name}, found[name]
-        while current in found and current not in seen:
+        while current in found and current not in seen and current not in resolved:
             seen.add(current)
             current = found[current]
-        resolved[name] = current
+        current = resolved.get(current, current)
+        resolved.update(dict.fromkeys(seen, current))         # each step is taken once, however long the chain
     return resolved
 
 

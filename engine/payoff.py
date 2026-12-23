@@ -121,13 +121,17 @@ def _side(y: np.ndarray, units: np.ndarray, ends: np.ndarray) -> dict:
 
 
 def _entered(market, spec: OutcomeSpec, waited: int) -> np.ndarray:
-    """The outcome per bar when it is entered `waited` opens after the next one and left at its own exit."""
+    """The outcome per bar when it is entered `waited` opens after the next one and left at its own exit.
+    The entry of an order placed by hand waits at a session's end for the next session's first open,
+    as the simulator fills it; the others count opens, across the end of a session too."""
     n = len(market)
     t = np.arange(n)
     if market.clock is None:
         enter, leave = t + 1 + waited, t + 1 + spec.horizon
     else:
         enter, leave = fills.entry(spec.window, market.clock["to_close"], waited), return_window(market, spec)[1]
+        if spec.window == "bars" and waited != spec.placement_bars:
+            enter = t + 1 + waited
     enter = np.where((enter >= 0) & (enter < leave), enter, -1)
 
     def one(symbol):
@@ -191,10 +195,12 @@ def group_delay(market, spec, signal: np.ndarray, start: int = 0) -> dict:
     later = {w: np.column_stack([_entered(market, OutcomeSpec("forward_return", s, spec.horizon), w)[start:]
                                  for s in spec.symbols]) for w in DELAYS if w < spec.horizon}
     terms = {w: daily_terms(signal, y) for w, y in later.items()}
-    common = np.all([counts for _, counts in terms.values()], axis=0)
+    usable = terms[0][1]                              # entered at the next open: the outcome itself
+    kept = [w for w, (_, counts) in terms.items() if (usable & counts).sum() >= max(1.0, MOST * usable.sum())]
+    common = usable & np.all([terms[w][1] for w in kept], axis=0) if kept else np.zeros(len(usable), dtype=bool)
     return {"days": int(common.sum()), "exit": "the same for every entry", "entered": [
         {"opens_waited": w, "rank_correlation": float(terms[w][0][common].sum(axis=1).mean())
-         if w in terms and common.any() else None} for w in DELAYS]}
+         if w in kept and common.any() else None} for w in DELAYS]}
 
 
 def _moved_whole(market, spec, outcome, signal, sides, usable, start) -> dict | None:

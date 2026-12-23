@@ -94,17 +94,18 @@ def _fields(ctx: RunContext) -> list[dict]:
 
 
 WELL_FILLED = 0.99         # a field with a value on fewer of a fund's bars than this says so
-FREE_REFUSAL = ("A call refused for how it was written, before anything ran (check `input`, `static`, `declarations` or "
-                "`schedule`), uses up no tool call and no trial: correct it and send it again. Every other call uses one tool "
-                "call, refused or not, except request_tool.")
+FREE_REFUSAL = ("A call refused for how it was written, before anything ran (check `input`, `static` or `declarations`, "
+                "or a `schedule` that cannot be read), uses up no tool call and no trial: correct it and send it again. "
+                "Every other call uses one tool call, refused or not, except request_tool.")
 
 
 def _session_limits(ctx: RunContext) -> dict:
     """What the whole session may use, from the settings the tool server and the launcher enforce."""
     from ..agents.settings import load_budget
     budget = load_budget(ctx.inst)
+    usd = {} if budget.max_usd is None else {"usd": budget.max_usd}
     return {"tool_calls": budget.max_tool_calls, "trials": budget.max_trials, "minutes": budget.max_minutes,
-            "turns": ctx.record.get("max_turns") or budget.max_turns,
+            "turns": ctx.record.get("max_turns") or budget.max_turns, **usd,
             "note": "for the whole session; each reply's `budget` says how many calls and trials are left"}
 
 

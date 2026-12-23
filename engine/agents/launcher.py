@@ -277,7 +277,7 @@ def _ledger_view(inst: Instance, run_id: str, budget: Budget) -> dict:
     by_tool: dict[str, dict] = {}
     for t in ledger.trials(run_id):
         tool = by_tool.setdefault(t["tool"], {"calls": 0, "ok": 0, "rejected": 0, "error": 0, "trials": 0})
-        tool["calls"] += 1
+        tool["calls"] += t.get("uses_call", True)          # as in Ledger.run_totals; the statuses count every one
         tool[t["status"]] += 1
         tool["trials"] += int(t.get("trials", 0))
     totals = ledger.run_totals(run_id)

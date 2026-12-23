@@ -2,6 +2,7 @@
 import pytest
 
 from engine.staticcheck import ALLOWED_IMPORTS, check_code, looks_like_date, rejection_message
+from engine.tools.common import MAX_CODE_BYTES
 
 SOUND = '''
 import numpy as np
@@ -172,6 +173,20 @@ window = ta.sma(s, 2000)
 s.index.isocalendar().week == 1
 s.index.dayofyear <= 5
 s.where((s.index.month * 100 + s.index.day) == 1224)
+d = pd.to_datetime(data.clock().get('session'))
+d = {'day': data.days}; e = pd.to_datetime(d['day'])
+d = {'day': data.days}; e = pd.to_datetime(d.get('day'))
+df = pd.DataFrame({'a': s.index}); e = pd.to_datetime(df.max(axis=1))
+e = pd.to_datetime(s.round(2))
+marks = pd.to_datetime({'year': s.index.year, 'month': 12, 'day': 24})
+last = {'y': None}; last['y'] = s.index[-1].year; new = s.index[-2].year != last['y']
+s.index.strftime('%Y-%m-%d').str[-2:] == '24'
+t = s.index.strftime('%Y-%m-%d'); eve = t.str[5:] == '12-24'
+s.index.strftime('%Y-%m-%d').str.endswith('-24')
+y = pd.Series(s.index.year); new = y.sub(y.shift(1)) == 1
+y = pd.Series(s.index.year); long = y.map(lambda v: (y == v).sum()) > 200
+s.index.month.map(lambda v: v % 3) == 0
+f = lambda d: d.month == 12; m = [f(d) for d in s.index]
 """.strip().splitlines()
 
 ONE_DATE = """
@@ -209,6 +224,25 @@ m = s.index.strftime('%Y%m%d').astype(int) == 20200316
 m = [int(str(d)[:4]) % 100 == 20 for d in s.index]
 m = [d.toordinal() == 737500 for d in s.index]
 f = lambda y: y % 100 == 20; m = pd.Series(s.index.year).map(lambda y: y % 100 == 20)
+m = list(map(lambda v: v % 100 == 20, s.index.year))
+m = list(filter(lambda v: v % 100 == 20, s.index.year))
+m = [v % 100 == 20 for v in map(int, s.index.year)]
+m = s.index.map(lambda d: d.year) % 100 == 20
+f = lambda d: d.year % 100; m = [f(d) == 20 for d in s.index]
+m = s.index.year.astype(str).str[2:] == '20'
+m = s.index.year.astype(str).str.endswith('20')
+m = [str(d.year)[-2:] == '20' for d in s.index]
+m = s.index.strftime('%d-%m-%Y').str[-2:] == '20'
+m = s.index.year.mod(100) == 20
+m = np.mod(s.index.year, 100) == 20
+m = [divmod(d.year, 100)[1] == 20 for d in s.index]
+y = s.index.year; m = y.sub(y.min()) == 3
+y = s.index.year; m = y == np.add(y.min(), 3)
+k = {'year': 1010 * 2}; m = s.index.year == k['year']
+k = {'year': 1010 * 2}; m = s.index.year == k.get('year')
+t = {1010 * 2: 1}; m = [t[v] for v in s.index.year]
+d = pd.to_datetime({'year': s.index.year.min() + 3, 'month': 3, 'day': 16})
+d = pd.Timestamp(np.asarray([1010 * 2]).max(), 3, 16)
 """.strip().splitlines()
 
 
@@ -232,6 +266,55 @@ def test_a_year_is_followed_into_the_codes_own_functions():
     built = "def when(y):\n    return pd.Timestamp(y, 3, 16)\ndef signal(data):\n    s = data.series('A')\n    return s[s.index > when({y})]\n"
     assert ("fixed_date", 2) in rules(built.replace("{y}", "1010 * 2"))
     assert rules(built.replace("{y}", "data.now.year")) == []
+
+
+def test_a_year_is_followed_out_of_the_codes_own_functions():
+    code = ("def years(s):\n    return pd.Series(s.index.year, index=s.index)\n"
+            "def signal(data):\n    s = data.series('A')\n    y = years(s)\n    return s.where({})\n")
+    assert rules(code.format("y - y.min() == 3")) == [("fixed_date", 6)]
+    assert rules(code.format("y - y.shift(1) == 1")) == []
+    # functions that call each other, or themselves, end the search like any others
+    assert rules("def f(y):\n    return g(y)\ndef g(y):\n    return f(y) if len(y) else y.year % 100\n"
+                 "def signal(data):\n    return f(data.days) == 20\n") == [("fixed_date", 6)]
+
+
+IN_ONE_CALL = {
+    "calls": "abs(" * 150 + "y" + ")" * 150,
+    "calls by keyword": "dict(a=" * 150 + "y" + ")" * 150,
+    "lists": "[" * 150 + "y" + "]" * 150,
+    "a long sum": "+".join(["y"] * 20_000),
+    "a long text": "+".join(["'a'"] * 12_000),
+    "joined texts": "''.join([" * 90 + "'a', 'b'" + "])" * 90,
+    "a chain of methods": "y" + ".abs()" * 7_000,
+    "a chain of entries": "y" + "[0]" * 12_000,
+    "choices": "1 if y else " * 3_000 + "0",
+    "a very long number": "f'{0x" + "f" * 45_000 + "}'",
+}
+IN_STEPS = {
+    "names given to names": [f"a{i} = a{i + 1}" for i in range(2_300)],
+    "each name twice the next": [f"a{i} = a{i + 1} + a{i + 1}" for i in range(1_800)],
+    "each text four times the last": ["a0 = 'x'", *(f"a{i + 1} = f'{{a{i}}}{{a{i}}}{{a{i}}}' + a{i}" for i in range(1_100))],
+    "tables in tables": [f"d{i} = {{'k': d{i + 1}['k']}}" for i in range(1_600)],
+    "a table that holds itself": ["d = {'a': 1}", "d = {'a': d['a']}", "d['a'] += d['a']"],
+    "a large table read often": ["d = {" + ", ".join(f"{i}: y" for i in range(1_800)) + "}", "x = [" + "d[9999], " * 2_500 + "]"],
+}
+
+
+@pytest.mark.parametrize("name", [*IN_ONE_CALL, *IN_STEPS])
+def test_no_code_keeps_the_check_busy(name):
+    """The check runs in the engine's own process, where no time limit holds."""
+    import time
+    lines = IN_STEPS.get(name) or [f"x = {IN_ONE_CALL[name]}"]
+    code = "def signal(data):\n    s = data.series('A')\n    y = s.index.year\n" + "".join(f"    {n}\n" for n in lines) + "    return s\n"
+    assert len(code) <= MAX_CODE_BYTES
+    started = time.process_time()
+    check_code(code)
+    assert time.process_time() - started < 10             # about a second at most here
+
+
+def test_a_year_is_still_found_under_deep_nesting():
+    code = "def signal(data):\n    y = data.days.year\n    return " + "abs(" * 100 + "y" + ")" * 100 + " % 100 == 20\n"
+    assert rules(code) == [("fixed_date", 3)]
 
 
 def test_day_numbers_inside_the_stores_range_are_rejected_only_in_a_day_number_store():

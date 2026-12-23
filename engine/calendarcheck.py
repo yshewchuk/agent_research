@@ -12,9 +12,13 @@ from, and what it is held against. So each expression is put in one class:
     OTHER      everything else. The difference of two years is here: it says how far apart they are
 
 A YEAR held against something FIXED or COUNTED is refused, and so is a date built from a FIXED, FIRST
-or COUNTED year. Names are followed through assignments, loops and calls of the code's own functions,
-without regard to order. A year counted back from the last bar is let through: in a signal the
+or COUNTED year. Names are followed through assignments, loops, and the arguments and results of the
+code's own functions, without regard to order. A year counted back from the last bar is let through: in a signal the
 look-ahead test catches it, and in a strategy the last bar is the present.
+
+This runs in the engine's own process, before any time limit, so its work is bounded for any code:
+each expression is classified once in a pass, from its parts up and without recursion, and there are
+at most PASSES passes.
 
 Like the rest of the static check this keeps honest code honest and can be worked around. A cut-off
 by position (`np.arange(n) > 800`) names a day too and is not seen (docs/measurements.md, "Known
@@ -38,8 +42,13 @@ SAME = {"values", "array", "str", "dt", "iloc", "iat", "loc", "at", "T",
         "sort_values", "to_frame", "reset_index", "cummax", "max", "last", "zfill", "format",
         "int", "float", "abs", "list", "tuple", "set", "frozenset", "sorted", "reversed", "asarray", "Series",
         "Index", "DataFrame", "floor", "broadcast_to"}
+ARITHMETIC = {"add", "radd", "sub", "rsub", "subtract", "mul", "rmul", "multiply", "div", "rdiv", "divide", "truediv",
+              "rtruediv", "true_divide", "floordiv", "rfloordiv", "floor_divide", "mod", "rmod", "remainder", "fmod", "divmod"}
+MINUS = {"sub", "rsub", "subtract"}
+CALLED_ON_EACH = {"map", "apply", "transform"}          # `y.map(f)`: the function gets the entries of y
+MODULES = {"np", "numpy", "pd", "pandas", "math"}        # known in submitted code without an import too
 COMPARING = {"isin", "in1d", "eq", "ne", "gt", "ge", "lt", "le", "between", "equals", "searchsorted", "get_loc", "contains",
-             "startswith", "match", "fullmatch", "equal", "not_equal", "greater", "greater_equal", "less",
+             "startswith", "endswith", "match", "fullmatch", "equal", "not_equal", "greater", "greater_equal", "less",
              "less_equal", "array_equal", "digitize", "cut", "isclose", "count", "index", "get", "replace"}
 # a call of one of these on fixed values alone gives a fixed value
 PURE = {"int", "float", "str", "abs", "round", "sum", "min", "max", "range", "list", "tuple", "set", "frozenset", "sorted",
@@ -58,7 +67,10 @@ MOMENT: dict[str, tuple[tuple[int, ...], tuple[str, ...]]] = {
                                                          "fromisocalendar")},
 }
 FIRST_ONLY = {"get", "index", "count", "map", "replace"}       # only their first argument is held against anything
+PASSES = 12                   # through how many steps a year is followed from name to name
+HOPS = 20                     # through how many names a table or a text is followed to where it is written
 LONGEST = 200                 # characters of a text put together from fixed parts
+YEAR_KEY = ast.Constant("year")
 
 
 def _name_of(call: ast.Call, aliases: dict[str, str]) -> str | None:
@@ -91,15 +103,35 @@ class Years:
 
     def __init__(self, tree: ast.AST, aliases: dict[str, str]):
         self.tree, self.aliases = tree, aliases
-        self.given: dict[str, list] = {}        # name -> what it is given: expressions, or a class
+        # name -> what it is given: expressions, or a class. `f()` stands for what the function f
+        # returns, and `d[]` for what is put into d under a key
+        self.given: dict[str, list] = {}
+        self.functions: dict[str, ast.FunctionDef | ast.Lambda] = {}
+        self.modules = set(MODULES)
+        self.made: list[ast.AST] = []           # expressions that are not in the tree: `y += 1` as y + 1
+        self.entries: dict[int, dict] = {}      # a table written out -> its entries by constant key
+        self.texts: dict[tuple[int, int], str | None] = {}
         self._collect()
+        order = [*reversed(list(ast.walk(tree))), *self.made]          # parts before what they are part of
         self.names: dict[str, str] = {}
-        for _ in range(8):                      # names given to names: until nothing changes
-            now = {name: _join(v if isinstance(v, str) else self.of(v) for v in values)
-                   for name, values in self.given.items()}
-            if now == self.names:
+        self.before: dict[int, str] = {}        # the class of each expression, by the last pass and by this one
+        self.known: dict[int, str] = {}
+        for _ in range(PASSES):                 # names given to names: until nothing changes
+            self.before, self.known, self.whole = self.known, {}, {}
+            self.names = {name: _join(v if isinstance(v, str) else self._last(v) for v in values)
+                          for name, values in self.given.items()}
+            for node in order:
+                self.known[id(node)] = self._class(node)
+            if self.known == self.before:
                 break
-            self.names = now
+
+    def of(self, node: ast.AST | None) -> str:
+        """The class of an expression of the code."""
+        return FIXED if node is None else self.known.get(id(node), OTHER)
+
+    def _last(self, node: ast.AST) -> str:
+        """The same by the last pass: for what is reached through a name, which may lead back here."""
+        return self.before.get(id(node), OTHER)
 
     # ----- what each name is given -----
 
@@ -112,6 +144,8 @@ class Years:
             parts = value.elts if isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) == len(target.elts) else None
             for i, t in enumerate(target.elts):
                 self._give(t, parts[i] if parts else OTHER)
+        elif isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
+            self.given.setdefault(target.value.id + "[]", []).append(value)
 
     def _give_each(self, target: ast.AST, iterable: ast.AST) -> None:
         """A loop's target: one entry of what is looped over at a time."""
@@ -128,7 +162,17 @@ class Years:
         self._give(target, iterable)            # an entry of a list of years is a year, of a fixed list fixed
 
     def _collect(self) -> None:
-        functions = {n.name: n for n in ast.walk(self.tree) if isinstance(n, ast.FunctionDef)}
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.FunctionDef):
+                self.functions[node.name] = node
+                self.given.setdefault(node.name + "()", []).extend(_results(node))
+            elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Lambda):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        self.functions[target.id] = node.value
+                        self.given.setdefault(target.id + "()", []).append(node.value.body)
+            elif isinstance(node, ast.Import):
+                self.modules |= {a.asname or a.name.split(".")[0] for a in node.names if a.name.split(".")[0] in MODULES}
         for node in ast.walk(self.tree):
             if isinstance(node, ast.Assign):
                 for target in node.targets:
@@ -136,7 +180,8 @@ class Years:
             elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
                 self._give(node.target, node.value)
             elif isinstance(node, ast.AugAssign):
-                self._give(node.target, ast.BinOp(node.target, node.op, node.value))
+                self.made.append(ast.BinOp(node.target, node.op, node.value))
+                self._give(node.target, self.made[-1])
             elif isinstance(node, (ast.For, ast.comprehension)):
                 self._give_each(node.target, node.iter)
             elif isinstance(node, ast.arguments):
@@ -147,20 +192,30 @@ class Years:
                 for arg in [*positional, *node.kwonlyargs]:
                     self.given.setdefault(arg.arg, [])
             elif isinstance(node, ast.Call):
-                self._pass_on(node, functions)
+                self._pass_on(node)
         for name, values in self.given.items():
             if not values:                      # an argument nothing is seen to be passed to
                 values.append(OTHER)
 
-    def _pass_on(self, call: ast.Call, functions: dict) -> None:
-        """The arguments of the code's own functions: from their calls, and from `.map` and `.apply`."""
+    def _own(self, node: ast.AST) -> ast.FunctionDef | ast.Lambda | None:
+        """The function of the code's own that an expression names or is."""
+        return self.functions.get(node.id) if isinstance(node, ast.Name) else node if isinstance(node, ast.Lambda) else None
+
+    def _on_each(self, call: ast.Call) -> tuple[ast.AST, list[ast.AST]] | None:
+        """(function, what it is given the entries of): `y.map(f)`, `map(f, y)`, `filter(f, y)`."""
         f = call.func
-        own = functions.get(f.id) if isinstance(f, ast.Name) else f if isinstance(f, ast.Lambda) else None
-        passed, named = list(call.args), {k.arg: k.value for k in call.keywords if k.arg}
-        if own is None and isinstance(f, ast.Attribute) and f.attr in ("map", "apply", "transform") and call.args:
-            first = call.args[0]
-            own = functions.get(first.id) if isinstance(first, ast.Name) else first if isinstance(first, ast.Lambda) else None
-            passed, named = [f.value], {}
+        if isinstance(f, ast.Attribute) and f.attr in CALLED_ON_EACH and call.args:
+            return call.args[0], [f.value]
+        if isinstance(f, ast.Name) and f.id in ("map", "filter") and f.id not in self.functions and len(call.args) > 1:
+            return call.args[0], call.args[1:]
+        return None
+
+    def _pass_on(self, call: ast.Call) -> None:
+        """The arguments of the code's own functions: from their calls, and from `map` and its like."""
+        own, passed, named = self._own(call.func), list(call.args), {k.arg: k.value for k in call.keywords if k.arg}
+        each = self._on_each(call) if own is None else None
+        if each:
+            own, passed, named = self._own(each[0]), each[1], {}
         if own is None:
             return
         for arg, value in zip([*own.args.posonlyargs, *own.args.args], passed):
@@ -171,8 +226,9 @@ class Years:
 
     # ----- the class of an expression -----
 
-    def of(self, node: ast.AST | None) -> str:
-        if node is None or isinstance(node, ast.Constant):
+    def _class(self, node: ast.AST) -> str:
+        """The class of an expression from those of its parts, which are known by now."""
+        if isinstance(node, ast.Constant):
             return FIXED
         if isinstance(node, ast.Name):
             return self.names.get(node.id, OTHER)
@@ -232,11 +288,64 @@ class Years:
             return YEAR if _whole(node.slice) == 0 else OTHER
         if isinstance(node.slice, ast.Slice) and self._is_text(node.value):
             first, stop = _whole(node.slice.lower) if node.slice.lower else 0, _whole(node.slice.upper)
+            if node.slice.upper is None and self.of(node.value) in YEARS:                          # "2031"[2:], "2031"[-2:]
+                return YEAR if first in (0, 2) or (first == -2 and self._ends_in_year(node.value)) else OTHER
             return YEAR if stop is not None and 0 < stop <= 4 and first in (0, 2) else OTHER       # "2031-05-06"[:4]
         held = self.of(node.value)
         if held in YEARS:
             return self._position(node.slice)
-        return FIXED if held == FIXED and self.of(node.slice) == FIXED else OTHER
+        return self._looked_up(node.value, node.slice) if held == FIXED and self.of(node.slice) == FIXED else OTHER
+
+    def _written(self, node: ast.AST) -> tuple[ast.AST, list[str]]:
+        """Where what a name holds is written out, if in one place; and the names on the way there."""
+        names: list[str] = []
+        while isinstance(node, ast.Name) and len(names) < HOPS:
+            names.append(node.id)
+            given = self.given.get(node.id) or []
+            if len(given) != 1 or not isinstance(given[0], ast.AST):
+                break
+            node = given[0]
+        return node, names
+
+    def _looked_up(self, table: ast.AST, key: ast.AST) -> str:
+        """The class of what a table holds under a key, or of all it holds where the key is not one of
+        its constants. The table itself is FIXED when its keys are: that is what a year is looked up in."""
+        written, names = self._written(table)
+        put = [self.names[n + "[]"] for n in names if n + "[]" in self.names]
+        if not isinstance(written, ast.Dict):
+            return _join([self._last(written), *put])
+        if id(written) not in self.entries:
+            self.entries[id(written)] = {k.value: v for k, v in zip(written.keys, written.values) if isinstance(k, ast.Constant)}
+        entries = self.entries[id(written)]
+        if isinstance(key, ast.Constant) and key.value in entries:
+            return _join([self._last(entries[key.value]), *put])
+        if id(written) not in self.whole:
+            held = {self._last(v) for v in written.values}
+            years = held & set(YEARS)
+            self.whole[id(written)] = next(iter(years)) if len(years) == 1 else _join(held)
+        return _join([self.whole[id(written)], *put])
+
+    def moment(self, node: ast.AST) -> str:
+        """The class of the moment a date is built from: of a table of year, month and day, its year."""
+        return self._looked_up(node, YEAR_KEY) if self.of(node) == FIXED else self.of(node)
+
+    def _ends_in_year(self, node: ast.AST) -> bool:
+        """Whether a text holding a year ends with it. One made by `strftime` may end with the day."""
+        for _ in range(HOPS):
+            node = self._written(node)[0]
+            if isinstance(node, ast.Call) and _name_of(node, self.aliases) == "strftime":
+                return any(isinstance(a, ast.Constant) and isinstance(a.value, str) and a.value.endswith(YEAR_IN_FORMAT)
+                           for a in (*node.args, *(k.value for k in node.keywords)))
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                inner = node.func.value
+                node = node.args[0] if isinstance(inner, ast.Name) and inner.id in self.modules and node.args else inner
+            elif isinstance(node, ast.Call) and node.args:
+                node = node.args[0]
+            elif isinstance(node, ast.Attribute):
+                node = node.value
+            else:
+                break
+        return True
 
     def _is_text(self, node: ast.AST) -> bool:
         """A value cut as text: `str(day)`, `.str`, `.strftime(...)`."""
@@ -246,6 +355,16 @@ class Years:
     def _call(self, node: ast.Call) -> str:
         name, f = _name_of(node, self.aliases), node.func
         args = [*node.args, *(k.value for k in node.keywords)]
+        classes = [self.of(a) for a in args]
+        each = self._on_each(node)
+        own = self._own(f) or (self._own(each[0]) if each and name != "filter" else None)
+        if own is not None:
+            result = self._last(own.body) if isinstance(own, ast.Lambda) else self.names.get(own.name + "()", OTHER)
+            # the same few values chosen by the data are not a value written into the code
+            return OTHER if result == FIXED and (each or set(classes) - {FIXED}) else result
+        if each and isinstance(f, ast.Name):    # `filter(f, y)` keeps years, and so does `map(int, y)`
+            first = args[0].id if isinstance(args[0], ast.Name) else None
+            return classes[1] if name == "filter" or first in SAME or first == "str" else OTHER
         if name in YEAR_CALLS:
             return YEAR
         if name == "strftime":
@@ -254,13 +373,20 @@ class Years:
         # a method of a value, or a function of its first argument (np.asarray(y), int(y))
         held = self.of(f.value) if isinstance(f, ast.Attribute) else OTHER
         method = held != OTHER
+        on_values = not isinstance(f, ast.Attribute) or (isinstance(f.value, ast.Name) and f.value.id in self.modules)
+        if name in ARITHMETIC:                  # y.mod(100), np.mod(y, 100)
+            sides = classes[:2] if on_values else [held, *classes[:1]]
+            return self._arithmetic(*sides, name in MINUS) if len(sides) == 2 else OTHER
         if not method and node.args:
-            held = self.of(node.args[0])
+            held = classes[0]
         if held in YEARS:
             if name in ("min", "first"):
                 return FIRST
             return held if name in SAME or name == "str" else OTHER
-        if name in PURE and all(self.of(a) == FIXED for a in args) and (method or args):
+        # a method of anything that is not fixed gives something read from the data
+        if name in PURE and set(classes) <= {FIXED} and (method or (on_values and args)):
+            if name in ("get", "pop") and method and args:
+                return _join([self._looked_up(f.value, args[0]), *classes[1:]])
             return FIXED
         return OTHER
 
@@ -268,8 +394,14 @@ class Years:
 
     def text(self, node: ast.AST, depth: int = 0) -> str | None:
         """The text an expression of fixed parts makes, or None."""
-        if depth > 20:
+        if depth > HOPS:
             return None
+        at = (id(node), depth)
+        if at not in self.texts:
+            self.texts[at] = self._put_together(node, depth)
+        return self.texts[at]
+
+    def _put_together(self, node: ast.AST, depth: int) -> str | None:
         if isinstance(node, ast.Constant):
             return node.value if isinstance(node.value, str) else None
         if isinstance(node, ast.Name):
@@ -296,7 +428,19 @@ class Years:
 
     def _shown(self, node: ast.AST, depth: int) -> str | None:
         n = _whole(node)
-        return str(n) if n is not None else self.text(node, depth + 1)
+        return str(n) if n is not None and abs(n) < 10 ** LONGEST else self.text(node, depth + 1)
+
+
+def _results(function: ast.FunctionDef) -> list[ast.AST]:
+    """What a function gives back, not what the functions written inside it do."""
+    found, left = [], list(function.body)
+    while left:
+        node = left.pop()
+        if isinstance(node, (ast.Return, ast.Yield)) and node.value is not None:
+            found.append(node.value)
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            left.extend(ast.iter_child_nodes(node))
+    return found
 
 
 def singled_out(tree: ast.AST, aliases: dict[str, str], looks_like_date: Callable[[str], bool]):
@@ -325,10 +469,12 @@ def singled_out(tree: ast.AST, aliases: dict[str, str], looks_like_date: Callabl
                 moment = [a for i, a in enumerate(node.args) if i in places]
                 moment += [k.value for k in node.keywords if k.arg in keywords
                            and not (k.arg == "origin" and isinstance(k.value, ast.Constant) and k.value.value == "unix")]
-                if any(of(a) in (FIXED, FIRST, COUNTED) and not (isinstance(a, ast.Constant) and a.value is None)
+                if any(years.moment(a) in (FIXED, FIRST, COUNTED) and not (isinstance(a, ast.Constant) and a.value is None)
                        for a in moment):
                     found.append((node, f"'{name}' is called with a constant, which names a fixed date"))
                     continue
+            if name == "endswith" and isinstance(node.func, ast.Attribute) and not years._ends_in_year(node.func.value):
+                continue
             if name in COMPARING or name == "map":
                 receiver = [of(node.func.value)] if isinstance(node.func, ast.Attribute) else []
                 given = [*node.args[:1 if name in FIRST_ONLY else None], *(k.value for k in node.keywords if k.arg in ("values", "other", "left", "right", "value",
