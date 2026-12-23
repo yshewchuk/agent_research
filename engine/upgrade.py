@@ -1051,6 +1051,8 @@ def _validate_data_config(inst: Instance) -> None:
         if not isinstance(intraday.get("extended_hours", False), bool):
             raise ConfigError("intraday.extended_hours must be true or false in config/data.yaml")
         parse_date(intraday.get("history_start", "2017-01-01"))
+        from .intraday import developer_settings
+        developer_settings(inst)
 
     quality = data.get("quality")
     if quality is not None:

@@ -17,7 +17,7 @@ class ConstraintResult:
 
 
 def check_constraints(inputs: Inputs, source: DecisionSource, settings: Mapping, *,
-                      starting_cash: float, start: int = 0) -> ConstraintResult:
+                      starting_cash: float, start: int = 0, schedule=None, placement_bars=None) -> ConstraintResult:
     """Use the mapping from constraints.yaml and the tradeable list in inputs. The strategy runs
     from cash at `start` (its first measured bar, engine/sim/measured.py).
 
@@ -31,7 +31,8 @@ def check_constraints(inputs: Inputs, source: DecisionSource, settings: Mapping,
     if limit is None:
         raise ValueError("max_orders_per_week is required")
     try:
-        simulate(inputs, source, starting_cash=starting_cash, start=start, max_orders_per_week=limit)
+        simulate(inputs, source, starting_cash=starting_cash, start=start, max_orders_per_week=limit,
+                 schedule=schedule, placement_bars=placement_bars, enforce_flat=True)
     except RuleBreach as exc:
         return ConstraintResult(False, exc.bar, exc.rule, exc.detail)
     return ConstraintResult(True)

@@ -255,7 +255,7 @@ def checked_spec(ledger: Ledger, strategy_id: str) -> tuple[dict, str]:
     if not isinstance(params, dict) or not isinstance(signals, list):
         raise EvaluationError(f"{strategy_id}'s spec holds no parameters or signals list")
     try:
-        if code_checksum(code, params, signals) != spec.get("checksum"):
+        if code_checksum(code, params, signals, spec) != spec.get("checksum"):
             problems.append("the checksum does not match the stored code, parameters and signals")
     except (TypeError, ValueError):
         problems.append("the parameters cannot be checksummed")
@@ -491,6 +491,9 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     if earlier is not None:
         refuse(earlier, stated)
     spec, code = checked_spec(ledger, strategy_id)
+    if spec.get("store") == "intraday":
+        from .intraday import EVALUATOR_REFUSAL
+        raise EvaluationError(EVALUATOR_REFUSAL)
     checksum = spec["checksum"]
     earlier = ledger.holdout_release(checksum)
     if earlier is not None:

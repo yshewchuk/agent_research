@@ -47,6 +47,9 @@ def data_for(ctx: RunContext, code: str):
     ids = signals_named(code)
     if len(ids) > MAX_SIGNALS_READ:
         raise Rejected("signals", f"the code names {len(ids)} signals; at most {MAX_SIGNALS_READ} can be read at once")
+    if ids and ctx.interval == "5m" and ctx.role == "developer":
+        from .strategies import check_confirmed
+        check_confirmed(ctx, ids)
     return ctx.data.with_signals(columns(values_of(ctx, ids))) if ids else ctx.data
 
 

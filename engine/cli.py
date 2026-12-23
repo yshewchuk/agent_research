@@ -226,7 +226,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_instance(r)
     r.add_argument("--role", required=True, choices=list(ROLES))
     r.add_argument("--store", required=True, choices=["curated", "disguised", "noise", "intraday"],
-                   help="intraday: five-minute bars of the real store (finder runs only, so far)")
+                   help="intraday: five-minute bars for finders and developers")
     r.add_argument("--assignment", metavar="FILE", help="text of the assignment, recorded with the run")
     r.set_defaults(func=cmd_run_start)
     r = rsub.add_parser("end", help="delete the run's working copy and close its record")

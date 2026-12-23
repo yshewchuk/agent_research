@@ -84,8 +84,9 @@ day before `intraday.signal_test_start`; 2017 to 2020 in the template), with spl
 dividends, and `list_universe`, `explore`, `chart`, `test_signal`, `register_signal` and
 `search_ledger` work on them as on daily bars. Each registered signal is measured once on the
 signal-test block (to the day before `intraday.strategy_test_start`; 2021 and 2022) and given
-its confirmation; the finder is not told. Measurements resample whole sessions. Developer and
-evaluator runs, backtests and evaluation on five-minute bars are not built yet. See
+its confirmation; the finder is not told. Measurements resample whole sessions. A
+[developer on five-minute bars](#a-developer-on-five-minute-bars) sees both blocks and can
+submit strategies. The evaluator stays closed on this track pending calibration. See
 [docs/measurements.md](docs/measurements.md#five-minute-bars) and the
 [intraday design](docs/intraday-design.md).
 
@@ -119,7 +120,7 @@ from the day it became known. Run `uv run research ingest cboe`, repeat `build-c
 | `research install-hook [--repo PATH]` | Install `check-repo` as a git pre-commit hook. |
 | `research setup-runner [--dir PATH] [--user NAME] [--python PATH] [--copy-from-engine]` | As root: build the runtime and the system user that submitted code runs as. Safe to repeat. |
 | `research check-runner` | Report the runner's isolation layers, then prove them with hostile probes. Exit 1 if any probe gets through. |
-| `research run start --role finder\|developer\|evaluator --store curated\|disguised\|noise\|intraday [--assignment FILE]` | Create a run with one capped working copy. Prints the run id. `intraday`: five-minute bars, finder runs only. |
+| `research run start --role finder\|developer\|evaluator --store curated\|disguised\|noise\|intraday [--assignment FILE]` | Create a run with one capped working copy. Prints the run id. `intraday`: five-minute bars for finders and developers. |
 | `research run end RUN` | Delete the run's working copy and close its record. |
 | `research run list` | List runs. |
 | `research tool NAME --run RUN [--json TEXT \| --input FILE]` | Call one of the run's tools. Prints one JSON document. |
@@ -127,7 +128,7 @@ from the day it became known. Run `uv run research ingest cboe`, repeat `build-c
 | `research handoff --run RUN_ID` or `research handoff --latest [--role ROLE]` | Show what an open or closed run produced and write the page under `reports/handoffs/`. |
 | `research recheck-signals --store STORE [--signal ID] [--record]` | Judge signals registered under an earlier confirmation rule by the [rule in force](docs/measurements.md#re-checking-earlier-signals). Prints what would change. `--record` adds the outcome beside each card, and it then decides which signals a strategy may read. |
 | `research trace --evaluation EV_ID [--number PATH]` or `research trace --strategy STRATEGY_ID` | Check the links in the ledger and write the page under `reports/traces/`. A strategy uses its latest evaluation if it has one. |
-| `research agent intraday-market --market planted\|noise --out DIR [--seed S]` | Create a throwaway five-minute instance with private finder answers. Starts no agent. |
+| `research agent intraday-market --market planted\|noise\|developer --out DIR [--seed S]` | Create a throwaway five-minute instance with private answers. The developer market includes two confirmed cards. Starts no agent. |
 | `research agent control --role evaluator --out DIR [--seed S]` | Build 20 synthetic submissions and private answers without starting an agent. |
 | `research agent trial [--role R] --store S --out DIR [--seed-ledger DIR] [--runs N] [--variants a,b,c] [--each-strategy] [--allow-holdout] [--answers FILE] [--parallel K] [--no-keep]` | Give each agent its own throwaway instance and write a combined report. |
 | `research agent bench --out DIR [--setup [NAME=]DIR] [--setup [NAME=]DIR] [--runs N] [--seed S] [--model M] [--evaluator]` | Try one or two set-ups of texts and settings on made-up markets and score them ([docs/bench.md](docs/bench.md)). |
@@ -307,8 +308,28 @@ uv run research handoff --latest --role finder
 The role is `roles/finder_intraday.md`. As on daily bars, an explicit assignment can be any
 file. The optional variants `a`, `b` and `c` append `assignments/finder_intraday_method_<letter>.md`.
 The seven tools have the usual trial costs. The owner's handoff gives the discovery, signal-test
-and strategy-test dates and each registration's confirmation. Only the owner sees that result
-on this track. Stop here after a finder run. The later steps of the full run below apply to daily stores.
+and strategy-test dates and each registration's confirmation. Only the owner and developers see that result.
+
+### A developer on five-minute bars
+
+Run `research upgrade-instance --apply` on an existing instance for the new texts and
+optional settings. Check the block dates and placement delay in `config/data.yaml`. To
+try the whole developer workflow on made-up data, create a fresh instance with
+`uv run research agent intraday-market --market developer --out DIR`. This prepares and
+registers signals locally, without starting an agent. Select the instance as above.
+
+```sh
+uv run research run start --role developer --store intraday
+uv run research tool list_universe --run RUN --json '{}'
+uv run research tool search_ledger --run RUN --json '{}'
+uv run research run end RUN
+```
+
+For an agent run, set the developer model and use
+`uv run research agent run --role developer --store intraday --assignment developer_intraday_open.md`.
+Use `research handoff --latest --role developer` and `research trace --strategy ID` to review the record.
+See [five-minute developer tools](docs/intraday-simulator.md#developer-tools) for strategy declarations,
+session windows, the benchmark and the stress results. Evaluation on this track is still closed.
 
 ### The tool server
 

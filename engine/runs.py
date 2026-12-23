@@ -29,8 +29,7 @@ with the reason for each one left out. Only the offered series are in the workin
 The five-minute track is started as the store `intraday` (engine/intraday.py). Its blocks are
 dates, not a count of bars: a finder run's cap is the day before `signal_test_start`, its bars
 begin at `discovery_start`, and `unseen_through` is the day before `strategy_test_start`, whatever
-`finder_unseen_bars` says. Only finder runs exist on this track so far; strategies on five-minute
-bars come later.
+`finder_unseen_bars` says. Developers receive both blocks, through the end of the signal test.
 """
 from __future__ import annotations
 
@@ -382,28 +381,30 @@ def _read_assignment(assignment_file) -> dict | None:
 
 
 def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file) -> dict:
-    """A finder run on five-minute bars: the discovery block, physically cut at both ends."""
-    if role != "finder":
-        raise RunError("the five-minute track has finder runs only so far: strategies, backtests and evaluation on "
-                       "five-minute bars are not built yet")
+    """Physically cut both ends of the visible blocks before opening a run."""
     b = intraday.blocks(inst)
     frozen = measured_with(inst)
+    cap = b["finder_cap"]
+    if role == "developer":
+        from .simconfig import simulator_settings
+        frozen["simulator"] = simulator_settings(inst)
+        frozen["intraday"] = intraday.developer_settings(inst)
+        cap = b["signal_test_end"]
     assignment = _read_assignment(assignment_file)
     tickers = inst.all_tickers
-    chosen = offered_series(inst, storage, "curated", b["finder_cap"].isoformat(),
+    chosen = offered_series(inst, storage, "curated", cap.isoformat(),
                             (b["finder_cap"].isoformat(), b["signal_test_end"].isoformat()))
     chosen_names = [e["name"] for e in chosen["offered"]]
-    wc = build_working_copy(storage, Cache(inst), b["finder_cap"], "curated",
+    wc = build_working_copy(storage, Cache(inst), cap, "curated",
                             with_series(intraday.DATASETS, chosen_names), tickers, start=b["discovery_start"],
                             series=chosen_names)
     try:
         if wc.rows.get("bars_5m", 0) == 0:
-            raise RunError("the curated zone holds no five-minute bars in the discovery block "
-                           f"({b['discovery_start']} to {b['finder_cap']})")
+            raise RunError(f"the curated zone holds no five-minute bars from {b['discovery_start']} to {cap}")
         frozen["store_index_sha256"] = wc.index_sha256
         record = {
             "id": new_run_id(), "role": role, "store": intraday.TRACK, "store_kind": "real", "interval": "5m",
-            "cap": b["finder_cap"].isoformat(), "unseen_through": b["signal_test_end"].isoformat(),
+            "cap": cap.isoformat(), "unseen_through": b["signal_test_end"].isoformat() if role == "finder" else None,
             "blocks": intraday.blocks_text(b), "tickers": tickers, "day_range": None,
             "status": "open", "started": now_utc(),
             "ended": None, "assignment": assignment, "assignment_closed": None, "working_copy": wc.path.name,
@@ -421,6 +422,8 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
     if role not in ROLES:
         raise RunError(f"role must be one of: {', '.join(ROLES)}")
     if store == intraday.TRACK:
+        if role == "evaluator":
+            raise RunError(intraday.EVALUATOR_REFUSAL)
         if strategy_id is not None:
             raise RunError("a strategy assignment is only for the evaluator")
         return _start_intraday(inst, storage, role, assignment_file)
@@ -575,6 +578,10 @@ class RunContext:
         # the series this run may read, as decided when it started: {"offered", "not_offered"}
         self.series: dict = record.get("series") or {"offered": [], "not_offered": []}
         self.series_names: list[str] = offered_names(record)
+
+    @property
+    def intraday_settings(self) -> dict:
+        return self.record["measured_with"]["intraday"]
 
     @property
     def simulator(self) -> dict:

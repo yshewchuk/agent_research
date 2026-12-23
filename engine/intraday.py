@@ -37,6 +37,14 @@ from .runner import BAR_COLUMNS, JobData, RunnerError, series_columns
 from .sessions import EXCHANGE_TZ, schedule
 
 TRACK = "intraday"
+EVALUATOR_REFUSAL = ("Five-minute evaluation is unavailable. The evaluator's gates have not been "
+                     "calibrated on this track. The strategy test remains closed.")
+DEVELOPER_DEFAULTS = {
+    "placement_bars": 1,
+    "walk_forward_train_sessions": 756,
+    "walk_forward_test_sessions": 252,
+    "walk_forward_gap_sessions": 2,
+}
 DATASETS = ("bars_5m", "splits", "dividends")
 BAR_MINUTES = 5
 MINUTES_PER_DAY = 1440
@@ -51,6 +59,20 @@ BARS_NOTE = ("Five-minute bars of the regular session (09:30 to 16:00 New York t
              "the value at 10:05 is the 10:00-10:05 bar, known from 10:05. Every scheduled slot is a row; a slot in "
              "which a fund did not trade holds NaN, and no price is filled in. The last bar's close is the last trade "
              "before the closing auction, not the official close.")
+
+
+def developer_settings(inst: Instance) -> dict:
+    """Only five-minute runs record these settings. Daily research settings stay unchanged."""
+    section = inst.data_settings.get("intraday") or {}
+    settings = {key: section.get(key, default) for key, default in DEVELOPER_DEFAULTS.items()}
+    for key, value in settings.items():
+        minimum = 1 if key == "walk_forward_test_sessions" else 0
+        if type(value) is not int or value < minimum:
+            raise ConfigError(f"config/data.yaml: intraday.{key} must be a whole number of at least {minimum}")
+    if settings["walk_forward_train_sessions"] - settings["walk_forward_gap_sessions"] < 2:
+        raise ConfigError("config/data.yaml: intraday.walk_forward_train_sessions must leave at least "
+                          "two sessions after walk_forward_gap_sessions")
+    return settings
 
 
 def blocks(inst: Instance) -> dict:

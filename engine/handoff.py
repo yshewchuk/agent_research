@@ -139,6 +139,10 @@ def _developer_summary(page, run, specs, declines, ideas=0):
         title = _one_line(spec["title"], 80) if spec.get("title") else None
         label = f"`{sid}` ({title})" if title else f"`{sid}`"
         outlook = (spec.get("development") or {}).get("outlook")
+        if run["store"] == intraday.TRACK:
+            edge = (outlook or {}).get("edge") or {}
+            page.line(f"- {label} · time-of-day edge t {display(edge.get('t'))} · thresholds uncalibrated")
+            continue
         expected = _one_line(_expected_result(outlook))
         page.line(f"- {label}: expected {expected}, {_edge_vs_bar(outlook)}")
     for decline in declines:
@@ -443,7 +447,8 @@ def _developer(page, ledger, rid, specs, declines):
         page.field("Measured from", _measured_from(results.get("measured_from")))
         _development(page, results)
         page.section("Outlook", level=4)
-        page.field("Expected result", _expected_result(outlook))
+        if spec.get("store") != intraday.TRACK:
+            page.field("Expected result", _expected_result(outlook))
         page.data(outlook)
     for decline in declines:
         page.section("Decline", f"declines/{decline['decline_id']}.json", 3)
@@ -539,7 +544,13 @@ def _release_setting(page, inst):
 def _next(page, inst, run, ids, held=None):
     page.section("What comes next")
     if run["store"] == intraday.TRACK:
-        page.line("Only finders can run on five-minute bars. Backtests and evaluation come later.")
+        if run["role"] == "finder":
+            page.line("Developers can use confirmed five-minute signals with `developer_intraday_open.md`.")
+        else:
+            page.line(intraday.EVALUATOR_REFUSAL)
+            for sid in ids:
+                page.block(shlex.join(["uv", "run", "research", "trace", "--instance", str(inst.path),
+                                       "--strategy", sid]), "sh")
         return
     if held:
         page.line("Not offered to a developer, because a strategy may read confirmed signals only: "

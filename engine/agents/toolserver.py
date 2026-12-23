@@ -595,11 +595,46 @@ INTRADAY_DESCRIPTIONS = {
 }
 
 
+_SCHEDULE = ("Send strategy code with literal PARAMS, SIGNALS and DECISIONS, optional FLAT and STAND_INS, "
+             "and decide(data, state, params). See list_universe for the schedule forms and account rules. "
+             "Only confirmed signals on this track may be read. Measurement starts at the first bar by which "
+             "each signal or stand-in has had a value and each fund you may hold has had a price.")
+
+DEVELOPER_INTRADAY = {
+    "list_universe": "Begin here. Read the five-minute bars, blocks, placement delay, costs, order limit, "
+                     "schedule forms, libraries and simulation limits. No trials.",
+    "search_ledger": "List confirmed signals and earlier work on this track. Send an id for the full card, "
+                     "including measurements in discovery and the signal test, or query for a search. No trials.",
+    "explore": INTRADAY_DESCRIPTIONS["explore"] + " Only confirmed signals may be read.",
+    "chart": INTRADAY_DESCRIPTIONS["chart"] + " Only confirmed signals may be read.",
+    "check_constraints": _SCHEDULE + " Returns permitted and the first breach, including the rolling five-session "
+                         "order limit and the promise to finish flat. Counts one trial once code runs.",
+    "run_research_backtest": _SCHEDULE + " Optionally give grid mapping parameter names to lists of values. "
+        "Each walk-forward test uses the best training Sharpe and starts from cash. Returns full and yearly "
+        "results, manual order times, buy and hold, a cost-free time-of-day mix, walk-forward, neighbours and "
+        "stress at immediate and delayed fills, doubled costs and without the five best sessions. Outlook gives "
+        "session edge and its t-statistic. Evaluation thresholds are uncalibrated. Counts one trial per distinct "
+        "grid point or one without a grid, even on failure once code runs. Stress adds no trials.",
+    "submit_strategy": "Send exact code from a successful backtest with all numbers declared, title, description "
+                       "and rationale. Freezes schedule, FLAT, bar interval and placement delay. Evaluation remains "
+                       "closed. " + _IDEAS + " No trials.",
+}
+
+
 def tool_definitions(role: str, store: str | None = None) -> list[types.Tool]:
     definitions = []
     for name in ROLE_TOOLS[role]:
         description = ROLE_DESCRIPTIONS.get((role, name), TOOL_SPECS[name]["description"])
         schema = TOOL_SPECS[name]["schema"]
+        if store == TRACK and role == "developer":
+            description = DEVELOPER_INTRADAY.get(name, description)
+            if name in ("check_constraints", "run_research_backtest"):
+                schema = deepcopy(schema)
+                schema["properties"]["code"]["description"] = _SCHEDULE
+            elif name == "decline":
+                description += " If no confirmed signals were available, send an empty signal_ids list."
+                schema = deepcopy(schema)
+                schema["properties"]["signal_ids"]["minItems"] = 0
         if store == TRACK and role == "finder":
             description = INTRADAY_DESCRIPTIONS.get(name, description)
             if name == "test_signal":

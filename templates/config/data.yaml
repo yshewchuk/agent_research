@@ -12,7 +12,12 @@ intraday:
   # The five-minute track's blocks (`research run start --store intraday`); each may be left out.
   discovery_start: "2017-01-01"      # finders see five-minute bars from here to the day before signal_test_start
   signal_test_start: "2021-01-01"    # each registered signal is measured once from here to the day before strategy_test_start
-  strategy_test_start: "2023-01-01"  # never copied for a finder; for the strategy test (not built yet)
+  strategy_test_start: "2023-01-01"  # developers see through the preceding date
+  # Optional five-minute developer settings. The first training span includes the gap.
+  placement_bars: 1                # complete bars between a decision and the opening fill
+  walk_forward_train_sessions: 756
+  walk_forward_test_sessions: 252
+  walk_forward_gap_sessions: 2
 cap_date: "2024-12-31"        # development data ends here; later data is the holdout
 cache_limit_mb: 2048          # size limit for <instance>/cache
 massive:

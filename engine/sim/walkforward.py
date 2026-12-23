@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from itertools import product
 from numbers import Integral
 
+import numpy as np
 import pandas as pd
 
 from .accounting import Inputs, RuleBreach, Simulation, simulate
@@ -84,12 +85,14 @@ class _Pool:
         self._executor.shutdown(wait=True, cancel_futures=value is not None)
 
 
-def _runner(inputs: Inputs, make_source: SourceFactory, starting_cash: float, max_orders_per_week):
+def _runner(inputs: Inputs, make_source: SourceFactory, starting_cash: float, max_orders_per_week,
+            schedule=None, placement_bars=None):
     def run(params: Params, start: int = 0, stop: int | None = None) -> Simulation:
         source = make_source(dict(params))
         try:
             return simulate(inputs, source, starting_cash=starting_cash, start=start, stop=stop,
-                            max_orders_per_week=max_orders_per_week)
+                            max_orders_per_week=max_orders_per_week, schedule=schedule,
+                            placement_bars=placement_bars, enforce_flat=True)
         finally:
             close_source(source)
     return run
@@ -112,28 +115,67 @@ def walk_forward(inputs: Inputs, make_source: SourceFactory, declared: Params, *
     if (any(type(x) is not int for x in (train_bars, test_bars, gap, start)) or start < 0
             or not 0 <= gap < train_bars < n - start or test_bars < 1):
         raise ValueError("need 0 <= gap < train_bars < bars from the start and positive test_bars")
+    windows = [(test, min(test + test_bars, n), test - gap) for test in range(start + train_bars, n, test_bars)]
+    return _walk(inputs, make_source, declared, starting_cash, max_orders_per_week, start, windows, grid, parallel)
+
+
+def session_windows(market, start, train_sessions, test_sessions, gap_sessions):
+    """Half-open bar ranges (test start, test stop, training stop). Count the measured
+    session once, even if the first signal arrived partway through. Every cut is at an open."""
+    days = market.clock["session"][start:]
+    edges = np.r_[start, start + 1 + np.flatnonzero(np.diff(days)), len(market)]
+    n = len(edges) - 1
+    if not 0 <= gap_sessions < train_sessions < n or test_sessions < 1:
+        raise ValueError(f"need 0 <= gap < train < {n} measured sessions and a positive test length")
+    return [(int(edges[i]), int(edges[min(i + test_sessions, n)]), int(edges[i - gap_sessions]))
+            for i in range(train_sessions, n, test_sessions)]
+
+
+def walk_forward_sessions(inputs, make_source, declared, *, windows, start, starting_cash, max_orders_per_week,
+                          schedule, placement_bars, grid=None, parallel=1, full=None):
+    """Use session_windows for the cuts and start each test with fresh cash and strategy state."""
+    return _walk(inputs, make_source, declared, starting_cash, max_orders_per_week, start, windows, grid, parallel,
+                 schedule, placement_bars, full)
+
+
+def _walk(inputs, make_source, declared, starting_cash, limit, start, windows, grid, parallel,
+          schedule=None, placement_bars=None, full=None):
     points = _points(declared, grid)
-    run = _runner(inputs, make_source, starting_cash, max_orders_per_week)
+    run = _runner(inputs, make_source, starting_cash, limit, schedule, placement_bars)
 
     def sharpe(point, train_stop):
         return stats(run(point, start, train_stop))["sharpe"]
 
-    windows = [(test, min(test + test_bars, n), test - gap) for test in range(start + train_bars, n, test_bars)]
-    tried = 0
+    def expanding_scores(point, existing):
+        # All fits start from the same cash, state and history. A child receives only
+        # the prefix at each decision. Later fills cannot change an earlier close.
+        frame = performance_frame(existing if existing is not None else run(point, start, windows[-1][2]))
+        ends = frame.bar_count.cumsum().to_numpy() + start
+        return [summarize(frame.iloc[:ends.searchsorted(stop, side="right")])["sharpe"]
+                for _, _, stop in windows]
+
     with _Pool(parallel) as pool:
-        training = [[pool.submit(sharpe, point, train_stop) for point in points] for _, _, train_stop in windows]
+        if schedule is None:
+            training = [[pool.submit(sharpe, point, stop) for point in points] for _, _, stop in windows]
+            scores = [[f.result() for f in row] for row in training]
+            fits = len(points) * len(windows)
+        else:
+            # Reuse the declared run when present in the grid. Match the exact
+            # numeric types too, since strategy code can distinguish 1 from 1.0.
+            reused = [full if repr(point) == repr(declared) else None for point in points]
+            training = [pool.submit(expanding_scores, point, existing) for point, existing in zip(points, reused)]
+            scores = list(zip(*(f.result() for f in training))) if points else [[] for _ in windows]
+            fits = sum(existing is None for existing in reused)
         choices = []
-        for scores in training:
+        for row in scores:
             chosen = points[0] if points else declared
             best = None
-            for point, future in zip(points, scores):
-                score = future.result()
-                tried += 1
+            for point, score in zip(points, row):
                 # Ties keep the first point. Prefer any defined ratio to an undefined one.
                 if score is not None and (best is None or score > best):
                     chosen, best = point, score
             choices.append((chosen, best))
-        tests = [pool.submit(run, chosen, start, stop) for (start, stop, _), (chosen, _) in zip(windows, choices)]
+        tests = [pool.submit(run, chosen, first, stop) for (first, stop, _), (chosen, _) in zip(windows, choices)]
         runs = [future.result() for future in tests]
 
     blocks, frames = [], []
@@ -144,18 +186,18 @@ def walk_forward(inputs: Inputs, make_source: SourceFactory, declared: Params, *
         # The block traded whole shares from starting_cash. Rescale money only
         # for the chained report, leaving the actual fills in the block intact.
         frame[["equity", "cash", "traded"]] *= capital / starting_cash
+        if schedule is not None:
+            frame["cost"] *= capital / starting_cash
         capital = frame.equity.iloc[-1]
         frames.append(frame)
 
     curve = pd.concat(frames)
-    return WalkForward(blocks, curve.equity, summarize(curve), tried + len(blocks), len(points), tried)
+    return WalkForward(blocks, curve.equity, summarize(curve), fits + len(blocks), len(points),
+                       len(points) * len(blocks))
 
 
-def nearby_parameters(inputs: Inputs, make_source: SourceFactory, declared: Params, *, starting_cash: float,
-                      max_orders_per_week: int | None = None, parallel: int = 1, start: int = 0) -> Nearby:
-    """Full-period results from `start`, the strategy's first measured bar. Skip repeats and
-    changes that round back to the declared value.
-    A value that breaks an account rule gets `breach` (bar, rule, detail) and no statistics."""
+def neighbours(declared: Params) -> list[dict]:
+    """Distinct one-at-a-time changes, also used to budget a five-minute backtest."""
     rows = []
     for name, original in declared.items():
         seen = {original}
@@ -167,12 +209,27 @@ def nearby_parameters(inputs: Inputs, make_source: SourceFactory, declared: Para
                 continue
             seen.add(value)
             rows.append({"parameter": name, "value": value, "params": {**declared, name: value}})
-    run = _runner(inputs, make_source, starting_cash, max_orders_per_week)
+    return rows
+
+
+def nearby_parameters(inputs: Inputs, make_source: SourceFactory, declared: Params, *, starting_cash: float,
+                      max_orders_per_week: int | None = None, parallel: int = 1, start: int = 0,
+                      schedule=None, placement_bars=None) -> Nearby:
+    """Full-period results from `start`, the strategy's first measured bar. Skip repeats and
+    changes that round back to the declared value.
+    A value that breaks an account rule gets `breach` (bar, rule, detail) and no statistics."""
+    rows = neighbours(declared)
+    run = _runner(inputs, make_source, starting_cash, max_orders_per_week, schedule, placement_bars)
+
+    def measure(params):
+        # Keep only statistics in each completed future, never all the bar matrices.
+        return stats(run(params, start))
+
     with _Pool(parallel) as pool:
-        futures = [pool.submit(run, row["params"], start) for row in rows]
+        futures = [pool.submit(measure, row["params"]) for row in rows]
         for row, future in zip(rows, futures):
             try:
-                row["stats"] = stats(future.result())
+                row["stats"] = future.result()
             except RuleBreach as exc:
                 # a nearby value that breaks an account rule is a result about the neighbourhood
                 row["stats"] = None
