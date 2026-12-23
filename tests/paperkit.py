@@ -180,6 +180,8 @@ class World:
         gates[1]["numbers"] = {"average_weights": {"BBB": 0.5},
                                "edge": {"annual_edge": 0.05, "t": 2.0, "returns": 1600}}
         gates[2]["checks"] = [{"name": "benchmarks", "numbers": {}}]
+        if spec.get("claim") == "lower_risk":
+            gates[4]["checks"] = [{"name": "claim_shows", "numbers": {"share": 0.35, "holdout_bars": 40}}]
         gates.append({"name": "holdout", "passed": False if exhausted else None,
                       "checks": [{"name": "tests_left", "passed": False}] if exhausted else []})
         self.ledger.write_evaluation({

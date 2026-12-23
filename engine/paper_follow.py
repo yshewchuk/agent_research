@@ -84,6 +84,7 @@ class Period:
     evaluation: dict
     start: date
     ended: str | None
+    overlaps: bool
 
 
 def periods(ledger: Ledger, root: str, spec: dict) -> list[Period]:
@@ -97,6 +98,16 @@ def periods(ledger: Ledger, root: str, spec: dict) -> list[Period]:
     latest = evaluations[-1]
     release = ledger.holdout_release(spec["checksum"])
     by_id = {e["evaluation_id"]: e for e in evaluations}
+    # A later evaluation or release can extend the sealed period. Even a subsequent
+    # shorter evaluation must not make those days visible again.
+    boundaries = {}
+    sealed_through = date.min
+    for evaluation in evaluations:
+        if end := (evaluation.get("holdout") or {}).get("last_day"):
+            sealed_through = max(sealed_through, parse_date(end))
+        boundaries[evaluation["evaluation_id"]] = sealed_through
+    if release and release.get("holdout_last_day"):
+        sealed_through = max(sealed_through, parse_date(release["holdout_last_day"]))
     out = []
 
     def event(path, action):
@@ -113,7 +124,7 @@ def periods(ledger: Ledger, root: str, spec: dict) -> list[Period]:
         evaluation = by_id[began["evaluation_id"]]
         check_evaluation(ledger, spec, evaluation)
         day = local_day(began["written"])
-        start = next_session(max(day, parse_date(evaluation["holdout"]["last_day"])))
+        start = next_session(max(day, boundaries[began["evaluation_id"]]))
         ended = None
         stop = folder / "unfollow.json"
         if stop.exists():
@@ -122,5 +133,6 @@ def periods(ledger: Ledger, root: str, spec: dict) -> list[Period]:
             ended = f"Ended after a new evaluation ({latest['verdict']})."
         elif release is not None:
             ended = "Ended when the holdout was released."
-        out.append(Period(str(folder.relative_to(ledger.path / root)), day, evaluation, start, ended))
+        out.append(Period(str(folder.relative_to(ledger.path / root)), day, evaluation, start, ended,
+                          start <= sealed_through))
     return out

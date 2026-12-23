@@ -41,9 +41,10 @@ import numpy as np
 from .config import Instance
 from .curated import _bars_span
 from .evaluation import EvaluationError, _account, _load, _remove_jobs, _signal_values, checked_spec, signal_codes
+from .gates import LOWER_RISK, claim_of
 from .gates.edge import fair_benchmark
 from .groups import table
-from .ledger import Ledger, _dump
+from .ledger import Ledger, _dump, read_ledger
 from .outcomes import group_of
 from .paper_follow import FORWARD, Period, development_weights, eligible, local_day, periods
 from .runner import Runner, runner_for, series_named
@@ -95,6 +96,7 @@ class Account:
     record: Record
     start: date
     period: Period | None = None
+    promoted: bool = False
 
     @property
     def folder(self) -> str:
@@ -517,7 +519,9 @@ class _Update:
             if known == count and prints[-1:] == [d["fingerprint"] for d in record.days[-1:]]:
                 self.save(item, None, [], troubles)
                 return Outcome(sid, why or f"nothing to add, recorded through {record.days[-1]['day']}", fault)
-            if item.period:
+            # A lower-risk holdout reports weights fitted on the test itself. A promoted
+            # account must not import those weights into its comparison.
+            if item.period or (item.promoted and claim_of(spec) == LOWER_RISK):
                 weights = development_weights(evaluation)
             else:
                 holdout = next(g for g in evaluation["report"]["gates"] if g["name"] == "holdout")
@@ -648,21 +652,17 @@ def follow(inst: Instance, sid: str, reason: str, *, stop: bool = False,
     return event
 
 
-def _forward_accounts(ledger: Ledger, sid: str) -> list[Account]:
+def _forward_accounts(ledger: Ledger, sid: str) -> list[Account | Outcome]:
     spec = ledger.read_strategy(sid)
     if why := kept_out(ledger, spec, f"{FORWARD}/{sid}"):
         raise EvaluationError(why)
-    history = periods(ledger, FOLDER, spec)
-    latest = ledger.evaluations(sid)[-1]
-    release = ledger.holdout_release(spec["checksum"]) or {}
-    # A later evaluation may have reserved more days. Withhold the entire affected account,
-    # including notes and totals, even if its original start was legitimate.
-    ends = [(latest.get("holdout") or {}).get("last_day"), release.get("holdout_last_day")]
     accounts = []
-    for period in history:
+    for period in periods(ledger, FOLDER, spec):
+        if period.overlaps:
+            # Suppress even the notes and totals, but leave a fresh, later period usable.
+            accounts.append(Outcome(sid, "a later holdout overlaps this forward period", forward=True))
+            continue
         record = read_record(ledger, period.folder)
-        if any(end and parse_date(end) >= period.start for end in ends):
-            raise EvaluationError("a later holdout overlaps the forward period")
         if record.account and (record.account["start"] != str(period.start)
                                or record.account["checksum"] != spec["checksum"]
                                or record.account["evaluation_id"] != period.evaluation["evaluation_id"]):
@@ -682,8 +682,8 @@ def accounts(ledger: Ledger) -> tuple[list[Account | Outcome], list[Account | Ou
         last_followed[sid] = date.min
         try:
             history = _forward_accounts(ledger, sid)
-            last_followed[sid] = max((parse_date(a.record.days[-1]["day"]) for a in history if a.record.days),
-                                     default=date.min)
+            last_followed[sid] = max((parse_date(a.record.days[-1]["day"]) for a in history
+                                      if isinstance(a, Account) and a.record.days), default=date.min)
             forward.extend(history)
         except Exception as e:  # a damaged forward record must not take down the page
             why = str(e) if isinstance(e, EvaluationError) else "its forward record cannot be read"
@@ -701,7 +701,7 @@ def accounts(ledger: Ledger) -> tuple[list[Account | Outcome], list[Account | Ou
                 start = max(start, next_session(max(local_day(evaluation["recorded"]), last_followed[sid])))
             if record.account:
                 start = parse_date(record.account["start"])
-            approved.append(Account(spec, evaluation, record, start))
+            approved.append(Account(spec, evaluation, record, start, promoted=sid in last_followed))
         except Exception:  # one damaged account
             approved.append(Outcome(sid, "its paper record cannot be read", True))
     return approved, forward
@@ -716,7 +716,8 @@ def update(inst: Instance, *, storage: Storage | None = None, runner: Runner | N
         if _status(ledger, "-uall", "--", FOLDER).strip():
             with ledger._writing("paper: finish an interrupted update"):   # its files are whole, and they stand
                 pass
-        approved, forward = accounts(ledger)
+        with read_ledger(inst.ledger_dir) as snapshot:
+            approved, forward = accounts(snapshot)
         if not approved and not forward:
             return []
         up = _Update(inst, storage or open_storage(inst), ledger, runner or runner_for(inst), clock,

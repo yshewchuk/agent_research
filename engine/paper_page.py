@@ -256,9 +256,14 @@ def _forward(item: Account, end: date | None, inst: Instance) -> list:
     page.line(f"Following began on {period.began} in New York. "
               f"First eligible session is {item.start}. {period.ended or 'Still following.'}")
     if claim_of(item.spec) == LOWER_RISK:
-        bars = item.evaluation["holdout"]["bars"]
-        page.line(f"The development checks used {bars:,} sessions to assess the lower-risk claim. "
-                  "There is no estimate here of how long it would take to establish that claim.")
+        evidence = next(g for g in item.evaluation["report"]["gates"] if g["name"] == "evidence")
+        estimate = next((c["numbers"] for c in evidence["checks"] if c["name"] == "claim_shows"), None)
+        if estimate:
+            page.line(f"In development resampling, {estimate['share']:.0%} of samples lasting "
+                      f"{estimate['holdout_bars']:,} sessions met the lower-risk claim's rules. "
+                      "That is a planning estimate only.")
+        else:
+            page.line("The development checks give no time estimate for this lower-risk claim.")
     elif estimate := expectation(item.evaluation, 1):
         years = estimate["needed"] / estimate["a_year"]
         page.line(f"Distinguishing {estimate['share']:.0%} of the development edge from zero would take about "

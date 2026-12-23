@@ -110,7 +110,7 @@ EXTREME = '''PARAMS = {"weight": 0.5}
 CALLED = []
 def decide(data, state, params):
     CALLED.append(1)
-    if data.price("DDD") > 150:
+    if data.price("DDD") > 150 and not state.shares["AAA"]:
         return {"AAA": params["weight"]}
     if len(CALLED) == 1 and data.series("AAA").max() > 1000:
         return {"CCC": params["weight"]}
@@ -252,3 +252,34 @@ def test_a_changed_holdout_boundary_cannot_bring_the_start_forward(world):
     outcome, = world.evening(HOLDOUT)
     assert outcome.failed and "evaluation changed" in outcome.text
     assert not record(world, sid).days and f"### {sid}" not in world.page()
+
+
+def test_a_new_period_after_a_longer_holdout_is_independent(world):
+    sid = world.untested()
+    follow(world, sid)
+    world.evening(START)
+    ev, = world.ledger.evaluations(sid)
+    world.ledger.write_evaluation({**ev, "holdout": {"last_day": str(START)}})
+    follow(world, sid, START)
+    world.evening(next_session(START))
+    first, = record(world, sid, 2).days
+    assert first["day"] == str(next_session(START)) and first["cash"] == 100_000
+    text = world.page()
+    assert f"Result since {START}" not in text and f"Result since {next_session(START)}" in text
+
+
+def test_lower_risk_promotion_does_not_use_test_weights(world):
+    sid = world.untested(claim="lower_risk")
+    follow(world, sid)
+    world.evening(START)
+    ev, = world.ledger.evaluations(sid)
+    ev.update(verdict="passed", holdout_released=True)
+    ev["report"].update(verdict="passed", holdout_released=True)
+    # Lower-risk holdouts report the test's weights at gate level, with no weights in the checks.
+    ev["report"]["gates"][-1].update(passed=True, numbers={"fair_benchmark_weights": {"AAA": 0.9}},
+                                     checks=[{"name": "downside_size", "numbers": {}}])
+    world.ledger.write_evaluation(ev)
+    d = days_from(4)
+    world.evening(d[3], flat_bars(d[3], BBB=[(d[3], 110.0)]))
+    assert world.record(sid).days[-1]["comparisons"]["fair_mix"]["equity"] == 104_999
+    assert "35% of samples lasting 40 sessions met the lower-risk claim" in world.page()
