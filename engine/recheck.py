@@ -25,7 +25,7 @@ from .confirmation import confirmation, status_text
 from .heldback import RULE, stretch
 from .ledger import Ledger, LedgerError
 from .measure import spearman
-from .outcomes import group_of, parse_outcome
+from .outcomes import group_of, stored_outcome
 from .payoff import high_and_low
 from .runs import RunError, UnseenUnavailable, engine_commit, rebuilt
 from .tools.signals import held_back_block
@@ -84,7 +84,7 @@ def _judged(ctx, card: Mapping) -> dict:
     except UnseenUnavailable as e:
         raise LeftAlone(f"its bars cannot be read again: {e}") from None
     try:
-        spec = parse_outcome(card["outcome"], market.symbols, ctx.settings["max_horizon"], ctx.interval)
+        spec = stored_outcome(card, market.symbols, ctx.settings["max_horizon"], ctx.interval)
     except ValueError as e:
         raise LeftAlone(f"its outcome cannot be measured on this store: {e}") from None
     run = ctx.runner.run("signal", ctx.ledger.read_code(card["code_sha256"]), ctx.unseen_data(), tag=f"recheck-{ctx.run_id}")

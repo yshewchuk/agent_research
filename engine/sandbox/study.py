@@ -200,7 +200,8 @@ def _values(bars: _Bars, given, what: str = "values") -> list[_Column]:
 def _outcomes(bars: _Bars, given) -> list[_Column]:
     asked = given if isinstance(given, (list, tuple)) else [given]
     if asked and all(isinstance(d, dict) and "kind" in d for d in asked):
-        wanted = list(dict.fromkeys(o for d in asked for o in _later.parse(d, bars.symbols, bars.intraday)))
+        wanted = list(dict.fromkeys(o for d in asked
+                                    for o in _later.parse(d, bars.symbols, bars.intraday, bars.market.placement_bars)))
         if len(wanted) > MAX_TRIED:
             raise ValueError(f"that is {len(wanted)} outcomes; at most {MAX_TRIED} comparisons are made in one call")
         out = []

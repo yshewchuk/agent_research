@@ -132,7 +132,8 @@ are `NaN` in `MarketData`, never filled forward into synthetic trades). At each 
      stack or replace it for that fund; this prevents every-bar strategies from double-buying or
      oscillating on 1-share price jitter while waiting for a fill.
    - **Placement delay (`placement_bars`):** a decision at bar `b` (time `bar_end[b]`) targets
-     fill bar `b + 1 + placement_bars`, executing at that bar's open (`bar_start = bar_end - 5m`).
+     fill bar `b + 1 + placement_bars` (`engine/sandbox/fills.py`, shared with the outcomes signals
+     are measured by), executing at that bar's open (`bar_start = bar_end - 5m`).
      Default is `1`: a 10:00 decision fills at the 10:05 open (`bar b + 2`). `placement_bars=0`
      is the ideal fill at the 10:00 open (`bar b + 1`). `placement_bars=3` fills at the 10:15
      open (`bar b + 4`).

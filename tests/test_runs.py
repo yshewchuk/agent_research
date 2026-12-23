@@ -136,7 +136,9 @@ def test_the_run_record_says_what_the_run_is_measured_with(inst):
     try:
         assert Ledger(inst.ledger_dir).read_run(record["id"]) == record
         frozen = record["measured_with"]
-        assert sorted(frozen) == ["config_sha256", "engine_commit", "engine_modified", "settings", "store_index_sha256", "versions"]
+        assert sorted(frozen) == ["config_sha256", "costs", "engine_commit", "engine_modified", "settings", "store_index_sha256",
+                                  "versions"]
+        assert frozen["costs"]["spread_bps"] == 2.0                      # shown beside the size of a move
         assert frozen["settings"] == {**DEFAULT_SETTINGS, "max_horizon": 6, "bootstrap_samples": 40, "lookahead_bands": 3,
                                       "strategy_funds_from_signals": False}
         assert frozen["store_index_sha256"] == sha256(storage.get("disguised/curated/index.json"))

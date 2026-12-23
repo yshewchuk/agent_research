@@ -18,6 +18,7 @@ from ..groups import columns
 from ..runner import MAX_SERIES, MAX_TEXT, series_named
 from ..runs import RunContext
 from ..sandbox.market import FIELDS
+from ..sandbox.tables import CUT
 from ..sim.declared import SIGNAL_ID
 from .common import Inputs, Rejected, Reply, static_check
 from .signals import values_of
@@ -57,7 +58,8 @@ def explore(ctx: RunContext, args: dict) -> Reply:
     """Input: {"code": text of `explore(data)`}.
 
     Output: {"table": {"columns": [...], "index": [...], "rows": [[...], ...]}}: at most 400
-    cells, each a number, true/false, null or a string of at most 40 characters. The same is
+    cells, each a number, true/false, null or a string of at most 40 characters. A dict that holds
+    several tables gives {"tables": {name: table, ...}} instead (engine/sandbox/tables.py). The same is
     kept in the ledger, outputs/<run id>/<trial id>.json.
     """
     inp = Inputs(args, "code")
@@ -68,7 +70,11 @@ def explore(ctx: RunContext, args: dict) -> Reply:
     run = ctx.submitted.run("explore", code, data_for(ctx, code), tag=ctx.run_id)
     if not run.ok:
         return Reply(status="error", error=run.error, record=record)
-    result = {"table": run.payload["table"]}
+    result = dict(run.payload)                 # "table", or "tables" by name
+    shown = list(result["tables"].values()) if "tables" in result else [result["table"]]
+    if any(isinstance(v, str) and len(v) == MAX_TEXT and v.endswith(CUT)
+           for t in shown for row in (t["columns"], t["index"], *t["rows"]) for v in row):
+        result["cut"] = f"text of more than {MAX_TEXT} characters ends in {CUT}; shorten it in the code to see all of it"
     if ctx.interval == "5m":
         result["bars_are"] = BARS_ARE
     return Reply(result=result, trials=1, output=result, record=record)

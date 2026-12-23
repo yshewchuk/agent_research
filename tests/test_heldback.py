@@ -157,7 +157,7 @@ def test_the_study_measures_the_earlier_rule_and_each_five_minute_outcome_as_the
     study.one(study.nothing_there, "order", (1, 20), 300, 200, 0, 3, 0)
     study.sessions(60, 40, 0, "order", 3, 0)
     study.sessions(60, 40, 0, "payoff", 3, 0)
-    ctx = SimpleNamespace(settings={"bootstrap_seed": 1, "bootstrap_samples": 40})
+    ctx = SimpleNamespace(cache={}, costs=None, settings={"bootstrap_seed": 1, "bootstrap_samples": 40})
     for market, values, spec, cut in seen:
         m, held = measure_on(ctx, market, values, spec, start=cut), stretch(market, values, spec, cut)
         payoff = spec.claim == "payoff"
