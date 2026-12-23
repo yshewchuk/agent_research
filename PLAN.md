@@ -306,6 +306,76 @@ A review of published research on return predictability, on methods of discovery
 - A source that starts much later gets its own track with later blocks, as five-minute bars have.
 - Where a publisher computed early values after the fact, the series records the day publication began, and agents are shown it.
 
+### Wider questions for the finders (proposed 2026-12-22)
+
+A proposal for the owner's review. Nothing here is built until the owner says so.
+
+**The gap.** A signal is graded on one question: do higher values come before higher outcomes, for one fund or one pair, over a fixed number of bars? Much of what traders use answers a different question. A long-term trend rule is the clearest case. It may say little about the next month's return and a lot about its risk; it may matter only as the setting in which another signal works; it may show over months, past the longest horizon offered; or it may earn its money from a few long winners, which no fixed horizon can show. Finders rightly turn such rules down today, because the question they are given cannot see them.
+
+**The principle (decided by the owner).** Widen the questions, never supply the answers. There is no list of standard filters. Finders work out what matters in a market and look for signals on it. An agent's text says that a signal may help with direction, with risk, or as the setting for another signal, and names no pattern.
+
+**What a finder chooses.** Each is a choice, and the reply says what the choice costs in evidence.
+
+| Choice | Today | Proposed |
+|---|---|---|
+| What is predicted | return, relative return, volatility, volume | also the worst drop on the way |
+| Over what | one fund or a pair | also a group of funds: the same rule on each, or which of them does best |
+| When it applies | always | also only under a condition the finder writes, or one given by a registered signal |
+| How long | 1 to 20 daily bars; up to one session of five-minute bars, to the close, or overnight | from minutes to about six months |
+| How it ends | after a fixed time | also by an exit rule the finder writes |
+
+**Bar size and horizon go together.** The finder picks the pair that suits the idea.
+
+- Five-minute bars serve horizons from minutes to a few days; daily bars from one day to about six months. The overlap is deliberate: the same few-day idea may need the time of day or the longer history.
+- What limits a horizon is evidence, not a table of allowed pairs. The tool counts the separate windows on the finder's bars and on the held-back bars, and refuses to register what has too few (`min_independent_windows` does this for the finder's bars today). Six months on four years of five-minute bars fails by itself, and the reply says why and what would fit.
+- One fund fails it at six months on daily bars too: ten years hold about 20 separate windows and three held-back years about six. Long horizons therefore depend on groups. Funds that move together are not separate evidence, so a group's windows count for less than funds times windows; resampling whole blocks of time across all funds at once handles this.
+- An assignment today fixes the track. Whether one run may use both bar sizes is open; the simplest first form is one track per run, with the assignment saying which.
+
+**The worst drop is a first try.** The owner is not convinced it is the right measure of risk, and it may not be. So:
+
+- Every return test also reports the shape of what followed, high signal against low: the typical result, the bad and good ends, and the largest fall and rise on the way. This costs no extra trial, changes no pass rule, and shows what kind of risk the signals speak to.
+- Only the worst drop becomes something to predict at first. Its baseline is recent volatility, so a signal must add to what volatility already says.
+- After a round of real finders, look at what they used and decide whether to keep it, replace it or add another.
+
+**Guards.** Each new choice gives a finder more ways to fit the past.
+
+- Every combination tried is a trial, and so is each condition.
+- A condition is judged by what it adds: the signal's result with the condition must differ from its result without it by more than chance, on the finder's bars and again on the held-back bars.
+- A condition must have been on, and off, in several separate spells. One long crash is one example however many days it lasted.
+- A condition's own signal, if registered, must be confirmed, and the two then share a family.
+- An exit rule is part of the signal and is frozen with it. Results are counted per trade, and trades that overlap in time are not separate evidence.
+
+**Judging strategies at equal risk.** A strategy is compared with a fixed mix that holds as much on average. One that steps aside in rough markets gets little credit for it. Proposed: a second comparison, with a mix scaled to the same volatility, reported beside the first. It changes no gate until it has been calibrated on made-up markets like the others; that step is its own decision.
+
+**Made-up markets first.** Each new question gets a planted effect that only that question can find, in a second round of the bench's hard suite (the first round is being built and is left alone):
+
+| Question | Planted effect | Trap beside it |
+|---|---|---|
+| Worst drop | a state that makes falls deeper without changing the typical return | a state that is only recent volatility in another form |
+| Condition | in the first round already | a condition that helped in one spell only |
+| Group | an effect too faint in any one fund and clear across several | one fund's strong effect that lifts the group's average |
+| Long horizon | a slow drift that lasts for months, across a group | a single long run in one fund |
+| Exit rule | moves that run for very different lengths, with many small losses | an exit that fits one large move |
+| Bar size | an effect visible only within the day, and one visible only over weeks | |
+
+A five-minute hard suite comes with the last row. For each: the ideal signal must be confirmed in at least 80% of 200 seeds, and the same signal under today's questions must fail, or the new question is not needed.
+
+**Order.** Each slice is its own pull request, tried on made-up markets before real use.
+
+1. The shape of what followed, in every return test's reply, and the worst drop as an outcome.
+2. Conditions.
+3. Groups. This takes the place of "outcomes that rank the funds against each other" in step 5 of the build order above.
+4. Longer horizons, which need groups.
+5. Exit rules, which carry the most risk of fitting the past.
+
+The equal-risk comparison can be built at any point after the first slice. The developer's tools for five-minute bars do not depend on any of this.
+
+**Open for the owner.**
+
+- Whether slices 1 and 2 come before the developer's tools on five-minute bars.
+- What counts as enough separate spells for a condition, and enough effective windows for a group. To be proposed from made-up markets, not picked here.
+- Whether real finder rounds pause until slices 1 and 2 are in.
+
 ### Before runs with different data caps share a ledger (the slow track)
 
 - A signal's seen-through date is set to the run's cap. It should be the latest of the cap, the publication dates of its sources and the dates of the work it builds on, which needs sources stored with dates and ancestry that crosses runs.
