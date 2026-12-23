@@ -230,19 +230,19 @@ def _revisions(page: Page, record: Record):
                   f"the corrected data: {again}.")
 
 
-def build(inst: Instance, *, storage: Storage | None = None, clock: Callable[[], datetime] = now) -> Page | None:
-    """The page, or None when no strategy's latest evaluation passed."""
+def build(inst: Instance, *, storage: Storage | None = None, clock: Callable[[], datetime] = now) -> Page:
+    page = Page("Paper trading")
+    page.blank()
     at = clock()
     completed = last_completed(at)
     with read_ledger(inst.ledger_dir) as ledger:
         found = [(spec, evaluation, kept_out(ledger, spec)) for spec, evaluation in passed(ledger)]
         if not found:
-            return None
+            page.line(NONE_PASSED)
+            return page
         records = {s["strategy_id"]: read_record(ledger, s["strategy_id"]) for s, _, why in found if why is None}
     index = load_index(storage or open_storage(inst))
     end = store_end(index)
-    page = Page("Paper trading")
-    page.blank()
     page.field("Data ends on", str(end) if end else None)
     page.field("Last completed session", str(completed))
     page.field("Next open", _moment(opens(next_session(completed))))
@@ -294,11 +294,7 @@ def cmd_update(args) -> int:
 
 def cmd_show(args) -> int:
     inst = resolve_instance(args.instance)
-    page = build(inst)
-    if page is None:
-        print(NONE_PASSED)
-    else:
-        page.publish(inst, "paper", "latest")
+    build(inst).publish(inst, "paper", "latest")
     return 0
 
 

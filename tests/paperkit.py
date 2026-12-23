@@ -186,8 +186,7 @@ class World:
         return self.update()
 
     def page(self) -> str:
-        found = paper_page.build(self.inst, clock=lambda: self.now)
-        return "" if found is None else "\n".join(map(str, found.lines))
+        return "\n".join(map(str, paper_page.build(self.inst, clock=lambda: self.now).lines))
 
     def record(self, sid="str-0001"):
         return paper.read_record(self.ledger, sid)

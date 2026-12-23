@@ -101,7 +101,7 @@ def refused(spec: dict) -> str | None:
 
 def kept_out(ledger: Ledger, spec: dict) -> str | None:
     """What in the ledger itself stops a strategy: a kind paper trading does not cover, code or
-    signals that are not as they were frozen, or a paper record changed after it was written."""
+    signals that are not as they were frozen, or a paper record that was changed or cannot be read."""
     if why := refused(spec):
         return why
     try:
@@ -113,6 +113,10 @@ def kept_out(ledger: Ledger, spec: dict) -> str | None:
         return (f"its paper record was changed after it was written ({', '.join(changed[:3])}"
                 f"{', ...' if len(changed) > 3 else ''}), so nothing is added to it or shown from it; the ledger's "
                 "history holds the original")
+    try:
+        read_record(ledger, spec["strategy_id"])
+    except (OSError, ValueError) as e:
+        return f"its paper record cannot be read: {e}"
     return None
 
 
@@ -133,12 +137,17 @@ def read_record(ledger: Ledger, sid: str) -> Record:
     return Record(json.loads(f.read_text()) if f.is_file() else None, read("days"), read("notes"))
 
 
+def _status(ledger: Ledger, *args: str) -> str:
+    """`git status`, without the index lock it would take to save what it saw: another process may be
+    writing to the ledger, and would lose its write to that lock."""
+    return ledger._git("--no-optional-locks", "status", "--porcelain", *args)
+
+
 def altered(ledger: Ledger, sid: str) -> list[str]:
     """The strategy's paper files that no longer read as they did when they were first committed."""
     where = ("--", f"{FOLDER}/{sid}")
     touched = set(ledger._git("log", "--no-renames", "--diff-filter=MD", "--format=", "--name-only", *where).split())
-    touched.update(line[3:] for line in ledger._git("status", "--porcelain", "--no-renames", *where).splitlines()
-                   if not line.startswith("??"))
+    touched.update(line[3:] for line in _status(ledger, "--no-renames", *where).splitlines() if not line.startswith("??"))
 
     def now(relative):
         f = ledger.path / relative
@@ -374,12 +383,13 @@ def _day(key: int) -> date:
     return date(1970, 1, 1) + timedelta(days=int(key))
 
 
-def _recordable(market, start: date, first: int, uses: set[str], series: list[str]) -> tuple[int, str | None, bool]:
+def _recordable(market, start: date, first: int, series: list[str]) -> tuple[int, str | None, bool]:
     """(how many of the days from bar `first`, the session of `start`, can be recorded, what stops the
     next one, whether that is a fault). A record is never changed, so a day is written only on data
-    that looks complete: every earlier session is there, and on the newest day so is each fund it
-    uses that had a bar the day before, and each series its signals read that had a value on every
-    day of the week before. Once a later session is in the store, what is missing is taken as such."""
+    that looks complete: every earlier session is there, and on the newest day so is each fund that
+    had a bar the day before (any of them: code can read a fund it does not name), and each of
+    `series` that had a value on every day of the week before. Once a later session is in the
+    store, what is missing is taken as such."""
     days = [_day(k) for k in market.keys[first:]]
     for i, (have, due) in enumerate(zip_longest(days, sessions_between(start, days[-1]))):
         if have == due:
@@ -389,7 +399,7 @@ def _recordable(market, start: date, first: int, uses: set[str], series: list[st
         return i, (f"the store has no bar of any fund for the session of {due}, and holds later ones; complete the "
                    "download"), True
     last = len(market) - 1
-    absent = [f for f in sorted(uses) if last and math.isfinite(market.column(f, "raw_close")[last - 1])
+    absent = [f for f in market.symbols if last and math.isfinite(market.column(f, "raw_close")[last - 1])
               and not math.isfinite(market.column(f, "raw_close")[last])]
     silent = [s for s in series if last >= DAILY and math.isnan(market.reference[s][last])
               and np.isfinite(market.reference[s][last - DAILY:last]).all()]
@@ -444,13 +454,8 @@ class _Update:
         codes = signal_codes(self.ledger, spec)
         code = self.ledger.read_strategy_code(sid)
         groups = {s: group for s in codes if (group := group_of(self.ledger.read_signal(s).get("outcome")))}
-        texts = [code, *codes.values()]          # what they read is written out in them, by name
-        allowed = (evaluation.get("funds") or {}).get("allowed")
-        # every fund whose price, rate or signal value a record keeps
-        uses = {local["benchmark_fund"], account["simulator"]["cash_rate_source"], *may_hold(inputs.tradeable, allowed)}
-        uses = uses.union(*groups.values(), *(series_named(t, market.symbols) for t in texts)) & set(market.symbols)
-        reads = sorted({name for t in texts for name in series_named(t, data.data.series_names)})
-        count, why, fault = _recordable(data.market, start, first, uses, reads)
+        reads = sorted({name for text in codes.values() for name in series_named(text, data.data.series_names)})
+        count, why, fault = _recordable(data.market, start, first, reads)
         count = max(count, known)
         tag = f"paper-{sid}-{secrets.token_hex(4)}"
         try:
@@ -461,6 +466,7 @@ class _Update:
                 self.save(sid, None, [], troubles)
                 return Outcome(sid, why or f"nothing to add, recorded through {record.days[-1]['day']}", fault)
             holdout = next(g for g in evaluation["report"]["gates"] if g["name"] == "holdout")
+            allowed = (evaluation.get("funds") or {}).get("allowed")
             paper = _Paper(self.runner, tag, spec, code, allowed, inputs, local, signals, first, first + count, {
                 "weights": holdout["checks"][0]["numbers"]["fair_benchmark_weights"],
                 "every": evaluation["thresholds"]["edge"]["fixed_mix_every_bars"]})
@@ -556,7 +562,7 @@ def update(inst: Instance, *, storage: Storage | None = None, runner: Runner | N
         return []
     out = []
     with _one_at_a_time(ledger):
-        if ledger._git("status", "--porcelain", "-uall", "--", FOLDER).strip():
+        if _status(ledger, "-uall", "--", FOLDER).strip():
             with ledger._writing("paper: finish an interrupted update"):   # its files are whole, and they stand
                 pass
         up = _Update(inst, storage or open_storage(inst), ledger, runner or runner_for(inst), clock,

@@ -12,6 +12,7 @@ import pandas as pd
 import pytest
 
 from engine import cli, paper, paper_page
+from engine.ledger import Ledger
 from engine.sessions import closes, last_completed, next_session, opens, sessions_between
 from engine.sim.accounting import build_inputs, simulate
 from engine.sim.decisions import InProcessSource
@@ -235,6 +236,28 @@ def test_two_updates_at_once_write_each_day_once(world):
     assert len(added) == len(set(added)) == 3 * 21 == len(world.files())
 
 
+def test_looking_at_the_ledger_takes_no_lock_another_writer_needs(world, monkeypatch):
+    world.strategy(HOLD)
+    world.evening(START)
+    real, asked = Ledger._git, []
+    monkeypatch.setattr(Ledger, "_git", lambda ledger, *args: asked.append(args) or real(ledger, *args))
+    world.page()
+    paper._status(world.ledger)
+    looks = [args for args in asked if "status" in args]
+    assert looks and all(args[0] == "--no-optional-locks" for args in looks)
+
+
+def test_a_record_that_cannot_be_read_stops_only_its_strategy(world):
+    broken, fine = world.strategy(HOLD), world.strategy(CASH)
+    world.evening(START)
+    second = days_from(2)[-1]
+    (world.ledger.path / "paper" / broken / "days" / f"{second}.json").write_text("{")
+    outcomes = {o.strategy_id: o for o in world.evening(second)}
+    assert outcomes[broken].failed and not outcomes[fine].failed
+    text = world.page()
+    assert f"{broken} is not traded on paper: its paper record cannot be read" in text and f"## {fine}" in text
+
+
 def test_a_file_that_exists_is_never_replaced(world):
     world.strategy(HOLD)
     world.evening(START)
@@ -306,11 +329,17 @@ def test_kinds_it_does_not_cover_are_refused(world):
 
 
 def test_with_none_passed_the_commands_say_so(world, capsys):
-    world.strategy(HOLD, verdict="rejected")
-    for command in ("update", "show"):
-        assert cli.main(["paper", command, "--instance", str(world.inst.path)]) == 0
-        assert capsys.readouterr().out.strip() == paper_page.NONE_PASSED
-    assert not (world.inst.reports_dir / "paper").exists()
+    sid = world.strategy(HOLD)
+    world.evening(START)
+    page = world.inst.reports_dir / "paper" / "latest.md"
+    assert cli.main(["paper", "show", "--instance", str(world.inst.path)]) == 0 and sid in page.read_text()
+    world.evaluated(sid, "rejected")
+    capsys.readouterr()
+    assert cli.main(["paper", "update", "--instance", str(world.inst.path)]) == 0
+    assert capsys.readouterr().out.strip() == paper_page.NONE_PASSED
+    # the page is replaced too: one left from before would still list trades
+    assert cli.main(["paper", "show", "--instance", str(world.inst.path)]) == 0
+    assert page.read_text() == f"# Paper trading\n\n{paper_page.NONE_PASSED}\n"
 
 
 def test_the_commands(world, capsys, monkeypatch):
@@ -453,14 +482,15 @@ def test_a_holiday_and_an_early_close(world):
 
 
 def test_a_fund_with_a_missing_bar(world):
-    """The newest session waits for the fund's bar; once a later session is there, it is recorded without."""
+    """The newest session waits for the fund's bar; once a later session is there, it is recorded without.
+    A strategy that does not name the fund waits as well: it could read it all the same."""
     waits, other = world.strategy(HOLD), world.strategy(HOLD.replace("AAA", "BBB"), allowed=["BBB"])
     d = days_from(4)
     frame = revised(flat_bars(d[-1]), "AAA", d[1])
     world.evening(d[0], frame)
     outcomes = {o.strategy_id: o for o in world.evening(d[1], frame)}
     assert "no bar for AAA" in outcomes[waits].text and not outcomes[waits].failed
-    assert len(world.record(waits).days) == 1 and len(world.record(other).days) == 2
+    assert len(world.record(waits).days) == len(world.record(other).days) == 1
     text = world.page()
     assert "no bar for AAA" in text and f"the record ends on {d[0]}" in text
     world.evening(d[2], frame)
@@ -575,6 +605,17 @@ def test_a_revised_price_that_moves_equity(world):
     text = world.page()
     assert "| Of the return, corrections of revised data | -0.50% | -0.50% |" in text
     assert "| Strategy, return | -0.50% | -0.50% |" in text
+
+
+def test_what_it_would_have_done_afresh_is_worked_out_and_not_copied(world):
+    """The close the order was sized at was 80, and the open it filled at 101. As placed: 500 shares cost
+    50,500 and are worth 50,000. Afresh: 625 shares (50,000 / 80) cost 63,125 and are worth 62,500."""
+    world.strategy(HOLD)
+    d = days_from(4)
+    frame = flat_bars(d[-1])
+    world.evening(d[2], frame)
+    world.evening(d[3], revised(revised(frame, "AAA", d[0], close=80.0), "AAA", d[1], open=101.0, high=101.5))
+    assert world.record().notes[0]["equity"] == {"recorded": 99_999, "corrected": 99_499, "decided_again": 99_374}
 
 
 def test_a_signal_that_comes_out_differently(world):

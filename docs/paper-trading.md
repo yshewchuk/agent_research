@@ -54,7 +54,7 @@ A file is created whole, once, and never written again. A second update at the s
 A session is recorded only when its data looks complete:
 
 - a session missing for every fund stops the record before it;
-- when a fund the strategy reads or may hold, the benchmark fund or the fund behind the interest on cash has no bar on the newest day, or a daily series its signals read has no value yet, that day waits until it arrives or the next session's data does. Then it is recorded without it, as the simulator handles it. A day that waited past the next open is not recorded in time, so download everything before you update.
+- when a fund of the universe that traded the day before has no bar on the newest day, or a daily series the strategy's signals read has no value yet, that day waits until it arrives or the next session's data does. Then it is recorded without it, as the simulator handles it. A day that waited past the next open is not recorded in time, so download everything before you update.
 
 A strategy that fails keeps the days before the failure. The failure is noted and shown, the other strategies go on, and the next update tries again.
 
