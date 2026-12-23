@@ -48,7 +48,7 @@ REASONS = (RANGE_INCLUDES_ZERO, OPPOSITE_SIGN, UNAVAILABLE)
 # strategy) asking, so it is not looked at there
 LATER_CAP = "its held-back measurement lies after this run's cap"
 UNCONFIRMED_SIGNAL = "unconfirmed_signal"       # the evaluation's failure category
-# the share of signals with nothing behind them that chance confirms, as measured on made-up
+# the share of signals with nothing behind them that chance confirms, as measured on made-up daily
 # markets (docs/measurements.md, "Confirmation"): by the rule in force, and by the ordinary range
 # that decides a card from before it, for each claim
 CHANCE_SHARE = 0.05
