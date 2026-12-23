@@ -23,3 +23,11 @@ changes:
       Gate 4 became a fixed screen (screen.min_t: 2.0) and holdout runs are
       capped per family of strategies sharing a signal (holdout.max_tests_per_family: 3),
       so the evidence check became a low floor (0.20 instead of 0.70).
+
+  - file: evaluation.yaml
+    setting: evidence.edge_share
+    old: 0.50
+    new: 0.25
+    why: >-
+      Part of a measured edge is chance, so less of it is assumed to carry into the
+      holdout when the evidence check asks whether the holdout is long enough.

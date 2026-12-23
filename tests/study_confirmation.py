@@ -3,7 +3,7 @@ present rule (engine/heldback.py) and by the one before it. The figures in docs/
 "Confirmation", come from here. From the repository root,
 
     uv run python -m tests.study_confirmation chance [--claim payoff] [--finder N --held N] [--before]
-    uv run python -m tests.study_confirmation trend|reversal|slow|rare|effect|activity|sessions
+    uv run python -m tests.study_confirmation trend|reversal|slow|rare|effect|activity|sessions [--entry next_open]
 
 --seed names a fresh set of markets. The method was chosen on other markets than those reported.
 --before adds the earlier rule, which resamples and is slow: use fewer --markets."""
@@ -19,7 +19,7 @@ import pandas as pd
 from engine.confirmation import CONFIRMED, confirmation
 from engine.heldback import judge, stretch
 from engine.measure import bootstrap_range, session_bootstrap_range, spearman
-from engine.outcomes import OutcomeSpec, parse_outcome, time_units
+from engine.outcomes import ENTRIES, OutcomeSpec, parse_outcome, time_units
 from engine.payoff import MIN_BLOCK, difference_range, high_and_low, smallest_effect
 from engine.sandbox.market import FIELDS, MarketData
 
@@ -210,10 +210,14 @@ def study(make, a, horizons=HORIZONS, work=None) -> None:
 SESSION_OUTCOMES = {label: parse_outcome({"kind": "forward_return", "symbol": "A", **window}, ["A"], interval="5m")
                     for label, window in {"12 bars": {"window": "bars", "horizon": 12},
                                           "78 bars": {"window": "bars", "horizon": 78},
-                                          "to close": {"window": "to_close"}, "overnight": {"window": "overnight"}}.items()}
+                                          "to close": {"window": "to_close"}, "overnight": {"window": "overnight"},
+                                          # from the very next open: `sessions --entry next_open`
+                                          "1, next": {"window": "bars", "horizon": 1, "entry": "next_open"},
+                                          "12, next": {"window": "bars", "horizon": 12, "entry": "next_open"},
+                                          "close, next": {"window": "to_close", "entry": "next_open"}}.items()}
 
 
-def sessions(finder, held, before, claim, seed, i) -> dict:
+def sessions(finder, held, before, claim, entry, seed, i) -> dict:
     """Five-minute bars: `finder` and `held` count sessions. Volatility differs by session."""
     rng = np.random.default_rng([seed, i, 5])
     warm = 65
@@ -235,7 +239,7 @@ def sessions(finder, held, before, claim, seed, i) -> dict:
                a - average(a, 5 * SESSION), "distance from own 20-session average": a - average(a, 20 * SESSION),
                "distance from own 60-session average": a - average(a, 60 * SESSION)}
     return {(name, label): decisions(market, values, replace(s, claim=claim), warm * SESSION, finder * SESSION, before)
-            for name, values in signals.items() for label, s in SESSION_OUTCOMES.items()}
+            for name, values in signals.items() for label, s in SESSION_OUTCOMES.items() if s.entry == entry}
 
 
 # ---------- smallest_effect ----------
@@ -278,6 +282,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("part", choices=("chance", "trend", "reversal", "slow", "rare", "effect", "activity", "sessions"))
     p.add_argument("--claim", choices=("order", "payoff"), default="order")
+    p.add_argument("--entry", choices=ENTRIES, default=ENTRIES[0], help="sessions: where a return starts")
     p.add_argument("--markets", type=int, default=400)
     p.add_argument("--finder", type=int, default=2400)
     p.add_argument("--held", type=int, default=754)
@@ -291,7 +296,7 @@ def main():
     if a.part == "activity" and a.claim != "order":
         p.error("a volatility outcome can only claim an order")
     if a.part == "sessions":
-        study(None, a, work=partial(sessions, a.finder, a.held, 200 if a.before else 0, a.claim, a.seed))
+        study(None, a, work=partial(sessions, a.finder, a.held, 200 if a.before else 0, a.claim, a.entry, a.seed))
     elif a.part == "effect":
         study(None, a, work=partial(effect, a.finder, a.held, a.claim, a.seed))
     elif a.part == "activity":

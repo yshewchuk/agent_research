@@ -172,7 +172,7 @@ def _lower_risk_evidence(comparison, run, holdout_bars, prior, settings) -> tupl
 
 
 def _part(share: float) -> str:
-    return "half the edge" if share == 0.5 else f"{share:.0%} of the edge"
+    return {0.5: "half the edge", 0.25: "a quarter of the edge"}.get(share, f"{share:.0%} of the edge")
 
 
 def _carries(shown: dict) -> str:

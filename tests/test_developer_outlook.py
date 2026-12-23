@@ -230,7 +230,7 @@ def test_the_outlook_equals_what_the_evaluator_reports_for_the_strategy_submitte
     needed = outlook["evidence"]["holdout_bars_needed"]
     assert needed is not None and needed > 60                   # the search for the length ran, as the evaluator's did
     text = outlook["expected_result"]["text"]
-    assert text.startswith("Parked as insufficient evidence: half the edge reaches the holdout bar")
+    assert text.startswith("Parked as insufficient evidence: a quarter of the edge reaches the holdout bar")
     assert f"a holdout of about {needed} bars would be enough" in text and "position changes are expected" in text
 
 
@@ -324,7 +324,8 @@ def test_a_family_with_no_tests_left_is_told_so(inst):
     code = good(0.7).replace("sig-0001", duplicate["signal_id"])
     f = inst.config_dir / "evaluation.yaml"
     kept = f.read_text()
-    _evaluation_settings(inst, holdout={"max_tests_per_family": 1})
+    _evaluation_settings(inst, holdout={"max_tests_per_family": 1},
+                         evidence=dict(yaml.safe_load(kept)["evidence"], threshold=0.2))
     try:
         rid = new_run(inst)
         doc = backtest(inst, rid, code)

@@ -38,7 +38,7 @@ screen:
 
 evidence:
   alpha_holdout: 0.10              # holdout bar: z(1 - alpha_holdout / k), k = earlier tests in the family + 1
-  edge_share: 0.5                  # share of the development edge assumed to carry into the holdout
+  edge_share: 0.25                 # share of the development edge assumed to carry into the holdout
   threshold: 0.20                  # share of resampled holdouts that must clear the bar: a low floor
   min_position_changes: 30         # expected bars with a fill in the holdout
   samples: 2000

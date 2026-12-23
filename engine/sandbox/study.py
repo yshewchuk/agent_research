@@ -69,6 +69,9 @@ from . import ta as _ta
 MAX_CELLS = 400               # what an explore reply holds (the runner's own limit)
 MAX_NAME = 40
 MAX_TRIED = 500               # comparisons one call may make
+MAX_PERIODS = 40              # stretches of the history in one call
+MAX_PARTS = 20                # levels of one value
+MAX_LEVELLED = 3              # values taken together by level
 DRAWS = 2000
 SEED = 20240229
 LUCK_LEVEL = 0.95
@@ -146,8 +149,8 @@ class _Bars:
     def stretches(self, count, columns: list[np.ndarray]) -> list[tuple[str | None, np.ndarray]]:
         """`count` consecutive stretches of equal length (whole sessions on five-minute bars), from the
         first bar on which any column has a value to the last: [(first and last day, bars in it)]."""
-        if isinstance(count, bool) or not isinstance(count, (int, np.integer)) or not 1 <= count <= 40:
-            raise ValueError("periods must be a whole number from 1 to 40")
+        if isinstance(count, bool) or not isinstance(count, (int, np.integer)) or not 1 <= count <= MAX_PERIODS:
+            raise ValueError(f"periods must be a whole number from 1 to {MAX_PERIODS}")
         if count == 1:
             return [(None, np.ones(self.count, dtype=bool))]
         known = np.flatnonzero(np.any([np.isfinite(c) for c in columns], axis=0))
@@ -498,11 +501,11 @@ def _cut(x: np.ndarray, how) -> tuple[np.ndarray, int]:
     """The level of each value: 0 .. k-1, in k parts of equal count, or between the cut points given."""
     if isinstance(how, (list, tuple)):
         cuts = [float(c) for c in how if isinstance(c, (int, float, np.number)) and not isinstance(c, bool)]
-        if len(cuts) != len(how) or not cuts or any(b <= a for a, b in zip(cuts, cuts[1:])) or len(cuts) > 19:
-            raise ValueError("levels, as cut points, must be 1 to 19 increasing numbers, such as [-1, 0, 1]")
+        if len(cuts) != len(how) or not cuts or any(b <= a for a, b in zip(cuts, cuts[1:])) or len(cuts) >= MAX_PARTS:
+            raise ValueError(f"levels, as cut points, must be 1 to {MAX_PARTS - 1} increasing numbers, such as [-1, 0, 1]")
         return np.searchsorted(cuts, x, side="left"), len(cuts) + 1
-    if isinstance(how, bool) or not isinstance(how, (int, np.integer)) or not 2 <= how <= 20:
-        raise ValueError("levels must be a number of equal parts from 2 to 20, or a list of cut points")
+    if isinstance(how, bool) or not isinstance(how, (int, np.integer)) or not 2 <= how <= MAX_PARTS:
+        raise ValueError(f"levels must be a number of equal parts from 2 to {MAX_PARTS}, or a list of cut points")
     if not len(x):
         return np.empty(0, dtype=np.int64), int(how)
     return np.minimum(how - 1, np.floor(float(how) * (_later.rank(x) - 1.0) / len(x))).astype(np.int64), int(how)
@@ -522,7 +525,7 @@ def _figures(y: np.ndarray) -> dict:
 def levels(data, values, outcome, levels, periods=1):
     bars = _Bars(data)
     values, outcomes = _values(bars, values), _outcomes(bars, outcome)
-    if len(values) > 3:
+    if len(values) > MAX_LEVELLED:
         raise ValueError(f"levels takes one, two or three values; {len(values)} were given")
     hows = [levels.get(v.name) if isinstance(levels, dict) else levels for v in values]
     stretches = bars.stretches(periods, [v.x for v in values] + [y.x for y in outcomes])

@@ -432,7 +432,7 @@ submitted with the claim `lower_risk` is judged by "The lower-risk claim" from g
    not raise; an instance's `evaluation.yaml` that still has `trials.alpha` keeps working,
    and the setting is ignored.
 5. **Evidence check.** Without the holdout's data: the development edge is shifted so its
-   mean is `edge_share` (half) of itself, resampled in circular blocks of the block length
+   mean is `edge_share` (a quarter) of itself, resampled in circular blocks of the block length
    into `evidence.samples` (2,000) samples of the holdout's length, and each sample's
    t-statistic is computed as above. The share reaching the holdout bar
    `z(1 − alpha_holdout / k)`, with `alpha_holdout` = 0.10 and k = prior holdout runs + 1,
@@ -518,7 +518,7 @@ What each gate does for this claim:
   base's) and `benchmarks` ask that in place of a positive edge.
 - **Screen.** All five checks on the development run.
 - **Evidence** (`claim_shows`). The development reduction is cut to `reduction_share` (0.65) of itself by
-  shrinking the falling days; an edge above zero is cut to `evidence.edge_share` (half) and one below zero is
+  shrinking the falling days; an edge above zero is cut to `evidence.edge_share` (a quarter) and one below zero is
   kept whole. The share of resampled holdouts that pass all five checks together must reach
   `evidence.threshold`. `position_changes` is the same.
 - **Holdout.** All five checks on the test's bars, and `costs`, `yearly_return` again at twice the costs. The mix
