@@ -316,7 +316,7 @@ A very slow signal can still be confirmed by chance in one case of eight there. 
 | distance from own 20-session average | 5.7 | 5.2 | 5.2 | 4.3 |
 | distance from own 60-session average | 5.2 | 4.9 | 4.7 | 4.7 |
 
-The first rule confirmed 6.8% on average and 11.0% at most (200 markets, so each case is uncertain by some 3 points). The excess is where it is on daily bars: 8.0 to 11.0% for the distance from the 60-session average, mostly negative, against 4.5 to 9.0% for signals new every bar or every session. **Payoff claims on five-minute bars were not measured**, by either rule. They are judged by the rule above all the same.
+The first rule confirmed 6.8% on average and 11.0% at most (200 markets, so each case is uncertain by some 3 points). The excess is where it is on daily bars: 8.0 to 11.0% for the distance from the 60-session average, mostly negative, against 4.5 to 9.0% for signals new every bar or every session. **Payoff claims from the hand-placed entry were not measured** on five-minute bars, by either rule. They are judged by the rule above all the same.
 
 From the very next open (`sessions --entry next_open`), order claims, 600 markets, so each case is uncertain by about 1.5 points: 5.0% on average and 7.0% at most, and at most 5.8% in one direction.
 
@@ -329,6 +329,8 @@ From the very next open (`sessions --entry next_open`), order claims, 600 market
 | distance from own 5-session average | 5.8 | 3.5 | 4.5 |
 | distance from own 20-session average | 5.8 | 5.8 | 6.5 |
 | distance from own 60-session average | 4.7 | 7.0 | 4.8 |
+
+Payoff claims from there, 300 markets: 4.5% on average and 6.0% at most.
 
 ### Re-checking earlier signals
 

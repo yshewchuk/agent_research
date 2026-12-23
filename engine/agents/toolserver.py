@@ -651,7 +651,7 @@ INTRADAY_DESCRIPTIONS = {
     "register_signal": (
         "Give the trial_id of a successful test_signal in this run, a title, what it predicts and the reason. "
         f"You may add sources (at most {MAX_SOURCES} texts of up to {MAX_SOURCE_LENGTH} characters) and notes. "
-        " The engine takes the code, outcome with its claim, and measurements from the trial. "
+        "The engine takes the code, outcome with its claim, and measurements from the trial. "
         "It repeats the look-ahead check more densely and on longer history. Changed values can lead to "
         "look_ahead or read_later_data rejection, costing one trial. Success costs none. The reply gives "
         "signal_id, trials behind it, needs_fast_action for a return, and status (registered, duplicate with duplicate_of "
