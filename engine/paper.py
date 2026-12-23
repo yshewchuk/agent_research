@@ -382,9 +382,10 @@ def _named(texts, symbols) -> set[str]:
 
 def _recordable(market, start: date, first: int, uses: set[str]) -> tuple[int, str | None, bool]:
     """(how many of the days from bar `first`, the session of `start`, can be recorded, what stops the
-    next one, whether that is a fault). A record is never changed, so a day is written only on data that looks complete: every
-    earlier session is there, and on the newest day so is each fund the strategy uses that had a bar
-    the day before. Once a later session is in the store, a fund without a bar is taken as such."""
+    next one, whether that is a fault). A record is never changed, so a day is written only on data
+    that looks complete: every earlier session is there, and on the newest day so is each fund the
+    strategy uses that had a bar the day before. Once a later session is in the store, a fund
+    without a bar is taken as such."""
     days = [_day(k) for k in market.keys[first:]]
     for i, (have, due) in enumerate(zip_longest(days, sessions_between(start, days[-1]))):
         if have == due:
@@ -506,12 +507,13 @@ class _Update:
                                   + (f", {len(notes)} notes" if notes else "")):
             if account is not None and new:
                 self.create(f"{folder}/account.json", account)
+            # the notes first: a revision is measured on the last day recorded before it was seen
+            for i, note in enumerate(notes, start=len(record.notes) + 1):
+                self.create(f"{folder}/notes/{i:04d}.json", {**note, "written": _utc(self.clock())})
             for day in new:
                 written, opening = self.clock(), opens(next_session(parse_date(day["day"])))
                 self.create(f"{folder}/days/{day['day']}.json", {
                     **day, "written": _utc(written), "next_open": _utc(opening), "in_time": written < opening})
-            for i, note in enumerate(notes, start=len(record.notes) + 1):
-                self.create(f"{folder}/notes/{i:04d}.json", {**note, "written": _utc(self.clock())})
 
     def create(self, relative: str, doc: dict) -> None:
         """A new file, whole or not at all, and never in the place of another."""

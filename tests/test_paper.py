@@ -191,6 +191,24 @@ def test_a_killed_update_leaves_whole_records(tmp_path, monkeypatch, links):
     assert not paper.altered(world.ledger, "str-0001") and not world.ledger._git("status", "--porcelain").strip()
 
 
+def test_a_revision_seen_by_a_killed_update_is_measured_once(world):
+    """Killed between the note and the new day. The next update adds the day and no second note."""
+    world.strategy(HOLD)
+    d = days_from(4)
+    frame = flat_bars(d[-1])
+    world.evening(d[2], frame)
+    world.store(d[3], revised(frame, "AAA", d[1], open=101.0, high=101.5))
+    world.at(d[3])
+    child = multiprocessing.get_context("spawn").Process(target=_killed, args=(world.inst.path, world.now, 1))
+    child.start()
+    child.join(100)
+    assert child.exitcode == -signal.SIGKILL
+    note, = world.record().notes
+    assert note["equity"]["recorded"] == 99_999 and note["equity"]["corrected"] == 99_499
+    world.update()
+    assert world.record().notes == [note] and world.record().days[3]["adjustment"] == -500
+
+
 def _together(folder, now, barrier, results):
     world = World(folder, pytest.MonkeyPatch())
     world.now = now
