@@ -25,7 +25,7 @@ from .signals import values_of
 MAX_SIGNALS_READ = 10
 # a signal's id as code writes it; one that ranks a group is read as "sig-0001:AAA", a fund at a
 # time, and the fund may be filled in when the code runs
-SIGNAL_READ = re.compile(rf"({SIGNAL_ID.pattern})(?::.*)?")
+SIGNAL_READ = re.compile(rf"({SIGNAL_ID.pattern})(?::\S*)?")
 BARS_ARE = ("five-minute bars of the regular session, labelled by bar end (New York time); data.clock() gives each "
             "bar's start, session and place in the session")
 

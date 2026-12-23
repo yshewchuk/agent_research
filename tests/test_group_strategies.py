@@ -85,7 +85,7 @@ def test_code_names_a_group_signal_by_any_of_its_funds():
     assert signals_named('def explore(data):\n    a = data.signal("sig-0002:F1")\n'
                          '    return {f: data.signal(f"sig-0001:{f}").iloc[-1] for f in data.symbols}, data.signal("sig-0002")\n'
                          ) == ["sig-0002", "sig-0001"]
-    assert signals_named('def explore(data):\n    return {"see sig-0001: a note": "sig-00012x"}\n') == []
+    assert signals_named('def explore(data):\n    return {"sig-0001: a label": "sig-0001x"}\n') == []
 
 
 def test_the_handoff_page_offers_a_group_signal_to_a_developer(calibration_instance, capsys):
