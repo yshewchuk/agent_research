@@ -29,7 +29,7 @@ from .ingest.market_days import ingest_market_days
 from .ingest.massive import MassiveClient, MassiveError
 from .ingest.yahoo import BASE_URL as YAHOO_BASE_URL, YahooClient, YahooError, ingest_yahoo_funds
 from .instance import InitError, init_instance
-from .ledger import LedgerError
+from .ledger import REQUEST_MARKS, Ledger, LedgerError
 from .purge import purge_data
 from .quality import check_intraday, check_series, run_checks, write_report
 from .repocheck import RepoCheckError, check_repo, install_hook
@@ -253,6 +253,20 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--latest", action="store_true", help="the run that started most recently")
     p.add_argument("--role", choices=ROLES, help="limit --latest to one role")
     p.set_defaults(func=cmd_handoff)
+
+    p = sub.add_parser("tool-requests", help="what agents asked for to work better: list it, and record your answers")
+    rsub = p.add_subparsers(dest="what", required=True)
+    r = rsub.add_parser("list", help="requests that ask for much the same together, open ones first")
+    _add_instance(r)
+    r.add_argument("--open", action="store_true", help="only groups with a request you have not answered")
+    r.set_defaults(func=cmd_tool_requests_list)
+    r = rsub.add_parser("mark", help="record your answer beside one or several requests; no agent is told")
+    _add_instance(r)
+    r.add_argument("request", nargs="+", metavar="ID", help="a request's id, such as req-0001")
+    r.add_argument("--as", dest="status", required=True, choices=list(REQUEST_MARKS),
+                   help="open takes back an earlier mark")
+    r.add_argument("--note", required=True, metavar="TEXT", help="what you decided, for your own record")
+    r.set_defaults(func=cmd_tool_requests_mark)
 
     p = sub.add_parser("recheck-signals", help="judge registered signals again by the confirmation rule in force; "
                                                "prints what would change")
@@ -583,6 +597,21 @@ def cmd_handoff(args) -> int:
     if args.role and not args.latest:
         raise ValueError("--role needs --latest")
     return handoff(resolve_instance(args.instance), args.run, args.role)
+
+
+def cmd_tool_requests_list(args) -> int:
+    from .toolrequests import listing
+
+    for line in listing(resolve_instance(args.instance).ledger_dir, args.open):
+        print(line)
+    return 0
+
+
+def cmd_tool_requests_mark(args) -> int:
+    ids = list(dict.fromkeys(args.request))
+    Ledger(resolve_instance(args.instance).ledger_dir).mark_tool_requests(ids, args.status, args.note)
+    print(f"Marked {args.status}: {', '.join(ids)}")
+    return 0
 
 
 def cmd_recheck_signals(args) -> int:
