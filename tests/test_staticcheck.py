@@ -147,6 +147,92 @@ def test_year_used_without_a_constant_is_allowed():
                "    return s.where(y.isin(recent) & y.isin(values=recent))\n")
     assert check_code(dynamic) == []
 
+RECURRING = """
+s[s.index.month == 12]
+s[(s.index.month == 12) & (s.index.day >= 20)]
+s[s.index.strftime('%m-%d') == '12-24']
+s[[str(d)[5:10] == '12-24' for d in s.index]]
+s.groupby(s.index.year).cumcount() < 3
+s.groupby([s.index.year, s.index.month]).cumcount() == 0
+pd.Series(s.index.year, index=s.index).diff() != 0
+(lambda y: y != y.shift(1))(pd.Series(s.index.year, index=s.index))
+y = pd.Series(s.index.year); new = (y - y.shift(1)) == 1
+marks = [pd.Timestamp(year=y, month=12, day=24) for y in sorted(set(s.index.year))]
+marks = [pd.Timestamp(int(y), 6, 1) for y in np.unique(s.index.year)]
+marks = pd.to_datetime([f'{y}-12-24' for y in s.index.year.unique()], format='%Y-%m-%d')
+days = pd.to_datetime(s.index, errors='coerce', utc=False)
+ends = pd.date_range(s.index[0], s.index[-1], freq='MS')
+later = s.index + pd.DateOffset(months=1)
+eve = s.index[-1].replace(month=12, day=24)
+n = [m == 6 for y, m in zip(s.index.year, s.index.month)]
+new = [i > 0 and y != before[i - 1] for before in [list(s.index.year)] for i, y in enumerate(before)]
+turn = s.index[-1].year != s.index[-2].year
+seen = {}; k = [seen.get(y, 0) for y in s.index.year]
+window = ta.sma(s, 2000)
+s.index.isocalendar().week == 1
+s.index.dayofyear <= 5
+s.where((s.index.month * 100 + s.index.day) == 1224)
+""".strip().splitlines()
+
+ONE_DATE = """
+y = 2020; m = s.index.year == y
+y = s.index.year; m = y == 2020
+y = s.index.year; m = y % 100 == 20
+y = s.index.year; m = y - y.min() == 3
+y = s.index.year; m = y == y.min() + 3
+y = s.index.year; m = y == y[0] + 3
+y = s.index.year; m = y == y.unique()[3]
+y = s.index.year; m = y == s.index[700].year
+y = np.asarray(s.index.year, dtype=float); m = np.equal(y, 1010 * 2)
+y = pd.Series(s.index.year); m = y.map({2020: 1}).fillna(0)
+y = pd.Series(s.index.year); m = y.eq(1010 * 2)
+m = [y in (2020,) for y in s.index.year]
+m = [{1010 * 2: 1}.get(y, 0) for y in s.index.year]
+m = [d.year == k for d in s.index for k in [1010 * 2]]
+m = (s.index.month == 3) & (s.index.year == 1010 * 2)
+y = 1010 * 2; d = pd.Timestamp(y, 3, 16)
+d = [pd.Timestamp(y, 3, 16) for y in range(2020, 2021)]
+d = pd.Timestamp(s.index.year.min() + 3, 3, 16)
+d = pd.Timestamp(s.index.year.min(), 3, 16)
+d = pd.Timestamp(year=s.index[0].year + 3, month=3, day=16)
+d = pd.Timestamp('20' + '20-03-16')
+d = pd.Timestamp(f'{2020}-03-16')
+d = pd.to_datetime('-'.join(['2020', '03', '16']))
+a = '2020-'; d = pd.Timestamp(a + '03-16')
+d = pd.to_datetime({'year': [2020], 'month': [3], 'day': [16]})
+d = pd.to_datetime(s.index.month, unit='D', origin=18000)
+d = pd.date_range('2020', periods=1)
+d = s.index[0].replace(year=1010 * 2)
+d = s.index + pd.DateOffset(year=1010 * 2)
+m = s.index.strftime('%y') == '20'
+m = s.index.strftime('%Y%m%d').astype(int) == 20200316
+m = [int(str(d)[:4]) % 100 == 20 for d in s.index]
+m = [d.toordinal() == 737500 for d in s.index]
+f = lambda y: y % 100 == 20; m = pd.Series(s.index.year).map(lambda y: y % 100 == 20)
+""".strip().splitlines()
+
+
+@pytest.mark.parametrize("line", RECURRING)
+def test_rules_that_come_round_every_year_are_allowed(line):
+    code = f"def signal(data):\n    s = data.series('A')\n    {line}\n    return s\n"
+    assert check_code(code) == [], line
+
+
+@pytest.mark.parametrize("line", ONE_DATE)
+def test_a_single_date_or_year_cannot_be_slipped_through(line):
+    code = f"def signal(data):\n    s = data.series('A')\n    {line}\n    return s\n"
+    found = check_code(code)
+    assert ("fixed_date", 3) in [(p.rule, p.line) for p in found], line
+    assert all("comes round every year" in p.message or "the text" in p.message for p in found)
+
+
+def test_a_year_is_followed_into_the_codes_own_functions():
+    held = "def crash(y, m=3):\n    return (y {op} 100 == 20) & (m == 3)\ndef signal(data):\n    s = data.series('A')\n    return s.where(crash(s.index.year))\n"
+    assert rules(held.replace("{op}", "%")) == [("fixed_date", 2)]
+    built = "def when(y):\n    return pd.Timestamp(y, 3, 16)\ndef signal(data):\n    s = data.series('A')\n    return s[s.index > when({y})]\n"
+    assert ("fixed_date", 2) in rules(built.replace("{y}", "1010 * 2"))
+    assert rules(built.replace("{y}", "data.now.year")) == []
+
 
 def test_day_numbers_inside_the_stores_range_are_rejected_only_in_a_day_number_store():
     code = "def signal(data):\n    s = data.series('A')\n    s = s[s.index > 42000]\n    return ta.sma(s, 250) * 40999 + 43501.0\n"

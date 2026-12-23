@@ -417,7 +417,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         role_file.write_text(role_text, encoding="utf-8")
         prompt_file = private / (assignment_source.stem + (f"+{variant}" if variant else "") + assignment_source.suffix)
         prompt_file.write_text(prompt, encoding="utf-8")
-        record = start_run(inst, open_storage(inst), role, store, prompt_file, strategy_id=strategy_id)
+        record = start_run(inst, open_storage(inst), role, store, prompt_file, strategy_id=strategy_id, max_turns=turns)
         run_id = record["id"]
         out_dir = inst.reports_dir / "runs" / run_id
         out_dir.mkdir(parents=True, exist_ok=True)

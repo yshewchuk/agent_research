@@ -67,6 +67,25 @@ def test_every_outcome_of_the_menu_is_the_engines_own_to_the_last_bit(interval):
     assert seen == set(outcomes.OUTCOME_KINDS) == set(later.KINDS), "engine/sandbox/later.py must follow the engine's menu"
 
 
+def test_a_quicker_entry_is_the_engines_own_too():
+    m, seen = MARKETS["5m"], []
+    for doc in ({"window": "bars", "horizon": 1}, {"window": "bars", "horizon": 6}, {"window": "to_close"}, {"window": "overnight"}):
+        doc = {"kind": "forward_relative_return", "symbol": "AAA", "symbol_b": "BBB", "entry": "next_open", **doc}
+        theirs = outcomes.outcome_values(m, outcomes.parse_outcome(doc, m.symbols, 78, "5m"))
+        assert np.array_equal(study.outcome(m.view(), doc).to_numpy(), theirs, equal_nan=True) and np.isfinite(theirs).any()
+        seen.append(theirs)
+    both = study.outcome(m.view(), {"kind": "forward_return", "symbol": "AAA", "window": "to_close", "entry": ["by_hand", "next_open"]})
+    assert both.shape[1] == 2 and [c.split()[-1] for c in both.columns] == ["by_hand", "next_open"]
+    for doc, problem in (({"kind": "forward_return", "horizon": 1}, "horizon must be 2"),
+                         ({"kind": "forward_return", "horizon": 1, "entry": ["by_hand", "next_open"]}, "horizon must be 2"),
+                         ({"kind": "forward_volatility", "horizon": 3, "entry": "next_open"}, "for returns only"),
+                         ({"kind": "forward_return", "horizon": 3, "entry": "soon"}, "entry must be one of")):
+        with pytest.raises(ValueError, match=problem):
+            study.outcome(m.view(), {"symbol": "AAA", "window": "bars", **doc})
+    with pytest.raises(ValueError, match="five-minute returns"):
+        study.outcome(DAILY.view(), {"kind": "forward_return", "symbol": "AAA", "horizon": 1, "entry": "next_open"})
+
+
 def test_an_outcome_object_with_a_claim_is_taken_as_test_signal_takes_it():
     doc = {"kind": "forward_return", "symbol": "AAA", "horizon": 5}
     for claim in outcomes.CLAIMS:

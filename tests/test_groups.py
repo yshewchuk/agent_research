@@ -358,8 +358,8 @@ def test_duplicates_and_comparison_between_groups_and_not_with_one_fund_signals(
     one = {"kind": "forward_return", "symbol": "F2", "horizon": 1}
     before, single = add('def signal(data):\n    return data.series("F2", "volume")\n', one)
     assert before["compared"] == 0 and single["status"] == "registered" and single["most_similar"] is None
-    # one fund more, another horizon: the same ranking again
-    seen, wider = add(SOUND % names(STORE[:7]), dict(GROUP, symbols=STORE[:7], horizon=2))
+    # one fund more: the same ranking again
+    seen, wider = add(SOUND % names(STORE[:7]), dict(GROUP, symbols=STORE[:7]))
     assert seen["compared"] == 1 and seen["most_similar"]["shared_funds"] == 6
     assert wider["status"] == "duplicate" and wider["duplicate_of"] == "sig-0001"
     # the same group with another formula: compared, and not a duplicate

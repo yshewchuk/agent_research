@@ -20,7 +20,13 @@ high_low               mean, median, spread and tails of the outcome on each sid
                        |difference* - difference| / se*. A resample in which a side has no bar
                        counts as infinitely far, so a side that rests on a single spell gets no
                        range (null) and its claim cannot be confirmed
-delay                  the same outcome entered 0, 1, 2 and 5 bars later, on the bars that have all
+delay                  the same outcome entered later and left at the same moment: at the next open after
+                       the signal's bar and 1, 2 and 5 opens after that, and at the open an order
+                       placed by hand gets. The entries are the engine's and the same for everyone, so
+                       they are no trials. An entry that fewer than half of the usable bars can still
+                       make before the exit has no result; the others are measured on the bars that
+                       have them all. `needs_fast_action`: see `_fast_only`. Under definitions 1 and 2
+                       the whole window moved, exit included (`_moved_whole`)
 path                   the worst drop and the best gain from the entry price within the window,
                        and what trailing volatility known at the bar implies for each. That is one
                        trailing average under every definition of the outcomes: a plain gauge of
@@ -35,14 +41,19 @@ import math
 import numpy as np
 import pandas as pd
 
-from .measure import independent_windows, quintile, spearman
-from .outcomes import (FIRST_DEFINITION, RETURN_KINDS, OutcomeSpec, _at, baseline_values, outcome_values, return_window,
+from .groups import daily_terms
+from .measure import bootstrap_range, independent_windows, quintile, session_bootstrap_range, spearman
+from .outcomes import (FIRST_DEFINITION, FIXED_EXIT, RETURN_KINDS, OutcomeSpec, _at, baseline_values, outcome_values, return_window,
                        time_units, trailing_volatility)
+from .sandbox import fills
 
 ADDED = ("claim", "high_low", "delay", "path", "smallest_effect")      # what this module adds to the measurements
-SHORTENED = (*ADDED, "size_and_cost")      # shown to four significant figures (the last from engine/sizes.py)
+# shown to four significant figures (the last three from engine/sizes.py; size_and_cost on earlier cards)
+SHORTENED = (*ADDED, "move_size", "trading_cost", "size_and_cost")
 TAIL = 0.05                      # the share of bars in each tail, and of days left out as the best
-DELAYS = (0, 1, 2, 5)            # bars
+DELAYS = (0, 1, 2, 5)            # bars, counted from the next open after the signal's bar
+MOST = 0.5                       # an entry fewer than this share of the bars can make has no result
+GONE = 0.5                       # what is left by hand is less than this share of what the next open gave
 MIN_BLOCK = 10
 DETECTABLE = 1.6449 + 0.8416     # standard errors: one-sided 5% (the 90% range), seen four times in five
 
@@ -109,7 +120,84 @@ def _side(y: np.ndarray, units: np.ndarray, ends: np.ndarray) -> dict:
             "mean_without_best_5_percent_of_days": float(rest.mean()) if len(rest) else None}
 
 
-def _delay(market, spec, outcome, signal, sides, usable, start) -> dict | None:
+def _entered(market, spec: OutcomeSpec, waited: int) -> np.ndarray:
+    """The outcome per bar when it is entered `waited` opens after the next one and left at its own exit."""
+    n = len(market)
+    t = np.arange(n)
+    if market.clock is None:
+        enter, leave = t + 1 + waited, t + 1 + spec.horizon
+    else:
+        enter, leave = fills.entry(spec.window, market.clock["to_close"], waited), return_window(market, spec)[1]
+    enter = np.where((enter >= 0) & (enter < leave), enter, -1)
+
+    def one(symbol):
+        opens = market.column(symbol, "open")
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return _at(opens, leave) / _at(opens, enter) - 1.0
+
+    return one(spec.symbol) - (one(spec.symbol_b) if spec.symbol_b else 0.0)
+
+
+def _delay(market, spec, signal, sides, usable, start, units, block, seed, samples) -> dict:
+    """The outcome at each entry (see the module text)."""
+    intraday = market.clock is not None
+    waits = sorted({*DELAYS, spec.placement_bars}) if intraday else DELAYS
+    later = {w: _entered(market, spec, w)[start:] for w in waits}
+    can = {w: usable & np.isfinite(v) for w, v in later.items()}
+    kept = [w for w in waits if can[w].sum() >= max(1.0, MOST * usable.sum())]
+    common = usable & np.all([can[w] for w in kept], axis=0) if kept else np.zeros(len(usable), dtype=bool)
+    high, low = sides[0] & common, sides[1] & common
+
+    def statistic(w):
+        return None if w not in kept else spearman(signal[common], later[w][common])
+
+    def difference(w):
+        return float(later[w][high].mean() - later[w][low].mean()) if w in kept and high.any() and low.any() else None
+
+    rows = [{"opens_waited": w, **({"by_hand": w == spec.placement_bars} if intraday else {}),
+             "bars_that_can_enter": int(can[w].sum()), "rank_correlation": statistic(w), "mean_difference": difference(w)}
+            for w in waits]
+    out = {"bars": int(common.sum()), "exit": "the same for every entry", "entered": rows}
+    if intraday:
+        def judged(w):
+            if spec.claim == "payoff":
+                return difference(w), lambda: difference_range(later[w], high, low, units, block, seed, samples)
+            return statistic(w), lambda: session_bootstrap_range(
+                signal[common], later[w][common], units[common], block, seed, samples)
+        out["needs_fast_action"] = _fast_only(judged(0), judged(spec.placement_bars), spec.placement_bars in kept)
+    return out
+
+
+def _fast_only(fast, by_hand, reachable: bool) -> bool:
+    """Whether the effect claimed is there at the next open and gone at the open an order placed by
+    hand gets. There: its 90% range lies on one side of zero. Gone: most bars can no longer enter by
+    hand before the exit; or the effect is on the other side, or under half as large with a range that
+    includes zero. A description for whoever builds on the signal. Nothing is decided by it."""
+    (found, found_range), (left, left_range) = fast, by_hand
+
+    def clear(span) -> bool:
+        return span is not None and (span[0] > 0 or span[1] < 0)
+
+    if not found or (reachable and left is not None and left / found >= GONE):
+        return False
+    if not clear(found_range()):
+        return False
+    return not reachable or left is None or left / found < 0 or not clear(left_range())
+
+
+def group_delay(market, spec, signal: np.ndarray, start: int = 0) -> dict:
+    """The same for a signal that ranks a group: the mean daily rank correlation at each entry."""
+    signal = np.asarray(signal, dtype=np.float64)[start:]
+    later = {w: np.column_stack([_entered(market, OutcomeSpec("forward_return", s, spec.horizon), w)[start:]
+                                 for s in spec.symbols]) for w in DELAYS if w < spec.horizon}
+    terms = {w: daily_terms(signal, y) for w, y in later.items()}
+    common = np.all([counts for _, counts in terms.values()], axis=0)
+    return {"days": int(common.sum()), "exit": "the same for every entry", "entered": [
+        {"opens_waited": w, "rank_correlation": float(terms[w][0][common].sum(axis=1).mean())
+         if w in terms and common.any() else None} for w in DELAYS]}
+
+
+def _moved_whole(market, spec, outcome, signal, sides, usable, start) -> dict | None:
     """The outcome entered later: the window moved on whole, or for `to_close` a later entry with
     the same exit. An overnight return has one entry, so it has no delay."""
     if spec.window == "overnight":
@@ -232,7 +320,8 @@ def fuller_reply(market, signal: np.ndarray, spec: OutcomeSpec, start: int, wind
     out["high_low"] = {"high": high, "low": low, "mean_difference": high["mean"] - low["mean"],
                        "mean_difference_range_90": rng(y, *sides), "block_length": block}
     if spec.kind in RETURN_KINDS:
-        out["delay"] = _delay(market, spec, outcome, measured, sides, usable, start)
+        out["delay"] = (_moved_whole(market, spec, outcome, measured, sides, usable, start) if spec.definition < FIXED_EXIT
+                        else _delay(market, spec, measured, sides, usable, start, units, block, seed, samples))
         out["path"] = _path(market, spec, sides, usable, start, rng)
     spread = float(y[usable].std(ddof=1))
     counts = [float(windows), high["separate_windows"], low["separate_windows"]]

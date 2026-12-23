@@ -131,6 +131,7 @@ def test_list_universe_says_what_the_store_is_and_what_is_allowed(cal, run):
         {"symbol": "AAA", "tradeable": True, "first_day": FIRST_DAY, "last_day": CAP_DAY, "bars": CAPPED},
         {"symbol": "BBB", "tradeable": False, "first_day": FIRST_DAY, "last_day": CAP_DAY, "bars": CAPPED}]
     assert r["days"] == {"first": FIRST_DAY, "last": CAP_DAY, "count": CAPPED, "labels": "day numbers"}
+    assert not any(set(f) - {"field", "what"} for f in r["fields"])                # every field has values here
     assert [f["field"] for f in r["fields"]] == ["open", "high", "low", "close", "vwap", "volume", "raw_open",
                                                  "raw_high", "raw_low", "raw_close", "raw_volume", "dividend"]
     assert [k["kind"] for k in r["outcome_menu"]["kinds"]] == ["forward_return", "forward_relative_return",
@@ -138,6 +139,10 @@ def test_list_universe_says_what_the_store_is_and_what_is_allowed(cal, run):
                                                                "forward_group_return"]
     assert r["outcome_menu"]["horizon"] == {"min": 1, "max": 20, "unit": "bars"}
     assert r["limits"]["explore"] == {"max_cells": 400, "max_text_length": 40}
+    assert r["limits"]["session"] == {"tool_calls": 400, "trials": 300, "minutes": 90.0, "turns": 150,
+                                      "note": r["limits"]["session"]["note"]}
+    assert r["limits"]["study"]["comparisons_per_call"] == 500 and r["limits"]["signals_per_code"] == 10
+    assert r["limits"]["register_signal"]["max_sources"] == 20 and "uses up no tool call" in r["counting"]
     assert r["limits"]["chart"] == {"max_series": 6} and r["limits"]["test_signal"]["max_free_form_values"] == 20
     assert "sma(s, n)" in r["interface"]["ta"]["averages and lines"] and r["interface"]["imports_allowed"][0] == "numpy"
     # nothing real leaks: no real ticker from the instance's universe, no mapping
@@ -279,7 +284,9 @@ def test_planted_signals_are_rejected_logged_and_counted_only_if_the_code_ran(ca
     assert entry["rejection"]["check"] == check and entry["measurements"] is None
     assert Ledger(cal.ledger_dir).read_code(entry["code_sha256"]) == code          # rejected code is kept too
     after = Ledger(cal.ledger_dir).run_totals(run)
-    assert after["calls"] == totals["calls"] + 1 and after["trials"] == totals["trials"] + counted
+    # refused before anything ran, for how it was written: no tool call used up. Rejected after a run: one
+    assert after["calls"] == totals["calls"] + (check == "look_ahead")
+    assert entry.get("uses_call", True) is (check == "look_ahead") and after["trials"] == totals["trials"] + counted
     assert doc["run_totals"] == {"calls": after["calls"], "trials": after["trials"]}
 
 
@@ -340,8 +347,9 @@ def test_failed_calls_count_a_trial_and_malformed_calls_are_logged_with_none(cal
         assert entry["tool"] == name and entry["status"] == "rejected" and entry["trials"] == 0
         assert entry["code_ran"] is False and entry["rejection"]["check"] in ("input", "trial")
     end = ledger.run_totals(run)
-    # 1 failing signal + 2 explores (one fine, one too big), one trial each; the malformed calls count nothing
-    assert end["calls"] == start["calls"] + 3 + len(bad) and end["trials"] == start["trials"] + 3
+    # 1 failing signal + 2 explores (one fine, one too big), one trial each; the malformed calls count nothing, but
+    # the one that names no trial of the ledger uses up a call
+    assert end["calls"] == start["calls"] + 3 + 1 and end["trials"] == start["trials"] + 3
     with pytest.raises(ToolError):
         tools.call_tool(cal, run, "run_holdout", {})
     with pytest.raises(RunError):
@@ -806,7 +814,7 @@ def test_a_call_counts_a_trial_once_its_code_has_run_whatever_its_fate(tmp_path,
     set_config(inst, "research", bootstrap_samples=50)
     ledger = Ledger(inst.ledger_dir)
     rid = start_run(inst, open_storage(inst), "finder", "disguised")["id"]
-    expected = []                                             # (status, trials) of every call, in order
+    expected, free = [], []                                             # (status, trials) of every call, in order
 
     def check(doc, status, trials, kind=None):
         """The reply, the log line and the running totals all agree."""
@@ -818,7 +826,9 @@ def test_a_call_counts_a_trial_once_its_code_has_run_whatever_its_fate(tmp_path,
         assert (entry["status"], entry["trials"]) == (status, trials) and entry["id"] == doc["trial_id"]
         if status != "ok":
             assert entry["code_ran"] is (trials > 0)          # an unsuccessful call counts exactly when its code ran
-        assert doc["run_totals"] == {"calls": len(expected), "trials": sum(t for _s, t in expected)}
+        if status == "rejected" and trials == 0 and doc["rejection"]["check"] in ("input", "static"):
+            free.append(entry["id"])                          # refused for how it was written: no tool call used up
+        assert doc["run_totals"] == {"calls": len(expected) - len(free), "trials": sum(t for _s, t in expected)}
         return doc
 
     try:
@@ -887,14 +897,14 @@ def test_a_call_counts_a_trial_once_its_code_has_run_whatever_its_fate(tmp_path,
         # --- the totals and the trials behind a signal include every one of them ---
         passing = check(tools.test_signal(inst, rid, {"code": FINE, "outcome": OUTCOME}), "ok", 1)
         before = ledger.run_totals(rid)
-        assert before["trials"] == sum(t for _s, t in expected) and before["calls"] == len(expected)
+        assert before["trials"] == sum(t for _s, t in expected) and before["calls"] == len(expected) - len(free)
         assert before["by_status"]["error"] == sum(1 for st, _t in expected if st == "error")
         assert sum(t for st, t in expected if st != "ok") == before["trials"] - 1 >= 20
         registered = check(tools.register_signal(inst, rid, {"trial_id": passing["trial_id"], "title": "t", "predicts": "p",
                                                               "reason": "r"}), "ok", 0)
         behind = ledger.trials_behind_signal(registered["result"]["signal_id"])
-        assert behind["trials"] == before["trials"] and len(behind["trial_ids"]) == before["calls"]
-        assert registered["result"]["trials_behind"] == {"trial_ids": before["calls"], "trials": before["trials"]}
+        assert behind["trials"] == before["trials"] and len(behind["trial_ids"]) == len(expected)
+        assert registered["result"]["trials_behind"] == {"trial_ids": len(expected), "trials": before["trials"]}
 
         # --- a closed assignment: refused before anything runs ---
         check(tools.report_nothing_found(inst, rid, {"summary": "s", "reasons": "r", "tried": "t"}), "ok", 0)
@@ -929,7 +939,8 @@ def test_every_call_is_in_the_trial_log_and_every_write_is_a_commit(cal, run):
     assert {(e["status"], e["trials"]) for e in entries if e["status"] != "ok"} == {
         ("rejected", 0), ("rejected", 1), ("error", 1)}
     totals = ledger.run_totals(run)
-    assert totals["calls"] == len(entries) and totals["trials"] == sum(e["trials"] for e in entries)
+    used = sum(e.get("uses_call", True) for e in entries)
+    assert totals["calls"] == used < len(entries) and totals["trials"] == sum(e["trials"] for e in entries)
     assert totals["by_status"] == {s: sum(1 for e in entries if e["status"] == s) for s in ("ok", "rejected", "error")}
     assert totals["by_tool"]["explore"]["trials"] == sum(1 for e in entries if e["tool"] == "explore" and e["code_ran"])
 
@@ -937,7 +948,7 @@ def test_every_call_is_in_the_trial_log_and_every_write_is_a_commit(cal, run):
     before = commits(cal)
     doc = tools.search_ledger(cal, run)
     assert len(log(cal, run)) == len(entries) + 1 and commits(cal) == before + 1
-    assert doc["run_totals"] == {"calls": len(entries) + 1, "trials": totals["trials"]}
+    assert doc["run_totals"] == {"calls": used + 1, "trials": totals["trials"]}
     git = ["git", "-C", str(cal.ledger_dir)]
     assert subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout == ""
     authors = set(subprocess.run(git + ["log", "--format=%an <%ae> / %cn <%ce>"], capture_output=True, text=True).stdout.splitlines())
