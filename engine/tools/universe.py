@@ -280,7 +280,7 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
 
 
 def _intraday_universe(ctx: RunContext) -> dict:
-    """list_universe for a finder on five-minute bars (the only role on that track so far)."""
+    """Describe the same clock to both roles, with each role's own account or outcomes."""
     from ..intraday import BARS_NOTE
     market, limits = ctx.market, ctx.runner.config.limits
     blocks = ctx.record.get("blocks") or {}
@@ -288,12 +288,15 @@ def _intraday_universe(ctx: RunContext) -> dict:
     _days, bars_per_session = np.unique(sessions, return_counts=True)
     interface = dict(DATA_INTERFACE)
     interface.update(INTRADAY_INTERFACE)
+    bars = {"interval": "5m", "what": BARS_NOTE,
+            "sessions": len(bars_per_session), "short_sessions": int((bars_per_session < 78).sum())}
+    if ctx.role == "developer":
+        return _intraday_developer(ctx, bars, interface)
     return {
         "store_kind": ctx.store_kind,
         "store_note": "Symbols identify funds and bar ends use calendar dates and New York time.",
         "track": "intraday",
-        "bars": {"interval": "5m", "what": BARS_NOTE,
-                 "sessions": len(bars_per_session), "short_sessions": int((bars_per_session < 78).sum())},
+        "bars": bars,
         "symbols": _symbols(ctx, tradeable_symbols(ctx)),
         "fields": [{"field": f, "what": FIELD_NOTES[f]} for f in FIELDS],
         "days": {"first": market.label(0), "last": market.label(len(market) - 1), "count": len(market),
@@ -338,3 +341,38 @@ def _intraday_universe(ctx: RunContext) -> dict:
                     "count 1 each; a call that fails or is rejected after its code has run counts 1; a call refused "
                     "before any code runs counts 0. Every call is logged.",
     }
+
+
+def _intraday_developer(ctx, bars, data):
+    from .intraday import MAX_DECISIONS
+    view = _developer_universe(ctx)
+    settings = ctx.intraday_settings
+    view.update(track="intraday", bars=bars, blocks=ctx.record["blocks"],
+                store_note="Symbols identify funds and bar ends use calendar dates and New York time.")
+    view["days"]["labels"] = "scheduled five-minute bar ends in New York time"
+    account = view["account"]
+    account.update(placement_bars=settings["placement_bars"], week="any five consecutive trading sessions",
+                   fills="Size at the decision bar end. Fill at the next open after placement_bars additional "
+                         "bars. Pending orders cannot be changed. Missing opens cancel orders. Late orders "
+                         "carry to the next session open unless FLAT, when they expire.")
+    costs = account["costs"]
+    for key in ("open_spread_bars", "open_spread_multiplier"):
+        costs[key] = ctx.simulator["costs"][key]
+    costs["timing"] = ("Per side, multiply the fund's half spread by open_spread_multiplier during the first "
+                       "open_spread_bars of a session, then add slippage and commissions. These are assumptions.")
+    account["idle_cash"] += " (credited once per session at the open using the previous completed session)"
+    interface = view["interface"]
+    interface.update(data=data, ta=ta_section("5m"), study=study_section("5m", menu=False))
+    interface["state"]["signal(signal_id)"] = "declared confirmed signal as a Series through the current bar"
+    interface["schedule"] = (
+        'Declare DECISIONS = "every" or a literal list of up to 78 bar ends. Use "open+N" (1..78), '
+        '"close-N" (0..77), "close" or "HH:MM" New York time. Absent times are skipped and collisions '
+        'give one call. Optional FLAT = True requires zero holdings at each close. Default False.')
+    interface["measured_from"] = interface["measured_from"].replace("first day on which", "first bar by which")
+    view["research"] = {**settings, "max_strategies_per_signal": ctx.settings["max_strategies_per_signal"],
+                        "signals_a_strategy_may_read": "only confirmed five-minute signals from search_ledger",
+                        "walk_forward": "Expanding training includes the gap in its length but excludes it from "
+                                        "fitting. Each test starts from cash. Returns are measured in sessions."}
+    view["limits"].update(max_decisions_per_backtest=MAX_DECISIONS, parallel_simulations=ctx.runner.config.parallel,
+                          decision_count="Full run, training per grid point, tests, neighbours and three stresses")
+    return view

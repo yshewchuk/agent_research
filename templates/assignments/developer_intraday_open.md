@@ -1,0 +1,1 @@
+Read the confirmed five-minute signal cards with `search_ledger`. Decide which opportunities deserve a closer look. Work out whether a person can trade any of them in this account with a durable advantage after costs. Follow promising leads and explain what changed your mind. Submit the strategies you can defend or use `decline` to record what you learned.

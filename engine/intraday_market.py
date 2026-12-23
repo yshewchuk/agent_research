@@ -187,15 +187,70 @@ def trial_market(first: date, last: date, seed: int, *, planted: bool, funds: in
     return tables, answers
 
 
-def build_intraday_market(out: str | Path, seed: int = 0, *, planted: bool, funds: int = 5) -> tuple[Instance, Path]:
+def _developer_signals(inst: Instance) -> dict:
+    """Register both controls through the ordinary finder tools, including the signal test.
+
+    As in the daily controls, activity really does predict volume. This lets the developer
+    trade the empty control without planting a return effect or inventing a confirmation.
+    """
+    from . import tools
+    from .ledger import Ledger
+    from .runs import end_run, start_run
+
+    run = start_run(inst, open_storage(inst), "finder", TRACK)["id"]
+
+    def call(name, **args):
+        reply = tools.call_tool(inst, run, name, args)
+        if reply["status"] != "ok":
+            raise ConfigError(f"could not prepare the synthetic signal with {name}: {reply}")
+        return reply
+
+    answers = {}
+    try:
+        for key, title, fund, kind, expression in (
+            ("planted", "Opening return", "FABLE-01", "forward_return",
+             'data.series("FABLE-01") / data.series("FABLE-01", "open").shift(5) - 1'),
+            ("empty", "Opening activity", "FABLE-02", "forward_volume",
+             'np.log(data.series("FABLE-02", "volume") / 100000)'),
+        ):
+            code = f'''def signal(data):
+    c = data.clock()
+    x = {expression}
+    early = x.where(c.bars_since_open == 6).groupby(c.session).ffill()
+    return early.where(c.bars_to_close == 7)
+'''
+            test = call("test_signal", code=code, outcome={"kind": kind, "symbol": fund, "window": "to_close"})
+            card = call("register_signal", trial_id=test["trial_id"], title=title,
+                        predicts=f"Higher {kind} for {fund} to the close",
+                        reason="The opening reading persists into the final part of the session.")
+            sid = card["result"]["signal_id"]
+            if Ledger(inst.ledger_dir).read_signal(sid)["confirmation"]["status"] != "confirmed":
+                raise ConfigError(f"synthetic control {sid} did not confirm")
+            answers[key] = sid
+    finally:
+        end_run(inst, run)
+    return answers
+
+
+def build_intraday_market(out: str | Path, seed: int = 0, *, planted: bool, funds: int = 5,
+                          developer: bool = False) -> tuple[Instance, Path]:
     """Build both finder blocks, returning the new instance and its private answers file."""
     if seed < 0 or funds < 3:
         raise ConfigError("the market needs a non-negative seed and at least three funds")
     inst = Instance(init_instance(out, "calibration"))
     dates = blocks(inst)
-    tables, answers = trial_market(dates["discovery_start"], dates["signal_test_end"], seed,
-                                   planted=planted, funds=funds)
+    if developer:
+        universe = {f"FABLE-{i:02d}": Fund(beta=0.0) for i in range(1, funds + 1)}
+        universe["FABLE-01"] = Fund(planted=2.5)
+        tables = make_market(universe, dates["discovery_start"], dates["signal_test_end"], seed)
+        answers = {"store": TRACK, "role": "developer"}
+    else:
+        tables, answers = trial_market(dates["discovery_start"], dates["signal_test_end"], seed,
+                                       planted=planted, funds=funds)
     write_market(inst, *tables)
+    if developer:
+        del tables
+        answers.update(_developer_signals(inst))
     path = inst.secrets_dir / "intraday_answers.yaml"
     with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
         yaml.safe_dump(answers, f, sort_keys=False)

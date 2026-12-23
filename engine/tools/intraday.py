@@ -1,0 +1,190 @@
+"""Five-minute backtests. The daily tools own admission, trials and submission."""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+
+import numpy as np
+
+from ..gates.edge import Edge, block_length
+from ..sim.accounting import RuleBreach, simulate
+from ..sim.constraints import require_flat
+from ..sim.decisions import close_source
+from ..sim.declared import undeclared_numbers
+from ..sim.stats import BARS_PER_YEAR, stats
+from ..sim.time_of_day import buy_hold, session_returns, time_of_day
+from ..sim.walkforward import nearby_parameters, neighbours, session_windows, walk_forward_sessions
+from .common import Rejected, Reply
+from .strategies import (HEADLINE, MAX_GRID_POINTS, Prepared, _breach, _distinct_points, _factory, _funds_record,
+                         _funds_refused, account, execution)
+
+# A deterministic bound on exchanges with a locked-down child. The runner's
+# time limits still apply independently to unusually expensive decisions.
+MAX_DECISIONS = 1_000_000
+METRICS = (*HEADLINE, "sessions", "cost", "flat_breaches", "missed_orders", "max_orders_per_week")
+
+
+def _headline(report):
+    return {k: report[k] for k in METRICS if k in report}
+
+
+def _budget(market, p, windows, grid, points):
+    bars = p.schedule.resolve(market, p.start)
+    # Full, three stresses, each neighbour, disjoint tests, and the longest
+    # expanding training prefix per grid point.
+    full_runs = 4 + len(neighbours(p.declared))
+    fixed = full_runs * len(bars) + len(bars) - bars.searchsorted(windows[0][0])
+    per_point = bars.searchsorted(windows[-1][2])
+    # Reserve a fit for each point even if the declared run could supply one.
+    total = fixed + (points * per_point if grid else 0)
+    if total > MAX_DECISIONS:
+        fit = min(MAX_GRID_POINTS, (MAX_DECISIONS - fixed) // max(1, per_point))
+        advice = (f"at most {fit} grid points fit" if fit > 0 else "omit the grid" if fixed <= MAX_DECISIONS
+                  else "even without a grid, reduce decision times or the number of parameters")
+        # Tests are disjoint. Counting each run as full length gives a safe alternative.
+        slots = MAX_DECISIONS // ((full_runs + 1 + (points if grid else 0)) * p.measured["sessions"])
+        alternative = (f"With the requested parameters, up to {slots} times per session fit." if slots else
+                       "Reduce the number of parameters or grid points to fit even one time per session.")
+        raise Rejected("simulation_limit", f"this backtest budgets {total} scheduled decisions across all "
+                       f"simulations, above the limit of {MAX_DECISIONS}. With this schedule, {advice}. "
+                       + alternative)
+
+
+def _workload(market, run):
+    """A person acts on the decision, including when the resulting order never fills."""
+    orders = {f.decision_bar for f in [*run.fills, *run.unfilled] if f.decision_bar is not None}
+    days = np.unique(market.clock["session"][run.start:])
+    action = np.isin(days, market.clock["session"][sorted(orders)])
+    return {"days_per_five_sessions": float(5 * action.mean()),
+            "max_days_in_five_sessions": int(np.convolve(action, np.ones(5, dtype=int)).max()),
+            "decision_times_new_york": sorted({market.label(bar)[-5:] for bar in orders}),
+            "fill_times_new_york": sorted({fill.time.strftime("%H:%M") for fill in run.fills})}
+
+
+def _edge(returns, comparison):
+    block = block_length(comparison.holding_sessions, 10)
+    edge = Edge(returns - comparison.returns, block, BARS_PER_YEAR)
+    return {"annual_edge": edge.annual_mean, "annual_edge_volatility": edge.annual_volatility,
+            "t": edge.t, "sessions": len(returns), "block_sessions": block,
+            "longest_holding_sessions": comparison.holding_sessions}
+
+
+def _double(inputs):
+    costs = {name: replace(c, rate=2 * c.rate, per_order=2 * c.per_order, per_share=2 * c.per_share,
+                           open_rate=None if c.open_rate is None else 2 * c.open_rate)
+             for name, c in inputs.costs.items()}
+    return replace(inputs, costs=costs)
+
+
+def _stress(inputs, make_source, declared, options, parallel, full, comparison):
+    """No re-selection. Delays affect the actual account the next decision observes."""
+    def rerun(data, delay):
+        source = make_source(declared)
+        try:
+            run = simulate(data, source, start=full.start, **dict(options, placement_bars=delay))
+        except RuleBreach as exc:
+            return {"placement_bars": delay, "breach": _breach(inputs.market, exc)}
+        finally:
+            close_source(source)
+        return {"placement_bars": delay, **_headline(stats(run)),
+                "edge": _edge(session_returns(run), time_of_day(data, run))}
+
+    delay = options["placement_bars"]
+    cases = {"immediate": (inputs, 0), "two_bars_later": (inputs, delay + 2), "double_costs": (_double(inputs), delay)}
+    with ThreadPoolExecutor(max_workers=parallel) as pool:
+        futures = {name: pool.submit(rerun, *args) for name, args in cases.items()}
+        results = {name: future.result() for name, future in futures.items()}
+    returns = session_returns(full)
+    keep = np.ones(len(returns), dtype=bool)
+    keep[np.argsort(-returns, kind="stable")[:5]] = False
+    results["without_best_five"] = {
+        "removed": full.session_equity.index[~keep].strftime("%Y-%m-%d").tolist(),
+        "sessions": int(keep.sum()),
+        "total_return": float(np.prod(1 + returns[keep]) - 1) if keep.any() else None,
+        "annual_edge": float((returns - comparison.returns)[keep].mean() * BARS_PER_YEAR) if keep.any() else None,
+    }
+    return results
+
+
+def backtest(ctx, code: str, p: Prepared, grid) -> Reply:
+    inputs, local = account(ctx)
+    m, settings = inputs.market, ctx.intraday_settings
+    train, test, gap = (settings[f"walk_forward_{k}_sessions"] for k in ("train", "test", "gap"))
+    if train >= p.measured["sessions"]:
+        raise Rejected("walk_forward", f"from {m.label(p.start)} only {p.measured['sessions']} sessions remain. "
+                       f"Walk-forward needs more than {train} sessions for training and a test.")
+    windows = session_windows(m, p.start, train, test, gap)
+    points = _distinct_points(p.declared, grid)
+    _budget(m, p, windows, grid, points)
+    parallel = ctx.runner.config.parallel
+    make_source, declared = _factory(ctx, code, inputs, p.signals, p.funds)
+    timing = execution(ctx, p.schedule)
+    options = dict(starting_cash=local["starting_cash"], max_orders_per_week=local["max_orders_per_week"],
+                   schedule=p.schedule, placement_bars=timing["placement_bars"])
+    ctx.cache["trials_once_run"] = points
+    record = {**timing, "declared": declared, "signals": p.ids, "stand_ins": p.stand_ins, "grid": grid,
+              "grid_points": points, "measured_from": p.measured}
+
+    where = "with the declared parameters"
+    try:
+        source = make_source(declared)
+        try:
+            full = require_flat(simulate(inputs, source, start=p.start, **options))
+        finally:
+            close_source(source)
+        where = "in walk-forward"
+        wf = walk_forward_sessions(inputs, make_source, declared, windows=windows, start=p.start, grid=grid, full=full,
+                                   parallel=parallel, **options)
+    except RuleBreach as exc:
+        _funds_refused(p.funds, record)
+        raise Rejected("constraints", f"rule broken {where} at {m.label(exc.bar)}: {exc.rule}: {exc.detail[:300]}",
+                       record=dict(record, breach=_breach(m, exc))) from None
+
+    near = nearby_parameters(inputs, make_source, declared, parallel=parallel, start=p.start, **options)
+    _funds_refused(p.funds, record)
+    comparison = time_of_day(inputs, full)
+    stress = _stress(inputs, make_source, declared, options, parallel, full, comparison)
+    _funds_refused(p.funds, record)
+    try:
+        buy = buy_hold(inputs, local["benchmark_fund"], p.start, starting_cash=local["starting_cash"],
+                       placement_bars=timing["placement_bars"], max_orders_per_week=local["max_orders_per_week"])
+        held = _headline(stats(buy))
+    except RuleBreach as exc:
+        held = {"breach": _breach(m, exc)}
+
+    blocks = []
+    for b in wf.blocks:
+        blocks.append({"test_first_day": m.session_label(b.start), "test_last_day": m.session_label(b.stop - 1),
+                       "train_last_day": m.session_label(b.train_stop - 1), "params": b.params,
+                       "train_sharpe": b.train_sharpe, "test": _headline(stats(b.run)),
+                       "edge": _edge(session_returns(b.run), time_of_day(inputs, b.run))})
+    nearby = []
+    for row in near.rows:
+        item = {"parameter": row["parameter"], "value": row["value"], "stats": None}
+        if "breach" in row:
+            breach = row["breach"]
+            item["breach"] = {"day": m.label(breach["bar"]), "rule": breach["rule"], "detail": breach["detail"][:300]}
+        else:
+            item["stats"] = _headline(row["stats"])
+        nearby.append(item)
+    simulations = 4 + wf.simulations + near.simulations
+    undeclared = [{"line": n.line, "value": n.value} for n in undeclared_numbers(code)]
+    result = {
+        **timing, "bars": len(m), "sessions": len(np.unique(m.clock["session"])),
+        "first_day": m.label(0), "last_day": m.label(len(m) - 1), "measured_from": p.measured,
+        "parameters": declared, "signals": p.ids, "stand_ins": p.stand_ins, "benchmark_fund": local["benchmark_fund"],
+        "starting_cash": local["starting_cash"], "full_period": stats(full), "manual_orders": _workload(m, full),
+        "benchmarks": {"buy_and_hold": held, "time_of_day": comparison.stats},
+        "walk_forward": {"train_sessions": train, "test_sessions": test, "gap_sessions": gap, "grid": grid,
+                         "blocks": blocks, "chained": wf.stats},
+        "nearby_parameters": nearby, "stress": stress, "undeclared_numbers": undeclared,
+        "simulations": simulations, "grid_points": points, "grid_points_tried": wf.grid_points_tried,
+        "trials_counted": points,
+        "outlook": {"edge": _edge(session_returns(full), comparison),
+                    "benchmark": "time_of_day",
+                    "note": "Net session returns less a cost-free mix at average weights by time of day, "
+                            "including cash and overnight gaps. Five-minute evaluation thresholds are uncalibrated."},
+    }
+    record.update(simulations=simulations, grid_points_tried=wf.grid_points_tried, undeclared_numbers=len(undeclared),
+                  backtest=result, funds=_funds_record(p.funds))
+    return Reply(result=result, trials=points, record=record)

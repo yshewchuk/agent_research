@@ -2,8 +2,9 @@
 
 **Proposal for the owner.** The download, monthly files and quality report are built
 (slice 1), and so are the finder's tools on five-minute bars (slice 2, see "Built in
-slice 2" below). Slice 2b adds finder agents and trials. Strategies, backtests and
-evaluation on five-minute bars are still a proposal. The daily tools, simulator, gates
+slice 2" below). Slice 2b adds finder agents and trials. The simulator and
+[developer tools](intraday-simulator.md#developer-tools) are built in slices 3a and 3b.
+Evaluation on five-minute bars is still a proposal. The daily tools, simulator, gates
 and role instructions work as before.
 
 ## Built in slice 2: finder tools
@@ -18,7 +19,7 @@ boundary may be used, positions may be held overnight, and the blocks are 2017-2
   blocks are `intraday.discovery_start`, `signal_test_start` and `strategy_test_start` in
   `config/data.yaml`, each optional. The finder's cap is a date, the day before
   `signal_test_start`; the bars are cut physically at both ends of the discovery block.
-  Developer and evaluator runs are refused on this track until slice 3.
+  Slice 3b adds developers through the end of the signal test. Evaluation stays closed.
 - **The grid** is every scheduled regular slot of every XNYS session in the run's span;
   a missing bar is NaN. Keys are bar ends in New York wall-clock minutes, and the schedule
   travels with the job (no calendar package in the child). The daily view is unchanged;

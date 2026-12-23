@@ -11,7 +11,7 @@ Nothing here is reachable by an agent except the tool server's replies.
 """
 from __future__ import annotations
 
-from ..intraday import TRACK
+from ..intraday import EVALUATOR_REFUSAL, TRACK
 from ..tools import ROLE_TOOLS
 from ..workingcopy import STORE_ROOTS
 
@@ -29,9 +29,9 @@ class AgentError(Exception):
 def text_prefix(role: str, store: str) -> str:
     """Select a role's texts before either command creates a run or a trial copy."""
     if store == TRACK:
-        if role != "finder":
-            raise AgentError("The five-minute track supports finder runs only. Backtests and evaluation come later.")
-        return "finder_intraday"
+        if role == "evaluator":
+            raise AgentError(EVALUATOR_REFUSAL)
+        return f"{role}_intraday"
     return role
 
 

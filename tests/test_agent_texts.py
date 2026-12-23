@@ -19,8 +19,9 @@ TEXTS = sorted((TEMPLATES / "roles").glob("*.md")) + sorted((TEMPLATES / "assign
 
 
 def test_the_texts_exist():
-    assert [f.name for f in TEXTS] == ["developer.md", "evaluator.md", "finder.md", "finder_intraday.md",
-                                       "developer_one.md", "developer_open.md",
+    assert [f.name for f in TEXTS] == ["developer.md", "developer_intraday.md", "evaluator.md",
+                                       "finder.md", "finder_intraday.md",
+                                       "developer_intraday_open.md", "developer_one.md", "developer_open.md",
                                        "evaluator_one.md", "evaluator_open.md", "finder_intraday_method_a.md",
                                        "finder_intraday_method_b.md", "finder_intraday_method_c.md",
                                        "finder_intraday_open.md", "finder_method_a.md",
@@ -31,7 +32,9 @@ def test_the_texts_exist():
 def test_role_and_assignment_texts_give_nothing_away(file):
     text = file.read_text()
     assert GIVEAWAYS.search(text) is None, GIVEAWAYS.search(text)
-    # the two names a strategy declares are the only capitals allowed
+    # The names a strategy declares are the only capitals allowed.
+    if file.name == "developer_intraday.md":
+        text = text.replace("DECISIONS", "").replace("FLAT", "")
     assert not re.search(r"\b(?!PARAMS\b|SIGNALS\b)[A-Z]{4,}\b", text), "no capital-letter commands"
     assert "http" not in text and not re.search(r"(^|\s)/\w", text), "no links and no file paths"
 
@@ -98,7 +101,7 @@ def test_init_gives_an_instance_its_texts_and_agent_settings(tmp_path):
     inst = Instance(init_instance(tmp_path / "cal", "calibration"))
     assert (inst.path / "roles" / "finder.md").read_text() == (TEMPLATES / "roles" / "finder.md").read_text()
     assert sorted(f.name for f in (inst.path / "assignments").iterdir()) == [
-        "developer_one.md", "developer_open.md", "evaluator_one.md", "evaluator_open.md",
+        "developer_intraday_open.md", "developer_one.md", "developer_open.md", "evaluator_one.md", "evaluator_open.md",
         "finder_intraday_method_a.md", "finder_intraday_method_b.md", "finder_intraday_method_c.md",
         "finder_intraday_open.md", "finder_method_a.md", "finder_method_b.md", "finder_method_c.md", "finder_open.md"]
     assert (inst.path / "roles" / "evaluator.md").read_text() == (TEMPLATES / "roles" / "evaluator.md").read_text()

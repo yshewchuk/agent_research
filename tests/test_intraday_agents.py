@@ -46,14 +46,13 @@ def test_daily_tools_are_unchanged_and_the_long_search_is_shared():
     assert long_search("finder_intraday.md") == long_search("finder.md")
 
 
-@pytest.mark.parametrize("role", ["developer", "evaluator"])
 @pytest.mark.parametrize("command", ["run", "trial"])
-def test_finder_only_before_model_or_copy(research_instance, tmp_path, capsys, command, role):
+def test_evaluator_refused_before_model_or_copy(research_instance, tmp_path, capsys, command):
     out = tmp_path / "out"
     options = ["--assignment", "unused.md"] if command == "run" else ["--out", str(out)]
     assert main(["agent", command, "--instance", str(research_instance.path), "--store", "intraday",
-                 "--role", role, *options]) == 2
-    assert "finder runs only" in capsys.readouterr().err
+                 "--role", "evaluator", *options]) == 2
+    assert "not been calibrated" in capsys.readouterr().err
     assert not out.exists() and not Ledger(research_instance.ledger_dir).runs()
 
 
