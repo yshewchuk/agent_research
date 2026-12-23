@@ -155,10 +155,14 @@ def steady_figures(s, b, plain, settings=SETTINGS, rows=50) -> dict:
     return {name: np.concatenate([f[name] for f in found]) for name in found[0]}
 
 
-def decline_figures(s, b, market, settings=SETTINGS) -> dict:
+def found_declines(returns, days: slice, settings=SETTINGS) -> np.ndarray:
+    """The declines of stocks in the measured returns of `days`, found on all of the history up to its end."""
     limits = settings["falling_markets"]
-    days = declines.decline_days(market, limits["min_fall"], limits["rise_to_end"])
-    return declines.measure(s, b, np.full_like(s, CASH), days, limits["min_block_bars"])
+    return declines.declines_from(returns[STOCKS][:, 1:days.stop], days.start, limits["min_fall"], limits["rise_to_end"])
+
+
+def decline_figures(s, b, returns, days: slice, settings=SETTINGS) -> dict:
+    return declines.measure(s, b, np.full_like(s, CASH), found_declines(returns, days, settings), settings["falling_markets"]["min_block_bars"])
 
 
 def verdicts(weights, returns, days: slice, test: bool, wanted=CLAIMS) -> tuple[dict, dict]:
@@ -178,7 +182,7 @@ def verdicts(weights, returns, days: slice, test: bool, wanted=CLAIMS) -> tuple[
         passed[STEADY] = np.logical_and.reduce(list(steady.passes(found, bar, SETTINGS["steady_growth"]).values()))
     if FALLING in wanted:
         limits = SETTINGS["falling_markets"]
-        found = decline_figures(s, b, returns[STOCKS][:, days][:, 1:])
+        found = decline_figures(s, b, returns, days)
         t[FALLING] = np.minimum(found["above_cash_t"], found["beyond_mix_t"])
         passed[FALLING] = np.logical_and.reduce(list(declines.passes(
             found, bar, limits["min_declines_in_test" if test else "min_declines"], limits).values()))
@@ -267,7 +271,7 @@ def table(args) -> None:
         for test, days in enumerate(periods(args)):
             done.append(verdicts(w, r, days, bool(test), (STEADY, FALLING))[0])
             limits = SETTINGS["falling_markets"]
-            count = declines.decline_days(r[STOCKS][:, days][:, 1:], limits["min_fall"], limits["rise_to_end"]).max(axis=1)
+            count = found_declines(r, days).max(axis=1)
             few.append(np.mean(count < limits["min_declines_in_test" if test else "min_declines"]))
         s, *_ = mixes(w, r, periods(args)[0])
         level = steady.steadiness(steady.monthly(s, np.full_like(s, CASH))).mean()
@@ -314,10 +318,10 @@ def t_quantile(p: float, freedom: int) -> float:
     return math.sqrt(freedom) * math.tan(np.interp(p, total / total[-1], angle))
 
 
-def by_decline(s, b, market, test: int) -> np.ndarray:
+def by_decline(s, b, returns, period: slice, test: int) -> np.ndarray:
     """A rule not used for falling markets: the t-statistics over the declines, one value for each, and not over days."""
     limits, out = SETTINGS["falling_markets"], np.zeros(len(s), bool)
-    days = declines.decline_days(market, limits["min_fall"], limits["rise_to_end"])
+    days = found_declines(returns, period)
     found = declines.measure(s, b, np.full_like(s, CASH), days, 63)
     rest = declines.passes(found, -99.0, limits["min_declines_in_test" if test else "min_declines"], limits)
     for k in np.flatnonzero(np.logical_and.reduce(list(rest.values()))):
@@ -348,11 +352,11 @@ def settings(args) -> None:
                     s, b, plain = parts[test]
                     if change is None:
                         rules = {"": first_plan(s, b, plain, BARS[test]) if claim == STEADY else
-                                 by_decline(s, b, r[STOCKS][:, days][:, 1:], test)}
+                                 by_decline(s, b, r, days, test)}
                     elif claim == STEADY:
                         rules = steady.passes(steady_figures(s, b, plain, used), BARS[test], used[STEADY])
                     else:
-                        rules = declines.passes(decline_figures(s, b, r[STOCKS][:, days][:, 1:], used), BARS[test],
+                        rules = declines.passes(decline_figures(s, b, r, days, used), BARS[test],
                                                 used[FALLING]["min_declines_in_test" if test else "min_declines"], used[FALLING])
                     done.append(np.logical_and.reduce(list(rules.values())))
                 print(f"    {claim:16s} {label:24s} {done[0].mean():6.1%} {done[1].mean():6.1%} {(done[0] & done[1]).mean():6.1%}", flush=True)
@@ -370,12 +374,13 @@ def carry(args) -> None:
         for days in (first, later):
             s, b, plain = mixes(w, r, days)
             figures.append(steady_figures(s, b, plain)["over_mix"] if claim == STEADY else
-                           decline_figures(s, b, r[STOCKS][:, days][:, 1:])["beyond_mix"] / s.shape[1])
+                           decline_figures(s, b, r, days)["beyond_mix"] / s.shape[1])
         s, b, plain = mixes(w, r, first)
+        there = found_declines(r, first)
         for k in np.flatnonzero(passed)[:40]:
             cash = np.full(s.shape[1], CASH)
             found = (steady.compare(s[k], b[k], plain[k], cash, 10, SETTINGS) if claim == STEADY else
-                     declines.compare(s[k], b[k], cash, r[STOCKS][k, first][1:], 10, SETTINGS))
+                     declines.compare(s[k], b[k], cash, r[STOCKS][k, first][1:], 10, SETTINGS, there[k]))
             shares.append(found._share_passing((args.test_years * YEAR) // (steady.MONTH if claim == STEADY else 1), BARS[1], 200))
         if not shares:
             print(f"{name:42s} none passed development", flush=True)
@@ -420,6 +425,7 @@ def carried(args) -> None:
         for claim in ((STEADY,) if name.startswith("steady:") else (FALLING,) if name.startswith("falls:") else (STEADY, FALLING)):
             passed = np.flatnonzero(verdicts(w, r, first, False, (claim,))[0][claim])[:60]
             s, b, plain = mixes(w, r, first)
+            there = found_declines(r, first)
             clear, own, cash = [], [], np.full(s.shape[1], CASH)
             for k in passed:
                 rows = []
@@ -428,7 +434,7 @@ def carried(args) -> None:
                         used = resolve_settings({STEADY: {"samples": 300, "carried_share": part}, FALLING: {
                             "carried_share": part, "min_edge_share": least}})
                         found = (steady.compare(s[k], b[k], plain[k], cash, 10, used) if claim == STEADY else
-                                 declines.compare(s[k], b[k], cash, r[STOCKS][k, first][1:], 10, used))
+                                 declines.compare(s[k], b[k], cash, r[STOCKS][k, first][1:], 10, used, there[k]))
                         rows.append(rows[len(rows) - 3] if claim == STEADY and least == 0.0 else found._share_passing(
                             (args.test_years * YEAR) // (steady.MONTH if claim == STEADY else 1), BARS[1], 200))
                 clear.append(rows)
@@ -498,8 +504,8 @@ def evaluated(subject: Subject, inputs: Inputs, cap: int, changed=None) -> Evalu
                     settings={**(changed or {}), "steady_growth": {**FUNDS["steady_growth"], **(changed or {}).get("steady_growth", {})}})
 
 
-def stopped_at(kind: str, seed: int) -> str:
-    done = evaluated(*simulated(kind, seed))
+def stopped_at(kind: str, years: int, test_years: int, seed: int) -> str:
+    done = evaluated(*simulated(kind, seed, years, test_years))
     return "-" if done.failure is None else f"{done.failure['gate']}: {done.verdict}"
 
 
@@ -507,7 +513,7 @@ def full(args) -> None:
     for kind in KINDS:
         if args.only in kind:
             with ProcessPoolExecutor(args.workers) as pool:
-                done = list(pool.map(partial(stopped_at, kind), range(args.seed, args.seed + args.markets)))
+                done = list(pool.map(partial(stopped_at, kind, args.years, args.test_years), range(args.seed, args.seed + args.markets)))
             stopped = {gate: done.count(gate) for gate in sorted(set(done) - {"-"})}
             print(f"{kind:14s} passed {done.count('-')} of {len(done)}; stopped at {stopped}", flush=True)
 

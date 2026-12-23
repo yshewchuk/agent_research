@@ -62,7 +62,7 @@ def in_store(settings: Mapping, names: Mapping[str, str]) -> dict:
     A fund the store does not hold is left out. A plain mix that needs one is left empty, so that a
     claim compared with it is refused and never judged against part of a mix."""
     steady, risk = settings["steady_growth"], settings["maximum_risk"]
-    plain = steady["plain_mix"]
+    plain = {k: v for k, v in steady["plain_mix"].items() if v > 0}
     return {**settings,
             "steady_growth": {**steady, "plain_mix": {names[k]: v for k, v in plain.items()} if set(plain) <= set(names) else {}},
             "maximum_risk": {**risk, "kind_of_fund": {names[k]: v for k, v in risk["kind_of_fund"].items() if k in names}}}

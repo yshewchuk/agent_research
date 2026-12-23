@@ -52,6 +52,23 @@ def decline_days(market: np.ndarray, min_fall: float, rise_to_end: float) -> np.
     return out
 
 
+def declines_from(market: np.ndarray, start: int, min_fall: float, rise_to_end: float) -> np.ndarray:
+    """decline_days for the days from `start` on, found on the whole history, so that a decline is the same one wherever a
+    strategy's measurement starts. One already under way at `start` counts from there if what is left of it is
+    itself a fall of at least `min_fall`; otherwise its days belong to no decline."""
+    whole = decline_days(market, min_fall, rise_to_end)
+    out = whole[:, start:].copy()
+    if start == 0 or not out.shape[1]:
+        return out
+    first = out[:, 0].copy()
+    going = (first > 0) & (whole[:, start - 1] == first)
+    left = np.prod(np.where(out == first[:, None], 1 + market[:, start:], 1.0), axis=1)
+    small = going & (left > 1 - min_fall)
+    out[small[:, None] & (out == first[:, None])] = 0
+    before = np.where(going & ~small, first - 1, np.where(small, first, whole[:, :start].max(axis=1)))
+    return np.where(out > 0, out - before[:, None], 0).astype(np.int16)
+
+
 def measure(strategy, mix, cash, declines, block: int) -> dict[str, np.ndarray]:
     """Every figure for each row of paired daily returns. Gains are log growth above cash, edges log growth
     above the fixed mix, over the days of the declines unless named otherwise."""

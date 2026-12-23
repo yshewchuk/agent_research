@@ -49,9 +49,9 @@ def steadiness(months: np.ndarray) -> np.ndarray:
 
 
 def matched(plain: np.ndarray, strategy: np.ndarray, cash: np.ndarray) -> np.ndarray:
-    """The plain mix's daily returns brought to the strategy's volatility, up or down, against cash."""
-    spread = plain.std(axis=-1, keepdims=True)
-    size = np.divide(strategy.std(axis=-1, keepdims=True), spread, out=np.zeros_like(spread), where=spread > 0)
+    """The plain mix's daily returns brought to the strategy's volatility above cash, up or down, against cash."""
+    spread = (plain - cash).std(axis=-1, keepdims=True)
+    size = np.divide((strategy - cash).std(axis=-1, keepdims=True), spread, out=np.zeros_like(spread), where=spread > 0)
     return size * plain + (1 - size) * cash
 
 

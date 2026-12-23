@@ -50,7 +50,7 @@ class Judge:
 
     def _plain(self, run: Simulation, inputs: Inputs) -> np.ndarray:
         """The plain mix's daily returns on the run's bars, at the same costs."""
-        weights = self.settings["steady_growth"]["plain_mix"]
+        weights = {fund: w for fund, w in self.settings["steady_growth"]["plain_mix"].items() if w > 0}
         if not weights or not set(weights) <= set(inputs.tradeable):
             raise CannotJudge("the plain mix of stocks and bonds (steady_growth.plain_mix) needs funds that are not "
                               "tradeable in this store")
@@ -64,13 +64,14 @@ class Judge:
     def _market(self, run: Simulation, inputs: Inputs) -> tuple[np.ndarray, np.ndarray]:
         """The benchmark fund's daily returns on the run's bars, and the decline each day belongs to."""
         def make():
-            close = inputs.market.column(self.benchmark_fund, "close")[run.start:run.start + len(run.equity)]
+            close = inputs.market.column(self.benchmark_fund, "close")[:run.start + len(run.equity)]
             have = np.isfinite(close) & (close > 0)
             last = np.maximum.accumulate(np.where(have, np.arange(len(close)), -1))
             price = np.where(last >= 0, close[np.maximum(last, 0)], np.nan)
             returns = np.nan_to_num(price[1:] / price[:-1] - 1)
             limits = self.settings["falling_markets"]
-            return returns, declines.decline_days(returns[None], limits["min_fall"], limits["rise_to_end"])[0]
+            return returns[run.start:], declines.declines_from(returns[None], run.start, limits["min_fall"],
+                                                               limits["rise_to_end"])[0]
         return self._once("market", inputs, run.start, make)
 
     def measure(self, run: Simulation, mix: Simulation, inputs: Inputs, block: int, claim: str | None = None):

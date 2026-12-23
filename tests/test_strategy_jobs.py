@@ -73,6 +73,14 @@ def test_holding_little_changes_neither_the_share_nor_the_steadiness():
     assert abs(small["plain_worst_stretch"]) == pytest.approx(0.1 * abs(full["plain_worst_stretch"]), rel=0.1)
 
 
+def test_the_plain_mix_is_matched_to_the_volatility_above_a_cash_rate_that_moves():
+    rng = np.random.default_rng(0)
+    cash = 0.0001 + 0.0002 * np.sin(np.arange(2520) / 400)
+    plain, strategy = rng.normal(0.0004, 0.006, 2520), cash + rng.normal(0.0002, 0.0002, 2520)
+    there = steady.matched(plain, strategy, cash)
+    assert (there - cash).std() == pytest.approx((strategy - cash).std())
+
+
 def test_steady_growth_has_to_be_steadier_than_both_mixes_and_clearly_so():
     good, rough = even(3, gain=0.10), even(4, gain=0.05, spread=0.12)
     assert not failed(steady_of(good, rough, rough).rules(2.0))
@@ -129,6 +137,18 @@ def test_declines_are_found_row_by_row_as_alone():
     for (a, b), row in [((a, b), k) for k in range(20) for a, b in spans(together[k:k + 1])]:
         assert np.prod(1 + market[row, a:b]) <= 0.9 + 1e-12                       # from the high to the low
         assert np.cumprod(1 + market[row, a:b]).argmin() == b - a - 1
+
+
+@pytest.mark.parametrize("prices, start, found", [
+    ((100, 80, 70, 100), 10, [(0, 10)]),                           # 12.5% of the fall from 100 is left: it counts from there
+    ((100, 80, 75, 100, 85, 110), 10, [(20, 30)]),                 # 6% is left: no decline of this period, and the next is the first
+    ((100, 80, 100, 85, 110), 10, [(10, 20)]),                     # the low was the last close before the start
+    ((100, 80, 90, 78, 110), 20, [(0, 10)]),                       # a rise of 12.5% on the way: still the fall from 100
+    ((100, 95, 88, 110), 10, []),                                  # 12% from the high at 100, and only 7% of it here
+    ((100, 80, 110, 90, 120), 0, [(0, 10), (20, 30)]),
+])
+def test_declines_do_not_depend_on_where_a_measurement_starts(prices, start, found):
+    assert spans(declines.declines_from(path(*prices), start, 0.10, 0.20)) == found
 
 
 def falling_of(strategy, mix, market, cash=0.0, settings=SETTINGS):
@@ -255,6 +275,9 @@ def test_funds_in_the_settings_take_the_stores_names():
     assert there["maximum_risk"]["kind_of_fund"] == {"QRS": "us_stocks", "TUV": "long_treasuries"}
     assert in_store(SETTINGS, {"SPY": "QRS"})["steady_growth"]["plain_mix"] == {}      # never part of a mix
     assert SETTINGS["steady_growth"]["plain_mix"] == {"SPY": 0.6, "TLT": 0.4}
+    # a fund that is given no weight need not be there
+    alone = resolve_settings({"steady_growth": {"plain_mix": {"SPY": 1.0, "TLT": 0.0}}})
+    assert in_store(alone, {"SPY": "QRS"})["steady_growth"]["plain_mix"] == {"QRS": 1.0}
 
 
 def test_an_older_instance_works_with_the_defaults_and_the_upgrade_adds_them(research_instance):

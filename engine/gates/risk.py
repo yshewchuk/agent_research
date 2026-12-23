@@ -55,6 +55,7 @@ def maximum_risk(run: Simulation, inputs: Inputs, settings: Mapping) -> dict:
     if highest > 0 and len(returns):
         above = np.log1p(np.maximum(returns, -0.999)) - np.log1p(run.cash_returns.to_numpy(float)[1:])
         per = float(np.expm1(above.mean() * settings["bars_per_year"]) / highest)
+        per = per if np.isfinite(per) else None
     return {"highest": highest, "highest_bar": int(run.start + total.argmax()), "usual": float(np.median(total)),
             "average": float(total.mean()), "return_per_highest": per, "funds": funds}
 

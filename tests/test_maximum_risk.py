@@ -56,6 +56,8 @@ def test_every_holding_has_its_terrible_day_at_once():
     assert later["highest"] == pytest.approx(0.5 * 0.40, abs=1e-4) and later["funds"]["AAA"]["worst_in_data"] == pytest.approx(0.4)
     before = maximum_risk(run(cut_inputs(inputs, 6), '{"AAA": 0.5}'), cut_inputs(inputs, 6), SETTINGS)
     assert before["highest"] == pytest.approx(0.5 * 0.20, abs=1e-4)
+    broken = dataclasses.replace(inputs, cash_returns=np.full(n, -1.0))                  # a wrong cash rate gives no ratio
+    assert maximum_risk(run(broken, '{"AAA": 0.5}'), broken, SETTINGS)["return_per_highest"] is None
     idle = maximum_risk(run(inputs, "None"), inputs, SETTINGS)
     assert idle["highest"] == 0 and idle["return_per_highest"] is None and idle["funds"] == {}
 
