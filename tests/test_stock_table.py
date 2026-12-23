@@ -6,7 +6,10 @@ import pandas as pd
 import pytest
 
 from engine.curated import build_curated, load_index, read_dataset
-from engine.stock_table import DATASET, stock_id
+from engine import stock_table
+from engine.ingest import eodhd_stocks
+from engine.ingest.eodhd_stocks import stock_id
+from engine.stock_table import DATASET, Split, Stock
 from engine.storage import LocalStorage
 from engine.util import canonical_json, gzip_bytes
 
@@ -46,6 +49,74 @@ def test_old_instance_without_eodhd(lake):
     before = lake.get("curated/index.json")
     assert DATASET not in build_curated(lake, full=True)
     assert lake.get("curated/index.json") == before and table(lake).empty
+
+
+def test_second_source_with_as_traded_shares_writes_identical_parquet(lake, tmp_path):
+    put(lake, "eod/2022-01-06", {"Q_old": prices(("2021-12-31", 99, 100, 50, 200),
+                                              ("2022-01-03", 51, 52, 52, 205),
+                                              ("2022-01-05", 50, 49, 49, 210))})
+    put(lake, "splits/2022-01-06", {"Q_old": splits(("2022-01-03", "2/1"))})
+    put(lake, "sample/members-2022-01-06", {"2022": {"most_traded": [], "smaller": ["Q_old"]}})
+    build_curated(lake)
+
+    # A second source has numeric IDs and actual share counts, no adjusted prices.
+    # A revision seen after the close in question must have no effect.
+    def other_source(identifier):
+        yield Stock(identifier, np.array(["2021-12-31", "2022-01-03", "2022-01-05"], dtype="datetime64[D]"),
+                    open=np.array([99, 51, 50]), high=np.array([100, 52, 50]), low=np.array([99, 51, 49]),
+                    close=np.array([100, 52, 49]), volume=np.array([100, 205, 210]),
+                    splits=(Split(date(2022, 1, 3), 2, date(2021, 12, 30)),
+                            Split(date(2022, 1, 3), 3, date(2022, 1, 4))),
+                    membership={2022: "smaller"})
+
+    other = LocalStorage(tmp_path / "other")
+    index = {"files": []}
+    assert stock_table.build(other, index, "curated", False, source="other", inputs={"sample": "v1"},
+                             stocks=other_source(stock_id("Q_old"))) == 2
+    assert {entry["source"] for entry in index["files"]} == {"other"}
+    assert other.list("") == lake.list(f"curated/{DATASET}")
+    for key in other.list(""):
+        assert other.get(key) == lake.get(key)
+
+
+def test_reader_emits_split_observation_dates_and_uses_manifest_for_noop(lake, monkeypatch):
+    put(lake, "eod/2021-01-06_0002", {"Q": prices(("2021-01-04", 50, 50, 25, 200),
+                                                ("2021-01-05", 25, 25, 25, 220))})
+    put(lake, "splits/2021-01-06", {"Q": splits(("2021-01-05", "2/1"), ("2021-02-01", "3/1"))})
+    put(lake, "splits/2021-01-07", {"Q": splits(("2021-01-05", "2/1"), ("2021-02-01", "3/1"))})
+    put(lake, "splits/2021-01-08", {"Q": splits(("2021-01-05", "4/1"))})
+    files = {k: {"sha256": v} for k, v in eodhd_stocks.inputs(lake).items()}
+    lake.put(eodhd_stocks.MANIFEST, canonical_json({"files": files}))
+    history, = eodhd_stocks.read(lake, eodhd_stocks.inputs(lake))
+    assert history.volume.tolist() == [100, 220]  # the February split had not occurred at download
+    assert history.split_check[1] == 2
+    assert [(s.day, s.ratio, s.first_seen) for s in history.splits] == [
+        (date(2021, 1, 5), 2, date(2021, 1, 6)), (date(2021, 2, 1), 3, date(2021, 1, 6)),
+        (date(2021, 1, 5), 4, date(2021, 1, 8)), (date(2021, 2, 1), 1, date(2021, 1, 8))]
+    build_curated(lake)
+    assert table(lake).close_return[1] == 0
+    get = lake.get
+
+    def only_metadata(key):
+        assert key not in files
+        return get(key)
+
+    monkeypatch.setattr(lake, "get", only_metadata)
+    assert build_curated(lake)[DATASET] == 0
+
+
+def test_reader_pairs_by_download_day_and_uses_last_numbered_batch(lake):
+    # The last ISO date in a key is the download day. A and B have competing
+    # split files, but only A has one on the day its prices were fetched.
+    bar = ("2022-01-03", 20, 20, 10, 200)
+    put(lake, "eod/2022-01-06", {"A": prices(("2022-01-03", 20, 20, 10, 100)), "B": prices(bar)})
+    put(lake, "eod/2021-12-31_2022-01-06_0002", {"A": prices(bar)})
+    put(lake, "splits/2022-01-05", {"B": splits(("2022-01-04", "5/1"))})
+    put(lake, "splits/2022-01-06", {"A": splits(("2022-01-04", "3/1"), ("2022-01-05", "4/1"))})
+    put(lake, "splits/2022-01-06_0002", {"A": splits(("2022-01-04", "2/1"))})
+    put(lake, "splits/2022-01-07", {"B": splits(("2022-01-04", "10/1"))})
+    build_curated(lake)
+    assert table(lake).set_index("stock_id").volume.to_dict() == {stock_id("A"): 100, stock_id("B"): 200}
 
 
 def test_own_year_membership_last_bar_and_ticker_reuse(lake):
@@ -128,9 +199,11 @@ def test_later_split_and_restatement_leave_every_earlier_column_alone(lake):
     assert table(lake).iloc[-1].close_return == 0
 
 
-def test_late_split_and_price_correction_do_not_rewrite_observed_returns(lake):
+@pytest.mark.parametrize("explicit_empty", [True, False])
+def test_late_split_and_price_correction_do_not_rewrite_observed_returns(lake, explicit_empty):
     put(lake, "eod/2021-01-06", {"A": prices(("2021-01-04", 50, 50, 50, 100), ("2021-01-05", 25, 24, 24, 200))})
-    put(lake, "splits/2021-01-06", {"A": None})
+    if explicit_empty:
+        put(lake, "splits/2021-01-06", {"A": None})
     build_curated(lake)
     before = table(lake)
     put(lake, "splits/2021-01-08", {"A": splits(("2021-01-05", "2/1"))})

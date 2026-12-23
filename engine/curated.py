@@ -25,7 +25,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from . import stock_table
-from .ingest import yahoo
+from .ingest import eodhd_stocks, yahoo
 from .ingest.funds import MANIFEST_KEY as FUNDS_MANIFEST
 from .ingest.intraday import MANIFEST_KEY as INTRADAY_MANIFEST
 from .ingest.market_days import MANIFEST_KEY as MARKET_MANIFEST
@@ -361,7 +361,9 @@ def build_curated(storage: Storage, full: bool = False, root: str = CURATED_ROOT
     built = build_series(storage, index, root, full, events, current)
     if built is not None:
         report["series_daily"] = built
-    built = stock_table.build(storage, index, root, full)
+    inputs = eodhd_stocks.inputs(storage)
+    built = stock_table.build(storage, index, root, full, source=eodhd_stocks.SOURCE,
+                              inputs=inputs, stocks=eodhd_stocks.read(storage, inputs))
     if built is not None:
         report[stock_table.DATASET] = built
     save_index(storage, index, root)

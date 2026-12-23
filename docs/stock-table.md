@@ -2,6 +2,8 @@
 
 `research build-curated` builds `stocks_daily` when the lake contains EODHD end-of-day files. It needs no credential or download of its own. A lake without those files is unchanged. The table is for the engine alone. It stays out of run working copies, fund data and the series catalogue.
 
+The reader in `engine/ingest/eodhd_stocks.py` converts raw files into one `Stock` at a time. It supplies an ID, dated as-traded prices and shares, split events with observation dates, an optional independent check of each interval's split ratio, and membership by year. The builder in `engine/stock_table.py` computes the returns, session counts and warnings and writes the Parquet files. Another source can supply the same inputs directly. The handoff is in memory.
+
 ## What one row means
 
 There is one row for each observed stock and day, including dates outside its sample years and the last observations of failed companies. No row is added for a missing session. A last close says nothing about what holders received after delisting.
@@ -36,10 +38,12 @@ All three split warnings leave the close-to-close and overnight returns null. A 
 
 ## Snapshots and rebuilds
 
-Under `raw/eodhd/`, the build uses `sample/members-<date>.json.gz` by year and the per-code CSVs in `eod/` and `splits/`. It ignores the current symbol directory. With repeated snapshots, the last ISO date in a file key is taken as its snapshot day. Undated batches form one initial history. Keep dated versions to preserve what was observed. The first observation of a bar or year's membership wins. A null split list records no known events. Each new dated list for a code is a complete replacement from that close onward. A late report cannot revise a return or warning for an interval that already ended. Each volume uses the split list for its own price snapshot.
+Under `raw/eodhd/`, the reader uses `sample/members-<date>.json.gz` by year and the per-code CSVs in `eod/` and `splits/`. It ignores the current symbol directory. The last ISO date in a key is its UTC download day. Within a day, a later numbered batch for a code supersedes an earlier one. The reader reverses volume adjustments using only that day's split list and only events effective by the download day. With a missing or null list it retains the reported shares, which can still be adjusted.
+
+Across days, the first observation of each bar or year's membership wins. Each new split list is a complete replacement for its code. The reader records when each new ratio, correction or retraction was first seen. The builder uses the last version available by the closing observation of the interval containing the event. A late report cannot revise a return or warning for an interval that already ended.
 
 There is no publication time in the supplied CSVs. For the initial history the build assumes splits were known on their effective date. It cannot reconstruct a late publication predating the first snapshot, distinguish revisions within a snapshot, or preserve earlier knowledge if the only raw file is overwritten. Replacing a file in place rebuilds from that corrected history. The same raw files give the same results on a fresh build.
 
-The builder checks raw content hashes. When an input changes it rechecks stock histories across year boundaries and writes only years with changed records. It uses local temporary disk for compressed inputs, CSVs and yearly records. Each year's Parquet file is sorted by date then ID. Prices, shares and traded value are 64-bit, returns are 32-bit, and repeated labels use dictionary encoding. An engine reader can project only the fields it needs, read batches in year order and carry the final partial day into the next batch. No selector or agent interface is included.
+The reader uses the downloader's manifest hashes when present and verifies them when reading raw files. Otherwise it hashes the raw files directly. When an input changes the builder rechecks histories across year boundaries and writes only years with changed records. Local temporary disk holds CSVs and yearly records. Each year's Parquet file is sorted by date then ID. Prices, shares and traded value are 64-bit, returns are 32-bit, and repeated labels use dictionary encoding. An engine reader can project only the fields it needs, read batches in year order and carry the final partial day into the next batch. No selector or agent interface is included.
 
 Run `uv run python -m tests.study_stock_table` on Linux to reproduce the synthetic warning and performance measurements. The timing starts with local raw files already present. Peak process memory includes generating them, and the read measures a local scan immediately after writing.

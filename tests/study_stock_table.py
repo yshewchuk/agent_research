@@ -36,9 +36,11 @@ def make_sample(storage, count=5000):
     rng = np.random.default_rng(2718)
     days = [str(d) for d in sessions_between(date(2005, 1, 1), date(2024, 12, 31))]
     codes = [f"S{i:05}" for i in range(count)]
+    files = {}
 
     def put(name, obj):
-        storage.put(f"raw/eodhd/{name}.json.gz", gzip.compress(json.dumps(obj).encode(), compresslevel=1))
+        key = f"raw/eodhd/{name}.json.gz"
+        files[key] = {"sha256": storage.put(key, gzip.compress(json.dumps(obj).encode(), compresslevel=1))}
 
     members = {}
     for year in range(2005, 2025):
@@ -60,8 +62,9 @@ def make_sample(storage, count=5000):
             eod[code] = "Date,Open,High,Low,Close,Adjusted_close,Volume\n" + "".join(
                 f"{d},{o:.2f},{h:.2f},{l:.2f},{c:.2f},{a:.4f},{v}\n"
                 for d, o, h, l, c, a, v in zip(days, opening, high, low, close, adjusted, volume))
-        put(f"eod/{start}", eod)
-        put(f"splits/{start}", splits)
+        put(f"eod/2025-01-01_{start:04}", eod)
+        put(f"splits/2025-01-01_{start:04}", splits)
+    storage.put("raw/eodhd/manifest.json", json.dumps({"files": files}).encode())
 
 
 def measure(storage):
