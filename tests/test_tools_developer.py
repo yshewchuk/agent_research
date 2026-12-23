@@ -395,6 +395,32 @@ def test_the_claim_is_stated_before_submission_and_a_strategy_makes_only_one(ins
     end_run(inst, rid)
 
 
+def test_the_declared_risk_is_frozen_with_the_strategy(inst):
+    code, ledger = TREND.replace("0.8", "0.45"), Ledger(inst.ledger_dir)
+    form = {"title": "Trend, with a limit", "description": "steps aside below the mean", "rationale": "falls cluster"}
+    rid = new_run(inst)
+    for bad in (0, 1.2, "0.2", True):
+        refused = tools.run_research_backtest(inst, rid, {"code": code, "max_risk": bad})
+        assert refused["status"] == "rejected" and refused["trials"] == 0 and "max_risk" in json.dumps(refused["rejection"])
+    tested = tools.run_research_backtest(inst, rid, {"code": code, "max_risk": 0.5})
+    assert tested["result"]["max_risk"] == 0.5
+    # the backtest behind a submission declared the same
+    refused = tools.submit_strategy(inst, rid, dict(form, code=code))
+    assert refused["rejection"]["problems"] == [{"missing": "backtest"}] and "no max_risk" in refused["rejection"]["message"]
+    done = tools.submit_strategy(inst, rid, dict(form, code=code, max_risk=0.5))
+    assert done["status"] == "ok", done
+    spec = ledger.read_strategy(done["result"]["strategy_id"])
+    assert spec["max_risk"] == 0.5 and spec["checksum"] == code_checksum(code, spec["params"], spec["signals"])
+    # the same trades cannot be submitted again with another limit, or none, however the code is written
+    before = ledger.strategies()
+    for again, more in ((code, {"max_risk": 0.9}), (code + "# again\n", {}), (code + "# again\n", {"max_risk": 0.9})):
+        assert tools.run_research_backtest(inst, rid, {"code": again, **more})["status"] == "ok"
+        refused = tools.submit_strategy(inst, rid, dict(form, code=again, **more))
+        assert refused["rejection"]["check"] == "max_risk", refused
+    assert ledger.strategies() == before
+    end_run(inst, rid)
+
+
 def test_a_strategy_on_a_signal_records_the_trials_behind_it_and_is_listed(inst):
     rid = new_run(inst)
     assert tools.run_research_backtest(inst, rid, {"code": STRATEGY})["status"] == "ok"

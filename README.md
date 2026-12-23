@@ -70,7 +70,12 @@ uv run research install-hook             # optional: run the repository check be
 Run `uv run research ingest intraday` for all funds in the universe, then repeat
 `uv run research build-curated` and `uv run research check-data`. Use `--to YYYY-MM-DD`
 on the download to stop earlier than yesterday in New York. It resumes by fund and
-date range. Five-minute bars always come from Massive, even with Yahoo daily data.
+date range. Coverage at the recent end follows the bars received, not the dates
+requested: missing trailing days, an empty tail or a last session that stopped before
+the regular close are asked for again on the next run, each new answer getting its own
+raw file while the curated build deduplicates overlaps. An empty or short range settles
+once a later bar arrives or its requested end is more than 7 calendar days behind `--to`.
+Five-minute bars always come from Massive, even with Yahoo daily data.
 Keep running `ingest funds` for daily bars, splits and dividends.
 
 In `config/data.yaml`, `intraday.history_start` defaults to `"2017-01-01"` and
@@ -268,7 +273,7 @@ uv run research evaluate --strategy str-0001                # and the holdout, o
 uv run research calibrate-evaluator --store disguised --n 200
 ```
 
-The thresholds and `holdout_last_day` come from `config/evaluation.yaml`. Gate 4 is a screen at a fixed development t-statistic (`screen.min_t`, 2.0) that no trial count enters; the evidence check's floor is `evidence.threshold` (0.20); and strategies using a signal or any of its [near-copies](docs/evaluation.md#which-strategies-share-tests) share at most `holdout.max_tests_per_family` (3) holdout runs, after which a member's verdict is insufficient evidence (`no_tests_left`). Each of these takes the template's value when absent; an older file's `trials.alpha` is ignored, and its own `evidence.threshold` stays in force until the owner changes it. A strategy submitted with the claim `lower_risk`, clearly smaller losses for little or no lost return, is judged by the settings under `lower_risk` instead of the edge ([the rule and how often it passes](docs/evaluation.md#the-lower-risk-claim)). The holdout release is committed to the ledger before any holdout bar is loaded, and a strategy whose holdout was released cannot be evaluated again. Each evaluation is recorded as `evaluations/ev-NNNN.json` in the ledger with a text report under `reports/evaluations/`; `search_ledger` shows a developer only the verdicts and failure categories. [docs/evaluation.md](docs/evaluation.md) has the details.
+The thresholds and `holdout_last_day` come from `config/evaluation.yaml`. Gate 4 is a screen at a fixed development t-statistic (`screen.min_t`, 2.0) that no trial count enters; the evidence check's floor is `evidence.threshold` (0.20); and strategies using a signal or any of its [near-copies](docs/evaluation.md#which-strategies-share-tests) share at most `holdout.max_tests_per_family` (3) holdout runs, after which a member's verdict is insufficient evidence (`no_tests_left`). Each of these takes the template's value when absent; an older file's `trials.alpha` is ignored, and its own `evidence.threshold` stays in force until the owner changes it. A strategy submitted with the claim `lower_risk`, clearly smaller losses for little or no lost return, is judged by the settings under `lower_risk` instead of the edge ([the rule and how often it passes](docs/evaluation.md#the-lower-risk-claim)). Two more claims have their own sections: `steady_growth`, beating cash dependably ([rule](docs/evaluation.md#the-steady-growth-claim)), which needs the funds of `steady_growth.plain_mix`, and `falling_markets`, earning while the benchmark fund falls ([rule](docs/evaluation.md#the-falling-markets-claim)). Every report gives the [maximum risk](docs/evaluation.md#maximum-risk); give each of your funds a kind under `maximum_risk.kind_of_fund`, or a cautious figure is used for it. The holdout release is committed to the ledger before any holdout bar is loaded, and a strategy whose holdout was released cannot be evaluated again. Each evaluation is recorded as `evaluations/ev-NNNN.json` in the ledger with a text report under `reports/evaluations/`; `search_ledger` shows a developer only the verdicts and failure categories. [docs/evaluation.md](docs/evaluation.md) has the details.
 
 ## Running an agent
 

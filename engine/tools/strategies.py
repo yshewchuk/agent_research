@@ -45,6 +45,7 @@ import numpy as np
 
 from .. import confirmation
 from ..gates.claims import CLAIMS, RETURN, claim_of
+from ..gates.risk import checked as checked_risk
 from ..ledger import AssignmentClosed, LedgerError
 from ..runs import RunContext
 from ..sim.accounting import Inputs as SimInputs
@@ -293,6 +294,18 @@ def take_claim(ctx: RunContext, inp: Inputs) -> str:
     return claim
 
 
+def take_max_risk(ctx: RunContext, inp: Inputs) -> float | None:
+    """The optional `max_risk`: the most the strategy says it will risk (engine/gates/risk.py)."""
+    try:
+        declared = checked_risk(inp.args.get("max_risk"))
+    except ValueError as e:
+        inp.problem(str(e))
+        return None
+    if declared is not None and ctx.interval == "5m":
+        inp.problem("max_risk is measured on daily bars only so far; leave it out")
+    return declared
+
+
 def _started(ctx: RunContext):
     def mark() -> None:
         ctx.code_ran = True
@@ -435,7 +448,8 @@ def _distinct_points(declared: dict, grid: dict | None) -> int:
 
 def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     """Input: {"code": strategy text, "grid": optional {parameter: [values]}, "claim": optional,
-    `return` (the default) or `lower_risk`: which claim the outlook measures}.
+    one of CLAIMS, `return` when left out: which claim the outlook measures, "max_risk": optional, the most
+    the strategy will risk, a share of the account}.
 
     Output: the first measured day (`measured_from`: {"day", "bar", "bars", "last_to_start",
     "note"}); the full-period statistics from that day and by year; the four benchmarks from the
@@ -446,9 +460,9 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     how the evaluator will measure the full-period run at its screen and evidence check, and the
     family's tests left (engine/tools/outlook.py), which runs no code and counts no trial.
     """
-    inp = Inputs(args, "code", "grid", "claim")
+    inp = Inputs(args, "code", "grid", "claim", "max_risk")
     code = inp.code("decide", "(data, state, params)")
-    claim = take_claim(ctx, inp)
+    claim, max_risk = take_claim(ctx, inp), take_max_risk(ctx, inp)
     inp.check()
     static_check(ctx, code)
     grid = _grid(args.get("grid"), _declarations(code)[0])         # what is wrong with the call itself comes first
@@ -471,7 +485,7 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     parallel = ctx.runner.config.parallel
     points = _distinct_points(declared, grid)
     ctx.cache["trials_once_run"] = points          # what the call counts even if it fails after its code has run
-    record = {"declared": declared, "claim": claim, "signals": ids, "stand_ins": p.stand_ins, "grid": grid,
+    record = {"declared": declared, "claim": claim, "max_risk": max_risk, "signals": ids, "stand_ins": p.stand_ins, "grid": grid,
               "grid_points": points,
               "measured_from": p.measured}
 
@@ -518,7 +532,7 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     simulations = 1 + wf.simulations + near.simulations
     result = {
         "bars": len(m), "first_day": m.label(0), "last_day": m.label(len(m) - 1),
-        "measured_from": p.measured, "claim": claim,
+        "measured_from": p.measured, "claim": claim, "max_risk": max_risk,
         "parameters": declared, "signals": ids, "stand_ins": p.stand_ins, "benchmark_fund": local["benchmark_fund"],
         "starting_cash": local["starting_cash"],
         "full_period": report["strategy"],
@@ -534,7 +548,7 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     from .outlook import backtest_outlook       # here: engine.evaluation imports this module
     clock = time.perf_counter()
     result["outlook"] = backtest_outlook(ctx, full, inputs, local, code=code, declared=declared, ids=ids,
-                                         claim=claim)
+                                         claim=claim, max_risk=max_risk)
     record.update(simulations=simulations, grid_points_tried=wf.grid_points_tried, undeclared_numbers=len(undeclared),
                   outlook_seconds=round(time.perf_counter() - clock, 3), backtest=result, funds=_funds_record(funds))
     return Reply(result=result, trials=trials, record=record)
@@ -542,13 +556,13 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
 
 # ---------- submit_strategy ----------
 
-def _last_backtest(ctx: RunContext, sha: str, claim: str = RETURN) -> dict | None:
-    """This run's last successful backtest of this code with this claim, so that the outlook frozen
-    with a strategy is for the claim it makes."""
+def _last_backtest(ctx: RunContext, sha: str, claim: str = RETURN, max_risk: float | None = None) -> dict | None:
+    """This run's last successful backtest of this code with this claim and declared risk, so that the
+    outlook frozen with a strategy is for what it states."""
     found = None
     for t in ctx.ledger.trials(ctx.run_id):
         if (t.get("tool") == "run_research_backtest" and t.get("status") == "ok" and t.get("code_sha256") == sha
-                and claim_of(t) == claim):
+                and claim_of(t) == claim and t.get("max_risk") == max_risk):
             found = t
     return found
 
@@ -566,7 +580,7 @@ def _same_strategy(a: dict, b: dict) -> bool:
 def _admissible(ctx: RunContext, limit: int | None, ids: list[str], store: str, new: dict):
     """The check write_strategy makes with the ledger's lock held: the run's assignment is still
     open (a decline that finished first closes it); the strategy has not been submitted with another
-    claim, since a strategy makes one claim and gets one test; and the limit on strategies per
+    claim or declared maximum risk, since a strategy makes one claim and gets one test; and the limit on strategies per
     signal, which a spec identical to one already frozen does not count against, since none is added."""
     def check(existing: list[dict], same: dict | None) -> None:
         closed = ctx.ledger.read_run(ctx.run_id).get("assignment_closed")
@@ -578,6 +592,10 @@ def _admissible(ctx: RunContext, limit: int | None, ids: list[str], store: str, 
                 raise Rejected("claim", f"this strategy was submitted as {spec['strategy_id']} with the claim "
                                         f"{claim_of(spec)}. A strategy makes one claim and gets one test, so it cannot be "
                                         "submitted again with another")
+            if spec.get("store") == store and spec.get("max_risk") != new.get("max_risk") and _same_strategy(spec, new):
+                stated = "no max_risk" if spec.get("max_risk") is None else f"max_risk {spec['max_risk']:g}"
+                raise Rejected("max_risk", f"this strategy was submitted as {spec['strategy_id']} with {stated}, which is "
+                                           "frozen with it, so it cannot be submitted again with another")
         if limit is None or same is not None:
             return
         full = [sid for sid in ids
@@ -605,10 +623,10 @@ def take_ideas(inp: Inputs, args: dict) -> list[str]:
 
 def submit_strategy(ctx: RunContext, args: dict) -> Reply:
     """Input: {"code", "title", "description" (what it is meant to do), "rationale", "claim":
-    optional, `return` (the default) or `lower_risk`, "ideas": optional list of texts for the finders}.
+    optional, one of CLAIMS, `return` when left out, "max_risk": optional, "ideas": optional list of texts for the finders}.
 
     Refused, naming everything missing, unless: the static check passes; this exact code had a
-    successful run_research_backtest in this run with the same claim (which also means it kept to the
+    successful run_research_backtest in this run with the same claim and max_risk (which also means it kept to the
     account's rules); and the code holds no undeclared numbers. Refused too when it reads an unconfirmed
     signal (a stand-in is a signal like any other), or its backtest held a fund its signals'
     cards do not name, or when the same strategy was submitted with the other claim. Otherwise the spec is frozen in the ledger for the evaluator, with the
@@ -616,11 +634,11 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
     {"strategy_id", "checksum", "claim", "seen_through", "signals", "stand_ins", "trials_behind",
     "ideas_recorded"}. Nothing runs, so it counts no trials.
     """
-    inp = Inputs(args, "code", "title", "description", "rationale", "claim", "ideas")
+    inp = Inputs(args, "code", "title", "description", "rationale", "claim", "max_risk", "ideas")
     code = inp.code("decide", "(data, state, params)")
     title, description = inp.text("title", 120), inp.text("description", 2000)
     rationale = inp.text("rationale", 4000)
-    claim = take_claim(ctx, inp)
+    claim, max_risk = take_claim(ctx, inp), take_max_risk(ctx, inp)
     ideas = take_ideas(inp, args)
     inp.check()
     missing, problems = [], []
@@ -633,7 +651,7 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
     except DeclarationError as e:
         raise Rejected("submit", f"cannot submit: {e}") from None
     check_confirmed(ctx, ids)
-    trial = _last_backtest(ctx, _sha(code), claim)
+    trial = _last_backtest(ctx, _sha(code), claim, max_risk)
     funds = fund_record(ctx, ids)
     if funds is not None and trial is not None:
         held = (trial.get("funds") or {}).get("targeted")
@@ -646,7 +664,10 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
             raise Rejected("funds", funds.message())
     if trial is None:
         missing.append("backtest")
-        with_claim = f" with the claim {claim}" if any(_last_backtest(ctx, _sha(code), c) for c in CLAIMS) else ""
+        sent = [t for t in ctx.ledger.trials(ctx.run_id) if t.get("tool") == "run_research_backtest"
+                and t.get("status") == "ok" and t.get("code_sha256") == _sha(code)]
+        with_claim = "" if not sent else (f" with the claim {claim}" if all(claim_of(t) != claim for t in sent) else
+                                          f" with the claim {claim} and {'no max_risk' if max_risk is None else f'max_risk {max_risk:g}'}")
         problems.append(f"this exact code has no successful run_research_backtest{with_claim} in this run")
     undeclared = undeclared_numbers(code)
     if undeclared:
@@ -673,6 +694,7 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
             behind[sid] = None
     spec = {
         "status": "submitted", "title": title, "description": description, "rationale": rationale, "claim": claim,
+        **({} if max_risk is None else {"max_risk": max_risk}),
         "params": declared, "signals": ids, "stand_ins": stand_ins, **timing,
         "store": ctx.store, "store_kind": ctx.store_kind, "seen_through": ctx.cap, "run": ctx.run_id,
         "role": ctx.role, "backtest_trial_id": trial["id"],
@@ -694,7 +716,7 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
     except Rejected as r:
         raise Rejected(r.check, r.message, code=code) from None
     result = {"strategy_id": spec["strategy_id"], "status": "submitted", "checksum": spec["checksum"],
-              "claim": claim, "seen_through": ctx.cap, "params": declared, "signals": ids, "stand_ins": stand_ins,
+              "claim": claim, "max_risk": max_risk, "seen_through": ctx.cap, "params": declared, "signals": ids, "stand_ins": stand_ins,
               "trials_behind": spec["trials"], "ideas_recorded": len(ideas), **timing}
     if not created:
         # the same code, parameters and signals on the same data were frozen before: that spec stands

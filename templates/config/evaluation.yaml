@@ -62,3 +62,56 @@ lower_risk:
   max_behind_holding_less: 0.0     # and at most this far below holding less of the mix at the same volatility
   min_block_bars: 63               # resampling block: calm and wild stretches last for months
   reduction_share: 0.65            # share of the development reduction assumed to carry into the holdout
+
+# A strategy submitted with the claim `steady_growth` (beats cash in most 12-month stretches, more
+# dependably than either mix) is judged by these, on development bars and in the strategy test.
+steady_growth:
+  plain_mix: {SPY: 0.6, TLT: 0.4}  # placeholder: a plain mix of stocks and bonds, as fund: weight; at most 1 in all
+  min_share: 0.70                  # at least this share of 12-month stretches beat cash
+  min_gain: 0.2                    # yearly growth above cash over its variation: at least this much above each mix's
+  min_t: 2.0                       # development t-statistic of that gain; the test's bar uses alpha_holdout
+  min_block_bars: 63               # resampling block
+  samples: 1000                    # resamples behind that t-statistic
+  carried_share: 0.5               # share of the growth over the fixed mix assumed to carry into the test
+
+# A strategy submitted with the claim `falling_markets` (earns while the market falls) is judged by
+# these over whole declines of the benchmark fund. The rule for a decline is the same for every
+# strategy, and no strategy is shown the declines.
+falling_markets:
+  min_fall: 0.10                   # a decline is a fall of at least this much from a high, from the high to the low
+  rise_to_end: 0.20                # it has ended at its low once the fund is back at the high or this far above the low
+  min_declines: 4                  # with fewer in development the verdict is insufficient evidence
+  min_declines_in_test: 3          # and with fewer in the strategy test
+  min_share: 0.6                   # more than cash in at least this share of the declines
+  min_edge_share: 0.25             # at least this share of what it earned in them is beyond its own fixed mix
+  max_given_back: 1.0              # at most this share of what it earned in them may be lost outside them
+  carried_share: 0.5               # share of the growth beyond the mix in them assumed to carry into the test
+  min_t: 2.0                       # development t-statistics; the test's bar uses alpha_holdout
+  min_block_bars: 63               # resampling block
+
+# Maximum risk, reported for every strategy: what is lost if every holding has a terrible day at
+# once. A terrible day is the worse of a fund's worst day so far in the data and the floor here.
+# It rejects a strategy only when that strategy declared the most it would risk.
+maximum_risk:
+  terrible_day:                    # placeholders: the floor for each kind of fund, as a share lost in one day
+    us_stocks: 0.20                # about October 1987
+    small_or_sector_stocks: 0.25
+    foreign_stocks: 0.25
+    mining_stocks: 0.30
+    long_treasuries: 0.08
+    investment_grade_bonds: 0.10
+    high_yield_bonds: 0.12
+    inverse_us_stocks: 0.15        # a sharp rise in stocks
+  kind_of_fund:                    # each fund and its kind; add your own funds here
+    SPY: us_stocks
+    QQQ: us_stocks
+    IWM: small_or_sector_stocks
+    XLF: small_or_sector_stocks
+    EEM: foreign_stocks
+    EFA: foreign_stocks
+    GDX: mining_stocks
+    TLT: long_treasuries
+    LQD: investment_grade_bonds
+    HYG: high_yield_bonds
+    SH: inverse_us_stocks
+  otherwise: 0.35                  # cautious: for a fund with no kind above; the report names it
