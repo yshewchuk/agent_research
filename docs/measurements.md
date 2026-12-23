@@ -318,6 +318,18 @@ A very slow signal can still be confirmed by chance in one case of eight there. 
 
 The first rule confirmed 6.8% on average and 11.0% at most (200 markets, so each case is uncertain by some 3 points). The excess is where it is on daily bars: 8.0 to 11.0% for the distance from the 60-session average, mostly negative, against 4.5 to 9.0% for signals new every bar or every session. **Payoff claims on five-minute bars were not measured**, by either rule. They are judged by the rule above all the same.
 
+From the very next open (`sessions --entry next_open`), order claims, 600 markets, so each case is uncertain by about 1.5 points: 5.0% on average and 7.0% at most, and at most 5.8% in one direction.
+
+| Signal | 1 bar | 12 bars | to close |
+|---|---|---|---|
+| new every bar | 5.2 | 5.0 | 5.7 |
+| new every session | 6.3 | 6.0 | 5.2 |
+| slow over sessions (0.98) | 3.7 | 2.7 | 5.5 |
+| own return over a session | 4.0 | 4.0 | 4.3 |
+| distance from own 5-session average | 5.8 | 3.5 | 4.5 |
+| distance from own 20-session average | 5.8 | 5.8 | 6.5 |
+| distance from own 60-session average | 4.7 | 7.0 | 4.8 |
+
 ### Re-checking earlier signals
 
 A card keeps the status it was registered with. `uv run research recheck-signals --store STORE` judges the signals of a store that were registered under an earlier rule (`engine/recheck.py`). It runs each card's stored code once, in the sandbox, on the bars the card was measured on and nothing later, and prints what would change. With `--record` it adds the outcome beside the card, in `signals/<id>/rechecks.jsonl`, with its date and the rule's number. From then on that decides. The card itself is never rewritten.
