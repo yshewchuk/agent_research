@@ -4,11 +4,13 @@
 markets before it reaches a real instance. It builds markets whose contents are known,
 runs the same number of finders on each under one set-up or two, sorts every signal they
 registered and writes one scorecard. Use **`--suite basic`** (the default) for a quick check,
-**[`--suite hard`](#the-hard-suite)** to measure smaller improvements across markets, or
-**[`--suite questions`](#the-questions-suite)** to test filters, event paths, exit conditions,
-skewed payoffs and group rankings. `engine/agents/bench.py` runs all three suites. The
-generators are `bench_market.py`, `hard_market.py` and `question_market.py`, and `scoring.py`
-(with `question_scoring.py` for the questions suite) sorts the registrations.
+**[`--suite graded`](#the-graded-suite)** for a graded multi-effect suite with built-in
+cross-scorecard comparison, **[`--suite hard`](#the-hard-suite)** to measure conditional and
+trap-resisting discovery across markets, or **[`--suite questions`](#the-questions-suite)**
+to test filters, event paths, exit conditions, skewed payoffs and group rankings.
+`engine/agents/bench.py` runs all four suites. The generators are `bench_market.py`,
+`graded_market.py`, `hard_market.py` and `question_market.py`, and `scoring.py` (with
+`graded_scoring.py` and `question_scoring.py`) sorts the registrations.
 
 ## Running it
 
@@ -39,15 +41,18 @@ repository's templates:
   lists the files in which the two set-ups differ.
 - With no `--setup` the bench runs the templates alone.
 
-`--seed` chooses the starting market (default 0), `--runs` the finders per set-up and market (default 3),
-`--parallel` how many work at once. `--no-keep` deletes each run's throwaway instance and keeps
-its records. The output folder must be new or empty and outside the repository. The exit status
-is 0 when every agent finished, 1 when one did not, 2 when the command was refused.
+`--seed` chooses the starting market (default 0), `--runs` the finders per set-up and market (default 2
+for `graded`, 3 otherwise), `--parallel` how many work at once. `--no-keep` deletes each run's
+throwaway instance and keeps its records. The output folder must be new or empty and outside the
+repository. The exit status is 0 when every agent finished, 1 when one did not, 2 when the command
+was refused.
 
 **A change to a tool or its reply** is a change to the engine, and both set-ups of one bench use
 the engine you run it from. Run the bench once from each checkout with the same seed and
-set-up, and compare the two scorecards yourself. The markets are the same as long as
-the generator is unchanged and the suite and options match. Ordinary scorecards record the engine commit.
+set-up, and compare the two scorecards with `research agent compare FIRST SECOND` (for
+`--suite graded`) or directly for the other suites. The markets are the same as long as
+the generator is unchanged and the suite and options match. Scorecards record the engine commit
+and, for `graded`, the generator version and seed digest.
 
 ## The basic markets
 
@@ -456,6 +461,159 @@ selectivity; registering all traps beside the ideal signals (`trap_faller`) turn
 traps with **0.000** selectivity; registering `naive` signals scores **0.000** on risk
 filters, **0.0%** beating random filters and **0.206** selectivity.
 
+## The graded suite
+
+```sh
+uv run research agent bench --suite graded --out ~/bench/graded-check \
+    --setup current=~/bench-setups/current --setup proposed=~/bench-setups/proposed
+```
+
+`--suite graded` plants many independent effects across a ladder of strengths so that finders
+score in the middle of the range and small changes register on a continuous score rather than
+one or two yes/no outcomes. By default it builds **5 planted markets** on consecutive seeds
+(`--markets 5`) and **1 empty market** (`none`, sharing the first seed's names, days and random
+draws with zero planted effects), with **2 finder sessions** per market and set-up (`--runs 2`):
+10 planted sessions plus 2 empty-market sessions (12 per set-up, 24 for two set-ups).
+
+Use **`--reserved`** for a final holdout check once a change is chosen. It offsets seeds onto an
+aligned 5-market block starting at `1,000,005` (disjoint from ordinary seeds `0–999,999`) and
+writes totals-only scorecards without per-market details, breakdowns, titles or trial reports.
+
+### Markets, kinds and graded strengths
+
+Each planted market holds 20 tradeable funds and 2 non-traded reference indices over 2,750 daily
+bars (2,000 visible to the finder, 750 held back). Ten independent effects are planted across
+17 disjoint tradeable funds (leaving 3 clean decoy funds), so finding one effect neither gives
+away nor hides another:
+
+- **Own price** (2 per market, 1 fund each; price alone): generic bar, shadow or gap structure.
+- **One fund leading another** (2 per market, 2 funds each; price alone): a clean leader fund's
+  move leads a separate target fund's next return (same-bar or delayed).
+- **Pairs** (1 per market, 2 linked funds; price alone): relative return of two co-moving funds.
+- **Groups of funds** (1 per market, 5 equal-beta funds; price alone): cross-sectional ranking
+  measured with `forward_group_return`.
+- **Volatility beyond its yardstick** (1 per market, 1 fund): excess forward volatility beyond
+  trailing realised volatility (5, 10, 20 and 60 bars), leaving typical returns unchanged.
+- **Volume beyond its yardstick** (1 per market, 1 fund; price alone): excess forward volume
+  beyond trailing mean volume (5, 10, 20 and 60 bars), leaving prices unchanged.
+- **Part-time effects** (2 per market, 1 fund each; at least one price alone): return effects
+  that hold only in one state or reverse across a fast range, index or volume state.
+
+Every planted market holds exactly **two effects at each of five strength tiers** spanning rank
+correlations from about **0.15 down to 0.03** (`strong` ~0.15, `clear` ~0.11, `moderate` ~0.075,
+`faint` ~0.05, `weak` ~0.03). Across every aligned five-seed block, each single-slot kind appears
+once at every tier and each double-slot kind appears twice at every tier (with distinct tiers and
+sub-variants within any market). Specific funds, signs, windows and sub-variants vary with each
+seed.
+
+### Main score and false-signal discipline
+
+Each registered non-duplicate signal is scored on the finder's visible bars for its **capture**
+$c \in [0, 1]$: the share of the planted shift variance explained by the oriented signal ranks
+relative to ideal ranks, starting at `0.10` (`PART`) with full capture at `0.65` (`FULL`).
+For `pair` and `group`, capture is scaled by fund coverage and unioned across covered funds so
+partial coverage earns partial credit without double-counting. For `volatility` and `volume`,
+the planted excess shift is first orthogonalised against 5-, 10-, 20- and 60-bar trailing
+yardsticks so plain trailing volatility or volume earns zero planted credit and classifies as
+`built_in`.
+
+The **main score** of a session on a planted market with $K$ planted effects ($K = 10$) is:
+
+$$\text{score} = \frac{\sum_{e=1}^{K} c_e}{K + F}$$
+
+where $c_e \in [0, 1]$ is the best capture achieved for planted effect $e$ and $F$ is the count
+of non-duplicate false (`absent`) signals registered in that session. With $F = 0$, the main
+score is the exact share of plantable value captured over all effects; every false guess adds
+1 to the denominator so registering many guesses dilutes the score smoothly rather than raising
+it. `built_in` structure earns zero capture and is reported separately. On the empty market
+($K = 0$), the main score is not defined and false registrations and confirmations are read
+directly. Beside the main score, the scorecard reports gross capture, score by strength tier and
+by kind, false signals registered, false signals confirmed, trials, turns and cost.
+
+### Comparing two finished scorecards
+
+```sh
+uv run research agent compare ~/bench/engine-v1 ~/bench/engine-v2
+```
+
+Given two finished `--suite graded` scorecards (or their output folders) built on the same seeds
+and generator version — including scorecards built by **different engine commits** (such as a
+change to a tool or its reply) — `research agent compare` (and the built-in two-setup scorecard)
+computes:
+
+- the difference in main score (second minus first, equally weighted across planted markets);
+- uncertainty from dealing sessions between versions within each market (all $6^5 = 7{,}776$
+  deals enumerated exactly for the default 5×2 layout; up to 20,000 sampled deals for larger
+  layouts): shift-adjusted randomisation standard error, exact 90% shift-inverted randomisation
+  interval, and equal-tailed two-sided p-value;
+- a plain verdict at the two-sided 10% level: **`better`**, **`worse`**, or **`cannot tell`**.
+
+Comparison refuses if either scorecard is unfinished, if the suite, generator version, reserved
+mode, bar geometry or seeds differ, or if a multi-setup scorecard is given without `--setup-a`
+or `--setup-b`. Reserved scorecards remain comparable across engine commits without revealing
+per-market details, breakdowns or seed order.
+
+### Offline calibration and simulated-finder study
+
+```sh
+uv run python -m tests.study_graded_bench --part calibration
+uv run python -m tests.study_graded_bench --part finders
+uv run python -m tests.study_graded_bench --part power
+```
+
+Each part runs in roughly a minute on four workers without calling a model. Over 200 markets
+(2,000 planted effects), mean discovery rank correlations (partial beyond trailing yardsticks
+for volatility/volume; daily cross-sectional for groups) sit right along the target ladder:
+
+| Kind | `strong` | `clear` | `moderate` | `faint` | `weak` | Empty market (rule-2 confirmed) |
+|---|---|---|---|---|---|---|
+| `own_price` | 0.149 | 0.111 | 0.074 | 0.054 | 0.030 | −0.000 (7.2%) |
+| `lead` | 0.150 | 0.111 | 0.074 | 0.053 | 0.028 | +0.000 (4.2%) |
+| `pair` | 0.149 | 0.110 | 0.077 | 0.056 | 0.033 | +0.004 (4.5%) |
+| `group` | 0.154 | 0.106 | 0.076 | 0.049 | 0.029 | −0.000 (5.5%) |
+| `volatility` | 0.152 | 0.114 | 0.072 | 0.051 | 0.029 | +0.003 (3.0%) |
+| `volume` | 0.149 | 0.118 | 0.083 | 0.055 | 0.025 | +0.000 (4.0%) |
+| `part_time` | 0.151 | 0.111 | 0.071 | 0.053 | 0.031 | +0.002 (4.5%) |
+
+Overall rule-2 confirmation on paired empty markets is **4.9%**.
+
+Simulated finders seeing only visible discovery bars (25 markets × 2 sessions each):
+
+| Simulated finder | Main score | Gross capture | Found (of 10) | False reg. | False conf. | Empty false reg. |
+|---|---:|---:|---:|---:|---:|---:|
+| `nothing` | 0.0000 | 0.0000 | 0.00 | 0.00 | 0.00 | 0.00 |
+| `weak_careful` | 0.1061 | 0.1074 | 1.80 | 0.22 | 0.02 | 0.12 |
+| `weak_careless` | 0.0396 | 0.1824 | 3.02 | 37.56 | 2.34 | 38.88 |
+| `today_careful` | 0.2930 | 0.3151 | 3.90 | 0.80 | 0.00 | 0.92 |
+| `today_careless` | 0.0527 | 0.3059 | 4.48 | 49.38 | 2.68 | 60.00 |
+| `better_careful` | 0.4043 | 0.4356 | 4.92 | 0.82 | 0.04 | 1.32 |
+| `better_careless` | 0.0588 | 0.3385 | 4.78 | 48.24 | 2.66 | 60.00 |
+| `strong_careful` | 0.4433 | 0.4802 | 5.24 | 0.90 | 0.08 | 1.16 |
+
+Main score rises monotonically with careful skill while every careless finder (registering
+everything it tries) scores far below even `weak_careful`, despite higher raw gross capture at
+weak skill.
+
+Detection power from simulated sessions around `base` (mean 0.267, within-market SD ~0.095;
+two-sided 10% within-market dealing, 400 experiments per non-null case, 800 for identical):
+
+| True change vs baseline | True Δ | Called at 10 sessions | Wrong dir. (10) | At 14 | At 20 | At 30 | At 40 | Sessions for 80% |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| identical (0%) | 0.000 | 9.2% | — | 11.6% | 12.4% | 11.0% | 10.5% | — |
+| gain +20% (+21.8%) | +0.058 | 36.2% | 0.5% | 51.5% | 60.3% | 86.3% | 93.0% | 30 |
+| gain +35% (+34.8%) | +0.093 | 69.8% | 0.0% | 82.3% | 96.3% | 99.8% | 100.0% | 14 |
+| gain +50% (+50.6%) | +0.135 | 97.3% | 0.0% | 99.8% | 100.0% | 100.0% | 100.0% | 10 |
+| loss −20% (−18.2%) | −0.049 | 28.5% | 0.0% | 39.5% | 49.2% | 67.7% | 82.8% | 40 |
+| loss −35% (−36.9%) | −0.098 | 84.8% | 0.0% | 90.7% | 98.8% | 100.0% | 100.0% | 10 |
+| loss −50% (−51.1%) | −0.136 | 98.8% | 0.0% | 100.0% | 100.0% | 100.0% | 100.0% | 10 |
+
+Ten planted sessions per version reliably detect a **±50% change** (97–99%) and most **±35%
+changes** (70–85%, reaching >80% on both sides by 14 sessions) with ~9–10% false calls on
+identical finders. Ten sessions **cannot** reliably detect a **±20% change** (29–36%): that
+requires roughly **30–40 planted sessions per version** (15–20 markets × 2 runs). All figures
+above are measured with simulated finders only; real LLM sessions may carry higher session-to-session
+variance and need proportionally more sessions.
+
 ## The evaluator
 
 `--evaluator` also builds the evaluator's control set
@@ -467,9 +625,10 @@ is no spread to compare with, so no verdict is given.
 ## What a run costs
 
 - **Agents.** With two set-ups, basic takes 12 finder sessions with the default three runs
-  and 20 with five. Hard takes 24 by default with two set-ups, and questions takes 30
-  (three core planted markets, one group market and one control, times three runs and two
-  set-ups). The evaluator adds one
+  and 20 with five. Graded takes 24 by default with two set-ups (five planted markets plus one
+  empty market, times two runs and two set-ups; 12 for one set-up). Hard takes 24 by default
+  with two set-ups, and questions takes 30 (three core planted markets, one group market and one
+  control, times three runs and two set-ups). The evaluator adds one
   session per pending submission and set-up. Each set-up limits its sessions in
   `config/budgets.yaml`. Set `per_run.max_usd` to bound the bill. A first bench with
   `--runs 1` shows what a session costs you.
