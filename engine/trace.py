@@ -180,6 +180,8 @@ class Trace(Page):
             return 0
         self.show_run(spec.get("run"))
         self.field("Claim", claim_of(spec))
+        if spec.get("max_risk") is not None:
+            self.field("Maximum risk declared", spec["max_risk"])
         self.field("Parameters", spec.get("params"))
         self.field("Signals", spec.get("signals"))
         sha = spec.get("code_sha256")
@@ -195,7 +197,7 @@ class Trace(Page):
         if ev:
             self.check("Evaluation names this frozen strategy", ev.get("checksum") == checksum
                        and all(ev[k] == spec.get(k) for k in ("params", "signals", "store", "seen_through") if k in ev)
-                       and claim_of(ev) == claim_of(spec))
+                       and claim_of(ev) == claim_of(spec) and ("max_risk" not in ev or ev["max_risk"] == spec.get("max_risk")))
         return self.trials(spec)
 
     def signal(self, sid):

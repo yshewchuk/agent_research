@@ -295,7 +295,8 @@ A strategy spec is a frozen package: a decision function, its declared parameter
 - **The simulator owns everything else:** fills, costs, cash, dividends, account rules, logging and trial counting. The guardrails sit outside the agent's code.
 - **Look-ahead is impossible by construction,** because the function is never given a later bar.
 - **Parameters are declared by name,** so nearby-value tests and parameter limits work. A check flags numbers in the code that were not declared.
-- **It makes one claim,** stated before submission: more return than a fixed mix of its own average holdings, or clearly smaller losses than that mix for little or no lost return. The evaluator judges that claim and no other.
+- **It makes one claim,** stated before submission: more return than a fixed mix of its own average holdings, clearly smaller losses than that mix for little or no lost return, steady growth, or earning while the market falls. The evaluator judges that claim and no other.
+- **Its maximum risk is reported,** whatever it claims: what the account would lose if every holding had a terrible day at once. High risk rejects nothing by itself. A strategy that declared a limit is held to it.
 - **Submission freezes it.** The code and parameters are stored with a checksum, and the evaluator runs exactly that.
 
 A fixed, structured format was considered and dropped: it could not express everything a developer might reasonably devise.

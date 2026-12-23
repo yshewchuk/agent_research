@@ -193,8 +193,10 @@ def test_agent_texts_and_defaults(research_instance):
     assert names["decline"].input_schema["properties"]["signal_ids"]["minItems"] == 0
     daily = {t.name: t for t in tool_definitions("developer")}
     for name in ("run_research_backtest", "submit_strategy"):
-        assert daily[name].input_schema["properties"]["claim"]["enum"] == ["return", "lower_risk"]
-        assert "claim" not in names[name].input_schema["properties"]
+        assert daily[name].input_schema["properties"]["claim"]["enum"] == [
+            "return", "lower_risk", "steady_growth", "falling_markets"]
+        assert not {"claim", "max_risk"} & set(names[name].input_schema["properties"])
+        assert "max_risk" in daily[name].input_schema["properties"]
     assert daily["decline"].input_schema["properties"]["signal_ids"]["minItems"] == 1
     inst = research_instance
     section = inst.data_settings["intraday"]

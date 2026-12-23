@@ -17,6 +17,8 @@ NOT_THRESHOLDS = ("holdout_last_day", "agent_may_release_holdout")
 # evaluation.yaml; they are ignored, so it keeps starting. `trials` held the alpha of the trial
 # adjustment, which the screen replaced.
 RETIRED = ("trials",)
+# Settings that map names the owner chooses to values. One that is given replaces the template's whole.
+NAME_MAPS = ("steady_growth.plain_mix", "maximum_risk.terrible_day", "maximum_risk.kind_of_fund")
 
 
 @lru_cache(maxsize=1)
@@ -38,7 +40,11 @@ def resolve_settings(overrides: Mapping | None = None) -> dict:
         for key, value in extra.items():
             if key not in base:
                 raise ValueError(f"unknown evaluation setting {path + str(key)!r}")
-            if isinstance(base[key], dict):
+            if path + str(key) in NAME_MAPS:
+                if not isinstance(value, Mapping):
+                    raise ValueError(f"evaluation setting {path + str(key)!r} must be a mapping")
+                base[key] = dict(value)
+            elif isinstance(base[key], dict):
                 if not isinstance(value, Mapping):
                     raise ValueError(f"evaluation setting {path + str(key)!r} must be a mapping")
                 merge(base[key], value, f"{path}{key}.")
@@ -49,6 +55,17 @@ def resolve_settings(overrides: Mapping | None = None) -> dict:
     merge(settings, {k: v for k, v in (overrides or {}).items() if k not in RETIRED}, "")
     _check(settings)
     return settings
+
+
+def in_store(settings: Mapping, names: Mapping[str, str]) -> dict:
+    """The settings with every fund named as the store names it (`names`: configured fund -> the store's name).
+    A fund the store does not hold is left out. A plain mix that needs one is left empty, so that a
+    claim compared with it is refused and never judged against part of a mix."""
+    steady, risk = settings["steady_growth"], settings["maximum_risk"]
+    plain = steady["plain_mix"]
+    return {**settings,
+            "steady_growth": {**steady, "plain_mix": {names[k]: v for k, v in plain.items()} if set(plain) <= set(names) else {}},
+            "maximum_risk": {**risk, "kind_of_fund": {names[k]: v for k, v in risk["kind_of_fund"].items() if k in names}}}
 
 
 def _check(s: dict) -> None:
@@ -98,3 +115,32 @@ def _check(s: dict) -> None:
     fraction(risk["max_behind_holding_less"], "lower_risk.max_behind_holding_less")
     fraction(risk["reduction_share"], "lower_risk.reduction_share")
     count(risk["min_block_bars"], "lower_risk.min_block_bars")
+    steady = s["steady_growth"]
+    plain = steady["plain_mix"]
+    for fund, weight in plain.items():
+        fraction(weight, f"steady_growth.plain_mix.{fund}")
+    if sum(plain.values()) > 1 + 1e-9 or (plain and not any(plain.values())):
+        raise ValueError("evaluation setting steady_growth.plain_mix must hold weights that add up to more than 0 and at most 1")
+    fraction(steady["min_share"], "steady_growth.min_share")
+    fraction(steady["min_gain"], "steady_growth.min_gain", 0.0, 100.0)
+    fraction(steady["min_t"], "steady_growth.min_t", 0.0, 100.0)
+    count(steady["min_block_bars"], "steady_growth.min_block_bars")
+    count(steady["samples"], "steady_growth.samples", 100)
+    fall = s["falling_markets"]
+    fraction(fall["min_fall"], "falling_markets.min_fall", 0.01, 0.9)
+    fraction(fall["rise_to_end"], "falling_markets.rise_to_end", 0.01, 100.0)
+    count(fall["min_declines"], "falling_markets.min_declines", 2)
+    count(fall["min_declines_in_test"], "falling_markets.min_declines_in_test", 2)
+    for name in ("min_share", "min_edge_share"):
+        fraction(fall[name], f"falling_markets.{name}")
+    fraction(fall["max_given_back"], "falling_markets.max_given_back", 0.0, 100.0)
+    fraction(fall["min_t"], "falling_markets.min_t", 0.0, 100.0)
+    count(fall["min_block_bars"], "falling_markets.min_block_bars")
+    risk = s["maximum_risk"]
+    for kind, loss in risk["terrible_day"].items():
+        fraction(loss, f"maximum_risk.terrible_day.{kind}")
+    fraction(risk["otherwise"], "maximum_risk.otherwise")
+    for fund, kind in risk["kind_of_fund"].items():
+        if kind not in risk["terrible_day"]:
+            raise ValueError(f"evaluation setting maximum_risk.kind_of_fund.{fund} must be one of the kinds under "
+                             f"maximum_risk.terrible_day, not {kind!r}")

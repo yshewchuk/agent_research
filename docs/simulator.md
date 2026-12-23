@@ -280,9 +280,14 @@ simulation the backtest already made, by the functions the gates themselves call
 the run's cap. Grid points, walk-forward blocks and neighbours get none.
 
 - `claim`: what the backtest's `claim` argument said, `return` when absent, and `figures`: what the
-  strategy earns and what it loses beside the fixed mix, the same whichever claim is made. With
-  `lower_risk`, `screen` holds that claim's `rules` and `evidence` its `claim_shows`
-  (`docs/evaluation.md`, "The lower-risk claim").
+  strategy earns and what it loses beside the fixed mix, how dependably it beats cash (`steady`) and
+  how it does in the benchmark fund's declines (`declines`), the same whichever claim is made. With a
+  claim other than `return`, `screen` holds that claim's `rules` and `evidence` its `claim_shows`
+  (`docs/evaluation.md`, from "The lower-risk claim" on).
+- `maximum_risk`: what the account would lose if every holding had a terrible day at once, on the highest
+  day, the usual day and on average, with the yearly return above cash for each unit of the highest;
+  `declared` is the backtest's `max_risk`, and `within_declared` whether it was kept
+  (`docs/evaluation.md`, "Maximum risk").
 - `edge`: the annual edge over the fair benchmark (the fixed mix at the run's own average
   weights, as the evaluator builds it), its yearly volatility, their ratio, the t-statistic,
   the number of returns, the block length, the holding period and the benchmark's weights.

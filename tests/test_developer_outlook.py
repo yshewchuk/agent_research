@@ -208,7 +208,8 @@ def test_the_outlook_equals_what_the_evaluator_reports_for_the_strategy_submitte
     outlook = doc["result"]["outlook"]
     assert record["verdict"] == "holdout_not_released"
     assert_outlook_matches(outlook, record)
-    assert set(outlook) == {"note", "claim", "figures", "edge", "screen", "evidence", "family_tests", "expected_result"}
+    assert set(outlook) == {"note", "claim", "figures", "maximum_risk", "edge", "screen", "evidence", "family_tests",
+                            "expected_result"}
     assert outlook["claim"] == record["claim"] == "return"                                # nothing was stated
     assert {k: v for k, v in outlook["figures"].items() if k != "note"} == record["figures"]["development"]
     assert outlook["evidence"]["holdout_bars"] == BARS - DEV and outlook["evidence"]["holdout_bars_needed"] is None
@@ -274,6 +275,78 @@ def test_the_outlook_of_the_lower_risk_claim_equals_what_the_evaluator_reports(i
     (report,) = (inst.path / "reports" / "evaluations").glob(f"{record['evaluation_id']}-*.txt")
     text = report.read_text()
     assert "Claim:" in text and "worst 5% of months" in text
+
+
+@pytest.mark.parametrize("claim", ["steady_growth", "falling_markets"])
+def test_the_outlook_of_the_other_claims_equals_what_the_evaluator_reports(inst, capsys, claim):
+    code = CALMER.replace("0.3", "0.35" if claim == "steady_growth" else "0.25")
+    rid = new_run(inst)
+    outlook = backtest(inst, rid, code, claim=claim, max_risk=0.9)["result"]["outlook"]
+    done = tools.submit_strategy(inst, rid, dict(FORM, code=code, title=claim, claim=claim, max_risk=0.9))
+    assert done["status"] == "ok" and done["result"]["max_risk"] == 0.9, done
+    end_run(inst, rid)
+    record = evaluate_strategy(inst, done["result"]["strategy_id"], release=False)
+    g = gates(record)
+    assert outlook["claim"] == record["claim"] == claim
+    assert {k: v for k, v in outlook["figures"].items() if k != "note"} == record["figures"]["development"]
+    found = record["figures"]["development"]["steady" if claim == "steady_growth" else "declines"]
+    assert g["audit"]["numbers"][claim] == found
+    if "screen" in g:
+        for check in g["screen"]["checks"]:
+            shown = outlook["screen"]["rules"][check["name"]]
+            assert shown["passed"] == check["passed"] and {k: v for k, v in shown.items() if k not in ("passed", "rule")} == check["numbers"]
+    elif g[next(reversed(g))]["checks"][0]["name"] == "enough_declines":         # too few declines: neither stress nor screen
+        assert record["verdict"] == outlook["expected_result"]["result"] == "insufficient_evidence"
+        assert record["failure_category"] == "too_few_declines" and "falls of" in outlook["expected_result"]["text"]
+    # maximum risk: the same figures, and the kinds of the funds are for the owner alone
+    risk, whole = outlook["maximum_risk"], record["maximum_risk"]["development"]
+    assert all(risk[k] == whole[k] for k in ("highest", "usual", "average", "return_per_highest", "highest_day"))
+    assert risk["declared"] == record["max_risk"] == 0.9 and risk["within_declared"] is True
+    # SC stands for a fund the settings give a kind, through the instance's private mapping
+    assert whole["funds"]["SC"]["floor"] == 0.25 and not whole["funds"]["SC"]["no_entry"]
+    assert "funds" not in risk and "small_or_sector" not in json.dumps(outlook) and "plain_mix" not in json.dumps(record["report"])
+    capsys.readouterr()
+    assert main(["handoff", "--instance", str(inst.path), "--run", rid]) == 0
+    page = capsys.readouterr().out
+    assert claim in page and "Maximum risk declared" in page
+    assert main(["trace", "--instance", str(inst.path), "--strategy", done["result"]["strategy_id"]]) == 0
+    capsys.readouterr()
+    (report,) = (inst.path / "reports" / "evaluations").glob(f"{record['evaluation_id']}-*.txt")
+    text = report.read_text()
+    assert "maximum risk, if every holding had a terrible day at once" in text and "declared 90.0%" in text
+
+
+def test_a_steady_claim_without_its_plain_mix_is_unavailable_and_not_evaluated(inst):
+    f = inst.config_dir / "evaluation.yaml"
+    before = f.read_text()
+    code = CALMER.replace("0.3", "0.32")
+    rid = new_run(inst)
+    try:
+        settings = yaml.safe_load(before)
+        settings["steady_growth"]["plain_mix"] = {"SPY": 0.6, "LQD": 0.4}           # LQD is not in this store
+        f.write_text(yaml.safe_dump(settings))
+        outlook = backtest(inst, rid, code, claim="steady_growth")["result"]["outlook"]
+        assert "plain mix" in outlook["unavailable"] and "LQD" not in json.dumps(outlook)
+        done = tools.submit_strategy(inst, rid, dict(FORM, code=code, title="no mix", claim="steady_growth"))
+        count = len(Ledger(inst.ledger_dir).evaluations())
+        with pytest.raises(wiring.EvaluationError, match="cannot be judged"):
+            evaluate_strategy(inst, done["result"]["strategy_id"])
+        assert len(Ledger(inst.ledger_dir).evaluations()) == count
+    finally:
+        f.write_text(before)
+        end_run(inst, rid)
+
+
+def test_a_strategy_past_its_declared_risk_is_expected_to_fail_and_does(inst):
+    code = good(0.65)
+    rid = new_run(inst)
+    outlook = backtest(inst, rid, code, max_risk=0.05)["result"]["outlook"]
+    done = tools.submit_strategy(inst, rid, dict(FORM, code=code, title="over", max_risk=0.05))
+    end_run(inst, rid)
+    assert outlook["maximum_risk"]["within_declared"] is False and outlook["expected_result"]["result"] == "over_declared_risk"
+    record = evaluate_strategy(inst, done["result"]["strategy_id"], release=False)
+    assert record["verdict"] == "rejected" and record["failure_category"] == "over_declared_risk"
+    assert record["failure"] == {"gate": "audit", "checks": ["maximum_risk"]}
 
 
 def test_an_earlier_holdout_run_on_the_signal_raises_the_holdout_bar_in_the_outlook(inst):

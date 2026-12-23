@@ -266,7 +266,13 @@ Found while trying a change to the role texts on made-up markets (a market with 
 ### Deferred with the lower-risk claim (2026-12-23)
 
 - **A sudden fall on the fullest day.** No rule on past returns sees a rare loss that has not happened yet. The report shows the most ever invested; a stress check could apply a made-up sudden fall on that day to the strategy and to its mix.
-- **The lower-risk claim on five-minute bars.** That track's backtest measures the edge only, and its thresholds are not set.
+- **The other claims on five-minute bars.** That track's backtest measures the edge only, and the thresholds of `lower_risk`, `steady_growth` and `falling_markets` are not set for it. Nor is maximum risk reported there.
+
+### Deferred with the steady-growth and falling-markets claims (2026-12-23)
+
+- **How much money each strategy gets.** Maximum risk and the return for each unit of it are recorded for every evaluation. Nothing uses them yet.
+- **Counting the test's declines before it is spent.** A strategy with the claim `falling_markets` can use up its test and still get insufficient evidence, because nothing after the development cap is read before the release. The owner could state the count as a setting.
+- **Judging strategies together.** Each claim is judged alone. Whether a strategy improves the set already held is not measured.
 
 ### A strategy's edge is measured from when its pieces exist (decided 2026-12-22)
 

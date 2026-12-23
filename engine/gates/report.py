@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from .claims import LOWER_RISK
+from .claims import CLAIMS, FALLING, STEADY
 from .core import Evaluation
 
 _SKIP = {"report", "neighbours", "runs", "annual_edges", "errors", "average_weights", "fair_benchmark_weights",
@@ -36,9 +36,15 @@ def _status(passed) -> str:
     return {True: "passed", False: "FAILED", None: "reported"}[passed]
 
 
-def _reading(row: Mapping, lower_risk: bool) -> str:
+def _reading(row: Mapping, claim: str | None) -> str:
     """One stressed run's figures, by the claim that was judged."""
-    if lower_risk:
+    if claim == STEADY:
+        return (f"steadiness {_number(row.get('steadiness'))}, over the fixed mix {_number(row.get('over_mix'))}, over the "
+                f"plain mix {_number(row.get('over_plain'))}")
+    if claim == FALLING:
+        return (f"growth during the declines {_number(row.get('above_cash'))} above cash, {_number(row.get('beyond_mix'))} beyond the mix; "
+                f"{_number(row.get('outside'))} outside them")
+    if claim:
         return (f"change in downside swings {_number(row.get('downside_change'))}, yearly return against the mix "
                 f"{_number(row.get('return_difference'))} (may give up {_number(row.get('return_may_be_given_up'))})")
     return f"annual edge {_number(row.get('annual_edge'))}, t {_number(row.get('t'))}"
@@ -46,8 +52,8 @@ def _reading(row: Mapping, lower_risk: bool) -> str:
 
 def render(evaluation: Evaluation | Mapping) -> str:
     report = evaluation.as_dict() if isinstance(evaluation, Evaluation) else evaluation
-    # only an evaluation of the lower-risk claim lists its thresholds
-    lower_risk = LOWER_RISK in report["settings"]
+    # an evaluation lists the thresholds of its own claim only; `return` has no section of its own
+    claim = next((c for c in CLAIMS if c in report["settings"]), None)
     lines = [f"Verdict: {report['verdict']}"]
     if report["failure"]:
         lines.append(f"Stopped at: {report['failure']['gate']} ({', '.join(report['failure']['checks']) or '-'})")
@@ -65,17 +71,17 @@ def render(evaluation: Evaluation | Mapping) -> str:
             if flat:
                 lines.append("      " + ", ".join(flat))
             for row in numbers.get("runs", []):
-                lines.append(f"      costs x{_number(row.get('multiple'))}: {_reading(row, lower_risk)}")
+                lines.append(f"      costs x{_number(row.get('multiple'))}: {_reading(row, claim)}")
             for row in numbers.get("neighbours", []):
                 if row.get("permitted") is False:
                     lines.append("      {}={} ({}): not permitted by the account ({}), left out".format(
                         row["parameter"], _number(row["value"]), "/".join(f"{s:+.0%}" for s in row["steps"]),
                         (row.get("breach") or {}).get("rule")))
                     continue
-                must = (", must hold" if lower_risk else ", must be positive") if row["positive_required"] else ""
+                must = (", must hold" if claim else ", must be positive") if row["positive_required"] else ""
                 lines.append("      {}={} ({}{}): {}".format(
                     row["parameter"], _number(row["value"]), "/".join(f"{s:+.0%}" for s in row["steps"]), must,
-                    _reading(row, lower_risk)))
+                    _reading(row, claim)))
             if "annual_edges" in numbers:
                 edges = [e for e in numbers["annual_edges"] if e is not None]
                 if edges:

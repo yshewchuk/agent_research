@@ -361,7 +361,10 @@ _IDEAS = (f"`ideas` is optional: a list of at most {MAX_IDEAS} short texts, each
           "kept for the people who set the next assignments, and no tool shows them again.")
 
 _CLAIM = {"type": "string", "enum": list(STRATEGY_CLAIMS),
-          "description": "What the strategy is for: `return` (the default) or `lower_risk`."}
+          "description": "What the strategy is for: `return` (the default), `lower_risk`, `steady_growth` or "
+                         "`falling_markets`."}
+_MAX_RISK = {"type": "number", "exclusiveMinimum": 0, "maximum": 1,
+             "description": "Optional: the most the strategy will risk, as a share of the account."}
 
 TOOL_SPECS.update({
     "check_constraints": {
@@ -394,20 +397,28 @@ TOOL_SPECS.update({
             "it; when too few bars are left for the first training window the backtest is refused with check "
             "`walk_forward`.\n\n"
             "`claim` says what the strategy is for: `return`, more return than the fixed mix (the default), or "
-            "`lower_risk`, clearly smaller losses than that mix for little or no lost return. Choose it from the "
-            "idea before you see results; both are worth having.\n\n"
+            "`lower_risk`, clearly smaller losses than that mix for little or no lost return; `steady_growth`, "
+            "beating cash in most 12-month stretches, more dependably than that mix or a plain mix of stocks and bonds; "
+            "`falling_markets`, earning while the benchmark fund falls. Choose it from the "
+            "idea before you see results; all four are worth having.\n\n"
+            "`max_risk` is optional: the most the strategy will risk, as a share of the account, such as 0.15. Maximum risk is "
+            "what the account would lose if every holding had a terrible day at once; the outlook gives it for every "
+            "strategy. High risk is not a fault. A strategy that states a limit is held to it.\n\n"
             "The reply ends with `outlook`: how the evaluator will measure the full-period result with the declared "
             "values, worked out by its own code from this run's data alone (it reads nothing later and counts no "
             "trial). `figures`: what the strategy earns and what it loses beside the fixed mix, whatever "
-            "the claim. `edge`: the daily return over the fixed mix at the strategy's own average weights, per year, "
+            "the claim, how dependably it beats cash and how it does while the benchmark fund falls. `maximum_risk`: "
+            "what a terrible day in every holding at once would cost. `edge`: the daily return over the fixed mix at the strategy's own average weights, per year, "
             "its yearly volatility, its t-statistic, the block length and the holding period. `screen`: the fixed "
             "level the t-statistic must reach, and whether it does; no trial count enters it; for `lower_risk`, "
             "each rule of that claim: swings on falling days smaller by a set share and clearly so, no more yearly "
             "return given up than that is worth, "
-            "the worst fall, and doing better than holding less of the mix. `evidence`: the "
+            "the worst fall, and doing better than holding less of the mix; for `steady_growth` and `falling_markets`, "
+            "each rule of theirs. `evidence`: the "
             "length in bars of the holdout (the unseen data the evaluator will use), the bar there, the share of "
             "resampled holdouts in which part of the edge (`edge_share`, half by default) reaches it, or in "
-            "which part of the smaller losses (`reduction_share`) passes every rule of that claim, the share "
+            "which part of what another claim is about (`reduction_share` or `kept_share`, of `kept_of`) passes every "
+            "rule of that claim, the share "
             "required, the position changes expected there against the minimum, and roughly the length that would "
             "be enough. `family_tests`: the holdout tests already used by strategies that share a signal with this "
             "one, the most a family gets, how many are left, and the holdout bar for the next test. "
@@ -424,6 +435,7 @@ TOOL_SPECS.update({
             "grid": {"type": "object", "description": "Optional: declared parameter name -> list of values to try.",
                      "additionalProperties": {"type": "array", "items": {"type": "number"}, "minItems": 1}},
             "claim": _CLAIM,
+            "max_risk": _MAX_RISK,
         }, ("code",)),
     },
     "submit_strategy": {
@@ -432,8 +444,8 @@ TOOL_SPECS.update({
             "declared parameters, the signals it reads, the development results and the trials behind it.\n\n"
             "Send `code`, exactly as it was run by a successful run_research_backtest of this run, `title` (one "
             "line), `description` (what it does) and `rationale` (why it should work, and why the walk-forward "
-            "and nearby results support it), and `claim` if it is `lower_risk`, the same as in that backtest. The "
-            "claim is frozen too: a strategy makes one claim and gets one test. "
+            "and nearby results support it), and `claim` if it is not `return` and `max_risk` if you state one, the same "
+            "as in that backtest. Both are frozen too: a strategy makes one claim and gets one test. "
             "It is refused, naming what is missing, if the code fails the "
             "static check, has not had a successful backtest in this run, or holds numbers not declared in "
             "PARAMS; and, naming the signal or the fund, if it reads an unconfirmed signal or holds a fund its "
@@ -444,6 +456,7 @@ TOOL_SPECS.update({
             "description": _text("What the strategy does.", 2000),
             "rationale": _text("Why it should work.", 4000),
             "claim": _CLAIM,
+            "max_risk": _MAX_RISK,
             "ideas": {"type": "array", "maxItems": MAX_IDEAS,
                       "items": _text("One relationship for a finder to test.", MAX_IDEA_LENGTH)},
         }, ("code", "title", "description", "rationale")),
@@ -499,7 +512,7 @@ TOOL_SPECS.update({
         "description": "After review_code, call once per strategy. A rejection stops here. A clean finding runs "
                        "the fixed gates. Only the owner's settings can allow the one-time holdout. Returns the "
                        "verdict, failure category, the claim judged, what the strategy earns and loses beside its fixed "
-                       "mix (`figures`) and the report of the gates reached. Counts zero trials.",
+                       "mix (`figures`), its maximum risk and the report of the gates reached. Counts zero trials.",
         "schema": _object({"strategy_id": _STRATEGY_ID}, ("strategy_id",)),
     },
     "nothing_to_evaluate": {
@@ -669,10 +682,12 @@ def tool_definitions(role: str, store: str | None = None) -> list[types.Tool]:
             if name in ("check_constraints", "run_research_backtest"):
                 schema = deepcopy(schema)
                 schema["properties"]["code"]["description"] = _SCHEDULE
-                schema["properties"].pop("claim", None)      # measured on daily bars only so far
+                for field in ("claim", "max_risk"):          # measured on daily bars only so far
+                    schema["properties"].pop(field, None)
             elif name == "submit_strategy":
                 schema = deepcopy(schema)
-                del schema["properties"]["claim"]
+                for field in ("claim", "max_risk"):
+                    del schema["properties"][field]
             elif name == "decline":
                 description += " If no confirmed signals were available, send an empty signal_ids list."
                 schema = deepcopy(schema)
