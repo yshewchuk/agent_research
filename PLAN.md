@@ -388,6 +388,7 @@ The bench gets markets for these questions once its hard suite is merged and bef
 
 - A signal's seen-through date is set to the run's cap. It should be the latest of the cap, the publication dates of its sources and the dates of the work it builds on, which needs sources stored with dates and ancestry that crosses runs.
 - A run with an earlier cap can read the titles and outcomes of signals found with later data. Give each cap its own view of the ledger.
+- A run with an earlier cap does not see a claim registered by a run with a later one, so the rule that a signal is registered under one claim only does not hold across different caps.
 - Web access during development on historical data can bring in later knowledge.
 
 ### Before data is downloaded on a schedule

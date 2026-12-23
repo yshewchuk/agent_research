@@ -20,7 +20,7 @@ from collections.abc import Mapping
 import numpy as np
 
 from .measure import (BOOTSTRAP_SAMPLES, BOOTSTRAP_SEED, MAX_SIMILAR_LISTED, MIN_BLOCK, MIN_PAIRS, MIN_PERIOD_BARS,
-                      _sign, period_labels)
+                      _sign, overlap_kept, period_labels)
 from .outcomes import GROUP_VOLATILITY_BARS, MIN_GROUP, GroupSpec, forward_return, trailing_return, trailing_volatility
 
 # funds that must have a value and an outcome for a day to count: the smallest group with one
@@ -116,8 +116,7 @@ def widening(days: int, horizon: int, block: int) -> float:
     percentile of Student's t over that of the normal distribution, to first order. At a horizon of 1
     with 500 days it is about 1.03; at 20, about 1.24. Without it chance alone confirmed 8 to 10%
     of slow rankings at a horizon of 20."""
-    overlap = 1.0 - (horizon ** 2 - 1) / (3.0 * horizon * block)
-    return math.sqrt(1.0 / overlap * days / (days - block)) * (1.0 + 0.93 / (days / block - 1.0))
+    return math.sqrt(1.0 / overlap_kept(horizon, block) * days / (days - block)) * (1.0 + 0.93 / (days / block - 1.0))
 
 
 def date_range(daily: np.ndarray, horizon: int, seed: int = BOOTSTRAP_SEED,

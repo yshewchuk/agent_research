@@ -34,6 +34,7 @@ bars come later.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -735,6 +736,27 @@ def _intraday_unseen(self: RunContext) -> JobData:
         raise UnseenUnavailable("the store's five-minute bars do not cover the whole signal-test block")
     return data
 
+
+
+@contextlib.contextmanager
+def rebuilt(inst: Instance, record: dict, ledger: Ledger):
+    """For the owner's re-check, never for a tool: a finder run's context on a new working copy,
+    built from the store as it is now through the run's own cap, with the run's own settings. The
+    copy is deleted at the end; the run's record is not touched."""
+    five = record.get("interval") == "5m"
+    names = offered_names(record)
+    start = date.fromisoformat(record["blocks"]["discovery"][0]) if five else None
+    store = "curated" if five else record["store"]
+    tickers = record.get("tickers") or (inst.all_tickers if store == "curated" else None)
+    wc = build_working_copy(open_storage(inst), Cache(inst), parse_cap(record["cap"]), store,
+                            with_series(intraday.DATASETS if five else DEFAULT_DATASETS, names), tickers,
+                            start=start, series=names)
+    try:
+        frozen = record.get("measured_with") or {"settings": research_settings(inst)}
+        yield RunContext(inst, dict(record, working_copy=wc.path.name,
+                                    measured_with=dict(frozen, store_index_sha256=wc.index_sha256)), ledger)
+    finally:
+        Cache.remove(wc.path)
 
 
 def open_run(inst: Instance, run_id: str) -> RunContext:

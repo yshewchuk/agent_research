@@ -98,16 +98,10 @@ def _finder_summary(page, run, cards, reports):
             held = f"held-back unavailable ({_one_line(unseen['unavailable'])})"
         else:
             held = f"held-back {MISSING}"
-        status = _status_text(confirmation.confirmation(card))
+        status = confirmation.history_text(card)
         page.line(f"- {label}: {name} {own} on finder bars, {held}" + (f"; {status}" if status else ""))
     for report in reports:
         page.line(f"- Nothing found (`{report['report_id']}`): {_one_line(report.get('summary'))}")
-
-
-def _status_text(found) -> str | None:
-    if found is None:
-        return None
-    return found["status"] + (f" ({found['reason']})" if found.get("reason") else "")
 
 
 def _store_confirmations(page, store, cards):
@@ -278,6 +272,8 @@ def _measurements(page, card):
         page.field("Unseen", None)
     for key, value in unseen.items():
         page.field(f"Unseen {key}", value)
+    for recheck in card.get("rechecks") or []:
+        page.field(f"Re-check of {recheck['date'][:10]}", recheck.get("judged"))
 
     def rows(block, prefix=""):
         for key, value in block.items():
@@ -344,7 +340,7 @@ def _finder(page, ledger, rid, cards, reports):
         page.field("Claim", CLAIMS[confirmation.claim_of(card)])
         found = confirmation.confirmation(card)
         if found is not None:
-            page.field("Confirmation", _status_text(found))
+            page.field("Confirmation", confirmation.history_text(card))
         page.field("Test", card.get("trial_id"))
         behind = ledger.trials_behind_signal(sid)
         page.field("Trials behind it", behind["trials"] if card.get("ancestry") is not None else None)
@@ -547,7 +543,7 @@ def _next(page, inst, run, ids, held=None):
         return
     if held:
         page.line("Not offered to a developer, because a strategy may read confirmed signals only: "
-                  + ", ".join(f"`{sid}` ({_status_text(found)})" for sid, found in held.items()) + ".\n")
+                  + ", ".join(f"`{sid}` ({confirmation.status_text(found)})" for sid, found in held.items()) + ".\n")
     instance = ["--instance", str(inst.path)]
     agent = ["uv", "run", "research", "agent", "run", *instance, "--store", run["store"]]
     commands = []

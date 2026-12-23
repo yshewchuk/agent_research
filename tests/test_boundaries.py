@@ -106,10 +106,12 @@ def test_without_held_back_bars_there_is_no_confirmation_and_every_signal_can_be
 
 def test_the_owner_is_told_how_many_confirmations_chance_alone_would_give():
     cards = [card_with(0.1, [0.01, 0.2])] * 3 + [card_with(0.1, [-0.1, 0.2])] * 37 + [card_with(0.1, None, False)]
+    # (all from before rule 2, by which chance confirms half as many: tests/test_heldback.py)
     # registered where bars were held back, but with no usable measurement there: not among the measured
     cards += [card_with(0.1, "unavailable"), card_with(0.1, None)]
     assert confirmation.chance_summary(cards) == {"measured": 40, "confirmed": 3, "unavailable": 2,
-                                                  "expected_by_chance": 2.0, "chance_share": 0.05}
+                                                  "expected_by_chance": pytest.approx(4.0),
+                                                  "chance_share": pytest.approx(0.1)}
 
 
 def test_the_owners_summary_counts_as_measured_only_the_signals_with_a_held_back_measurement():
@@ -118,7 +120,7 @@ def test_the_owners_summary_counts_as_measured_only_the_signals_with_a_held_back
     line = page.lines[-1]
     assert "2 signals measured on held-back bars, 1 confirmed" not in line
     assert line.startswith("Store `disguised`: 2 signals measured on held-back bars, 2 confirmed.")
-    assert "about 0.1 (5% of those measured)" in line
+    assert "about 0.2 (10% of those measured)" in line
     assert "1 more was registered with no usable measurement on held-back bars" in line
     only = Page("t")
     _store_confirmations(only, "disguised", [card_with(0.1, "unavailable")])
@@ -233,6 +235,7 @@ def inst(tmp_path_factory) -> Instance:
         card = {k: v for k, v in copy.deepcopy(first).items()
                 if k not in ("signal_id", "registered", "code_sha256", "trial_id", "confirmation")}
         card["measurements"]["rank_correlation"] = 0.2
+        card["unseen"].pop("judged")                      # as a card from before that block: the range decides
         card["unseen"]["measurements"] = {"rank_correlation": 0.1, "rank_correlation_range_90": span}
         card.update(title=title, outcome={"kind": "forward_return", "symbol": "AAA", "horizon": 5},
                     outcome_key=f"forward_return:AAA:5:{title}")
@@ -519,7 +522,9 @@ def test_the_owners_page_for_a_finder_run_gives_each_status_and_what_chance_woul
     page = (inst.reports_dir / "handoffs" / f"{finder}.md").read_text()
     measured = sum(confirmation.confirmation(c)["reason"] != UNAVAILABLE for c in ledger.signals())
     assert measured >= 3 and f"{measured} signals measured on held-back bars" in page
-    assert f"about {0.05 * measured:.3g} (5% of those measured)" in page
+    by_rule_2 = sum("judged" in c.get("unseen", {}) for c in ledger.signals())        # the copies have no such block
+    expected = 0.05 * by_rule_2 + 0.1 * (measured - by_rule_2)
+    assert 0 < by_rule_2 < measured and f"about {expected:.3g} ({expected / measured:.0%} of those measured)" in page
     assert "`sig-0003` (Copy two): " in page and "unconfirmed (range includes zero)" in page
     assert "--signal sig-0002" in page and "--signal sig-0003" not in page
     assert "Not offered to a developer" in page

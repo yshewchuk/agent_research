@@ -159,6 +159,16 @@ def test_agent_registers_and_scores_on_the_discovery_block_only(tmp_path, capsys
         assert text in page
     assert "--role developer" not in page
 
+    # The owner's re-check judges the same card, made to look like one from before the present rule.
+    path = inst.ledger_dir / "signals" / "sig-0001" / "card.json"
+    judged = card["unseen"].pop("judged")
+    path.write_text(json.dumps(card))
+    assert main(["recheck-signals", *args, "--store", "intraday", "--record"]) == 0
+    assert "sig-0001 (Comparison): confirmed, as before." in capsys.readouterr().out
+    again, = ledger.signals()
+    assert again["rechecks"][0]["judged"] == judged and json.loads(path.read_text()) == card
+    assert len(ledger.runs()) == 1 and ledger.runs()[0]["totals"]["trials"] == 3
+
     # Removing a fund used in the signal after launch must not change its replay.
     assert run["tickers"] == inst.all_tickers
     set_config(inst, "universe", tradeable=inst.all_tickers[1:])

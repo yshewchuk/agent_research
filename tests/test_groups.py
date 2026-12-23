@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from engine import tools
+from engine.cli import main
 from engine.config import Instance
 from engine.groups import (MIN_FUNDS, compared, daily_correlations, date_range, measure_group, mirrored, most_similar,
                            remainder, usable_days)
@@ -250,7 +251,7 @@ CARD = {"title": "Volume order", "predicts": "the next day's order", "reason": "
 
 
 @needs_sandbox
-def test_a_scripted_finder_lists_tests_and_registers_and_never_sees_the_held_back_result(inst, finder):
+def test_a_scripted_finder_lists_tests_and_registers_and_never_sees_the_held_back_result(inst, finder, capsys):
     async def work(client):
         docs = {}
         docs["list"], _ = await call(client, "list_universe")
@@ -276,6 +277,12 @@ def test_a_scripted_finder_lists_tests_and_registers_and_never_sees_the_held_bac
     stored = Ledger(inst.ledger_dir).read_signal("sig-0001")
     later = stored["unseen"]["measurements"]
     assert later["bars"] == HELD and stored["confirmation"]["status"] == "confirmed" and stored["outcome"] == GROUP
+    # it is judged by the range it was measured with, and the owner's re-check leaves it alone
+    assert "judged" not in stored["unseen"]
+    assert main(["recheck-signals", "--instance", str(inst.path), "--store", "disguised", "--record"]) == 0
+    said = capsys.readouterr().out
+    assert "left alone, confirmed. It ranks a group of funds, and the rule for those has not changed." in said
+    assert Ledger(inst.ledger_dir).read_signal("sig-0001") == stored
     sent = json.dumps([docs["register"], docs["ledger"], docs["card"]])
     assert "confirm" not in sent and str(later["rank_correlation"]) not in sent
     assert set(docs["register"]["result"]["unseen"]) == {"bars", "note"}

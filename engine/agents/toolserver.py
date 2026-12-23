@@ -504,10 +504,15 @@ ROLE_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "description, rationale, parameters and development results. Work this run may not see in full "
         "shows only its title and status, with `hidden` saying why. A signal's full card may also have "
         "`unseen`: how it measured on a later stretch of data that its finder never saw. Where signals are "
-        "measured there, each signal also has `confirmation`: `confirmed` when the 90% range of its rank "
-        "correlation on that stretch lies wholly on the side its finder's data points to, otherwise "
-        "`unconfirmed` with a reason. A signal whose outcome says `claim: payoff` is judged in the same way on "
-        "`high_low.mean_difference`, the mean outcome where it is high minus the mean where it is low. A strategy may read confirmed signals only."),
+        "measured there, each signal also has `confirmation`: `confirmed` when the 90% range of its result "
+        "on that stretch lies wholly on the side its finder's data points to, otherwise `unconfirmed` with a reason. "
+        "The result is the rank correlation or, when the outcome says `claim: payoff`, `high_low.mean_difference`, the "
+        "mean outcome where the signal is high minus the mean where it is low. `unseen.judged` gives the ordinary "
+        "`result`, `result_less_lean`, which places the values of that stretch among the finder's bars instead of "
+        "among themselves, the difference as `lean`, and the `range_90` that decides. Where a card has no "
+        "`judged` (an older one, or a signal that ranks a group), the range among its `unseen` measurements decides, "
+        "or the latest of `unseen.rechecks` where it has them. "
+        "A strategy may read confirmed signals only."),
     ("developer", "list_universe"): (
         "Describes what this run can work with. Call it first; it takes no input and costs no trials.\n\n"
         "It returns: whether the data is real or disguised, and what that means; the symbols, each with its first "

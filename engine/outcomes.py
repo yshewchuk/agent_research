@@ -615,3 +615,12 @@ def session_spans(market: MarketData, spec: OutcomeSpec) -> tuple[np.ndarray, np
     sessions = sessions.astype(np.int64)
     ends = np.clip(outcome_ends(market, spec), 0, len(market) - 1)
     return sessions, sessions[ends]
+
+
+def time_units(market: MarketData, spec: OutcomeSpec, start: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    """For bars `start` onwards: each bar's unit of time, counted from the first, and how many
+    units its outcome's window spans. A unit is a bar, or a session on five-minute bars."""
+    if market.clock is None:
+        return np.arange(len(market) - start), np.full(len(market) - start, spec.horizon)
+    first, last = (a[start:] for a in session_spans(market, spec))
+    return first - first[0], last - first + 1
