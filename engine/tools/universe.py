@@ -69,14 +69,16 @@ def _symbols(ctx: RunContext, tradeable: dict) -> list[dict]:
     return out
 
 
+READ_A_SIGNAL = ("a registered signal's values up to now, as a Series; name it by its id "
+                 "written out in the code, such as data.signal(\"sig-0001\")")
 DATA_INTERFACE = {
     "symbols": "list of symbols", "fields": "list of fields", "days": "day labels up to now",
     "now": "the label of the current bar", "store_kind": "'real' or 'disguised'",
     "series(symbol, field='close', bars=None)": "Series of the last `bars` values up to now",
     "price(symbol, field='close', back=0)": "one value, `back` bars ago",
     "frame(field='close', symbols=None, bars=None)": "one column per symbol",
-    "signal(signal_id, bars=None)": "a registered signal's values up to now, as a Series; name it by its id "
-                                    "written out in the code, such as data.signal(\"sig-0001\")",
+    "signal(signal_id, bars=None)": READ_A_SIGNAL + ". One that ranks a group (its outcome names `symbols`) is read "
+                                                    "one fund at a time, as data.signal(\"sig-0001:AAA\")",
     "ref(name, bars=None)": "a series that is read and never held (see `series`), as a Series indexed like "
                             "data.days: each value on the first bar on or after the day it became known, NaN where "
                             "nothing new became known; name it written out in the code, such as data.ref(\"VIX\")",
@@ -84,6 +86,7 @@ DATA_INTERFACE = {
 }
 # what the data object adds on five-minute bars (engine/sandbox/market.py, IntradayView)
 INTRADAY_INTERFACE = {
+    "signal(signal_id, bars=None)": READ_A_SIGNAL,          # no signal ranks a group there
     "days": "the bars' labels up to now: each bar's END, New York time (10:05 labels the 10:00-10:05 bar)",
     "now": "the end of the current bar",
     "interval": "'5m'",
@@ -163,7 +166,9 @@ def _developer_universe(ctx: RunContext) -> dict:
             "data": DATA_INTERFACE,
             "state": {"shares": "{fund: whole shares}", "cash": "cash", "equity": "cash plus holdings at the close",
                       "weights": "{fund: share of equity}",
-                      "signal(signal_id)": "a registered signal named in SIGNALS, as a Series up to now"},
+                      "signal(signal_id)": "a registered signal named in SIGNALS, as a Series up to now; for one "
+                                           "that ranks a group, one fund's values, such as "
+                                           "state.signal(\"sig-0001:AAA\"), with \"sig-0001\" in SIGNALS"},
             "explore_and_chart": "explore(data) -> a small table; chart(data) -> named Series. Both may read "
                                  "registered signals with data.signal(\"sig-0001\") and series with "
                                  "data.ref(name). decide() reads no series itself: a strategy reaches one through "

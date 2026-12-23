@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import ast
 import os
+import re
 
 import numpy as np
 
 from ..charting import ChartError, render_chart
+from ..groups import columns
 from ..runner import MAX_SERIES, MAX_TEXT, series_named
 from ..runs import RunContext
 from ..sandbox.market import FIELDS
@@ -21,6 +23,9 @@ from .common import Inputs, Rejected, Reply, static_check
 from .signals import values_of
 
 MAX_SIGNALS_READ = 10
+# a signal's id as code writes it; one that ranks a group is read as "sig-0001:AAA", a fund at a
+# time, and the fund may be filled in when the code runs
+SIGNAL_READ = re.compile(rf"({SIGNAL_ID.pattern})(?::\S*)?")
 BARS_ARE = ("five-minute bars of the regular session, labelled by bar end (New York time); data.clock() gives each "
             "bar's start, session and place in the session")
 
@@ -30,9 +35,10 @@ def signals_named(code: str) -> list[str]:
     data.signal("sig-0001")). Only those are recomputed and given to it."""
     found = []
     for node in ast.walk(ast.parse(code)):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and SIGNAL_ID.fullmatch(node.value):
-            if node.value not in found:
-                found.append(node.value)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            read = SIGNAL_READ.fullmatch(node.value)
+            if read and read[1] not in found:
+                found.append(read[1])
     return found
 
 
@@ -41,7 +47,7 @@ def data_for(ctx: RunContext, code: str):
     ids = signals_named(code)
     if len(ids) > MAX_SIGNALS_READ:
         raise Rejected("signals", f"the code names {len(ids)} signals; at most {MAX_SIGNALS_READ} can be read at once")
-    return ctx.data.with_signals(values_of(ctx, ids)) if ids else ctx.data
+    return ctx.data.with_signals(columns(values_of(ctx, ids))) if ids else ctx.data
 
 
 def explore(ctx: RunContext, args: dict) -> Reply:

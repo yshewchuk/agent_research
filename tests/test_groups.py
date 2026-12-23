@@ -10,7 +10,6 @@ import pytest
 
 from engine import tools
 from engine.config import Instance
-from engine.evaluation import EvaluationError, signal_codes
 from engine.groups import (MIN_FUNDS, compared, daily_correlations, date_range, measure_group, mirrored, most_similar,
                            remainder, usable_days)
 from engine.instance import init_instance
@@ -367,33 +366,3 @@ def test_duplicates_and_comparison_between_groups_and_not_with_one_fund_signals(
     r = tools.register_signal(inst, finder, dict(CARD, trial_id=t["trial_id"]))
     assert r["status"] == "rejected" and r["rejection"]["check"] == "claim"
     assert single["signal_id"] in r["rejection"]["message"]
-
-
-@needs_sandbox
-def test_everything_downstream_refuses_a_group_signal_with_a_plain_message(inst, finder):
-    dev = new_run(inst, "developer")
-    code = ('PARAMS = {"w": 0.5}\nSIGNALS = ["sig-0001"]\n\n\ndef decide(data, state, params):\n'
-            '    return {"F1": params["w"]}\n')
-    read = 'def explore(data):\n    return {"last": float(data.signal("sig-0001").iloc[-1])}\n'
-    card = {"title": "t", "description": "d", "rationale": "r"}
-    for r in (tools.check_constraints(inst, dev, {"code": code}), tools.run_research_backtest(inst, dev, {"code": code}),
-              tools.submit_strategy(inst, dev, dict(card, code=code)), tools.explore(inst, dev, {"code": read}),
-              tools.chart(inst, finder, {"code": read.replace("explore", "chart")})):
-        assert r["status"] == "rejected" and "sig-0001 ranks a group of funds" in r["rejection"]["message"], r
-        assert r["trials"] == 0
-    spec = {"signals": ["sig-0001"], "store": "disguised", "seen_through": 10 ** 6}
-    with pytest.raises(EvaluationError, match="sig-0001 ranks a group of funds"):
-        signal_codes(Ledger(inst.ledger_dir), spec)
-
-
-def test_the_handoff_page_offers_no_developer_command_for_a_group_signal(calibration_instance, capsys):
-    from tests.test_handoff import page, run
-    ledger = Ledger(calibration_instance.ledger_dir)
-    run(ledger, "f")
-    for outcome in (GROUP, {"kind": "forward_return", "symbol": "F1", "horizon": 1}):
-        ledger.write_signal({"run": "f", "store": "disguised", "status": "registered", "outcome": outcome,
-                             "trial_id": outcome["kind"], "seen_through": 2500}, "def signal(data):\n    return 1\n")
-    set_config(calibration_instance, "research", finder_unseen_bars=0)
-    text = page(calibration_instance, capsys, "f")
-    assert "--signal sig-0002" in text and "--signal sig-0001" not in text
-    assert "ranks a group of funds: `sig-0001`" in text

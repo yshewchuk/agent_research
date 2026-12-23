@@ -33,6 +33,7 @@ submit_strategy refuse anything else, naming the signal or the fund.
 """
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import math
@@ -43,9 +44,7 @@ from itertools import product
 import numpy as np
 
 from .. import confirmation
-from ..groups import NOT_READ_YET
 from ..ledger import AssignmentClosed, LedgerError
-from ..outcomes import group_of
 from ..runs import RunContext
 from ..sim.accounting import Inputs as SimInputs
 from ..sim.accounting import RuleBreach, build_inputs, simulate
@@ -157,16 +156,12 @@ def _cards(ctx: RunContext, ids: list[str]) -> dict[str, dict]:
 
 
 def check_confirmed(ctx: RunContext, ids: list[str]) -> None:
-    """Refuse, naming each, the signals a strategy may not read because they are unconfirmed, or
-    because they rank a group of funds, which no strategy can read yet.
+    """Refuse, naming each, the signals a strategy may not read because they are unconfirmed.
     In a store that holds nothing back every signal may be read. A signal whose held-back
     measurement ends after this run's cap is refused without looking at that measurement, so
     neither the refusal nor its reason tells the run anything about bars after its cap."""
     problems = []
     for sid, card in _cards(ctx, ids).items():
-        if group_of(card.get("outcome")):
-            problems.append(f"{sid} {NOT_READ_YET}")
-            continue
         found = confirmation.required(card, ctx.settings,
                                       after_cap=confirmation.measured_after(card, ctx.cap, no_later))
         if found is not None and found["status"] != confirmation.CONFIRMED:
@@ -225,8 +220,26 @@ def prepared(ctx: RunContext, code: str) -> Prepared:
     declared, ids, stand_ins = _declarations(code)
     check_confirmed(ctx, ids)
     signals, funds = values_of(ctx, ids), fund_record(ctx, ids)
+    check_group_reads(code, signals)
     start, measured = measured_bar(ctx, signals, stand_ins, funds)
     return Prepared(declared, ids, stand_ins, signals, funds, start, measured)
+
+
+def check_group_reads(code: str, signals: dict) -> None:
+    """Refuse a strategy that asks for a group signal as a whole, or for a fund it does not rank,
+    where the code writes that out: it would only fail once it had run."""
+    problems = []
+    for node in ast.walk(ast.parse(code)):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "signal"
+                and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
+            continue
+        sid, _, fund = node.args[0].value.partition(":")
+        ranked = signals.get(sid)
+        if isinstance(ranked, dict) and fund not in ranked:
+            problems.append(f"{sid} ranks a group of funds and is read one fund at a time, such as "
+                            f'signal("{sid}:{next(iter(ranked))}"); its funds are {", ".join(ranked)}')
+    if problems:
+        raise Rejected("signals", "; ".join(dict.fromkeys(problems)))
 
 
 def _started(ctx: RunContext):

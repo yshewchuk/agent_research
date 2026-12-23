@@ -1,8 +1,9 @@
 """The funds a strategy may hold: those its signals' cards name, their inverse funds, and cash.
 
 A signal card's outcome names the fund it predicts (`symbol`, and `symbol_b` for a relative
-return). A developer designs how that prediction is traded; using it on a fund the card does
-not name is a new relationship, which is a finder's question. So when the rule is on
+return, or `symbols` for a group it ranks). A developer designs how that prediction is traded;
+using it on a fund the card does not name is a new relationship, which is a finder's question.
+So when the rule is on
 (`strategy_funds_from_signals` in config/research.yaml, on in the template and when the line is
 absent) a strategy may hold only:
 
@@ -39,6 +40,7 @@ def funds_named(cards: Iterable[Mapping]) -> set[str]:
         for key in ("symbol", "symbol_b"):
             if isinstance(outcome.get(key), str):
                 named.add(outcome[key])
+        named.update(outcome.get("symbols") or ())           # a signal that ranks a group names them all
     return named
 
 

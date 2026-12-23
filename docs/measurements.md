@@ -133,7 +133,7 @@ The outcome `forward_group_return` (daily bars only) asks whether a signal puts 
 - *One fund supplies everything.* The reply named it in 99.5% of 200 markets, and the range without it included zero in 90%.
 - *The riskiest fund first in a rising market.* The ranking looked good in 65 to 99% of markets and seemed to add to the baselines in at most 6.5%.
 
-**Not yet read by strategies.** `check_constraints`, `run_research_backtest`, `submit_strategy`, the evaluation, `explore` and `chart` refuse a group signal, and the handoff page offers no developer command for one.
+**Read by strategies, `explore` and `chart` one fund at a time.** `state.signal("sig-0001:AAA")` and `data.signal("sig-0001:AAA")` give the values the signal has for fund `AAA`, one per bar. A strategy lists the signal itself (`"sig-0001"`) in `SIGNALS`. The rules are those of any signal: it must be confirmed, the strategy may hold the group's funds and their inverse funds, and the evaluator recomputes every fund's values. The strategy is measured from the first day on which at least 4 funds have a value and every fund it may hold has a price, so a fund of the group that starts late moves the start.
 
 ## The look-ahead test
 
