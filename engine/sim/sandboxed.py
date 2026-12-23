@@ -20,7 +20,7 @@ from collections.abc import Callable, Mapping
 import numpy as np
 
 from engine.runner import Limits, Runner, StrategyError, StrategyProcess, _check_error
-from engine.sandbox.market import FIELDS, MarketData
+from engine.sandbox.market import CLOCK_FIELDS, FIELDS, MarketData
 from .accounting import RuleBreach
 from .decisions import Decision, Holdings, Params, SourceFactory, check_signals
 from .declared import read_declarations
@@ -100,6 +100,33 @@ def interpret(bar: int, reply: dict, symbols: int) -> Decision:
     return decision
 
 
+def _raw_views(m: MarketData, signals: Mapping[str, np.ndarray]) -> list[tuple[int, memoryview]]:
+    """Byte views over each array of `m` and `signals` in little-endian row-major order,
+    built once in the trusted parent so per-decision batch packing copies only [start, stop)."""
+    n = len(m)
+    out: list[tuple[int, memoryview]] = []
+
+    def add(arr: np.ndarray, dtype: str) -> None:
+        a = np.ascontiguousarray(arr, dtype=dtype)
+        mv = memoryview(a).cast("B")
+        out.append((len(mv) // n if n else 0, mv))
+
+    add(m.keys, "<i8")
+    if m.clock is not None:
+        for f in CLOCK_FIELDS:
+            add(m.clock[f], "<i8")
+    for f in FIELDS:
+        add(m.arrays[f], "<f8")
+    for v in signals.values():
+        add(v, "<f8")
+    return out
+
+
+def _pack_batch(views: list[tuple[int, memoryview]], start: int, stop: int) -> bytes:
+    """Pack bars [start, stop) into little-endian int64/float64 blocks for the child process."""
+    return b"".join(mv[start * stride:stop * stride] for stride, mv in views)
+
+
 class SandboxedSource:
     """A DecisionSource for untrusted text. One child per source, started on the first decision.
 
@@ -118,6 +145,7 @@ class SandboxedSource:
         self._process: StrategyProcess | None = None
         self._next: int | None = None
         self._funds: list[str] | None = None
+        self._views: list[tuple[int, memoryview]] | None = None
         self._closed = False
 
     def decide(self, bar: int, holdings: Holdings) -> Decision:
@@ -133,19 +161,35 @@ class SandboxedSource:
             self._next = bar
             if self.on_start is not None:
                 self.on_start()
-        if bar != self._next or list(holdings.shares) != self._funds:
-            self.close()
-            raise ValueError("a sandboxed strategy must be asked about consecutive bars of the same account")
-        request = {
-            "key": int(m.keys[bar]),
-            "row": [m.arrays[f][bar].tolist() for f in FIELDS],
-            "signals": [float(v[bar]) for v in self.signals.values()],
-            "shares": [int(holdings.shares[f]) for f in self._funds],
-            "cash": float(holdings.cash), "equity": float(holdings.equity),
-            "weights": [float(holdings.weights[f]) for f in self._funds],
-        }
+        if m.clock is None:
+            if bar != self._next or list(holdings.shares) != self._funds:
+                self.close()
+                raise ValueError("a sandboxed strategy must be asked about consecutive bars of the same account")
+            request = {
+                "key": int(m.keys[bar]),
+                "row": [m.arrays[f][bar].tolist() for f in FIELDS],
+                "signals": [float(v[bar]) for v in self.signals.values()],
+                "shares": [int(holdings.shares[f]) for f in self._funds],
+                "cash": float(holdings.cash), "equity": float(holdings.equity),
+                "weights": [float(holdings.weights[f]) for f in self._funds],
+            }
+            payload = b""
+        else:
+            if bar < self._next or list(holdings.shares) != self._funds:
+                self.close()
+                raise ValueError("a sandboxed strategy must be asked about bars in increasing order of the same account")
+            if self._views is None:
+                self._views = _raw_views(m, self.signals)
+            payload = _pack_batch(self._views, self._next, bar + 1)
+            request = {
+                "count": bar - self._next + 1,
+                "binary": len(payload),
+                "shares": [int(holdings.shares[f]) for f in self._funds],
+                "cash": float(holdings.cash), "equity": float(holdings.equity),
+                "weights": [float(holdings.weights[f]) for f in self._funds],
+            }
         try:
-            decision = interpret(bar, self._process.exchange(request), len(m.symbols))
+            decision = interpret(bar, self._process.exchange(request, payload), len(m.symbols))
         except BaseException:
             self.close()
             raise

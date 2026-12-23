@@ -84,13 +84,15 @@ def _load_market(input_dir: str, job: dict):
 
 def _load_book(input_dir: str, job: dict):
     """A strategy's history up to its first decision bar, exactly as the parent cut it."""
-    from .market import FIELDS
+    from .market import CLOCK_FIELDS, FIELDS
     from .strategy import Book
 
     stored = _table(input_dir, "history")
     ids = list(job.get("signals") or [])
+    clock = {f: stored[f"clock_{f}"] for f in CLOCK_FIELDS} if job.get("interval") == "5m" else None
     return Book(list(job["symbols"]), bool(job["calendar"]), job["store_kind"], stored["keys"],
-                {f: stored[f"field_{f}"] for f in FIELDS}, {sid: stored[f"signal_{i}"] for i, sid in enumerate(ids)})
+                {f: stored[f"field_{f}"] for f in FIELDS}, {sid: stored[f"signal_{i}"] for i, sid in enumerate(ids)},
+                clock=clock)
 
 
 def _close_other_fds(keep: set[int]) -> None:

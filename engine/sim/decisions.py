@@ -14,8 +14,8 @@ from typing import Protocol
 
 import numpy as np
 
-from engine.sandbox.market import DataView, MarketData
-from engine.sandbox.strategy import Holdings, State, namespace
+from engine.sandbox.market import CLOCK_FIELDS, FIELDS, DataView, MarketData
+from engine.sandbox.strategy import Book, Holdings, State, namespace
 from .declared import read_declarations
 
 Decision = Mapping[str, float] | None
@@ -86,14 +86,31 @@ class InProcessSource:
         self.params = {**declared, **(params or {})}
         _check_params(self.params)
         self.signals = check_signals(market, signals)
+        self._book: Book | None = None
 
     def decide(self, bar: int, holdings: Holdings) -> Decision:
         m = self.market
         if not 0 <= bar < len(m):
             raise IndexError("decision bar outside the market")
+        end = bar + 1
+        if m.clock is not None:
+            # Incremental prefix buffer matching the sandboxed child: holds bars [0, bar] and
+            # never copies the full five-minute history on every decision.
+            if self._book is None or bar < self._book.n - 1:
+                self._book = Book(
+                    m.symbols, m.calendar, m.store_kind, m.keys[:end],
+                    {f: m.arrays[f][:end] for f in FIELDS},
+                    {k: v[:end] for k, v in self.signals.items()},
+                    clock={f: m.clock[f][:end] for f in CLOCK_FIELDS},
+                )
+            elif bar >= self._book.n:
+                self._book.append_slice(m, self._book.n, end, self.signals)
+            past = self._book.market()
+            state = State(holdings.shares.copy(), holdings.cash, holdings.equity, holdings.weights.copy(),
+                          past.index, dict(past.signals))
+            return self.function(past.view(), state, self.params.copy())
         # Even the market behind the view ends here. A slice alone would leave the
         # rest of the history accessible through the numpy array's base.
-        end = bar + 1
         signals = {k: v[:end].copy() for k, v in self.signals.items()}
         past = MarketData(m.keys[:end].copy(), m.calendar, m.symbols,
                           {k: v[:end].copy() for k, v in m.arrays.items()}, m.store_kind, signals)
