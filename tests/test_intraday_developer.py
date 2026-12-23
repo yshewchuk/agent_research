@@ -16,6 +16,7 @@ from engine.ledger import Ledger
 from engine.runs import end_run, open_run, start_run
 from engine.sandbox import lockdown
 from engine.sim.accounting import build_inputs, simulate
+from engine.sim.constraints import check_constraints
 from engine.sim.schedule import parse_schedule
 from engine.sim.time_of_day import session_returns, time_of_day
 from engine.sim.walkforward import session_windows, walk_forward_sessions
@@ -78,6 +79,16 @@ def test_overnight_missing_open_events_and_long_holdings():
     edge = _edge(session_returns(run), mix)
     assert edge["block_sessions"] == len(run.session_equity) > 10
     assert edge["t"] is None
+
+
+def test_flat_breach_stops_constraints_before_a_later_order_limit_breach():
+    data = market(date(2024, 1, 2), date(2024, 1, 3), 100)
+    # Buy on the first day and sell on the second. The sale would exceed the limit.
+    source = ScriptedDecisions({0: {"A": 1}, 78: {}})
+    result = check_constraints(data, source, {"max_orders_per_week": 1}, starting_cash=10000,
+                               schedule=parse_schedule(["open+1"], flat=True))
+    assert not result.permitted and (result.bar, result.rule) == (77, "flat")
+    assert [bar for bar, _ in source.seen] == [0]
 
 
 def test_walk_forward_across_holiday_and_early_close_starts_each_test_flat():

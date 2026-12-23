@@ -8,7 +8,6 @@ import numpy as np
 
 from ..gates.edge import Edge, block_length
 from ..sim.accounting import RuleBreach, simulate
-from ..sim.constraints import require_flat
 from ..sim.decisions import close_source
 from ..sim.declared import undeclared_numbers
 from ..sim.stats import BARS_PER_YEAR, stats
@@ -129,7 +128,7 @@ def backtest(ctx, code: str, p: Prepared, grid) -> Reply:
     try:
         source = make_source(declared)
         try:
-            full = require_flat(simulate(inputs, source, start=p.start, **options))
+            full = simulate(inputs, source, start=p.start, enforce_flat=True, **options)
         finally:
             close_source(source)
         where = "in walk-forward"

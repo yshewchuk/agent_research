@@ -11,7 +11,6 @@ import numpy as np
 import pandas as pd
 
 from .accounting import Inputs, RuleBreach, Simulation, simulate
-from .constraints import require_flat
 from .decisions import Params, SourceFactory, close_source
 from .stats import performance_frame, stats, summarize
 
@@ -91,9 +90,9 @@ def _runner(inputs: Inputs, make_source: SourceFactory, starting_cash: float, ma
     def run(params: Params, start: int = 0, stop: int | None = None) -> Simulation:
         source = make_source(dict(params))
         try:
-            return require_flat(simulate(inputs, source, starting_cash=starting_cash, start=start, stop=stop,
-                                         max_orders_per_week=max_orders_per_week, schedule=schedule,
-                                         placement_bars=placement_bars))
+            return simulate(inputs, source, starting_cash=starting_cash, start=start, stop=stop,
+                            max_orders_per_week=max_orders_per_week, schedule=schedule,
+                            placement_bars=placement_bars, enforce_flat=True)
         finally:
             close_source(source)
     return run

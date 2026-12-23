@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from .accounting import Inputs, RuleBreach, Simulation, simulate
+from .accounting import Inputs, RuleBreach, simulate
 from .decisions import DecisionSource
 
 
@@ -14,14 +14,6 @@ class ConstraintResult:
     bar: int | None = None
     rule: str | None = None
     detail: str | None = None
-
-
-def require_flat(run: Simulation) -> Simulation:
-    """A broken promise to end flat is a constraint breach. Stress still reports actual holdings."""
-    if run.flat_breaches:
-        breach = run.flat_breaches[0]
-        raise RuleBreach(breach.bar, "flat", f"held {breach.shares} at the close despite FLAT = True")
-    return run
 
 
 def check_constraints(inputs: Inputs, source: DecisionSource, settings: Mapping, *,
@@ -39,8 +31,8 @@ def check_constraints(inputs: Inputs, source: DecisionSource, settings: Mapping,
     if limit is None:
         raise ValueError("max_orders_per_week is required")
     try:
-        require_flat(simulate(inputs, source, starting_cash=starting_cash, start=start, max_orders_per_week=limit,
-                              schedule=schedule, placement_bars=placement_bars))
+        simulate(inputs, source, starting_cash=starting_cash, start=start, max_orders_per_week=limit,
+                 schedule=schedule, placement_bars=placement_bars, enforce_flat=True)
     except RuleBreach as exc:
         return ConstraintResult(False, exc.bar, exc.rule, exc.detail)
     return ConstraintResult(True)
