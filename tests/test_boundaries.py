@@ -119,7 +119,7 @@ def test_the_owners_summary_counts_as_measured_only_the_signals_with_a_held_back
     line = page.lines[-1]
     assert "2 signals measured on held-back bars, 1 confirmed" not in line
     assert line.startswith("Store `disguised`: 2 signals measured on held-back bars, 2 confirmed.")
-    assert "about 0.1 (5% of those measured)" in line
+    assert "about 0.2 (10% of those measured)" in line
     assert "1 more was registered with no usable measurement on held-back bars" in line
     only = Page("t")
     _store_confirmations(only, "disguised", [card_with(0.1, "unavailable")])
@@ -521,7 +521,9 @@ def test_the_owners_page_for_a_finder_run_gives_each_status_and_what_chance_woul
     page = (inst.reports_dir / "handoffs" / f"{finder}.md").read_text()
     measured = sum(confirmation.confirmation(c)["reason"] != UNAVAILABLE for c in ledger.signals())
     assert measured >= 3 and f"{measured} signals measured on held-back bars" in page
-    assert f"about {0.05 * measured:.3g} (5% of those measured)" in page
+    by_rule_2 = sum("judged" in c.get("unseen", {}) for c in ledger.signals())        # the copies have no such block
+    expected = 0.05 * by_rule_2 + 0.1 * (measured - by_rule_2)
+    assert 0 < by_rule_2 < measured and f"about {expected:.3g} ({expected / measured:.0%} of those measured)" in page
     assert "`sig-0003` (Copy two): " in page and "unconfirmed (range includes zero)" in page
     assert "--signal sig-0002" in page and "--signal sig-0003" not in page
     assert "Not offered to a developer" in page

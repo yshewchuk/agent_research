@@ -26,8 +26,9 @@ to cover that drift: an eighth of the stretch.
 Range. result -+ 1.645 standard errors. The variance of the sum comes from all runs of L units in
 a row (bars, or sessions on five-minute bars), L = max(2 x window, 10): the mean square of their
 sums, taken about zero, times N / L. About zero, few blocks widen the range as Student's t would.
-Overlapping windows are cut at a block's ends, which `overlap_kept` makes up for. For returns the finder's mean outcome is itself an estimate, and its
-variance times the squared mean of the signal's part is added. Nothing is drawn at random.
+Overlapping windows are cut at a block's ends, which `overlap_kept` makes up for. For returns the
+finder's mean outcome is itself an estimate, and its variance times the squared mean of the
+signal's part is added. Nothing is drawn at random.
 
 Signals that rank a group of funds are compared within a day and do not lean. They keep the range
 of their own measurement (engine/groups.py) and have no `judged` block.

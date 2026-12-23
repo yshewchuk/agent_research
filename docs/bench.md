@@ -70,7 +70,9 @@ How often the plainest signal of each effect is confirmed, over the markets of s
 | `pair` | minus the 20-bar z-score of the two funds' log ratio, against their relative return over 5 bars | 0.28 | 0.28 | 200 of 200 | 15 of 200 |
 | `own` | (lower shadow - upper shadow) / (high - low), against the fund's next-bar return | 0.12 | 0.12 | 195 of 200 | 12 of 200 |
 
-The last column is luck: with nothing behind it, about one signal in twenty is confirmed by chance.
+The last column is luck: with nothing behind it, 40 of 600 (6.7%) were confirmed by chance. This table,
+the scorecard's plain signals and the hard suite's tables below use the first
+[confirmation rule](measurements.md#confirmation). The signals a run registers are judged by the present one.
 
 The scorecard states what each plain signal measures in the market you ran, so a seed in which
 one of them happens to fail can be told from finders that failed.
@@ -119,8 +121,8 @@ there is one column per set-up:
 - **found** and **confirmed**, by effect: in how many runs at least one signal of that effect was
   registered, and in how many one of them was confirmed.
 - **built-in structure** and **absent signals** registered: the total, then each run. **Absent
-  signals confirmed** passed the held-back bars: mostly luck, about one in twenty, or an effect seen
-  too faintly to be counted (above).
+  signals confirmed** passed the held-back bars: mostly luck (4.8% of signals with nothing behind them, on
+  [made-up markets](measurements.md#confirmation)), or an effect seen too faintly to be counted (above).
 - **runs that found nothing**: the run said so with `report_nothing_found` and registered nothing.
 
 Lines under each table name runs that did not start, finish or score. Runs that did not start are
