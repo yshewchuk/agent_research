@@ -282,12 +282,20 @@ _STRATEGY_CODE = ("Text of a strategy: PARAMS = {...} and, if it reads registere
                   "top level, and a function decide(data, state, params).")
 _STRATEGY_NOTE = (
     "A strategy is text with, at the top level, `PARAMS`: a dict of parameter names to numbers, written out as "
-    "literals; `SIGNALS` (optional): a list of the registered signal ids it reads; and a function "
+    "literals; `SIGNALS` (optional): a list of the registered signal ids it reads; `STAND_INS` (optional): for a "
+    "signal that starts late, the listed signal read while it has no value, such as {\"sig-0002\": \"sig-0001\"}; "
+    "and a function "
     "`decide(data, state, params)`. It is called after each bar's close and returns the target weights, such as "
     "{\"QRS\": 0.6, \"TUV\": 0.3}, filled at the next open in whole shares, or None to keep the holdings. "
     "`data` is the same interface as in explore, up to the current bar; `state` has `shares`, `cash`, `equity`, "
     "`weights` and `state.signal(\"sig-0001\")`; `params` is PARAMS, or the grid point being tried. Weights must "
     "not be negative and must not add up to more than 1. Every other number the code needs belongs in PARAMS.")
+
+_MEASURED = (
+    "A strategy is measured from the first day on which every signal it reads, or the signal's stand-in, has a "
+    "value and every fund it may hold has a price, held or not. The reply gives that day as `measured_from`, with "
+    "what set it in `last_to_start`; every result starts there from cash, and the evaluator measures from the same day. A strategy with no such day is refused with "
+    "check `measured_period` before its code runs.")
 
 _BUILDS_ON = (
     "Where signals are confirmed, a strategy may read confirmed signals only; one that declares an unconfirmed "
@@ -302,11 +310,12 @@ _IDEAS = (f"`ideas` is optional: a list of at most {MAX_IDEAS} short texts, each
 TOOL_SPECS.update({
     "check_constraints": {
         "description": (
-            "Runs a strategy with its declared parameters over the whole of this run's data and says whether "
+            "Runs a strategy with its declared parameters over this run's data and says whether "
             "every decision is allowed in the account: long only, no margin, whole shares, tradeable funds only, "
             "and at most the weekly number of orders list_universe gives.\n\n"
             f"{_STRATEGY_NOTE}\n\n"
             f"{_BUILDS_ON}\n\n"
+            f"{_MEASURED}\n\n"
             "The reply's `permitted` is true, or false with `breach`: the first day a rule was broken, the rule "
             "and what happened. Counts 1 trial once the code has run."),
         "schema": _object({"code": {"type": "string", "description": _STRATEGY_CODE}}, ("code",)),
@@ -325,6 +334,9 @@ TOOL_SPECS.update({
             "numbers in the code that are not declared; and how many simulations were run. The walk-forward "
             "and nearby results say more about whether a strategy will hold up than the best full-period "
             "number does.\n\n"
+            f"{_MEASURED} The benchmarks start on that day too, and the walk-forward windows are counted from "
+            "it; when too few bars are left for the first training window the backtest is refused with check "
+            "`walk_forward`.\n\n"
             "The reply ends with `outlook`: how the evaluator will measure the full-period result with the declared "
             "values, worked out by its own code from this run's data alone (it reads nothing later and counts no "
             "trial). `edge`: the daily return over the fixed mix at the strategy's own average weights, per year, "

@@ -3,10 +3,19 @@ and decline.
 
 A strategy is text that defines `decide(data, state, params)` and declares, at the top level,
 `PARAMS = {...}` (a literal dict of names to numbers) and optionally `SIGNALS = ["sig-0001",
-...]` (the registered signals it reads). The engine reads both declarations from the text
-without running it, and runs the text only in the runner's locked-down child, one bar at a
-time (`engine.sim.sandboxed`). The account, its costs and its rules are simulated here, in the
-trusted process, with the settings the run started with (`engine.simconfig`).
+...]` (the registered signals it reads) and `STAND_INS = {"sig-0002": "sig-0001"}` (for a
+signal with a late start, the signal read while it has no value). The engine reads the
+declarations from the text without running it, and runs the text only in the runner's
+locked-down child, one bar at a time (`engine.sim.sandboxed`). The account, its costs and its
+rules are simulated here, in the trusted process, with the settings the run started with
+(`engine.simconfig`).
+
+A strategy is measured from its first measured bar (`engine.sim.measured`): the first bar by
+which every signal it reads, or the signal's stand-in, has had a value and every fund it may
+hold has had a price. check_constraints and run_research_backtest run it from there, and every
+benchmark, walk-forward window and nearby value with it; both replies give the day as
+`measured_from`, and the submission keeps it in its development record. A strategy with no
+such bar is refused with check `measured_period` before any of its code runs.
 
 Counting: check_constraints counts 1 trial once the code has run. run_research_backtest counts
 one trial per distinct parameter setting it was asked to try (the declared values alone, or
@@ -28,6 +37,7 @@ import hashlib
 import json
 import math
 import time
+from dataclasses import dataclass
 from itertools import product
 
 import numpy as np
@@ -39,8 +49,9 @@ from ..sim.accounting import Inputs as SimInputs
 from ..sim.accounting import RuleBreach, build_inputs, simulate
 from ..sim.benchmarks import compare_with_benchmarks
 from ..sim.constraints import check_constraints as run_constraint_check
-from ..sim.declared import DeclarationError, read_declarations, undeclared_numbers
+from ..sim.declared import DeclarationError, read_declarations, read_stand_ins, undeclared_numbers
 from ..sim.funds import FUND_RULE, FundRecord, allowed_funds, inverse_in_store
+from ..sim.measured import described, may_hold, measured_start, without_value
 from ..sim.sandboxed import sandbox_factory
 from ..sim.stats import stats as _stats_of
 from ..sim.walkforward import nearby_parameters, walk_forward
@@ -57,6 +68,12 @@ CHECK_NAMES = {"static": "the static check", "backtest": "a successful run_resea
                "undeclared": "no undeclared numbers"}
 MAX_IDEAS = 5                # ideas handed back to the finders with one decline or submission
 MAX_IDEA_LENGTH = 500
+MEASURED_CHECK = "measured_period"      # the check that refuses a strategy with no bar to measure
+STAND_IN_EXAMPLE = "STAND_INS = {\"<the late signal>\": \"<another signal listed in SIGNALS>\"}"
+MEASURED_NOTE = ("The strategy is measured from this day: the first on which every signal it reads (or the signal's "
+                 "stand-in) has a value and every fund it may hold has a price. Every result in this reply, each "
+                 "benchmark's included, starts there from cash; the bars before it count for nothing, though the "
+                 "strategy can still read them. The evaluator measures from the same day.")
 
 
 # ---------- the account ----------
@@ -114,9 +131,10 @@ def account(ctx: RunContext) -> tuple[SimInputs, dict]:
 
 # ---------- the code ----------
 
-def _declarations(code: str) -> tuple[dict, list[str]]:
+def _declarations(code: str) -> tuple[dict, list[str], dict[str, str]]:
     try:
-        return read_declarations(code)
+        declared, ids = read_declarations(code)
+        return declared, ids, read_stand_ins(code)
     except DeclarationError as e:
         raise Rejected("declarations", str(e)) from None
 
@@ -160,15 +178,49 @@ def fund_record(ctx: RunContext, ids: list[str]) -> FundRecord | None:
     return FundRecord(allowed_funds(_cards(ctx, ids).values(), inverse))
 
 
-def prepared(ctx: RunContext, code: str) -> tuple[dict, list[str], dict, FundRecord | None]:
+def measured_bar(ctx: RunContext, signals: dict, stand_ins: dict[str, str],
+                 funds: FundRecord | None) -> tuple[int, dict]:
+    """The strategy's first measured bar and its description for the reply. It follows from the
+    data and the declarations, so no code runs to find it. A strategy with no such bar cannot be
+    measured and is refused, naming what never has a value."""
+    inputs, _ = account(ctx)
+    held = may_hold(inputs.tradeable, None if funds is None else funds.allowed)
+    start = measured_start(inputs.market, signals, stand_ins, held)
+    if start is None:
+        missing = without_value(signals, stand_ins)
+        if not missing:
+            raise Rejected(MEASURED_CHECK, f"none of the funds the strategy may hold ({', '.join(held)}) has a price on "
+                           "this run's data, so there is no bar from which it can be measured")
+        raise Rejected(MEASURED_CHECK, f"{', '.join(missing)} {'has' if len(missing) == 1 else 'have'} no value on any "
+                       "bar of this run's data, so there is no bar from which the strategy can be measured: a strategy "
+                       "is measured from the first bar on which every signal it reads has a value. Read signals that "
+                       "have values on this data, or give the late signal a stand-in that does, beside SIGNALS: "
+                       f"{STAND_IN_EXAMPLE}")
+    return start, {**described(inputs.market, start, signals, stand_ins, held), "note": MEASURED_NOTE}
+
+
+@dataclass(frozen=True)
+class Prepared:
+    """What the checks made before any code runs leave behind."""
+    declared: dict                   # the declared parameters
+    ids: list[str]                   # the signals it reads, stand-ins included
+    stand_ins: dict[str, str]        # {signal: its stand-in}
+    signals: dict                    # the signals' values
+    funds: FundRecord | None         # the record of the funds it may hold, or None for no such rule
+    start: int                       # its first measured bar
+    measured: dict                   # that bar as the replies give it
+
+
+def prepared(ctx: RunContext, code: str) -> Prepared:
     """Checks made before any code runs: the static check, the declarations, the signals (each
-    must be confirmed where confirmation applies). Returns (declared parameters, signal ids, the
-    signals' values, the record of the funds it may hold or None)."""
+    must be confirmed where confirmation applies, a stand-in like any other) and that the
+    strategy has a bar to be measured from."""
     static_check(ctx, code)
-    declared, ids = _declarations(code)
+    declared, ids, stand_ins = _declarations(code)
     check_confirmed(ctx, ids)
-    values = values_of(ctx, ids)
-    return declared, ids, values, fund_record(ctx, ids)
+    signals, funds = values_of(ctx, ids), fund_record(ctx, ids)
+    start, measured = measured_bar(ctx, signals, stand_ins, funds)
+    return Prepared(declared, ids, stand_ins, signals, funds, start, measured)
 
 
 def _started(ctx: RunContext):
@@ -219,29 +271,32 @@ def _sha(code: str) -> str:
 def check_constraints(ctx: RunContext, args: dict) -> Reply:
     """Input: {"code": strategy text}.
 
-    Runs the strategy with its declared parameters over the whole of the run's data and says
-    whether every decision is permitted in the account. Output: {"permitted", "breach" (the first
-    one: {"day", "rule", "detail"}, or null), "bars", "first_day", "last_day"}.
+    Runs the strategy with its declared parameters over the run's data, from its first measured
+    bar, and says whether every decision is permitted in the account. Output: {"permitted",
+    "breach" (the first one: {"day", "rule", "detail"}, or null), "bars", "first_day",
+    "last_day", "measured_from" ({"day", "bar", "bars", "last_to_start", "note"})}.
     """
     inp = Inputs(args, "code")
     code = inp.code("decide", "(data, state, params)")
     inp.check()
-    declared, ids, signals, funds = prepared(ctx, code)
+    p = prepared(ctx, code)
     inputs, local = account(ctx)
-    make_source, declared = _factory(ctx, code, inputs, signals, funds)
+    make_source, declared = _factory(ctx, code, inputs, p.signals, p.funds)
     source = make_source(declared)
     try:
-        result = run_constraint_check(inputs, source, local["constraints"], starting_cash=local["starting_cash"])
+        result = run_constraint_check(inputs, source, local["constraints"], starting_cash=local["starting_cash"],
+                                      start=p.start)
     finally:
         source.close()
     m = inputs.market
-    detail = funds.message() if result.rule == FUND_RULE and funds is not None else result.detail
+    detail = p.funds.message() if result.rule == FUND_RULE and p.funds is not None else result.detail
     breach = None if result.permitted else {"day": m.label(result.bar), "rule": result.rule,
                                             "detail": (detail or "")[:600]}
     return Reply(result={"permitted": result.permitted, "breach": breach, "bars": len(m), "first_day": m.label(0),
-                         "last_day": m.label(len(m) - 1)},
+                         "last_day": m.label(len(m) - 1), "measured_from": p.measured},
                  trials=1, record={"permitted": result.permitted, "breach": breach, "declared": declared,
-                                   "signals": ids, "funds": _funds_record(funds)})
+                                   "signals": p.ids, "stand_ins": p.stand_ins, "funds": _funds_record(p.funds),
+                                   "measured_from": p.measured})
 
 
 # ---------- run_research_backtest ----------
@@ -268,6 +323,19 @@ def _grid(value, declared: dict) -> dict | None:
     return distinct
 
 
+def _too_short(market, p: Prepared, train: int) -> str:
+    """Why too few bars are left. A stand-in is suggested only when signals alone set the start: it
+    cannot bring forward the first price of a fund."""
+    start, late = p.start, p.measured["last_to_start"]
+    text = (f"the strategy is measured from day {market.label(start)}, the first on which every signal it reads has a "
+            f"value and every fund it may hold has a price. That leaves {len(market) - start} bars, too few for a "
+            f"walk-forward test whose first training window is {train} bars. Last to start: {', '.join(late)}")
+    if set(late) <= set(p.ids):
+        text += (". A stand-in for a signal that starts late can cover the earlier bars: "
+                 f"{STAND_IN_EXAMPLE}, beside SIGNALS")
+    return text
+
+
 def _finite(v) -> bool:
     try:
         return math.isfinite(v)
@@ -285,18 +353,20 @@ def _distinct_points(declared: dict, grid: dict | None) -> int:
 def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     """Input: {"code": strategy text, "grid": optional {parameter: [values]}}.
 
-    Output: the full-period statistics and by year; the four benchmarks; walk-forward results
-    (per test block: its days, the parameters chosen on the training window before it, their
-    training Sharpe ratio and the test statistics; and the tests chained); the nearby-parameter
-    table; the undeclared numbers in the code; the counts of simulations and grid points; and
-    the outlook: how the evaluator will measure the full-period run at its screen and evidence
-    check, and the family's tests left (engine/tools/outlook.py), which runs no code and counts no
-    trial.
+    Output: the first measured day (`measured_from`: {"day", "bar", "bars", "last_to_start",
+    "note"}); the full-period statistics from that day and by year; the four benchmarks from the
+    same day; walk-forward results (per test block: its days, the parameters chosen on the
+    training window before it, their training Sharpe ratio and the test statistics; and the
+    tests chained), its windows counted from that day; the nearby-parameter table; the
+    undeclared numbers in the code; the counts of simulations and grid points; and the outlook:
+    how the evaluator will measure the full-period run at its screen and evidence check, and the
+    family's tests left (engine/tools/outlook.py), which runs no code and counts no trial.
     """
     inp = Inputs(args, "code", "grid")
     code = inp.code("decide", "(data, state, params)")
     inp.check()
-    declared, ids, signals, funds = prepared(ctx, code)
+    p = prepared(ctx, code)
+    declared, ids, funds, start = p.declared, p.ids, p.funds, p.start
     grid = _grid(args.get("grid"), declared)
     inputs, local = account(ctx)
     m = inputs.market
@@ -305,16 +375,19 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     if train >= len(m):
         raise Rejected("walk_forward", f"the run's data has {len(m)} bars, too few for a walk-forward test whose first "
                                        f"training window is {train} bars")
-    make_source, declared = _factory(ctx, code, inputs, signals, funds)
+    if train >= len(m) - start:
+        raise Rejected("walk_forward", _too_short(m, p, train))
+    make_source, declared = _factory(ctx, code, inputs, p.signals, funds)
     options = dict(starting_cash=local["starting_cash"], max_orders_per_week=local["max_orders_per_week"])
     parallel = ctx.runner.config.parallel
     points = _distinct_points(declared, grid)
     ctx.cache["trials_once_run"] = points          # what the call counts even if it fails after its code has run
-    record = {"declared": declared, "signals": ids, "grid": grid, "grid_points": points}
+    record = {"declared": declared, "signals": ids, "stand_ins": p.stand_ins, "grid": grid, "grid_points": points,
+              "measured_from": p.measured}
 
     source = make_source(declared)
     try:
-        full = simulate(inputs, source, **options)        # kept for the outlook
+        full = simulate(inputs, source, start=start, **options)        # kept for the outlook
         report = compare_with_benchmarks(inputs, full, benchmark_fund=local["benchmark_fund"], **options)
     except RuleBreach as exc:
         _funds_refused(funds, record)
@@ -325,13 +398,13 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
         source.close()
     try:
         wf = walk_forward(inputs, make_source, declared, train_bars=train, test_bars=test, gap=gap, grid=grid,
-                          parallel=parallel, **options)
+                          parallel=parallel, start=start, **options)
     except RuleBreach as exc:
         _funds_refused(funds, record)
         raise Rejected("constraints", "the strategy breaks an account rule in a walk-forward simulation: "
                                       f"day {m.label(exc.bar)}: {exc.rule}: {exc.detail[:300]}",
                        record=dict(record, breach=_breach(m, exc))) from None
-    near = nearby_parameters(inputs, make_source, declared, parallel=parallel, **options)
+    near = nearby_parameters(inputs, make_source, declared, parallel=parallel, start=start, **options)
     # a fund outside the signals' cards, reached in any simulation (a grid point or a neighbour)
     _funds_refused(funds, record)
     undeclared = [{"line": n.line, "value": n.value} for n in undeclared_numbers(code)]
@@ -355,7 +428,8 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     simulations = 1 + wf.simulations + near.simulations
     result = {
         "bars": len(m), "first_day": m.label(0), "last_day": m.label(len(m) - 1),
-        "parameters": declared, "signals": ids, "benchmark_fund": local["benchmark_fund"],
+        "measured_from": p.measured,
+        "parameters": declared, "signals": ids, "stand_ins": p.stand_ins, "benchmark_fund": local["benchmark_fund"],
         "starting_cash": local["starting_cash"],
         "full_period": report["strategy"],
         "benchmarks": benchmarks,
@@ -426,9 +500,11 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
     Refused, naming everything missing, unless: the static check passes; this exact code had a
     successful run_research_backtest in this run (which also means it kept to the account's
     rules); and the code holds no undeclared numbers. Refused too when it reads an unconfirmed
-    signal, or its backtest held a fund its signals' cards do not name. Otherwise the spec is
-    frozen in the ledger for the evaluator. Output: {"strategy_id", "checksum", "seen_through",
-    "signals", "trials_behind", "ideas_recorded"}. Nothing runs, so it counts no trials.
+    signal (a stand-in is a signal like any other), or its backtest held a fund its signals'
+    cards do not name. Otherwise the spec is frozen in the ledger for the evaluator, with the
+    stand-ins it declares and, in its development record, the first measured day. Output:
+    {"strategy_id", "checksum", "seen_through", "signals", "stand_ins", "trials_behind",
+    "ideas_recorded"}. Nothing runs, so it counts no trials.
     """
     inp = Inputs(args, "code", "title", "description", "rationale", "ideas")
     code = inp.code("decide", "(data, state, params)")
@@ -442,6 +518,7 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
         problems.append("the code does not pass the static check (explore or check_constraints shows why)")
     try:
         declared, ids = read_declarations(code)
+        stand_ins = read_stand_ins(code)
     except DeclarationError as e:
         raise Rejected("submit", f"cannot submit: {e}") from None
     check_confirmed(ctx, ids)
@@ -483,7 +560,7 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
             behind[sid] = None
     spec = {
         "status": "submitted", "title": title, "description": description, "rationale": rationale,
-        "params": declared, "signals": ids, "checksum": code_checksum(code, declared, ids),
+        "params": declared, "signals": ids, "stand_ins": stand_ins, "checksum": code_checksum(code, declared, ids),
         "store": ctx.store, "store_kind": ctx.store_kind, "seen_through": ctx.cap, "run": ctx.run_id,
         "role": ctx.role, "backtest_trial_id": trial["id"],
         "development": backtest,
@@ -503,8 +580,8 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
     except Rejected as r:
         raise Rejected(r.check, r.message, code=code) from None
     result = {"strategy_id": spec["strategy_id"], "status": "submitted", "checksum": spec["checksum"],
-              "seen_through": ctx.cap, "params": declared, "signals": ids, "trials_behind": spec["trials"],
-              "ideas_recorded": len(ideas)}
+              "seen_through": ctx.cap, "params": declared, "signals": ids, "stand_ins": stand_ins,
+              "trials_behind": spec["trials"], "ideas_recorded": len(ideas)}
     if not created:
         # the same code, parameters and signals on the same data were frozen before: that spec stands
         result["already_submitted"] = (f"this exact strategy was submitted before as {spec['strategy_id']}; "

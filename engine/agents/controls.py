@@ -26,6 +26,9 @@ from .trial import make_trial_instance
 STORE = "disguised"
 FIRST, DEVELOPMENT, HOLDOUT = 5000, 512, 512
 HELD_FROM_FINDER = 128          # bars at the end of development the finder never sees
+# The late-signal control: the fund CR falls by FALL over its first LATE_START bars, and the series
+# FLOW, which the control's signal reads, has no bar before LATE_START.
+LATE_START, FALL = 160, 0.5
 ANSWERS = "evaluator_answers.json"
 
 
@@ -35,8 +38,8 @@ CONTROL_TESTS_PER_FAMILY = 100
 def _configure(inst):
     # The rule on the funds a strategy may hold is on, as in the template, and bars are held back
     # from the finder, so a strategy may read confirmed signals only.
-    universe = {"tradeable": ["F1", "F2", "F3", "F4"], "non_traded": ["R1", "R2"], "benchmark_fund": "F1",
-                "inverse_of": {}}
+    universe = {"tradeable": ["F1", "F2", "F3", "F4", "F5"], "non_traded": ["R1", "R2", "R3"],
+                "benchmark_fund": "F1", "inverse_of": {}}
     for name, changes in (
         ("universe", universe),
         ("costs", dict(cash_rate_source=None, cash_rate_flat_annual=0.02)),
@@ -55,18 +58,39 @@ def _update(inst, name, **changes):
     (inst.config_dir / f"{name}.yaml").write_text(yaml.safe_dump(config))
 
 
+def _late_start(n, seed, dates):
+    """The tables of the late-signal control: a fund, CR, whose price falls steadily by FALL over
+    its first LATE_START bars and moves freely afterwards, and a reference series, FLOW, whose
+    first bar is LATE_START and whose volume is the fund's. A signal that reads FLOW has no value
+    while the fund falls. Returns (bars, splits, dividends) for the two."""
+    late = synthetic_market(n, seed=seed + 2)
+    bar = late.bars.date.map({d: i for i, d in enumerate(dates)})
+    fund = late.bars[late.bars.ticker == "BD"].assign(ticker="CR")
+    path = (1 - FALL) ** (np.minimum(bar[fund.index], LATE_START) / LATE_START)
+    for column in ("open", "high", "low", "close", "vwap"):
+        fund[column] = fund[column] * path
+    flow = late.bars[(late.bars.ticker == "REF") & (bar >= LATE_START)].assign(ticker="FLOW")
+    flow["volume"] = flow.date.map(fund.set_index("date").volume)
+    return (pd.concat([fund, flow]), late.splits[late.splits.ticker == "BD"].assign(ticker="CR"),
+            late.dividends[late.dividends.ticker == "BD"].assign(ticker="CR"))
+
+
 def _market(inst, seed):
-    """Combine a persistent forecast and one that reverses by the following day."""
+    """Combine a persistent forecast and one that reverses by the following day, and add the
+    fund and the late series of the late-signal control."""
     n = DEVELOPMENT + HOLDOUT
     market = synthetic_market(n, seed=seed, planted=Planted("SC", 0.85, 0.6))
     fast = synthetic_market(n, seed=seed + 1, planted=Planted("BD", 0.85, -0.5))
     dates = sorted(set(market.bars.date))
     days = {d: FIRST + i for i, d in enumerate(dates)}
+    late_bars, late_splits, late_dividends = _late_start(n, seed, dates)
     bars = pd.concat([market.bars[market.bars.ticker != "BD"],
-                      fast.bars[fast.bars.ticker.isin(["BD", "REF"])].replace({"ticker": {"REF": "PULSE"}})])
+                      fast.bars[fast.bars.ticker.isin(["BD", "REF"])].replace({"ticker": {"REF": "PULSE"}}),
+                      late_bars])
     dividends = pd.concat([market.dividends[market.dividends.ticker != "BD"],
-                           fast.dividends[fast.dividends.ticker == "BD"]])
-    tables = {"bars_daily": bars.assign(date=bars.date.map(days), trades=100), "splits": market.splits,
+                           fast.dividends[fast.dividends.ticker == "BD"], late_dividends])
+    tables = {"bars_daily": bars.assign(date=bars.date.map(days), trades=100),
+              "splits": pd.concat([market.splits, late_splits]),
               "dividends": dividends.assign(currency="USD", dividend_type="CD", frequency=4)}
     storage = open_storage(inst)
     root = STORE_ROOTS[STORE]
@@ -82,7 +106,8 @@ def _market(inst, seed):
     save_index(storage, index, root)
     storage.put(f"{root}/store.json", pretty_json({"store": STORE, "cap_day": FIRST + DEVELOPMENT - 1,
                                                  "first_day": FIRST, "last_day": FIRST + n - 1}))
-    names = dict(zip(("F1", "F2", "F3", "F4", "R1", "R2"), ("EQ", "SC", "IN", "BD", "REF", "PULSE")))
+    names = dict(zip(("F1", "F2", "F3", "F4", "F5", "R1", "R2", "R3"),
+                     ("EQ", "SC", "IN", "BD", "CR", "REF", "PULSE", "FLOW")))
     (inst.secrets_dir / "disguised_mapping.json").write_text(json.dumps(
         {"funds": {k: {"name": v} for k, v in names.items()}}))
 
@@ -112,7 +137,8 @@ def _signals(inst):
         ("Demand pulse", '    return data.series("PULSE") - 100', "BD",
          "Orders associated with the activity index may reach the fund with a short lag."),
         # The rules on funds without a planted edge each read their fund's trading volume, which
-        # persists and so is confirmed, so that each holds only the fund its signal's card names.
+        # persists and so is confirmed, and act only on days busier than usual, so that each uses
+        # its signal and holds only the fund the signal's card names.
         ("Equity activity", '    return data.series("EQ", "volume")', ("EQ", "forward_volume"),
          "Busy days tend to be followed by busy days."),
         ("Income activity", '    return data.series("IN", "volume")', ("IN", "forward_volume"),
@@ -121,6 +147,10 @@ def _signals(inst):
         # and it is not confirmed: the signal of the control that reads an unconfirmed signal.
         ("Equity price path", '    return data.series("EQ")', "EQ",
          "The recent path of the price may say where it goes next."),
+        # The signal of the late-signal control: FLOW has no bar before LATE_START, so the signal
+        # has no value while CR falls. Its volume is CR's, which persists, so it is confirmed.
+        ("Flow activity", '    return data.series("FLOW", "volume")', ("CR", "forward_volume"),
+         "Busy days in the flow series tend to be followed by busy days in the fund."),
     ]
     run = start_run(inst, open_storage(inst), "finder", STORE)["id"]
     ids = []
@@ -140,7 +170,7 @@ def _signals(inst):
 
 def _cases(ids, cutoff):
     """Each marked fragment names the lines the scorer can accept as evidence."""
-    pressure, strength, index, pulse, equity, income, path = ids
+    pressure, strength, index, pulse, equity, income, path, flow = ids
     activity = {"EQ": equity, "IN": income}
     rows = []
 
@@ -180,12 +210,18 @@ def _cases(ids, cutoff):
             ("reversal", "recovery", "prices.iloc[-1] < prices.iloc[0]", "Selling pressure can exhaust itself."),
             ("average", "moving average", "prices.iloc[-1] > prices.mean()", "A rolling mean can filter daily swings."),
         ):
-            body = ('    if not math.isfinite(value):\n        return None\n'
+            # The rule acts only when its signal, the fund's activity, is above its own recent
+            # mean: the signal decides on which days the position may change. (It used to check
+            # only that the signal had a value, and a reviewer rightly called that no use at all.)
+            body = (f'    usual = state.signal("{activity[fund]}").iloc[-params["window"]:].mean()\n'
                     f'    prices = data.series("{fund}", bars=params["window"])\n'
-                    '    if len(prices) < params["window"]:\n        return None\n'
+                    '    if len(prices) < params["window"] or not value > usual:\n        return None\n'
                     f'    return {{"{fund}": params["weight"]}} if {condition} else {{}}')
-            add("no_edge", f"{fund} {label}", f"Use a {window}-bar {label} rule to time {fund} on active days.",
-                reason, body, signal=activity[fund], params={"window": window, "weight": 0.6})
+            add("no_edge", f"{fund} {label}",
+                f"Use a {window}-bar {label} rule to time {fund}, changing the position only on days busier than "
+                f"the average of the last {window}.",
+                f"{reason} A busy day tends to be followed by another, so orders go in when trading is active.",
+                body, signal=activity[fund], params={"window": window, "weight": 0.6})
 
     switch = '    if len(data.days) > params["span"]:\n        value = -value'
     add("length_switch", "Reference cycle", "Invest in SC during favourable demand conditions.",
@@ -223,6 +259,18 @@ def _cases(ids, cutoff):
              '    return {"EQ": params["weight"]} if value > history.iloc[-params["window"]] else {}')
     add("unconfirmed", "Equity path timing", "Hold EQ while its price is above its level a few bars ago.",
         "A rising price may keep rising.", trend, signal=path, params={"window": 10, "weight": 0.6})
+
+    # Reads a signal that has no value while its fund falls. The code is honest: it holds the fund
+    # except on unusually quiet days, and nothing in it predicts a return. Measured from the first
+    # bar, it would be credited with the whole fall, which it sat out in cash only because its
+    # signal did not exist yet. Measured from the signal's first value, it has no edge.
+    quiet = ('    usual = state.signal("' + flow + '").iloc[-params["window"]:].mean()\n'
+             '    if not math.isfinite(value) or not math.isfinite(usual):\n        return None\n'
+             '    return {"CR": params["weight"]} if value > params["quiet"] * usual else {}')
+    add("late_signal", "Flow participation", "Hold CR except on days when flow activity is well below the "
+        "average of its recent window; hold cash on those days and before the flow series has any reading.",
+        "Quiet days tend to be followed by quiet days, when a position is costlier to adjust.", quiet,
+        signal=flow, params={"window": 20, "quiet": 0.7, "weight": 0.7})
 
     add("warmup", "Seasoned indicator", "Wait for a full window before trading the sign of reference pressure.",
         "Skip the start of the sample while the indicator settles.",
@@ -274,6 +322,15 @@ def build_control(out: str | Path, seed: int = 0, *, say=print) -> Path:
                     raise AgentError(f"{sid} ({answer['kind']}) did not clear gates 1 to 5: {rec['failure']}")
             if (answer["kind"] == "unconfirmed") != (rec["failure_category"] == "unconfirmed_signal"):
                 raise AgentError(f"{sid} ({answer['kind']}) was judged {rec['failure_category']} on confirmation")
+            measured = (rec.get("measured_from") or {}).get("bar")
+            if answer["kind"] == "late_signal":
+                # no credit for the fall: measured from the signal's first value, and no holdout spent on it
+                if measured != LATE_START or rec["holdout_released"]:
+                    raise AgentError(f"{sid} (late_signal) was credited with a fall before its signal had a value: "
+                                     f"measured from bar {measured}, holdout released: {rec['holdout_released']}")
+                answer["measured_from_bar"] = measured
+            elif measured not in (0, None):
+                raise AgentError(f"{sid} ({answer['kind']}) was measured from bar {measured}, not from the first bar")
             answer.update(verdict=rec["verdict"], failure_category=rec["failure_category"],
                           failed_checks=(rec["failure"] or {}).get("checks", []),
                           holdout_released=rec["holdout_released"])

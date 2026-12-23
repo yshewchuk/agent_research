@@ -176,9 +176,10 @@ gain over 252 bars exceeds the floating-point range, only that period's
 `benchmark_report(inputs, source(), benchmark_fund="A", starting_cash=10_000)` in
 `engine.sim.benchmarks` runs the strategy and four comparisons with the same costs.
 Buy and hold enters as soon as possible. The fixed mix targets the strategy's average
-closing weights on bar 0 and every 21 bars after it. The trend rule enters above the
+closing weights on the run's first bar and every 21 bars after it. The trend rule enters above the
 200-bar mean of adjusted closes and exits at or below it. The volatility rule targets
-10% annual volatility up to full investment every five bars. It uses `ta.realized_vol`
+10% annual volatility up to full investment every five bars, counted from the run's first bar.
+With `start`, the strategy and all four comparisons run from cash on that bar. It uses `ta.realized_vol`
 on 20 adjusted log returns. Both indicators wait for a full window and leave positions
 alone when the window has missing prices.
 
@@ -204,8 +205,8 @@ nearby = nearby_parameters(inputs, make_source, declared, **options)
 its source when it ends. `parallel` runs up to that many simulations at once (each sandboxed
 one in its own process); the results do not depend on it.
 
-The first test begins at `train_bars`. For each test, fit on all preceding bars except
-the last `gap`. The grid can be a mapping of names to choices or a list of parameter
+The first test begins at `start + train_bars` (`start` is 0 by default). For each test, fit on
+all bars from `start` to the test except the last `gap`. The grid can be a mapping of names to choices or a list of parameter
 mappings. Keep the highest defined training Sharpe, with the first point winning ties
 or winning when all ratios are undefined. Without a grid there are no training runs.
 
@@ -220,6 +221,10 @@ all blocks and `simulations` includes those runs and the tests.
 0.9, 1.1 and 1.2. Integer declarations use Python's nearest-integer rounding. Repeats
 and unchanged values are skipped. Each row counts as one simulation and no grid trials.
 A value that breaks an account rule gets `breach` (bar, rule, detail) and no statistics.
+
+`start` in `walk_forward`, `nearby_parameters`, `benchmark_report` and `check_constraints` is the
+strategy's first measured bar (`engine/sim/measured.py`; `docs/evaluation.md`, "Where a strategy's
+measurement starts"). `compare_with_benchmarks` takes it from the run it is given.
 
 ## The developer's tools
 
@@ -240,6 +245,13 @@ its trial-log entry also records the simulations run and the grid points tried.
 `submit_strategy` freezes a strategy only when this exact code had a successful backtest in
 the run (so its declared values keep the account's rules over the run's data), it passes the
 static check and it holds no undeclared numbers.
+
+`check_constraints` and `run_research_backtest` first work out the strategy's first measured bar
+from its signals' values, the stand-ins it declares in `STAND_INS` and the first prices of the
+funds it may hold, and start every simulation there. Both replies give it as `measured_from`. A
+strategy with no such bar is refused with check `measured_period`, and a backtest with too few
+measured bars for the first training window with check `walk_forward`; no code has run by then, so
+neither counts a trial.
 
 What a strategy may build on is checked by all three tools (`docs/evaluation.md`, "What a
 strategy may build on"): where the store holds bars back from finders, each signal in `SIGNALS`

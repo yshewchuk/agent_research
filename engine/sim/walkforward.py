@@ -98,24 +98,27 @@ def _runner(inputs: Inputs, make_source: SourceFactory, starting_cash: float, ma
 def walk_forward(inputs: Inputs, make_source: SourceFactory, declared: Params, *, starting_cash: float,
                  train_bars: int, test_bars: int, gap: int = 0,
                  grid: Mapping[str, Iterable] | Iterable[Params] | None = None,
-                 max_orders_per_week: int | None = None, parallel: int = 1) -> WalkForward:
-    """The first test starts at train_bars. Fit on [0, test start - gap).
+                 max_orders_per_week: int | None = None, parallel: int = 1, start: int = 0) -> WalkForward:
+    """The first test starts at start + train_bars. Fit on [start, test start - gap).
+
+    `start` is the strategy's first measured bar (engine/sim/measured.py): the windows are
+    counted from it, and no training or test run covers an earlier bar.
 
     Every simulation gets a fresh source from `make_source`, so a test can use the history
     before it for indicators but inherits no positions, orders or strategy state. The
     training runs of all blocks go side by side first, then the tests (`parallel` at once).
     """
     n = len(inputs.market)
-    if (any(type(x) is not int for x in (train_bars, test_bars, gap))
-            or not 0 <= gap < train_bars < n or test_bars < 1):
-        raise ValueError("need 0 <= gap < train_bars < market length and positive test_bars")
+    if (any(type(x) is not int for x in (train_bars, test_bars, gap, start)) or start < 0
+            or not 0 <= gap < train_bars < n - start or test_bars < 1):
+        raise ValueError("need 0 <= gap < train_bars < bars from the start and positive test_bars")
     points = _points(declared, grid)
     run = _runner(inputs, make_source, starting_cash, max_orders_per_week)
 
     def sharpe(point, train_stop):
-        return stats(run(point, 0, train_stop))["sharpe"]
+        return stats(run(point, start, train_stop))["sharpe"]
 
-    windows = [(start, min(start + test_bars, n), start - gap) for start in range(train_bars, n, test_bars)]
+    windows = [(test, min(test + test_bars, n), test - gap) for test in range(start + train_bars, n, test_bars)]
     tried = 0
     with _Pool(parallel) as pool:
         training = [[pool.submit(sharpe, point, train_stop) for point in points] for _, _, train_stop in windows]
@@ -135,8 +138,8 @@ def walk_forward(inputs: Inputs, make_source: SourceFactory, declared: Params, *
 
     blocks, frames = [], []
     capital = starting_cash
-    for (start, stop, train_stop), (chosen, best), test in zip(windows, choices, runs):
-        blocks.append(Block(start, stop, train_stop, chosen.copy(), best, test))
+    for (first, stop, train_stop), (chosen, best), test in zip(windows, choices, runs):
+        blocks.append(Block(first, stop, train_stop, chosen.copy(), best, test))
         frame = performance_frame(test)
         # The block traded whole shares from starting_cash. Rescale money only
         # for the chained report, leaving the actual fills in the block intact.
@@ -149,8 +152,9 @@ def walk_forward(inputs: Inputs, make_source: SourceFactory, declared: Params, *
 
 
 def nearby_parameters(inputs: Inputs, make_source: SourceFactory, declared: Params, *, starting_cash: float,
-                      max_orders_per_week: int | None = None, parallel: int = 1) -> Nearby:
-    """Full-period results. Skip repeats and changes that round back to the declared value.
+                      max_orders_per_week: int | None = None, parallel: int = 1, start: int = 0) -> Nearby:
+    """Full-period results from `start`, the strategy's first measured bar. Skip repeats and
+    changes that round back to the declared value.
     A value that breaks an account rule gets `breach` (bar, rule, detail) and no statistics."""
     rows = []
     for name, original in declared.items():
@@ -165,7 +169,7 @@ def nearby_parameters(inputs: Inputs, make_source: SourceFactory, declared: Para
             rows.append({"parameter": name, "value": value, "params": {**declared, name: value}})
     run = _runner(inputs, make_source, starting_cash, max_orders_per_week)
     with _Pool(parallel) as pool:
-        futures = [pool.submit(run, row["params"]) for row in rows]
+        futures = [pool.submit(run, row["params"], start) for row in rows]
         for row, future in zip(rows, futures):
             try:
                 row["stats"] = stats(future.result())

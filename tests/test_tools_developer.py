@@ -287,6 +287,10 @@ def test_the_backtest_reports_benchmarks_walk_forward_and_nearby_values_as_the_t
     inputs, local = account(ctx)
     make_source, declared = trusted_factory(inputs.market, STRATEGY, values_of(ctx, ["sig-0001"]))
     options = dict(starting_cash=50_000, max_orders_per_week=local["max_orders_per_week"])
+    # from the first day the signal, a z-score over 20 bars, has a value (tests/test_measured.py)
+    start = r["measured_from"]["bar"]
+    assert start == 19 and r["measured_from"]["last_to_start"] == ["sig-0001"]
+    options["start"] = start
     report = benchmark_report(inputs, make_source(declared), benchmark_fund="AAA", **options)
     wf = walk_forward(inputs, make_source, declared, train_bars=200, test_bars=100, gap=2, grid=grid, **options)
     near = nearby_parameters(inputs, make_source, declared, **options)

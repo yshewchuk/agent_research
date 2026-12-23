@@ -389,6 +389,16 @@ def _usable(inst, ledger, ids, store):
                   for sid in ids if sid not in kept}
 
 
+def _measured_from(found) -> str | None:
+    """The first measured day of a backtest or an evaluation, on one line."""
+    if not isinstance(found, dict) or found.get("day") is None:
+        return None
+    text = f"{found['day']} (bar {found.get('bar')}, {found.get('bars')} bars measured)"
+    if found.get("last_to_start"):
+        text += f"; set by {', '.join(found['last_to_start'])}"
+    return text
+
+
 def _development(page, results):
     page.section("Development results", level=4)
     if not results:
@@ -422,6 +432,9 @@ def _developer(page, ledger, rid, specs, declines):
         _code(page, ledger, f"strategies/{sid}")
         results = dict(spec.get("development") or {})
         outlook = results.pop("outlook", None)
+        if spec.get("stand_ins"):
+            page.field("Stand-ins", ", ".join(f"{stand_in} for {s}" for s, stand_in in spec["stand_ins"].items()))
+        page.field("Measured from", _measured_from(results.get("measured_from")))
         _development(page, results)
         page.section("Outlook", level=4)
         page.field("Expected result", _expected_result(outlook))
@@ -468,6 +481,13 @@ def _evaluator(page, run, results):
         page.section(eid, f"evaluations/{eid}.json", 4)
         page.field("Verdict", ev.get("verdict"))
         page.field("Failure category", ev.get("failure_category"))
+        if "measured_from" in ev:
+            missing = "price" if "funds_have_prices" in (ev.get("failure") or {}).get("checks", []) else "value"
+            page.field("Measured from", _measured_from(ev["measured_from"]) or "no bar: "
+                       + ", ".join(ev.get("without_value") or []) + f" never has a {missing} on the development bars")
+            held = (ev.get("holdout") or {}).get("measured_from")
+            if held:
+                page.field("Holdout measured from", f"{held['day']} (bar {held['bar']})")
         page.field("Holdout released", ev.get("holdout_released"))
         page.field("Report", f"`reports/evaluations/{eid}-{sid}.txt`")
         if ev.get("error"):

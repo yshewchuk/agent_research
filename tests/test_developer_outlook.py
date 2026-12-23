@@ -304,7 +304,9 @@ def test_the_outlook_loads_no_bar_after_the_cap(inst, monkeypatch):
     monkeypatch.undo()
     end_run(inst, rid)
     outlook = doc["result"]["outlook"]
-    assert outlook["evidence"]["holdout_bars"] == BARS - DEV and outlook["edge"]["returns"] == DEV - 1
+    # the signal, a 250-bar mean, has its first value on bar 249, where the measurement starts
+    assert doc["result"]["measured_from"]["bar"] == 249
+    assert outlook["evidence"]["holdout_bars"] == BARS - DEV and outlook["edge"]["returns"] == DEV - 1 - 249
     assert read == [f"{STORE_ROOTS['disguised']}/store.json"]           # the calendar, and no prices
 
 

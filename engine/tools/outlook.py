@@ -3,7 +3,8 @@ strategy at gates 4 and 5, and whether its family has a test left, worked out fr
 own data.
 
 Everything here runs on the trusted side, from the full-period simulation the backtest has
-already made with the declared values. It runs no strategy code, so it counts no trial, and it
+already made with the declared values, which starts on the strategy's first measured bar
+(engine/sim/measured.py), as the evaluator's does. It runs no strategy code, so it counts no trial, and it
 reads nothing after the run's cap: the edge comes from the run's own inputs, and the holdout's
 length from the store's calendar (`engine.evaluation.holdout_span`), never from its prices.
 
@@ -27,7 +28,8 @@ from .strategies import code_checksum
 
 NOTE = ("How the evaluator will measure this strategy at its screen and evidence check, and whether its family has a "
         "test left, worked out by the evaluator's own code from this run's data alone, for the full period at the "
-        "declared values. Nothing after the run's last day is read, and the outlook counts no trial.")
+        "declared values, from the first measured day (measured_from). Nothing after the run's last day is read, and "
+        "the outlook counts no trial.")
 ASSUMES = ("This assumes the strategy also passes the account, audit and stress checks, which the outlook does not "
            "run, and that no other strategy sharing a signal with it uses a test before it is evaluated.")
 NO_T = ("the edge has no t-statistic: the run is shorter than two blocks or its edge does not vary (a strategy that "

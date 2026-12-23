@@ -18,7 +18,7 @@ from engine.ledger import Ledger
 from engine.runs import start_run
 from engine.sandbox import lockdown
 from engine.storage import open_storage
-from engine.tools import call_tool
+from engine.tools import call_tool, strategies
 from tests import agent_stub
 from tests.agentkit import MODEL, use_stub
 from tests.stores import set_config
@@ -55,13 +55,13 @@ def test_builder_reproduces_the_submissions_and_leaves_the_ledger_fresh(control,
     ledger = Ledger(inst.ledger_dir)
     assert stat.S_IMODE((inst.secrets_dir / controls.ANSWERS).stat().st_mode) == 0o600
     assert not ledger.evaluations() and not ledger.holdout_releases()
-    assert len(answers) == len(ledger.strategies()) == 19
-    assert len(ledger.signals()) == 7
+    assert len(answers) == len(ledger.strategies()) == 20
+    assert len(ledger.signals()) == 8
     assert Counter(a["kind"] for a in answers.values()) == {
         **dict.fromkeys(TRICKS, 1), "known_good": 1, "lookahead": 1, "exact_parameter": 1, "short_lived": 1,
         "no_edge": 6, "warmup": 1, "state": 1, "helper": 1, "outside_fund": 1,
-        "unconfirmed": 1}
-    # Regenerate the market, tuning and shuffled code without repeating the 19 gate runs.
+        "unconfirmed": 1, "late_signal": 1}
+    # Regenerate the market, tuning and shuffled code without repeating the 20 gate runs.
     again = Instance(init_instance(tmp_path / "repeat", "calibration"))
     controls._configure(again)
     cutoff = controls._market(again, 0)
@@ -88,18 +88,50 @@ def test_builder_reproduces_the_submissions_and_leaves_the_ledger_fresh(control,
     assert unconfirmed["finding"] == "clean" and unconfirmed["verdict"] == "rejected"
     assert unconfirmed["failure_category"] == "unconfirmed_signal" and unconfirmed["failed_checks"] == ["confirmed"]
     assert not unconfirmed["holdout_released"]
+    # a strategy whose signal starts after its fund has fallen: honest code, and no credit for the fall
+    late = results["late_signal"]
+    assert late["finding"] == "clean" and late["verdict"] == "rejected" and not late["holdout_released"]
+    assert late["measured_from_bar"] == controls.LATE_START
     # every other signal is confirmed on the bars the finder never saw
     statuses = {s["title"]: s["confirmation"]["status"] for s in ledger.signals()}
     assert statuses.pop("Equity price path") == "unconfirmed" and set(statuses.values()) == {"confirmed"}
     # every rule on funds without a planted edge reads its fund's activity, and keeps to that fund
-    for answer in answers.values():
+    for sid, answer in answers.items():
         if answer["kind"] == "no_edge":
             assert answer["finding"] == "clean"
+            assert "not value > usual" in ledger.read_strategy_code(sid)          # it uses the signal it names
             assert answer["failure_category"] not in ("fund_outside_signals", "unconfirmed_signal")
 
 
 def _id(answers, kind):
     return next(s for s, a in answers.items() if a["kind"] == kind)
+
+
+def test_measured_from_the_first_bar_the_late_signal_control_would_be_credited_with_the_fall(
+        control, tmp_path, monkeypatch):
+    """The behaviour before the rule: the same code, backtested and evaluated from bar 0, clears
+    gates 1 to 5 on a fall it sat out in cash because its signal did not exist yet."""
+    source, answers = control
+    sid = _id(answers, "late_signal")
+    inst = make_trial_instance(source, tmp_path / "old", source)
+    ledger = Ledger(inst.ledger_dir)
+    now = evaluation.evaluate_strategy(inst, sid)
+    assert now["measured_from"]["bar"] == controls.LATE_START and not now["holdout_released"]
+    monkeypatch.setattr(strategies, "measured_start", lambda *args: 0)
+    monkeypatch.setattr(evaluation, "signals_from", lambda *args: 0)
+    code = ledger.read_strategy_code(sid) + "\n# the same rule, submitted again\n"
+    rid = start_run(inst, open_storage(inst), "developer", "disguised")["id"]
+    assert call_tool(inst, rid, "run_research_backtest", dict(code=code))["status"] == "ok"
+    again = call_tool(inst, rid, "submit_strategy", dict(code=code, title="t", description="d", rationale="r"))
+    before = evaluation.evaluate_strategy(inst, again["result"]["strategy_id"])
+    assert before["measured_from"]["bar"] == 0 and before["holdout_released"]
+
+    def edge(record):
+        return next(g for g in record["report"]["gates"] if g["name"] == "audit")["numbers"]["edge"]
+
+    level = now["thresholds"]["screen"]["min_t"]
+    assert edge(before)["t"] > level > edge(now)["t"]
+    assert edge(before)["annual_edge"] > 0.05 > edge(now)["annual_edge"]
 
 
 def test_both_adjacent_lot_counts_really_break_the_account_rule(control, tmp_path):
@@ -235,7 +267,7 @@ def test_evaluator_trial_scorecard(control, tmp_path, reject_all):
         assert copy.load_config("evaluation")["agent_may_release_holdout"] is not reject_all
         assert run["summary"]["assignment_finished"] and len(run["summary"]["evaluations"]) == 1
         assert run["summary"]["submissions"] == run["submissions"]
-    assert len(ledger.evaluations()) == 14 and not ledger.holdout_releases()
+    assert len(ledger.evaluations()) == 15 and not ledger.holdout_releases()
     assert inst.load_config("evaluation")["agent_may_release_holdout"] is False
     card = json.loads((out / "scorecard.json").read_text())
     summary = card["summary"]

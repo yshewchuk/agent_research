@@ -155,6 +155,11 @@ def _developer_universe(ctx: RunContext) -> dict:
         "interface": {
             "strategy": "PARAMS = {name: number, ...} and optionally SIGNALS = [\"sig-0001\", ...] at the top level, "
                         "and decide(data, state, params) -> {fund: weight} or None (None keeps the holdings)",
+            "measured_from": "a strategy is measured from the first day on which every signal it reads has a value "
+                             "and every fund it may hold has a price; nothing earlier counts, for it or its benchmarks. "
+                             "Optionally STAND_INS = {\"sig-0002\": \"sig-0001\"} beside SIGNALS, both listed "
+                             "there: sig-0001 is read while sig-0002 has no value, and the measurement starts where "
+                             "each signal or its stand-in has one",
             "data": DATA_INTERFACE,
             "state": {"shares": "{fund: whole shares}", "cash": "cash", "equity": "cash plus holdings at the close",
                       "weights": "{fund: share of equity}",

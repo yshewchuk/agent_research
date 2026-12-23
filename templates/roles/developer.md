@@ -49,6 +49,8 @@ def decide(data, state, params):
 
 An empty dict sells everything; `None` changes nothing.
 
+A strategy is measured from the first day on which every signal it reads has a value and every fund it may hold (`list_universe` says which), bought or not, has a price. Nothing before that day counts, for the strategy or for the benchmarks beside it, and the backtest reply gives the day as `measured_from`. If a signal starts late and another confirmed signal can do its work until then, name that one as its stand-in beside `SIGNALS`, with both listed there, as in `STAND_INS = {"sig-0002": "sig-0001"}`, and read the stand-in only while the first has no value; the measurement then starts where each signal or its stand-in has one. A period too short to measure fails as too little evidence, like any other.
+
 ## How you will be judged
 
 A strategy is not compared with doing nothing. It is compared with a fixed mix of the same funds that is invested, on average, as much as the strategy is. So keeping part of the account in cash is not, by itself, an edge, and neither is simply holding the market: the timing and the choice must add something. `run_research_backtest` shows the strategy beside four such benchmarks.
