@@ -69,26 +69,24 @@ def _symbols(ctx: RunContext, tradeable: dict) -> list[dict]:
     return out
 
 
+READ_A_SIGNAL = ("a registered signal's values up to now, as a Series; name it by its id "
+                 "written out in the code, such as data.signal(\"sig-0001\")")
 DATA_INTERFACE = {
     "symbols": "list of symbols", "fields": "list of fields", "days": "day labels up to now",
     "now": "the label of the current bar", "store_kind": "'real' or 'disguised'",
     "series(symbol, field='close', bars=None)": "Series of the last `bars` values up to now",
     "price(symbol, field='close', back=0)": "one value, `back` bars ago",
     "frame(field='close', symbols=None, bars=None)": "one column per symbol",
-    "signal(signal_id, bars=None)": "a registered signal's values up to now, as a Series; name it by its id "
-                                    "written out in the code, such as data.signal(\"sig-0001\")",
+    "signal(signal_id, bars=None)": READ_A_SIGNAL + ". One that ranks a group (its outcome names `symbols`) is read "
+                                                    "one fund at a time, as data.signal(\"sig-0001:AAA\")",
     "ref(name, bars=None)": "a series that is read and never held (see `series`), as a Series indexed like "
                             "data.days: each value on the first bar on or after the day it became known, NaN where "
                             "nothing new became known; name it written out in the code, such as data.ref(\"VIX\")",
     "ref_names": "the series this code was given: those it names",
 }
-# on daily bars, where a registered signal may rank a group of funds (engine/groups.py)
-GROUP_READING = {
-    "signal(\"sig-0001:AAA\")": "the values a registered signal gives one fund, when the signal ranks a group (its "
-                              "outcome names `symbols`); such a signal is read one fund at a time",
-}
 # what the data object adds on five-minute bars (engine/sandbox/market.py, IntradayView)
 INTRADAY_INTERFACE = {
+    "signal(signal_id, bars=None)": READ_A_SIGNAL,          # no signal ranks a group there
     "days": "the bars' labels up to now: each bar's END, New York time (10:05 labels the 10:00-10:05 bar)",
     "now": "the end of the current bar",
     "interval": "'5m'",
@@ -165,7 +163,7 @@ def _developer_universe(ctx: RunContext) -> dict:
                              "Optionally STAND_INS = {\"sig-0002\": \"sig-0001\"} beside SIGNALS, both listed "
                              "there: sig-0001 is read while sig-0002 has no value, and the measurement starts where "
                              "each signal or its stand-in has one",
-            "data": {**DATA_INTERFACE, **GROUP_READING},
+            "data": DATA_INTERFACE,
             "state": {"shares": "{fund: whole shares}", "cash": "cash", "equity": "cash plus holdings at the close",
                       "weights": "{fund: share of equity}",
                       "signal(signal_id)": "a registered signal named in SIGNALS, as a Series up to now; for one "
@@ -250,7 +248,7 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
                                     "pair (Series, dict of named numbers), the dict being the free-form result. For "
                                     "the outcome forward_group_return, a DataFrame in place of the Series, with "
                                     "exactly one column per fund of outcome.symbols"},
-            "data": {**DATA_INTERFACE, **GROUP_READING},
+            "data": DATA_INTERFACE,
             "ta": list(ta.__all__),
             "also_available": ["np", "pd", "math"],
             "imports_allowed": list(ALLOWED_IMPORTS),
