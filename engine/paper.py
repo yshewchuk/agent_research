@@ -113,7 +113,7 @@ def kept_out(ledger: Ledger, spec: dict) -> str | None:
     try:
         changed = altered(ledger, spec["strategy_id"])
         read_record(ledger, spec["strategy_id"])
-    except (OSError, ValueError) as e:       # not text, or not JSON
+    except (OSError, ValueError, TypeError, LookupError, AttributeError) as e:   # not text, not JSON, or not a record
         return f"its paper record cannot be read: {e}"
     if changed:
         return (f"its paper record was changed after it was written ({', '.join(changed[:3])}"
@@ -153,7 +153,8 @@ def read_record(ledger: Ledger, sid: str) -> Record:
         raise ValueError("account.json is missing, or lacks its start or starting cash")
     if not all(isinstance(d, dict) and DAY_FIELDS <= d.keys() for d in record.days):
         raise ValueError("a file in days lacks fields every session has")
-    if not all(isinstance(n, dict) and NOTE_FIELDS.get(n.get("kind"), {"kind"}) <= n.keys() for n in record.notes):
+    if not all(isinstance(n, dict) and n.get("kind") in list(NOTE_FIELDS)
+               and NOTE_FIELDS[n["kind"]] <= n.keys() for n in record.notes):
         raise ValueError("a file in notes lacks fields every note has")
     return record
 

@@ -250,6 +250,7 @@ def test_looking_at_the_ledger_takes_no_lock_another_writer_needs(world, monkeyp
 @pytest.mark.parametrize("which,content", [
     (1, b"{"), (0, b"\xff\xfe\x00"),                                              # a new file, and a recorded one
     (1, b"{}"), ("note", b"{}"), ("note", b'{"kind": "revision"}'),
+    ("note", b'{"kind": []}'), ("note", b'{"kind": {}}'), ("note", b'{"kind": "other"}'),
     ("note", b'{"kind": "revision", "through": "2026-01-02", "changes": [], "equity": {}}'),
     ("note", b'{"kind": "problem", "after": null, "message": "x"}'),                # readable, but not a record
     ("account", b"{}"), ("account", b'{"start": "2026-01-02", "simulator": {}}')])  # readable, but not an account
