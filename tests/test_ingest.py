@@ -4,10 +4,12 @@ from datetime import date
 import pytest
 
 from engine.cache import Cache, CacheLimitExceeded
-from engine.ingest.funds import MANIFEST_KEY as FUNDS_MANIFEST, _last_bar, ingest_funds
+from engine.curated import build_curated, read_dataset
+from engine.ingest.funds import MANIFEST_KEY as FUNDS_MANIFEST, _bar_span, envelope, ingest_funds
 from engine.ingest.market_days import ingest_market_days
 from engine.ingest.massive import MassiveAuthError, MassiveClient, MassiveError
 from engine.storage import LocalStorage
+from engine.util import gzip_bytes, weekdays
 from tests.fakes import HOLIDAYS, FakeMassive, bar
 
 TODAY = date(2022, 3, 1)
@@ -75,12 +77,12 @@ def test_funds_ingest_resumes_after_failure(research_instance, tmp_path):
     assert staged_files(research_instance) == []
 
 
-def test_daily_coverage_uses_the_latest_bar_across_all_pages():
-    assert _last_bar([{"results": [bar("AAA", date(2022, 2, 2))]},
-                      {"results": [bar("AAA", date(2022, 2, 1))]}, {}]) == "2022-02-02"
-    assert _last_bar([{}]) is None
+def test_daily_coverage_uses_the_first_and_last_bars_across_all_pages():
+    assert _bar_span([{"results": [bar("AAA", date(2022, 2, 2))]},
+                      {"results": [bar("AAA", date(2022, 2, 1))]}, {}]) == ("2022-02-01", "2022-02-02")
+    assert _bar_span([{}]) == (None, None)
     with pytest.raises(MassiveError, match="timestamp"):
-        _last_bar([{"results": [{}]}])
+        _bar_span([{"results": [{}]}])
 
 
 def test_funds_retry_the_missing_tail_and_recover_an_interrupted_retry(research_instance, tmp_path):
@@ -112,6 +114,42 @@ def test_funds_retry_the_missing_tail_and_recover_an_interrupted_retry(research_
     assert fake.count("day/2022-02-04/2022-02-04") == 1
     assert sum(f["rows"] for f in slot()["files"]) == 4
     assert slot()["covered_to"] == "2022-02-04"
+
+
+@pytest.mark.parametrize("listed_end, orphans, expected_end, adopted", [
+    (4, [(1, 8)], 4, []),              # overlap extending past the listed file
+    (10, [(1, 4)], 10, []),            # overlap contained in the listed file
+    (4, [(5, 10)], 10, [(5, 10)]),     # a clean extension
+    (None, [(1, 4), (1, 10)], 4, [(1, 4)]),  # two interrupted uploads overlap
+])
+def test_recovery_keeps_daily_bars_unique(research_instance, tmp_path, listed_end, orphans, expected_end, adopted):
+    def day(n):
+        return date(2022, 2, n)
+
+    fake = FakeMassive()
+    client, storage, cache, _ = make(research_instance, fake, tmp_path)
+    args = (client, storage, cache, ["AAA"], day(1))
+    if listed_end:
+        ingest_funds(*args, day(listed_end))
+    for start, end in orphans:
+        key = f"raw/funds/bars/AAA/{day(start)}_{day(end)}.json.gz"
+        pages = [{"results": [bar("AAA", d) for d in weekdays(day(start), day(end))]}]
+        storage.put(key, gzip_bytes(envelope("AAA", "bars", key, pages)))
+    fake.requests.clear()
+    ingest_funds(*args, day(expected_end))
+    assert fake.count("AAA/range") == 0
+    slot = json.loads(storage.get(FUNDS_MANIFEST))["bars"]["AAA"]
+    assert slot["covered_to"] == str(day(expected_end))
+    ranges = ([(1, listed_end)] if listed_end else []) + adopted
+    assert [(f["from"], f["to"]) for f in slot["files"]] == [(str(day(a)), str(day(b))) for a, b in ranges]
+
+    # Retry the uncovered tail. A skipped upload must still be skipped on the next run.
+    ingest_funds(*args, day(11))
+    assert fake.count(f"day/{day(expected_end + 1)}/{day(11)}") == 1
+    build_curated(storage)
+    bars = read_dataset(storage, "bars_daily")
+    assert not bars.duplicated(["ticker", "date"]).any()
+    assert list(bars.date) == list(weekdays(day(1), day(11)))
 
 
 def test_an_empty_fund_retries_without_accumulating_files(research_instance, tmp_path):

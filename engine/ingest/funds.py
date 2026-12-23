@@ -55,33 +55,55 @@ def count_results(pages: list[dict]) -> int:
     return sum(len(p.get("results") or []) for p in pages)
 
 
-def _last_bar(pages: list[dict]) -> str | None:
-    """Use the same UTC day as the daily curated build, across all result pages."""
+def _bar_span(pages: list[dict]) -> tuple[str | None, str | None]:
+    """First and last bars on any page, using the same UTC dates as the curated build."""
     stamps = [row.get("t") for page in pages for row in page.get("results") or []]
     if any(type(t) is not int for t in stamps):
         raise MassiveError("expected a start timestamp in milliseconds on every daily bar")
-    return datetime.fromtimestamp(max(stamps) / 1000, timezone.utc).date().isoformat() if stamps else None
+    if not stamps:
+        return None, None
+
+    def day(stamp):
+        return datetime.fromtimestamp(stamp / 1000, timezone.utc).date().isoformat()
+
+    return day(min(stamps)), day(max(stamps))
 
 
 def _recover(storage: Storage, prefix: str, slot: dict) -> set[str]:
     """Recover interrupted uploads, including retries made with a different end date."""
     files = slot["files"]
+    # Older manifests used the requested end. Read the last nonempty legacy file
+    # once if it could extend the coverage we already know from actual bars.
+    covered = max((f["last_bar"] for f in files if f.get("last_bar")), default=None)
+    legacy = max((f for f in files if f["rows"] and "last_bar" not in f), key=lambda f: f["to"], default=None)
+    if legacy and (not covered or legacy["to"] > covered):
+        found = recover_pages(storage, legacy["key"])
+        if not found or found[0] != legacy["sha256"]:
+            raise MassiveError(f"cannot verify daily coverage from {legacy['key']}")
+        _, last = _bar_span(found[1])
+        if last is None:
+            raise MassiveError(f"expected daily bars in {legacy['key']}")
+        legacy["last_bar"] = last
+        covered = max(covered, last) if covered else last
+    slot["covered_to"] = covered
+
+    # A different end date may have been downloaded since the interruption.
+    # Leave overlapping files out of the manifest and fetch any missing tail below.
     keys = set(storage.list(prefix))
     for key in sorted(keys - {f["key"] for f in files}):
         match = re.fullmatch(r"(\d{4}-\d\d-\d\d)_(\d{4}-\d\d-\d\d)(?:_retry\d+)?\.json\.gz", key.split("/")[-1])
-        if match and (found := recover_pages(storage, key)):
+        if not match or (slot["covered_to"] and match[2] <= slot["covered_to"]):
+            continue
+        if found := recover_pages(storage, key):
             sha, pages = found
-            files.append({"key": key, "sha256": sha, "rows": count_results(pages), "last_bar": _last_bar(pages),
+            first, last = _bar_span(pages)
+            if first and slot["covered_to"] and first <= slot["covered_to"]:
+                continue
+            files.append({"key": key, "sha256": sha, "rows": count_results(pages), "last_bar": last,
                           "from": match[1], "to": match[2]})
+            if last:
+                slot["covered_to"] = last
     files.sort(key=lambda f: f["key"])
-    # Older manifests used the requested end. Read just the last nonempty file once.
-    last = next((f for f in reversed(files) if f["rows"]), None)
-    if last and "last_bar" not in last:
-        found = recover_pages(storage, last["key"])
-        if not found or found[0] != last["sha256"]:
-            raise MassiveError(f"cannot verify daily coverage from {last['key']}")
-        last["last_bar"] = _last_bar(found[1])
-    slot["covered_to"] = last["last_bar"] if last else None
     return keys
 
 
@@ -123,7 +145,7 @@ def ingest_funds(
         start = date.fromisoformat(covered) + timedelta(days=1) if covered else history_start
         if start <= end:
             pages = _fetch_bars(client, ticker, start, end)
-            last = _last_bar(pages)
+            _, last = _bar_span(pages)
             # Keep one empty answer per open tail, even if the requested end keeps moving.
             if last or not any(f["from"] == str(start) and not f["rows"] for f in slot["files"]):
                 stem = f"{prefix}/{start}_{end}"
