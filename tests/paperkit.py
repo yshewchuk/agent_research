@@ -171,6 +171,25 @@ class World:
                 {"name": "holdout", "checks": [{"name": "edge_t", "numbers": {**edge, "fair_benchmark_weights": weights}}]},
             ]}})
 
+    def untested(self, code=HOLD, *, exhausted=False, **spec) -> str:
+        """Through all five development gates, with no holdout run."""
+        sid = self.strategy(code, verdict=None, **spec)
+        verdict = "insufficient_evidence" if exhausted else "holdout_not_released"
+        gates = [{"name": name, "passed": True, "checks": [], "numbers": {}}
+                 for name in ("account_fit", "audit", "stress", "screen", "evidence")]
+        gates[1]["numbers"] = {"average_weights": {"BBB": 0.5},
+                               "edge": {"annual_edge": 0.05, "t": 2.0, "returns": 1600}}
+        gates[2]["checks"] = [{"name": "benchmarks", "numbers": {}}]
+        gates.append({"name": "holdout", "passed": False if exhausted else None,
+                      "checks": [{"name": "tests_left", "passed": False}] if exhausted else []})
+        self.ledger.write_evaluation({
+            "strategy_id": sid, "checksum": self.ledger.read_strategy(sid)["checksum"], "verdict": verdict,
+            "holdout_released": False, "failure_category": "no_tests_left" if exhausted else None,
+            "holdout": {"last_day": str(HOLDOUT), "bars": 40},
+            "thresholds": {"bars_per_year": 252, "edge": {"fixed_mix_every_bars": 21}, "evidence": {"edge_share": 0.5}},
+            "report": {"gates": gates, "verdict": verdict, "holdout_released": False}})
+        return sid
+
     def at(self, day: date, after=timedelta(hours=4)) -> datetime:
         """The clock some hours after the close of `day`."""
         self.now = closes(day).astimezone(timezone.utc) + after

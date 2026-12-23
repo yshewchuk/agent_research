@@ -1,6 +1,6 @@
 # Paper trading
 
-A strategy that passes the evaluator goes on paper: the engine works out, one session at a time, what it would have held and traded since its rules were fixed, and writes that down. This is the only test on data that no model has seen and nobody has looked at. It places no orders.
+A strategy that passes the evaluator goes on paper automatically. The engine records what it would have held and traded, one session at a time. The owner can also follow an untested strategy in a separate section of the page. Neither account places orders.
 
 ```sh
 uv run research paper update    # record the sessions that are missing
@@ -11,13 +11,30 @@ The page goes to `reports/paper/latest.md` in the instance, and to the screen.
 
 ## Which strategies, and from when
 
-- **Those whose latest evaluation passed**, and no others. There is no switch to add one. With none, both commands say so.
+- **Only strategies whose latest evaluation passed** appear in the approved accounts and next-open trade lists.
 - **Nothing is refitted.** The frozen code, parameters and signals run as they are, after the evaluator's own check of their checksums. A strategy that fails the check is reported and not run.
-- **The start** is the first session after both the day the specification was fixed (New York time) and the last day of the evaluation's holdout. The account starts in cash. Earlier bars serve as history only.
+- **The usual approved start** is the first session after both the day the specification was fixed (New York time) and the last day of the evaluation's holdout. The account starts in cash. Earlier bars serve as history only.
 - **The settings** (starting cash, costs, account rules, funds) are the instance's on the day the account opens, and it keeps them. The page says so if the instance's have changed since.
 - **Daily bars only.** A five-minute strategy is refused with a message.
 
 The account is the evaluator's: the same loading, signals, sandbox and simulator. Started on the holdout's first day, it gives the evaluator's holdout result to the cent (`tests/test_paper_sandboxed.py`).
+
+## Following a strategy without approving it
+
+Only the owner can start and stop following a strategy. Give a reason each time.
+
+```sh
+uv run research paper follow str-0001 --reason "Check how often the signal changes in practice"
+uv run research paper unfollow str-0001 --reason "Finished observing this rule"
+```
+
+Use `paper update` and `paper show` as usual. The **Forward tracking** section has no trades to place. It shows separate results, how many sessions were recorded in time and how long it might take to distinguish a return edge from zero. That estimate uses the development run, even before the first observation. It does not measure a lower-risk claim. A good record cannot approve a strategy, change a verdict, release a holdout or give a family another test.
+
+The latest evaluation must have passed all five gates through evidence, with the holdout still unused. This covers `holdout_not_released` and a family with `no_tests_left`. Falling short at the evidence gate does not qualify. A release recorded for the same checksum counts even if the evaluation never finished.
+
+The first decision is on the first exchange session **after both** the day following began in New York and the evaluation's last holdout day. It starts in cash. Earlier prices are available as history. The engine makes no earlier decisions, computes no earlier account results and takes the comparison weights from the development audit. Forward failures omit raw strategy and signal messages because those can echo earlier data.
+
+Stopping leaves the record as it stands. Starting again opens a fresh account and never fills the gap. A new evaluation or a recorded holdout release also ends an observation. If a later holdout overlaps the period, the page withholds that history. If the strategy passes, its approved account starts in cash after approval and after its last followed day, subject to the usual start rule. The earlier observations stay separate.
 
 ## Each day
 
@@ -41,7 +58,7 @@ When the data does not include the last completed session, or the next open has 
 
 ## What is recorded
 
-Everything is in the instance's ledger, which is its own private git repository, under `paper/<strategy id>/`:
+The instance's ledger is its own private git repository. Approved accounts use `paper/<strategy id>/`. Each forward period uses `paper/forward/<strategy id>/<n>/`, with a `follow.json` and, on an owner stop, an `unfollow.json`. Each decision records the time, reason, strategy id, checksum and evaluation id. Both kinds of account keep the following records.
 
 | File | What it holds |
 | --- | --- |

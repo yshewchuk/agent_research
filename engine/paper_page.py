@@ -1,4 +1,4 @@
-"""The owner's page on paper trading (`research paper show`), and both commands' entry in the
+"""The owner's page on paper trading (`research paper show`), and the commands' entry in the
 command line. It reads the records engine/paper.py wrote and the store's index, and runs nothing.
 docs/paper-trading.md explains what the page says."""
 from __future__ import annotations
@@ -12,10 +12,10 @@ import numpy as np
 
 from .config import ConfigError, Instance, resolve_instance
 from .curated import load_index
+from .gates import LOWER_RISK, claim_of
 from .ledger import read_ledger
 from .owner import Page
-from .paper import (FAIR_MIX, Record, first_session, kept_out, now, passed, read_record, refresh_steps, store_end,
-                    update)
+from .paper import FAIR_MIX, Account, Outcome, Record, accounts, follow, now, refresh_steps, store_end, update
 from .sessions import EXCHANGE_TZ, last_completed, next_session, opens, sessions_between
 from .simconfig import simulator_settings
 from .storage import Storage, open_storage
@@ -140,10 +140,10 @@ def _holdings(page: Page, last: dict):
     _table(page, ["Fund", "Shares", "Value", "Of the account"], [*rows, row("Total", "", last["equity"])])
 
 
-def _result(page: Page, record: Record, start: float):
+def _result(page: Page, record: Record, start: float, *, forward: bool = False):
     days, kept = record.days, in_time(record.days)
     every = np.ones(len(days), dtype=bool)
-    page.section(f"Result since {days[0]['day']}", level=3)
+    page.section(f"Result since {days[0]['day']}", level=4 if forward else 3)
     entries = {"strategy": days, "late": [d["late"] for d in days],
                **{name: [d["comparisons"].get(name) for d in days] for name in RESULTS if name not in ("strategy", "late")}}
     both = {name: [result(e, start, k) for k in (every, kept)] for name, e in entries.items()}
@@ -162,7 +162,7 @@ def _result(page: Page, record: Record, start: float):
                     + [_percent(float(np.prod(growth(days, start)[1])) - 1)] * 2)
     _table(page, ["", "All sessions", "Recorded in time"], rows)
     page.line("A session counts as recorded in time when its trades were written down before they could be filled. "
-              "Only that column is evidence.")
+              + ("These observations cannot approve a strategy." if forward else "Only that column is evidence."))
     if any(n["kind"] == "revision" for n in record.notes):
         page.line("The largest fall is of the equity as recorded, so it can hold a wrong price that was corrected later.")
     return both
@@ -211,14 +211,14 @@ def _attention(sid: str, record: Record, start: date, end: date | None, inst: In
     return out
 
 
-def _revisions(page: Page, record: Record):
+def _revisions(page: Page, record: Record, level: int = 3):
     notes = [n for n in record.notes if n["kind"] == "revision"]
     if not notes:
         return
-    page.section("Revised data", level=3)
+    page.section("Revised data", level=level)
     page.line("The records stay as written. The trades in them stand, and the account goes on from the corrected prices.")
     for n in notes:
-        page.section(f"Noted {n['written']}", level=4)
+        page.section(f"Noted {n['written']}", level=level + 1)
         _table(page, ["Session", "What", "Was", "Now"],
                [[c["day"], c["what"], _value(c["was"]), _value(c["now"])] for c in n["changes"][:SHOWN]])
         if len(n["changes"]) > SHOWN:
@@ -230,13 +230,14 @@ def _revisions(page: Page, record: Record):
                   f"the corrected data: {again}.")
 
 
-def _strategy(spec: dict, evaluation: dict, record: Record, end: date | None, completed: date, at: datetime) -> list:
+def _strategy(item: Account, end: date | None, completed: date, at: datetime) -> list:
     """The lines of one strategy's part of the page, made apart so that it is there whole or not at all."""
+    spec, evaluation, record = item.spec, item.evaluation, item.record
     page = Page("")
     page.lines = [""]
     page.section(f"{spec['strategy_id']}: {spec.get('title')}")
     if not record.days:
-        page.line(f"Starts on {first_session(spec, evaluation)}. No session is recorded yet.")
+        page.line(f"Starts on {item.start}. No session is recorded yet.")
         return page.lines[1:]
     _trades(page, record, end, completed, at)
     _holdings(page, record.days[-1])
@@ -246,17 +247,44 @@ def _strategy(spec: dict, evaluation: dict, record: Record, end: date | None, co
     return page.lines[1:]
 
 
+def _forward(item: Account, end: date | None, inst: Instance) -> list:
+    """A separate history, including a time estimate even before the first in-time decision."""
+    period, record = item.period, item.record
+    sid = item.spec["strategy_id"]
+    page = Page("")
+    page.section(f"{sid}: {item.spec.get('title')} (not approved during this period)", level=3)
+    page.line(f"Following began on {period.began} in New York. "
+              f"First eligible session is {item.start}. {period.ended or 'Still following.'}")
+    if claim_of(item.spec) == LOWER_RISK:
+        bars = item.evaluation["holdout"]["bars"]
+        page.line(f"The development checks used {bars:,} sessions to assess the lower-risk claim. "
+                  "There is no estimate here of how long it would take to establish that claim.")
+    elif estimate := expectation(item.evaluation, 1):
+        years = estimate["needed"] / estimate["a_year"]
+        page.line(f"Distinguishing {estimate['share']:.0%} of the development edge from zero would take about "
+                  f"{estimate['needed']:,} sessions recorded in time ({years:.1f} years).")
+    else:
+        page.line("The development evidence gives no reliable time estimate.")
+    for message in _attention(sid, record, item.start, None if period.ended else end, inst):
+        page.line(f"- {message}")
+    if record.days:
+        _result(page, record, record.account["simulator"]["starting_cash"], forward=True)
+        _revisions(page, record, level=4)
+    else:
+        page.line("No session is recorded yet.")
+    return page.lines[1:]
+
+
 def build(inst: Instance, *, storage: Storage | None = None, clock: Callable[[], datetime] = now) -> Page:
     page = Page("Paper trading")
     page.blank()
     at = clock()
     completed = last_completed(at)
     with read_ledger(inst.ledger_dir) as ledger:
-        found = [(spec, evaluation, kept_out(ledger, spec)) for spec, evaluation in passed(ledger)]
-        if not found:
+        approved, forward = accounts(ledger)
+        if not approved and not forward:
             page.line(NONE_PASSED)
             return page
-        records = {s["strategy_id"]: read_record(ledger, s["strategy_id"]) for s, _, why in found if why is None}
     index = load_index(storage or open_storage(inst))
     end = store_end(index)
     page.field("Data ends on", str(end) if end else None)
@@ -269,14 +297,14 @@ def build(inst: Instance, *, storage: Storage | None = None, clock: Callable[[],
         items.append(f"The data does not include the last completed session, so no trades are listed. Run {steps}, "
                      f"{WHEN}.")
     parts = []
-    for spec, evaluation, why in found:
-        sid = spec["strategy_id"]
-        if why:
-            items.append(f"{sid} is not traded on paper: {why}")
+    for item in approved:
+        if isinstance(item, Outcome):
+            items.append(f"{item.strategy_id} is not traded on paper: {item.text}")
             continue
+        sid = item.spec["strategy_id"]
         try:
-            noted = _attention(sid, records[sid], first_session(spec, evaluation), end, inst)
-            parts.append(_strategy(spec, evaluation, records[sid], end, completed, at))
+            noted = _attention(sid, item.record, item.start, end, inst)
+            parts.append(_strategy(item, end, completed, at))
             items += noted
         except Exception as e:  # noqa: BLE001 - one strategy's damaged record must not cost the others their page
             items.append(f"{sid} is not shown: its paper record cannot be read: {type(e).__name__}: {e}")
@@ -285,6 +313,18 @@ def build(inst: Instance, *, storage: Storage | None = None, clock: Callable[[],
     for part in parts:
         page.blank()
         page.lines.extend(part)
+    if forward:
+        page.section("Forward tracking — not approved — no trades to place")
+        page.line("These accounts are separate from approved paper trading. Their results never change a verdict "
+                  "or release a holdout. The fixed mix uses development weights only.")
+        for item in forward:
+            if isinstance(item, Outcome):
+                page.line(f"- {item.strategy_id} is not shown: {item.text}")
+                continue
+            try:
+                page.lines.extend(_forward(item, end, inst))
+            except Exception:  # a damaged record cannot expose partial results or hide its neighbours
+                page.line(f"- {item.spec['strategy_id']} is not shown: its forward record cannot be read")
     return page
 
 
@@ -302,7 +342,8 @@ def cmd_update(args) -> int:
     if end is None or end < completed:
         print("To bring it up to date: " + ", then ".join([*refresh_steps(inst, index), "research paper update"]) + f", {WHEN}.")
     for o in outcomes:
-        print(f"{o.strategy_id}: {o.text}")
+        label = "Forward (not approved) " if o.forward else ""
+        print(f"{label}{o.strategy_id}: {o.text}")
     return 1 if any(o.failed for o in outcomes) else 0
 
 
@@ -312,11 +353,25 @@ def cmd_show(args) -> int:
     return 0
 
 
+def cmd_follow(args) -> int:
+    stop = args.paper_command == "unfollow"
+    event = follow(resolve_instance(args.instance), args.strategy_id, args.reason, stop=stop, clock=now)
+    print(f"{event['strategy_id']}: {'stopped following' if stop else 'following (not approved, no trades to place)'} "
+          f"at {event['written']}")
+    return 0
+
+
 def add_parsers(sub, add_instance) -> None:
     p = sub.add_parser("paper", help="paper trading: record what each passed strategy does day by day, and show it")
     modes = p.add_subparsers(dest="paper_command", required=True)
-    p = modes.add_parser("update", help="record the sessions missing from each passed strategy's paper account "
-                                        "(downloads nothing)")
+    for action, description in (("follow", "start observing an untested strategy without approving it"),
+                                ("unfollow", "stop observing a strategy and keep its history")):
+        p = modes.add_parser(action, help=description)
+        add_instance(p)
+        p.add_argument("strategy_id")
+        p.add_argument("--reason", required=True, help="why you are making this decision")
+        p.set_defaults(func=cmd_follow)
+    p = modes.add_parser("update", help="record missing sessions for approved and followed accounts (downloads nothing)")
     add_instance(p)
     p.set_defaults(func=cmd_update)
     p = modes.add_parser("show", help="holdings, the trades for the next open and the result so far, on one page")

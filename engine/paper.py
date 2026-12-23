@@ -1,4 +1,4 @@
-"""Paper trading: what each passed strategy would have done since its rules were fixed, written
+"""Paper trading: approved strategies and separate owner-only forward observations, written
 down one session at a time (`research paper update`). docs/paper-trading.md explains it for the
 owner; engine/paper_page.py writes the page.
 
@@ -12,6 +12,9 @@ state of its own, and the sessions not yet recorded are added. In the ledger, fo
     paper/<strategy id>/days/<day>.json    one per session
     paper/<strategy id>/notes/<n>.json     data revised under recorded days, and what kept a
                                            session from being recorded
+
+    paper/forward/<strategy id>/<n>/       one period, with follow.json, optionally unfollow.json,
+                                           and the same account, days and notes as above
 
 A file is created whole, once, and never written again; the ledger's history shows any later
 change. When data under a recorded day is revised, the trades already recorded stand and the
@@ -32,7 +35,6 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from itertools import zip_longest
 from numbers import Real
-from zoneinfo import ZoneInfo
 
 import numpy as np
 
@@ -43,10 +45,11 @@ from .gates.edge import fair_benchmark
 from .groups import table
 from .ledger import Ledger, _dump
 from .outcomes import group_of
+from .paper_follow import FORWARD, Period, development_weights, eligible, local_day, periods
 from .runner import Runner, runner_for, series_named
 from .sandbox.market import FIELDS
 from .series import catalogue
-from .sessions import EXCHANGE_TZ, last_completed, next_session, opens, sessions_between
+from .sessions import last_completed, next_session, opens, sessions_between
 from .sim.accounting import RuleBreach, simulate
 from .sim.benchmarks import buy_and_hold, moving_average, volatility_target
 from .sim.decisions import InProcessSource
@@ -82,6 +85,20 @@ class Outcome:
     strategy_id: str
     text: str
     failed: bool = False
+    forward: bool = False
+
+
+@dataclass(frozen=True)
+class Account:
+    spec: dict
+    evaluation: dict
+    record: Record
+    start: date
+    period: Period | None = None
+
+    @property
+    def folder(self) -> str:
+        return self.period.folder if self.period else self.spec["strategy_id"]
 
 
 # ---------- which strategies, and what is recorded ----------
@@ -100,7 +117,7 @@ def refused(spec: dict) -> str | None:
     return None if spec.get("store") == STORE else MADE_UP
 
 
-def kept_out(ledger: Ledger, spec: dict) -> str | None:
+def kept_out(ledger: Ledger, spec: dict, folder: str | None = None) -> str | None:
     """What in the ledger itself stops a strategy: a kind paper trading does not cover, code or
     signals that are not as they were frozen, or a paper record that was changed or cannot be read."""
     if why := refused(spec):
@@ -111,8 +128,9 @@ def kept_out(ledger: Ledger, spec: dict) -> str | None:
     except Exception as e:  # noqa: BLE001 - whatever is wrong with one strategy must not stop the others
         return f"{e}" or type(e).__name__
     try:
-        changed = altered(ledger, spec["strategy_id"])
-        read_record(ledger, spec["strategy_id"])
+        changed = altered(ledger, folder or spec["strategy_id"])
+        if folder is None:
+            read_record(ledger, spec["strategy_id"])
     except Exception as e:  # noqa: BLE001 - not text, not JSON, or not a record
         return f"its paper record cannot be read: {e}"
     if changed:
@@ -125,7 +143,7 @@ def kept_out(ledger: Ledger, spec: dict) -> str | None:
 def first_session(spec: dict, evaluation: dict) -> date:
     """The first session after both the day the specification was fixed (in New York) and the
     last day of the evaluation's holdout."""
-    fixed = datetime.fromisoformat(spec["submitted"]).astimezone(ZoneInfo(EXCHANGE_TZ)).date()
+    fixed = local_day(spec["submitted"])
     return next_session(max(fixed, parse_date(evaluation["holdout"]["last_day"])))
 
 
@@ -304,7 +322,7 @@ class _Paper:
     signals: dict
     first: int                          # the account's first bar
     stop: int                           # the bar after the last that can be recorded
-    fair: dict                          # {"weights", "every"}: the evaluator's holdout benchmark
+    fair: dict                          # {"weights", "every"}: the fixed comparison mix
 
     def strategy(self, past: list[dict | None], delay: int = 0, stop: int | None = None):
         """((simulation, the strategy's answers by bar) or None, the error that stopped it or None).
@@ -458,20 +476,19 @@ class _Update:
                                                    None if symbols is None else list(symbols))
         return self.loaded[str(cap), symbols]
 
-    def opened(self, spec: dict, evaluation: dict) -> dict:
+    def opened(self, spec: dict, evaluation: dict, start: date) -> dict:
         """A new account: the evaluator's funds, and the instance's settings as they are today."""
         return {"strategy_id": spec["strategy_id"], "checksum": spec["checksum"],
-                "evaluation_id": evaluation["evaluation_id"], "start": first_session(spec, evaluation).isoformat(),
+                "evaluation_id": evaluation["evaluation_id"], "start": start.isoformat(),
                 "symbols": self.load(spec["seen_through"]).market.symbols, "simulator": simulator_settings(self.inst)}
 
-    def advance(self, spec: dict, evaluation: dict) -> Outcome:
+    def advance(self, item: Account) -> Outcome:
         """Record the strategy's missing sessions, and what changed under the recorded ones."""
-        sid = spec["strategy_id"]
-        record = read_record(self.ledger, sid)
-        start = parse_date(record.account["start"]) if record.account else first_session(spec, evaluation)
+        spec, evaluation, record = item.spec, item.evaluation, item.record
+        sid, start = spec["strategy_id"], item.start
         if self.completed < start:
             return Outcome(sid, f"starts on {start}; no session to record yet")
-        account = record.account or self.opened(spec, evaluation)
+        account = record.account or self.opened(spec, evaluation, start)
         data = self.load(self.completed, tuple(account["symbols"]))
         if lost := sorted(set(account["symbols"]) - set(data.market.symbols)):
             raise EvaluationError(f"the store no longer holds {', '.join(lost)}, which the account was opened with")
@@ -489,29 +506,37 @@ class _Update:
         reads = sorted({name for text in codes.values() for name in series_named(text, data.data.series_names)})
         count, why, fault = _recordable(data.market, start, first, reads)
         count = max(count, known)
+        if item.period and not count:
+            self.save(item, None, [], [why])
+            return Outcome(sid, why, fault)
         tag = f"paper-{sid}-{secrets.token_hex(4)}"
         try:
             signals = _signal_values(self.runner, codes, data.data, tag, groups)
             prints = _fingerprints(market, signals, first, first + count)
             troubles = [why] if why else []
             if known == count and prints[-1:] == [d["fingerprint"] for d in record.days[-1:]]:
-                self.save(sid, None, [], troubles)
+                self.save(item, None, [], troubles)
                 return Outcome(sid, why or f"nothing to add, recorded through {record.days[-1]['day']}", fault)
-            holdout = next(g for g in evaluation["report"]["gates"] if g["name"] == "holdout")
+            if item.period:
+                weights = development_weights(evaluation)
+            else:
+                holdout = next(g for g in evaluation["report"]["gates"] if g["name"] == "holdout")
+                weights = holdout["checks"][0]["numbers"]["fair_benchmark_weights"]
             allowed = (evaluation.get("funds") or {}).get("allowed")
             paper = _Paper(self.runner, tag, spec, code, allowed, inputs, local, signals, first, first + count, {
-                "weights": holdout["checks"][0]["numbers"]["fair_benchmark_weights"],
+                "weights": weights,
                 "every": evaluation["thresholds"]["edge"]["fixed_mix_every_bars"]})
             main, error = paper.strategy(record.days)
             if error is not None:
                 fault = True
-                troubles.insert(0, f"it stopped on {market.label(error.bar)}: {error}")
+                detail = "" if item.period else f": {error}"
+                troubles.insert(0, f"it stopped on {market.label(error.bar)}{detail}")
             if main is None or len(main[0].equity) < known:
                 raise EvaluationError(troubles[0])
             late, late_error = paper.strategy([d["late"] for d in record.days], delay=1)
             if late_error is not None and error is None:
-                troubles.append(f"with every fill one session late it stopped on {market.label(late_error.bar)}: "
-                                f"{late_error}")
+                detail = "" if item.period else f": {late_error}"
+                troubles.append(f"with every fill one session late it stopped on {market.label(late_error.bar)}{detail}")
             today = paper.days(main, late, paper.comparisons(), prints)
             new, notes = today[known:], []
             if known and new:
@@ -525,23 +550,26 @@ class _Update:
                     "decided_again": float(again[0].equity.iloc[-1]) if again and len(again[0].equity) == known else None}})
         finally:
             _remove_jobs(self.runner, tag)
-        self.save(sid, None if record.account else account, new, troubles, notes)
+        self.save(item, None if record.account else account, new, troubles, notes)
         said = [f"{len(new)} session{'s' if len(new) != 1 else ''} added, through {new[-1]['day']}"] if new else []
         said += [f"{len(found)} value{'s' if len(found) != 1 else ''} revised under recorded sessions"] if found else []
         return Outcome(sid, "; ".join(said + troubles) or f"nothing to add, recorded through {today[-1]['day']}", fault)
 
-    def save(self, sid: str, account: dict | None, new: list[dict], troubles: list[str], notes: list[dict] = ()) -> None:
+    def save(self, item: Account, account: dict | None, new: list[dict], troubles: list[str], notes: list[dict] = ()) -> None:
         """Create the files of one update in one commit, or none of them. A trouble already noted since
         the last recorded session is not noted again."""
-        record = read_record(self.ledger, sid)
+        record = item.record
         after = (new or record.days or [{"day": None}])[-1]["day"]
         noted = {n["message"] for n in record.notes if n["kind"] == "problem" and n["after"] == after}
         notes = [*notes, *({"kind": "problem", "after": after, "message": t} for t in troubles if t not in noted)]
         if not (new or notes):
             return
-        folder = f"{FOLDER}/{sid}"
-        with self.ledger._writing(f"paper: {sid}: {len(new)} sessions" + (f" to {after}" if new else "")
+        folder = f"{FOLDER}/{item.folder}"
+        with self.ledger._writing(f"paper: {item.folder}: {len(new)} sessions" + (f" to {after}" if new else "")
                                   + (f", {len(notes)} notes" if notes else "")):
+            # An evaluator can finish while this update is running. Check again under the write lock.
+            if item.period and eligible(self.ledger, item.spec) != item.evaluation:
+                raise EvaluationError("the strategy has a new evaluation")
             if account is not None and new:
                 self.create(f"{folder}/account.json", account)
             # the notes first: a revision is measured on the last day recorded before it was seen
@@ -553,16 +581,20 @@ class _Update:
                     **day, "written": _utc(written), "next_open": _utc(opening), "in_time": written < opening})
 
     def create(self, relative: str, doc: dict) -> None:
-        """A new file, whole or not at all, and never in the place of another."""
-        final, draft = self.ledger.path / relative, self.ledger.path / ".git" / "research-paper.draft"
-        final.parent.mkdir(parents=True, exist_ok=True)
-        draft.unlink(missing_ok=True)       # a killed update may have left it, as a second name of a finished file
-        with open(draft, "x") as fh:
-            fh.write(_dump(doc))
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.link(draft, final)               # fails if there is one
-        draft.unlink()
+        _create(self.ledger, relative, doc)
+
+
+def _create(ledger: Ledger, relative: str, doc: dict) -> None:
+    """A new file, whole or not at all, and never in the place of another."""
+    final, draft = ledger.path / relative, ledger.path / ".git" / "research-paper.draft"
+    final.parent.mkdir(parents=True, exist_ok=True)
+    draft.unlink(missing_ok=True)       # a killed update may have left it, as a second name of a finished file
+    with open(draft, "x") as fh:
+        fh.write(_dump(doc))
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.link(draft, final)               # fails if there is one
+    draft.unlink()
 
 
 def _utc(moment: datetime) -> str:
@@ -585,30 +617,127 @@ def _one_at_a_time(ledger: Ledger):
         os.close(lock)
 
 
+def follow(inst: Instance, sid: str, reason: str, *, stop: bool = False,
+           clock: Callable[[], datetime] = now) -> dict:
+    """Append an owner decision. There is deliberately no date argument on the command line."""
+    if not reason.strip():
+        raise EvaluationError("give a written reason")
+    ledger = Ledger(inst.ledger_dir)
+    action = "unfollow" if stop else "follow"
+    with _one_at_a_time(ledger):
+        spec = ledger.read_strategy(sid)
+        if why := kept_out(ledger, spec, f"{FORWARD}/{sid}"):
+            raise EvaluationError(why)
+        try:
+            history = periods(ledger, FOLDER, spec)
+        except Exception:
+            raise EvaluationError("the forward record cannot be read") from None
+        active = bool(history) and history[-1].ended is None
+        if stop and not active:
+            raise EvaluationError(f"{sid} is not being followed")
+        if not stop and active:
+            raise EvaluationError(f"{sid} is already being followed")
+        if not stop:
+            eligible(ledger, spec)  # refuse before entering the ledger's write/rollback block
+        with ledger._writing(f"paper: {action} {sid}"):
+            evaluation = history[-1].evaluation if stop else eligible(ledger, spec)
+            folder = history[-1].folder if stop else f"{FORWARD}/{sid}/{len(history) + 1:04d}"
+            event = {"action": action, "strategy_id": sid, "checksum": spec["checksum"],
+                     "evaluation_id": evaluation["evaluation_id"], "reason": reason.strip(), "written": _utc(clock())}
+            _create(ledger, f"{FOLDER}/{folder}/{action}.json", event)
+    return event
+
+
+def _forward_accounts(ledger: Ledger, sid: str) -> list[Account]:
+    spec = ledger.read_strategy(sid)
+    if why := kept_out(ledger, spec, f"{FORWARD}/{sid}"):
+        raise EvaluationError(why)
+    history = periods(ledger, FOLDER, spec)
+    latest = ledger.evaluations(sid)[-1]
+    release = ledger.holdout_release(spec["checksum"]) or {}
+    # A later evaluation may have reserved more days. Withhold the entire affected account,
+    # including notes and totals, even if its original start was legitimate.
+    ends = [(latest.get("holdout") or {}).get("last_day"), release.get("holdout_last_day")]
+    accounts = []
+    for period in history:
+        record = read_record(ledger, period.folder)
+        if any(end and parse_date(end) >= period.start for end in ends):
+            raise EvaluationError("a later holdout overlaps the forward period")
+        if record.account and (record.account["start"] != str(period.start)
+                               or record.account["checksum"] != spec["checksum"]
+                               or record.account["evaluation_id"] != period.evaluation["evaluation_id"]):
+            raise EvaluationError("the forward account does not match the owner decision")
+        if any(parse_date(d["day"]) < period.start or d["checksum"] != spec["checksum"] for d in record.days):
+            raise EvaluationError("invalid forward day")
+        accounts.append(Account(spec, period.evaluation, record, period.start, period))
+    return accounts
+
+
+def accounts(ledger: Ledger) -> tuple[list[Account | Outcome], list[Account | Outcome]]:
+    """Independent approved and forward accounts, or a problem confined to the affected strategy."""
+    approved, forward = [], []
+    last_followed = {}
+    for folder in sorted((ledger.path / FOLDER / FORWARD).glob("*")):
+        sid = folder.name
+        last_followed[sid] = date.min
+        try:
+            history = _forward_accounts(ledger, sid)
+            last_followed[sid] = max((parse_date(a.record.days[-1]["day"]) for a in history if a.record.days),
+                                     default=date.min)
+            forward.extend(history)
+        except Exception as e:  # a damaged forward record must not take down the page
+            why = str(e) if isinstance(e, EvaluationError) else "its forward record cannot be read"
+            forward.append(Outcome(sid, why, True, True))
+    for spec, evaluation in passed(ledger):
+        sid = spec["strategy_id"]
+        if why := kept_out(ledger, spec):
+            approved.append(Outcome(sid, why, refused(spec) is None))
+            continue
+        try:
+            record = read_record(ledger, sid)
+            start = first_session(spec, evaluation)
+            if sid in last_followed:
+                # Approval opens a new cash account. Never backfill the followed days as approved.
+                start = max(start, next_session(max(local_day(evaluation["recorded"]), last_followed[sid])))
+            if record.account:
+                start = parse_date(record.account["start"])
+            approved.append(Account(spec, evaluation, record, start))
+        except Exception:  # one damaged account
+            approved.append(Outcome(sid, "its paper record cannot be read", True))
+    return approved, forward
+
+
 def update(inst: Instance, *, storage: Storage | None = None, runner: Runner | None = None,
            clock: Callable[[], datetime] = now) -> list[Outcome]:
-    """Bring every passed strategy's record up to the last completed session in the store. What
-    stops one strategy is noted, and the others go on."""
+    """Bring each account up to the last completed session. A failure stops only its own strategy."""
     ledger = Ledger(inst.ledger_dir)
-    if not passed(ledger):
-        return []
     out = []
     with _one_at_a_time(ledger):
         if _status(ledger, "-uall", "--", FOLDER).strip():
             with ledger._writing("paper: finish an interrupted update"):   # its files are whole, and they stand
                 pass
+        approved, forward = accounts(ledger)
+        if not approved and not forward:
+            return []
         up = _Update(inst, storage or open_storage(inst), ledger, runner or runner_for(inst), clock,
                      last_completed(clock()))
-        for spec, evaluation in passed(ledger):
-            sid = spec["strategy_id"]
-            if why := kept_out(ledger, spec):
-                out.append(Outcome(sid, why, refused(spec) is None))
+        for item in [*approved, *forward]:
+            if isinstance(item, Outcome):
+                out.append(item)
+                continue
+            sid = item.spec["strategy_id"]
+            if item.period and item.period.ended:
+                out.append(Outcome(sid, item.period.ended, forward=True))
                 continue
             try:
-                out.append(up.advance(spec, evaluation))
-            except Exception as e:  # noqa: BLE001 - whatever stops this strategy must not stop the next
-                text = " ".join(f"{e}".split())[:500] or type(e).__name__
-                out.append(Outcome(sid, text, True))
+                result = up.advance(item)
+                out.append(Outcome(sid, result.text, result.failed, bool(item.period)))
+            except Exception as e:  # whatever stops this strategy must not stop the next
+                # A signal or strategy exception can echo arbitrary history. Keep it out of the
+                # forward record, console and page, including on a failure before the first day.
+                text = ("forward recording failed" if item.period else
+                        " ".join(f"{e}".split())[:500] or type(e).__name__)
+                out.append(Outcome(sid, text, True, bool(item.period)))
                 with contextlib.suppress(Exception):
-                    up.save(sid, None, [], [text])
+                    up.save(item, None, [], [text])
     return out
