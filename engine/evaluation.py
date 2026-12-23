@@ -61,10 +61,10 @@ from .cache import Cache
 from .config import ConfigError, Instance
 from .gates import (FUNDS_CHECK, GATES, NO_TESTS_LEFT, HoldoutRejected, Subject, evaluate, render, resolve_settings)
 from .gates.calibration import run_calibration
-from .groups import NOT_READ_YET
+from .groups import by_fund, table
 from .ingest.market_days import MANIFEST_KEY as MARKET_DAYS_KEY
 from .ledger import Ledger, LedgerError
-from .lookahead import same_values
+from .lookahead import same_bars
 from .outcomes import group_of
 from .runner import JobData, Runner, runner_for
 from .runs import matches_calendar, measured_with, store_cap, with_series
@@ -292,8 +292,6 @@ def signal_codes(ledger: Ledger, spec: dict) -> dict[str, str]:
             raise EvaluationError(str(e)) from None
         if card.get("store") != spec.get("store") or not no_later(card.get("seen_through"), spec.get("seen_through")):
             raise EvaluationError(f"{sid} was not registered on the strategy's own store and data")
-        if group_of(card.get("outcome")):
-            raise EvaluationError(f"{sid} {NOT_READ_YET}")
         code = ledger.read_code(card["code_sha256"])
         if hashlib.sha256(code.encode("utf-8")).hexdigest() != card["code_sha256"]:
             raise EvaluationError(f"{sid}'s stored code does not match its hash; it was not run")
@@ -301,16 +299,30 @@ def signal_codes(ledger: Ledger, spec: dict) -> dict[str, str]:
     return codes
 
 
-def _signal_values(runner: Runner, codes: dict[str, str], data: JobData, tag: str) -> dict[str, np.ndarray]:
-    """Each signal recomputed from its stored code on exactly these bars. Raises ValueError
-    naming a signal that does not run."""
+def _signal_values(runner: Runner, codes: dict[str, str], data: JobData, tag: str, groups: dict | None = None) -> dict:
+    """Each signal recomputed from its stored code on exactly these bars. `groups` names the
+    funds of those that rank a group; their values are {fund: values}. Raises ValueError naming
+    a signal that does not run."""
     out = {}
     for sid, code in codes.items():
-        result = runner.run("signal", code, data, tag=tag)
+        group = (groups or {}).get(sid)
+        result = runner.run("signal", code, data, tag=tag, group=group)
         if not result.ok:
             raise ValueError(f"{sid} could not be recomputed: {(result.error or {}).get('message', '')}"[:300])
-        out[sid] = np.asarray(result.arrays["signal"], dtype=np.float64)
+        out[sid] = by_fund(np.asarray(result.arrays["signal"], dtype=np.float64), group)
     return out
+
+
+def changed_signals(before: dict, after: dict, market) -> dict[str, dict]:
+    """The signals whose values on `market`'s bars are not the same in `after`, which was
+    computed on a longer history; for one that ranks a group, in any of its funds."""
+    changed = {}
+    for sid, values in after.items():
+        same = same_bars(table(before[sid]), table(values)[:len(market)])
+        if not same.all():
+            differing = np.flatnonzero(~same)
+            changed[sid] = {"bars_differing": int(len(differing)), "first_day_differing": market.label(int(differing[0]))}
+    return changed
 
 
 def trials_behind(ledger: Ledger, spec: dict) -> dict:
@@ -527,6 +539,8 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     sim = simulator_settings(inst)
     frozen["simulator"] = sim
     codes = signal_codes(ledger, spec)
+    groups = {sid: group for sid in codes if (group := group_of(ledger.read_signal(sid).get("outcome")))}
+    ranked = {"groups": groups} if groups else {}
     trials = trials_behind(ledger, spec)
     prior = prior_holdout_runs(ledger, spec)
 
@@ -540,7 +554,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
 
     tag = f"evaluate-{strategy_id}-{secrets.token_hex(4)}"     # this evaluation's own jobs, and no other's
     try:
-        dev_signals = _signal_values(runner, codes, dev.data, tag)
+        dev_signals = _signal_values(runner, codes, dev.data, tag, **ranked)
     except ValueError as e:
         raise EvaluationError(f"{e}; the strategy cannot be run on its development data") from None
     stand_ins = read_stand_ins(code)
@@ -601,17 +615,11 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
         state["label"] = full.market.label
         inputs, _ = _account(inst, store, full, sim)
         try:
-            full_signals = _signal_values(runner, codes, full.data, tag)
+            full_signals = _signal_values(runner, codes, full.data, tag, **ranked)
         except ValueError as e:
             raise HoldoutRejected({"name": "signals_recomputed", "rule": "every signal can be recomputed on the "
                                    "history up to the holdout's last day", "numbers": {"error": str(e)}}) from None
-        changed = {}
-        for sid, values in full_signals.items():
-            same = same_values(dev_signals[sid], values[:n_dev])
-            if not same.all():
-                differing = np.flatnonzero(~same)
-                changed[sid] = {"bars_differing": int(len(differing)),
-                                "first_day_differing": development.market.label(int(differing[0]))}
+        changed = changed_signals(dev_signals, full_signals, development.market)
         if changed:
             raise HoldoutRejected({"name": "signals_unchanged", "rule": "each signal's values on the development bars "
                                    "are the same when it is recomputed on the longer history",

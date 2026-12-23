@@ -141,7 +141,8 @@ TOOL_SPECS: dict[str, dict] = {
             "    returns = data.frame('close').pct_change()\n"
             "    return returns.corr().round(2)\n\n"
             f"{_CODE_NOTE} A registered signal's values are read with `data.signal(\"sig-0001\")`, the id "
-            "written out in the code, and a series that list_universe offers with `data.ref(\"NAME\")`.\n\n"
+            "written out in the code (`data.signal(\"sig-0001:AAA\")` for one fund of a signal that ranks a "
+            "group), and a series that list_universe offers with `data.ref(\"NAME\")`.\n\n"
             f"The reply holds `table` with `columns`, `index` and `rows`: at most {MAX_CELLS} cells, each a number, "
             f"true or false, null, or text of at most {MAX_TEXT} characters. Data rows never come back, so "
             "summarise inside the function. Each call counts 1 trial, and so does a call whose code fails "
@@ -304,7 +305,8 @@ _STRATEGY_NOTE = (
     "`decide(data, state, params)`. It is called after each bar's close and returns the target weights, such as "
     "{\"QRS\": 0.6, \"TUV\": 0.3}, filled at the next open in whole shares, or None to keep the holdings. "
     "`data` is the same interface as in explore, up to the current bar; `state` has `shares`, `cash`, `equity`, "
-    "`weights` and `state.signal(\"sig-0001\")`; `params` is PARAMS, or the grid point being tried. Weights must "
+    "`weights` and `state.signal(\"sig-0001\")`, or `state.signal(\"sig-0001:AAA\")` for one fund of a signal that "
+    "ranks a group; `params` is PARAMS, or the grid point being tried. Weights must "
     "not be negative and must not add up to more than 1. Every other number the code needs belongs in PARAMS.")
 
 _MEASURED = (

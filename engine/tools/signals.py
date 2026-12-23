@@ -103,11 +103,11 @@ def registered_values(ctx: RunContext, ranked: bool = False) -> tuple[list[dict]
     return found, failed
 
 
-def values_of(ctx: RunContext, ids: list[str]) -> dict[str, np.ndarray]:
-    """The values of these registered signals on the run's own capped data, one per bar, for
-    code that reads them (a strategy, explore, chart). Each must be a signal of the run's store
-    seen through no later than the run's cap. The values are recomputed from the signal's stored
-    code by the engine, once per run. Raises Rejected("signals") naming every problem; nothing
+def values_of(ctx: RunContext, ids: list[str]) -> dict:
+    """The values of these registered signals on the run's own capped data, one per bar (for a
+    signal that ranks a group, {fund: one per bar}), for code that reads them (a strategy,
+    explore, chart). Each must be a signal of the run's store seen through no later than the
+    run's cap. The values are recomputed from the signal's stored code by the engine, once per run. Raises Rejected("signals") naming every problem; nothing
     submitted in the call has run at that point.
 
     The values are trusted to be free of look-ahead on the strength of the look-ahead test the
@@ -131,18 +131,17 @@ def values_of(ctx: RunContext, ids: list[str]) -> dict[str, np.ndarray]:
         if not no_later(card.get("seen_through"), ctx.cap):
             problems.append(f"{sid} was found on data seen through a later date than this run's cap")
             continue
-        if group_of(card.get("outcome")):
-            problems.append(f"{sid} {groups.NOT_READ_YET}")
-            continue
-        values = _cached(ctx, sid, (bars,))
+        group = group_of(card.get("outcome"))
+        values = _cached(ctx, sid, values_shape(bars, group))
         if values is None and not (ctx.registered_dir / f"{sid}.failed").exists():
-            run = ctx.runner.run("signal", ctx.ledger.read_code(card["code_sha256"]), ctx.data, tag=ctx.run_id)
+            run = ctx.runner.run("signal", ctx.ledger.read_code(card["code_sha256"]), ctx.data, tag=ctx.run_id,
+                                 group=group)
             values = run.arrays["signal"] if run.ok else None
             _cache(ctx, sid, values)
         if values is None:
             problems.append(f"{sid} could not be recomputed on this data")
             continue
-        known[sid] = values
+        known[sid] = groups.by_fund(values, group)
     if problems:
         raise Rejected("signals", "; ".join(problems))
     return {sid: known[sid] for sid in ids}

@@ -82,6 +82,11 @@ DATA_INTERFACE = {
                             "nothing new became known; name it written out in the code, such as data.ref(\"VIX\")",
     "ref_names": "the series this code was given: those it names",
 }
+# on daily bars, where a registered signal may rank a group of funds (engine/groups.py)
+GROUP_READING = {
+    "signal(\"sig-0001:AAA\")": "the values a registered signal gives one fund, when the signal ranks a group (its "
+                              "outcome names `symbols`); such a signal is read one fund at a time",
+}
 # what the data object adds on five-minute bars (engine/sandbox/market.py, IntradayView)
 INTRADAY_INTERFACE = {
     "days": "the bars' labels up to now: each bar's END, New York time (10:05 labels the 10:00-10:05 bar)",
@@ -160,10 +165,12 @@ def _developer_universe(ctx: RunContext) -> dict:
                              "Optionally STAND_INS = {\"sig-0002\": \"sig-0001\"} beside SIGNALS, both listed "
                              "there: sig-0001 is read while sig-0002 has no value, and the measurement starts where "
                              "each signal or its stand-in has one",
-            "data": DATA_INTERFACE,
+            "data": {**DATA_INTERFACE, **GROUP_READING},
             "state": {"shares": "{fund: whole shares}", "cash": "cash", "equity": "cash plus holdings at the close",
                       "weights": "{fund: share of equity}",
-                      "signal(signal_id)": "a registered signal named in SIGNALS, as a Series up to now"},
+                      "signal(signal_id)": "a registered signal named in SIGNALS, as a Series up to now; for one "
+                                           "that ranks a group, one fund's values, such as "
+                                           "state.signal(\"sig-0001:AAA\"), with \"sig-0001\" in SIGNALS"},
             "explore_and_chart": "explore(data) -> a small table; chart(data) -> named Series. Both may read "
                                  "registered signals with data.signal(\"sig-0001\") and series with "
                                  "data.ref(name). decide() reads no series itself: a strategy reaches one through "
@@ -243,7 +250,7 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
                                     "pair (Series, dict of named numbers), the dict being the free-form result. For "
                                     "the outcome forward_group_return, a DataFrame in place of the Series, with "
                                     "exactly one column per fund of outcome.symbols"},
-            "data": DATA_INTERFACE,
+            "data": {**DATA_INTERFACE, **GROUP_READING},
             "ta": list(ta.__all__),
             "also_available": ["np", "pd", "math"],
             "imports_allowed": list(ALLOWED_IMPORTS),

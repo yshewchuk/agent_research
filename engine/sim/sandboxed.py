@@ -19,6 +19,7 @@ from collections.abc import Callable, Mapping
 
 import numpy as np
 
+from engine.groups import columns
 from engine.runner import Limits, Runner, StrategyError, StrategyProcess, _check_error
 from engine.sandbox.market import CLOCK_FIELDS, FIELDS, MarketData
 from .accounting import RuleBreach
@@ -213,11 +214,13 @@ def sandbox_factory(runner: Runner, code: str, market: MarketData,
                     limits: Limits | None = None,
                     on_start: Callable[[], None] | None = None) -> tuple[SourceFactory, Params]:
     """(make_source, declared) for untrusted text. The declarations are read statically; each
-    source made has its own child. `signals` must hold exactly the ids the text declares."""
+    source made has its own child. `signals` must hold exactly the ids the text declares; one that
+    ranks a group is {fund: values}, and the child is given each fund's values as a signal of
+    its own, named "sig-0001:AAA" (engine/groups.py)."""
     declared, wanted = read_declarations(code)
-    signals = check_signals(market, signals)
-    if list(signals) != wanted:
-        raise ValueError(f"the strategy declares the signals {wanted} but was given {list(signals)}")
+    if list(signals or {}) != wanted:
+        raise ValueError(f"the strategy declares the signals {wanted} but was given {list(signals or {})}")
+    signals = check_signals(market, columns(signals))
     lock = threading.Lock()
 
     def make_source(params: Params) -> SandboxedSource:
