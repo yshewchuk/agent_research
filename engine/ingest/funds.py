@@ -57,14 +57,25 @@ def count_results(pages: list[dict]) -> int:
 
 def _bar_span(pages: list[dict]) -> tuple[str | None, str | None]:
     """First and last bars on any page, using the same UTC dates as the curated build."""
-    stamps = [row.get("t") for page in pages for row in page.get("results") or []]
-    if any(type(t) is not int for t in stamps):
-        raise MassiveError("expected a start timestamp in milliseconds on every daily bar")
+    stamps = []
+    for page in pages:
+        rows = page.get("results")
+        if rows is None:
+            continue
+        if not isinstance(rows, list):
+            raise MassiveError("expected a list of daily bars")
+        for row in rows:
+            if not isinstance(row, dict) or type(row.get("t")) is not int:
+                raise MassiveError("expected a start timestamp in milliseconds on every daily bar")
+            stamps.append(row["t"])
     if not stamps:
         return None, None
 
     def day(stamp):
-        return datetime.fromtimestamp(stamp / 1000, timezone.utc).date().isoformat()
+        try:
+            return datetime.fromtimestamp(stamp // 1000, timezone.utc).date().isoformat()
+        except (OverflowError, OSError, ValueError):
+            raise MassiveError("daily bar timestamp out of range") from None
 
     return day(min(stamps)), day(max(stamps))
 
@@ -98,7 +109,11 @@ def _recover(storage: Storage, prefix: str, slot: dict, history_start: date) -> 
             continue
         if found := recover_pages(storage, key):
             sha, pages = found
-            first, last = _bar_span(pages)
+            try:
+                first, last = _bar_span(pages)
+            except MassiveError:
+                # An invalid unlisted upload reserves its key, never its dates.
+                continue
             if first and (first < match[1] or last > match[2]):
                 continue
             files.append({"key": key, "sha256": sha, "rows": count_results(pages), "last_bar": last,

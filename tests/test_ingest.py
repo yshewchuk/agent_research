@@ -9,7 +9,7 @@ from engine.ingest.funds import MANIFEST_KEY as FUNDS_MANIFEST, _bar_span, envel
 from engine.ingest.market_days import ingest_market_days
 from engine.ingest.massive import MassiveAuthError, MassiveClient, MassiveError
 from engine.storage import LocalStorage
-from engine.util import gzip_bytes, weekdays
+from engine.util import gzip_bytes, sha256_hex, weekdays
 from tests.fakes import HOLIDAYS, FakeMassive, bar
 
 TODAY = date(2022, 3, 1)
@@ -175,6 +175,42 @@ def test_recovery_cannot_jump_over_an_unreadable_download(research_instance, tmp
     assert storage.get(broken) == b"unreadable"
     build_curated(storage)
     assert list(read_dataset(storage, "bars_daily").date) == list(weekdays(first, end))
+
+
+@pytest.mark.parametrize("rows", [[{"t": "bad"}], [{"t": 10**30}], [None], 1])
+def test_malformed_unlisted_daily_bars_get_a_fresh_retry_key(research_instance, tmp_path, rows):
+    fake = FakeMassive()
+    client, storage, cache, _ = make(research_instance, fake, tmp_path)
+    day = date(2022, 2, 1)
+    args = (client, storage, cache, ["AAA"], day, day)
+    key = f"raw/funds/bars/AAA/{day}_{day}.json.gz"
+    invalid = gzip_bytes(envelope("AAA", "bars", key, [{"results": rows}]))
+    storage.put(key, invalid)
+    ingest_funds(*args)
+    assert storage.get(key) == invalid
+    slot = json.loads(storage.get(FUNDS_MANIFEST))["bars"]["AAA"]
+    entry, = slot["files"]
+    assert entry["key"].endswith("_retry1.json.gz") and slot["covered_to"] == str(day)
+    storage.delete(FUNDS_MANIFEST)
+    ingest_funds(*args)
+    assert fake.count("AAA/range") == 1
+    assert json.loads(storage.get(FUNDS_MANIFEST))["bars"]["AAA"] == slot
+
+
+def test_malformed_listed_daily_bars_stop_legacy_migration(research_instance, tmp_path):
+    fake = FakeMassive()
+    client, storage, cache, _ = make(research_instance, fake, tmp_path)
+    day = date(2022, 2, 1)
+    key = f"raw/funds/bars/AAA/{day}_{day}.json.gz"
+    invalid = gzip_bytes(envelope("AAA", "bars", key, [{"results": [{"t": "bad"}]}]))
+    storage.put(key, invalid)
+    entry = {"key": key, "sha256": sha256_hex(invalid), "from": str(day), "to": str(day), "rows": 1}
+    slot = {"covered_to": str(day), "files": [entry]}
+    storage.put(FUNDS_MANIFEST, json.dumps({"bars": {"AAA": slot}, "splits": {}, "dividends": {}}).encode())
+    with pytest.raises(MassiveError, match="timestamp"):
+        ingest_funds(client, storage, cache, ["AAA"], day, day)
+    assert not fake.requests and storage.get(key) == invalid
+    assert json.loads(storage.get(FUNDS_MANIFEST))["bars"]["AAA"] == slot
 
 
 def test_an_empty_fund_retries_without_accumulating_files(research_instance, tmp_path):
