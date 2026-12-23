@@ -8,6 +8,11 @@ zero as the rank correlation on the finder's own bars. Otherwise it is **unconfi
 of three reasons: the range includes zero, it lies on the opposite side, or the measurement is
 unavailable.
 
+That is a claim about **order**, the default. A signal tested under `"claim": "payoff"` is judged by
+the same rule on the statistic it claimed and no other: the mean outcome where it is high minus the
+mean where it is low, and that difference's 90% range (`high_low`, engine/payoff.py). The claim is
+part of the outcome, fixed at the test.
+
 `confirmation` derives the status from the card alone. `register_signal` records its result on
 the card; a card registered before the status existed gets it from the same function, so no
 card is rewritten.
@@ -48,6 +53,13 @@ def _number(value) -> float | None:
     return value if math.isfinite(value) else None
 
 
+def claim_of(card: Mapping) -> str:
+    """What the signal was tested to claim (engine/outcomes.py, CLAIMS): "payoff" where its
+    outcome says so, else "order", which every card without a claim makes."""
+    outcome = card.get("outcome")
+    return "payoff" if isinstance(outcome, Mapping) and outcome.get("claim") == "payoff" else "order"
+
+
 def confirmation(card: Mapping) -> dict | None:
     """{"status": "confirmed" or "unconfirmed", "reason": None or one of REASONS} from the
     card's own measurements, or None for a card with no `unseen` block (registered in a run that
@@ -57,8 +69,13 @@ def confirmation(card: Mapping) -> dict | None:
     unseen = card.get("unseen")
     later = unseen.get("measurements") if isinstance(unseen, Mapping) else None
     own = card.get("measurements")
-    found = _number(own.get("rank_correlation")) if isinstance(own, Mapping) else None
-    span = later.get("rank_correlation_range_90") if isinstance(later, Mapping) else None
+    if claim_of(card) == "payoff":
+        own, later = (m.get("high_low") if isinstance(m, Mapping) else None for m in (own, later))
+        statistic = "mean_difference"
+    else:
+        statistic = "rank_correlation"
+    found = _number(own.get(statistic)) if isinstance(own, Mapping) else None
+    span = later.get(f"{statistic}_range_90") if isinstance(later, Mapping) else None
     if (found is None or found == 0 or not isinstance(span, (list, tuple)) or len(span) != 2
             or any(_number(v) is None for v in span)):
         return {"status": UNCONFIRMED, "reason": UNAVAILABLE}

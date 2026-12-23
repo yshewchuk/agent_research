@@ -13,17 +13,21 @@ on a series a year or two shorter than the store usually does. 0 turns the floor
 from __future__ import annotations
 
 import io
+from collections.abc import Callable
+from datetime import date
 
 import numpy as np
 
 from .. import groups
 from ..config import ConfigError
 from ..confirmation import confirmation
+from ..intraday import session_schedule
 from ..ledger import AlreadyRegistered, LedgerError
 from ..lookahead import equal_bands, registration_bands, run_lookahead_test, same_bars, test_bands
 from ..measure import independent_windows, measure_signal, spearman
 from ..outcomes import (GroupSpec, baseline_name, baseline_values, group_of, outcome_values, parse_outcome,
-                        session_spans)
+                        session_spans, target_of)
+from ..payoff import displayed, fuller_reply
 from ..runner import RunnerError, series_named
 from ..runs import RunContext, UnseenUnavailable
 from ..sim.funds import inverse_in_store
@@ -65,7 +69,8 @@ def _cache(ctx: RunContext, signal_id: str, values: np.ndarray | None) -> None:
             np.save(fh, np.asarray(values, dtype=np.float64), allow_pickle=False)
 
 
-def registered_values(ctx: RunContext, ranked: bool = False) -> tuple[list[dict], list[str]]:
+def registered_values(ctx: RunContext, wanted: Callable[[dict], bool] | None = None,
+                      ranked: bool = False) -> tuple[list[dict], list[str]]:
     """Registered signals of the run's store with their values on the run's own capped data:
     [{"signal_id", "title", "outcome_key", "values"}], and the ids that could not be recomputed.
     Those of one fund or pair, or with `ranked` those that rank a group (each then also has
@@ -75,11 +80,13 @@ def registered_values(ctx: RunContext, ranked: bool = False) -> tuple[list[dict]
     run (they are kept beside the working copy and deleted with it). Duplicates are left out,
     and so is work seen through a later date than this run's cap: the same rule search_ledger
     applies, so that a run with an earlier cap learns nothing from being compared with it.
+    `wanted` chooses the cards by another rule than their status.
     """
+    wanted = wanted or (lambda card: card.get("status") in COMPARED_STATUSES)
     bars = len(ctx.market)
     found, failed = [], []
     for card in ctx.ledger.signals():
-        if card.get("store") != ctx.store or card.get("status") not in COMPARED_STATUSES:
+        if card.get("store") != ctx.store or not wanted(card):
             continue
         if not no_later(card.get("seen_through"), ctx.cap):
             continue
@@ -101,6 +108,38 @@ def registered_values(ctx: RunContext, ranked: bool = False) -> tuple[list[dict]
             found.append({"signal_id": sid, "title": card.get("title"), "outcome_key": card.get("outcome_key"),
                           "values": values, **({"group": group} if group else {})})
     return found, failed
+
+
+def closest(values: np.ndarray, others: list[dict]) -> dict | None:
+    """Of these registered signals (as registered_values gives them), the one whose values are most
+    like `values`: {"signal_id", "title", "rank_correlation"}, or None."""
+    have, most = np.isfinite(values), None
+    for other in others:
+        both = have & np.isfinite(other["values"])
+        rho = spearman(values[both], other["values"][both])
+        if rho is not None and (most is None or abs(rho) > abs(most["rank_correlation"])):
+            most = {"signal_id": other["signal_id"], "title": other["title"], "rank_correlation": rho}
+    return most
+
+
+def refuse_second_claim(ctx: RunContext, trial: dict, values: np.ndarray, code: str, record: dict) -> list[str]:
+    """Raise Rejected("claim") when these values duplicate a signal registered for the same target
+    under another claim. The claim is chosen once: each claim is another chance to be confirmed on
+    the held-back bars. Duplicates count here too, since one may be the only card for its target.
+    Says nothing about how the earlier signal did. Returns the ids that could not be recomputed.
+    A signal that ranks a group can claim the order only, so it has no second claim."""
+    if group_of(trial["outcome"]):
+        return []
+    outcome_key = trial.get("outcome_key")
+    others, failed = registered_values(ctx, lambda card: card.get("outcome_key") != outcome_key
+                                       and target_of(card.get("outcome_key")) == target_of(outcome_key))
+    most = closest(values, others)
+    if most is not None and abs(most["rank_correlation"]) > ctx.settings["duplicate_threshold"]:
+        raise Rejected("claim", f"this signal, or one very close to it, is already registered as {most['signal_id']} "
+                                "for the same outcome under the other claim. The claim is chosen once, so it cannot "
+                                "be registered under this one as well. No card was written.",
+                       outcome=trial["outcome"], record=record, code=code)
+    return failed
 
 
 def values_of(ctx: RunContext, ids: list[str]) -> dict[str, np.ndarray]:
@@ -149,10 +188,11 @@ def values_of(ctx: RunContext, ids: list[str]) -> dict[str, np.ndarray]:
 
 
 def measure_on(ctx: RunContext, market, values: np.ndarray, spec, registered: list[dict] | None = None,
-               start: int = 0) -> dict:
+               start: int = 0, held_back: int | None = None) -> dict:
     """The standard measurements of `values` against the outcome `spec` on `market`, over bars
     `start` onwards; on five-minute bars with whole sessions as the unit (engine/measure.py), and
-    for a group day by day across its funds (engine/groups.py)."""
+    for a group day by day across its funds (engine/groups.py). Beside them, except for a group, the fuller
+    reply (engine/payoff.py); `held_back` is the number of units held back from a finder."""
     if isinstance(spec, GroupSpec):
         return groups.measure_group(
             values[start:], groups.group_outcomes(market, spec)[start:],
@@ -162,10 +202,24 @@ def measure_on(ctx: RunContext, market, values: np.ndarray, spec, registered: li
     sessions = end_sessions = None
     if market.clock is not None:
         sessions, end_sessions = (a[start:] for a in session_spans(market, spec))
-    return measure_signal(values[start:], outcome_values(market, spec)[start:], baseline_values(market, spec)[start:],
-                          market.labels()[start:], market.calendar, spec.horizon, registered,
-                          seed=ctx.settings["bootstrap_seed"], samples=ctx.settings["bootstrap_samples"],
-                          sessions=sessions, end_sessions=end_sessions)
+    m = measure_signal(values[start:], outcome_values(market, spec)[start:], baseline_values(market, spec)[start:],
+                       market.labels()[start:], market.calendar, spec.horizon, registered,
+                       seed=ctx.settings["bootstrap_seed"], samples=ctx.settings["bootstrap_samples"],
+                       sessions=sessions, end_sessions=end_sessions)
+    m.update(fuller_reply(market, values, spec, start, m["independent_observations"], ctx.settings["bootstrap_seed"],
+                          ctx.settings["bootstrap_samples"], held_back))
+    return m
+
+
+def held_back_units(ctx: RunContext) -> int | None:
+    """How many bars (sessions on five-minute bars) this run's finder is kept from, counted from
+    the settings or the calendar and never from the data."""
+    if ctx.unseen_through is None:
+        return None
+    if ctx.interval == "5m":
+        first, last = (date.fromisoformat(d) for d in ctx.record["blocks"]["signal_test"])
+        return len(np.unique(session_schedule(first, last)["session"]))
+    return ctx.settings["finder_unseen_bars"]
 
 
 def _mirrored(ctx: RunContext, spec) -> None:
@@ -198,9 +252,10 @@ def windows_behind(market, values: np.ndarray, spec, measurements: dict) -> int:
 # ---------- test_signal ----------
 
 def test_signal(ctx: RunContext, args: dict) -> Reply:
-    """Input: {"code": text of `signal(data)`, "outcome": {"kind", "symbol", "horizon", and
-    "symbol_b" for forward_relative_return}, or for a group {"kind": "forward_group_return",
-    "symbols", "horizon"}; "note": optional text}.
+    """Input: {"code": text of `signal(data)`, "outcome": {"kind", "symbol", "horizon",
+    "symbol_b" for forward_relative_return, and optionally "claim": "order" (default) or
+    "payoff"}, or for a group {"kind": "forward_group_return", "symbols", "horizon"};
+    "note": optional text}.
 
     The code passes the static check and the look-ahead test, or the call is rejected (a
     look-ahead rejection counts one trial, since the code ran). Output:
@@ -236,13 +291,13 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
     market = ctx.market
     registered, failed = registered_values(ctx, ranked=group_of(outcome) is not None)
     for r in registered:
-        r["same_outcome"] = r["outcome_key"] == spec.key()
-    m = measure_on(ctx, market, test.full.arrays["signal"], spec, registered)
+        r["same_outcome"] = target_of(r["outcome_key"]) == target_of(spec.key())
+    m = measure_on(ctx, market, test.full.arrays["signal"], spec, registered, held_back=held_back_units(ctx))
     m["registered"]["could_not_recompute"] = failed
     counted = 1 + len(free_form)
     record["free_form"] = free_form
     result = {"outcome": outcome, "baseline": baseline_name(spec), "bars": len(market),
-              "measurements": m, "free_form": free_form, "trials_counted": counted}
+              "measurements": displayed(m), "free_form": free_form, "trials_counted": counted}
     if read:
         result["series_read"] = read
     floor = ctx.settings["min_independent_windows"]
@@ -335,6 +390,7 @@ def measure_unseen(ctx: RunContext, code: str, outcome: dict, values: np.ndarray
     # the new signal is not compared with registered ones there: that would mean recomputing each
     # of them on the longer history, and it says nothing about whether this one holds up
     m.pop("registered", None)
+    m.pop("smallest_effect", None)     # about the test the finder ran, not about these bars
     if market.clock is not None:       # the block's sessions, as dates a cap can be compared with
         first_day, last_day = market.session_label(n), market.session_label(len(market) - 1)
     else:
@@ -359,7 +415,7 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     predicts), "reason" (the economic reason), "sources": optional list of texts, "notes":
     optional text}.
 
-    The engine copies the code, the outcome and the measurements from the trial; the caller
+    The engine copies the code, the outcome (its claim included) and the measurements from the trial; the caller
     cannot supply them. Before anything is written the look-ahead test is run again on that code
     with a denser set of cut-offs; if it fails, the call is rejected (counting one trial) and no
     card is written. Output: {"signal_id", "status", "duplicate_of", "most_similar" ({signal_id,
@@ -369,6 +425,11 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     A trial with fewer independent windows than `min_independent_windows` (config/research.yaml)
     is refused with check `too_few_windows` before any code runs, so it counts no trial. A
     signal that reads series has them on its card under `series`.
+
+    The claim is chosen once. When the signal is a duplicate (rank correlation above
+    `duplicate_threshold`) of one registered for the same target under another claim, by any run,
+    the call is rejected with check `claim` (counting one trial, since the code ran) before
+    anything is measured on held-back bars. The message does not say how the earlier one did.
 
     In a run that holds bars back (`unseen_through` in its record), the engine then runs the
     code on the longer history through `unseen_through` (measure_unseen). If its values on the
@@ -434,6 +495,9 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     if not test.passed:
         raise Rejected("look_ahead", test.message, outcome=trial["outcome"], record=record, code=code)
     values = test.full.arrays["signal"]
+
+    # before anything is measured on the held-back bars
+    unknown = refuse_second_claim(ctx, trial, values, code, record)
     unseen = None
     if ctx.unseen_through is not None:
         try:
@@ -442,16 +506,11 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
             r.record = dict(record, **r.record)
             raise
     registered, not_compared = registered_values(ctx, ranked=group is not None)
-    most = None
+    not_compared += [sid for sid in unknown if sid not in not_compared]
     if group:
         most = groups.most_similar(groups.compared(values, GroupSpec(group, trial["outcome"]["horizon"]), registered))
     else:
-        have = np.isfinite(values)
-        for other in registered:
-            both = have & np.isfinite(other["values"])
-            rho = spearman(values[both], other["values"][both])
-            if rho is not None and (most is None or abs(rho) > abs(most["rank_correlation"])):
-                most = {"signal_id": other["signal_id"], "title": other["title"], "rank_correlation": rho}
+        most = closest(values, registered)
     threshold = ctx.settings["duplicate_threshold"]
     duplicate = most is not None and abs(most["rank_correlation"]) > threshold
 
@@ -478,7 +537,10 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
         # recorded for the developer, the evaluator and the owner; the finder is never told it
         fields["confirmation"] = confirmation(fields)
     try:
-        card = ctx.ledger.write_signal(fields, code)
+        # and once more with the ledger's lock held: calls of one run, and other runs, may be
+        # registering at the same moment
+        card = ctx.ledger.write_signal(fields, code,
+                                       check=lambda: refuse_second_claim(ctx, trial, values, code, record))
     except AlreadyRegistered as e:
         # another call registered this trial after the check above and before this write
         raise Rejected("trial", f"that trial is already registered as {e.signal_id}",
@@ -489,7 +551,7 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     result = {"signal_id": card["signal_id"], "status": card["status"], "duplicate_of": card["duplicate_of"],
               "most_similar": most, "not_compared_with": not_compared, "seen_through": ctx.cap,
               "trials_behind": {"trial_ids": len(behind["trial_ids"]), "trials": behind["trials"]},
-              "outcome": trial["outcome"], "measurements": trial["measurements"]}
+              "outcome": trial["outcome"], "measurements": displayed(trial["measurements"])}
     if unseen is not None:
         # the fact and the length of the stretch, never what was measured there (nor whether it could be)
         if ctx.interval == "5m":

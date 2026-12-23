@@ -51,7 +51,8 @@ from .. import __version__
 from ..config import Instance
 from ..intraday import TRACK
 from ..ledger import Ledger
-from ..outcomes import GROUP_KIND, INTRADAY_MAX_HORIZON, MAX_GROUP, MIN_GROUP, OUTCOME_KINDS, WINDOWS
+from ..outcomes import (CLAIMS, GROUP_KIND, INTRADAY_MAX_HORIZON, MAX_GROUP, MIN_GROUP, OUTCOME_KINDS,
+                        WINDOWS)
 from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
 from ..tools import MAX_FREE_FORM, call_tool
 from ..tools.common import json_safe, submitted_code
@@ -230,7 +231,23 @@ TOOL_SPECS: dict[str, dict] = {
             "`rank_correlation_with_signal`, how much the signal's order repeats it. `partial_rank_correlation` "
             "and its range are what the signal adds once a fund's place in both is allowed for; a range that "
             "includes 0 means it has not been shown to add anything. `registered` compares the signal with "
-            "registered signals that rank at least half of the same funds.\n\n"
+            "registered signals that rank at least half of the same funds. A group claims the order only.\n\n"
+            "Five more fields come with every test of one fund or one pair and count no trials. `high_low` describes "
+            "the outcome where the signal is high (its highest fifth) and where it is low (its lowest fifth; for a signal with two values, "
+            "the two): the mean, the median, the spread, the mean of the lowest and of the highest 5% of "
+            "outcomes, and the mean once the best 5% of days are left out. `mean_difference` is high minus low, with "
+            "its 90% range; no range means that one side rests on too few separate stretches to tell. For return "
+            "outcomes, `delay` repeats the result entered 1, 2 and 5 bars later, and `path` gives the average worst "
+            "drop and best gain within the window beside what the volatility known at the time implies; "
+            "`beyond_volatility` is what is left between high and low. A drop and a gain that both grow are a wider "
+            "range and not a worse one. `smallest_effect` gives a rank correlation and a mean difference large enough "
+            "for a test of this many windows to confirm about four times in five or more, on your bars and, from "
+            "their number alone, on the bars held back from you.\n\n"
+            "For a return outcome of one fund or one pair you may declare what you claim, as `claim` inside "
+            "`outcome`: `order` (the default: higher values come before higher outcomes, judged by `rank_correlation`) or `payoff` (the mean "
+            "outcome differs between high and low, judged by `high_low.mean_difference`). Any bars held back "
+            "from you are judged on the claimed statistic only. The claim is fixed at the test: registering "
+            "cannot change it, and a test under the other claim is a new trial.\n\n"
             "A call counts 1 trial plus 1 for each free-form value. A call that is rejected or fails after "
             "its code has started to run counts 1. The reply's `trial_id` is what register_signal takes."),
         "schema": _object({
@@ -244,6 +261,8 @@ TOOL_SPECS: dict[str, dict] = {
                 "horizon": {"type": "integer", "minimum": 1, "description": "In bars."},
                 "window": {"type": "string", "enum": list(WINDOWS),
                            "description": "Five-minute bars only: bars (with horizon), to_close or overnight."},
+                "claim": {"type": "string", "enum": list(CLAIMS),
+                          "description": "Return outcomes only: order (default) or payoff."},
             }, ("kind",)),
             "note": _text("Optional line for the record.", 500),
         }, ("code", "outcome")),
@@ -253,7 +272,7 @@ TOOL_SPECS: dict[str, dict] = {
             "Records a signal you have tested as a signal card, which is how your work reaches the people who "
             "build on it. Register a signal only when you would defend it.\n\n"
             "Send `trial_id`: the id of a test_signal call of this run that came back with status ok. The "
-            "engine takes the code, the outcome and the measurements from that trial itself; you cannot supply "
+            "engine takes the code, the outcome with its claim, and the measurements from that trial itself; you cannot supply "
             "them. Send `title` (one line), `predicts` (what it predicts, over which horizon, in a sentence or "
             "two) and `reason` (why the relationship should exist and keep existing). `sources` (a list of "
             "short texts) and `notes` (working notes for whoever continues) are optional.\n\n"
@@ -262,7 +281,9 @@ TOOL_SPECS: dict[str, dict] = {
             "trials. The reply gives the `signal_id`, the number of trials behind the signal, and `status`: "
             "`registered`; `duplicate` when the signal's values are too close to one already registered, in "
             "which case `duplicate_of` names it; or `registered_unchecked` when some registered signals could "
-            "not be recomputed for the comparison, which `not_compared_with` then lists.\n\n"
+            "not be recomputed for the comparison, which `not_compared_with` then lists. The claim is chosen once: "
+            "a signal, or a near-copy of it, that is already registered for the same outcome under the other claim is "
+            "rejected with check `claim`, which counts 1 trial.\n\n"
             "Your data may end before the strategy developer's. If it does, the engine then also runs the code on "
             "the longer history, and on it cut short at several points. If any value changes, the code used later "
             "data: the registration is rejected with check `read_later_data`, which counts 1 trial. Otherwise the engine "
@@ -471,7 +492,8 @@ ROLE_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "`unseen`: how it measured on a later stretch of data that its finder never saw. Where signals are "
         "measured there, each signal also has `confirmation`: `confirmed` when the 90% range of its rank "
         "correlation on that stretch lies wholly on the side its finder's data points to, otherwise "
-        "`unconfirmed` with a reason. A strategy may read confirmed signals only."),
+        "`unconfirmed` with a reason. A signal whose outcome says `claim: payoff` is judged in the same way on "
+        "`high_low.mean_difference`, the mean outcome where it is high minus the mean where it is low. A strategy may read confirmed signals only."),
     ("developer", "list_universe"): (
         "Describes what this run can work with. Call it first; it takes no input and costs no trials.\n\n"
         "It returns: whether the data is real or disguised, and what that means; the symbols, each with its first "
@@ -528,14 +550,25 @@ INTRADAY_DESCRIPTIONS = {
         "no session. stability gives results by year. baseline compares with the same outcome at the same "
         "place in earlier sessions. abs_difference compares strengths and partial_rank_correlation measures "
         "what remains after allowing for the baseline. See also quintiles, turnover, coverage and comparisons "
-        "with registered signals. Signal values stay private."),
+        "with registered signals. Signal values stay private.\n\n"
+        "Five more fields count no trials. high_low gives the outcome's mean, median, spread, lowest and highest 5% "
+        "and mean without the best 5% of sessions, where the signal is high (highest fifth) and low (lowest fifth, or "
+        "the two values of a two-valued signal), and mean_difference, high minus low, with its 90% range. No range "
+        "means one side rests on too few separate stretches. For returns, delay repeats the result entered 1, 2 and 5 "
+        "bars later, and path gives the average worst drop and best gain beside what volatility known at the time "
+        "implies. smallest_effect gives an effect large enough to be confirmed about four times in five or more, on "
+        "your sessions and on the number held back.\n\n"
+        "A return outcome may carry claim: order (default, judged by rank_correlation) or payoff (judged by "
+        "high_low.mean_difference). The signal-test block is judged on that statistic only. The claim is fixed at "
+        "the test, and a test under the other claim is a new trial."),
     "register_signal": (
         "Give the trial_id of a successful test_signal in this run, a title, what it predicts and the reason. "
-        "You may add sources and notes. The engine takes the code, outcome and measurements from the trial. "
+        "You may add sources and notes. The engine takes the code, outcome with its claim, and measurements from the trial. "
         "It repeats the look-ahead check more densely and on longer history. Changed values can lead to "
         "look_ahead or read_later_data rejection, costing one trial. Success costs none. The reply gives "
         "signal_id, trials behind it and status (registered, duplicate with duplicate_of, or registered_unchecked "
-        "with not_compared_with). Each signal is measured once on the signal-test block. unseen gives the "
+        "with not_compared_with). The claim is chosen once: a signal, or a near-copy of it, already registered for "
+        "the same outcome under the other claim is rejected with check claim, costing one trial. Each signal is measured once on the signal-test block. unseen gives the "
         "block dates only. You never see the result."),
 }
 

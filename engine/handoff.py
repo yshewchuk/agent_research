@@ -16,6 +16,11 @@ from .tools.common import no_later
 IDEAS_NOTE = ("These come from a developer run, which saw the bars held back from finders. A signal found from one "
               "of them has therefore not been tested on bars nobody saw until the strategy test.")
 
+CLAIMS = {"order": "order: higher values come before higher (or lower) outcomes; judged on the rank correlation",
+          "payoff": "payoff: the mean outcome where the signal is high differs from the mean where it is low; judged on "
+                    "that difference, high_low.mean_difference"}
+# what leads the table for a signal that claims a payoff: the statistic it is judged on
+PAYOFF_HEADLINES = ("high_low.mean_difference", "high_low.mean_difference_range_90")
 # Lead with the same three measures as search_ledger, then the range and stability.
 HEADLINES = ("rank_correlation", "baseline.partial_rank_correlation", "usable_bars",
              "rank_correlation_range_90", "independent_observations",
@@ -80,19 +85,22 @@ def _finder_summary(page, run, cards, reports):
             tags.append("duplicate")
         label = f"`{sid}` ({', '.join(tags)})" if tags else f"`{sid}`"
         own_m = card.get("measurements") or {}
-        own = (("null" if own_m["rank_correlation"] is None else display(own_m["rank_correlation"]))
-               if "rank_correlation" in own_m else MISSING)
         unseen = card.get("unseen") or {}
         unseen_m = unseen.get("measurements") or {}
-        if "rank_correlation" in unseen_m:
-            held_rho = "null" if unseen_m["rank_correlation"] is None else display(unseen_m["rank_correlation"])
+        key, name = "rank_correlation", "rank correlation"
+        if confirmation.claim_of(card) == "payoff":
+            key, name = "mean_difference", "claims a payoff, high minus low"
+            own_m, unseen_m = (m and (m.get("high_low") or {key: None}) for m in (own_m, unseen_m))
+        own = ("null" if own_m[key] is None else display(own_m[key])) if key in own_m else MISSING
+        if key in unseen_m:
+            held_rho = "null" if unseen_m[key] is None else display(unseen_m[key])
             held = f"{held_rho} on held-back bars"
         elif unseen.get("unavailable"):
             held = f"held-back unavailable ({_one_line(unseen['unavailable'])})"
         else:
             held = f"held-back {MISSING}"
         status = _status_text(confirmation.confirmation(card))
-        page.line(f"- {label}: rank correlation {own} on finder bars, {held}" + (f"; {status}" if status else ""))
+        page.line(f"- {label}: {name} {own} on finder bars, {held}" + (f"; {status}" if status else ""))
     for report in reports:
         page.line(f"- Nothing found (`{report['report_id']}`): {_one_line(report.get('summary'))}")
 
@@ -286,8 +294,9 @@ def _measurements(page, card):
         page.field("Finder measurements", None)
     if own or held:
         available = dict.fromkeys([*own, *held])
-        headlines = [key for key in HEADLINES if key in available]
-        rest = [key for key in available if key not in HEADLINES]
+        lead = PAYOFF_HEADLINES + HEADLINES if confirmation.claim_of(card) == "payoff" else HEADLINES
+        headlines = [key for key in lead if key in available]
+        rest = [key for key in available if key not in lead]
         if headlines:
             page.blank()
             _measurement_table(page, headlines, own, held)
@@ -333,6 +342,7 @@ def _finder(page, ledger, rid, cards, reports):
         page.section(sid, f"signals/{sid}/card.json", 3)
         for key in ("title", "predicts", "reason", "notes", "outcome", "status"):
             page.field(key.capitalize(), card.get(key))
+        page.field("Claim", CLAIMS[confirmation.claim_of(card)])
         found = confirmation.confirmation(card)
         if found is not None:
             page.field("Confirmation", _status_text(found))

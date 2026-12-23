@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from .. import confirmation
 from ..ledger import now_utc
+from ..payoff import displayed
 from ..runs import RunContext
 from .common import Inputs, Rejected, Reply, no_later
 
@@ -20,7 +21,7 @@ def _unseen(ctx: RunContext, card: dict) -> dict | None:
     if not isinstance(block, dict):
         return None
     if ctx.role == "developer" and ("unavailable" in block or no_later(block.get("last_day"), ctx.cap)):
-        return block
+        return {**block, "measurements": displayed(block["measurements"])} if "measurements" in block else block
     return {"note": UNSEEN_NOTE}
 
 
@@ -49,8 +50,11 @@ def _signal_headline(card: dict) -> dict | None:
     base = m.get("baseline") or {}
     if not m:
         return None
-    return {"rank_correlation": m.get("rank_correlation"), "partial_rank_correlation":
+    line = {"rank_correlation": m.get("rank_correlation"), "partial_rank_correlation":
             base.get("partial_rank_correlation"), "usable_bars": m.get("usable_bars")}
+    if confirmation.claim_of(card) == "payoff":
+        line.update(claim="payoff", mean_difference=(displayed(m).get("high_low") or {}).get("mean_difference"))
+    return line
 
 
 def _strategy_headline(spec: dict) -> dict | None:
@@ -130,7 +134,7 @@ def _full(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
     if kind == "signal":
         behind = ctx.ledger.trials_behind_signal(ident)
         item.update(predicts=rec.get("predicts"), reason=rec.get("reason"), sources=rec.get("sources"),
-                    notes=rec.get("notes"), trials_behind=behind["trials"], measurements=rec.get("measurements"),
+                    notes=rec.get("notes"), trials_behind=behind["trials"], measurements=displayed(rec.get("measurements")),
                     free_form=rec.get("free_form"))
         if rec.get("series"):
             item["series"] = rec["series"]        # what it read besides bars (engine/series.py)
