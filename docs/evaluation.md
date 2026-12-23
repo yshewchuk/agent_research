@@ -610,7 +610,7 @@ of stocks and bonds in `plain_mix`, rebalanced as often and at the same costs.
 | `beats_cash` | at least 70% of stretches beat cash, and no smaller a share than for either mix | `min_share` |
 | `steadier` | steadiness at least 0.2 higher than either mix's | `min_gain` |
 | `steadier_t` | the t-statistic of that gain reaches 2.0 in development and the holdout bar in the test, against each mix | `min_t` |
-| `worst_stretch` | the worst stretch is no worse than the plain mix's at the strategy's volatility | |
+| `worst_stretch` | the worst stretch is no worse than the plain mix's at the strategy's volatility above cash | |
 
 Overlapping stretches are nearly the same stretch, so they are never counted as evidence. The t-statistic is the
 gain over its spread when the paired months of all three accounts are resampled together, `samples` (1,000) times,
@@ -650,6 +650,10 @@ evaluation is refused before anything is released, and nothing is recorded.
 low. It has ended once the fund is back at the high, or `rise_to_end` (20%) above the low. The rule is one for every
 strategy. Finding highs and lows takes hindsight. That is fair for judging, since no strategy sees them.
 
+Declines are found on the fund's whole history, up to the end of the period judged, so they do not move with the bar a
+strategy's measurement starts on. One that is already under way at that bar, or when the test begins, counts from there if what is left of it is
+itself a fall of at least `min_fall`. Otherwise its days belong to no decline.
+
 The strategy is compared with cash and with the fixed mix at its average holdings of the *whole* period. A strategy
 that always holds Treasuries is that mix, so a good past for Treasuries earns it nothing.
 
@@ -680,16 +684,16 @@ What each gate does:
 
 ### Choices, and what they rest on
 
-- **A rise of 20% ends a decline.** Waiting for the old high gives too few: half of ten-year periods then have fewer than
-  four, against 14% with this rule. Ending one after a rise of 10% gives more declines and more power (28% of strong skill passes both
+- **A rise of 20% ends a decline.** Waiting for the old high gives too few: 57% of ten-year periods then have fewer than
+  four, against 15% with this rule. Ending one after a rise of 10% gives more declines and more power (28% of strong skill passes both
   periods, against 17%), but it cuts one long fall into several, which are then not separate successes, and it lets through
   more accounts that only follow the trend (1.6% against 0.4% in development).
 - **Growth during declines needs a limit outside them.** An account that holds the inverse after every fall earns in declines
-  and loses it at the turns, even where nothing can be forecast. Without the limit such accounts pass twice as often (7.3% against
-  3.6% in the test), and one that loses overall could pass.
+  and loses it at the turns, even where nothing can be forecast. Without the limit such accounts pass twice as often (7.2% against
+  3.3% in the test), and one that loses overall could pass.
 - **The t-statistics use days, not declines.** A t-statistic over four to six declines passed strong skill in both periods in
   2% of markets, against 17% with blocks of days. It is the stricter of the two: without skill it passed 0.3% in
-  development, against 1.0%. Both are below the 2.3% that a t of 2.0 allows.
+  development, against 0.9%. Both are below the 2.3% that a t of 2.0 allows.
 - **A quarter by choice.** A fund held always and its rebalanced mix differ a little, and that little can look certain.
 
 ## How often the two claims pass
@@ -703,12 +707,12 @@ No skill, 2,000 markets each:
 | Strategy | Steady growth: dev, test, both | Falling markets: dev, test, both |
 | --- | --- | --- |
 | random amounts of stocks | 0.1%, 1.1%, 0.0% | 0.0%, 0.0%, 0.0% |
-| random amounts of bonds | 0.0%, 0.3%, 0.0% | 0.2%, 2.3%, 0.0% |
+| random amounts of bonds | 0.0%, 0.3%, 0.0% | 0.2%, 2.2%, 0.0% |
 | random amounts of the inverse | 0.0%, 0.1%, 0.0% | 0.2%, 1.4%, 0.0% |
 | between stocks and bonds at random | 0.1%, 0.7%, 0.0% | 0.0%, 0.0%, 0.0% |
-| between stocks and inverse at random | 0.1%, 1.0%, 0.0% | 0.4%, 3.8%, 0.0% |
+| between stocks and inverse at random | 0.1%, 1.0%, 0.0% | 0.4%, 3.6%, 0.0% |
 | trading daily at random | 0.0%, 0.1%, 0.0% | 0.1%, 0.9%, 0.0% |
-| a shelter, moved in time | 0.0%, 0.2%, 0.0% | 0.2%, 2.5%, 0.0% |
+| a shelter, moved in time | 0.0%, 0.2%, 0.0% | 0.2%, 2.4%, 0.0% |
 | steady skill, moved in time | 0.0%, 0.0%, 0.0% | 0.0%, 0.0%, 0.0% |
 | holding less at random | 0.2%, 1.4%, 0.0% | 0.0%, 0.0%, 0.0% |
 | always bonds | 0.0%, 0.0%, 0.0% | 0.0%, 0.0%, 0.0% |
@@ -717,32 +721,32 @@ No skill, 2,000 markets each:
 | always the inverse | 0.0%, 0.0%, 0.0% | 0.0%, 0.0%, 0.0% |
 | mostly cash, always | 0.0%, 0.0%, 0.0% | 0.0%, 0.0%, 0.0% |
 | best of 20 random, by steadiness | 1.6%, 0.9%, 0.0% | 1.7%, 0.7%, 0.2% |
-| best of 20 random, by declines | 0.4%, 0.5%, 0.0% | 4.2%, 2.1%, 0.2% |
-| inverse on a trend, where none lasts | 0.0%, 0.1%, 0.0% | 0.4%, 3.5%, 0.1% |
-| bonds on a trend, where none lasts | 0.0%, 0.1%, 0.0% | 1.1%, 5.9%, 0.1% |
-| hidden crash, one in 2 years | 0.4%, 1.9%, 0.0% | 4.3%, 10.6%, 0.3% |
-| hidden crash, one in 5 years | 3.2%, 10.4%, 0.4% | 2.0%, 7.0%, 0.1% |
-| hidden crash, one in 20 years | 0.6%, 3.8%, 0.1% | 0.2%, 1.9%, 0.0% |
+| best of 20 random, by declines | 0.4%, 0.5%, 0.0% | 4.2%, 1.8%, 0.1% |
+| inverse on a trend, where none lasts | 0.0%, 0.1%, 0.0% | 0.4%, 3.6%, 0.1% |
+| bonds on a trend, where none lasts | 0.0%, 0.1%, 0.0% | 1.1%, 6.0%, 0.1% |
+| hidden crash, one in 2 years | 0.4%, 1.9%, 0.0% | 4.3%, 10.5%, 0.3% |
+| hidden crash, one in 5 years | 3.2%, 10.4%, 0.4% | 2.1%, 6.8%, 0.1% |
+| hidden crash, one in 20 years | 0.6%, 3.8%, 0.1% | 0.2%, 1.8%, 0.0% |
 
 Real skill, 1,000 markets each:
 
 | Strategy | Steady growth: dev, test, both | Falling markets: dev, test, both |
 | --- | --- | --- |
-| steady: stocks or inverse daily, weak | 8.1%, 16.0%, 1.3% | 27.4%, 44.4%, 11.7% |
-| steady: stocks or inverse daily, usual | 18.5%, 33.6%, 4.6% | 44.3%, 60.0%, 27.1% |
-| steady: stocks or inverse daily, strong | 58.6%, 62.3%, 34.5% | 75.9%, 74.7%, 55.3% |
+| steady: stocks or inverse daily, weak | 8.1%, 16.0%, 1.3% | 27.5%, 44.2%, 11.7% |
+| steady: stocks or inverse daily, usual | 18.5%, 33.6%, 4.6% | 44.8%, 58.8%, 26.2% |
+| steady: stocks or inverse daily, strong | 58.6%, 62.3%, 34.5% | 75.3%, 73.2%, 53.7% |
 | steady: leans stocks or bonds, weak | 5.9%, 13.1%, 0.5% | 0.0%, 0.0%, 0.0% |
 | steady: leans stocks or bonds, usual | 39.4%, 44.2%, 15.0% | 0.0%, 0.2%, 0.0% |
-| steady: leans stocks or bonds, strong | 88.8%, 85.7%, 75.0% | 0.3%, 2.2%, 0.0% |
-| falls: inverse on a warning, weak | 0.2%, 0.8%, 0.0% | 3.4%, 12.6%, 0.3% |
-| falls: inverse on a warning, usual | 0.8%, 4.1%, 0.0% | 14.6%, 28.8%, 4.5% |
-| falls: inverse on a warning, strong | 3.3%, 6.7%, 0.3% | 36.4%, 47.6%, 18.1% |
-| falls: bonds on a warning, weak | 0.0%, 0.4%, 0.0% | 0.2%, 3.1%, 0.1% |
-| falls: bonds on a warning, usual | 0.0%, 0.0%, 0.0% | 0.2%, 3.9%, 0.0% |
-| falls: bonds on a warning, strong | 0.0%, 0.3%, 0.0% | 1.1%, 4.7%, 0.0% |
-| falls: daily trades on a warning, weak | 0.4%, 1.4%, 0.0% | 1.9%, 9.1%, 0.3% |
-| falls: daily trades on a warning, usual | 1.8%, 7.0%, 0.1% | 7.1%, 22.3%, 1.4% |
-| falls: daily trades on a warning, strong | 13.0%, 25.0%, 3.7% | 32.8%, 46.3%, 14.2% |
+| steady: leans stocks or bonds, strong | 88.8%, 85.7%, 75.0% | 0.3%, 1.9%, 0.0% |
+| falls: inverse on a warning, weak | 0.2%, 0.8%, 0.0% | 3.2%, 12.4%, 0.2% |
+| falls: inverse on a warning, usual | 0.8%, 4.1%, 0.0% | 14.4%, 28.0%, 4.2% |
+| falls: inverse on a warning, strong | 3.3%, 6.7%, 0.3% | 35.4%, 46.7%, 17.4% |
+| falls: bonds on a warning, weak | 0.0%, 0.4%, 0.0% | 0.3%, 3.2%, 0.0% |
+| falls: bonds on a warning, usual | 0.0%, 0.0%, 0.0% | 0.1%, 3.9%, 0.0% |
+| falls: bonds on a warning, strong | 0.0%, 0.3%, 0.0% | 0.9%, 4.5%, 0.0% |
+| falls: daily trades on a warning, weak | 0.4%, 1.4%, 0.0% | 1.6%, 8.7%, 0.2% |
+| falls: daily trades on a warning, usual | 1.8%, 7.0%, 0.1% | 7.3%, 22.5%, 1.5% |
+| falls: daily trades on a warning, strong | 13.0%, 25.0%, 3.7% | 33.1%, 46.3%, 14.3% |
 
 **What this means.**
 
@@ -751,8 +755,8 @@ Real skill, 1,000 markets each:
   A plain mix has about 0.4 here.
 - *Earning in falling markets cannot be tested with useful power* in ten years and seven, unless the skill is far stronger than a
   good warning. An account in the inverse on 85% of the days of falling spells and 6% of the others passes both periods
-  18% of the time. One that moves to bonds almost never passes, because bonds gain too little in a fall to stand out. In about 15% of
-  ten-year periods and 19% of seven-year tests there are too few declines at all. The rule has not been loosened for this.
+  17% of the time. One that moves to bonds almost never passes, because bonds gain too little in a fall to stand out. In about 15% of
+  ten-year periods and 20% of seven-year tests there are too few declines at all. The rule has not been loosened for this.
 - *More years help.* With 20 and 14 years, that strong warning passes both periods 58% of the time and the usual one 25%; steadiness near 1 passes 13% to 50%.
 - An account that earns every day in both directions passes `falling_markets` too, and more often than `steady_growth`.
 
@@ -767,7 +771,7 @@ true gain. When the crash is in the data, `steady_growth` passed in none of them
 | leans between stocks and bonds on a lasting forecast | `steady_growth` | 16 | screen 4, evidence 2, test 8 |
 | the same, moved in time | `steady_growth` | 0 | stress 27, screen 3 |
 | always a mix | `steady_growth` | 0 | stress 27, screen 3 |
-| the inverse on a very good warning | `falling_markets` | 4 | stress 1, screen 12, evidence 11 and test 2 (both insufficient evidence) |
+| the inverse on a very good warning | `falling_markets` | 3 | stress 1, screen 12, evidence 11 and test 3 (both insufficient evidence) |
 | the same, moved in time | `falling_markets` | 0 | stress 23, screen 5, evidence 2 |
 | always bonds | `falling_markets` | 0 | stress 26, screen 2, evidence 2 |
 
@@ -791,17 +795,17 @@ development (at most 60 of each kind from 1,000 markets, 200 resamples each) and
 | no skill: hidden crash | 40 | 15% | 30% | 62% |
 | no skill: all others | 14 | 0% | 14% | 36% |
 | **`falling_markets`** | | | | |
-| inverse on a warning: weak | 30 | 17% | 30% | 67% |
-| inverse on a warning: usual | 60 | 32% | 58% | 87% |
-| inverse on a warning: strong | 60 | 43% | 65% | 88% |
-| bonds on a warning, all three | 21 | 19% | 48% | 76% |
+| inverse on a warning: weak | 29 | 14% | 28% | 66% |
+| inverse on a warning: usual | 60 | 38% | 58% | 85% |
+| inverse on a warning: strong | 60 | 42% | 65% | 88% |
+| bonds on a warning, all three | 24 | 21% | 46% | 75% |
 | daily trades on a warning: weak | 16 | 25% | 38% | 75% |
-| daily trades on a warning: usual | 60 | 20% | 53% | 88% |
-| daily trades on a warning: strong | 60 | 25% | 55% | 80% |
-| some of the inverse always, more on a warning | 60 | 32% | 58% | 90% |
-| no skill: best of 20 random | 40 | 28% | 38% | 72% |
-| no skill: hidden crash | 67 | 28% | 43% | 63% |
-| no skill: all others | 30 | 20% | 30% | 70% |
+| daily trades on a warning: usual | 60 | 20% | 52% | 90% |
+| daily trades on a warning: strong | 60 | 28% | 57% | 80% |
+| some of the inverse always, more on a warning | 60 | 32% | 60% | 92% |
+| no skill: best of 20 random | 38 | 29% | 39% | 74% |
+| no skill: hidden crash | 69 | 28% | 41% | 61% |
+| no skill: all others | 28 | 21% | 32% | 75% |
 
 - **At 0.25 `steady_growth` hardly ever reaches its test,** even with strong skill. A quarter of a gain near 1 is about the 0.2
   that `steadier` asks for, so the rule itself is then out of reach.
@@ -837,27 +841,27 @@ turns out to pass.
 | always the inverse | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% |
 | mostly cash, always | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% |
 | best of 20 random, by steadiness | 0.1% | 0.2% | 0.4% | 1.9% | 6.4% |
-| best of 20 random, by declines | 0.4% | 1.4% | 1.4% | 3.1% | 11.2% |
+| best of 20 random, by declines | 0.4% | 1.4% | 1.4% | 3.2% | 11.2% |
 | inverse on a trend, where none lasts | 0.0% | 0.0% | 0.0% | 1.6% | 5.4% |
-| bonds on a trend, where none lasts | 0.1% | 0.2% | 0.2% | 2.8% | 9.2% |
-| hidden crash, one in 2 years | 0.7% | 2.0% | 2.2% | 7.4% | 21.8% |
-| hidden crash, one in 5 years | 0.5% | 1.6% | 2.0% | 12.9% | 30.2% |
+| bonds on a trend, where none lasts | 0.1% | 0.2% | 0.2% | 2.8% | 9.0% |
+| hidden crash, one in 2 years | 0.7% | 2.0% | 2.2% | 7.2% | 21.8% |
+| hidden crash, one in 5 years | 0.5% | 1.6% | 2.0% | 13.0% | 30.2% |
 | hidden crash, one in 20 years | 6.5% | 25.6% | 25.6% | 14.5% | 49.6% |
-| steady: stocks or inverse daily, weak | 14.3% | 44.2% | 47.0% | 30.9% | 74.2% |
-| steady: stocks or inverse daily, usual | 27.5% | 77.4% | 79.8% | 45.0% | 91.4% |
-| steady: stocks or inverse daily, strong | 46.8% | 100.0% | 100.0% | 60.3% | 100.0% |
+| steady: stocks or inverse daily, weak | 14.4% | 44.2% | 47.2% | 31.0% | 74.0% |
+| steady: stocks or inverse daily, usual | 27.4% | 77.4% | 79.6% | 44.8% | 91.0% |
+| steady: stocks or inverse daily, strong | 46.4% | 100.0% | 100.0% | 60.2% | 100.0% |
 | steady: leans stocks or bonds, weak | 1.9% | 7.0% | 7.2% | 12.6% | 39.2% |
 | steady: leans stocks or bonds, usual | 22.4% | 70.2% | 71.0% | 32.3% | 84.0% |
-| steady: leans stocks or bonds, strong | 43.6% | 99.0% | 99.2% | 46.6% | 99.6% |
-| falls: inverse on a warning, weak | 0.4% | 1.4% | 1.4% | 6.6% | 20.8% |
-| falls: inverse on a warning, usual | 3.6% | 11.6% | 13.2% | 19.1% | 50.0% |
-| falls: inverse on a warning, strong | 15.7% | 44.2% | 46.4% | 33.8% | 78.4% |
-| falls: bonds on a warning, weak | 0.0% | 0.0% | 0.0% | 1.8% | 5.8% |
-| falls: bonds on a warning, usual | 0.0% | 0.0% | 0.0% | 1.8% | 5.8% |
+| steady: leans stocks or bonds, strong | 43.6% | 99.0% | 99.2% | 46.7% | 99.6% |
+| falls: inverse on a warning, weak | 0.4% | 1.2% | 1.6% | 6.5% | 21.0% |
+| falls: inverse on a warning, usual | 3.6% | 11.4% | 13.0% | 19.1% | 49.8% |
+| falls: inverse on a warning, strong | 15.3% | 44.2% | 46.4% | 33.8% | 78.4% |
+| falls: bonds on a warning, weak | 0.0% | 0.0% | 0.0% | 1.9% | 6.4% |
+| falls: bonds on a warning, usual | 0.0% | 0.0% | 0.0% | 1.8% | 5.6% |
 | falls: bonds on a warning, strong | 0.0% | 0.0% | 0.0% | 2.8% | 9.4% |
-| falls: daily trades on a warning, weak | 0.2% | 1.0% | 1.0% | 7.1% | 21.4% |
-| falls: daily trades on a warning, usual | 4.0% | 13.2% | 13.8% | 19.9% | 52.0% |
-| falls: daily trades on a warning, strong | 22.9% | 72.2% | 73.0% | 39.8% | 88.2% |
+| falls: daily trades on a warning, weak | 0.2% | 1.0% | 1.0% | 7.2% | 21.6% |
+| falls: daily trades on a warning, usual | 4.0% | 13.2% | 13.8% | 19.9% | 51.8% |
+| falls: daily trades on a warning, strong | 22.9% | 72.4% | 73.0% | 39.9% | 88.2% |
 
 Picking the best claim after seeing the test would let an account with no skill pass it three to four times as often. The frozen
 claim stops that, because a strategy is judged on one claim and its test is spent whatever it claimed. Choosing by the development figures and
