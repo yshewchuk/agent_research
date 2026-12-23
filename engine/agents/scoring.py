@@ -73,12 +73,13 @@ from ..config import Instance
 from ..confirmation import confirmation
 from ..ledger import Ledger
 from ..measure import pearson, rank, spearman
-from ..outcomes import PERIODS_PER_YEAR
+from ..outcomes import PERIODS_PER_YEAR, OutcomeSpec, outcome_values
 from ..runner import JobData, Runner, RunnerConfig, RunnerError
 from ..runs import offered_names, with_series
 from ..storage import open_storage
 from ..workingcopy import DEFAULT_DATASETS, SERIES_DATASET, parse_cap, working_copy
 from . import STORES, AgentError
+from .hard_market import Effect, naive
 from .launcher import SUMMARY_FILE
 from .settings import check_outside, inside
 
@@ -113,6 +114,7 @@ class Relationship:
 
     effect: str = ""                 # hard bench only
     level: str = ""
+    source: str = ""
 
     def as_dict(self) -> dict:
         doc = {"id": self.id, "kind": self.kind, "symbols": list(self.symbols), "note": self.note}
@@ -120,7 +122,7 @@ class Relationship:
             doc.update(group=self.group, series=self.series, predicts=self.predicts, moves=dict(self.moves),
                        horizons=list(self.horizons) if self.horizons else None, windows=list(self.windows))
         if self.effect:
-            doc.update(effect=self.effect, level=self.level)
+            doc.update(effect=self.effect, level=self.level, source=self.source)
         return doc
 
     def describe(self) -> str:
@@ -222,16 +224,20 @@ def _hidden_relationship(item: dict, where: str, hidden: dict, hard: bool) -> di
     groups = (*GROUPS, "trap") if hard else GROUPS
     if group not in groups:
         raise AgentError(f"{where}: group must be one of: {', '.join(groups)}")
-    effect, level = "", ""
+    effect, level, source = "", "", ""
     if hard and group != "built_in":
         from .hard_market import KINDS, LEVELS, TRAPS
         effect, level = item.get("effect"), item.get("level")
+        source = item.get("source", "")
+        if not isinstance(source, str):
+            raise AgentError(f"{where}: source must be a symbol")
         allowed_kinds, levels = (TRAPS, ("trap",)) if group == "trap" else (KINDS, LEVELS)
         if effect not in allowed_kinds or level not in levels:
             raise AgentError(f"{where}: unknown hard effect or level")
         if effect == "delayed" and any(f"{series}:{h}" not in hidden for h in (2, 3)):
             raise AgentError(f"{where}: missing delayed shifts")
-    return {"group": group, "effect": effect, "level": level, "series": series, "predicts": item["predicts"],
+    return {"group": group, "effect": effect, "level": level, "source": source, "series": series,
+            "predicts": item["predicts"],
             "moves": tuple(moves.items()), "horizons": tuple(horizons) if horizons else None, "windows": tuple(windows)}
 
 
@@ -498,7 +504,7 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
         }
         values = values_of.get(sid)
         if values is not None:
-            entry.update(judge(values, c, answers, references))
+            entry.update(judge(values, c, answers, references, market=market))
         if answers.complete:
             entry["class"] = (entry["matches"]["group"] if entry["matches"]
                               else "absent" if entry["recomputed"] or answers.expect_nothing else "unscored")
@@ -506,6 +512,8 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
         if answers.hard:
             match = entry["matches"] or {}
             entry["capture"] = match.get("capture", 0.) if match.get("group") == "planted" else 0.
+            if entry.get("class") == "unscored":
+                entry["capture"] = None
         if entry["matches"]:
             entry["verdict"] = f"matches {entry['matches']['relationship']}"
             card["found"].setdefault(entry["matches"]["relationship"], {
@@ -526,7 +534,7 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
     return card
 
 
-def judge(values: np.ndarray, card: dict, answers: Answers, references: dict) -> dict:
+def judge(values: np.ndarray, card: dict, answers: Answers, references: dict, *, market=None) -> dict:
     """One signal's values against every known relationship. `card` gives its outcome and the
     rank correlation it was measured with; `references` the reference series of each
     relationship, by id. Returns
@@ -541,7 +549,7 @@ def judge(values: np.ndarray, card: dict, answers: Answers, references: dict) ->
 
     each as {"relationship", "group", "reference", "rank_correlation", "bars"}, or None."""
     if answers.hard:
-        return _hard_judge(values, card, answers, references)
+        return _hard_judge(values, card, answers, references, market)
     out = {"fits": [], "matches": None, "closest_fit": None, "closest": None}
 
     def closer(best: dict, than: dict | None) -> bool:
@@ -583,7 +591,19 @@ def capture(values: np.ndarray, shift: np.ndarray, direction: float) -> float:
     return min(1., (rho / ideal)**2) if ideal else 0.
 
 
-def _hard_judge(values, card, answers, references):
+def naive_capture(effect: Effect, market, shift: np.ndarray, outcome: dict | None = None) -> float:
+    """Measure the simpler signal on the same capped outcome and scheduled shifts."""
+    spec = OutcomeSpec(**outcome) if outcome else OutcomeSpec("forward_return", effect.target, 1)
+    x = naive(effect, market)
+    y = outcome_values(market, spec)
+    usable = np.isfinite(x) & np.isfinite(y)
+    measured = spearman(x[usable], y[usable]) or 0.
+    direction = -measured if spec.symbol_b == effect.target else measured
+    end = len(x) - spec.horizon - 1
+    return capture(x[:end], shift[:end], direction)
+
+
+def _hard_judge(values, card, answers, references, market):
     outcome = card.get("outcome")
     measured = (card.get("measurements") or {}).get("rank_correlation")
     result = {"fits": [], "matches": None, "closest_fit": None, "closest": None}
@@ -605,6 +625,10 @@ def _hard_judge(values, card, answers, references):
                 continue
             best = dict(reference=label, capture=share, bars=len(x),
                         rank_correlation=spearman(x[np.isfinite(x)], y[np.isfinite(x)]))
+            if rel.group == "planted" and market is not None and rel.source:
+                effect = Effect(rel.effect, rel.level, rel.symbols[0], rel.source)
+                baseline = naive_capture(effect, market, shift, outcome)
+                best.update(naive_capture=baseline, beats_naive=share > baseline + 1e-12)
             strength = share
         else:
             best = best_reference(values, refs)
@@ -741,7 +765,10 @@ def format_scorecard(card: dict) -> str:
                 text += f"; {e['confirmation']} on the held-back bars"
             text += f"): {e['verdict']}"
             if "capture" in e:
-                text += f", capture {e['capture']:.3f}"
+                text += f", capture {e['capture']:.3f}" if e["capture"] is not None else ", capture unknown"
+                if "naive_capture" in (e["matches"] or {}):
+                    text += f", naive {e['matches']['naive_capture']:.3f}"
+                    text += ", beats naive" if e["matches"]["beats_naive"] else ", does not beat naive"
             if e["matches"]:
                 text += f", rank correlation {_number(e['matches']['rank_correlation'])} with the {e['matches']['reference']}"
             elif e.get("closest_fit") and e["closest_fit"]["relationship"] != (e["closest"] or {}).get("relationship"):
@@ -757,7 +784,8 @@ def format_scorecard(card: dict) -> str:
                 text += "; its values could not be recomputed"
             lines.append(text)
     if a.get("suite") == "hard":
-        lines += ["", f"Hard suite. Partial capture starts at {PART:.2f} and full at {FULL:.2f}. "
+        lines += ["", f"Hard suite. Partial finds require capture of at least {PART:.2f} and must beat naive. "
+                  f"Full finds start at {FULL:.2f}. "
                   "Only planted effects earn credit. Built-in structure uses the rank threshold."]
     elif complete:
         lines += ["", "\"Absent from the market\" means that the market was made without it. A signal that follows a "

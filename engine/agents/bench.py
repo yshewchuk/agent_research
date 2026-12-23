@@ -64,6 +64,7 @@ from ..curated import save_index, write_dataset
 from ..instance import TEXT_FOLDERS, init_instance
 from ..ledger import Ledger, LedgerError, now_utc
 from ..runs import RunError, check_settings, engine_commit
+from ..sandbox import build_market
 from ..storage import open_storage
 from ..util import pretty_json
 from ..workingcopy import STORE_ROOTS
@@ -71,12 +72,13 @@ from . import AgentError
 from .bench_market import (BARS, HELD_BACK, MATCH_THRESHOLD, NONE, PLANTED, BenchMarket, bench_market, plain_search,
                            relationships)
 from .hard_market import HardMarket, hard_market
-from .hard_scorecard import add_scores, format_hard, summarize
+from .hard_scorecard import add_scores, format_hard, planted_effects, summarize
 from .launcher import resolve_assignment
 from .settings import check_outside, inside, instance_text, load_agents_config, model_for
 from .trial import make_trial_instance, review_queue, run_trial
 
-RESERVED_START = 1_000_000
+SEED_LIMIT = 1_000_000
+RESERVED_START = 1_000_002  # Start on the first market of a balanced three-seed block.
 STORE = "disguised"
 MARKETS = {"planted": PLANTED, "none": NONE}
 MARKET_TITLES = {"planted": "Market with planted effects", "none": "Market with no planted effect"}
@@ -165,15 +167,17 @@ def build_markets(out: Path, seed: int, bars: int = BARS, held_back: int = HELD_
     for name, key in plan:
         if hard_markets:
             market = hard_market(key, planted=name != "none")
-            plain, rows = None, market.relationships()
+            plain, planted = None, []
+            if name != "none":
+                visible = build_market(market.bars[market.bars.date < market.days[-held_back]], store_kind=STORE)
+                planted = planted_effects(market, visible)
         else:
             market = bench_market(key, MARKETS[name], bars)
             plain = plain_search(market, held_back, samples=samples) if name == "planted" else None
-            rows = relationships(market)
+            planted = [r for r in relationships(market) if r["group"] == "planted"]
         inst = write_market(out / "markets" / name, market, held_back)
         answers = write_answers(out / "private" / name, market, key, held_back, plain)
-        built[name] = {"instance": inst, "answers": answers, "plain": plain,
-                       "planted": [r for r in rows if r["group"] == "planted"]}
+        built[name] = {"instance": inst, "answers": answers, "plain": plain, "planted": planted}
         say(f"market {name}: {len(market.days)} bars, {held_back} held back; instance {inst.path}")
     return built
 
@@ -419,8 +423,8 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int = 3, seed: int 
     if not hard and (reserved or count != 1):
         raise AgentError("--reserved and multiple markets require --suite hard")
     if hard:
-        if seed + count > RESERVED_START:
-            raise AgentError(f"the entire --seed range must be below {RESERVED_START}, use --reserved for a final check")
+        if seed + count > SEED_LIMIT:
+            raise AgentError(f"the entire --seed range must be below {SEED_LIMIT}, use --reserved for a final check")
         if reserved:
             seed += RESERVED_START
         if (bars, held_back) != (BARS, HELD_BACK):

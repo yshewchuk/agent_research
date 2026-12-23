@@ -11,17 +11,20 @@ import yaml
 
 from engine.agents import AgentError, bench
 from engine.agents.hard_market import (HELD_BACK, KINDS, LEVELS, STRENGTH, TRAPS, DAILY, hard_market,
-                                       mix, observable)
-from engine.agents.hard_scorecard import add_scores, compare_markets
+                                       mix, naive, observable)
+from engine.agents.hard_scorecard import add_scores, compare_markets, planted_effects, summarize
 from engine.agents.scoring import FULL, PART, capture, judge, load_answers, reference_series
 from engine.cli import main
 from engine.sandbox import build_market
-from tests.study_hard_bench import CAP, calibrate, naive, scripted
+from engine.measure import spearman
+from engine.outcomes import OutcomeSpec, outcome_values
+from tests.study_hard_bench import CAP, calibrate, scripted
 from tests.test_bench import needs_sandbox, setup_folder, scripted as register, stand_in_trial
 
 
 def test_balanced_decks_and_matched_controls():
-    for first in range(0, 30, 3):
+    assert bench.RESERVED_START >= bench.SEED_LIMIT and bench.RESERVED_START % 3 == 0
+    for first in (*range(0, 30, 3), bench.RESERVED_START):
         assert Counter(x for i in range(3) for x in mix(first+i)) == Counter(product(KINDS, LEVELS))
     market, control = hard_market(0), hard_market(0, planted=False)
     assert len(market.days) == 2750 and CAP == 2000 and len(market.tradeable) == 14
@@ -107,7 +110,7 @@ def test_capture_and_classes(desk):
             outcome = dict(kind="forward_return", symbol=symbol, horizon=1)
             outcome.update(changes)
             card = dict(outcome=outcome, measurements={"rank_correlation": sign})
-            return judge(values, card, answers, refs)["matches"] or {}
+            return judge(values, card, answers, refs, market=data)["matches"] or {}
 
         x = observable(e, data)
         ideal = match(x)
@@ -116,9 +119,19 @@ def test_capture_and_classes(desk):
             assert ideal["group"] == "trap"
             continue
         assert ideal["group"] == "planted" and ideal["capture"] == pytest.approx(1, abs=.0001)
+        assert ideal["beats_naive"] and ideal["naive_capture"] < FULL
         for v in variants(e, data):
-            assert match(v).get("capture", 0) >= FULL, e
-        assert match(naive(e, data)).get("capture", 0) < FULL
+            result = match(v)
+            assert result["capture"] >= FULL and result["beats_naive"], e
+        plain = naive(e, data)
+        y = outcome_values(data, OutcomeSpec("forward_return", e.target, 1))
+        valid = np.isfinite(plain) & np.isfinite(y)
+        simple = match(plain, spearman(plain[valid], y[valid]))
+        if simple:
+            assert simple["capture"] == pytest.approx(simple["naive_capture"])
+            assert not simple["beats_naive"]
+        else:
+            assert ideal["naive_capture"] < PART
         assert match(-x, -1)["capture"] >= FULL
         assert not match(x, -1) and not match(x, 0) and not match(x, None)
         assert not match(x, symbol=wrong)
@@ -126,7 +139,12 @@ def test_capture_and_classes(desk):
         assert not match(x, horizon=21)
         assert match(x, -1, wrong, kind="forward_relative_return", symbol_b=e.target)["capture"] >= FULL
         if e.kind == "delayed":
-            assert match(m.hidden[e.id+":3"][:CAP], horizon=5)["capture"] >= FULL
+            longer = match(m.hidden[e.id+":3"][:CAP], horizon=5)
+            assert longer["capture"] >= FULL and longer["beats_naive"]
+            # The naive leader move one bar ago enters the scheduled shift at h=2.
+            assert longer["naive_capture"] > ideal["naive_capture"] + .15
+            relative = match(-x, 1, wrong, kind="forward_relative_return", symbol_b=e.target, horizon=2)
+            assert relative["naive_capture"] > .25
     assert match(data.column(wrong, "volume"), symbol=wrong, kind="forward_volume")["group"] == "built_in"
     vol = pd.Series(np.log(data.column(wrong))).diff().rolling(15).std().to_numpy()
     assert match(vol, symbol=wrong, kind="forward_volatility")["group"] == "built_in"
@@ -145,11 +163,12 @@ def test_rare_tied_and_missing_bars_do_not_discard_the_denominator():
 
 
 def test_findings_count_once_and_ignore_duplicates():
-    signals = [dict(status=status, capture=v, closest=dict(relationship=key), **{"class": "planted"})
+    signals = [dict(status=status, capture=v, closest=dict(relationship=key, naive_capture=.3, beats_naive=v > .3),
+                    **{"class": "planted"})
                for status, v, key in (("registered", .5, "a"), ("registered", .8, "a"),
                                       ("registered", .4, "b"), ("duplicate", 1., "c"))]
     row = dict(signals=signals, scored=True, confirmed={"a": 1, "b": 0, "c": 0})
-    add_scores(dict(runs=[row]), [dict(id=k) for k in "abc"])
+    add_scores(dict(runs=[row]), [dict(id=k, naive_capture=.3) for k in "abc"])
     assert row["capture"] == pytest.approx(.4)
     assert row["in_part"] == row["in_full"] == row["confirmed_count"] == 1
 
@@ -180,7 +199,8 @@ def test_small_calibration_and_scripted_search():
 
 
 @pytest.mark.parametrize("options", [dict(markets=0), dict(markets=-1), dict(markets=2, seed=999999),
-                                     dict(seed=1_000_000), dict(seed=-1), dict(reserved=True, suite="basic")])
+                                     dict(seed=1_000_000, markets=1), dict(seed=1_000_000, markets=1, reserved=True),
+                                     dict(seed=-1), dict(reserved=True, suite="basic")])
 def test_seed_ranges_and_sizes(tmp_path, options):
     with pytest.raises(AgentError):
         bench.run_bench(tmp_path/"out", [], **{"suite": "hard", **options})
@@ -225,11 +245,17 @@ def test_offline_trial_secrecy_and_reserved_reports(tmp_path, reserved):
     if reserved:
         assert "RESERVED" in text
         assert "cells" not in card and "breakdown" not in stats
+        assert "naive" not in text and "naive_capture" not in json.dumps(card)
         for f in out.rglob("scorecard.*"):
             assert f.parent == out and title not in f.read_text() and e.id not in f.read_text()
         assert not list((out/"trials").rglob("report.txt"))
     else:
         assert title in text and stats["breakdown"]["own"]["in_full"] == 1
+        row = card["cells"]["stub"]["planted"]["runs"][0]
+        assert len(row["naive_capture"]) == 6 and sum(row["beats_naive"].values()) == 1
+        assert row["beats_naive"][e.id] and 0 < row["naive_capture"][e.id] < FULL
+        assert "naive capture" in text and "beats naive" in text
+        assert "beats naive" in (out/"trials"/"stub"/"planted"/"scorecard.txt").read_text()
         assert stats["breakdown"][e.level]["in_full"] == 1
     answers = out/"private"/"planted"/"answers.yaml"
     assert yaml.safe_load(answers.read_text())["market"]["seed"] == seed
@@ -276,3 +302,78 @@ def test_reserved_interruption_keeps_only_totals(tmp_path, monkeypatch):
     assert "INCOMPLETE" in (out/"scorecard.txt").read_text()
     for f in out.glob("scorecard.*"):
         assert title not in f.read_text() and "answers" not in f.read_text()
+
+
+def test_close_to_close_variants_and_longer_windows(desk):
+    """A loose measurement can carry less of a shift than a plain body."""
+    market, data, answers, refs = desk
+    effects = planted_effects(market, data)
+    for e in market.effects:
+        if e.kind in TRAPS:
+            continue
+        c = pd.Series(data.column(e.target))
+        move = c.pct_change()
+        leader = pd.Series(data.column(e.source))
+        if e.kind == "conditional":
+            x = -np.sign(move) * (leader > 1.02 * leader.rolling(90).mean())
+        elif e.kind == "combination":
+            volume = np.log(pd.Series(data.column(e.target, "volume")))
+            x = np.sign(move) * np.sign(volume - volume.rolling(40).mean().shift())
+        elif e.kind == "multi_day":
+            width = (data.column(e.target, "high") - data.column(e.target, "low")) / c
+            usual = width.rolling(45).mean().shift()
+            x = np.sign(move) * (width.rolling(5).mean().shift() < usual) * (abs(move) > .5 * usual)
+        elif e.kind == "threshold":
+            x = -np.sign(move) * (abs(move) > 1.6 * move.rolling(60).std().shift())
+        elif e.kind == "delayed":
+            x = leader.pct_change().shift(2)
+        else:
+            x = (c - data.column(e.target, "high")) / c
+
+        spec = OutcomeSpec("forward_return", e.target, 1)
+        y = outcome_values(data, spec)
+        values = x.to_numpy()
+        valid = np.isfinite(values) & np.isfinite(y)
+        card = dict(outcome=spec.as_dict(), measurements=dict(rank_correlation=spearman(values[valid], y[valid])))
+        match = judge(values, card, answers, refs, market=data)["matches"]
+        assert match and match["relationship"] == e.id
+        assert PART <= match["capture"] < 1
+        assert match["beats_naive"] == (match["capture"] > match["naive_capture"])
+        if e.kind in ("multi_day", "threshold"):
+            assert not match["beats_naive"]
+        if e.kind == "delayed":
+            assert match["beats_naive"]
+        signal = {"class": "planted", "closest": match, "capture": match["capture"], "status": "registered"}
+        row = dict(scored=True, signals=[signal], confirmed={})
+        add_scores(dict(runs=[row]), effects)
+        assert row["capture"] == pytest.approx(match["capture"] / 6)
+        assert row["in_part"] == int(match["beats_naive"] and match["capture"] < FULL)
+
+
+def test_naive_ties_and_unscored_runs_do_not_count_as_partial_finds():
+    effects = [dict(id="x", effect="conditional", level="easy", naive_capture=.3)]
+
+    def cell(values):
+        rows = []
+        for v in values:
+            match = dict(relationship="x", naive_capture=.3, beats_naive=v > .3)
+            signal = {"class": "planted", "capture": v, "closest": match, "status": "registered"}
+            rows.append(dict(scored=True, signals=[signal], confirmed={"x": 1}))
+        rows[0]["signals"].append({"class": "unscored", "status": "duplicate"})
+        rows[-1]["signals"].append({"class": "unscored", "status": "registered"})
+        result = dict(runs=rows, started=len(rows), finished=len(rows))
+        add_scores(result, effects)
+        return result
+
+    a, b = cell([.3, .2, .99]), cell([.4, .5, .01])
+    assert a["scored"] == 2 and a["runs"][0]["capture"] == .3
+    assert "capture" not in a["runs"][-1] and "best_capture" not in a["runs"][-1]
+    card = summarize(dict(bench=dict(runs=3, reserved=False), markets={"m": dict(planted=effects)},
+                          cells={"a": {"m": a}, "b": {"m": b}}))
+    stats = card["totals"]["planted"]["a"]
+    assert stats["capture"] == .25 and stats["in_part"] == 0
+    assert card["comparison"]["planted"]["capture"]["difference"] == pytest.approx(.2)
+    for label in ("conditional", "easy"):
+        counts = stats["breakdown"][label]
+        assert counts == dict(opportunities=2, in_part=0, in_full=0, confirmed=2)
+        assert card["totals"]["planted"]["b"]["breakdown"][label]["in_part"] == 2

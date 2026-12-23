@@ -168,9 +168,10 @@ daily bars as basic. There are six distinct target funds and two effects at each
 Across each aligned set of seeds 0–2, 3–5, etc., each kind occurs once at each level. The
 assignment of kinds to markets and of symbols to roles changes with the seed.
 
-Use **`--reserved` once, after choosing the change** on ordinary markets. It adds 1,000,000
-to the first seed. Both modes require the entire sequence of input offsets to fit in
-0–999,999. The two sets of hard markets cannot overlap. The reserved scorecards
+Use **`--reserved` once, after choosing the change** on ordinary markets. It adds 1,000,002
+to the first seed. This starts the default reserved run on a three-market boundary so
+it covers all 18 combinations. Both modes require the entire sequence of input offsets
+to fit in 0–999,999. The two sets of hard markets cannot overlap. The reserved scorecards
 give totals only, without titles, market details or breakdowns. There are no detailed trial
 scorecards or reports in this mode. Private answers, individual records and any kept
 instances still exist for audit. Keep them away from agents and anyone tuning the set-ups.
@@ -259,20 +260,42 @@ further known moves. It never sums future observations of a signal.
    of units and outliers. Keeping the shift in return units preserves the importance of
    rare active days.
 
-A match needs **0.10** to count, enough to exclude incidental alignment. From there to
-below **0.65** is **in part**, and at least 0.65 is **in full**. These disjoint bands give
-credit to a useful approximation while separating a dropped condition or a single leg
-from nearby windows and normalisations. The largest qualifying share wins. Exact ties
+A match needs **0.10** to count. For each planted effect, the ordinary scorecard shows
+the best matched capture, the **naive capture** and whether the finder beats it. The
+naive signal is the simpler test from the table above, such as reversing the body every
+day without checking the index trend. The scorer measures that signal's own sign on
+the same visible history, outcome and horizon as the best match. If nothing matched,
+the table shows zero for the finder and the naive signal against the fund's one-bar return.
+
+A finder gets **in part** only for a capture from 0.10 up to but excluding 0.65 that
+**beats the naive capture**. Ties and lower scores still contribute their measured
+capture to the headline. A capture of at least **0.65** counts as **in full**. The
+confirmation count records the engine's held-back result for any match independently
+of these labels.
+
+**Low capture can mean the right idea measured loosely.** A finder may correctly
+expect extreme moves to reverse but use close-to-close returns to identify them.
+Those returns include overnight gaps. The planted effect uses only the open-to-close
+move, so the two formulas can pick different days. A different volatility window
+can also change which days qualify. On seed 0's easy threshold effect, reversing
+close-to-close moves beyond 1.6 times their previous 60-bar standard deviation captures
+0.197. The naive reversal of every body captures 0.327. The first signal contributes
+0.197 to the sum but earns no partial find. Capture measures how closely a signal
+follows the planted shift. It cannot tell you what the finder understood.
+
+When several relationships fit a signal, the largest qualifying share wins. Exact ties
 go to a trap first, then the first relationship in the answers. Traps use their actual
 short-lived shifts. Volatility and volume persistence use the basic signed 0.3 rank rule
 on their own outcome types. Neither traps nor built-in structure earn credit. Unmatched
-signals are absent. Failed recomputations are reported separately and duplicates are ignored.
+signals are absent. Duplicates are ignored. If any other registration cannot be
+recomputed, the run's capture is unknown. The scorecard still reports the scoring
+failure and the session's cost, but excludes the run from capture averages, comparisons
+of capture and the counts of opportunities and findings.
 
 The **run score** is the sum of the best credited capture per planted effect divided by six.
 The headline averages runs within each planted market, then gives the markets equal weight.
 Read it beside the opportunity counts, partial and full finds, and confirmations by kind
-and level. A confirmation means at least one matching registration confirmed, including
-partial finds. Check trap and absent registrations, absent confirmations, trials, turns
+and level. Check trap and absent registrations, absent confirmations, trials, turns
 and cost on both the planted markets and the control. Counts and costs are totals.
 A dash means unavailable. The control has no capture denominator.
 

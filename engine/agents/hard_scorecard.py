@@ -6,31 +6,57 @@ import math
 
 import numpy as np
 
-from .scoring import FULL, PART
+from .scoring import FULL, PART, naive_capture
 
 COMMON = ("trap", "built_in", "absent", "absent_confirmed", "registered", "trials", "turns", "cost_usd", "unscored")
 PLANTED = ("capture", "in_part", "in_full", "confirmed", *COMMON)
 
 
+def planted_effects(market, finder):
+    """One-bar comparisons for all effects, including those with no registration."""
+    effects = {e.id: e for e in market.effects}
+    rows = [r for r in market.relationships() if r["group"] == "planted"]
+    for r in rows:
+        key = r["id"]
+        r["naive_capture"] = naive_capture(effects[key], finder, market.hidden[key])
+    return rows
+
+
+def _partial(row, key):
+    return PART <= row["best_capture"][key] < FULL and row["beats_naive"][key]
+
+
 def add_scores(cell, effects):
-    """Reduce the trial scorer's matches to one best capture per run and effect."""
+    """Keep the headline independent of the stricter test for a partial find."""
     for row in cell["runs"]:
         if not row["scored"]:
             continue
         signals = [s for s in row["signals"] if s["status"] != "duplicate"]
         row["trap"] = sum(s["class"] == "trap" for s in signals)
+        if any(s["class"] == "unscored" for s in signals):
+            row["scored"] = False  # The missing signal could have been the best one.
+            continue
         if not effects:
             continue
-        best = dict.fromkeys((e["id"] for e in effects), 0.)
+        baseline = {e["id"]: e["naive_capture"] for e in effects}
+        best = dict.fromkeys(baseline, 0.)
+        beats = dict.fromkeys(baseline, False)
         for s in signals:
             if s["class"] == "planted":
-                key = s["closest"]["relationship"]
-                best[key] = max(best[key], s["capture"])
+                match = s["closest"]
+                key = match["relationship"]
+                if s["capture"] > best[key]:
+                    best[key] = s["capture"]
+                    baseline[key] = match["naive_capture"]
+                    beats[key] = match["beats_naive"]
         row["best_capture"] = best
+        row["naive_capture"] = baseline
+        row["beats_naive"] = beats
         row["capture"] = sum(best.values()) / len(best)
-        row["in_part"] = sum(PART <= v < FULL for v in best.values())
+        row["in_part"] = sum(_partial(row, k) for k in best)
         row["in_full"] = sum(v >= FULL for v in best.values())
         row["confirmed_count"] = sum(row["confirmed"].values())
+    cell["scored"] = sum(r["scored"] for r in cell["runs"])
 
 
 def compare_markets(pairs, *, deals=20_000, chance=.10):
@@ -78,10 +104,10 @@ def _breakdown(markets, cells):
             for label in (e["effect"], e["level"]):
                 counts = out.setdefault(label, dict(opportunities=0, in_part=0, in_full=0, confirmed=0))
                 for r in cell["runs"]:
-                    if r["scored"]:
+                    if "best_capture" in r:
                         value = r["best_capture"][e["id"]]
                         counts["opportunities"] += 1
-                        counts["in_part"] += PART <= value < FULL
+                        counts["in_part"] += _partial(r, e["id"])
                         counts["in_full"] += value >= FULL
                         counts["confirmed"] += r["confirmed"][e["id"]]
     return out
@@ -172,8 +198,15 @@ def format_hard(card):
                     lines.append(f"{name}, {market}, run {r['label']}, {r['ended']}{result}")
                     if r.get("scoring_problem"):
                         lines.append(f"  Could not score this run. {r['scoring_problem']}")
+                    if "best_capture" in r:
+                        rows = [["effect", "best capture", "naive capture", "beats naive"]]
+                        for key, value in r["best_capture"].items():
+                            rows.append([key, f"{value:.4f}", f"{r['naive_capture'][key]:.4f}",
+                                         "yes" if r["beats_naive"][key] else "no"])
+                        lines += _table(rows)
                     for s in r["signals"]:
-                        lines.append(f"  {s['title']} ({s['status']}), {s['verdict']}, capture {s['capture']:.3f}, "
+                        capture = f"{s['capture']:.3f}" if s["capture"] is not None else "unknown"
+                        lines.append(f"  {s['title']} ({s['status']}), {s['verdict']}, capture {capture}, "
                                      f"{s['confirmation']}")
     if card["evaluator"]:
         reviewed = list(card["evaluator"]["setups"])

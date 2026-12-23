@@ -8,9 +8,9 @@ import numpy as np
 import pandas as pd
 
 from engine.agents.bench import write_answers
-from engine.agents.hard_scorecard import add_scores
+from engine.agents.hard_scorecard import add_scores, planted_effects
 from engine.agents.scoring import judge, load_answers, reference_series
-from engine.agents.hard_market import BARS, HELD_BACK, TRAPS, hard_market, observable
+from engine.agents.hard_market import BARS, HELD_BACK, TRAPS, hard_market, naive, observable
 from engine.confirmation import CONFIRMED, confirmation
 from engine.measure import BOOTSTRAP_SAMPLES, MIN_BLOCK, bootstrap_range, measure_signal, rank, spearman
 from engine.outcomes import OutcomeSpec, baseline_values, outcome_values
@@ -21,17 +21,6 @@ CAP = BARS - HELD_BACK
 
 def data_of(market):
     return build_market(market.bars, market.splits, market.dividends, "disguised")
-
-
-def naive(e, data):
-    symbol = e.target
-    body = data.column(symbol) / data.column(symbol, "open") - 1
-    if e.kind == "delayed":
-        return pd.Series(data.column(e.source) / data.column(e.source, "open") - 1).shift(1).to_numpy()
-    if e.kind == "own":
-        low, high = (data.column(symbol, f) for f in ("low", "high"))
-        return (data.column(symbol) - low) / (high - low)
-    return body if e.kind in ("combination", "multi_day") else -body
 
 
 def measurements(x, y, samples):
@@ -117,6 +106,8 @@ def scripted(seed, samples=BOOTSTRAP_SAMPLES):
     finder = build_market(market.bars[market.bars.date < market.days[CAP]], store_kind="disguised")
     refs = {r.id: reference_series(finder, r, answers.windows, answers.hidden) for r in answers.relationships}
 
+    effects = planted_effects(market, finder)
+
     def score(registrations):
         signals = []
         for sym, x in registrations:
@@ -125,11 +116,11 @@ def scripted(seed, samples=BOOTSTRAP_SAMPLES):
             x = x[:CAP]
             good = np.isfinite(x) & np.isfinite(y)
             card = dict(outcome=spec.as_dict(), measurements=dict(rank_correlation=spearman(x[good], y[good])))
-            match = judge(x, card, answers, refs)["matches"] or {}
+            match = judge(x, card, answers, refs, market=finder)["matches"] or {}
             signals.append({"status": "registered", "class": match.get("group", "absent"),
                             "closest": match, "capture": match.get("capture", 0.)})
         row = dict(scored=True, signals=signals, confirmed={})
-        add_scores({"runs": [row]}, [r for r in market.relationships() if r["group"] == "planted"])
+        add_scores({"runs": [row]}, effects)
         return row["capture"]
 
     return dict(simple=score(plain), ideal=score(ideals), null_mean=null.mean(), tests=null.size,

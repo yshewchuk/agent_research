@@ -61,7 +61,7 @@ class HardMarket:
         for e in self.effects:
             rows.append(dict(id=e.id, kind="hidden_series", series=e.id,
                              group="trap" if e.kind in TRAPS else "planted",
-                             effect=e.kind, level=e.level, predicts="forward_return",
+                             effect=e.kind, level=e.level, source=e.source, predicts="forward_return",
                              moves={e.target: 1}, horizons=[1, 20],
                              note=f"{e.kind} from {e.source} to {e.target} ({e.level})"))
         for symbol in self.tradeable + self.references:
@@ -122,6 +122,18 @@ def observable(e: Effect, data) -> np.ndarray:
     if e.kind == "delayed":
         source = source / data.column(e.source, "open") - 1
     return signal(e.kind, c / o - 1, (h - np.maximum(o, c)) / o, (h - l) / o, v, source)
+
+
+def naive(e: Effect, data) -> np.ndarray:
+    """The simpler alternatives used in both calibration and the scorecard."""
+    symbol = e.target
+    body = data.column(symbol) / data.column(symbol, "open") - 1
+    if e.kind == "delayed":
+        return pd.Series(data.column(e.source) / data.column(e.source, "open") - 1).shift(1).to_numpy()
+    if e.kind == "own":
+        low, high = (data.column(symbol, f) for f in ("low", "high"))
+        return (data.column(symbol) - low) / (high - low)
+    return body if e.kind in ("combination", "multi_day") else -body
 
 
 def hard_market(seed: int = 0, *, planted=True, traps=True) -> HardMarket:
