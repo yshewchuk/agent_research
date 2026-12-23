@@ -96,6 +96,6 @@ def test_evidence_share_rises_with_the_holdout_and_needs_no_holdout_data():
 
 
 def test_evidence_check_agrees_with_the_architecture_rough_guide():
-    guide = rough_guide_check(samples=2000)
+    guide = rough_guide_check(samples=2000, settings={"evidence": {"edge_share": 0.5}})     # the share it is worked out with
     assert 0.65 <= guide[2.5]["share_two_years"] <= 0.75          # "confirmed by two years at 70%"
     assert 11 <= guide[1.0]["years_needed"] <= 14.5                # "about thirteen years"

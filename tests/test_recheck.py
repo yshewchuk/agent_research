@@ -65,6 +65,8 @@ def inst(tmp_path_factory) -> Instance:
     set_config(inst, "research", finder_unseen_bars=0)
     register(inst, "def signal(data):\n    return data.series('BBB').rolling(9).std()\n", ORDER, "nothing held back")
     set_config(inst, "research", finder_unseen_bars=HELD)
+    for sid in ("sig-0003", "sig-0004"):            # marked as they once were: copies of one with another horizon
+        edit(inst, sid, lambda card: card.update(status="duplicate", duplicate_of="sig-0001"))
     return inst
 
 
