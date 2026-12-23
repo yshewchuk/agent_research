@@ -19,6 +19,7 @@ from datetime import date
 import numpy as np
 
 from ..confirmation import confirmation
+from ..heldback import judge, stretch
 from ..intraday import session_schedule
 from ..ledger import AlreadyRegistered, LedgerError
 from ..lookahead import equal_bands, registration_bands, run_lookahead_test, same_values, test_bands
@@ -285,6 +286,26 @@ def unseen_note_intraday(first: str, last: str) -> str:
             "result is not shown to you, here or in search_ledger.")
 
 
+def held_back_block(ctx: RunContext, market, values: np.ndarray, longer: np.ndarray, spec) -> dict:
+    """The card's `unseen` block: the standard measurements on the bars after the run's own, and
+    beside them `judged`, what decides whether the signal is confirmed (engine/heldback.py).
+    `longer` holds the signal's values on `market`, the longer history."""
+    n = len(values)
+    m = measure_on(ctx, market, longer, spec, start=n)
+    # the new signal is not compared with registered ones there: that would mean recomputing each
+    # of them on the longer history, and it says nothing about whether this one holds up
+    m.pop("registered", None)
+    m.pop("smallest_effect", None)     # about the test the finder ran, not about these bars
+    result = (m["high_low"] or {}).get("mean_difference") if spec.claim == "payoff" else m["rank_correlation"]
+    judged = judge(spec, stretch(ctx.market, values, spec), stretch(market, longer, spec, n), result)
+    if market.clock is not None:       # the block's sessions, as dates a cap can be compared with
+        first_day, last_day = market.session_label(n), market.session_label(len(market) - 1)
+    else:
+        first_day, last_day = market.label(n), market.label(len(market) - 1)
+    return {"first_day": first_day, "last_day": last_day, "bars": len(market) - n, "measurements": json_safe(m),
+            "judged": json_safe(judged)}
+
+
 def measure_unseen(ctx: RunContext, code: str, outcome: dict, values: np.ndarray) -> tuple[dict, dict]:
     """The signal measured on the bars a finder run holds back: (the card's `unseen` block, what
     the trial log records of it, which holds no measurement).
@@ -297,8 +318,8 @@ def measure_unseen(ctx: RunContext, code: str, outcome: dict, values: np.ndarray
     bars differ from `values` (the comparison the evaluator applies when it recomputes signals on
     a longer history), or a value on the held-back bars changes when later bars are withheld.
     The measurements are the standard set, on the held-back bars only, with signal values and
-    outcomes from the longer history. When they cannot be made for any other reason, the block
-    is {"unavailable": reason}."""
+    outcomes from the longer history, and with them what decides the confirmation (held_back_block).
+    When they cannot be made for any other reason, the block is {"unavailable": reason}."""
     def unavailable(reason: str, **more) -> tuple[dict, dict]:
         return {"unavailable": reason}, {"unavailable": reason, **more}
 
@@ -335,18 +356,9 @@ def measure_unseen(ctx: RunContext, code: str, outcome: dict, values: np.ndarray
                                 "screen": screen}})
     try:
         spec = parse_outcome(outcome, market.symbols, ctx.settings["max_horizon"], ctx.interval)
-        m = measure_on(ctx, market, longer, spec, start=n)
+        block = held_back_block(ctx, market, values, longer, spec)
     except Exception as e:  # noqa: BLE001
         return unavailable("the measurements could not be computed on the later bars", error=type(e).__name__)
-    # the new signal is not compared with registered ones there: that would mean recomputing each
-    # of them on the longer history, and it says nothing about whether this one holds up
-    m.pop("registered", None)
-    m.pop("smallest_effect", None)     # about the test the finder ran, not about these bars
-    if market.clock is not None:       # the block's sessions, as dates a cap can be compared with
-        first_day, last_day = market.session_label(n), market.session_label(len(market) - 1)
-    else:
-        first_day, last_day = market.label(n), market.label(len(market) - 1)
-    block = {"first_day": first_day, "last_day": last_day, "bars": len(market) - n, "measurements": json_safe(m)}
     return block, {"bars": len(market) - n, "measured": True, "screen": screen}
 
 

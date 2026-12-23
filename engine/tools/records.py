@@ -21,7 +21,9 @@ def _unseen(ctx: RunContext, card: dict) -> dict | None:
     if not isinstance(block, dict):
         return None
     if ctx.role == "developer" and ("unavailable" in block or no_later(block.get("last_day"), ctx.cap)):
-        return {**block, "measurements": displayed(block["measurements"])} if "measurements" in block else block
+        if "measurements" in block:
+            block = {**block, "measurements": displayed(block["measurements"])}
+        return {**block, "rechecks": card["rechecks"]} if card.get("rechecks") else block
     return {"note": UNSEEN_NOTE}
 
 

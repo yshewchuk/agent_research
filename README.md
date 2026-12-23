@@ -125,6 +125,7 @@ from the day it became known. Run `uv run research ingest cboe`, repeat `build-c
 | `research tool NAME --run RUN [--json TEXT \| --input FILE]` | Call one of the run's tools. Prints one JSON document. |
 | `research agent run --role finder\|developer\|evaluator --store S --assignment FILE [--signal ID] [--strategy ID] [--variant NAME] [--model M] [--max-turns N]` | Run one agent for one new run, with that run's tools and nothing else. Writes a transcript and a summary. |
 | `research handoff --run RUN_ID` or `research handoff --latest [--role ROLE]` | Show what an open or closed run produced and write the page under `reports/handoffs/`. |
+| `research recheck-signals --store STORE [--signal ID] [--record]` | Judge signals registered under an earlier confirmation rule by the [rule in force](docs/measurements.md#re-checking-earlier-signals). Prints what would change. `--record` adds the outcome beside each card, and it then decides which signals a strategy may read. |
 | `research trace --evaluation EV_ID [--number PATH]` or `research trace --strategy STRATEGY_ID` | Check the links in the ledger and write the page under `reports/traces/`. A strategy uses its latest evaluation if it has one. |
 | `research agent intraday-market --market planted\|noise --out DIR [--seed S]` | Create a throwaway five-minute instance with private finder answers. Starts no agent. |
 | `research agent control --role evaluator --out DIR [--seed S]` | Build 20 synthetic submissions and private answers without starting an agent. |

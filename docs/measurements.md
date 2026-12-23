@@ -76,7 +76,7 @@ A rank correlation does not show the shape of what followed. `test_signal` there
 
 **The claim.** A return outcome may carry `"claim": "order"`, the default, or `"claim": "payoff"`. Order says that higher values come before higher (or lower) outcomes and is judged by `rank_correlation`. Payoff says that the mean outcome differs between high and low and is judged by `high_low.mean_difference`. The claim is part of the outcome: `outcome_key` ends in `{"claim":"payoff"}` for a payoff and is as it always was for the default. It is stored on the trial and on the card, registration copies it from the trial, and a test under the other claim is another call and another trial. **A signal is registered under one claim only.** Each claim is another chance to be confirmed: one signal with nothing behind it, registered under both, would be confirmed under at least one of them 6% to 12% of the time. `register_signal` therefore compares a signal with every signal registered for the same target (kind, symbols, horizon and window) under the other claim, duplicates and other runs' signals included. If its rank correlation with one of them exceeds `duplicate_threshold` in absolute value, the registration is rejected with check `claim` before anything is measured on the held-back bars, and again as the card is written, in case both were being registered at once. The message names the earlier signal and does not say how it did. The rule stops near-copies and not every relative of a signal: a version of it that falls below the threshold is another signal, as it is for duplicates. Cards already in a ledger stay as they are. Comparisons with registered signals of "the same outcome" leave the claim out.
 
-**How often chance confirms a payoff claim.** Measured by the rule under [Confirmation](#confirmation), with 1,512 made-up bars for the finder and 504 held back, 2,000 markets for each combination of signal, return distribution and horizon (1, 5 and 20):
+**How often chance puts that range on one side.** This table was measured by the first rule, which read the range above; for the rule in force see [Confirmation](#confirmation). With 1,512 made-up bars for the finder and 504 held back, 2,000 markets for each combination of signal, return distribution and horizon (1, 5 and 20):
 
 | Signal | Normal | Student-t, 3 degrees | Fat tails and clustered volatility |
 |---|---|---|---|
@@ -148,18 +148,51 @@ In a store that holds bars back from finders (`finder_unseen_bars` above 0), eve
 
 | Status | When |
 |---|---|
-| `confirmed` | The `unseen` block has measurements, and its `rank_correlation_range_90` lies wholly on the same side of zero as the `rank_correlation` on the finder's bars (strictly: a range that touches zero is not wholly on one side). |
-| | A signal whose outcome claims a **payoff** is judged by the same three rules on `high_low.mean_difference` and its range in place of the rank correlation and its range, and on nothing else. |
+| `confirmed` | The `unseen` block has measurements, and the 90% range of its result (`unseen.judged.range_90`, below) lies wholly on the same side of zero as the `rank_correlation` on the finder's bars (strictly: a range that touches zero is not wholly on one side). |
+| | For a signal whose outcome claims a **payoff** the same three rules read `high_low.mean_difference` in place of the rank correlation, and nothing else. |
 | `unconfirmed`, reason `range includes zero` | The range on the held-back bars includes zero. |
 | `unconfirmed`, reason `opposite sign` | The range lies wholly on the other side of zero. |
-| `unconfirmed`, reason `measurement unavailable` | The block is `{"unavailable": ...}`, the held-back bars were too few for a range, the finder's rank correlation is null or zero, or (where bars are held back) the card was registered in a run that held nothing back and has no `unseen` block. |
+| `unconfirmed`, reason `measurement unavailable` | The block is `{"unavailable": ...}`, either stretch was too short for a range, the finder's result is null or zero, or (where bars are held back) the card was registered in a run that held nothing back and has no `unseen` block. |
 
-- **Recorded at registration.** `register_signal` writes the status to the card as `confirmation` (`{"status", "reason"}`). A card registered before this existed gets it from the same function and its stored `unseen` block, so no card is rewritten. The engine always derives it again from the card when it decides.
+### The rule
+
+The range that decides is that of rule 2 (`engine/heldback.py`), in the block `judged` beside the measurements: `rule`, `statistic`, `result` (the ordinary statistic on the held-back bars, as measured), `lean`, `result_less_lean`, `range_90` and `block_length`. The first rule read `rank_correlation_range_90` or `high_low.mean_difference_range_90`. Those fields are still there and mean what they did. A card without the block is still judged by them.
+
+**What was wrong.** A correlation sets each value against the averages of the stretch it is measured on, and those hold later bars. A signal made from a fund's own past prices is then low where prices rise afterwards, whatever the prices do. Over a few years any random path therefore looks as if it returned to its average, on the finder's bars and on the held-back bars alike, and the first rule took that for confirmation. Its range was also too narrow for slow signals at long horizons.
+
+**Return outcomes.** The held-back values are placed among the finder's bars, all known beforehand. Each held-back bar with a value and an outcome gives the product of two parts:
+
+| Claim | The signal's part, *x* | The outcome's part, *y* | Scale |
+|---|---|---|---|
+| `order` | the share of the finder's usable bars with a lower signal value (ties count half), less ½ | the same share for the outcome, less ½ | √(mean *x*² × mean *y*²) |
+| `payoff` | 1 / *s*high at or above the finder's high side, minus 1 / *s*low at or below its low side, where *s* is the side's share of the finder's bars; 0 between | the outcome less the finder's mean outcome | half the mean of \|*x*\| |
+
+The mean product divided by the scale is `result_less_lean`, and `lean` is `result` less it. The mean product is zero on average when the signal says nothing about what follows, however slow the signal is and whatever it is made from. So nothing has to be estimated and taken off.
+
+**Volatility and volume outcomes.** These have a level of their own that lasts for years and then differs, so a held-back stretch cannot be set against the finder's level. The ordinary result is kept (`lean` is 0) and the blocks are longer.
+
+**The range** is the result ∓ 1.645 standard errors. With *N* units from the first usable held-back bar to the last (bars, or sessions on five-minute bars) and blocks of *L* units, the variance of the sum is *N* / *L* times the mean square of all sums over *L* units in a row, divided by 1 − (*h*² − 1) / (3 *h* *L*), because a block cuts the overlapping windows at its ends. *L* is max(2*h*, 10), and at least *N* / 8 for volatility and volume. The squares are taken about zero and not about the result, which widens the range when there are few blocks as Student's *t* would. For returns the finder's mean outcome is an estimate too: its variance, times the square of mean *x*, is added. No random numbers are drawn. There is no range when either stretch is shorter than 2 *L*, or when the ordinary statistic is not defined.
+
+@@FIGURES@@
+
+### Re-checking earlier signals
+
+A card keeps the status it was registered with. `uv run research recheck-signals --store STORE` judges the signals of a store that were registered under an earlier rule (`engine/recheck.py`). It runs each card's stored code once, in the sandbox, on the bars the card was measured on and nothing later, and prints what would change. With `--record` it adds the outcome beside the card, in `signals/<id>/rechecks.jsonl`, with its date and the rule's number. From then on that decides. The card itself is never rewritten.
+
+- **It reproduces first.** The number of usable bars, the result and its range on the held-back bars, and the result on the finder's bars, must come out as the card records them (to a relative tolerance of 1e-9). A signal that does not is reported and left alone. That happens when the store was rebuilt with other prices.
+- **Every card is measured as its own run was**: through that run's cap and `unseen_through`, with its settings. So cards from earlier and later cut-offs, duplicates, payoff claims and five-minute signals are all judged, each on its own stretch.
+- **Left alone, with the reason:** a card with no held-back measurement, one whose measurement is unavailable, one judged by the rule in force already, one whose run record is missing, and one whose bars the store no longer holds.
+- **Nothing else changes.** No trial is counted, and no run, strategy or evaluation is touched. An evaluation made after a recorded re-check goes by it.
+- **Both statuses are shown** where they differ: on the finder's handoff page, as "unconfirmed (range includes zero) since the re-check of 2030-01-02; confirmed at registration". A developer sees the status in force, and the re-checks under `unseen.rechecks`. A finder sees none of it.
+
+### What follows from the status
+
+- **Recorded at registration.** `register_signal` writes the status to the card as `confirmation` (`{"status", "reason"}`). A card registered before this existed gets it from the same function and its stored `unseen` block, so no card is rewritten. The engine always derives it again when it decides, from the card and its latest re-check.
 - **What it decides.** A strategy may read confirmed signals only. `check_constraints`, `run_research_backtest` and `submit_strategy` refuse a strategy that declares an unconfirmed signal in `SIGNALS`, with check `signals` and a message naming it, before any code runs (so the call counts no trial); the evaluation rejects it with the failure category `unconfirmed_signal` before any gate runs. `explore` and `chart` may still read any registered signal.
 - **A measurement after the run's cap is not looked at.** If a card's held-back measurement ends after a developer run's cap (or, in the evaluation, after the strategy's seen-through day), as can happen when a store is cut back, the signal counts as unconfirmed there with the reason `its held-back measurement lies after this run's cap`, whatever the measurement showed. The tools refuse it with that reason only, so neither the decision nor the message tells the run anything about bars after its cap.
 - **In a store that holds nothing back** there is no confirmation, and every registered signal can be used, as before. Which applies is read from the research settings in force: a developer run's own, and the instance's when a strategy is evaluated.
 - **Who sees it.** A developer sees each signal's status and reason in `search_ledger`, in the list and on the card; the evaluator sees them in `read_submission`. Neither is shown a number it is not shown otherwise: the evaluator gets the status and the reason's fixed phrase only. A finder sees none of it, through any tool: its `search_ledger` has no status, and it is not shown strategies or declines seen through a later date than its cap, since which signals were built on or declined would say which were confirmed. Its `explore` and `chart` read a confirmed and an unconfirmed signal alike.
-- **Confirmation is a filter, not evidence.** Of signals with nothing behind them, about one in twenty is confirmed by chance (the range lies wholly on the finder's side 5% of the time). The owner's handoff page for a finder run gives, for the store, how many signals were measured on held-back bars, how many were confirmed, and how many chance alone would give (5% of those measured); a signal with no usable measurement there is counted apart, as unconfirmed, and not among the measured. It offers developer commands only for the signals a strategy may read, by the same rules as the developer's tools, including the test against the store's cap (as the ledger last recorded it, from the latest run on the store: the page reads no data).
+- **Confirmation is a filter, not evidence.** Of signals with nothing behind them, about one in twenty is confirmed by chance: 4.8% on the made-up markets above, and about one in ten by the first rule. The owner's handoff page for a finder run gives, for the store, how many signals were measured on held-back bars, how many were confirmed, and how many chance alone would give (5% of those judged by the present rule and 10% of those judged by the first); a signal with no usable measurement there is counted apart, as unconfirmed, and not among the measured. It offers developer commands only for the signals a strategy may read, by the same rules as the developer's tools, including the test against the store's cap (as the ledger last recorded it, from the latest run on the store: the page reads no data).
 
 ## Five-minute bars
 

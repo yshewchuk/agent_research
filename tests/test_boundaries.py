@@ -106,10 +106,11 @@ def test_without_held_back_bars_there_is_no_confirmation_and_every_signal_can_be
 
 def test_the_owner_is_told_how_many_confirmations_chance_alone_would_give():
     cards = [card_with(0.1, [0.01, 0.2])] * 3 + [card_with(0.1, [-0.1, 0.2])] * 37 + [card_with(0.1, None, False)]
+    # (all from before rule 2, by which chance confirms half as many: tests/test_heldback.py)
     # registered where bars were held back, but with no usable measurement there: not among the measured
     cards += [card_with(0.1, "unavailable"), card_with(0.1, None)]
     assert confirmation.chance_summary(cards) == {"measured": 40, "confirmed": 3, "unavailable": 2,
-                                                  "expected_by_chance": 2.0, "chance_share": 0.05}
+                                                  "expected_by_chance": 4.0, "chance_share": 0.1}
 
 
 def test_the_owners_summary_counts_as_measured_only_the_signals_with_a_held_back_measurement():
@@ -233,6 +234,7 @@ def inst(tmp_path_factory) -> Instance:
         card = {k: v for k, v in copy.deepcopy(first).items()
                 if k not in ("signal_id", "registered", "code_sha256", "trial_id", "confirmation")}
         card["measurements"]["rank_correlation"] = 0.2
+        card["unseen"].pop("judged")                      # as a card from before that block: the range decides
         card["unseen"]["measurements"] = {"rank_correlation": 0.1, "rank_correlation_range_90": span}
         card.update(title=title, outcome={"kind": "forward_return", "symbol": "AAA", "horizon": 5},
                     outcome_key=f"forward_return:AAA:5:{title}")
