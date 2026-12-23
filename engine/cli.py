@@ -30,6 +30,7 @@ from .ingest.massive import MassiveClient, MassiveError
 from .ingest.yahoo import BASE_URL as YAHOO_BASE_URL, YahooClient, YahooError, ingest_yahoo_funds
 from .instance import InitError, init_instance
 from .ledger import REQUEST_MARKS, Ledger, LedgerError
+from .paper_page import add_parsers as add_paper_parsers
 from .purge import purge_data
 from .quality import check_intraday, check_series, run_checks, write_report
 from .repocheck import RepoCheckError, check_repo, install_hook
@@ -304,6 +305,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_calibrate_evaluator)
 
     add_agent_parsers(sub, _add_instance)      # tool-server, agent run, agent score, agent trial
+    add_paper_parsers(sub, _add_instance)      # paper update, paper show
     return ap
 
 

@@ -1,8 +1,9 @@
-"""The US equity session shared by five-minute curation and its quality checks."""
+"""The US equity session shared by five-minute curation, its quality checks and paper trading."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, time, timedelta
 from functools import cache
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -36,3 +37,34 @@ def regular_mask(starts: pd.Series) -> pd.Series:
     return ((starts == starts.dt.tz_convert("UTC").dt.floor("5min"))
             & (minutes >= days.map({d: o for d, (o, _) in bounds.items()}))
             & (minutes < days.map({d: c for d, (_, c) in bounds.items()})))
+
+
+# ---------- which sessions there are, and when each opens and closes ----------
+
+def _time(day: date, side: int) -> datetime:
+    minutes = schedule(day.year)[day][side]
+    return datetime.combine(day, time(minutes // 60, minutes % 60), ZoneInfo(EXCHANGE_TZ))
+
+
+def opens(day: date) -> datetime:
+    return _time(day, 0)
+
+
+def closes(day: date) -> datetime:
+    return _time(day, 1)
+
+
+def sessions_between(first: date, last: date) -> list[date]:
+    """Every session from `first` to `last`, both included, in order."""
+    return [d for year in range(first.year, last.year + 1) for d in sorted(schedule(year)) if first <= d <= last]
+
+
+def next_session(day: date) -> date:
+    """The first session after `day`."""
+    return sessions_between(day + timedelta(days=1), day + timedelta(days=30))[0]
+
+
+def last_completed(now: datetime) -> date:
+    """The latest session whose close has passed at `now`, on early-close days too."""
+    today = now.astimezone(ZoneInfo(EXCHANGE_TZ)).date()
+    return [d for d in sessions_between(today - timedelta(days=30), today) if closes(d) <= now][-1]
