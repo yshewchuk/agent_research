@@ -126,6 +126,20 @@ def test_a_reading_known_late_is_judged_and_nothing_is_compared_with_it():
     pd.testing.assert_series_equal(orats_check.errors(other, closes, late)["AAA"], whole["AAA"])
 
 
+def test_no_judgement_changes_with_what_comes_later():
+    levels, closes = history()
+    rng = np.random.default_rng(3)
+    spikes = rng.random(levels.shape) < 0.02
+    levels = levels.where(~spikes, levels * rng.choice([0.2, 5.0], levels.shape))
+    levels.iloc[8:90, 1] = np.nan                             # strays, twice, then a history of its own
+    levels.iloc[100:180, 1] = np.nan
+    levels.iloc[230:300, 2] = np.nan                          # a gap in the middle of a history
+    whole = orats_check.errors(levels, closes)
+    assert whole.to_numpy().sum() > 10
+    for cut in (5, 40, 95, 101, 185, 232, 301, 310):
+        pd.testing.assert_frame_equal(orats_check.errors(levels.iloc[:cut], closes.iloc[:cut]), whole.iloc[:cut])
+
+
 def test_the_build_compares_with_the_price_of_the_same_day(research_instance, tmp_path):
     storage, cache = populate(research_instance, tmp_path / "lake"), Cache(research_instance)
     build_curated(storage)

@@ -313,11 +313,11 @@ def _left_out(frame: pd.DataFrame, closes: pd.DataFrame | None) -> dict[str, lis
     level = level.assign(ticker=level["ticker"].str.rsplit(".", n=1).str[0], on_time=level["known_date"] == level["date"])
     wide = level.pivot(index="date", columns="ticker", values="value").sort_index()
     on_time = level.pivot(index="date", columns="ticker", values="on_time").reindex(wide.index).eq(True)
+    # A stray is known only by what follows it, so it is left out of its own fund's days alone:
+    # no other reading is judged differently for it.
     begins = {fund: orats_check.strays(list(wide[fund].dropna().index)) for fund in wide}
-    for fund, days in begins.items():
-        wide.loc[days, fund] = float("nan")
     wrong = orats_check.errors(wide, closes, on_time)
-    return {fund: sorted([*begins[fund], *wrong.index[wrong[fund]]]) for fund in wide}
+    return {fund: sorted({*begins[fund], *wrong.index[wrong[fund]]}) for fund in wide}
 
 
 def curated(storage: Storage, closes: pd.DataFrame | None = None) -> tuple[pd.DataFrame | None, dict[str, dict], list[str]]:

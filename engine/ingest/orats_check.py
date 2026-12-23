@@ -41,9 +41,13 @@ STRAY_READINGS = 60         # fewer readings than this before such a gap are no 
 
 def level_change(readings: pd.Series, on_time: pd.Series) -> pd.Series:
     """The log of each reading over the median of the fund's last WINDOW readings before its day,
-    counting those that were known on their own day (`on_time`)."""
-    logs = np.log(on_time.where(on_time > 0).dropna())
-    before = logs.rolling(WINDOW, min_periods=MIN_WINDOW).median().reindex(readings.index).ffill().shift(1)
+    counting those that were known on their own day (`on_time`) and none from before a gap of
+    more than GAP_DAYS."""
+    days = pd.Series(pd.to_datetime(readings.index), index=readings.index)[readings.notna()]
+    since_gap = (days.diff().dt.days > GAP_DAYS).cumsum().reindex(readings.index).ffill()
+    logs = np.log(on_time.where(on_time > 0))
+    before = logs.groupby(since_gap).transform(
+        lambda x: x.dropna().rolling(WINDOW, min_periods=MIN_WINDOW).median().reindex(x.index).ffill().shift(1))
     return np.log(readings.where(readings > 0)) - before
 
 
