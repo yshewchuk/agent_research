@@ -228,8 +228,8 @@ research agent run --role evaluator --store disguised --assignment evaluator_one
 
 The run starts with a fixed list of submissions from its store, seen through the run's cap
 or earlier. A submission is pending if it has no evaluation or only `holdout_not_released`
-records and its holdout is unused. The agent has six tools. Calls go into the log and count
-towards the call budget. They add zero trials.
+records and its holdout is unused. The agent has seven tools. Calls go into the log and count
+towards the call budget, except `request_tool`. They add zero trials.
 
 | Tool | What it does |
 | --- | --- |
@@ -239,6 +239,7 @@ towards the call budget. They add zero trials.
 | `review_code` | Saves a `clean` finding with optional notes, or a `reject` finding with a category and evidence. A later review can replace it until evaluation starts. |
 | `evaluate` | Takes only the strategy id. Requires a review from this run and allows one attempt per strategy in the run. Returns the verdict, failure category, the claim judged, the figures of both claims and the gate report. |
 | `nothing_to_evaluate` | Closes an empty assignment. Otherwise the assignment finishes when every assigned strategy has an evaluation from this run. |
+| `request_tool` | Records something the evaluator would work better with, for the owner. Closes nothing. |
 
 For a rejection choose `history`, `hidden_number`, `special_case`, `neighbours`, `signal_use`,
 `description` or `other`. Each item of evidence names a `source` (`strategy` or a signal id),

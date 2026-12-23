@@ -709,7 +709,7 @@ def decline(ctx: RunContext, args: dict) -> Reply:
     optional list of texts for the finders}.
 
     Records that these signals were closed with no strategy, and why, and closes the run's
-    assignment: after it only list_universe and search_ledger still answer. Output:
+    assignment: after it only list_universe, search_ledger and request_tool still answer. Output:
     {"decline_id", "signal_ids", "assignment": "closed", "trials", "ideas_recorded"}.
     """
     inp = Inputs(args, "signal_ids", "reasons", "tried", "ideas")

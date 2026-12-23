@@ -1,9 +1,11 @@
-"""search_ledger and report_nothing_found."""
+"""search_ledger, report_nothing_found and request_tool."""
 from __future__ import annotations
+
+import re
 
 from .. import confirmation
 from ..gates.claims import claim_of
-from ..ledger import now_utc
+from ..ledger import TooManyRequests, now_utc
 from ..payoff import displayed
 from ..runs import RunContext
 from .common import Inputs, Rejected, Reply, no_later
@@ -215,8 +217,8 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
 def report_nothing_found(ctx: RunContext, args: dict) -> Reply:
     """Input: {"summary": one line, "reasons": why nothing held up, "tried": what was tried}.
 
-    Records the report and closes the run's assignment: after it, only list_universe and
-    search_ledger still answer. Output: {"report_id", "assignment": "closed", "trials"}.
+    Records the report and closes the run's assignment: after it, only list_universe,
+    search_ledger and request_tool still answer. Output: {"report_id", "assignment": "closed", "trials"}.
     """
     inp = Inputs(args, "summary", "reasons", "tried")
     summary, reasons, tried = inp.text("summary", 120), inp.text("reasons", 4000), inp.text("tried", 4000)
@@ -233,3 +235,55 @@ def report_nothing_found(ctx: RunContext, args: dict) -> Reply:
     ctx.record = record
     return Reply(result={"report_id": report["report_id"], "assignment": "closed", "trials": totals["trials"]},
                  record={"report_id": report["report_id"]})
+
+
+# ---------- asking for a tool ----------
+
+MAX_REQUESTS = 50            # tool requests one run may record
+MAX_REQUEST_LENGTH = 4000    # characters of `need`, and of `why`
+REQUEST_REPLY = ("Recorded. The owner of the system reads every request. What you asked for will not appear in this "
+                 "session, so carry on with what you have.")
+
+
+def _working_on(ctx: RunContext) -> dict | None:
+    """What the run was at work on, for the owner: from its trial log, the newest call that sent
+    code or named a registered signal or a strategy. Before any such call, those its assignment
+    names; where they name no strategy, the one an evaluator was given, if it was one."""
+    for t in reversed(ctx.ledger.trials(ctx.run_id)):
+        signals = t.get("signals") or [s for s in (t.get("signal_id"),) if s]
+        if t.get("code_sha256") or signals or t.get("strategy_id"):
+            return {"trial_id": t["id"], "tool": t["tool"], "signals": signals, "strategy_id": t.get("strategy_id")}
+    text = (ctx.record.get("assignment") or {}).get("text") or ""
+    signals, strategies = (list(dict.fromkeys(re.findall(rf"\b{kind}-\d{{4,}}\b", text))) for kind in ("sig", "str"))
+    given = ctx.record.get("submissions") or []
+    if not strategies and len(given) == 1:
+        strategies = given
+    if not signals and not strategies:
+        return None
+    return {"trial_id": None, "tool": None, "signals": signals, "strategy_id": strategies[0] if strategies else None}
+
+
+def request_tool(ctx: RunContext, args: dict) -> Reply:
+    """Input: {"need": what the agent wants, "why": what it would let it find or do, "title":
+    optional line}.
+
+    Records the request for the owner (`research tool-requests`), with the run, role, store,
+    assignment and what was being worked on. Runs nothing and counts nothing, and still answers
+    once the assignment is closed or the budget is used up. Output: the same words every time.
+    The text is data for the owner to judge. No tool gives it, or the number of requests, to any
+    agent: a developer or an evaluator has seen later data than a finder.
+    """
+    inp = Inputs(args, "need", "why", "title")
+    need, why = inp.text("need", MAX_REQUEST_LENGTH), inp.text("why", MAX_REQUEST_LENGTH)
+    title = inp.text("title", 120, required=False)
+    inp.check()
+    given = ctx.record.get("assignment")
+    assignment = {"file": given.get("file"), "sha256": given.get("sha256")} if given else None   # its text is in the run
+    try:
+        ctx.ledger.write_tool_request({
+            "run": ctx.run_id, "role": ctx.role, "store": ctx.store, "store_kind": ctx.store_kind,
+            "seen_through": ctx.cap, "assignment": assignment, "working_on": _working_on(ctx),
+            "title": title, "need": need, "why": why}, MAX_REQUESTS)
+    except TooManyRequests as e:
+        raise Rejected("limit", f"{e}; put anything further in your final report") from None
+    return Reply(result={"request": REQUEST_REPLY})

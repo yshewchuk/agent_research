@@ -9,7 +9,7 @@ another run, role, store or instance: the inputs have no such field, and the eng
 fields it does not know.
 
 Every call goes to `engine.tools.call_tool`, which runs the tool and writes the call to the
-run's trial log. The reply is that call's one JSON document as text, with two changes:
+run's trial log (a `request_tool` call to the ledger's tool requests instead). The reply is that call's one JSON document as text, with two changes:
 
 - anything that would tell the agent where it is has been removed: the chart's file path (the
   picture is attached as an image instead), the engine's own failure messages, and any
@@ -21,7 +21,7 @@ The budget is enforced here and not left to the agent. `per_run.max_tool_calls` 
 comes from the ledger, so restarting the server does not reset anything. Once either is used
 up, the tools that spend trials (explore, chart, test_signal, check_constraints,
 run_research_backtest) are rejected with check `budget`; the tools that close a run or only
-read still answer. A rejected call is written to
+read still answer, and so does request_tool, which uses up neither. A rejected call is written to
 the trial log like any other.
 
 Standard output carries the protocol and nothing else. Everything the server has to say for
@@ -57,6 +57,7 @@ from ..outcomes import (CLAIMS, GROUP_KIND, INTRADAY_MAX_HORIZON, MAX_GROUP, MIN
 from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
 from ..tools import MAX_FREE_FORM, call_tool
 from ..tools.common import json_safe, submitted_code
+from ..tools.records import MAX_REQUEST_LENGTH
 from ..tools.redaction import Scrubber
 from ..tools.review import CATEGORIES
 from ..tools.strategies import MAX_IDEA_LENGTH, MAX_IDEAS
@@ -506,6 +507,26 @@ TOOL_SPECS.update({
         "schema": _object({}),
     },
 })
+
+# every role is told the same, on every store
+TOOL_SPECS["request_tool"] = {
+    "description": (
+        "Ask for something these tools do not give you and that would make you more effective: a measurement, a data "
+        "field, a view, a way to express a rule, a clearer reply. The owner of the system reads every request and "
+        "decides what gets built.\n\n"
+        "Send `need`: what you want, as exactly as you can, with what would go in and what would come back. Send "
+        "`why`: what it would let you find or do that you cannot now. `title` is optional, one short line. Ask for one "
+        "thing per call, and as many times as you have something to ask for.\n\n"
+        "It runs nothing, costs no trials and uses up no tool calls, and it still answers when the budget is used up "
+        "and after the assignment is closed. The reply is the same every time: the request is recorded, and what you "
+        "asked for will not appear in this session, so carry on with what you have. A request is not a result and does "
+        "not close an assignment."),
+    "schema": _object({
+        "need": _text("What you want, and how it would work.", MAX_REQUEST_LENGTH),
+        "why": _text("What it would let you find or do.", MAX_REQUEST_LENGTH),
+        "title": _text("Optional: one short line.", 120),
+    }, ("need", "why")),
+}
 
 # where a role is told something different about a tool it shares with another role
 ROLE_DESCRIPTIONS: dict[tuple[str, str], str] = {

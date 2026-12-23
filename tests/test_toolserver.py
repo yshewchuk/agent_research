@@ -27,7 +27,8 @@ SUPPORT = lockdown.support()
 needs_sandbox = pytest.mark.skipif(
     not SUPPORT["ok"], reason="runner isolation needs x86_64 Linux with Landlock and seccomp: " + "; ".join(SUPPORT["missing"]))
 
-SEVEN = ["list_universe", "explore", "chart", "test_signal", "register_signal", "search_ledger", "report_nothing_found"]
+FINDER = ["list_universe", "explore", "chart", "test_signal", "register_signal", "search_ledger", "report_nothing_found",
+          "request_tool"]
 CHART = {"series": [{"symbol": "AAA"}, {"symbol": "BBB"}], "rebase": True, "ratio": True}
 SPREAD = """\
 def signal(data):
@@ -68,14 +69,14 @@ def inst(tmp_path):
 
 # ---------- what is offered ----------
 
-def test_the_server_offers_exactly_the_finders_seven_tools(inst):
+def test_the_server_offers_exactly_the_finders_tools(inst):
     run_id = new_run(inst)
 
     async def work(client):
         return await client.list_tools(), client.server_capabilities, client.server_info
 
     listed, capabilities, info = with_client(inst, run_id, work)
-    assert [t.name for t in listed.tools] == SEVEN == list(ROLE_TOOLS["finder"]) and set(SEVEN) < set(TOOL_NAMES)
+    assert [t.name for t in listed.tools] == FINDER == list(ROLE_TOOLS["finder"]) and set(FINDER) < set(TOOL_NAMES)
     assert info.name == "research"
     assert capabilities.tools is not None and capabilities.resources is None and capabilities.prompts is None
     for tool in listed.tools:
@@ -104,7 +105,7 @@ def test_the_server_offers_exactly_the_developers_tools(inst):
     listed = with_client(inst, run_id, work)
     assert [t.name for t in listed.tools] == list(ROLE_TOOLS["developer"]) == [
         "list_universe", "search_ledger", "explore", "chart", "check_constraints", "run_research_backtest",
-        "submit_strategy", "decline"]
+        "submit_strategy", "decline", "request_tool"]
     by_name = {t.name: t for t in listed.tools}
     for tool in listed.tools:
         schema = tool.input_schema
@@ -143,6 +144,7 @@ VALID = {
     "report_nothing_found": {"summary": "s", "reasons": "r", "tried": "t"},
     "submit_strategy": {"code": "x", "title": "t", "description": "d", "rationale": "r"},
     "decline": {"signal_ids": ["sig-0001"], "reasons": "r", "tried": "t"},
+    "request_tool": {"need": "n", "why": "w"},
 }
 DEVELOPER_ONLY = ("submit_strategy", "decline")
 LIMITED = [(name, field, spec["maxLength"]) for name in sorted(TOOL_SPECS)
@@ -158,13 +160,14 @@ def test_every_text_field_of_the_closing_tools_states_a_limit():
         ("register_signal", "reason"), ("register_signal", "notes"),
         ("report_nothing_found", "summary"), ("report_nothing_found", "reasons"), ("report_nothing_found", "tried"),
         ("search_ledger", "id"), ("submit_strategy", "title"), ("submit_strategy", "description"),
-        ("submit_strategy", "rationale"), ("decline", "reasons"), ("decline", "tried")}
+        ("submit_strategy", "rationale"), ("decline", "reasons"), ("decline", "tried"),
+        ("request_tool", "need"), ("request_tool", "why"), ("request_tool", "title")}
 
 
 @pytest.mark.parametrize("name, field, limit", LIMITED, ids=lambda v: str(v))
 def test_the_text_limits_in_the_schemas_are_the_engines(inst, name, field, limit):
     """The schema tells the agent the limit; the engine enforces it. This keeps the two equal."""
-    role = "developer" if name in DEVELOPER_ONLY else "evaluator" if name in ROLE_TOOLS["evaluator"] else "finder"
+    role = "developer" if name in DEVELOPER_ONLY else "finder" if name in ROLE_TOOLS["finder"] else "evaluator"
     run_id = start_run(inst, open_storage(inst), role, "disguised")["id"]
     doc = tools.call_tool(inst, run_id, name, dict(VALID[name], **{field: "x" * (limit + 1)}))
     assert doc["status"] == "rejected" and doc["rejection"]["check"] == "input"
@@ -500,7 +503,7 @@ def test_nothing_but_the_protocol_is_written_to_standard_output(inst):
     finally:
         proc.kill()
     assert replies[1]["serverInfo"]["name"] == "research" and list(replies[1]["capabilities"]) == ["tools"]
-    assert [t["name"] for t in replies[2]["tools"]] == SEVEN
+    assert [t["name"] for t in replies[2]["tools"]] == FINDER
     assert [b["type"] for b in replies[3]["content"]] == ["text", "image"]
     assert "serving the finder tools" in proc.stderr.read()
     end_run(inst, run_id)

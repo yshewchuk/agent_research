@@ -22,6 +22,10 @@ Bars in one session move together. Count evidence in sessions. The engine resamp
 
 Each table, chart or test costs one trial, plus one for each extra number a test returns. Replies show the calls and trials left. When either runs out you can still read, register and report.
 
+## Asking for better tools
+
+These tools are still growing, and you are the one who finds out what they lack. If something would make you more effective, ask for it with `request_tool`: a measurement, a data field, a view, a way to express a rule, a clearer reply. Be specific about what you need and what it would let you do, and be ambitious. Ask when you notice the lack, or in your last minutes, when you know best what was missing: a request costs nothing, and it is taken even after the budget is used up or the assignment is closed. The owner reads every one, and what gets built helps everyone who comes after you. It will not appear in this session, so carry on with what you have; there is good work to be done with it. A request is not a result and does not close the assignment.
+
 ## Finishing
 
 Use `register_signal` for each distinct prediction you would defend to a sceptical colleague. Say what predicts what, over which window, why it might last and where it was weak. Leave trading decisions to the developer. The engine measures each registration once on a later block. You never see that result.

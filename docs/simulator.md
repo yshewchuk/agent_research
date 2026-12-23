@@ -143,6 +143,12 @@ missed = simulate(inputs, source(), starting_cash=10_000, missed_orders=0.1, mis
 For costs at a multiple of the assumption, build inputs with scaled costs instead
 (`engine.gates.scale_costs`).
 
+A third option, `placed`, is for an account that is already running
+([paper trading](paper-trading.md)). It gives, for some bars, the share orders placed at that
+close, as an earlier run reported them in `Simulation.orders`. They stand in place of what the
+decision would order now, except that a sale is never of more shares than are held. It is off
+by default, applies to daily bars only, and leaves runs without it unchanged.
+
 ## Reading a run
 
 Shares and weights are frames indexed by day. Cash, equity, dividends received, interest

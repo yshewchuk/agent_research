@@ -16,9 +16,14 @@ record of what was tried has a history that cannot be quietly rewritten.
     declines/<id>.json             signals a developer closed with no strategy, and why
     ideas/<run id>.jsonl           ideas a developer run handed back to the finders, one per line,
                                    for the owner only: no agent tool returns them
+    tool_requests/<id>.json        one per thing an agent asked for to work better, never rewritten;
+                                   for the owner only: no agent tool returns them or their number
+    tool_requests/marks.jsonl      the owner's answers, one line per request marked, append-only
     holdouts/<checksum>.json       one per holdout release, keyed by the strategy's checksum,
                                    committed before any holdout bar is loaded
     evaluations/<id>.json          one per evaluation of a strategy (engine/evaluation.py)
+    paper/<strategy id>/           what a passed strategy did on paper, day by day, for the owner only:
+                                   no agent tool reads it (engine/paper.py)
     index.jsonl                    generated: one line per signal, then one per strategy
 
 Counting trials: a successful `test_signal` call counts 1 plus one per free-form value, and
@@ -27,7 +32,9 @@ failed call counts 1 if the code submitted in it ran on the data (an exception, 
 output, a limit, a look-ahead or free-form rejection) and 0 if it did not (bad input, the
 static check, a closed assignment, a sandbox that did not start). The tools decide the number
 (`engine/tools/common.py`, `trials_counted`); the ledger stores it in each line of the trial
-log and adds the lines up. Every call is logged, whatever it counts.
+log and adds the lines up. Every call is logged, whatever it counts, but one: a `request_tool`
+call is kept in tool_requests/ alone, because a run's number of calls shows in what later agents
+read (a strategy's card gives it), and no agent may learn that another asked for something.
 """
 from __future__ import annotations
 
@@ -46,6 +53,8 @@ from typing import Iterator
 GIT_IDENTITY = ["-c", "user.name=research-engine", "-c", "user.email=research-engine@localhost",
                 "-c", "commit.gpgsign=false"]
 STATUSES = ("ok", "rejected", "error")
+OPEN_REQUEST = "open"
+REQUEST_MARKS = ("planned", "built", "declined", OPEN_REQUEST)     # open again: takes back a mistaken mark
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,80}")
 
 
@@ -72,6 +81,10 @@ class HoldoutUsed(LedgerError):
 
 class HoldoutCountChanged(LedgerError):
     """A strategy sharing a signal spent a holdout while the gates were running."""
+
+
+class TooManyRequests(LedgerError):
+    """A run has recorded as many tool requests as one run may."""
 
 
 class AlreadyRegistered(LedgerError):
@@ -104,6 +117,10 @@ def _dump(obj) -> str:
 
 def _evaluation_number(path: Path) -> int:
     return int(path.stem.removeprefix("ev-"))
+
+
+def _request_number(path: Path) -> int:
+    return int(path.stem.removeprefix("req-"))
 
 
 @contextlib.contextmanager
@@ -543,6 +560,52 @@ class Ledger:
             return []
         files = [d / f"{_check_id(run_id)}.jsonl"] if run_id is not None else sorted(d.glob("*.jsonl"))
         return [json.loads(line) for f in files if f.is_file() for line in f.read_text().splitlines() if line.strip()]
+
+    # ----- tool requests -----
+
+    def write_tool_request(self, request: dict, limit: int) -> dict:
+        """Record what an agent asked for, under the next id. The file is never rewritten. A run
+        that has recorded `limit` of them already is refused with TooManyRequests; the count is
+        made here, with the lock held, so that calls sent together cannot pass it."""
+        run_id = _check_id(request["run"])
+        with self._writing(f"tool request in {run_id}"):
+            base = self.path / "tool_requests"
+            base.mkdir(exist_ok=True)
+            files = list(base.glob("req-*.json"))
+            if sum(json.loads(f.read_text()).get("run") == run_id for f in files) >= limit:
+                raise TooManyRequests(f"at most {limit} requests are recorded for one run")
+            number = 1 + max(map(_request_number, files), default=0)
+            request = dict(request, request_id=f"req-{number:04d}", time=now_utc())
+            (base / f"{request['request_id']}.json").write_text(_dump(request))
+        return request
+
+    def mark_tool_requests(self, request_ids: list[str], status: str, note: str) -> None:
+        """Add the owner's answer to one or several requests, beside them: all of them or, when
+        one is unknown, none."""
+        if status not in REQUEST_MARKS:
+            raise LedgerError(f"a request is marked as one of: {', '.join(REQUEST_MARKS)}")
+        base = self.path / "tool_requests"
+        with self._writing(f"tool request {', '.join(map(_check_id, request_ids))}: {status}"):
+            unknown = [r for r in request_ids if not (base / f"{r}.json").is_file()]
+            if unknown:
+                raise LedgerError(f"no such tool request: {', '.join(unknown)}")
+            time = now_utc()
+            with open(base / "marks.jsonl", "a") as fh:
+                for request_id in request_ids:
+                    fh.write(json.dumps({"request_id": request_id, "status": status, "note": note, "time": time},
+                                        sort_keys=True) + "\n")
+
+    def tool_requests(self) -> list[dict]:
+        """Every request, oldest first, with the owner's `marks` on it (oldest first) and its
+        `status`: the last mark's, or open. For the owner's command: no agent tool returns them."""
+        base = self.path / "tool_requests"
+        found = [json.loads(f.read_text()) for f in sorted(base.glob("req-*.json"), key=_request_number)]
+        log = base / "marks.jsonl"
+        marks = [json.loads(line) for line in log.read_text().splitlines() if line.strip()] if log.is_file() else []
+        for request in found:
+            request["marks"] = [m for m in marks if m["request_id"] == request["request_id"]]
+            request["status"] = request["marks"][-1]["status"] if request["marks"] else OPEN_REQUEST
+        return found
 
     def declines(self) -> list[dict]:
         d = self.path / "declines"
