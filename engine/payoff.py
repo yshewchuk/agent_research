@@ -22,7 +22,9 @@ high_low               mean, median, spread and tails of the outcome on each sid
                        range (null) and its claim cannot be confirmed
 delay                  the same outcome entered 0, 1, 2 and 5 bars later, on the bars that have all
 path                   the worst drop and the best gain from the entry price within the window,
-                       and what trailing volatility known at the bar implies for each
+                       and what trailing volatility known at the bar implies for each. That is one
+                       trailing average under every definition of the outcomes: a plain gauge of
+                       how far prices swing, and no yardstick a signal has to beat
 smallest_effect        an effect that a test of this many separate windows would confirm about four times in
                        five, or more often where neighbouring values of the signal are unrelated
 """
@@ -34,9 +36,11 @@ import numpy as np
 import pandas as pd
 
 from .measure import independent_windows, quintile, spearman
-from .outcomes import RETURN_KINDS, OutcomeSpec, baseline_values, outcome_values, time_units, trailing_volatility
+from .outcomes import (FIRST_DEFINITION, RETURN_KINDS, OutcomeSpec, _at, baseline_values, outcome_values, return_window,
+                       time_units, trailing_volatility)
 
 ADDED = ("claim", "high_low", "delay", "path", "smallest_effect")      # what this module adds to the measurements
+SHORTENED = (*ADDED, "size_and_cost")      # shown to four significant figures (the last from engine/sizes.py)
 TAIL = 0.05                      # the share of bars in each tail, and of days left out as the best
 DELAYS = (0, 1, 2, 5)            # bars
 MIN_BLOCK = 10
@@ -135,7 +139,11 @@ def extremes(market, spec: OutcomeSpec) -> tuple[np.ndarray, np.ndarray]:
     n = len(market)
     t = np.arange(n)
     outcome = outcome_values(market, spec)
-    if market.clock is not None and spec.window == "overnight":
+    first = t + 1                                    # the bar entered at its open, and the last one held
+    if market.clock is not None and spec.definition != FIRST_DEFINITION:
+        first, leave = return_window(market, spec)
+        last = leave - 1                            # left at the open of the next one, which the outcome holds
+    elif market.clock is not None and spec.window == "overnight":
         last = t                                    # nothing trades between the entry and the exit
     elif market.clock is not None and spec.window == "to_close":
         last = t + market.clock["to_close"]
@@ -145,14 +153,12 @@ def extremes(market, spec: OutcomeSpec) -> tuple[np.ndarray, np.ndarray]:
     pair = spec.kind == "forward_relative_return"
 
     def ahead(symbol, field, j):
-        out = np.full(n, np.nan)
-        out[: n - j] = market.column(symbol, field)[j:]
-        return out
+        return _at(market.column(symbol, field), first + j)
 
-    entry = [ahead(s, "open", 1) for s in ([spec.symbol, spec.symbol_b] if pair else [spec.symbol])]
+    entry = [ahead(s, "open", 0) for s in ([spec.symbol, spec.symbol_b] if pair else [spec.symbol])]
     with np.errstate(divide="ignore", invalid="ignore"):
-        for j in range(1, min(int((last - t).max()), n - 1) + 1):
-            held = t + j <= last
+        for j in range(min(int((last - first).max()), n - 1) + 1):
+            held = first + j <= last
             if pair:
                 low = high = ahead(spec.symbol, "close", j) / entry[0] - ahead(spec.symbol_b, "close", j) / entry[1]
             else:
@@ -163,13 +169,13 @@ def extremes(market, spec: OutcomeSpec) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _known_volatility(market, symbol: str, spec: OutcomeSpec) -> np.ndarray:
-    """What the baseline of forward_volatility over the same window says at each bar, except that
-    a missing close is carried forward here, so that a fund with gaps still has a value: this is
-    a yardstick for the path and not an outcome."""
+    """What one trailing average of volatility says at each bar (the baseline of forward_volatility
+    under the first definition), except that a missing close is carried forward here, so that a fund
+    with gaps still has a value: this is a gauge for the path and not an outcome."""
     close = pd.Series(market.column(symbol, "close")).ffill().to_numpy()
     if market.clock is None:
         return trailing_volatility(close)
-    volatility = OutcomeSpec("forward_volatility", symbol, spec.horizon, None, spec.window)
+    volatility = OutcomeSpec("forward_volatility", symbol, spec.horizon, None, spec.window, definition=FIRST_DEFINITION)
     return baseline_values(market, volatility, close)
 
 
@@ -251,8 +257,8 @@ def _short(value):
 
 
 def displayed(measurements):
-    """The measurements as an agent reads them: the fields added here to four significant
+    """The measurements as an agent reads them: the fields in SHORTENED to four significant
     figures. The record keeps full precision, and the standard set is shown as it is."""
     if not isinstance(measurements, dict):
         return measurements
-    return {k: _short(v) if k in ADDED else v for k, v in measurements.items()}
+    return {k: _short(v) if k in SHORTENED else v for k, v in measurements.items()}

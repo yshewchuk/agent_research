@@ -23,13 +23,13 @@ from numbers import Real
 import numpy as np
 import pandas as pd
 
+from engine.sandbox.fills import DEFAULT_PLACEMENT_BARS, fill_bar
 from engine.sandbox.market import MarketData, build_market, day_keys, market_from_columns
 from .decisions import Decision, DecisionSource, Holdings
 from .schedule import Schedule, parse_schedule
 
 DEFAULT_OPEN_SPREAD_BARS = 6
 DEFAULT_OPEN_SPREAD_MULTIPLIER = 2.0
-DEFAULT_PLACEMENT_BARS = 1
 _MINUTES_PER_DAY = 1440
 _BAR_MINUTES = 5
 
@@ -689,7 +689,7 @@ def _simulate_intraday(inputs: Inputs, source: DecisionSource, *, starting_cash:
             targets = _targets(bar, source.decide(bar, holdings), inputs, shares)
             if targets is not None:
                 session_last = bar + int(to_close[bar])
-                raw_fill = bar + 1 + placement_bars
+                fills_at = fill_bar(bar, session_last, placement_bars)
                 for j, fund in enumerate(funds):
                     if fund in in_flight:
                         continue
@@ -705,20 +705,14 @@ def _simulate_intraday(inputs: Inputs, source: DecisionSource, *, starting_cash:
                     qty = target - held
                     if qty == 0:
                         continue
-                    if raw_fill <= session_last:
-                        if raw_fill < stop:
-                            pending.setdefault(raw_fill, {})[fund] = (qty, bar)
-                            in_flight[fund] = raw_fill
-                    elif schedule.flat:
+                    if schedule.flat and fills_at > session_last:        # it would wait for the next session
                         if session_last < stop:
                             close_time = pd.Timestamp(int(keys[session_last]), unit="m")
                             unfilled.append(Unfilled(session_last, fund, qty, "session_close",
                                                      time=close_time, decision_bar=bar))
-                    else:
-                        next_open_bar = session_last + 1
-                        if next_open_bar < stop:
-                            pending.setdefault(next_open_bar, {})[fund] = (qty, bar)
-                            in_flight[fund] = next_open_bar
+                    elif fills_at < stop:
+                        pending.setdefault(fills_at, {})[fund] = (qty, bar)
+                        in_flight[fund] = fills_at
 
         if close_bars[i] and any(cur_shares):
             sess_ts = pd.Timestamp(int(clock_session[bar]), unit="D")

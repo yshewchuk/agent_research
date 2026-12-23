@@ -6,7 +6,7 @@ import json
 import numpy as np
 
 from ..confirmation import holds_back
-from ..outcomes import outcome_menu
+from ..outcomes import fills_note, outcome_menu
 from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
 from ..runs import RunContext
 from ..sandbox.market import FIELD_NOTES, FIELDS
@@ -169,7 +169,7 @@ def _developer_universe(ctx: RunContext) -> dict:
                       "signal(signal_id)": "a registered signal named in SIGNALS, as a Series up to now; for one "
                                            "that ranks a group, one fund's values, such as "
                                            "state.signal(\"sig-0001:AAA\"), with \"sig-0001\" in SIGNALS"},
-            "explore_and_chart": "explore(data) -> a small table; chart(data) -> named Series. Both may read "
+            "explore_and_chart": "explore(data) -> a small table, or a dict of named tables; chart(data) -> named Series. Both may read "
                                  "registered signals with data.signal(\"sig-0001\") and series with "
                                  "data.ref(name). decide() reads no series itself: a strategy reaches one through "
                                  "a signal that reads it",
@@ -245,7 +245,8 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
         "series": series_section(ctx),
         "outcome_menu": outcome_menu(ctx.settings["max_horizon"]),
         "interface": {
-            "functions": {"explore": "explore(data) -> a small table (DataFrame, Series or dict)",
+            "functions": {"explore": "explore(data) -> a small table (DataFrame, Series or dict), or a dict of "
+                                     "named tables",
                           "chart": "chart(data) -> named Series: a dict of name to Series, or a DataFrame",
                           "signal": "signal(data) -> a Series with one value per bar, indexed by data.days; or a "
                                     "pair (Series, dict of named numbers), the dict being the free-form result. For "
@@ -308,9 +309,10 @@ def _intraday_universe(ctx: RunContext) -> dict:
                    "signal_test": ("each signal you register is measured once on the five-minute bars from "
                                    f"{(blocks.get('signal_test') or ['?', '?'])[0]} to "
                                    f"{(blocks.get('signal_test') or ['?', '?'])[1]}; you are not shown the result")},
-        "outcome_menu": outcome_menu(interval="5m"),
+        "outcome_menu": outcome_menu(interval="5m", placement_bars=ctx.placement_bars),
         "interface": {
-            "functions": {"explore": "explore(data) -> a small table (DataFrame, Series or dict)",
+            "functions": {"explore": "explore(data) -> a small table (DataFrame, Series or dict), or a dict of "
+                                     "named tables",
                           "chart": "chart(data) -> named Series: a dict of name to Series, or a DataFrame",
                           "signal": "signal(data) -> a Series with one value per bar, indexed by data.days; or a "
                                     "pair (Series, dict of named numbers). Return NaN at bars you make no forecast "
@@ -370,6 +372,8 @@ def _intraday_developer(ctx, bars, data):
         '"close-N" (0..77), "close" or "HH:MM" New York time. Absent times are skipped and collisions '
         'give one call. Optional FLAT = True requires zero holdings at each close. Default False.')
     interface["measured_from"] = interface["measured_from"].replace("first day on which", "first bar by which")
+    interface["signal_outcomes"] = ("on a signal's card, " + fills_note(ctx.placement_bars) + ". A card measured another way "
+                                    "says so under measured_under")
     view["research"] = {**settings, "max_strategies_per_signal": ctx.settings["max_strategies_per_signal"],
                         "signals_a_strategy_may_read": "only confirmed five-minute signals from search_ledger",
                         "walk_forward": "Expanding training includes the gap in its length but excludes it from "

@@ -47,7 +47,7 @@ def menu(interval):
             continue                                   # measured day by day across funds; `study` says so
         pair = {"symbol_b": "BBB"} if name == "forward_relative_return" else {}
         for window in kind.get("windows", [None]):
-            for h in ((1, 2, 5, 20) if interval == "1d" else (1, 3, 77, 78)) if window in (None, "bars") else (None,):
+            for h in ((1, 2, 5, 20) if interval == "1d" else (2, 3, 77, 78)) if window in (None, "bars") else (None,):
                 yield {"kind": name, "symbol": "AAA", **pair, **({"window": window} if window else {}),
                        **({"horizon": h} if h else {})}
 

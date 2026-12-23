@@ -29,12 +29,26 @@ r[u] = ln(c[u] / c[u-1]):
 Baselines (what a signal is compared with), all known at the close of bar t:
 
     return kinds   trailing return over h bars: c[t] / c[t-h] - 1  (A minus B for the relative kind)
-    volatility     trailing realised volatility: sqrt(252) * sample standard deviation of r[t-19] .. r[t]
-                   (for forward_downside_volatility too: volatility, not its falling half)
-    volume         trailing mean volume: mean(v[t-19] .. v[t])
+    volatility     a forecast from recent moves: several averages, short to long, mixed with weights
+                   that rest on earlier bars alone (engine/yardstick.py). For
+                   forward_downside_volatility too: moves both ways, not the falls only
+    volume         the same from recent volume
 
 Volume and volatility persist, so their baselines are strong predictors. That is the point of
 them: the partial rank correlation shows what a signal adds once the baseline is removed.
+
+Definitions. What is measured has changed once, and a card keeps what it was measured with. A trial
+and a card store it as `measured_by`; one without it was measured under definition 1:
+
+    1   five-minute returns ran from the open right after the signal's bar to a close or an open,
+        whether or not an order could have filled there; the baselines of volatility and volume were
+        one trailing average (daily: 20 bars) or the mean of the last 20 sessions (five-minute)
+    2   five-minute returns run between two fills of the simulator (engine/sandbox/fills.py), with
+        the `placement_bars` stored beside it; volatility and volume are compared with the forecast
+        above. Daily returns and every volatility and volume outcome are as they were
+
+The outcome's key says nothing about the definition: two cards that predict the same thing are
+compared as such whichever they were measured under.
 
 A return outcome also carries the finder's claim, declared before the test: "order" (higher values
 come before higher outcomes: the rank correlation, the default) or "payoff" (the mean outcome where
@@ -52,12 +66,15 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
+from . import yardstick
+from .sandbox import fills
 from .sandbox.market import MarketData
 
 OUTCOME_KINDS = ("forward_return", "forward_relative_return", "forward_volatility", "forward_downside_volatility",
                  "forward_volume")
 RETURN_KINDS = ("forward_return", "forward_relative_return")
 CLAIMS = ("order", "payoff")
+FIRST_DEFINITION, DEFINITION = 1, 2        # what is measured (see the module text): the oldest, and today's
 CLAIM_NOTES = {
     "order": "higher signal values come before higher outcomes (or before lower ones): the rank correlation. This is "
              "the default",
@@ -93,13 +110,18 @@ GROUP_NOTE = (f"each day, how the order of the signal's values across the {MIN_G
               "the order only")
 GROUP_BASELINE = (f"trailing return over the horizon, and trailing {GROUP_VOLATILITY_BARS}-bar realised volatility, each "
                   "ranked across the group")
+RECENT_PAST = ("a forecast from {what} so far: averages over several lengths, short to long, mixed with weights worked "
+               "out only from earlier bars. A formula that only says that things go on as they have been adds nothing to it")
 BASELINE_NAMES = {
     "forward_return": "trailing return over the horizon",
     "forward_relative_return": "trailing relative return over the horizon",
-    "forward_volatility": "trailing 20-bar realised volatility",
-    "forward_downside_volatility": "trailing 20-bar realised volatility",
-    "forward_volume": "trailing mean volume over the last 20 bars",
+    "forward_volatility": RECENT_PAST.format(what="the fund's volatility"),
+    "forward_downside_volatility": RECENT_PAST.format(what="the fund's volatility (moves both ways)"),
+    "forward_volume": RECENT_PAST.format(what="the fund's volume"),
 }
+FIRST_BASELINE_NAMES = {**BASELINE_NAMES, "forward_volatility": "trailing 20-bar realised volatility",
+                        "forward_downside_volatility": "trailing 20-bar realised volatility",
+                        "forward_volume": "trailing mean volume over the last 20 bars"}
 
 
 # ---------- five-minute bars ----------
@@ -109,16 +131,18 @@ INTRADAY_MAX_HORIZON = 78          # bars: one full regular session
 SAME_SLOT_SESSIONS = 20            # the baseline: the same outcome at the same time of day, this many sessions back
 SAME_SLOT_MINIMUM = 10             # ... of which at least this many must have one
 WINDOW_NOTES = {
-    "bars": "over the next `horizon` bars, entering at the next bar's open; the window runs on across the close "
-            "into the next session (and over a weekend) when it reaches it",
-    "to_close": "from the next bar's open to this session's last regular close; none at the session's last bar",
-    "overnight": "from this session's last regular close to the next session's first regular open",
+    "bars": "the next `horizon` bars; the window runs on across the close into the next session (and over a weekend) "
+            "when it reaches it",
+    "to_close": "what is left of this session",
+    "overnight": "from the end of this session to the next session's first regular open",
 }
 INTRADAY_NOTES = {
-    ("forward_return", "bars"): "return of `symbol` from the next bar's open to the open `horizon` bars after it",
-    ("forward_return", "to_close"): "return of `symbol` from the next bar's open to the last close of this session",
-    ("forward_return", "overnight"): "return of `symbol` from this session's last close to the next session's "
-                                     "first open (a dividend going ex that morning is in it)",
+    ("forward_return", "bars"): "return of `symbol` from the first open at which an order decided at this bar fills to "
+                                "the open `horizon` bars after it",
+    ("forward_return", "to_close"): "return of `symbol` from the first open at which an order decided at this bar fills "
+                                    "to the last open at which an order can fill in this session",
+    ("forward_return", "overnight"): "return of `symbol` from the last open at which an order can fill in this session "
+                                     "to the next session's first open (a dividend going ex that morning is in it)",
     ("forward_volatility", "bars"): "square root of the sum of squared bar-to-bar log returns of the closes over "
                                     "the next `horizon` bars (not annualised)",
     ("forward_volatility", "to_close"): "the same over the bars left in this session",
@@ -136,6 +160,35 @@ INTRADAY_NOTES = {
 INTRADAY_BASELINE = ("the same outcome at the same time of day (bars since the open), averaged over the previous "
                      f"{SAME_SLOT_SESSIONS} sessions where it was known by this bar")
 INTRADAY_DOWNSIDE_BASELINE = INTRADAY_BASELINE.replace("the same outcome", "forward_volatility over the same window", 1)
+INTRADAY_RECENT_PAST = ("a forecast from {what} so far: what is usual at this time of day, how the latest bars and today "
+                        "as a whole have run against what is usual for them, and the last sessions at this time of day, "
+                        "mixed with weights worked out only from earlier bars. A formula that only says that things go "
+                        "on as they have been adds nothing to it")
+INTRADAY_BASELINE_NAMES = {
+    "forward_return": INTRADAY_BASELINE,
+    "forward_relative_return": INTRADAY_BASELINE,
+    "forward_volatility": INTRADAY_RECENT_PAST.format(what="the fund's volatility"),
+    "forward_downside_volatility": INTRADAY_RECENT_PAST.format(what="the fund's volatility (moves both ways)"),
+    "forward_volume": INTRADAY_RECENT_PAST.format(what="the fund's volume"),
+}
+
+
+def fills_note(placement_bars: int) -> str:
+    """How a return's entry and exit are found, for the menu, in plain words."""
+    d = placement_bars
+    placing = "at once" if d == 0 else f"over the next {'bar' if d == 1 else f'{d} bars'}"
+    return ("a return runs between two prices an order placed by hand can get. An order is decided when a bar has ended, "
+            f"is placed {placing}, and fills at the open that follows: one decided at 10:00 fills at "
+            f"{10 + 5 * d // 60}:{5 * d % 60:02d}. One still being placed at the close fills at the next session's first "
+            "open. The last open of a session is that of its last bar, and an exit is decided only once the entry has filled")
+
+
+def no_entry_note(placement_bars: int) -> str:
+    """The bars from which a return's window cannot be entered, for the menu."""
+    late, latest = placement_bars + 1 + fills.shortest_hold(placement_bars), placement_bars + 1
+    return (f"a bar from which the window can no longer be entered has no return: with to_close the last {late} bars of a "
+            f"session, with overnight the last {'one' if latest == 1 else latest}. A signal known only then has nothing to "
+            "be tested on over that window")
 
 
 @dataclass(frozen=True)
@@ -146,6 +199,8 @@ class OutcomeSpec:
     symbol_b: str | None = None
     window: str | None = None          # five-minute bars only: one of WINDOWS
     claim: str = "order"               # one of CLAIMS; "payoff" for RETURN_KINDS only
+    definition: int = DEFINITION       # what is measured (see the module text); not part of what is predicted
+    placement_bars: int = fills.DEFAULT_PLACEMENT_BARS      # five-minute returns: how long an order takes to place
 
     def key(self) -> str:
         """Identifies the outcome: two signals target the same thing exactly when their keys
@@ -182,6 +237,42 @@ def target_of(key: str | None) -> str | None:
     if isinstance(parts, list) and parts and isinstance(parts[-1], dict):
         return json.dumps(parts[:-1], ensure_ascii=False, separators=(",", ":"))
     return key
+
+
+def measured_by(spec: "OutcomeSpec | GroupSpec", interval: str = "1d") -> dict:
+    """What a trial and a card store beside the outcome, so that it can be measured again exactly so."""
+    if isinstance(spec, GroupSpec):
+        return {"definition": DEFINITION}
+    placement = {"placement_bars": spec.placement_bars} if interval == "5m" else {}
+    return {"definition": spec.definition, **placement}
+
+
+def stored_outcome(record: dict, symbols: list[str], max_horizon: int, interval: str = "1d") -> "OutcomeSpec | GroupSpec":
+    """The outcome of a stored trial or card, under the definition it was measured with. One stored
+    before definitions were numbered was measured with the first."""
+    by = record.get("measured_by") or {"definition": FIRST_DEFINITION}
+    if by.get("definition") not in (FIRST_DEFINITION, DEFINITION):
+        raise ValueError("it was measured under a definition this version of the engine does not know")
+    return parse_outcome(record.get("outcome"), symbols, max_horizon, interval, definition=by["definition"],
+                         placement_bars=by.get("placement_bars", fills.DEFAULT_PLACEMENT_BARS))
+
+
+def definition_note(card: dict, interval: str, placement_bars: int) -> str | None:
+    """What a reader of a card that was measured another way than this run measures should know, or None."""
+    kind = (card.get("outcome") or {}).get("kind")
+    by = card.get("measured_by") or {}
+    if by.get("definition", FIRST_DEFINITION) != FIRST_DEFINITION:
+        own = by.get("placement_bars", placement_bars)
+        if kind in RETURN_KINDS and interval == "5m" and own != placement_bars:
+            return f"another placement delay: orders took {own} bar(s) to place, and take {placement_bars} in this run"
+        return None
+    if kind in RETURN_KINDS and interval == "5m":
+        return ("an earlier definition: the return was measured from the open right after the signal's bar, before an "
+                "order placed by hand can fill, so part of it was over by then")
+    if kind in OUTCOME_KINDS and kind not in RETURN_KINDS:
+        return ("an earlier definition: the baseline was one plain average of the recent past, which is easier to add "
+                "to than the forecast used now")
+    return None
 
 
 def _claim(doc: dict, problems: list[str]) -> str:
@@ -247,14 +338,17 @@ def _parse_group(doc: dict, symbols: list[str], max_horizon: int, interval: str)
     return GroupSpec(tuple(sorted(funds)), horizon)
 
 
-def parse_outcome(doc, symbols: list[str], max_horizon: int = DEFAULT_MAX_HORIZON, interval: str = "1d") -> OutcomeSpec | GroupSpec:
+def parse_outcome(doc, symbols: list[str], max_horizon: int = DEFAULT_MAX_HORIZON, interval: str = "1d", *,
+                  definition: int = DEFINITION,
+                  placement_bars: int = fills.DEFAULT_PLACEMENT_BARS) -> OutcomeSpec | GroupSpec:
     """Validate an outcome choice. Raises ValueError with a message for the caller that names
     everything wrong with it, not only the first thing. On five-minute bars (`interval` "5m")
-    the outcome also names a window, and the horizon is in five-minute bars."""
+    the outcome also names a window, and the horizon is in five-minute bars. A stored outcome is
+    read with `stored_outcome`, which gives the definition it was measured under."""
     if isinstance(doc, dict) and doc.get("kind") == GROUP_KIND:
         return _parse_group(doc, symbols, max_horizon, interval)
     if interval == "5m":
-        return _parse_intraday(doc, symbols)
+        return _parse_intraday(doc, symbols, definition, placement_bars)
     if not isinstance(doc, dict):
         raise ValueError("outcome is required: an object such as "
                          "{\"kind\": \"forward_return\", \"symbol\": \"...\", \"horizon\": 5}")
@@ -280,10 +374,11 @@ def parse_outcome(doc, symbols: list[str], max_horizon: int = DEFAULT_MAX_HORIZO
         problems.append(f"outcome has unknown field(s): {', '.join(unknown[:10])}")
     if problems:
         raise ValueError("; ".join(problems))
-    return OutcomeSpec(kind, symbol, horizon, symbol_b if kind == "forward_relative_return" else None, claim=claim)
+    return OutcomeSpec(kind, symbol, horizon, symbol_b if kind == "forward_relative_return" else None, claim=claim,
+                       definition=definition)
 
 
-def _parse_intraday(doc, symbols: list[str]) -> OutcomeSpec:
+def _parse_intraday(doc, symbols: list[str], definition: int, placement_bars: int) -> OutcomeSpec:
     if not isinstance(doc, dict):
         raise ValueError("outcome is required: an object such as {\"kind\": \"forward_return\", \"symbol\": \"...\", "
                          "\"window\": \"to_close\"} or {..., \"window\": \"bars\", \"horizon\": 6}")
@@ -302,6 +397,9 @@ def _parse_intraday(doc, symbols: list[str]) -> OutcomeSpec:
         if isinstance(horizon, bool) or not isinstance(horizon, int) or not 1 <= horizon <= INTRADAY_MAX_HORIZON:
             problems.append(f"outcome.horizon must be a whole number of five-minute bars from 1 to "
                             f"{INTRADAY_MAX_HORIZON} with the window 'bars'")
+        elif kind in RETURN_KINDS and horizon < _least(definition, placement_bars):
+            problems.append(f"outcome.horizon must be {_least(definition, placement_bars)} or more for a return: the order "
+                            "that leaves can be placed only once the one that enters has filled")
     elif horizon is not None and window in WINDOWS:
         problems.append(f"outcome.horizon is only used with the window 'bars'; the window '{window}' sets its own end")
     symbol = doc.get("symbol")
@@ -320,18 +418,26 @@ def _parse_intraday(doc, symbols: list[str]) -> OutcomeSpec:
     if problems:
         raise ValueError("; ".join(problems))
     return OutcomeSpec(kind, symbol, horizon if window == "bars" else None,
-                       symbol_b if kind == "forward_relative_return" else None, window, claim)
+                       symbol_b if kind == "forward_relative_return" else None, window, claim, definition, placement_bars)
+
+
+def _least(definition: int, placement_bars: int) -> int:
+    """The shortest horizon of a five-minute return."""
+    return 1 if definition == FIRST_DEFINITION else fills.shortest_hold(placement_bars)
 
 
 def baseline_name(spec: OutcomeSpec | GroupSpec) -> str:
     if isinstance(spec, GroupSpec):
         return GROUP_BASELINE
+    if spec.definition != FIRST_DEFINITION:
+        return (BASELINE_NAMES if spec.window is None else INTRADAY_BASELINE_NAMES)[spec.kind]
     if spec.window is not None and spec.kind == "forward_downside_volatility":
         return INTRADAY_DOWNSIDE_BASELINE
-    return INTRADAY_BASELINE if spec.window is not None else BASELINE_NAMES[spec.kind]
+    return INTRADAY_BASELINE if spec.window is not None else FIRST_BASELINE_NAMES[spec.kind]
 
 
-def outcome_menu(max_horizon: int = DEFAULT_MAX_HORIZON, interval: str = "1d") -> dict:
+def outcome_menu(max_horizon: int = DEFAULT_MAX_HORIZON, interval: str = "1d",
+                 placement_bars: int = fills.DEFAULT_PLACEMENT_BARS) -> dict:
     if interval == "5m":
         kinds = []
         for k in OUTCOME_KINDS:
@@ -339,17 +445,20 @@ def outcome_menu(max_horizon: int = DEFAULT_MAX_HORIZON, interval: str = "1d") -
             windows = {w: INTRADAY_NOTES[(base, w)] for w in WINDOWS if (base, w) in INTRADAY_NOTES}
             if k == "forward_relative_return":
                 windows = {w: f"{t}, minus the same for `symbol_b`" for w, t in windows.items()}
-            kinds.append({"kind": k, "windows": windows,
-                          "baseline": INTRADAY_DOWNSIDE_BASELINE if k == "forward_downside_volatility"
-                          else INTRADAY_BASELINE})
+            kinds.append({"kind": k, "windows": windows, "baseline": INTRADAY_BASELINE_NAMES[k]})
         return {
             "kinds": kinds,
             "windows": WINDOW_NOTES,
             "claims": CLAIM_NOTES,
-            "horizon": {"min": 1, "max": INTRADAY_MAX_HORIZON, "unit": "five-minute bars", "only_with_window": "bars"},
-            "timing": "a signal value for a bar is computed once that bar has ended; outcomes start at the next bar",
-            "missing": "a return has no outcome when its entry or exit price is missing (a `bars` return reads only "
-                       "the two opens); volatility and volume have none when any bar inside the window is missing; "
+            "horizon": {"min": 1, "min_for_a_return": _least(DEFINITION, placement_bars), "max": INTRADAY_MAX_HORIZON,
+                        "unit": "five-minute bars", "only_with_window": "bars"},
+            "timing": "a signal value for a bar is computed once that bar has ended. Volatility and volume are measured "
+                      "from the next bar on: they say what happens, and nothing has to be bought for that. A return "
+                      "starts where an order can fill",
+            "fills": fills_note(placement_bars),
+            "no_entry": no_entry_note(placement_bars),
+            "missing": "a return has no outcome when its entry or exit price is missing (it reads only the two opens); "
+                       "volatility and volume have none when any bar inside the window is missing; "
                        "a window that runs past the end of the data has none; nothing is filled in",
             "example": {"kind": "forward_return", "symbol": "...", "window": "to_close"},
         }
@@ -470,6 +579,8 @@ def outcome_values(market: MarketData, spec: OutcomeSpec) -> np.ndarray:
 def baseline_values(market: MarketData, spec: OutcomeSpec, close: np.ndarray | None = None) -> np.ndarray:
     """The baseline predictor for an outcome, one value per bar, known at that bar's close.
     `close` (five-minute bars, one fund) stands in for the fund's closes."""
+    if spec.definition != FIRST_DEFINITION and spec.kind not in RETURN_KINDS:
+        return _recent_past(market, spec, close)
     if market.clock is not None:
         if spec.kind == "forward_downside_volatility":
             spec = replace(spec, kind="forward_volatility")
@@ -488,21 +599,55 @@ def baseline_values(market: MarketData, spec: OutcomeSpec, close: np.ndarray | N
     raise ValueError(f"unknown outcome kind {spec.kind!r}")
 
 
+def _recent_past(market: MarketData, spec: OutcomeSpec, close: np.ndarray | None = None) -> np.ndarray:
+    """The yardstick of volatility and volume (engine/yardstick.py). For downside volatility it is
+    made of moves both ways, which say more about the falls to come than past falls do, with the
+    weights that forecast the falls best. A normal market's falls are 1/sqrt(2) of its volatility."""
+    down = spec.kind == "forward_downside_volatility"
+    whole = replace(spec, kind="forward_volatility") if down else spec
+    if spec.kind == "forward_volume":
+        size = market.column(spec.symbol, "volume")
+    else:
+        size = _log_returns(market.column(spec.symbol, "close") if close is None else close)
+    if market.clock is None:
+        ends = np.arange(len(market)) + spec.horizon
+        target = outcome_values(market, spec)
+        if spec.kind == "forward_volume":
+            return yardstick.daily_volume(size, target, ends)
+        return (yardstick.daily_volatility(size, target * np.sqrt(2.0), ends) / np.sqrt(2.0) if down
+                else yardstick.daily_volatility(size, target, ends))
+    since_open = market.clock["since_open"]
+    level, ends = intraday_values(market, whole, close)
+    last_sessions = same_slot_baseline(level, ends, since_open)
+    if not down:
+        return yardstick.five_minute(np.abs(size), level, level, ends, since_open, last_sessions)
+    target = intraday_values(market, spec, close)[0] * np.sqrt(2.0)
+    return yardstick.five_minute(np.abs(size), target, level, ends, since_open, last_sessions) / np.sqrt(2.0)
+
+
 # ---------- five-minute bars ----------
 #
 # Bar t has ended when its signal value is computed. With o, c, v the adjusted open, close and
 # volume of each scheduled bar (NaN where the fund did not trade), L the last bar of t's session
 # and r[u] = ln(c[u] / c[u-1]) (NaN unless both closes exist):
 #
-#   window "bars", horizon h      return      o[t+1+h] / o[t+1] - 1
-#                                 volatility  sqrt(r[t+1]^2 + ... + r[t+h]^2)
+#   returns                       o[leave] / o[enter] - 1, both fills of an order (engine/sandbox/fills.py).
+#                                 With the default of one bar to place it, away from the close:
+#                                   bars      o[t+2+h] / o[t+2] - 1
+#                                   to_close  o[L] / o[t+2] - 1         none at a session's last 4 bars
+#                                   overnight o[L+1] / o[L] - 1         none at a session's last 2 bars
+#   window "bars", horizon h      volatility  sqrt(r[t+1]^2 + ... + r[t+h]^2)
 #                                 volume      mean(v[t+1] .. v[t+h])
-#   window "to_close" (t < L)     return      c[L] / o[t+1] - 1
-#                                 volatility  sqrt(r[t+1]^2 + ... + r[L]^2)
+#   window "to_close" (t < L)     volatility  sqrt(r[t+1]^2 + ... + r[L]^2)
 #                                 volume      mean(v[t+1] .. v[L])
-#   window "overnight"            return      o[L+1] / c[L] - 1     (L+1: the next session's first bar)
-#                                 volatility  |ln(o[L+1] / c[L])|
+#   window "overnight"            volatility  |ln(o[L+1] / c[L])|    (L+1: the next session's first bar)
 #   forward_downside_volatility   the volatility of each window with min(r, 0) in place of r
+#
+# Volatility and volume start right after bar t. They are forecasts of what happens, read by a
+# strategy that sizes or stands aside, and have no price to be entered at.
+#
+# Definition 1 measured returns from o[t+1]: to o[t+1+h], to c[L] (t < L), or overnight from c[L] to
+# o[L+1]. Cards measured under it are measured again the same way.
 #
 # Positions count scheduled bars, so "h bars later" means the same for every fund and a window
 # that reaches the close carries on at the next session's first bar, over a weekend if need be.
@@ -533,14 +678,22 @@ def _at(x: np.ndarray, idx: np.ndarray) -> np.ndarray:
     return out
 
 
-def _intraday_one(market: MarketData, symbol: str, kind: str, window: str, h: int | None,
-                  close: np.ndarray | None = None) -> np.ndarray:
-    n = len(market)
+def return_window(market: MarketData, spec: OutcomeSpec) -> tuple[np.ndarray, np.ndarray]:
+    """The bars at whose opens a five-minute return is entered and left; -1 where it cannot be."""
+    return fills.window(spec.window, market.clock["to_close"], spec.horizon, spec.placement_bars)
+
+
+def _intraday_one(market: MarketData, spec: OutcomeSpec, symbol: str, close: np.ndarray | None = None) -> np.ndarray:
+    n, kind, window, h = len(market), spec.kind, spec.window, spec.horizon
     t = np.arange(n)
     last = t + market.clock["to_close"]                 # the last bar of each bar's session
+    if kind in RETURN_KINDS and spec.definition != FIRST_DEFINITION:
+        enter, leave = return_window(market, spec)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return _at(market.column(symbol, "open"), leave) / _at(market.column(symbol, "open"), enter) - 1.0
     o, c = market.column(symbol, "open"), market.column(symbol, "close") if close is None else close
     with np.errstate(divide="ignore", invalid="ignore"):
-        if kind in ("forward_return", "forward_relative_return"):
+        if kind in RETURN_KINDS:
             if window == "bars":
                 return _at(o, t + 1 + h) / _at(o, t + 1) - 1.0
             if window == "to_close":
@@ -569,8 +722,11 @@ def outcome_ends(market: MarketData, spec: OutcomeSpec) -> np.ndarray:
     before the outcome is known."""
     t = np.arange(len(market))
     last = t + market.clock["to_close"]
+    if spec.kind in RETURN_KINDS and spec.definition != FIRST_DEFINITION:
+        leave = return_window(market, spec)[1]
+        return np.where(leave < 0, t, leave)             # where there is no outcome, nothing has to end
     if spec.window == "bars":
-        return t + 1 + spec.horizon if spec.kind in ("forward_return", "forward_relative_return") else t + spec.horizon
+        return t + 1 + spec.horizon if spec.kind in RETURN_KINDS else t + spec.horizon
     if spec.window == "to_close":
         return last
     return last + 1
@@ -580,9 +736,9 @@ def intraday_values(market: MarketData, spec: OutcomeSpec,
                     close: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
     """A five-minute outcome per bar (NaN where there is none), and the position of the last bar
     each one reads."""
-    values = _intraday_one(market, spec.symbol, spec.kind, spec.window, spec.horizon, close)
+    values = _intraday_one(market, spec, spec.symbol, close)
     if spec.kind == "forward_relative_return":
-        values = values - _intraday_one(market, spec.symbol_b, spec.kind, spec.window, spec.horizon)
+        values = values - _intraday_one(market, spec, spec.symbol_b)
     return values, outcome_ends(market, spec)
 
 

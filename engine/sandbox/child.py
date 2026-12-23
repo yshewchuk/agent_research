@@ -70,6 +70,7 @@ def _table(input_dir: str, name: str) -> dict:
 
 
 def _load_market(input_dir: str, job: dict):
+    from .fills import DEFAULT_PLACEMENT_BARS
     from .market import market_from_columns
 
     ids = list(job.get("signals") or [])
@@ -82,7 +83,7 @@ def _load_market(input_dir: str, job: dict):
     series = _table(input_dir, "series") if names else None
     return market_from_columns(list(job["symbols"]), bool(job["calendar"]), job["store_kind"],
                                _table(input_dir, "bars"), _table(input_dir, "splits"), _table(input_dir, "dividends"),
-                               signals, clock, series, names)
+                               signals, clock, series, names, job.get("placement_bars", DEFAULT_PLACEMENT_BARS))
 
 
 def _load_book(input_dir: str, job: dict):
@@ -215,61 +216,10 @@ def _result_signal(out, data, job) -> dict:
     return {"arrays": {"signal": "signal.npy"}, "extras": clean}
 
 
-def _cell(v, limit: int):
-    import datetime
-
-    import numpy as np
-    import pandas as pd
-
-    if v is None or v is pd.NaT or v is pd.NA:
-        return None
-    if isinstance(v, (bool, np.bool_)):
-        return bool(v)
-    if isinstance(v, (int, np.integer)):
-        return int(v) if abs(int(v)) < 2 ** 53 else float(v)
-    if isinstance(v, (float, np.floating)):
-        return _number(v)
-    if isinstance(v, (pd.Timestamp, np.datetime64, datetime.date)):
-        t = pd.Timestamp(v)
-        return None if t is pd.NaT else _text(t.date() if t == t.normalize() else t, limit)
-    return _text(v, limit)
-
-
 def _result_table(out, data, job) -> dict:
-    import numpy as np
-    import pandas as pd
+    from .tables import readable
 
-    limit, max_cells = int(job["max_text"]), int(job["max_cells"])
-    if isinstance(out, pd.Series):
-        out = out.to_frame(name=out.name if out.name is not None else "value")
-    elif isinstance(out, dict) and out and not any(isinstance(v, (dict, list, tuple, pd.Series, np.ndarray))
-                                                   for v in out.values()):
-        out = pd.DataFrame({"value": pd.Series(out, dtype=object)})
-    elif isinstance(out, (int, float, str, bool, np.generic)):
-        out = pd.DataFrame({"value": [out]})
-    elif not isinstance(out, pd.DataFrame):
-        try:
-            out = pd.DataFrame(out)
-        except Exception:
-            raise TypeError("explore(data) must return a small table: a DataFrame, a Series or a dict") from None
-    rows, cols = out.shape
-    if rows * cols > max_cells:
-        raise ValueError(f"the table has {rows} rows x {cols} columns = {rows * cols} cells; at most {max_cells} are returned")
-    if job.get("interval") == "5m":
-        ends = data.days
-        # A summary can have as many funds as there are bars. Look for the bar ends
-        # themselves, including after a transpose, a sort or reset_index().
-        def covers_bars(labels):
-            return len(labels) >= len(ends) and ends.isin(labels).all()
-
-        timestamps = (col for _, col in out.items() if pd.api.types.is_datetime64_any_dtype(col))
-        if covers_bars(out.index) or covers_bars(out.columns) or any(covers_bars(col) for col in timestamps):
-            raise ValueError("summarise the five-minute bars before returning a table, even on a short history")
-    return {"table": {
-        "columns": [_cell(c, limit) for c in out.columns],
-        "index": [_cell(i, limit) for i in out.index],
-        "rows": [[_cell(v, limit) for v in row] for row in out.itertuples(index=False, name=None)],
-    }}
+    return readable(out, data, job)
 
 
 def _result_chart(out, data, job) -> dict:

@@ -46,9 +46,9 @@ def measured(monkeypatch) -> list:
     """The outcome of every signal measured on the held-back bars."""
     seen, measure = [], signals_module.measure_unseen
 
-    def noted(ctx, code, outcome, values):
-        seen.append(outcome)
-        return measure(ctx, code, outcome, values)
+    def noted(ctx, code, trial, values):
+        seen.append(trial["outcome"])
+        return measure(ctx, code, trial, values)
     monkeypatch.setattr(signals_module, "measure_unseen", noted)
     return seen
 

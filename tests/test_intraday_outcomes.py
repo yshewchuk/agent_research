@@ -27,6 +27,7 @@ from engine.measure import (
     spearman,
 )
 from engine.outcomes import (
+    FIRST_DEFINITION,
     OutcomeSpec,
     baseline_values,
     outcome_values,
@@ -82,7 +83,9 @@ def at(session: int, slot: int) -> int:
 
 
 def spec(kind, window, horizon=None, symbol="AAA", symbol_b=None):
-    return OutcomeSpec(kind, symbol, horizon, symbol_b, window)
+    """An outcome under the first definition, which cards registered then are still measured by.
+    Returns between two fills are in tests/test_reachable_outcomes.py."""
+    return OutcomeSpec(kind, symbol, horizon, symbol_b, window, definition=FIRST_DEFINITION)
 
 
 # ---------- the schedule ----------
@@ -417,7 +420,7 @@ def test_a_search_of_noise_is_confirmed_about_as_often_as_chance():
     confirmed by the rule in engine/confirmation.py. Every fund shares each session's volatility,
     and the bars of a session overlap in their outcomes, so a session's bars are far from
     independent."""
-    ctx = SimpleNamespace(settings={"bootstrap_seed": 20240229, "bootstrap_samples": 1000})
+    ctx = SimpleNamespace(cache={}, costs=None, settings={"bootstrap_seed": 20240229, "bootstrap_samples": 1000})
     confirmed = naive = tried = 0
     for seed in range(MARKETS):
         funds = {"N0": Fund(beta=0.0, idio=0.0008, gap=0.004), "N1": Fund(beta=0.0, idio=0.0008, gap=0.004)}

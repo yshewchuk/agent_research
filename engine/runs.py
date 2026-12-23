@@ -60,6 +60,7 @@ from .ledger import Ledger, now_utc
 from .lookahead import DEFAULT_BANDS, DEFAULT_REGISTRATION_BANDS
 from .outcomes import DEFAULT_MAX_HORIZON
 from .runner import JobData, Runner, RunnerConfig
+from .sandbox.fills import DEFAULT_PLACEMENT_BARS
 from .sandbox.market import MarketData, day_keys
 from .storage import Storage, open_storage
 from .util import parse_date
@@ -380,6 +381,13 @@ def _read_assignment(assignment_file) -> dict | None:
     return {"file": f.name, "sha256": hashlib.sha256(text.encode()).hexdigest(), "text": text}
 
 
+def _finder_settings(inst: Instance) -> dict:
+    """What a finder's run freezes besides the research settings: the trading costs shown beside
+    the size of a move (engine/sizes.py)."""
+    from .simconfig import trading_costs
+    return {"costs": trading_costs(inst)}
+
+
 def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file) -> dict:
     """Physically cut both ends of the visible blocks before opening a run."""
     b = intraday.blocks(inst)
@@ -390,6 +398,9 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
         frozen["simulator"] = simulator_settings(inst)
         frozen["intraday"] = intraday.developer_settings(inst)
         cap = b["signal_test_end"]
+    else:
+        frozen.update(_finder_settings(inst), intraday={k: v for k, v in intraday.developer_settings(inst).items()
+                                                        if k == "placement_bars"})
     assignment = _read_assignment(assignment_file)
     tickers = inst.all_tickers
     chosen = offered_series(inst, storage, "curated", cap.isoformat(),
@@ -446,6 +457,8 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
     if role in ("developer", "evaluator"):
         from .simconfig import simulator_settings
         frozen["simulator"] = simulator_settings(inst)      # the account a developer's strategies are run in
+    else:
+        frozen.update(_finder_settings(inst))
     assignment = _read_assignment(assignment_file)
     ledger = Ledger(inst.ledger_dir)
     if strategy_id is not None and role != "evaluator":
@@ -584,6 +597,19 @@ class RunContext:
         return self.record["measured_with"]["intraday"]
 
     @property
+    def placement_bars(self) -> int:
+        """Five-minute bars: how long an order takes to place (engine/sandbox/fills.py), as this
+        run froze it. A finder's run started before it was frozen has the default."""
+        frozen = (self.record.get("measured_with") or {}).get("intraday") or {}
+        return frozen.get("placement_bars", DEFAULT_PLACEMENT_BARS)
+
+    @property
+    def costs(self) -> dict | None:
+        """The trading costs this run was started with, or None when it has none."""
+        frozen = self.record.get("measured_with") or {}
+        return (frozen.get("simulator") or {}).get("costs") or frozen.get("costs")
+
+    @property
     def simulator(self) -> dict:
         """The account settings a developer's run started with (see engine/simconfig.py)."""
         frozen = (self.record.get("measured_with") or {}).get("simulator")
@@ -609,7 +635,7 @@ class RunContext:
             if self.interval == "5m":
                 self._data = intraday.job_data(self._table("bars_5m"), self._table("splits"),
                                                self._table("dividends"), self.store_kind, parse_cap(self.cap),
-                                               series, self.series_names)
+                                               series, self.series_names, self.placement_bars)
             else:
                 self._data = JobData.from_frames(self._table("bars_daily"), self._table("splits"),
                                                  self._table("dividends"), self.store_kind, series, self.series_names)
@@ -726,7 +752,7 @@ def _intraday_unseen(self: RunContext) -> JobData:
         tables[ds] = table[table["ticker"].isin(self.market.symbols)].reset_index(drop=True)
     through = parse_cap(self.unseen_through)
     data = intraday.job_data(tables["bars_5m"], tables["splits"], tables["dividends"], self.store_kind, through,
-                             _unseen_series(path, self.series_names, False), self.series_names)
+                             _unseen_series(path, self.series_names, False), self.series_names, self.placement_bars)
     longer, n = data.market(), len(self.market)
     if longer.symbols != self.market.symbols or not np.array_equal(longer.keys[:n], self.market.keys):
         raise UnseenUnavailable("the longer history does not consist of this run's own bars followed by later ones")
