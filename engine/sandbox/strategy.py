@@ -37,7 +37,7 @@ import math
 import os
 import struct
 import traceback
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from numbers import Real
 
@@ -45,14 +45,16 @@ import numpy as np
 import pandas as pd
 
 from . import ta
-from .market import FIELDS, MarketData
+from .market import CLOCK_FIELDS, FIELDS, MarketData
 
 SUBMITTED = "<submitted>"
 HEADER = struct.Struct(">I")
 MAX_REQUEST_BYTES = 8 * 1024 * 1024      # a bar of every field and fund, and the account
+MAX_BINARY_BYTES = 512 * 1024 * 1024     # binary batch of bars sent by the trusted parent
 MAX_REPLY_BYTES = 64 * 1024              # what the parent reads of one reply
 MAX_MESSAGE = 300
 MAX_KEY_TEXT = 100
+_GROW_STEP = 32768                       # cap linear growth above this so large runs stay inside RLIMIT_AS
 
 
 @dataclass(frozen=True)
@@ -65,12 +67,13 @@ class Holdings:
 
 @dataclass(frozen=True)
 class State(Holdings):
-    _days: pd.Index
+    _days: pd.Index | Callable[[], pd.Index]
     _signals: dict[str, np.ndarray]
 
     def signal(self, signal_id: str) -> pd.Series:
         """A fresh copy of a registered signal, on the same days as the market view."""
-        return pd.Series(self._signals[signal_id].copy(), index=self._days.copy(deep=True), name=signal_id)
+        index = self._days() if callable(self._days) else self._days.copy(deep=True)
+        return pd.Series(self._signals[signal_id].copy(), index=index, name=signal_id)
 
 
 def namespace() -> dict:
@@ -175,38 +178,60 @@ class Book:
     the last bar received; their capacity says only how many bars have been seen."""
 
     def __init__(self, symbols: list[str], calendar: bool, store_kind: str, keys: np.ndarray,
-                 arrays: dict[str, np.ndarray], signals: dict[str, np.ndarray]):
+                 arrays: dict[str, np.ndarray], signals: dict[str, np.ndarray],
+                 clock: dict[str, np.ndarray] | None = None):
         self.symbols, self.calendar, self.store_kind = list(symbols), bool(calendar), store_kind
         self.n = int(len(keys))
         self.signal_ids = list(signals)
         m = len(self.symbols)
-        cap = max(64, 2 * self.n)
+        cap = max(64, self.n + min(self.n, _GROW_STEP))
         self.keys = np.zeros(cap, dtype=np.int64)
         self.keys[:self.n] = keys
+        self.clock = None
+        if clock is not None:
+            self.clock = {}
+            for f in CLOCK_FIELDS:
+                buf = np.zeros(cap, dtype=np.int64)
+                buf[:self.n] = clock[f]
+                self.clock[f] = buf
         self.arrays = {}
         for f in FIELDS:
-            buf = np.full((cap, m), np.nan)
+            buf = np.zeros((cap, m), dtype=np.float64)
             buf[:self.n] = np.asarray(arrays[f], dtype=np.float64).reshape(self.n, m)
             self.arrays[f] = buf
         self.signals = {}
         for k in self.signal_ids:
-            buf = np.full(cap, np.nan)
+            buf = np.zeros(cap, dtype=np.float64)
             buf[:self.n] = signals[k]
             self.signals[k] = buf
 
-    def _grow(self) -> None:
-        cap = 2 * len(self.keys)
+    def _grow(self, needed: int | None = None) -> None:
+        target = self.n + 1 if needed is None else needed
+        cap = len(self.keys)
+        while cap < target:
+            cap += min(cap, _GROW_STEP)
         keys = np.zeros(cap, dtype=np.int64)
         keys[:self.n] = self.keys[:self.n]
         self.keys = keys
-        for f, old in self.arrays.items():
-            new = np.full((cap, old.shape[1]), np.nan)
+        if self.clock is not None:
+            for f in CLOCK_FIELDS:
+                old = self.clock[f]
+                new = np.zeros(cap, dtype=np.int64)
+                new[:self.n] = old[:self.n]
+                self.clock[f] = new
+                del old
+        for f in FIELDS:
+            old = self.arrays[f]
+            new = np.zeros((cap, old.shape[1]), dtype=np.float64)
             new[:self.n] = old[:self.n]
             self.arrays[f] = new
-        for k, old in self.signals.items():
-            new = np.full(cap, np.nan)
+            del old
+        for k in self.signal_ids:
+            old = self.signals[k]
+            new = np.zeros(cap, dtype=np.float64)
             new[:self.n] = old[:self.n]
             self.signals[k] = new
+            del old
 
     def append(self, key: int, row, signal_values) -> None:
         if self.n == len(self.keys):
@@ -224,10 +249,61 @@ class Book:
             self.signals[k][self.n] = np.nan if v is None else float(v)
         self.n += 1
 
+    def append_binary(self, count: int, raw: bytes) -> None:
+        """Append `count` bars packed as little-endian int64/float64 blocks from the parent."""
+        if count < 1:
+            raise ValueError("a batch must contain at least one bar")
+        m = len(self.symbols)
+        has_clock = self.clock is not None
+        expected = count * (8 + (len(CLOCK_FIELDS) * 8 if has_clock else 0) + len(FIELDS) * m * 8 + len(self.signal_ids) * 8)
+        if len(raw) != expected:
+            raise ValueError("a batch of bars arrived in the wrong shape")
+        end = self.n + count
+        if end > len(self.keys):
+            self._grow(end)
+        off = 0
+        keys = np.frombuffer(raw, dtype="<i8", count=count, offset=off)
+        off += count * 8
+        if (self.n and int(keys[0]) <= int(self.keys[self.n - 1])) or (count > 1 and np.any(np.diff(keys) <= 0)):
+            raise ValueError("bars must arrive in order")
+        self.keys[self.n:end] = keys
+        if has_clock:
+            for f in CLOCK_FIELDS:
+                self.clock[f][self.n:end] = np.frombuffer(raw, dtype="<i8", count=count, offset=off)
+                off += count * 8
+        field_bytes = count * m * 8
+        for f in FIELDS:
+            self.arrays[f][self.n:end] = np.frombuffer(raw, dtype="<f8", count=count * m, offset=off).reshape(count, m)
+            off += field_bytes
+        sig_bytes = count * 8
+        for k in self.signal_ids:
+            self.signals[k][self.n:end] = np.frombuffer(raw, dtype="<f8", count=count, offset=off)
+            off += sig_bytes
+        self.n = end
+
+    def append_slice(self, market: MarketData, start: int, stop: int, signals: Mapping[str, np.ndarray]) -> None:
+        """Append bars [start, stop) from an in-process MarketData into this prefix buffer."""
+        count = stop - start
+        if count < 1:
+            return
+        end = self.n + count
+        if end > len(self.keys):
+            self._grow(end)
+        self.keys[self.n:end] = market.keys[start:stop]
+        if self.clock is not None:
+            for f in CLOCK_FIELDS:
+                self.clock[f][self.n:end] = market.clock[f][start:stop]
+        for f in FIELDS:
+            self.arrays[f][self.n:end] = market.arrays[f][start:stop]
+        for k in self.signal_ids:
+            self.signals[k][self.n:end] = signals[k][start:stop]
+        self.n = end
+
     def market(self) -> MarketData:
         n = self.n
+        clock = None if self.clock is None else {f: a[:n] for f, a in self.clock.items()}
         return MarketData(self.keys[:n], self.calendar, self.symbols, {f: a[:n] for f, a in self.arrays.items()},
-                          self.store_kind, {k: v[:n] for k, v in self.signals.items()})
+                          self.store_kind, {k: v[:n] for k, v in self.signals.items()}, clock)
 
 
 # ---------- the loop in the child ----------
@@ -252,16 +328,32 @@ def serve(code: str, job: dict, book: Book, request_fd: int, reply_fd: int) -> i
             return 4
         if request is None:
             return 0
+        raw = None
+        if "binary" in request:
+            size = int(request["binary"])
+            if not 0 < size <= MAX_BINARY_BYTES:
+                return 4
+            try:
+                raw = _read_exactly(request_fd, size)
+            except OSError:
+                return 4
+            if raw is None:
+                return 0
         if load_error is not None:
             reply = {"e": load_error}
         else:
             try:
-                book.append(request["key"], request["row"], request["signals"])
+                if raw is not None:
+                    book.append_binary(int(request["count"]), raw)
+                else:
+                    book.append(request["key"], request["row"], request["signals"])
                 market = book.market()
                 state = State(dict(zip(funds, request["shares"])), request["cash"], request["equity"],
-                              dict(zip(funds, request["weights"])), market.index(), dict(market.signals))
+                              dict(zip(funds, request["weights"])), market.index, dict(market.signals))
                 reply = encode_decision(decide(market.view(), state, params.copy()))
+                market = state = None
             except BaseException as e:  # noqa: BLE001 - every failure of the strategy is reported
+                market = state = None
                 reply = {"e": error_report(e)}
         try:
             write_frame(reply_fd, reply)

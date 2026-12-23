@@ -260,7 +260,7 @@ class DataView:
     @property
     def now(self):
         """The label of the current bar."""
-        return self.days[-1]
+        return self._m.index(self._asof + 1, self._asof)[0]
 
     def series(self, symbol: str, field: str = "close", bars: int | None = None) -> pd.Series:
         """The last `bars` values up to now (all of them when bars is None), indexed by day."""

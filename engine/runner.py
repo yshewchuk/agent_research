@@ -48,7 +48,7 @@ import numpy as np
 import yaml
 
 from .sandbox import lockdown
-from .sandbox.market import FIELDS, MarketData, day_keys, market_from_columns
+from .sandbox.market import CLOCK_FIELDS, FIELDS, MarketData, day_keys, market_from_columns
 from .sandbox.strategy import HEADER, MAX_REPLY_BYTES, write_frame
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -816,6 +816,7 @@ class StrategyProcess:
         self._request, self._reply = request_fd, reply_fd
         self._deadline = time.monotonic() + limits.simulation_seconds
         self._closed = False
+        self._buf = bytearray()
         self.decisions = 0
         os.set_blocking(request_fd, False)
 
@@ -848,28 +849,28 @@ class StrategyProcess:
                                     "and was stopped")
 
     def _read(self, count: int, until: float) -> bytes:
-        chunks, total = [], 0
-        while total < count:
+        while len(self._buf) < count:
             self._wait(self._reply, False, until, "to decide on one bar")
-            chunk = os.read(self._reply, min(count - total, 1 << 16))
+            chunk = os.read(self._reply, max(1 << 16, count - len(self._buf)))
             if not chunk:
                 self._died()
-            chunks.append(chunk)
-            total += len(chunk)
-        return b"".join(chunks)
+            self._buf.extend(chunk)
+        out = bytes(self._buf[:count])
+        del self._buf[:count]
+        return out
 
-    def exchange(self, request: dict) -> dict:
+    def exchange(self, request: dict, payload: bytes = b"") -> dict:
         if self._closed:
             raise StrategyError({"type": "Stopped", "line": None, "message": "the strategy's process has stopped"})
         until = min(time.monotonic() + self.limits.decision_seconds, self._deadline)
         body = json.dumps(request).encode("utf-8")
-        view = memoryview(HEADER.pack(len(body)) + body)
+        frame = HEADER.pack(len(body)) + body
+        view = memoryview(frame + payload if payload else frame)
         while view:
-            self._wait(self._request, True, until, "to take the next bar")
             try:
                 view = view[os.write(self._request, view):]
             except BlockingIOError:
-                continue
+                self._wait(self._request, True, until, "to take the next bar")
             except BrokenPipeError:
                 self._died()
         (size,) = HEADER.unpack(self._read(HEADER.size, until))
@@ -907,6 +908,9 @@ class StrategyProcess:
 def strategy_history(market: MarketData, stop: int, signals: dict[str, np.ndarray]) -> dict:
     """What a strategy's child is given before it starts: bars [0, stop) and nothing later."""
     out = {"keys": np.array(market.keys[:stop], dtype=np.int64)}
+    if market.clock is not None:
+        for f in CLOCK_FIELDS:
+            out[f"clock_{f}"] = np.array(market.clock[f][:stop], dtype=np.int64)
     for f in FIELDS:
         out[f"field_{f}"] = np.array(market.arrays[f][:stop], dtype=np.float64)
     for i, values in enumerate(signals.values()):
@@ -939,8 +943,9 @@ def _start_strategy(runner: "Runner", code: str, market: MarketData, stop: int, 
         child_limits = replace(limits, cpu_seconds=int(math.ceil(limits.simulation_seconds)))
         (job / "input" / "job.json").write_text(json.dumps({
             "entry": "strategy", "symbols": market.symbols, "calendar": market.calendar,
-            "store_kind": market.store_kind, "limits": child_limits.as_dict(), "signals": list(signals),
-            "funds": list(funds), "params": params, "request_fd": request_r, "reply_fd": reply_w,
+            "store_kind": market.store_kind, "interval": market.interval, "limits": child_limits.as_dict(),
+            "signals": list(signals), "funds": list(funds), "params": params,
+            "request_fd": request_r, "reply_fd": reply_w,
         }))
         runner._hand_over(job, ident)
         extra: dict[str, Any] = {}

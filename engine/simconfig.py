@@ -26,7 +26,7 @@ import math
 from numbers import Real
 
 from .config import ConfigError, Instance
-from .sim.accounting import load_costs
+from .sim.accounting import DEFAULT_OPEN_SPREAD_BARS, DEFAULT_OPEN_SPREAD_MULTIPLIER, load_costs
 
 COST_KEYS = ("commission_per_order", "commission_per_share", "spread_bps", "slippage_bps")
 NEW_KEYS = {
@@ -62,6 +62,16 @@ def simulator_settings(inst: Instance) -> dict:
     for key in COST_KEYS:
         if key in costs and costs[key] is not None and not (_number(costs[key]) and costs[key] >= 0):
             problems.append(f"config/costs.yaml: {key} must be a finite number of 0 or more")
+    open_bars = costs.get("open_spread_bars", DEFAULT_OPEN_SPREAD_BARS)
+    if open_bars is None:
+        open_bars = DEFAULT_OPEN_SPREAD_BARS
+    if isinstance(open_bars, bool) or not isinstance(open_bars, int) or open_bars < 0:
+        problems.append("config/costs.yaml: open_spread_bars must be a whole number of 0 or more")
+    open_mult = costs.get("open_spread_multiplier", DEFAULT_OPEN_SPREAD_MULTIPLIER)
+    if open_mult is None:
+        open_mult = DEFAULT_OPEN_SPREAD_MULTIPLIER
+    if not _number(open_mult) or open_mult < 1:
+        problems.append("config/costs.yaml: open_spread_multiplier must be a finite number of 1 or more")
     by_fund = costs.get("spread_bps_by_fund") or {}
     if (not isinstance(by_fund, dict) or not all(isinstance(k, str) for k in by_fund)
             or not all(_number(v) and v >= 0 for v in by_fund.values())):
@@ -107,7 +117,9 @@ def simulator_settings(inst: Instance) -> dict:
         raise ConfigError("; ".join(problems))
     return {
         "costs": {**{k: float(costs.get(k, 0) or 0) for k in COST_KEYS},
-                  "spread_bps_by_fund": {k: float(v) for k, v in by_fund.items()}},
+                  "spread_bps_by_fund": {k: float(v) for k, v in by_fund.items()},
+                  "open_spread_bars": int(open_bars),
+                  "open_spread_multiplier": float(open_mult)},
         "cash_rate_source": source,
         "cash_rate_flat_annual": float(flat),
         "constraints": {"max_orders_per_week": limit, "long_only": True, "allow_shorting": False,
