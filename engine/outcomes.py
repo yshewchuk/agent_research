@@ -257,10 +257,14 @@ def stored_outcome(record: dict, symbols: list[str], max_horizon: int, interval:
                          placement_bars=by.get("placement_bars", fills.DEFAULT_PLACEMENT_BARS))
 
 
-def definition_note(card: dict, interval: str) -> str | None:
-    """What a reader of a card measured under the first definition should know, or None."""
+def definition_note(card: dict, interval: str, placement_bars: int) -> str | None:
+    """What a reader of a card that was measured another way than this run measures should know, or None."""
     kind = (card.get("outcome") or {}).get("kind")
-    if (card.get("measured_by") or {}).get("definition", FIRST_DEFINITION) != FIRST_DEFINITION:
+    by = card.get("measured_by") or {}
+    if by.get("definition", FIRST_DEFINITION) != FIRST_DEFINITION:
+        own = by.get("placement_bars", placement_bars)
+        if kind in RETURN_KINDS and interval == "5m" and own != placement_bars:
+            return f"another placement delay: orders took {own} bar(s) to place, and take {placement_bars} in this run"
         return None
     if kind in RETURN_KINDS and interval == "5m":
         return ("an earlier definition: the return was measured from the open right after the signal's bar, before an "

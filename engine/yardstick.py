@@ -87,7 +87,9 @@ def daily_volatility(returns: np.ndarray, outcome: np.ndarray, ends: np.ndarray)
 
 def daily_volume(volume: np.ndarray, outcome: np.ndarray, ends: np.ndarray) -> np.ndarray:
     logs = np.log(np.where(volume > 0, volume, np.nan))
-    averages = [_recent(volume, s) for s in VOLUME_SPANS] + [np.exp(_recent(logs, s)) for s in VOLUME_SPANS]
+    averages = [_recent(volume, s) for s in VOLUME_SPANS]
+    # a fund with many days of no volume has its means before it has as many logs
+    averages += [np.where(np.isfinite(g), g, a) for a, g in zip(averages, (np.exp(_recent(logs, s)) for s in VOLUME_SPANS))]
     return blend(outcome, np.column_stack(averages), _ever(volume), ends)
 
 

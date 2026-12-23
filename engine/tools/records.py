@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from .. import confirmation
 from ..ledger import now_utc
-from ..outcomes import definition_note
 from ..payoff import displayed
+from ..outcomes import definition_note
 from ..runs import RunContext
 from .common import Inputs, Rejected, Reply, no_later
 
@@ -151,7 +151,7 @@ def _full(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
         item.update(predicts=rec.get("predicts"), reason=rec.get("reason"), sources=rec.get("sources"),
                     notes=rec.get("notes"), trials_behind=behind["trials"], measurements=displayed(rec.get("measurements")),
                     free_form=rec.get("free_form"))
-        note = definition_note(rec, ctx.interval)
+        note = definition_note(rec, ctx.interval, ctx.placement_bars)
         if note:
             item["measured_under"] = note
         if rec.get("series"):

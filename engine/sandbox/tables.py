@@ -33,7 +33,7 @@ def _cell(v, limit: int, where: str):
     if isinstance(v, (bool, np.bool_)):
         return bool(v)
     if isinstance(v, (int, np.integer)):
-        return int(v) if abs(int(v)) < 2 ** 53 else _cell(float(v), limit, where)
+        return int(v) if abs(int(v)) < 2 ** 53 else _text(v, limit)      # exact, where a float would round
     if isinstance(v, (float, np.floating)):
         v = float(v)
         return None if math.isnan(v) else v if math.isfinite(v) else str(v)

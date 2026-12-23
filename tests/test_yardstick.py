@@ -66,6 +66,12 @@ def test_with_little_history_it_is_near_an_equal_mixture():
     assert np.isnan(yardstick.daily_volatility(r[:10], outcome[:10], np.arange(10) + 1)).all()
 
 
+def test_days_without_volume_do_not_delay_it():
+    volume = np.tile([0.0, 100.0], 30)
+    got = yardstick.daily_volume(volume, np.r_[volume[1:], np.nan], np.arange(60) + 1)
+    assert np.isnan(got[:19]).all() and np.isfinite(got[19:]).all()
+
+
 @pytest.mark.parametrize("five", [False, True], ids=["daily", "five-minute"])
 def test_gaps_a_standstill_and_a_late_start_leave_it_finite(five):
     m = (market_5m(np.random.default_rng(3), 60, SPEEDS["one speed"]) if five

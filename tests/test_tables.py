@@ -56,6 +56,8 @@ def test_what_a_cell_cannot_show_is_refused_with_how_to_return_it(cell):
 def test_nothing_is_cut_or_blanked_silently():
     got = shown(pd.DataFrame({"t": ["n" * 100, "short"], "v": [np.inf, -np.inf], "pair": [[1, 2.5], (3, 4)]}))["table"]["rows"]
     assert got == [["n" * (MAX_TEXT - 1) + CUT, "inf", "[1, 2.5]"], ["short", "-inf", "[3, 4]"]]
+    big = 2 ** 53 + 1                                                   # a float would round it
+    assert shown({"n": big, "m": 7})["table"]["rows"] == [[str(big)], [7]]
     two = pd.DataFrame([[1, 2]], columns=pd.MultiIndex.from_tuples([("a", "b"), ("a", "c")]))
     assert shown(two)["table"]["columns"] == ["a / b", "a / c"]
 

@@ -18,7 +18,7 @@ from engine.groups import MIN_FUNDS
 from engine.instance import init_instance
 from engine.intraday_market import Fund, make_market, write_market
 from engine.ledger import Ledger
-from engine.outcomes import (FIRST_DEFINITION, GroupSpec, OutcomeSpec, baseline_values, outcome_menu, outcome_values,
+from engine.outcomes import (FIRST_DEFINITION, GroupSpec, OutcomeSpec, baseline_values, definition_note, outcome_menu, outcome_values,
                              parse_outcome, session_spans, stored_outcome)
 from engine.payoff import extremes
 from engine.recheck import recheck
@@ -165,7 +165,8 @@ def test_the_size_is_measured_from_the_average_and_the_cost_is_the_simulators():
     assert set(both["round_trip_cost"]) == {"AAA", "BBB"} and both["round_trip_cost"]["BBB"] == pytest.approx(4)
     assert size_and_cost(m, signal, spec, 0, None)["round_trip_cost"] is None
     flat = size_and_cost(m, np.ones(n), spec, 0, costs)
-    assert flat["high_less_average"] is None
+    assert flat["high_less_average"] is None and flat["average_outcome"] == got["average_outcome"]
+    assert size_and_cost(m, np.full(n, np.nan), spec, 0, costs)["average_outcome"] is None
     dear = size_and_cost(m, signal, spec, 0, {"AAA": Cost(0.0003, 1.5, 0.01, 0.0005, 6)})
     assert dear["commissions"] == {"per_order": 1.5, "per_share": 0.01}
 
@@ -307,6 +308,12 @@ def test_a_new_card_with_the_same_formula_is_related_to_the_old_one(inst):
     assert "before an order placed by hand can fill" in items[0]["measured_under"]
     assert "one plain average" in items[1]["measured_under"] and "measured_under" not in items[2]
     assert refused["rejection"]["check"] == "claim" and "sig-0001" in refused["rejection"]["message"]
+
+
+def test_a_card_measured_with_another_placement_delay_says_so():
+    card = {"outcome": OUTCOME, "measured_by": {"definition": 2, "placement_bars": 1}}
+    assert definition_note(card, "5m", 1) is None and "took 1 bar(s) to place, and take 3" in definition_note(card, "5m", 3)
+    assert definition_note({**card, "outcome": RISK}, "5m", 3) is None
 
 
 def test_a_stored_outcome_is_read_under_its_own_definition():

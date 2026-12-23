@@ -19,7 +19,7 @@ An adjusted price of a bar is carried over from the previous bar's close: `(pric
 | `forward_return` | `open[t+1+h] / open[t+1] - 1` | trailing return `close[t] / close[t-h] - 1` |
 | `forward_relative_return` | `forward_return` of `symbol` minus `forward_return` of `symbol_b` | the same difference of trailing returns |
 | `forward_volatility` | sample standard deviation of the daily log returns `ln(close[i] / close[i-1])` for *i* = *t+1* .. *t+h*, times √252. For *h* = 1: the absolute value of the one return, times √252 | a forecast from recent moves: [the yardstick](#the-yardstick-for-volatility-and-volume) |
-| `forward_downside_volatility` | square root of the mean of `min(r[i], 0)²` over the same returns *r*, times √252: rises count as zero. A window in which no day falls has the value 0. For *h* = 1: the size of the fall times √252, or 0 | that of `forward_volatility` |
+| `forward_downside_volatility` | square root of the mean of `min(r[i], 0)²` over the same returns *r*, times √252: rises count as zero. A window in which no day falls has the value 0. For *h* = 1: the size of the fall times √252, or 0 | made of the same averages of moves both ways, with weights fitted to the falls |
 | `forward_volume` | mean split-adjusted volume over *t+1* .. *t+h* | the same from recent volume |
 | `forward_group_return` | `forward_return` of every fund of a group, ranked each day: see [Groups of funds](#groups-of-funds) | two rankings, by trailing return and by trailing volatility |
 
@@ -56,7 +56,7 @@ What is measured has a number. A trial and a card store it as `measured_by`: `{"
 | 1 | from `open[t+1]`, whether or not an order could have filled there, to `open[t+1+h]` or `close[L]`; overnight from `close[L]` to `open[L+1]` | daily: sample standard deviation of the last 20 returns, or mean volume over the last 20 bars; five-minute: the mean at the same time of day in the last 20 sessions |
 | 2 | between two fills, as under [Five-minute bars](#five-minute-bars) | the yardstick above |
 
-Daily returns, every volatility and volume outcome and the baselines of returns are the same under both. A stored card keeps its results, and everything that measures it again (the held-back measurement of a trial tested before, `recheck-signals`) uses its own definition. The outcome's key does not hold the definition, so duplicates and second claims are recognised between old and new cards. `search_ledger` says on a card's `measured_under` when it was measured the earlier way and what that means.
+Daily returns and their baselines, and every volatility and volume outcome, are the same under both. The baseline of a five-minute return is found the same way under both, but averages the returns of its own definition. A stored card keeps its results, and everything that measures it again (the held-back measurement of a trial tested before, `recheck-signals`) uses its own definition. The outcome's key does not hold the definition, so duplicates and second claims are recognised between old and new cards. `search_ledger` says on a card's `measured_under` when it was measured the earlier way, or with another placement delay than the reader's run, and what that means.
 
 ## Rank correlation
 

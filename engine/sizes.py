@@ -26,13 +26,15 @@ from .payoff import high_and_low
 BASIS_POINTS = 10_000.0
 
 
-def _sides(outcomes: np.ndarray, signal: np.ndarray) -> tuple[float, float, float] | None:
-    """(mean, high less mean, low less mean) of one set of pairs, or None when the signal has one value only."""
+def _sides(outcomes: np.ndarray, signal: np.ndarray) -> tuple[float, float | None, float | None] | None:
+    """(mean, high less mean, low less mean) of one set of pairs. A signal with one value only has no
+    sides; None without a pair."""
     usable = np.isfinite(signal) & np.isfinite(outcomes)
-    sides = high_and_low(signal, usable)
-    if sides is None:
+    if not usable.any():
         return None
-    middle = float(outcomes[usable].mean())
+    middle, sides = float(outcomes[usable].mean()), high_and_low(signal, usable)
+    if sides is None:
+        return middle, None, None
     return middle, float(outcomes[sides[0]].mean()) - middle, float(outcomes[sides[1]].mean()) - middle
 
 
@@ -66,7 +68,7 @@ def size_and_cost(market, signal: np.ndarray, spec, start: int = 0, costs: dict 
         usable = start + np.flatnonzero(np.isfinite(values) & np.isfinite(outcomes))
         funds = [s for s in (spec.symbol, spec.symbol_b) if s]
     names = ("average_outcome", "high_less_average", "low_less_average")
-    out = {"unit": "basis points", **{k: None if sizes is None else float(v) * BASIS_POINTS
+    out = {"unit": "basis points", **{k: None if v is None else float(v) * BASIS_POINTS
                                       for k, v in zip(names, sizes or (None,) * 3)}}
     out["round_trip_cost"] = {f: _round_trip(market, spec, costs.get(f), usable) for f in funds} if costs else None
     if costs:
