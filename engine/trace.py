@@ -195,7 +195,7 @@ class Trace(Page):
         if ev:
             self.check("Evaluation names this frozen strategy", ev.get("checksum") == checksum
                        and all(ev[k] == spec.get(k) for k in ("params", "signals", "store", "seen_through") if k in ev)
-                       and ("claim" not in ev or claim_of(ev) == claim_of(spec)))
+                       and claim_of(ev) == claim_of(spec))
         return self.trials(spec)
 
     def signal(self, sid):

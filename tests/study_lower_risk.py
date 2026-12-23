@@ -244,6 +244,9 @@ def share(args) -> None:
         w, r = case(np.random.default_rng([args.seed, i]), (args.markets, WARM + args.years * YEAR + TEST))
         (first, s, b), (later, *_) = measured(w, r, development, 63), measured(w, r, test, 63)
         kept = np.flatnonzero(judged(first, BARS["development"])[0])
+        if not len(kept):
+            print(f"{name:44s} none of {args.markets} passed development", flush=True)
+            continue
         carried = later["downside_change"][kept].mean() / first["downside_change"][kept].mean()
         low, middle = np.percentile(later["downside_change"][kept] / first["downside_change"][kept], [25, 50])
         passes = judged(later, BARS["test"])[0][kept].mean()

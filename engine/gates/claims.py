@@ -67,7 +67,8 @@ class Comparison:
         either = None if not t else Z90 * abs(logs / t)
         ends = None if either is None else [
             (1 + found["mix_yearly_return"]) * math.expm1(logs + side * either) for side in (-1, 1)]
-        return {k: None if math.isnan(v) else v for k, v in found.items()} | {
+        # a figure that does not exist, or a change against a mix that never fell, is None and fails its rule
+        return {k: v if math.isfinite(v) else None for k, v in found.items()} | {
             "return_difference_range_90": ends, "returns": len(self.strategy), "block_bars": self.block}
 
 

@@ -529,7 +529,7 @@ The smaller swings themselves are seen nearly every time at the usual strength. 
 yearly return and the worst fall, which are noisy over seven or ten years.
 
 The evaluator itself, on 60 simulated accounts of each kind that trade once a week (`full`), passes 9 that size by a
-forecast of risk and none that hold the same amounts at other times. Of the 51 others, 26 stop at
+forecast of risk, none that hold the same amounts at other times and none that hold random amounts. Of the 51 others, 26 stop at
 the stress checks, nearly always because the yearly return is already short in the run without stress, 11 at the screen, 3 at the
 evidence check and 11 at the holdout.
 
@@ -546,9 +546,9 @@ reader sees what a sudden fall could cost.
   Real sizing by risk passes more often too (52% against 39%).
 - **Blocks of 63 bars, not 10.** Wild and calm stretches last for months. With 10-bar blocks a gain undone by random
   moves passed development in 8.9% of markets, with 21 in 5.7%, with 63 in 1.9% (`settings`).
-- **Return weighing twice as much as risk** is how the owner of this system sees the trade, and a setting. Of real sizing by risk,
+- **Return weighing twice as much as risk** is a preference, not a measurement, so it is a setting. Of real sizing by risk,
   55.5% passes development at 2, 59.2% at 1, 52.3% at 3 and 44.9% when nothing may be given up. No choice moves the
-  false passes by more than half a point. An earlier version allowed a fixed 1% a year; it passed about as many.
+  false passes by more than one point. An earlier version allowed a fixed 1% a year; it passed about as many.
 - **Holding less.** Selling part of everything also makes swings smaller. The ratio already refuses that while the mix earns
   more than about twice what cash does; when it earns less, the ratio would accept it, and this check is what is left. It
   costs real sizing little (55.5% pass development with it, 58.4% without), and in markets that pay in full for risk, where smaller
@@ -556,6 +556,7 @@ reader sees what a sudden fall could cost.
 - **How much of the reduction carries over.** Among strategies that passed development, 0.83 to 0.86 of the reduction
   carried into the test when the market stayed as it was, and about 0.6 with weak spells or when the market changed (`share`). 0.65 is near the
   lower figures. At 0.65 the evidence check's share averages 0.32 to 0.43, against 0.24 to 0.59 of tests passed.
+
 ## The shared function: `engine.gates.outlook`
 
 Gates 4 and 5 see only the development run, its fair benchmark, the earlier holdout runs on

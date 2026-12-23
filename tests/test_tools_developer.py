@@ -386,8 +386,10 @@ def test_the_claim_is_stated_before_submission_and_a_strategy_makes_only_one(ins
     same = tools.submit_strategy(inst, rid, dict(form, code=code, claim="lower_risk"))
     assert same["result"]["strategy_id"] == sid and "already_submitted" in same["result"]
     # a submission that states no claim makes the return claim, and says so
-    (earlier,) = [s for s in before if s["title"] == "Trend in AAA"]
-    assert claim_of(earlier) == "return"
+    plain = TREND.replace("0.8", "0.55")
+    assert tools.run_research_backtest(inst, rid, {"code": plain})["status"] == "ok"
+    stated = tools.submit_strategy(inst, rid, dict(form, code=plain))
+    assert stated["result"]["claim"] == claim_of(ledger.read_strategy(stated["result"]["strategy_id"])) == "return"
     item = tools.search_ledger(inst, rid, {"id": sid})["result"]["item"]
     assert item["claim"] == "lower_risk"
     end_run(inst, rid)

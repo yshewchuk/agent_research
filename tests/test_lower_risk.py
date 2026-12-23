@@ -73,6 +73,9 @@ def test_a_strategy_equal_to_its_mix_claims_nothing():
     idle = np.zeros(300)                                  # never invested: no swings to compare
     assert not rules(side_by_side(idle, idle), 2.0, SETTINGS)["downside_size"]["passed"]
     assert figures(side_by_side(idle, idle), 10)["difference"]["downside_swings"] is None
+    falling = side_by_side(np.tile([0.01, -0.01], 150), idle)        # against a mix that never falls
+    assert not rules(falling, 2.0, SETTINGS)["downside_size"]["passed"] and not stands(falling, SETTINGS)
+    json.dumps(figures(falling, 10), allow_nan=False)                # what the ledger asks of a record
 
 
 @pytest.mark.parametrize("change, failed", [
