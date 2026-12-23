@@ -81,7 +81,7 @@ class FakeEodhd:
         if s is None or (kind == "splits" and s["splits"] is None):
             return HttpResponse(404, b"Ticker Not Found.")
         if kind == "splits":
-            return self.answer("Date,Stock Splits\n" + "".join(f"{d},{r:.6f}/1.000000\n" for d, r in s["splits"].items()))
+            return self.answer("Date,Stock Splits\n" + "".join(f"{d},{r:.6f}/1.000000\n" for d, r in s["splits"].items() if d <= self.today))
         return self.answer("Date,Open,High,Low,Close,Adjusted_close,Volume\n" + "".join(
             self.row(s, d) + "\n" for d in weekdays(s["first"], s["last"]) if d != HOLIDAY))
 
@@ -239,10 +239,7 @@ def test_a_new_year_keeps_old_members_and_asks_for_split_lists_as_new_as_its_vol
     assert members(lake)["2021"] == first["2021"]
     assert members(lake)["2022"]["most_traded"] == ["BIG", "MID"] and fake.count("splits/MID") == 1
     assert fake.count("date=2020-12") == 0
-    latest = {}
-    for kind in ("splits", "eod"):
-        latest[kind] = {c: k for k in lake[0].list(f"raw/eodhd/{kind}") for c in load(lake, k)}
-    assert "2022-03-01" in latest["splits"]["MID"] and "2022-03-01" in latest["eod"]["MID"]
+    assert paired_splits(lake)                          # the new lists do not disturb the older pairs
 
 
 def test_a_year_waits_for_the_last_days_of_its_december(lake):
@@ -276,6 +273,57 @@ def test_the_draw_is_by_a_hash_of_the_code_and_takes_no_stock_under_the_minimum(
     del values[chosen["smaller"][0]]
     fewer = choose(values, 2, {**SETTINGS, "most_traded": 5, "smaller": 9})
     assert fewer["smaller"] == chosen["smaller"][1:]     # one stock leaving moves no other
+
+
+# ---------- a history and its split list ----------
+
+def paired_splits(lake):
+    """{(code, day of the history): the split list fetched that day}; every history must have one."""
+    lists = {}
+    for key in lake[0].list("raw/eodhd/splits"):
+        lists |= {(c, eodhd.fetched_on(key)): text for c, text in load(lake, key).items()}
+    return {(c, eodhd.fetched_on(key)): lists[c, eodhd.fetched_on(key)]
+            for key in lake[0].list("raw/eodhd/eod") for c in load(lake, key)}
+
+
+def test_a_split_between_the_list_and_the_history_is_in_both_after_a_resume(lake):
+    stocks = market()
+    stocks["BIG"]["splits"] = {date(2022, 3, 2): 3.0}
+    fake = FakeEodhd(stocks, limit=4607)                # enough for every split list and no history
+    assert sample(fake, lake)["stopped"] and not lake[0].list("raw/eodhd/eod")
+    fake.today = date(2022, 3, 2)
+    second = sample(fake, lake)
+    histories = paired_splits(lake)
+    assert "2022-03-02,3.0" in histories["BIG", "2022-03-02"]
+    assert second["calls"] == 2 * len(histories)        # the lists again, and the histories
+    assert sample(fake, lake)["calls"] == 0
+
+
+def test_a_day_that_ends_between_or_during_the_two_is_noticed(lake):
+    for part in ("splits/BIG", "eod/BIG"):
+        fake = FakeEodhd({**market(), "GONE_old": stock(300, delisted=True, in_bulk=False)})
+        storage = (LocalStorage(lake[0].root / part.replace("/", "-")), lake[1])
+        real = fake.get
+
+        def get(url, headers):
+            if part in url and fake.today == date(2022, 3, 1):
+                fake.today = date(2022, 3, 2)
+            return real(url, headers)
+
+        fake.get = get
+        sample(fake, storage)
+        assert {day for code, day in paired_splits(storage) if code == "BIG"} == {"2022-03-02"}
+        assert ("GONE_old", "2022-03-01") in paired_splits(storage)
+
+
+def test_no_history_is_stored_when_its_split_list_fails(lake):
+    fake = FakeEodhd(market())
+    sample(fake, lake)
+    fake.today = date(2022, 5, 2)
+    fake.fail["splits/BIG"] = [HttpResponse(500, b"")] * 6
+    s = sample(fake, lake, refetch_before=date(2022, 5, 1))
+    assert "BIG" in s["failed"]["splits"] and ("BIG", "2022-05-02") not in paired_splits(lake)
+    assert ("BIG", "2022-03-01") in paired_splits(lake) and not s["no_history"]
 
 
 # ---------- stopping and going on ----------

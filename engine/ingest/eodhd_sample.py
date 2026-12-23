@@ -8,9 +8,12 @@ value a day. A year is chosen once.
     1  every December weekday of the years still to choose, whole market             100 calls each
     2  the two symbol lists                                                          1 call each
     3  the history of every common stock whose ticker was reused (`XYZ_old`), which
-       the whole-market files leave out                                              1 call each
-    4  the split list of every common stock that traded in one of those Decembers    1 call each
+       the whole-market files leave out, with its split list                         2 calls each
+    4  the split list of every other common stock that traded in those Decembers     1 call each
     5  the history of every member                                                   1 call each
+
+A history (steps 3 and 5) is stored only with a split list fetched on the same UTC day, so a code
+whose list is of an earlier day costs 1 call more: none for step 5 when a run ends in one day.
 
 Prices come as traded, but volume is adjusted for every later split, so without step 4 a stock
 that later split many times would rank too high. A stock whose split list is missing is left
@@ -23,6 +26,7 @@ import json
 import math
 import re
 from datetime import date, timedelta
+from typing import Iterable
 
 from ..cache import Cache
 from ..config import ConfigError
@@ -131,13 +135,9 @@ class _Sample:
         self.members: dict[str, dict] = json.loads(raw.read(saved[-1])) if saved else {}
 
     # downloads
-    def fetch_codes(self, kind: str, since: dict[str, str]) -> None:
-        """The history (`eod`) or split list of each code, unless a file fetched on or after its
-        day in `since` holds it. Codes that keep failing are noted and left."""
-        latest = self.raw.latest(kind)
-        pending = [c for c, day in sorted(since.items())
-                   if c not in self.failed[kind] and (c not in latest or fetched_on(latest[c]) < day)]
-
+    def fetch_batch(self, kind: str, codes: list[str], day: date) -> bool:
+        """Fetch the history (`eod`) or split list of each code into one file named for `day`; False,
+        with nothing stored, when the day ended meanwhile. Codes that keep failing are noted and left."""
         def one(code: str) -> str | None:
             what = f"{kind} of {code}"
             body = self.client.get(f"{kind}/{code}.US", what, 1, fmt="csv")
@@ -145,19 +145,45 @@ class _Sample:
             # A stock without splits has an empty list; a history without a day is no history.
             return None if text is None or (kind == "eod" and not next(rows(text), None)) else text
 
+        failures = self.failed[kind]
+        texts, failed, stopped = run_all(one, [c for c in codes if c not in failures])
+        failures |= {code: str(e) for code, e in failed.items()}
+        same_day = self.client.today() == day
+        # When EODHD no longer has what an earlier file holds, that file stays the latest.
+        latest = self.raw.latest(kind)
+        texts = {c: t for c, t in texts.items()
+                 if t is not None or c not in latest or c in self.raw.files[latest[c]]["missing"]}
+        if texts and same_day:
+            self.raw.write(f"{kind}/{day}", ".json.gz", canonical_json(texts))
+        if stopped:
+            raise stopped
+        if len(failures) > MAX_FAILURES:
+            raise EodhdError(f"{len(failures)} requests for {kind} failed, the last with: {list(failures.values())[-1]}")
+        return same_day
+
+    def fetch_splits(self, codes: Iterable[str], since: str) -> None:
+        """The split list of each code, unless one fetched on or after `since` is held."""
+        latest = self.raw.latest("splits")
+        pending = [c for c in sorted(codes) if c not in latest or fetched_on(latest[c]) < since]
         for i in range(0, len(pending), CODES_A_FILE):
-            texts, failed, stopped = run_all(one, pending[i: i + CODES_A_FILE])
-            # When EODHD no longer has what an earlier file holds, that file stays the latest.
-            texts = {c: t for c, t in texts.items()
-                     if t is not None or c not in latest or c in self.raw.files[latest[c]]["missing"]}
-            if texts:
-                self.raw.write(f"{kind}/{self.client.today()}", ".json.gz", canonical_json(texts))
-            self.failed[kind] |= {code: str(e) for code, e in failed.items()}
-            if stopped:
-                raise stopped
-            if len(self.failed[kind]) > MAX_FAILURES:
-                raise EodhdError(f"{len(self.failed[kind])} requests for {kind} failed, the last with: "
-                                 f"{list(self.failed[kind].values())[-1]}")
+            while not self.fetch_batch("splits", pending[i: i + CODES_A_FILE], self.client.today()):
+                pass
+
+    def fetch_histories(self, codes: Iterable[str], refetch_before: str = "") -> None:
+        """The history of each code, stored only when a split list of the same UTC day is: a split
+        between the two days would be in the history's volume and not in the list."""
+        latest = self.raw.latest("eod")
+        lists = {(c, fetched_on(key)) for key in self.raw.keys("splits/") for c in self.raw.files[key]["codes"]}
+        pending = [c for c in sorted(codes) if c not in latest or fetched_on(latest[c]) < refetch_before
+                   or (c, fetched_on(latest[c])) not in lists]
+        for i in range(0, len(pending), CODES_A_FILE):
+            batch, stored = pending[i: i + CODES_A_FILE], False
+            while not stored:
+                day = self.client.today()
+                self.fetch_splits(batch, day.isoformat())
+                splits = self.raw.latest("splits")
+                paired = [c for c in batch if c in splits and fetched_on(splits[c]) == day.isoformat()]
+                stored = self.fetch_batch("eod", paired, day)
 
     def fetch_december(self, year: int) -> bool:
         """The whole market on each weekday of the December before `year`; False while its last
@@ -225,7 +251,7 @@ class _Sample:
         bars, sessions, as_of, unlisted = self.december(year, stocks, old)
         if not bars:
             raise EodhdError(f"EODHD holds no trading for December {year - 1}: set eodhd.sample.first_year later")
-        self.fetch_codes("splits", dict.fromkeys(bars, as_of))
+        self.fetch_splits(bars, as_of)
         latest = self.raw.latest("splits")       # a list older than the volume could lack a split
         current = [code for code in bars if code in latest and fetched_on(latest[code]) >= as_of]
         splits = {code: split_ratios(text) for code, text in self.raw.texts("splits", current) if text is not None}
@@ -252,7 +278,7 @@ class _Sample:
         stocks = {s["Code"]: {**s, "active": which == "active"} for which, found in lists.items() for s in found
                   if s.get("Type") == "Common Stock"}
         reused = [code for code, s in stocks.items() if OLD_CODE.search(code) and not s["active"]]
-        self.fetch_codes("eod", dict.fromkeys(reused, ""))
+        self.fetch_histories(reused)
         months = tuple(f"{y - 1}-12-" for y in years)
         old = {}
         for code, text in self.raw.texts("eod", reused):
@@ -264,13 +290,10 @@ class _Sample:
             if self.new_years:
                 self.raw.write(f"sample/members-{self.client.today()}", ".json.gz", canonical_json(self.members))
 
-    def fetch_histories(self, refetch_before: str) -> list[str]:
-        """Split list and history of every member. The history is never older than the split list,
-        so that every split in the list is already in its volume. Returns the codes without one."""
+    def fetch_members(self, refetch_before: str) -> list[str]:
+        """The history and split list of every member. Returns the codes without a history."""
         codes = sorted({c for year in self.members.values() for group in year.values() for c in group})
-        self.fetch_codes("splits", dict.fromkeys(codes, refetch_before))
-        splits = self.raw.latest("splits")
-        self.fetch_codes("eod", {c: max(refetch_before, fetched_on(splits[c]) if c in splits else "") for c in codes})
+        self.fetch_histories(codes, refetch_before)
         latest = self.raw.latest("eod")
         return [c for c in codes if c not in latest or c in self.raw.files[latest[c]]["missing"]]
 
@@ -286,7 +309,7 @@ def ingest_eodhd_sample(client: EodhdClient, storage: Storage, cache: Cache, set
     stopped, no_history = None, []
     try:
         work.choose_years()
-        no_history = work.fetch_histories(refetch_before.isoformat() if refetch_before else "")
+        no_history = work.fetch_members(refetch_before.isoformat() if refetch_before else "")
     except DailyLimitReached as e:
         stopped = str(e)
     finally:

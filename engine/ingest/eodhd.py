@@ -12,13 +12,22 @@ Documentation used:
     symbol lists        https://eodhd.com/financial-apis/exchanges-api-list-of-tickers-and-trading-hours
     one-minute bars     https://eodhd.com/financial-apis/intraday-historical-data-api
 
-Raw files, under raw/eodhd/ (never rewritten; where a code is in two files, the later one counts):
+Raw files, under raw/eodhd/:
     symbols/<active|delisted>-<fetched>.json.gz     the symbol lists, as received
     bulk/<day>_<fetched>.csv.gz                     the whole market on one December day, as received
     sample/members-<date>.json.gz                   {year: {"most_traded": [...], "smaller": [...]}}, every year so far
     eod/<fetched>_<n>.json.gz, splits/...           {code: the CSV as received, or null when EODHD has none}
     intraday_1m/<ticker>/<from>_<to>.csv.gz         UTC days, as received
     manifest.json                                   every file with its sha256, and what was found empty
+
+File dates are a fixed contract, which readers rely on:
+    - The last ISO date in the name of an eod/, splits/, symbols/ or sample/members file is the UTC
+      day it was fetched (for members: chosen). `_0002`, `_0003` and so on order files of one day.
+    - Files are never rewritten. For current use a newer file for a code replaces the older one,
+      which stays as evidence of what was seen before.
+    - Every history has a split list for its code fetched on the same UTC day.
+    - EODHD gives no date on which a split was published or corrected, so a first download cannot
+      show which entries were late. Only a difference between two downloads can.
 """
 from __future__ import annotations
 
