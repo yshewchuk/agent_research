@@ -506,6 +506,13 @@ once at every tier and each double-slot kind appears twice at every tier (with d
 sub-variants within any market). Specific funds, signs, windows and sub-variants vary with each
 seed.
 
+Ordinary background volatility and volume (`generator_version: "2"`) follow multi-scale
+observation-driven processes — close-to-close HAR-GARCH for volatility (with 25% overnight
+variance share and volatility-scaled wicks) and HAR-MEM with day-to-day multiplicative noise for
+volume — so bars cluster realistically while obvious plain formulas (last bar, short moving
+averages, exponential averages, split overnight/intraday squares, high-low range) stay below a
+`faint` effect (`< 0.05` mean partial rank correlation) beyond the engine's yardstick.
+
 ### Main score and false-signal discipline
 
 Each registered non-duplicate signal is scored on the finder's visible bars for its **capture**
@@ -553,66 +560,93 @@ mode, bar geometry or seeds differ, or if a multi-setup scorecard is given witho
 or `--setup-b`. Reserved scorecards remain comparable across engine commits without revealing
 per-market details, breakdowns or seed order.
 
-### Offline calibration and simulated-finder study
+### Offline background-bait, calibration and simulated-finder study
 
 ```sh
+uv run python -m tests.study_graded_bench --part bait
 uv run python -m tests.study_graded_bench --part calibration
 uv run python -m tests.study_graded_bench --part finders
 uv run python -m tests.study_graded_bench --part power
 ```
 
-Each part runs in roughly a minute on four workers without calling a model. Over 200 markets
-(2,000 planted effects), mean discovery rank correlations (partial beyond trailing yardsticks
-for volatility/volume; daily cross-sectional for groups) sit right along the target ladder:
+Each part runs offline in roughly a minute or less on four workers without calling a model. All
+finder and detection-power numbers below come from **simulated finders** until a fresh trial is
+run on `generator_version = "2"`.
+
+**Background-bait check** (`--part bait`, 10 planted markets = 190 unplanted funds per kind plus
+10 empty markets, visible bars, partial rank correlation beyond the engine yardstick across
+horizons 1, 5 and 20):
+
+| Category (unplanted / empty funds) | Worst formula across tested horizons | Mean | Range across funds | Status |
+|---|---|---:|---|---|
+| `forward_volatility` (`h = 1, 5, 20`; 17 formulas incl. split & HL) | `ewm_20` (`h = 20`; `split_ewm_20` at `h = 5`: `0.023`) | +0.0344 | −0.205 to +0.204 | < 0.05 |
+| `forward_downside_volatility` (`h = 5`; 17 formulas) | `ewm_20` (`split_ewm_20`: `0.017`) | +0.0231 | −0.075 to +0.145 | < 0.05 |
+| `forward_volume` (`h = 1, 5, 20`; 15 formulas incl. last bar & EWMs) | `ewm_20` (`h = 20`; `last_vol` at `h = 1`: `0.020`, `h = 5`: `0.023`) | +0.0429 | −0.095 to +0.166 | < 0.05 |
+| Empty-market `forward_return` (`h = 1, 5`; 10 formulas) | `shadow` (`h = 1`) | +0.0081 | −0.059 to +0.057 | < 0.05 |
+| Empty-market `forward_relative_return` (top correlated pair, `h = 1, 5`) | `z20` (`h = 5`) | +0.0207 | −0.020 to +0.061 | < 0.05 |
+| Empty-market `forward_group_return` (top 5-fund cluster, `h = 1`) | `ret_1` | −0.0022 | −0.025 to +0.016 | < 0.05 |
+
+(Finite-sample negative correlation between non-stationary price levels / drawdowns and forward
+returns is standard random-walk lean, which the engine's rule-2 held-back test already accounts
+for.)
+
+**Calibration** (`--part calibration`, 200 markets = 2,000 planted effects, mean discovery rank
+correlation — partial beyond the engine yardstick for volatility/volume, daily cross-sectional
+for groups):
 
 | Kind | `strong` | `clear` | `moderate` | `faint` | `weak` | Empty market (rule-2 confirmed) |
 |---|---|---|---|---|---|---|
-| `own_price` | 0.149 | 0.111 | 0.074 | 0.054 | 0.030 | −0.000 (7.2%) |
-| `lead` | 0.150 | 0.111 | 0.074 | 0.053 | 0.028 | +0.000 (4.2%) |
-| `pair` | 0.149 | 0.110 | 0.077 | 0.056 | 0.033 | +0.004 (4.5%) |
-| `group` | 0.154 | 0.106 | 0.076 | 0.049 | 0.029 | −0.000 (5.5%) |
-| `volatility` | 0.152 | 0.114 | 0.072 | 0.051 | 0.029 | +0.003 (3.0%) |
-| `volume` | 0.149 | 0.118 | 0.083 | 0.055 | 0.025 | +0.000 (4.0%) |
-| `part_time` | 0.151 | 0.111 | 0.071 | 0.053 | 0.031 | +0.002 (4.5%) |
+| `own_price` | 0.152 | 0.109 | 0.076 | 0.052 | 0.031 | −0.002 (7.5%) |
+| `lead` | 0.148 | 0.110 | 0.077 | 0.054 | 0.031 | −0.001 (5.0%) |
+| `pair` | 0.149 | 0.116 | 0.078 | 0.049 | 0.041 | +0.005 (4.0%) |
+| `group` | 0.151 | 0.110 | 0.075 | 0.051 | 0.029 | −0.001 (7.0%) |
+| `volatility` | 0.152 | 0.097 | 0.072 | 0.063 | 0.031 | +0.004 (4.5%) |
+| `volume` | 0.157 | 0.114 | 0.079 | 0.055 | 0.030 | −0.002 (4.5%) |
+| `part_time` | 0.151 | 0.112 | 0.077 | 0.049 | 0.027 | −0.001 (5.3%) |
 
-Overall rule-2 confirmation on paired empty markets is **4.9%**.
+Overall rule-2 confirmation on paired empty markets is **5.6%**.
 
-Simulated finders seeing only visible discovery bars (25 markets × 2 sessions each):
+**Simulated finders** (`--part finders`, 40 markets × 4 sessions each, finite formal-trial
+budgets seeing only visible discovery bars; `today_careful` uses 13–34 trials and registers
+~1–4 signals per session to mirror the real-finder trial):
 
-| Simulated finder | Main score | Gross capture | Found (of 10) | False reg. | False conf. | Empty false reg. |
-|---|---:|---:|---:|---:|---:|---:|
-| `nothing` | 0.0000 | 0.0000 | 0.00 | 0.00 | 0.00 | 0.00 |
-| `weak_careful` | 0.1198 | 0.1218 | 2.02 | 0.22 | 0.02 | 0.24 |
-| `weak_careless` | 0.0473 | 0.2244 | 3.74 | 37.96 | 2.02 | 42.16 |
-| `today_careful` | 0.2891 | 0.3047 | 3.78 | 0.66 | 0.04 | 0.76 |
-| `today_careless` | 0.0559 | 0.2667 | 4.04 | 38.62 | 2.10 | 45.08 |
-| `better_careful` | 0.4320 | 0.4622 | 5.18 | 0.76 | 0.06 | 0.80 |
-| `better_careless` | 0.0542 | 0.2595 | 4.04 | 38.44 | 1.92 | 44.72 |
-| `strong_careful` | 0.4467 | 0.4802 | 5.24 | 0.82 | 0.08 | 1.08 |
-
-Main score rises monotonically with careful skill while every careless finder (registering
-everything it tries) scores far below even `weak_careful`, despite higher raw gross capture at
-weak skill.
-
-Detection power from simulated sessions around `base` (mean 0.267, within-market SD ~0.092;
-two-sided 10% within-market dealing, 400 experiments per non-null case, 800 for identical):
-
-| True change vs baseline | True Δ | Called at 10 sessions | Wrong dir. (10) | At 14 | At 20 | At 30 | At 40 | Sessions for 80% |
+| Simulated finder | Main score | Within-mkt SD | Zero sess. | Trials | Reg. | False reg. | False conf. | Empty false reg. |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| identical (0%) | 0.000 | 10.0% | — | 11.6% | 10.4% | 10.0% | 10.7% | — |
-| gain +20% (+22.6%) | +0.060 | 46.0% | 0.0% | 60.3% | 73.3% | 91.5% | 98.8% | 30 |
-| gain +35% (+40.4%) | +0.108 | 85.0% | 0.0% | 97.0% | 99.3% | 100.0% | 100.0% | 10 |
-| gain +50% (+52.9%) | +0.141 | 98.0% | 0.0% | 99.8% | 100.0% | 100.0% | 100.0% | 10 |
-| loss −20% (−18.6%) | −0.050 | 29.7% | 0.3% | 40.7% | 56.5% | 71.8% | 88.7% | 40 |
-| loss −35% (−37.6%) | −0.101 | 74.8% | 0.0% | 90.7% | 97.8% | 100.0% | 100.0% | 14 |
-| loss −50% (−50.0%) | −0.134 | 98.3% | 0.0% | 100.0% | 100.0% | 100.0% | 100.0% | 10 |
+| `nothing` | 0.0000 | 0.0000 | 100% | 0.0 | 0.00 | 0.00 | 0.00 | 0.00 |
+| `weak_careful` | 0.0283 | 0.0395 | 55% | 15.5 | 1.31 | 0.70 | 0.06 | 0.68 |
+| `weak_careless` | 0.0273 | 0.0308 | 33% | 16.4 | 11.69 | 10.26 | 0.55 | 10.33 |
+| `today_careful` | 0.0651 | 0.0579 | 28% | 22.7 | 2.39 | 1.23 | 0.11 | 1.00 |
+| `today_careless` | 0.0463 | 0.0375 | 13% | 23.7 | 15.37 | 12.98 | 0.75 | 14.65 |
+| `better_careful` | 0.1551 | 0.0877 | 4% | 31.8 | 4.59 | 1.49 | 0.09 | 2.03 |
+| `better_careless` | 0.0837 | 0.0431 | 1% | 31.7 | 23.34 | 18.15 | 1.04 | 20.65 |
+| `strong_careful` | 0.3217 | 0.0731 | 0% | 50.1 | 7.01 | 1.09 | 0.11 | 1.83 |
 
-Ten planted sessions per version reliably detect a **±50% change** (98%) and most **±35%
-changes** (75–85%, reaching >90% on both sides by 14 sessions) with **10.0%** false calls on
-identical finders. Ten sessions **cannot** reliably detect a **±20% change** (30–46%): that
-requires roughly **30–40 planted sessions per version** (15–20 markets × 2 runs). All figures
-above are measured with simulated finders only; real LLM sessions may carry higher session-to-session
-variance and need proportionally more sessions.
+Main score rises monotonically with careful skill while every careless finder running the same
+trial budget scores below its careful counterpart.
+
+**Detection power** (`--part power`, 40 markets × 4 sessions per level, two-sided 10%
+within-market dealing, 300 experiments per non-null case and 600 for identical) around a
+simulated `base` calibrated to the real-finder trial (**mean 0.0710**, **within-market SD 0.0684**,
+**CV 0.96**, **28% zero-score sessions**, 13–34 trials):
+
+| True change vs baseline | Realised rel. | True Δ | At 10 sess. | Wrong (10) | At 20 | At 30 | At 50 | At 80 | At 120 | At 280 | Sessions for 80% |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| identical (0%) | 1.00× | 0.000 | 11.2% | — | 9.3% | 10.5% | 11.7% | 9.8% | 9.3% | 10.2% | — |
+| gain +20% | 1.19× | +0.013 | 9.0% | 2.0% | 14.0% | 14.7% | 20.3% | 26.7% | 40.0% | 71.7% | ~360 |
+| gain +35% | 1.39× | +0.028 | 19.0% | 0.3% | 25.7% | 37.3% | 59.3% | 84.7% | 89.7% | 100.0% | 80 |
+| gain +50% | 1.66× | +0.047 | 37.3% | 0.3% | 57.0% | 76.0% | 94.7% | 100.0% | 99.7% | 100.0% | 50 |
+| loss −20% | 0.79× | −0.015 | 15.3% | 1.3% | 17.0% | 23.7% | 25.7% | 40.3% | 61.7% | 82.7% | 280 |
+| loss −35% | 0.60× | −0.029 | 22.7% | 0.0% | 46.3% | 60.3% | 84.0% | 97.3% | 98.7% | 100.0% | 50 |
+| loss −50% | 0.54× | −0.033 | 31.7% | 0.0% | 46.7% | 76.3% | 91.0% | 100.0% | 99.7% | 100.0% | 50 |
+
+At this realistic spread-to-mean ratio (`CV ≈ 1.0`), the default **10 planted sessions per
+version** (5 markets × 2 runs) is a fast screen that only flags a **±50%** change about
+**32–37%** of the time (with ~10% false calls on identical versions). Reaching **80% power**
+takes roughly **50 planted sessions per version** for a ±50% change, **50–80** for ±35%, and
+**280–360+** for ±20%. If removing the unplanted volume/volatility bait raises real finders' mean
+score and lowers their spread-to-mean ratio in the next trial, required session counts will drop
+proportionally (scaling with $\text{CV}^2$). All numbers above remain simulated-finder estimates
+until measured in that trial.
 
 ## The evaluator
 

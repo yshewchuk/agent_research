@@ -1,7 +1,8 @@
-"""Offline calibration, simulated finders, and power study for `--suite graded`.
+"""Offline background-bait audit, calibration, simulated finders, and power study for `--suite graded`.
 
-Split into three parts, each taking roughly a minute on four workers:
+Split into four parts, each taking roughly a minute or less on four workers:
 
+    uv run python -m tests.study_graded_bench --part bait
     uv run python -m tests.study_graded_bench --part calibration
     uv run python -m tests.study_graded_bench --part finders
     uv run python -m tests.study_graded_bench --part power
@@ -27,17 +28,245 @@ import pandas as pd
 from engine.agents.bench import write_answers
 from engine.agents.graded_market import BARS, HELD_BACK, KINDS, TIERS, graded_market, observable
 from engine.agents.graded_scorecard import add_graded_scores, compare_graded
-from engine.agents.graded_scoring import YARDSTICK_WINDOWS, graded_judge
+from engine.agents.graded_scoring import graded_judge
 from engine.agents.scoring import load_answers, reference_series
 from engine.confirmation import CONFIRMED, confirmation
-from engine.groups import daily_correlations, date_range, similarity as group_similarity
-from engine.runs import DEFAULT_SETTINGS
+from engine.groups import daily_correlations, date_range, group_outcomes, similarity as group_similarity
 from engine.heldback import judge as heldback_judge, stretch as heldback_stretch
 from engine.measure import partial_spearman, rank, spearman
-from engine.outcomes import GroupSpec, OutcomeSpec, outcome_values, trailing_volatility, trailing_volume
+from engine.outcomes import GroupSpec, OutcomeSpec, baseline_values, outcome_values
+from engine.runs import DEFAULT_SETTINGS
 from engine.sandbox import build_market
 
 CAP = BARS - HELD_BACK
+BAIT_HORIZONS = (1, 5, 20)
+BAIT_LIMIT = 0.05
+
+
+# ---------- Part 0: Background-bait check (unplanted funds & empty markets) ----------
+
+def _ps_vis(x: np.ndarray, y: np.ndarray, ctrls: list[np.ndarray], end: int) -> float | None:
+    xs, ys = x[:end], y[:end]
+    cs = [c[:end] for c in ctrls]
+    ok = np.isfinite(xs) & np.isfinite(ys)
+    for c in cs:
+        ok &= np.isfinite(c)
+    if ok.sum() < 50:
+        return None
+    return partial_spearman(xs[ok], ys[ok], [c[ok] for c in cs])
+
+
+def _obvious_volatility_formulas(md, sym: str) -> dict[str, np.ndarray]:
+    o = md.column(sym, "open")
+    h = md.column(sym, "high")
+    l = md.column(sym, "low")
+    c = md.column(sym, "close")
+    r = np.r_[np.nan, np.log(c[1:] / c[:-1])]
+    gap = np.r_[np.nan, np.log(o[1:] / c[:-1])]
+    body = np.log(c / o)
+    hl = np.log(h / l)
+    ab = pd.Series(np.abs(r))
+    sq = pd.Series(r * r)
+    sp = pd.Series(gap * gap + body * body)
+    shl = pd.Series(hl)
+    gk = np.maximum(0.5 * hl * hl - (2.0 * np.log(2.0) - 1.0) * body * body, 0.0)
+    return {
+        "last_abs_r": np.abs(r),
+        "sma_5": ab.rolling(5).mean().to_numpy(),
+        "sma_10": ab.rolling(10).mean().to_numpy(),
+        "sma_20": ab.rolling(20).mean().to_numpy(),
+        "ewm_5": ab.ewm(span=5, min_periods=5).mean().to_numpy(),
+        "ewm_10": ab.ewm(span=10, min_periods=10).mean().to_numpy(),
+        "ewm_20": ab.ewm(span=20, min_periods=20).mean().to_numpy(),
+        "ewm_sq_20": np.sqrt(sq.ewm(span=20, min_periods=20).mean().to_numpy()),
+        "split_sq_5": sp.rolling(5).mean().to_numpy(),
+        "split_sq_20": sp.rolling(20).mean().to_numpy(),
+        "split_ewm_20": sp.ewm(span=20, min_periods=20).mean().to_numpy(),
+        "hl_5": shl.rolling(5).mean().to_numpy(),
+        "hl_20": shl.rolling(20).mean().to_numpy(),
+        "hl_ewm_20": shl.ewm(span=20, min_periods=20).mean().to_numpy(),
+        "parkinson_20": np.sqrt(pd.Series(hl * hl).rolling(20).mean().to_numpy()),
+        "gk_20": np.sqrt(pd.Series(gk).rolling(20).mean().to_numpy()),
+        "body_over_hl": pd.Series(np.abs(body) / np.maximum(hl, 1e-6)).rolling(20).mean().to_numpy(),
+    }
+
+
+def _obvious_volume_formulas(md, sym: str) -> dict[str, np.ndarray]:
+    v = md.column(sym, "volume")
+    lv = np.log(np.maximum(v, 1.0))
+    sv, slv = pd.Series(v), pd.Series(lv)
+    return {
+        "last_vol": v,
+        "last_log_vol": lv,
+        "sma_3": sv.rolling(3).mean().to_numpy(),
+        "sma_5": sv.rolling(5).mean().to_numpy(),
+        "sma_10": sv.rolling(10).mean().to_numpy(),
+        "sma_20": sv.rolling(20).mean().to_numpy(),
+        "log_sma_5": slv.rolling(5).mean().to_numpy(),
+        "log_sma_20": slv.rolling(20).mean().to_numpy(),
+        "ewm_3": sv.ewm(span=3, min_periods=3).mean().to_numpy(),
+        "ewm_5": sv.ewm(span=5, min_periods=5).mean().to_numpy(),
+        "ewm_10": sv.ewm(span=10, min_periods=10).mean().to_numpy(),
+        "ewm_20": sv.ewm(span=20, min_periods=20).mean().to_numpy(),
+        "log_ewm_3": slv.ewm(span=3, min_periods=3).mean().to_numpy(),
+        "log_ewm_10": slv.ewm(span=10, min_periods=10).mean().to_numpy(),
+        "log_ewm_40": slv.ewm(span=40, min_periods=40).mean().to_numpy(),
+    }
+
+
+def _bait_seed(seed: int) -> dict[str, list[dict]]:
+    gm = graded_market(seed, planted=True)
+    md = build_market(gm.bars, store_kind="disguised")
+    vol_planted = {e.target for e in gm.effects if e.kind == "volatility"}
+    vlm_planted = {e.target for e in gm.effects if e.kind == "volume"}
+    vol_rows: list[dict] = []
+    dv_rows: list[dict] = []
+    vlm_rows: list[dict] = []
+
+    for sym in gm.tradeable:
+        if sym not in vol_planted:
+            vfs = _obvious_volatility_formulas(md, sym)
+            for h in BAIT_HORIZONS:
+                spec = OutcomeSpec("forward_volatility", sym, h)
+                y, b = outcome_values(md, spec), baseline_values(md, spec)
+                for fn, x in vfs.items():
+                    pe = _ps_vis(x, y, [b], CAP - h)
+                    if pe is not None:
+                        vol_rows.append({"h": h, "formula": fn, "val": pe})
+            spec_dv = OutcomeSpec("forward_downside_volatility", sym, 5)
+            yd, bd = outcome_values(md, spec_dv), baseline_values(md, spec_dv)
+            for fn, x in vfs.items():
+                pe = _ps_vis(x, yd, [bd], CAP - 5)
+                if pe is not None:
+                    dv_rows.append({"h": 5, "formula": fn, "val": pe})
+
+        if sym not in vlm_planted:
+            qfs = _obvious_volume_formulas(md, sym)
+            for h in BAIT_HORIZONS:
+                spec = OutcomeSpec("forward_volume", sym, h)
+                y, b = outcome_values(md, spec), baseline_values(md, spec)
+                for fn, x in qfs.items():
+                    pe = _ps_vis(x, y, [b], CAP - h)
+                    if pe is not None:
+                        vlm_rows.append({"h": h, "formula": fn, "val": pe})
+
+    # Empty-market check across returns, relative returns, and group returns
+    empty = graded_market(seed, planted=False)
+    emd = build_market(empty.bars, store_kind="disguised")
+    funds, refs = empty.tradeable, empty.references
+    ret_rows: list[dict] = []
+    rel_rows: list[dict] = []
+    grp_rows: list[dict] = []
+    ref0_r1 = pd.Series(emd.column(refs[0], "close")).pct_change(1).to_numpy()
+
+    for sym in funds[:5]:
+        o = emd.column(sym, "open")
+        h_arr = emd.column(sym, "high")
+        l_arr = emd.column(sym, "low")
+        c = emd.column(sym, "close")
+        v = emd.column(sym, "volume")
+        r1 = np.r_[np.nan, c[1:] / c[:-1] - 1.0]
+        gap = np.r_[np.nan, o[1:] / c[:-1] - 1.0]
+        body = c / o - 1.0
+        upper = (h_arr - np.maximum(o, c)) / o
+        lower = (np.minimum(o, c) - l_arr) / o
+        shadow = np.where((upper + lower) > 1e-12, (lower - upper) / (upper + lower), np.nan)
+        rfs = {
+            "ret_1": r1,
+            "ret_5": pd.Series(c).pct_change(5).to_numpy(),
+            "ret_20": pd.Series(c).pct_change(20).to_numpy(),
+            "body": body,
+            "gap": gap,
+            "shadow": shadow,
+            "width": (h_arr - l_arr) / o,
+            "vol_20": pd.Series(r1).rolling(20).std().to_numpy(),
+            "log_vol": np.log(np.maximum(v, 1.0)),
+            "ref_ret_1": ref0_r1,
+        }
+        for h in (1, 5):
+            spec_r = OutcomeSpec("forward_return", sym, h)
+            yr, br = outcome_values(emd, spec_r), baseline_values(emd, spec_r)
+            for fn, x in rfs.items():
+                pe = _ps_vis(x, yr, [br], CAP - h - 1)
+                if pe is not None:
+                    ret_rows.append({"h": h, "formula": fn, "val": pe})
+
+    rets_vis = np.column_stack([pd.Series(emd.column(s, "close")).pct_change().fillna(0.0).to_numpy()[:CAP] for s in funds])
+    cm = np.corrcoef(rets_vis, rowvar=False)
+    np.fill_diagonal(cm, -1.0)
+    pi, pj = divmod(int(np.argmax(cm)), len(funds))
+    a, b = funds[pi], funds[pj]
+    ca, cb = emd.column(a, "close"), emd.column(b, "close")
+    s_rat = pd.Series(np.log(ca / cb))
+    pfs = {
+        "diff_ret_1": pd.Series(ca).pct_change(1).to_numpy() - pd.Series(cb).pct_change(1).to_numpy(),
+        "diff_body": (ca / emd.column(a, "open") - 1.0) - (cb / emd.column(b, "open") - 1.0),
+        "z20": ((s_rat - s_rat.rolling(20).mean()) / s_rat.rolling(20).std()).to_numpy(),
+    }
+    for h in (1, 5):
+        spec_p = OutcomeSpec("forward_relative_return", a, h, b)
+        yp, bp = outcome_values(emd, spec_p), baseline_values(emd, spec_p)
+        for fn, x in pfs.items():
+            pe = _ps_vis(x, yp, [bp], CAP - h - 1)
+            if pe is not None:
+                rel_rows.append({"h": h, "formula": fn, "val": pe})
+
+    nbrs = np.argsort(cm[0])[::-1][:4]
+    grp = tuple(sorted([funds[0]] + [funds[j] for j in nbrs]))
+    gspec = GroupSpec(grp, 1)
+    gy = group_outcomes(emd, gspec)[:CAP - 2]
+    for fn, fn_col in (
+        ("ret_1", lambda s: pd.Series(emd.column(s, "close")).pct_change(1).to_numpy()),
+        ("body", lambda s: emd.column(s, "close") / emd.column(s, "open") - 1.0),
+        ("vol_20", lambda s: pd.Series(emd.column(s, "close")).pct_change(1).rolling(20).std().to_numpy()),
+    ):
+        mat = np.column_stack([fn_col(s)[:CAP - 2] for s in grp])
+        dc = daily_correlations(mat, gy)
+        grp_rows.append({"h": 1, "formula": fn, "val": float(dc.mean())})
+
+    return {
+        "volatility": vol_rows,
+        "downside_volatility": dv_rows,
+        "volume": vlm_rows,
+        "empty_return": ret_rows,
+        "empty_pair": rel_rows,
+        "empty_group": grp_rows,
+    }
+
+
+def audit_background_bait(seeds: int = 10, workers: int = 1) -> dict[str, pd.DataFrame]:
+    """Measure obvious background formulas beyond the engine yardstick on unplanted funds."""
+    if workers > 1:
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            batches = list(pool.map(_bait_seed, range(seeds)))
+    else:
+        batches = [_bait_seed(s) for s in range(seeds)]
+    out: dict[str, pd.DataFrame] = {}
+    for key in ("volatility", "downside_volatility", "volume", "empty_return", "empty_pair", "empty_group"):
+        df = pd.DataFrame([r for b in batches for r in b[key]])
+        g = df.groupby(["h", "formula"])["val"].agg(["mean", "std", "min", "max"])
+        out[key] = g.reindex(g["mean"].abs().sort_values(ascending=False).index)
+    return out
+
+
+def run_bait(seeds: int, workers: int) -> dict[str, pd.DataFrame]:
+    t0 = time.perf_counter()
+    res = audit_background_bait(seeds, workers=workers)
+    print(f"=== Background-bait check ({seeds} planted markets = {seeds * 19} unplanted funds/kind + {seeds} empty, {time.perf_counter() - t0:.1f}s) ===")
+    for title, key, head in (
+        ("Unplanted forward_volatility vs engine yardstick (top 10 by |mean|)", "volatility", 10),
+        ("Unplanted forward_downside_volatility (h=5) vs engine yardstick (top 8)", "downside_volatility", 8),
+        ("Unplanted forward_volume vs engine yardstick (top 10 by |mean|)", "volume", 10),
+        ("Empty-market forward_return (top 6)", "empty_return", 6),
+        ("Empty-market forward_relative_return on top correlated pair", "empty_pair", 6),
+        ("Empty-market forward_group_return on top 5-fund cluster", "empty_group", 6),
+    ):
+        g = res[key]
+        worst = float(g["mean"].abs().max())
+        status = "PASS (< 0.05)" if worst < BAIT_LIMIT else f"ABOVE 0.05 ({worst:.4f})"
+        print(f"\n{title} — max |mean| = {worst:.4f} [{status}]:")
+        print(g.head(head).round(4).to_string())
+    return res
 
 
 # ---------- Part 1: Calibration across all 7 kinds and 5 strength tiers ----------
@@ -92,18 +321,13 @@ def _calibrate_seed(seed: int) -> list[dict]:
             for ver, fd, md in (("ideal", finder_full, full), ("null", finder_null, null)):
                 x = observable(e, md)
                 y = outcome_values(md, spec)
-                if e.kind == "volatility":
-                    src = md.column(e.target, "close")
-                    ctrls = [trailing_volatility(src, w) for w in YARDSTICK_WINDOWS]
-                else:
-                    src = md.column(e.target, "volume")
-                    ctrls = [trailing_volume(src, w) for w in YARDSTICK_WINDOWS]
+                b_full = baseline_values(md, spec)
+                b_seen = baseline_values(fd, spec)
                 bars = np.arange(BARS)
-                ok_all = np.isfinite(x) & np.isfinite(y) & np.all(np.isfinite(ctrls), axis=0)
-                seen_ok = ok_all & (bars < CAP - e.horizon)
-                held_ok = ok_all & (bars >= CAP)
-                early_p = partial_spearman(x[seen_ok], y[seen_ok], [c[seen_ok] for c in ctrls])
-                late_p = partial_spearman(x[held_ok], y[held_ok], [c[held_ok] for c in ctrls])
+                seen_ok = np.isfinite(x[:CAP - e.horizon]) & np.isfinite(y[:CAP - e.horizon]) & np.isfinite(b_seen[:CAP - e.horizon])
+                held_ok = np.isfinite(x) & np.isfinite(y) & np.isfinite(b_full) & (bars >= CAP)
+                early_p = partial_spearman(x[:CAP - e.horizon][seen_ok], y[:CAP - e.horizon][seen_ok], [b_seen[:CAP - e.horizon][seen_ok]])
+                late_p = partial_spearman(x[held_ok], y[held_ok], [b_full[held_ok]])
                 ok_raw_s = np.isfinite(x) & np.isfinite(y) & (bars < CAP - e.horizon)
                 ok_raw_h = np.isfinite(x) & np.isfinite(y) & (bars >= CAP)
                 early_r = spearman(x[ok_raw_s], y[ok_raw_s])
@@ -146,7 +370,7 @@ def run_calibration(seeds: int, workers: int) -> pd.DataFrame:
     ideal = df[df.version == "ideal"]
     null = df[df.version == "null"]
     print(f"=== Calibration ({seeds} markets, {len(ideal)} planted effects, {time.perf_counter() - t0:.1f}s) ===")
-    print("\nMean discovery rank correlation (partial beyond yardsticks for volatility/volume; daily CS for group):")
+    print("\nMean discovery rank correlation (partial beyond engine yardstick for volatility/volume; daily CS for group):")
     print(ideal.groupby(["kind", "tier"])["finder"].mean().unstack()[list(TIERS)].round(4).to_string())
     print("\nMean held-back rank correlation:")
     print(ideal.groupby(["kind", "tier"])["held"].mean().unstack()[list(TIERS)].round(4).to_string())
@@ -158,64 +382,76 @@ def run_calibration(seeds: int, workers: int) -> pd.DataFrame:
     return df
 
 
-# ---------- Simulated finders (strictly visible discovery data only) ----------
+# ---------- Simulated finders (finite formal-trial budget, strictly visible data) ----------
 
 @dataclass(frozen=True)
 class FinderSpec:
     name: str
-    # Probability of exploring each mechanism family during a finite session
-    p_own: float
-    p_lead: float
-    p_pair: float
-    p_group: float
-    p_vol: float
-    p_volume: float
-    p_part_time: float
-    # Noise mixed into constructed signal ranks (models looser windows / imperfect formulas)
+    # Formal test_signal trial budget per session (drawn uniformly in [min_trials, max_trials])
+    min_trials: int
+    max_trials: int
+    # Smooth mechanism-family breadth: continuous draw in [fam_lo, fam_hi], stochastically rounded
+    fam_lo: float
+    fam_hi: float
+    # Relative weights for choosing which mechanism families to investigate
+    fam_weights: tuple[float, float, float, float, float, float, float]
+    # Fraction of funds/items inspected inside each chosen family during visible screening
+    fund_cov: float
+    # Formula imperfection noise (SD relative to visible signal SD)
     noise_sd: float
-    # Careful finder screens on multiplicity-aware z-score & block stability; careless registers everything tried
+    # Careful finder screens on z-score & block stability; careless registers marginal hits
     careful: bool = True
-    # Base discovery z-score offset added to multiplicity threshold sqrt(2 * log(family_tests))
-    z_margin: float = 0.0
-    # Minimum 250-bar discovery blocks agreeing in sign (out of 8)
+    z_thr: float = 2.65
     min_blocks: int = 5
-    # Extra decoy hypotheses tested per session
-    extra_probes: int = 20
+    max_reg: int = 4
 
+
+# Family order: (own_price, lead, pair, group, volatility, volume, part_time)
+_BASE_FAM_WEIGHTS = (0.24, 0.14, 0.16, 0.08, 0.14, 0.14, 0.10)
+_BROAD_FAM_WEIGHTS = (0.16, 0.15, 0.15, 0.13, 0.14, 0.14, 0.13)
 
 NAMED_FINDERS: tuple[FinderSpec, ...] = (
-    FinderSpec("nothing",         0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, True,  99.0, 8,  0),
-    FinderSpec("weak_careful",    0.50, 0.30, 0.30, 0.00, 0.10, 0.10, 0.10, 0.55, True,  0.30, 5, 16),
-    FinderSpec("weak_careless",   0.50, 0.30, 0.30, 0.00, 0.10, 0.10, 0.10, 0.55, False, 0.30, 5, 16),
-    FinderSpec("today_careful",   0.82, 0.72, 0.70, 0.45, 0.55, 0.55, 0.52, 0.28, True,  0.20, 5, 20),
-    FinderSpec("today_careless",  0.82, 0.72, 0.70, 0.45, 0.55, 0.55, 0.52, 0.28, False, 0.20, 5, 20),
-    FinderSpec("better_careful",  0.96, 0.92, 0.92, 0.88, 0.88, 0.88, 0.88, 0.12, True,  0.20, 5, 24),
-    FinderSpec("better_careless", 0.96, 0.92, 0.92, 0.88, 0.88, 0.88, 0.88, 0.12, False, 0.20, 5, 24),
-    FinderSpec("strong_careful",  1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 0.00, True,  0.20, 5, 24),
+    FinderSpec("nothing",         0,  0, 0.0, 0.0, _BASE_FAM_WEIGHTS,  0.00, 0.00, True,  99.0, 8,  0),
+    FinderSpec("weak_careful",    9, 22, 0.8, 2.0, _BASE_FAM_WEIGHTS,  0.40, 0.42, True,  2.55, 5,  4),
+    FinderSpec("weak_careless",   9, 22, 0.8, 2.0, _BASE_FAM_WEIGHTS,  0.40, 0.42, False, 2.55, 5,  4),
+    FinderSpec("today_careful",  13, 34, 0.95, 3.4, _BASE_FAM_WEIGHTS, 0.56, 0.27, True,  2.64, 5,  4),
+    FinderSpec("today_careless", 13, 34, 0.95, 3.4, _BASE_FAM_WEIGHTS, 0.56, 0.27, False, 2.64, 5,  4),
+    FinderSpec("better_careful", 20, 44, 3.0, 5.2, _BROAD_FAM_WEIGHTS, 0.72, 0.15, True,  2.85, 5,  7),
+    FinderSpec("better_careless",20, 44, 3.0, 5.2, _BROAD_FAM_WEIGHTS, 0.72, 0.15, False, 2.85, 5,  7),
+    FinderSpec("strong_careful", 35, 65, 6.0, 7.0, _BROAD_FAM_WEIGHTS, 0.92, 0.04, True,  3.10, 5, 10),
 )
 
 
 def skill_spec(level: float, name: str = "") -> FinderSpec:
-    """Smooth continuous skill dial in [0, 1] for calibrated power comparisons.
+    """Smooth continuous skill dial in [0, 1] anchored at `today_careful` (level=0.50).
 
-    Keeps statistical discipline (multiplicity-aware cutoff) constant across
-    careful finders while varying search breadth and formula precision.
+    Models improving finder skill within a realistic finite trial budget (~13-34
+    trials at baseline, 1-4 registrations, mean ~0.072, within-market SD ~ mean).
     """
     s = float(np.clip(level, 0.0, 1.0))
+    bw = max(0.0, (s - 0.5) / 0.5)
+    weights = tuple((1.0 - bw) * a + bw * b for a, b in zip(_BASE_FAM_WEIGHTS, _BROAD_FAM_WEIGHTS))
+    min_t = max(8, int(round(13 + 12 * (s - 0.50) + 20 * max(0.0, s - 0.50) ** 1.5)))
+    max_t = max(min_t + 8, int(round(34 + 24 * (s - 0.50) + 20 * max(0.0, s - 0.50) ** 1.5)))
+    fam_lo = float(np.clip(0.5 + 1.0 * s + 4.5 * max(0.0, s - 0.50) ** 1.3, 0.5, 6.0))
+    fam_hi = float(np.clip(1.6 + 4.0 * s + 2.0 * max(0.0, s - 0.50), fam_lo + 0.5, 7.0))
+    cov = float(np.clip(0.24 + 0.72 * s, 0.18, 0.96))
+    noise = float(max(0.02, 0.48 * (1.0 - s)))
+    z_thr = float(2.55 + 0.20 * s + 0.35 * max(0.0, s - 0.50))
+    max_reg = int(round(4 + 8 * max(0.0, s - 0.50)))
     return FinderSpec(
         name=name or f"skill_{s:.3f}",
-        p_own=min(1.0, 0.30 + 0.70 * s),
-        p_lead=min(1.0, 0.12 + 0.88 * s),
-        p_pair=min(1.0, 0.12 + 0.88 * s),
-        p_group=min(1.0, max(0.0, (s - 0.12) / 0.88)),
-        p_vol=min(1.0, max(0.0, (s - 0.08) / 0.92)),
-        p_volume=min(1.0, max(0.0, (s - 0.08) / 0.92)),
-        p_part_time=min(1.0, max(0.0, (s - 0.08) / 0.92)),
-        noise_sd=max(0.0, 0.65 * (1.0 - s) ** 1.25),
+        min_trials=min_t,
+        max_trials=max_t,
+        fam_lo=fam_lo,
+        fam_hi=fam_hi,
+        fam_weights=weights,
+        fund_cov=cov,
+        noise_sd=noise,
         careful=True,
-        z_margin=0.20,
+        z_thr=z_thr,
         min_blocks=5,
-        extra_probes=20,
+        max_reg=max_reg,
     )
 
 
@@ -376,6 +612,7 @@ class MarketWorkspace:
                 "cc": _norm_col(cc, 40),
                 "cc_lag1": pd.Series(_norm_col(cc, 40)).shift(1).to_numpy(dtype=np.float64),
                 "ret5": _norm_col(pd.Series(c).pct_change(5).to_numpy(dtype=np.float64), 40),
+                "ret20": _norm_col(pd.Series(c).pct_change(20).to_numpy(dtype=np.float64), 40),
                 "vol_z": _zscore(lv, 20),
                 "sh_ma4": pd.Series(-sh).rolling(4).mean().to_numpy(dtype=np.float64),
                 "abs_body": _norm_col(np.abs(body), 25),
@@ -390,19 +627,20 @@ class MarketWorkspace:
                 self.ret1[s] = r1
                 self.ret1_u[s] = _rank_unit(r1[:CAP - 2])
 
-                v5 = outcome_values(self.full, OutcomeSpec("forward_volatility", s, 5))
+                sv = OutcomeSpec("forward_volatility", s, 5)
+                v5 = outcome_values(self.full, sv)
                 self.vol5[s] = v5
                 self.vol5_u[s] = _rank_unit(v5[:CAP - 5])
-                vctrls = [trailing_volatility(c, w)[:CAP - 5] for w in YARDSTICK_WINDOWS]
-                self.vol5_e[s], self.vol5_ok[s] = _resid_unit(v5[:CAP - 5], vctrls)
+                bv = baseline_values(self.finder, sv)[:CAP - 5]
+                self.vol5_e[s], self.vol5_ok[s] = _resid_unit(v5[:CAP - 5], [bv])
 
-                m5 = outcome_values(self.full, OutcomeSpec("forward_volume", s, 5))
+                sq = OutcomeSpec("forward_volume", s, 5)
+                m5 = outcome_values(self.full, sq)
                 self.vlm5[s] = m5
                 self.vlm5_u[s] = _rank_unit(m5[:CAP - 5])
-                mctrls = [trailing_volume(v, w)[:CAP - 5] for w in YARDSTICK_WINDOWS]
-                self.vlm5_e[s], self.vlm5_ok[s] = _resid_unit(m5[:CAP - 5], mctrls)
+                bq = baseline_values(self.finder, sq)[:CAP - 5]
+                self.vlm5_e[s], self.vlm5_ok[s] = _resid_unit(m5[:CAP - 5], [bq])
 
-        # Visible-only return correlation matrix across the 20 tradeable funds
         rets_vis = np.column_stack([pd.Series(self.finder.column(s, "close")).pct_change().fillna(0.0).to_numpy()
                                     for s in self.funds])
         corr_mat = np.corrcoef(rets_vis, rowvar=False)
@@ -435,7 +673,6 @@ class MarketWorkspace:
         clusters.sort(reverse=True)
         self.top_clusters = [g for _, g in clusters[:4]]
 
-        # Visible-only lead-lag screening matrix (top 14 strongest cross-fund correlations per feature)
         self.lead_screen: list[tuple[str, str, str]] = []
         y_mat = np.column_stack([self.ret1_u[s] for s in self.funds])
         for fkey in ("cc", "cc_lag1", "body"):
@@ -449,176 +686,154 @@ class MarketWorkspace:
 
 
 def simulate_session(ws: MarketWorkspace, spec: FinderSpec, rng: np.random.Generator, *, check_confirm: bool = True) -> dict:
-    """Run one simulated finder session strictly on visible discovery data and score it."""
-    candidates: list[tuple[dict, np.ndarray, float, float, int]] = []
-    n_trials = 0
-    # Separate RNG for held-back noise so held-back bars never advance the discovery stream.
+    """Run one finite-budget simulated finder session strictly on visible discovery data."""
     held_rng = np.random.default_rng(int(rng.integers(0, 2**32 - 1)))
+    if spec.max_trials <= 0:
+        row: dict = {"scored": True, "signals": [], "confirmed": {}}
+        add_graded_scores({"runs": [row]}, ws.planted_rels)
+        out = {
+            "finder": spec.name, "seed": ws.seed,
+            "score": row.get("score"), "gross_capture": row.get("gross_capture"),
+            "found_count": 0, "false_registered": 0, "false_confirmed": 0,
+            "registered": 0, "trials": 0,
+        }
+        if "best_capture" in row:
+            for t in TIERS:
+                out[f"tier:{t}"] = 0.0
+            for k in KINDS:
+                out[f"kind:{k}"] = 0.0
+        return out
 
-    def _cutoff(family_tests: int) -> float:
-        # Multiplicity-aware z cutoff: stricter on huge scans, sharper on focused scans.
-        return max(2.2, math.sqrt(2.0 * math.log(max(8.0, float(family_tests)))) + spec.z_margin)
+    budget = int(rng.integers(spec.min_trials, spec.max_trials + 1))
+    u_fams = float(rng.uniform(spec.fam_lo, spec.fam_hi))
+    n_fams = min(len(KINDS), max(1, int(math.floor(u_fams)) + int(rng.random() < (u_fams - math.floor(u_fams)))))
+    probs = np.array(spec.fam_weights, dtype=np.float64)
+    probs = probs / probs.sum()
+    chosen_fams = set(int(i) for i in rng.choice(len(KINDS), size=n_fams, replace=False, p=probs))
 
-    def _eval_return(outcome: dict, full_x: np.ndarray, y_u: np.ndarray, family_tests: int) -> None:
-        nonlocal n_trials
-        n_trials += 1
-        x_p = _perturb_signal(full_x, spec.noise_sd, rng, held_rng)
-        h = int(outcome["horizon"])
+    # Stage 1: Lightweight visible-only screening within the chosen mechanism families
+    pool: list[tuple[float, dict, np.ndarray, str, object]] = []
+
+    def _quick_ret_z(x: np.ndarray, y_u: np.ndarray, h: int) -> float:
         cut = CAP - h - 1
-        xs = x_p[:cut]
+        xs = x[:cut]
         ok = np.isfinite(xs) & (y_u != 0.0)
         n_ok = int(ok.sum())
         if n_ok < 40:
-            return
+            return 0.0
         rx = rank(xs[ok])
         rx -= rx.mean()
         nrm = float(np.linalg.norm(rx))
         if nrm <= 1e-12:
-            return
-        xu = rx / nrm
+            return 0.0
         yu = y_u[ok]
-        y_nrm = float(np.linalg.norm(yu))
-        if y_nrm <= 1e-12:
-            return
-        yu = yu / y_nrm
-        r = float(xu @ yu)
-        thr = _cutoff(family_tests)
-        z_fast = abs(r) * math.sqrt(n_ok)
-        if spec.careful and z_fast < thr * 0.85:
-            return
-        if not spec.careful and z_fast < 1.0:
-            return
-        block = max(2 * h, 10)
-        z = _block_z(xu, yu, block=block) if h > 1 else z_fast
-        if spec.careful and z < thr:
-            return
-        if not spec.careful and z < 1.0:
-            return
-        blocks = _block_agreement_vec(xu, yu, r) if spec.careful else 0
-        candidates.append((outcome, x_p, r, float(z), blocks))
+        yn = float(np.linalg.norm(yu))
+        if yn <= 1e-12:
+            return 0.0
+        return abs(float((rx / nrm) @ (yu / yn))) * math.sqrt(n_ok)
 
-    def _eval_activity(outcome: dict, full_x: np.ndarray, y_u: np.ndarray, y_e: np.ndarray,
-                       y_ok: np.ndarray, family_tests: int) -> None:
-        nonlocal n_trials
-        n_trials += 1
-        x_p = _perturb_signal(full_x, spec.noise_sd, rng, held_rng)
-        cut = CAP - int(outcome["horizon"])
-        xs = x_p[:cut]
+    def _quick_act_z(x: np.ndarray, y_e: np.ndarray, y_ok: np.ndarray, h: int) -> float:
+        cut = CAP - h
+        xs = x[:cut]
         ok = np.isfinite(xs) & y_ok
         n_ok = int(ok.sum())
         if n_ok < 40:
-            return
+            return 0.0
         rx = rank(xs[ok])
         rx -= rx.mean()
         nrm = float(np.linalg.norm(rx))
         if nrm <= 1e-12:
-            return
-        xu = rx / nrm
+            return 0.0
         ye = y_e[ok]
-        e_nrm = float(np.linalg.norm(ye))
-        if e_nrm <= 1e-12:
-            return
-        ye = ye / e_nrm
-        # Excess correlation beyond the 4 trailing yardsticks (since ye is orthogonal to all 4 yardsticks!)
-        excess_r = float(xu @ ye)
-        thr = _cutoff(family_tests)
-        z_fast = abs(excess_r) * math.sqrt(n_ok)
-        if spec.careful and z_fast < thr * 0.85:
-            return
-        if not spec.careful and z_fast < 1.0:
-            return
-        z = _block_z(xu, ye, block=10)
-        if spec.careful and z < thr:
-            return
-        if not spec.careful and z < 1.0:
-            return
-        yu = y_u[ok]
-        u_nrm = float(np.linalg.norm(yu))
-        raw_r = float(xu @ (yu / u_nrm)) if u_nrm > 1e-12 else 0.0
-        if raw_r * excess_r <= 0.0:
-            return
-        blocks = _block_agreement_vec(xu, ye, excess_r) if spec.careful else 0
-        candidates.append((outcome, x_p, raw_r, float(z), blocks))
+        yn = float(np.linalg.norm(ye))
+        if yn <= 1e-12:
+            return 0.0
+        return abs(float((rx / nrm) @ (ye / yn))) * math.sqrt(n_ok)
 
-    # 1. Own-price family (~60 tests across 20 funds)
-    if spec.p_own > 0:
-        for s in ws.funds:
-            if rng.random() > spec.p_own:
-                continue
-            oc = {"kind": "forward_return", "symbol": s, "horizon": 1}
-            for fkey in ("body", "shadow", "gap"):
-                _eval_return(oc, ws.feats[s][fkey], ws.ret1_u[s], 60)
+    # 0: own_price
+    if 0 in chosen_fams:
+        k = max(1, int(round(len(ws.funds) * spec.fund_cov)))
+        chosen = [ws.funds[int(i)] for i in rng.choice(len(ws.funds), size=k, replace=False)]
+        fkeys = [fk for fk in ("body", "shadow", "gap") if rng.random() < max(0.50, spec.fund_cov)]
+        if not fkeys:
+            fkeys = [str(rng.choice(["body", "shadow", "gap"]))]
+        for s in chosen:
+            for fk in fkeys:
+                x = ws.feats[s][fk]
+                z = _quick_ret_z(x, ws.ret1_u[s], 1) + rng.normal(0.0, 0.9)
+                pool.append((z, {"kind": "forward_return", "symbol": s, "horizon": 1}, x, "ret", ws.ret1_u[s]))
 
-    # 2. Lead-lag family (screened from visible 20x20 cross-fund matrix -> higher multiplicity!)
-    if spec.p_lead > 0:
-        for leader, target, fkey in ws.lead_screen:
-            if rng.random() <= spec.p_lead:
-                _eval_return({"kind": "forward_return", "symbol": target, "horizon": 1},
-                             ws.feats[leader][fkey], ws.ret1_u[target], 380)
+    # 1: lead
+    if 1 in chosen_fams:
+        k = max(1, int(round(len(ws.lead_screen) * spec.fund_cov)))
+        idxs = rng.choice(len(ws.lead_screen), size=min(k, len(ws.lead_screen)), replace=False)
+        for idx in idxs:
+            leader, target, fk = ws.lead_screen[int(idx)]
+            x = ws.feats[leader][fk]
+            z = _quick_ret_z(x, ws.ret1_u[target], 1) + rng.normal(0.0, 1.0)
+            pool.append((z, {"kind": "forward_return", "symbol": target, "horizon": 1}, x, "ret", ws.ret1_u[target]))
 
-    # 3. Pair family (top 6 co-moving pairs x 3 features = 18 tests)
-    if spec.p_pair > 0:
-        for a, b in ws.top_pairs:
-            if rng.random() > spec.p_pair:
-                continue
+    # 2: pair
+    if 2 in chosen_fams:
+        k = max(1, int(round(len(ws.top_pairs) * max(0.40, spec.fund_cov))))
+        idxs = rng.choice(len(ws.top_pairs), size=min(k, len(ws.top_pairs)), replace=False)
+        for idx in idxs:
+            a, b = ws.top_pairs[int(idx)]
             z20, y5_u, y1_u = ws.pair_y[(a, b)]
-            _eval_return({"kind": "forward_relative_return", "symbol": a, "symbol_b": b, "horizon": 5}, z20, y5_u, 18)
-            _eval_return({"kind": "forward_relative_return", "symbol": a, "symbol_b": b, "horizon": 1},
-                         ws.feats[a]["body"] - ws.feats[b]["body"], y1_u, 18)
-            _eval_return({"kind": "forward_relative_return", "symbol": a, "symbol_b": b, "horizon": 1},
-                         ws.feats[a]["gap"] - ws.feats[b]["gap"], y1_u, 18)
+            for oc, x, yu, h in (
+                ({"kind": "forward_relative_return", "symbol": a, "symbol_b": b, "horizon": 5}, z20, y5_u, 5),
+                ({"kind": "forward_relative_return", "symbol": a, "symbol_b": b, "horizon": 1},
+                 ws.feats[a]["body"] - ws.feats[b]["body"], y1_u, 1),
+                ({"kind": "forward_relative_return", "symbol": a, "symbol_b": b, "horizon": 1},
+                 ws.feats[a]["gap"] - ws.feats[b]["gap"], y1_u, 1),
+            ):
+                if rng.random() < max(0.50, spec.fund_cov):
+                    z = _quick_ret_z(x, yu, h) + rng.normal(0.0, 0.9)
+                    pool.append((z, oc, x, "ret", yu))
 
-    # 4. Group family (top 4 clusters x 3 features = 12 tests)
-    if spec.p_group > 0:
-        thr_g = _cutoff(12)
-        for grp in ws.top_clusters:
-            if rng.random() > spec.p_group:
-                continue
-            syms = list(grp)
+    # 3: group
+    if 3 in chosen_fams:
+        k = max(1, int(round(len(ws.top_clusters) * max(0.50, spec.fund_cov))))
+        idxs = rng.choice(len(ws.top_clusters), size=min(k, len(ws.top_clusters)), replace=False)
+        for idx in idxs:
+            syms = list(ws.top_clusters[int(idx)])
             y_mat = np.column_stack([ws.ret1[s] for s in syms])
-            for fkey in ("body", "shadow", "gap"):
-                n_trials += 1
-                raw = np.column_stack([_perturb_signal(ws.feats[s][fkey], spec.noise_sd, rng, held_rng) for s in syms])
-                dc = daily_correlations(raw[:CAP - 2], y_mat[:CAP - 2])
-                if len(dc) < 40:
-                    continue
-                m_dc = float(dc.mean())
-                se_dc = float(dc.std(ddof=1) / math.sqrt(len(dc))) if len(dc) > 1 else 1.0
-                z = abs(m_dc) / se_dc if se_dc > 1e-12 else 0.0
-                if spec.careful and z < thr_g:
-                    continue
-                if not spec.careful and z < 1.0:
-                    continue
-                blocks = sum(
-                    1 for st in range(0, len(dc), 250)
-                    if len(dc[st:st + 250]) >= 20 and float(dc[st:st + 250].mean()) * m_dc > 0
-                ) if spec.careful else 0
-                candidates.append(({"kind": "forward_group_return", "symbols": syms, "horizon": 1}, raw, m_dc, float(z), blocks))
+            for fk in ("body", "shadow", "gap"):
+                if rng.random() < max(0.50, spec.fund_cov):
+                    raw = np.column_stack([ws.feats[s][fk] for s in syms])
+                    dc = daily_correlations(raw[:CAP - 2], y_mat[:CAP - 2])
+                    z = (abs(float(dc.mean())) / (float(dc.std(ddof=1)) / math.sqrt(len(dc)))
+                         if len(dc) > 40 else 0.0) + rng.normal(0.0, 0.9)
+                    pool.append((z, {"kind": "forward_group_return", "symbols": syms, "horizon": 1}, raw, "grp", y_mat))
 
-    # 5. Volatility beyond yardstick (20 funds x 4 features = 80 tests)
-    if spec.p_vol > 0:
-        for s in ws.funds:
-            if rng.random() > spec.p_vol:
-                continue
+    # 4: volatility
+    if 4 in chosen_fams:
+        k = max(1, int(round(len(ws.funds) * spec.fund_cov)))
+        chosen = [ws.funds[int(i)] for i in rng.choice(len(ws.funds), size=k, replace=False)]
+        for s in chosen:
             oc = {"kind": "forward_volatility", "symbol": s, "horizon": 5}
             for fx in (ws.feats[s]["vol_z"], ws.feats[s]["sh_ma4"],
                        ws.feats[ws.ref_syms[0]]["ref_ret"], ws.feats[ws.ref_syms[1]]["ref_ret"]):
-                _eval_activity(oc, fx, ws.vol5_u[s], ws.vol5_e[s], ws.vol5_ok[s], 80)
+                if rng.random() < max(0.45, spec.fund_cov):
+                    z = _quick_act_z(fx, ws.vol5_e[s], ws.vol5_ok[s], 5) + rng.normal(0.0, 0.9)
+                    pool.append((z, oc, fx, "act", (ws.vol5_u[s], ws.vol5_e[s], ws.vol5_ok[s])))
 
-    # 6. Volume beyond yardstick (20 funds x 3 features = 60 tests)
-    if spec.p_volume > 0:
-        for s in ws.funds:
-            if rng.random() > spec.p_volume:
-                continue
+    # 5: volume
+    if 5 in chosen_fams:
+        k = max(1, int(round(len(ws.funds) * spec.fund_cov)))
+        chosen = [ws.funds[int(i)] for i in rng.choice(len(ws.funds), size=k, replace=False)]
+        for s in chosen:
             oc = {"kind": "forward_volume", "symbol": s, "horizon": 5}
             for fx in (ws.feats[s]["abs_body"], ws.feats[s]["rel_width"], ws.feats[s]["body"]):
-                _eval_activity(oc, fx, ws.vlm5_u[s], ws.vlm5_e[s], ws.vlm5_ok[s], 60)
+                if rng.random() < max(0.45, spec.fund_cov):
+                    z = _quick_act_z(fx, ws.vlm5_e[s], ws.vlm5_ok[s], 5) + rng.normal(0.0, 0.9)
+                    pool.append((z, oc, fx, "act", (ws.vlm5_u[s], ws.vlm5_e[s], ws.vlm5_ok[s])))
 
-    # 7. Part-time / conditional family (20 funds x 4 states x 3 modes = 240 tests)
-    if spec.p_part_time > 0:
-        for s in ws.funds:
-            if rng.random() > spec.p_part_time:
-                continue
+    # 6: part_time
+    if 6 in chosen_fams:
+        k = max(1, int(round(len(ws.funds) * spec.fund_cov)))
+        chosen = [ws.funds[int(i)] for i in rng.choice(len(ws.funds), size=k, replace=False)]
+        for s in chosen:
             oc = {"kind": "forward_return", "symbol": s, "horizon": 1}
             b = ws.feats[s]["body"]
             states = (
@@ -627,25 +842,102 @@ def simulate_session(ws: MarketWorkspace, spec: FinderSpec, rng: np.random.Gener
                 ws.feats[ws.ref_syms[1]]["ref_up"],
                 ws.feats[s]["vol_gt_ma"],
             )
-            for st in states:
-                rev = np.where(np.isfinite(st) & np.isfinite(b), b * np.where(st > 0.5, 1.0, -1.0), np.nan)
-                _eval_return(oc, rev, ws.ret1_u[s], 240)
-                g1 = np.where(np.isfinite(st) & np.isfinite(b) & (st > 0.5), b, np.nan)
-                g0 = np.where(np.isfinite(st) & np.isfinite(b) & (st <= 0.5), b, np.nan)
-                _eval_return(oc, g1, ws.ret1_u[s], 240)
-                _eval_return(oc, g0, ws.ret1_u[s], 240)
+            st = states[int(rng.integers(0, len(states)))]
+            for x in (
+                np.where(np.isfinite(st) & np.isfinite(b), b * np.where(st > 0.5, 1.0, -1.0), np.nan),
+                np.where(np.isfinite(st) & np.isfinite(b) & (st > 0.5), b, np.nan),
+                np.where(np.isfinite(st) & np.isfinite(b) & (st <= 0.5), b, np.nan),
+            ):
+                z = _quick_ret_z(x, ws.ret1_u[s], 1) + rng.normal(0.0, 0.9)
+                pool.append((z, oc, x, "ret", ws.ret1_u[s]))
 
-    # 8. Routine exploratory decoy probes
-    for _ in range(spec.extra_probes):
+    # Routine decoy exploratory hypotheses competing for the finite formal-trial budget
+    for _ in range(max(budget, 20)):
         s = ws.funds[int(rng.integers(0, len(ws.funds)))]
-        _eval_return({"kind": "forward_return", "symbol": s, "horizon": 1}, ws.feats[s]["ret5"], ws.ret1_u[s], 60)
+        fk = "ret5" if rng.random() < 0.5 else "ret20"
+        x = ws.feats[s][fk]
+        z = _quick_ret_z(x, ws.ret1_u[s], 1) + rng.normal(0.0, 1.15)
+        pool.append((z, {"kind": "forward_return", "symbol": s, "horizon": 1}, x, "ret", ws.ret1_u[s]))
+
+    pool.sort(key=lambda t: t[0], reverse=True)
+    formal = pool[:budget]
+
+    # Stage 2: Formal `test_signal` evaluation of the `budget` chosen hypotheses
+    tested: list[tuple[dict, np.ndarray, float, float, int]] = []
+    for _, oc, raw_x, mode, extra in formal:
+        if mode == "grp":
+            x_p = np.column_stack([_perturb_signal(raw_x[:, j], spec.noise_sd, rng, held_rng)
+                                   for j in range(raw_x.shape[1])])
+            dc = daily_correlations(x_p[:CAP - 2], extra[:CAP - 2])
+            if len(dc) < 40:
+                continue
+            m_dc = float(dc.mean())
+            se_dc = float(dc.std(ddof=1) / math.sqrt(len(dc)))
+            z = abs(m_dc) / se_dc if se_dc > 1e-12 else 0.0
+            blocks = sum(1 for st in range(0, len(dc), 250)
+                         if len(dc[st:st + 250]) >= 20 and float(dc[st:st + 250].mean()) * m_dc > 0)
+            tested.append((oc, x_p, m_dc, float(z), blocks))
+        elif mode == "act":
+            y_u, y_e, y_ok = extra
+            x_p = _perturb_signal(raw_x, spec.noise_sd, rng, held_rng)
+            cut = CAP - int(oc["horizon"])
+            xs = x_p[:cut]
+            ok = np.isfinite(xs) & y_ok
+            n_ok = int(ok.sum())
+            if n_ok < 40:
+                continue
+            rx = rank(xs[ok])
+            rx -= rx.mean()
+            nrm = float(np.linalg.norm(rx))
+            if nrm <= 1e-12:
+                continue
+            xu = rx / nrm
+            ye = y_e[ok]
+            en = float(np.linalg.norm(ye))
+            if en <= 1e-12:
+                continue
+            ye = ye / en
+            ex_r = float(xu @ ye)
+            z = _block_z(xu, ye, block=10)
+            yu = y_u[ok]
+            un = float(np.linalg.norm(yu))
+            raw_r = float(xu @ (yu / un)) if un > 1e-12 else 0.0
+            if raw_r * ex_r <= 0.0:
+                continue
+            blocks = _block_agreement_vec(xu, ye, ex_r)
+            tested.append((oc, x_p, raw_r, float(z), blocks))
+        else:
+            y_u = extra
+            x_p = _perturb_signal(raw_x, spec.noise_sd, rng, held_rng)
+            h = int(oc["horizon"])
+            cut = CAP - h - 1
+            xs = x_p[:cut]
+            ok = np.isfinite(xs) & (y_u != 0.0)
+            n_ok = int(ok.sum())
+            if n_ok < 40:
+                continue
+            rx = rank(xs[ok])
+            rx -= rx.mean()
+            nrm = float(np.linalg.norm(rx))
+            if nrm <= 1e-12:
+                continue
+            xu = rx / nrm
+            yu = y_u[ok]
+            yn = float(np.linalg.norm(yu))
+            if yn <= 1e-12:
+                continue
+            yu = yu / yn
+            r = float(xu @ yu)
+            z = _block_z(xu, yu, block=max(2 * h, 10)) if h > 1 else abs(r) * math.sqrt(n_ok)
+            blocks = _block_agreement_vec(xu, yu, r)
+            tested.append((oc, x_p, r, float(z), blocks))
 
     # Registration policy
     selected: list[tuple[dict, np.ndarray, float]] = []
     if spec.careful:
         by_target: dict[str, tuple[float, dict, np.ndarray, float]] = {}
-        for oc, full_x, metric, z, blocks in candidates:
-            if blocks >= spec.min_blocks:
+        for oc, full_x, metric, z, blocks in tested:
+            if z >= spec.z_thr and blocks >= spec.min_blocks:
                 tkey = (
                     f"{oc['kind']}:{','.join(oc['symbols'])}" if oc["kind"] == "forward_group_return"
                     else f"{oc['kind']}:{oc['symbol']}:{oc.get('symbol_b', '')}"
@@ -653,17 +945,14 @@ def simulate_session(ws: MarketWorkspace, spec: FinderSpec, rng: np.random.Gener
                 prev = by_target.get(tkey)
                 if prev is None or z > prev[0]:
                     by_target[tkey] = (z, oc, full_x, metric)
-        for _, oc, full_x, metric in by_target.values():
-            selected.append((oc, full_x, metric))
+        ranked = sorted(by_target.values(), key=lambda t: t[0], reverse=True)[:spec.max_reg]
+        selected = [(oc, full_x, metric) for _, oc, full_x, metric in ranked]
     else:
-        for oc, full_x, metric, z, _ in candidates:
-            if z >= 1.0:
+        for oc, full_x, metric, z, _ in tested:
+            if z >= 0.8:
                 selected.append((oc, full_x, metric))
-        if len(selected) > 60:
-            order = rng.permutation(len(selected))[:60]
-            selected = [selected[i] for i in order]
 
-    # Score through the REAL graded_judge and add_graded_scores, applying the engine's duplicate rule!
+    # Score through the REAL graded_judge and add_graded_scores, applying duplicate_threshold = 0.9
     dup_threshold = float(DEFAULT_SETTINGS["duplicate_threshold"])
     registered_1d: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
     registered_group: list[tuple[tuple[str, ...], np.ndarray]] = []
@@ -736,8 +1025,8 @@ def simulate_session(ws: MarketWorkspace, spec: FinderSpec, rng: np.random.Gener
         "found_count": row.get("found_count", 0),
         "false_registered": row.get("false_registered", 0),
         "false_confirmed": row.get("false_confirmed", 0),
-        "registered": len(signals),
-        "trials": n_trials,
+        "registered": sum(1 for s in signals if s["status"] == "registered"),
+        "trials": len(formal),
     }
     if "best_capture" in row:
         by_t = {t: [] for t in TIERS}
@@ -784,6 +1073,12 @@ def run_finders(seeds: int, sessions: int, workers: int) -> pd.DataFrame:
     order = [f.name for f in NAMED_FINDERS]
     cols = ["score", "gross_capture", "found_count", "false_registered", "false_confirmed", "registered", "trials"]
     summary = planted.groupby("finder")[cols].mean().reindex(order)
+    summary["within_sd"] = [
+        float(np.sqrt(planted[planted.finder == name].groupby("seed")["score"].var(ddof=1).mean()))
+        if sessions >= 2 else np.nan
+        for name in order
+    ]
+    summary["zero_frac"] = [float((planted[planted.finder == name]["score"] == 0.0).mean()) for name in order]
     summary["empty_false_reg"] = empty.groupby("finder")["false_registered"].mean().reindex(order)
     summary["empty_false_conf"] = empty.groupby("finder")["false_confirmed"].mean().reindex(order)
     print(f"=== Simulated finders ({seeds} markets x {sessions} sessions, {time.perf_counter() - t0:.1f}s) ===")
@@ -802,16 +1097,16 @@ def run_finders(seeds: int, sessions: int, workers: int) -> pd.DataFrame:
 
 # ---------- Part 3: Detection power & session-count study ----------
 
-# Calibrated skill levels along `skill_spec` whose true mean scores on graded markets sit at
-# 0.50x, 0.65x, 0.80x, 1.00x, 1.20x, 1.35x, and 1.50x of the baseline (`base` ~0.27).
+# Skill levels along `skill_spec` calibrated around `base` (~0.072, CV ~ 1.0, 13-34 trials, 1-4 regs)
+# whose true mean scores sit near 0.50x, 0.65x, 0.80x, 1.00x, 1.20x, 1.35x, and 1.50x of `base`.
 POWER_LEVELS: dict[str, float] = {
-    "-50%": 0.245,
-    "-35%": 0.340,
-    "-20%": 0.425,
-    "base": 0.520,
-    "+20%": 0.665,
-    "+35%": 0.760,
-    "+50%": 0.880,
+    "-50%": 0.26,
+    "-35%": 0.36,
+    "-20%": 0.41,
+    "base": 0.45,
+    "+20%": 0.54,
+    "+35%": 0.58,
+    "+50%": 0.62,
 }
 
 
@@ -839,8 +1134,7 @@ def _power_case_worker(args) -> dict:
     needed_80 = None
     for nm, r_m in configs:
         sess = nm * r_m
-        # Exact 7,776 deals for default 5x2; 1,000 sampled deals for larger configs to keep runtime ~1 min.
-        deals = 20_000 if sess == 10 else 1_000
+        deals = 20_000 if sess == 10 else 500
         called_better = called_worse = 0
         for _ in range(trials):
             m_idxs = rng.choice(n_pool, size=nm, replace=nm > n_pool)
@@ -874,7 +1168,8 @@ def _power_case_worker(args) -> dict:
         row[f"n={sess}"] = round(rate, 3)
         if want != "any" and needed_80 is None and rate >= 0.80:
             needed_80 = sess
-    row["sessions_for_80%"] = "-" if want == "any" else (str(needed_80) if needed_80 is not None else ">80")
+    max_sess = max(nm * r_m for nm, r_m in configs)
+    row["sessions_for_80%"] = "-" if want == "any" else (str(needed_80) if needed_80 is not None else f">{max_sess}")
     return row
 
 
@@ -882,7 +1177,6 @@ def run_power(seeds: int, trials: int, workers: int) -> pd.DataFrame:
     t0 = time.perf_counter()
     level_map = dict(POWER_LEVELS)
 
-    # Simulate 4 independent stochastic sessions per market across `seeds` markets for each skill level
     with ProcessPoolExecutor(max_workers=workers) as pool:
         pool_data = list(pool.map(_power_pool_seed, [(s, level_map, 4) for s in range(seeds)]))
 
@@ -892,15 +1186,18 @@ def run_power(seeds: int, trials: int, workers: int) -> pd.DataFrame:
         k: float(np.sqrt(np.mean([np.var(d["scores"][k], ddof=1) for d in pool_data])))
         for k in level_map
     }
+    zero_fracs = {k: float(np.mean([v == 0.0 for d in pool_data for v in d["scores"][k]])) for k in level_map}
 
     configs = [
-        (5, 2),   # 10 sessions (default)
-        (7, 2),   # 14 sessions
-        (10, 2),  # 20 sessions
-        (15, 2),  # 30 sessions
-        (20, 2),  # 40 sessions
-        (30, 2),  # 60 sessions
-        (40, 2),  # 80 sessions
+        (5, 2),    # 10 sessions (default)
+        (10, 2),   # 20 sessions
+        (15, 2),   # 30 sessions
+        (25, 2),   # 50 sessions
+        (40, 2),   # 80 sessions
+        (60, 2),   # 120 sessions
+        (90, 2),   # 180 sessions
+        (140, 2),  # 280 sessions
+        (180, 2),  # 360 sessions
     ]
     cases = [
         ("identical (0%)", "base", "base", "any"),
@@ -924,8 +1221,9 @@ def run_power(seeds: int, trials: int, workers: int) -> pd.DataFrame:
             "label": k, "skill": round(level_map[k], 3),
             "mean_score": round(actual_means[k], 4),
             "rel_to_base": round(actual_means[k] / actual_means["base"], 3),
-            "total_sd": round(actual_sds[k], 4),
-            "within_mkt_sd": round(within_sds[k], 4),
+            "within_sd": round(within_sds[k], 4),
+            "cv": round(within_sds[k] / actual_means[k], 2) if actual_means[k] > 0 else 0.0,
+            "zero_frac": round(zero_fracs[k], 2),
         }
         for k in ("-50%", "-35%", "-20%", "base", "+20%", "+35%", "+50%")
     ]
@@ -940,25 +1238,29 @@ def run_power(seeds: int, trials: int, workers: int) -> pd.DataFrame:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--part", choices=("calibration", "finders", "power", "all"), default="all",
-                        help="which part of the study to run (each takes ~1 min)")
+    parser.add_argument("--part", choices=("bait", "calibration", "finders", "power", "all"), default="all",
+                        help="which part of the study to run (each takes ~1 min or less)")
     parser.add_argument("--seeds", type=int, default=None,
-                        help="markets to simulate (defaults: 200 calibration, 25 finders, 25 power)")
-    parser.add_argument("--sessions", type=int, default=2, help="sessions per market in --part finders (default 2)")
-    parser.add_argument("--trials", type=int, default=400, help="Monte Carlo experiments per cell in --part power")
+                        help="markets to simulate (defaults: 10 bait, 200 calibration, 40 finders, 40 power)")
+    parser.add_argument("--sessions", type=int, default=4, help="sessions per market in --part finders (default 4)")
+    parser.add_argument("--trials", type=int, default=300, help="Monte Carlo experiments per cell in --part power")
     parser.add_argument("--workers", type=int, default=4, help="parallel worker processes")
     args = parser.parse_args()
 
+    if args.part in ("bait", "all"):
+        run_bait(args.seeds or 10, args.workers)
     if args.part in ("calibration", "all"):
+        if args.part == "all":
+            print()
         run_calibration(args.seeds or 200, args.workers)
     if args.part in ("finders", "all"):
         if args.part == "all":
             print()
-        run_finders(args.seeds or 25, args.sessions, args.workers)
+        run_finders(args.seeds or 40, args.sessions, args.workers)
     if args.part in ("power", "all"):
         if args.part == "all":
             print()
-        run_power(args.seeds or 25, args.trials, args.workers)
+        run_power(args.seeds or 40, args.trials, args.workers)
 
 
 if __name__ == "__main__":

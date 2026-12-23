@@ -46,7 +46,14 @@ from engine.groups import daily_correlations
 from engine.measure import spearman
 from engine.outcomes import OutcomeSpec, outcome_values, trailing_volatility, trailing_volume
 from engine.sandbox import build_market
-from tests.study_graded_bench import CAP, MarketWorkspace, NAMED_FINDERS, simulate_session
+from tests.study_graded_bench import (
+    BAIT_LIMIT,
+    CAP,
+    MarketWorkspace,
+    NAMED_FINDERS,
+    audit_background_bait,
+    simulate_session,
+)
 from tests.test_bench import NOTHING, needs_sandbox, scripted as register, setup_folder, stand_in_trial
 
 
@@ -371,18 +378,30 @@ def test_main_score_formula_false_signal_dilution_and_unscored():
     assert empty_row["false_registered"] == 1 and empty_row["false_confirmed"] == 1
 
 
+def test_unplanted_background_bait_below_faint():
+    """Unplanted volume, volatility, and empty-market formulas gain < 0.05 beyond the yardstick."""
+    res = audit_background_bait(seeds=5, workers=1)
+    for key in ("volatility", "downside_volatility", "volume", "empty_return", "empty_pair", "empty_group"):
+        df = res[key]
+        assert not df.empty
+        worst_idx = df["mean"].abs().idxmax()
+        worst = float(abs(df.loc[worst_idx, "mean"]))
+        assert worst < BAIT_LIMIT, f"{key} {worst_idx} mean={df.loc[worst_idx, 'mean']:+.4f} >= {BAIT_LIMIT}"
+
+
 def test_careless_simulated_finder_does_not_beat_careful_finder():
     by_name = {f.name: f for f in NAMED_FINDERS}
     careful_scores, careless_scores = [], []
-    for seed in range(3):
+    for seed in range(5):
         ws = MarketWorkspace(seed, planted=True)
-        for rep in range(2):
+        for rep in range(3):
             c_res = simulate_session(ws, by_name["today_careful"], np.random.default_rng([seed, 11, rep]), check_confirm=False)
             l_res = simulate_session(ws, by_name["today_careless"], np.random.default_rng([seed, 11, rep]), check_confirm=False)
+            assert 13 <= c_res["trials"] <= 34 and 13 <= l_res["trials"] <= 34
             careful_scores.append(c_res["score"])
             careless_scores.append(l_res["score"])
             assert l_res["false_registered"] > c_res["false_registered"]
-    assert np.mean(careful_scores) > np.mean(careless_scores) + 0.10
+    assert np.mean(careful_scores) > np.mean(careless_scores) + 0.015
 
     # Discovery selection in simulate_session must be strictly independent of held-back bars
     ws_a = MarketWorkspace(0, planted=True)
@@ -554,7 +573,7 @@ def test_compare_scorecards_refusals(tmp_path, capsys):
     bad_cases = [
         ("different seeds", _fake_graded_card(tmp_path / "diff_seed", base_scores, seeds=[1, 2, 3, 4, 5]), "different seeds"),
         ("different market count", _fake_graded_card(tmp_path / "diff_n", base_scores[:3]), "different markets"),
-        ("different generator version", _fake_graded_card(tmp_path / "diff_gen", base_scores, generator_version="2"), "generator versions"),
+        ("different generator version", _fake_graded_card(tmp_path / "diff_gen", base_scores, generator_version="1"), "generator versions"),
         ("different suite", _fake_graded_card(tmp_path / "diff_suite", base_scores, suite="hard"), "different suites"),
         ("reserved vs ordinary", _fake_graded_card(tmp_path / "diff_res", base_scores, reserved=True), "reserved"),
         ("unfinished", _fake_graded_card(tmp_path / "unfinished", base_scores, finished=None), "unfinished"),

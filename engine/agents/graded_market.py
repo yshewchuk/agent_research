@@ -31,9 +31,22 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from .bench_market import BARS, HELD_BACK, STATE_WINDOWS, _ar1
+from .bench_market import BARS, HELD_BACK, STATE_WINDOWS
 
-GENERATOR_VERSION = "1"
+GENERATOR_VERSION = "2"
+
+# Multi-scale observation-driven background parameters (HAR-GARCH for volatility,
+# HAR-MEM for volume). Weights sum to 0.80 with 0.20 mean reversion toward the
+# unconditional level so bars cluster realistically while plain trailing formulas
+# (last bar, SMAs, EWMs, split overnight/intraday, high-low range) stay below a
+# faint effect (< 0.05 mean partial rank correlation) beyond the engine yardstick.
+_BURN = 300
+_OVERNIGHT_SHARE = 0.25
+_VOL_SPANS = (5, 20, 60)
+_VOL_WEIGHTS = (0.30, 0.15, 0.35)
+_VOLM_SPANS = (3, 10, 40)
+_VOLM_WEIGHTS = (0.28, 0.14, 0.33)
+_VOLM_EPS_SD = 0.30
 
 KINDS = ("own_price", "lead", "pair", "group", "volatility", "volume", "part_time")
 TIERS = ("strong", "clear", "moderate", "faint", "weak")
@@ -61,22 +74,22 @@ GROUP_SIZE = 5
 # (strong ~0.15, clear ~0.11, moderate ~0.075, faint ~0.05, weak ~0.03).
 # Calibrated offline over 200 seeds per tier (no scaling by realised sample statistics).
 STRENGTH = {
-    "own_price_body": (0.160, 0.116, 0.079, 0.052, 0.031),
-    "own_price_shadow": (0.162, 0.118, 0.080, 0.054, 0.032),
-    "own_price_gap": (0.162, 0.117, 0.080, 0.053, 0.031),
-    "lead": (0.156, 0.114, 0.078, 0.052, 0.031),
-    "pair_z": (0.045, 0.033, 0.022, 0.015, 0.009),
-    "pair_fast": (0.111, 0.081, 0.055, 0.037, 0.022),
-    "group_ret": (0.195, 0.142, 0.097, 0.064, 0.039),
-    "group_shadow": (0.117, 0.086, 0.058, 0.039, 0.023),
-    "volatility_v0": (0.079, 0.058, 0.040, 0.027, 0.017),
-    "volatility_v1": (0.128, 0.092, 0.064, 0.043, 0.026),
-    "volatility_v2": (0.095, 0.069, 0.048, 0.032, 0.020),
-    "volume_v0": (0.206, 0.151, 0.103, 0.068, 0.041),
-    "volume_v1": (0.178, 0.130, 0.088, 0.059, 0.035),
-    "volume_v2": (0.218, 0.159, 0.108, 0.072, 0.043),
-    "part_time_gate": (0.250, 0.180, 0.122, 0.081, 0.048),
-    "part_time_reverse": (0.156, 0.114, 0.078, 0.052, 0.031),
+    "own_price_body": (0.152, 0.110, 0.075, 0.050, 0.030),
+    "own_price_shadow": (0.148, 0.108, 0.073, 0.049, 0.029),
+    "own_price_gap": (0.149, 0.108, 0.074, 0.049, 0.029),
+    "lead": (0.144, 0.105, 0.072, 0.048, 0.029),
+    "pair_z": (0.039, 0.028, 0.019, 0.013, 0.008),
+    "pair_fast": (0.095, 0.070, 0.047, 0.032, 0.019),
+    "group_ret": (0.176, 0.128, 0.087, 0.058, 0.035),
+    "group_shadow": (0.105, 0.077, 0.052, 0.035, 0.021),
+    "volatility_v0": (0.220, 0.160, 0.109, 0.073, 0.044),
+    "volatility_v1": (0.125, 0.091, 0.062, 0.041, 0.025),
+    "volatility_v2": (0.092, 0.067, 0.046, 0.031, 0.019),
+    "volume_v0": (0.130, 0.095, 0.065, 0.043, 0.026),
+    "volume_v1": (0.108, 0.079, 0.054, 0.036, 0.022),
+    "volume_v2": (0.146, 0.107, 0.073, 0.049, 0.029),
+    "part_time_gate": (0.235, 0.170, 0.115, 0.076, 0.045),
+    "part_time_reverse": (0.151, 0.110, 0.075, 0.050, 0.030),
 }
 
 
@@ -496,6 +509,92 @@ def _group_gap_causal(ons: np.ndarray, sign: int, strength: float) -> tuple[np.n
     return out, shifts
 
 
+def _har_garch_returns(rng: np.random.Generator, beta: np.ndarray,
+                       pair_idx: list[int], group_idx: list[int]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Generate correlated overnight/body returns with per-fund multi-scale close-to-close
+    HAR-GARCH volatility. Returns (body, overnight, sigma) of shape (size, BARS)."""
+    size = len(beta)
+    total = BARS + _BURN
+    b = beta[:, None]
+    b_idio = np.sqrt(1.0 - b * b)
+
+    def draw_unit_shocks() -> np.ndarray:
+        mkt = rng.normal(size=total)
+        idio = rng.normal(size=(size, total))
+        pair_common = rng.normal(size=total)
+        for idx in pair_idx:
+            idio[idx] = np.sqrt(0.75) * pair_common + np.sqrt(0.25) * idio[idx]
+        group_common = rng.normal(size=total)
+        for idx in group_idx:
+            idio[idx] = np.sqrt(0.50) * group_common + np.sqrt(0.50) * idio[idx]
+        return b * mkt + b_idio * idio
+
+    z_body = draw_unit_shocks()
+    z_on = draw_unit_shocks()
+
+    w0 = 1.0 - sum(_VOL_WEIGHTS)
+    alphas = [2.0 / (s + 1.0) for s in _VOL_SPANS]
+    from_size = float(np.sqrt(np.pi / 2.0))
+    sqrt_b = float(np.sqrt(1.0 - _OVERNIGHT_SHARE))
+    sqrt_o = float(np.sqrt(_OVERNIGHT_SHARE))
+
+    ea = [np.full(size, DAILY, dtype=np.float64) for _ in _VOL_SPANS]
+    es = [np.full(size, DAILY * DAILY, dtype=np.float64) for _ in _VOL_SPANS]
+    body = np.empty((size, total), dtype=np.float64)
+    overnight = np.empty((size, total), dtype=np.float64)
+    sigma = np.empty((size, total), dtype=np.float64)
+
+    for t in range(total):
+        sa = w0 * DAILY + sum(w * e for w, e in zip(_VOL_WEIGHTS, ea))
+        ss = w0 * DAILY + sum(w * np.sqrt(np.maximum(e, 1e-12)) for w, e in zip(_VOL_WEIGHTS, es))
+        s = np.clip(0.5 * sa + 0.5 * ss, 0.002, 0.06)
+        sigma[:, t] = s
+        bt = np.clip(sqrt_b * s * z_body[:, t], -0.45, 0.85)
+        ot = np.clip(sqrt_o * s * z_on[:, t], -0.45, 0.85)
+        body[:, t] = bt
+        overnight[:, t] = ot
+        rt = np.log1p(ot) + np.log1p(bt)
+        ar = from_size * np.abs(rt)
+        r2 = rt * rt
+        for k, a in enumerate(alphas):
+            ea[k] = (1.0 - a) * ea[k] + a * ar
+            es[k] = (1.0 - a) * es[k] + a * r2
+
+    return body[:, _BURN:].copy(), overnight[:, _BURN:].copy(), sigma[:, _BURN:].copy()
+
+
+def _har_mem_volume(rng: np.random.Generator, size: int) -> tuple[np.ndarray, np.ndarray]:
+    """Generate multi-scale Multiplicative Error Model daily volume (V_t = mu_t * eps_t).
+
+    Returns (log_vol, log_mu) of shape (size, BARS), where log_mu is the persistent
+    latent activity level and log_vol includes day-to-day multiplicative noise.
+    """
+    total = BARS + _BURN
+    half_var = 0.5 * _VOLM_EPS_SD * _VOLM_EPS_SD
+    eps = np.exp(_VOLM_EPS_SD * rng.normal(size=(size, total)) - half_var)
+    w0 = 1.0 - sum(_VOLM_WEIGHTS)
+    alphas = [2.0 / (s + 1.0) for s in _VOLM_SPANS]
+
+    ea = [np.ones(size, dtype=np.float64) for _ in _VOLM_SPANS]
+    eg = [np.zeros(size, dtype=np.float64) for _ in _VOLM_SPANS]
+    v = np.empty((size, total), dtype=np.float64)
+    mu = np.empty((size, total), dtype=np.float64)
+
+    for t in range(total):
+        ma = w0 + sum(w * e for w, e in zip(_VOLM_WEIGHTS, ea))
+        mg = w0 + sum(w * np.exp(e + half_var) for w, e in zip(_VOLM_WEIGHTS, eg))
+        m = np.clip(0.5 * ma + 0.5 * mg, 0.15, 8.0)
+        mu[:, t] = m
+        vt = m * eps[:, t]
+        v[:, t] = vt
+        lvt = np.log(np.maximum(vt, 1e-6))
+        for k, a in enumerate(alphas):
+            ea[k] = (1.0 - a) * ea[k] + a * vt
+            eg[k] = (1.0 - a) * eg[k] + a * lvt
+
+    return 14.0 + np.log(v[:, _BURN:]), np.log(mu[:, _BURN:])
+
+
 def graded_market(seed: int = 0, *, planted: bool = True) -> GradedMarket:
     """Build one graded benchmark market (20 tradeable funds, 2 references, 10 effects)."""
     rng = np.random.default_rng([seed, 1619])
@@ -574,9 +673,6 @@ def graded_market(seed: int = 0, *, planted: bool = True) -> GradedMarket:
 
     # Base factor model: identical draws whether `planted` is True or False.
     shape = (size, BARS)
-    vol = np.stack([_ar1(rng, BARS, 0.96) for _ in range(size)])
-    act = np.stack([_ar1(rng, BARS, 0.80) for _ in range(size)])
-    scale = DAILY * np.exp(0.24 * vol)
     beta = np.array([0.45] * FUNDS + [0.85] * REFERENCES, dtype=np.float64)
 
     pair_spec = next(e for e in specs if e.kind == "pair")
@@ -586,23 +682,11 @@ def graded_market(seed: int = 0, *, planted: bool = True) -> GradedMarket:
     for idx in (*pair_idx, *group_idx):
         beta[idx] = 0.50
 
-    def draw_shocks():
-        mkt = rng.normal(size=BARS)
-        idio = rng.normal(size=shape)
-        # Pair shares 75% of idiosyncratic variance; group shares 50% of idiosyncratic variance.
-        pair_common = rng.normal(size=BARS)
-        for idx in pair_idx:
-            idio[idx] = np.sqrt(0.75) * pair_common + np.sqrt(0.25) * idio[idx]
-        group_common = rng.normal(size=BARS)
-        for idx in group_idx:
-            idio[idx] = np.sqrt(0.50) * group_common + np.sqrt(0.50) * idio[idx]
-        b = beta[:, None]
-        return scale * (b * mkt + np.sqrt(1.0 - b * b) * idio)
-
-    body = 0.8 * draw_shocks()
-    overnight = 0.6 * draw_shocks()
-    upper, lower = rng.exponential(WICK, size=(2, *shape))
-    log_vol = 14.0 + 0.35 * act
+    body, overnight, sigma = _har_garch_returns(rng, beta, pair_idx, group_idx)
+    vol = np.log(sigma / DAILY)
+    log_vol, act = _har_mem_volume(rng, size)
+    wick_scale = sigma / DAILY
+    upper, lower = rng.exponential(WICK, size=(2, *shape)) * wick_scale
     starts = rng.uniform(30.0, 100.0, size=size)
 
     hidden: dict[str, np.ndarray] = {}
