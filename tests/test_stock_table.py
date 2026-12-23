@@ -1,0 +1,194 @@
+"""Daily EODHD table, using only made-up raw files and local storage."""
+from datetime import date
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from engine.curated import build_curated, load_index, read_dataset
+from engine.stock_table import DATASET, stock_id
+from engine.storage import LocalStorage
+from engine.util import canonical_json, gzip_bytes
+
+
+@pytest.fixture
+def lake(tmp_path):
+    return LocalStorage(tmp_path / "lake")
+
+
+def put(lake, key, rows):
+    lake.put(f"raw/eodhd/{key}.json.gz", gzip_bytes(canonical_json(rows)))
+
+
+def prices(*rows):
+    text = "Date,Open,High,Low,Close,Adjusted_close,Volume\n"
+    for day, o, c, adjusted, volume in rows:
+        text += f"{day},{o},{max(o, c)},{min(o, c)},{c},{adjusted},{volume}\n"
+    return text
+
+
+def splits(*events):
+    return "Date,Stock Splits\n" + "".join(f"{day},{ratio}\n" for day, ratio in events)
+
+
+def table(lake):
+    return read_dataset(lake, DATASET)
+
+
+def assert_full_matches(lake):
+    incremental = {key: lake.get(key) for key in lake.list("curated")}
+    build_curated(lake, full=True)
+    assert {key: lake.get(key) for key in lake.list("curated")} == incremental
+
+
+def test_old_instance_without_eodhd(lake):
+    assert DATASET not in build_curated(lake)
+    before = lake.get("curated/index.json")
+    assert DATASET not in build_curated(lake, full=True)
+    assert lake.get("curated/index.json") == before and table(lake).empty
+
+
+def test_own_year_membership_last_bar_and_ticker_reuse(lake):
+    put(lake, "sample/members-2022-02-01", {
+        "2021": {"most_traded": ["Z_old"], "smaller": []},
+        "2022": {"most_traded": ["Z"], "smaller": ["X"]},
+    })
+    # The former Z has disappeared from the symbol list.
+    put(lake, "symbols/active", [{"Code": "Z", "Exchange": "XX", "Name": "New", "Type": "Common Stock"}])
+    put(lake, "eod/batch", {
+        "Z_old": prices(("2021-12-30", 5, 4, 4, 5), ("2021-12-31", 4, 2, 2, 5)),
+        "Z": prices(("2022-01-03", 100, 101, 101, 0)),
+        "X": prices(("2021-12-31", 100, 100, 100, 50), ("2022-01-03", 101, 102, 102, 55)),
+        "Y": None,
+    })
+    assert build_curated(lake)[DATASET] == 2
+    frame = table(lake)
+    assert list(zip(frame.date, frame.stock_id)) == sorted(zip(frame.date, frame.stock_id))
+    assert len(frame) == 5 and (frame.date == frame.known_date).all()
+    assert not {"ticker", "code", "name", "adjusted_close"}.intersection(frame.columns)
+    assert set(frame.stock_id) == {stock_id(c) for c in ("Z_old", "Z", "X")}
+    last = frame[frame.stock_id == stock_id("Z_old")].iloc[-1]
+    assert last.close_return == -0.5 and not last.return_flagged and last.sample_part == "most_traded"
+    first = frame[frame.stock_id == stock_id("Z")].iloc[0]
+    assert np.isnan(first.close_return) and first.flag_reason == "no_previous" and first.volume == 0
+    x = frame[frame.stock_id == stock_id("X")]
+    assert x.is_member.tolist() == [False, True]
+    assert pd.isna(x.sample_part.iloc[0]) and x.sample_part.iloc[1] == "smaller"
+    assert x.iloc[1].sessions_since == 1 and x.iloc[1].close_return == pytest.approx(.02)
+
+
+def test_undo_volume_and_apply_splits_between_rows_even_without_trading(lake):
+    # Descending CSV. Friday is a half session, Thursday closed, Monday has no bar.
+    put(lake, "eod/a", {"A": prices(("2021-11-30", 208, 200, 200, 90),
+                                      ("2021-11-26", 51, 52, 208, 100),
+                                      ("2021-11-24", 100, 100, 200, 100))})
+    put(lake, "splits/a", {"A": splits(("2021-11-26", "2.000000/1.000000"), ("2021-11-29", "1/4"))})
+    build_curated(lake)
+    t = table(lake)
+    assert t.volume.tolist() == [200, 400, 90]
+    assert t.traded_value.tolist() == [20_000, 20_800, 18_000]
+    assert pd.isna(t.sessions_since[0]) and t.sessions_since[1:].tolist() == [1, 2]
+    assert not t.return_flagged[1] and t.flag_reason[2] == "gap"
+    np.testing.assert_allclose(t.close_return[1:], [.04, 200 / 208 - 1])
+    np.testing.assert_allclose(t.overnight_return[1:], [.02, 0])
+    np.testing.assert_allclose(t.intraday_return, [0, 52 / 51 - 1, 200 / 208 - 1])
+
+
+def test_suspicions_need_more_than_price_and_never_create_a_correction(lake):
+    def move(volume, adjusted=100, opening=50):
+        return prices(("2021-03-01", 100, 100, adjusted, 100), ("2021-03-02", opening, 52, 52, volume))
+    put(lake, "eod/all", {"OMITTED": move(200), "REBASED": move(100, 50), "CRASH": move(100),
+                          "WRONG": move(100, 50), "BAD": move(200), "ZERO": move(200, opening=0)})
+    put(lake, "splits/all", {"WRONG": splits(("2021-03-02", "3/1")), "BAD": splits(("2021-03-02", "2/0"))})
+    build_curated(lake)
+    t = table(lake)
+    cases = t[t.date == date(2021, 3, 2)].set_index("stock_id")
+    for code, reason in [("OMITTED", "suspected_split"), ("REBASED", "suspected_split"),
+                         ("WRONG", "split_mismatch"), ("BAD", "bad_split")]:
+        row = cases.loc[stock_id(code)]
+        assert row.return_flagged and row.flag_reason == reason
+        assert pd.isna(row.close_return) and pd.isna(row.overnight_return)
+        assert row.intraday_return == pytest.approx(.04)
+    crash = cases.loc[stock_id("CRASH")]
+    assert not crash.return_flagged and crash.close_return == pytest.approx(-.48)
+    bad = cases.loc[stock_id("ZERO")]
+    assert bad.flag_reason == "bad_price" and pd.isna(bad.intraday_return)
+
+
+def test_later_split_and_restatement_leave_every_earlier_column_alone(lake):
+    put(lake, "eod/a", {"A": prices(("2021-01-04", 50, 50, 50, 100), ("2021-01-05", 25, 24, 24, 200))})
+    build_curated(lake)
+    before = table(lake)
+    assert before.iloc[-1].flag_reason == "suspected_split"
+    put(lake, "eod/a", {"A": prices(("2021-01-04", 50, 50, 12.5, 400), ("2021-01-05", 25, 24, 6, 800),
+                                      ("2021-01-06", 6, 6, 6, 900))})
+    put(lake, "splits/a", {"A": splits(("2021-01-06", "4/1"))})
+    build_curated(lake)
+    pd.testing.assert_frame_equal(before, table(lake).iloc[:2], check_exact=True)
+    assert table(lake).iloc[-1].close_return == 0
+
+
+def test_late_split_and_price_correction_do_not_rewrite_observed_returns(lake):
+    put(lake, "eod/2021-01-06", {"A": prices(("2021-01-04", 50, 50, 50, 100), ("2021-01-05", 25, 24, 24, 200))})
+    put(lake, "splits/2021-01-06", {"A": None})
+    build_curated(lake)
+    before = table(lake)
+    put(lake, "splits/2021-01-08", {"A": splits(("2021-01-05", "2/1"))})
+    put(lake, "eod/2021-01-08", {"A": prices(("2021-01-05", 25, 23, 23, 200), ("2021-01-06", 24, 25, 25, 200))})
+    build_curated(lake)
+    pd.testing.assert_frame_equal(before, table(lake).iloc[:2], check_exact=True)
+    assert table(lake).iloc[-1].overnight_return == 0
+    assert_full_matches(lake)
+
+
+def test_first_report_on_split_day_uses_new_shares_and_preserves_prior_volume(lake):
+    put(lake, "eod/2021-01-04", {"A": prices(("2021-01-04", 50, 50, 50, 100))})
+    put(lake, "splits/2021-01-04", {"A": None})
+    build_curated(lake)
+    put(lake, "eod/2021-01-05", {"A": prices(("2021-01-04", 50, 50, 25, 200),
+                                            ("2021-01-05", 25, 26, 26, 210))})
+    put(lake, "splits/2021-01-05", {"A": splits(("2021-01-05", "2/1"))})
+    build_curated(lake)
+    t = table(lake)
+    assert t.volume.tolist() == [100, 210]
+    assert not t.return_flagged[1] and t.close_return[1] == pytest.approx(.04)
+    assert_full_matches(lake)
+
+
+def test_multiple_actions_in_gap_and_dividends_stay_in_price_returns(lake):
+    put(lake, "eod/one", {"A": prices(("2021-03-01", 100, 100, 49, 200),
+                                     ("2021-03-04", 50, 49, 49, 200),
+                                     ("2021-03-05", 48, 48, 49, 200))})
+    put(lake, "splits/one", {"A": splits(("2021-03-02", "4/1"), ("2021-03-03", "1/2"))})
+    build_curated(lake)
+    t = table(lake)
+    assert t.sessions_since[1] == 3 and t.flag_reason[1] == "gap"
+    assert t.volume[0] == 100 and t.close_return[1] == pytest.approx(-.02)
+    assert t.close_return[2] == pytest.approx(48 / 49 - 1)
+    assert t.overnight_return[2] == pytest.approx(48 / 49 - 1)
+
+
+def test_incremental_new_days_new_year_then_replaced_split_list(lake):
+    put(lake, "eod/one", {"A": prices(("2020-12-31", 100, 100, 50, 200))})
+    put(lake, "splits/one", {"A": splits(("2021-01-04", "3/1"))})
+    build_curated(lake)
+    assert build_curated(lake)[DATASET] == 0
+    put(lake, "eod/two", {"A": prices(("2021-01-04", 50, 51, 51, 200))})
+    assert build_curated(lake)[DATASET] == 1
+    assert table(lake).iloc[-1].flag_reason == "split_mismatch"
+    assert_full_matches(lake)
+    put(lake, "sample/members-2021-01-01", {"2021": {"most_traded": [], "smaller": ["A"]}})
+    assert build_curated(lake)[DATASET] == 1
+    assert table(lake).is_member.tolist() == [False, True]
+    put(lake, "splits/one", {"A": splits(("2021-01-04", "2/1"))})
+    assert build_curated(lake)[DATASET] == 2
+    t = table(lake)
+    assert t.volume.tolist() == [100, 200]
+    assert t.close_return[1] == pytest.approx(.02) and not t.return_flagged[1]
+    assert_full_matches(lake)
+    lake.delete("raw/eodhd/eod/two.json.gz")
+    build_curated(lake)
+    assert len(table(lake)) == 1
+    assert not lake.exists(f"curated/{DATASET}/year=2021/part.parquet")
+    assert set(e["dataset"] for e in load_index(lake)["files"]) == {DATASET}
+    assert_full_matches(lake)
