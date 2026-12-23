@@ -22,6 +22,7 @@ from .calibration import build_calibration_store
 from .config import ENV_VAR, ConfigError, Instance, resolve_instance
 from .curated import FUNDS_SOURCES, build_curated, load_index, read_dataset
 from .evaluation import EvaluationError, calibrate_evaluator, calibration_text, evaluate_strategy
+from .ingest import cboe, orats
 from .ingest.funds import ingest_funds
 from .ingest.intraday import ingest_intraday
 from .ingest.market_days import ingest_market_days
@@ -30,12 +31,13 @@ from .ingest.yahoo import BASE_URL as YAHOO_BASE_URL, YahooClient, YahooError, i
 from .instance import InitError, init_instance
 from .ledger import LedgerError
 from .purge import purge_data
-from .quality import check_intraday, run_checks, write_report
+from .quality import check_intraday, check_series, run_checks, write_report
 from .repocheck import RepoCheckError, check_repo, install_hook
 from .runner import RunnerError, runner_for
 from .runner_setup import DEFAULT_DIR, DEFAULT_PYTHON, DEFAULT_USER, SetupError, setup_runner
 from .runnercheck import check_runner, format_report
 from .runs import ROLES, RunError, end_run, list_runs, start_run
+from .series import SeriesError, catalogue as series_catalogue, series_settings
 from .sessions import EXCHANGE_TZ
 from .storage import OutsideLakeError, StorageError, open_storage
 from .tools import TOOL_NAMES, ToolError, call_tool
@@ -69,6 +71,20 @@ def make_yahoo_client(inst: Instance) -> YahooClient:
     if isinstance(interval, bool) or not isinstance(interval, (int, float)) or interval < 0.5:
         raise ConfigError("yahoo.min_seconds_between_requests in config/data.yaml must be a number of at least 0.5")
     return YahooClient(base_url=s.get("base_url", YAHOO_BASE_URL), min_interval=float(interval))
+
+
+def make_cboe_client(inst: Instance) -> cboe.CboeClient:
+    return cboe.CboeClient(base_url=series_settings(inst)["cboe"].get("base_url") or cboe.BASE_URL)
+
+
+def make_orats_client(inst: Instance) -> orats.OratsClient:
+    """The ORATS client, once the owner has said the history may be downloaded."""
+    s = series_settings(inst)["orats"]
+    if s.get("download") is not True:
+        raise ConfigError("ORATS history is not downloaded until series.orats.download is true in config/data.yaml. "
+                          "Read ORATS's terms first: docs/series.md has the clauses on storage, keeping the data "
+                          "after cancelling, and sharing")
+    return orats.OratsClient(inst.secret("ORATS_API_KEY"), base_url=s.get("base_url") or orats.BASE_URL)
 
 
 def market_days_start(inst: Instance) -> date:
@@ -129,6 +145,18 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--to", metavar="DATE", help="last day (default: yesterday, UTC)")
     m.add_argument("--retry-empty", action="store_true", help="ask again for days recorded as holidays")
     m.set_defaults(func=cmd_ingest_market)
+    c = isub.add_parser("cboe", help="Cboe's volatility indices, the whole history of each (series: read, never held)")
+    _add_instance(c)
+    c.add_argument("--index", action="append", metavar="NAME",
+                   help="one index (repeatable; default: series.cboe.indices in config/data.yaml, or all the engine knows)")
+    c.add_argument("--refresh", action="store_true", help="download again even if already checked today")
+    c.set_defaults(func=cmd_ingest_cboe)
+    o = isub.add_parser("orats", help="per-fund implied volatility from ORATS: one request for each fund's history")
+    _add_instance(o)
+    o.add_argument("--ticker", action="append", metavar="T", help="one fund (repeatable; default: the universe)")
+    o.add_argument("--to", metavar="DATE", help="last trade date wanted (default: yesterday, UTC)")
+    o.add_argument("--refresh", action="store_true", help="ask again for every fund, as a new dated file")
+    o.set_defaults(func=cmd_ingest_orats)
 
     p = sub.add_parser("compare-sources", help="compare Massive's and Yahoo's fund data over a common span")
     _add_instance(p)
@@ -388,11 +416,38 @@ def cmd_ingest_market(args) -> int:
     return 0
 
 
+def cmd_ingest_cboe(args) -> int:
+    inst = resolve_instance(args.instance)
+    names = args.index or series_settings(inst)["cboe"].get("indices") or list(cboe.DEFAULT_INDICES)
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise ConfigError("config/data.yaml: series.cboe.indices must be a list of index names, e.g. [VIX, VVIX]")
+    s = cboe.ingest_cboe(make_cboe_client(inst), open_storage(inst), Cache(inst), list(dict.fromkeys(names)),
+                         refresh=args.refresh)
+    print(f"Cboe indices: {len(names)} asked for; {s['downloaded_files']} raw files downloaded, "
+          f"{s['unchanged']} unchanged, {s['up_to_date']} already checked today.")
+    return 0
+
+
+def cmd_ingest_orats(args) -> int:
+    inst = resolve_instance(args.instance)
+    client = make_orats_client(inst)
+    tickers = sorted(set(args.ticker)) if args.ticker else inst.all_tickers
+    if not tickers:
+        raise ConfigError("the universe is empty")
+    end = parse_date(args.to) if args.to else _yesterday()
+    s = orats.ingest_orats(client, open_storage(inst), Cache(inst), tickers, end, refresh=args.refresh)
+    print(f"ORATS implied volatility: {len(tickers)} funds up to {end}; {s['requests']} requests made, "
+          f"{s['downloaded_files']} raw files downloaded, {s['unchanged']} unchanged, {s['up_to_date']} up to date.")
+    if s["no_history"]:
+        print(f"ORATS has no history for: {', '.join(s['no_history'])}")
+    return 0
+
+
 def cmd_build_curated(args) -> int:
     inst = resolve_instance(args.instance)
     extended = _intraday_settings(inst).get("extended_hours", False)
     report = build_curated(open_storage(inst), full=args.full, funds_source=funds_source(inst),
-                           extended_hours=extended)
+                           extended_hours=extended, events=series_settings(inst)["events"])
     idx = load_index(open_storage(inst))
     print(f"Curated zone built: {len(idx['files'])} files in the index. Rebuilt: {report}")
     return 0
@@ -434,6 +489,9 @@ def cmd_check_data(args) -> int:
     if not dn:
         check_intraday(r, storage, idx, daily, float(q.get("intraday_price_tolerance", 0.01)),
                        float(q.get("intraday_volume_tolerance", 0.01)))
+    if series_catalogue(idx) or any(e["dataset"] == "series_daily" for e in idx["files"]):
+        check_series(r, read_dataset(storage, "series_daily", root, idx, dn), series_catalogue(idx),
+                     int(q.get("series_max_gap_days", 7)))
     path = write_report(r, inst.reports_dir, args.store, int(q.get("max_listed_items", 25)))
     print(f"Report: {path}")
     for k, items in r.findings.items():
@@ -582,7 +640,7 @@ def main(argv: list[str] | None = None) -> int:
         return int(args.func(args) or 0)
     except (ConfigError, InitError, RepoCheckError, StorageError, MassiveError, CacheLimitExceeded, RunnerError,
             RunError, LedgerError, ToolError, SetupError, AgentError, EvaluationError, YahooError, UpgradeError,
-            ValueError) as e:
+            cboe.CboeError, orats.OratsError, SeriesError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
 

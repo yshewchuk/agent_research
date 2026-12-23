@@ -12,7 +12,9 @@ Scenario keys:
                  "fake": make up the init event from `tools` and never start the server
     tools        (fake) the tool names the init event lists
     extra_tools  names added to the tool list in either mode, e.g. ["Bash"]
-    calls        (tools) [[tool, input], ...]. Use "$last_test" for the previous test_signal trial_id.
+    calls        (tools) [[tool, input], ...]; an input value "{last_trial_id}" is replaced by the
+                 trial id of the latest reply that had one, so a script can register what it tested.
+                 Use "$last_test" for the previous test_signal trial_id.
     calls_by_strategy  (tools) choose a list of calls by the strategy id in the assignment
     init         fields that replace parts of the init event (e.g. {"permissionMode": "default"})
     extra_events (fake) events, or raw lines, written after the init event
@@ -90,12 +92,13 @@ async def play_with_server(argv: list[str], scenario: dict) -> None:
         calls = scenario.get("calls") or []
         if "calls_by_strategy" in scenario:
             calls, = [steps for sid, steps in scenario["calls_by_strategy"].items() if sid in option(argv, "-p")]
-        last_test = None
+        last_trial = last_test = None
         for number, (tool, tool_input) in enumerate(calls, 1):
             if tool_input.get("trial_id") == "$last_test":
                 tool_input = dict(tool_input, trial_id=last_test)
             turns += 1
             use_id = f"toolu_{number:02d}"
+            tool_input = {k: last_trial if v == "{last_trial_id}" else v for k, v in tool_input.items()}
             emit({"type": "assistant", "session_id": "stub-session", "message": {
                 "role": "assistant", "content": [{"type": "text", "text": f"Calling {tool}."},
                                                  {"type": "tool_use", "id": use_id, "name": f"mcp__{SERVER}__{tool}",
@@ -107,6 +110,10 @@ async def play_with_server(argv: list[str], scenario: dict) -> None:
             for block in reply.content:
                 if block.type == "text":
                     content.append({"type": "text", "text": block.text})
+                    try:
+                        last_trial = json.loads(block.text).get("trial_id") or last_trial
+                    except (ValueError, AttributeError):
+                        pass
                 elif block.type == "image":
                     content.append({"type": "image", "source": {"type": "base64", "media_type": block.mime_type,
                                                                 "data": block.data}})

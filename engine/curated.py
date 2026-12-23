@@ -4,8 +4,12 @@ Layout (relative to the lake folder):
     curated/<dataset>/<partition>/part.parquet
     curated/index.json
 
-Partition grain: bars_daily, splits and dividends by year; market_daily and bars_5m by month.
-Builds are deterministic: no timestamps, fixed row order, fixed Parquet settings.
+Partition grain: bars_daily, splits, dividends and series_daily by year; market_daily and bars_5m
+by month. Builds are deterministic: no timestamps, fixed row order, fixed Parquet settings.
+
+`series_daily` holds the series that are read and never held (engine/series.py): one row per
+series and day, with the day the value became known. The index document carries their catalogue
+under `series`.
 """
 from __future__ import annotations
 
@@ -52,6 +56,8 @@ def schema_for(dataset: str, day_numbers: bool = False) -> pa.Schema:
     if dataset == "dividends":
         return pa.schema([("ticker", pa.string()), ("known_date", d), ("cash_amount", pa.float64()),
                           ("currency", pa.string()), ("dividend_type", pa.string()), ("frequency", pa.int64())])
+    if dataset == "series_daily":
+        return pa.schema([("ticker", pa.string()), ("date", d), ("known_date", d), ("value", pa.float64())])
     raise KeyError(dataset)
 
 
@@ -61,6 +67,7 @@ SORT_KEYS = {
     "market_daily": ["ticker", "date"],
     "splits": ["ticker", "known_date", "split_from", "split_to"],
     "dividends": ["ticker", "known_date", "cash_amount"],
+    "series_daily": ["ticker", "date"],
 }
 DATASETS = tuple(SORT_KEYS)
 
@@ -281,12 +288,16 @@ def _build_intraday(storage: Storage, index: dict, root: str, full: bool, extend
 
 
 def build_curated(storage: Storage, full: bool = False, root: str = CURATED_ROOT,
-                  funds_source: str = "massive", *, extended_hours: bool = False) -> dict:
+                  funds_source: str = "massive", *, extended_hours: bool = False, events: bool = False) -> dict:
     """Build every curated dataset from the raw zone. Datasets and months whose raw inputs
     are unchanged since the last build are left as they are, unless full=True.
 
     funds_source: where the fund datasets (bars_daily, splits, dividends) come from, "massive"
-    or "yahoo" (`funds_source` in config/data.yaml). Whole-market days and five-minute bars always come from Massive."""
+    or "yahoo" (`funds_source` in config/data.yaml). Whole-market days and five-minute bars always come from Massive.
+
+    events: also build the calendar and scheduled-event series (`series.events` in
+    config/data.yaml). The downloaded series (Cboe, ORATS) are built whenever the raw zone holds
+    them."""
     index = load_index(storage, root)
     if index.get("build_version") != BUILD_VERSION and index["files"]:
         full = True  # the transformation changed since these files were written
@@ -343,8 +354,60 @@ def build_curated(storage: Storage, full: bool = False, root: str = CURATED_ROOT
     built = _build_intraday(storage, index, root, full, extended_hours)
     if index.get("intraday"):
         report["bars_5m"] = built
+    built = build_series(storage, index, root, full, events, current)
+    if built is not None:
+        report["series_daily"] = built
     save_index(storage, index, root)
     return report
+
+
+def _bars_span(index: dict) -> tuple[date, date] | None:
+    """The first and last day of the store's daily bars, from the index."""
+    files = [e for e in index["files"] if e["dataset"] == "bars_daily" and isinstance(e.get("date_min"), str)]
+    if not files:
+        return None
+    return (date.fromisoformat(min(e["date_min"] for e in files)), date.fromisoformat(max(e["date_max"] for e in files)))
+
+
+def build_series(storage: Storage, index: dict, root: str, full: bool, events: bool, current) -> int | None:
+    """Build `series_daily` and the catalogue from every source the raw zone holds, and the event
+    series when `events` is on (they span the store's daily bars). Returns the number of files
+    written, or None when nothing changed. A store with no series has no such dataset at all."""
+    from .ingest import cboe, events as event_series, orats
+
+    span = _bars_span(index) if events else None
+    inputs = [f"cboe:{x}" for x in cboe.inputs(storage)] + [f"orats:{x}" for x in orats.inputs(storage)]
+    if span:
+        inputs.append(f"events:{span[0]}:{span[1]}:{event_series.fingerprint()}")
+    had = any(e["dataset"] == "series_daily" for e in index["files"]) or "series" in index
+    if not inputs:
+        if had:                                   # the sources are gone: so are their series
+            write_dataset(storage, index, root, "series_daily", empty_frame("series_daily"), year_partition, "")
+            index.get("empty", {}).pop("series_daily", None)
+            if not index.get("empty"):
+                index.pop("empty", None)
+            index.pop("series", None)
+            return 0
+        return None
+    fp = _fingerprint(inputs)
+    if not full and set(current("series_daily").values()) == {fp} and "series" in index:
+        return None
+    frames, catalogue = [], {}
+    for frame, entries, _ in (cboe.curated(storage), orats.curated(storage)):
+        if frame is not None and len(frame):
+            frames.append(frame)
+        catalogue.update(entries)
+    if span:
+        frame, entries = event_series.build(*span)
+        if frame is not None:
+            frames.append(frame)
+        catalogue.update(entries)
+    df = _concat(frames, "series_daily")
+    if df.duplicated(SORT_KEYS["series_daily"]).any():
+        raise ValueError("two sources give a series of the same name a value for the same day")
+    written = write_dataset(storage, index, root, "series_daily", df, year_partition, fp, source="series")
+    index["series"] = dict(sorted(catalogue.items()))
+    return written
 
 
 def _build_massive_funds(storage: Storage, index: dict, root: str, full: bool, current, report: dict) -> None:

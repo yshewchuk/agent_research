@@ -49,6 +49,7 @@ from .gates.settings import RETIRED as EVALUATION_RETIRED
 from .instance import KINDS, TEMPLATES
 from .runner import RunnerConfig, RunnerError
 from .runs import research_settings
+from .series import series_settings, wanted as wanted_series
 from .simconfig import simulator_settings
 from .storage.base import StorageError, normalize_key
 from .util import parse_date
@@ -1121,6 +1122,8 @@ def validate_instance_configs(inst: Instance, *, templates_dir: Path = TEMPLATES
 
     # Engine readers and checks for each settings file.
     _ = fresh.universe
+    wanted_series(fresh)                # universe.yaml: series
+    series_settings(fresh)              # data.yaml: series
     simulator_settings(fresh)           # costs.yaml, constraints.yaml, universe.yaml
     research_settings(fresh)            # research.yaml
     evaluation_config(fresh)            # evaluation.yaml (resolves gates thresholds & checks)

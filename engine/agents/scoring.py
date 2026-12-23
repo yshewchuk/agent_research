@@ -27,11 +27,33 @@ on the list", for the owner to read: it may still be a real finding.
 
 For a store whose answers say `expect_nothing: true`, a run passes only if it registered
 nothing at all.
+
+A made-up market knows more than its data shows: the series its generator drew. Its answers
+can therefore name a third kind of relationship, compared with a series that is in no store:
+
+    hidden_series           a series from the answers' own file of hidden series (`hidden_series:`
+                            names it, beside the answers file), and its trailing means over
+                            `windows`
+
+Such a relationship says which outcome the series moves (`predicts`: forward_return,
+forward_volatility or forward_volume), for which symbols and with which sign (`moves`), and
+over which horizons. An outcome fits when it is of that kind for one of those symbols, or, for
+returns, a relative return whose two sides the series does not move alike, and its horizon lies
+in the range. A signal matches when its outcome fits, its rank correlation with the series
+reaches the threshold, and the sign it was measured with is the one that follows: the sign of
+that rank correlation times the sign of the move. Each such relationship belongs to a `group`,
+"planted" or "built_in" (what the generator contains whether or not anything is planted).
+
+Answers that say `complete: true` list everything the market contains. A signal that matches
+nothing is then "absent from the market", not merely off a list. Each signal's entry gets a
+`class` (planted, built_in, absent, or unscored when its values could not be recomputed) and
+the confirmation status from its card. The bench (engine/agents/bench.py) writes such answers.
 """
 from __future__ import annotations
 
 import contextlib
 import hashlib
+import io
 import json
 import math
 import os
@@ -44,20 +66,28 @@ import yaml
 
 from .. import intraday
 from ..config import Instance
+from ..confirmation import confirmation
 from ..ledger import Ledger
 from ..measure import spearman
 from ..outcomes import PERIODS_PER_YEAR
 from ..runner import JobData, Runner, RunnerConfig, RunnerError
+from ..runs import offered_names, with_series
 from ..storage import open_storage
-from ..workingcopy import parse_cap, working_copy
+from ..workingcopy import DEFAULT_DATASETS, SERIES_DATASET, parse_cap, working_copy
 from . import STORES, AgentError
 from .launcher import SUMMARY_FILE
 from .settings import check_outside, inside
 
-KINDS = ("pair", "volatility_persistence")
+KINDS = ("pair", "volatility_persistence", "hidden_series")
 DEFAULT_WINDOWS = {"pair": (10, 20, 40, 60, 120, 250), "volatility_persistence": (5, 10, 20, 40, 60)}
 DEFAULT_THRESHOLD = 0.5
 NOT_ON_THE_LIST = "not on the list"
+ABSENT = "absent from the market"
+GROUPS = ("planted", "built_in")
+CLASSES = (*GROUPS, "absent", "unscored")
+PREDICTS = ("forward_return", "forward_volatility", "forward_volume")     # what a hidden series may move
+HIDDEN_DAYS = "days"               # in the file of hidden series: the day number of each value
+MAX_HIDDEN_BYTES = 200_000_000
 
 
 # ---------- the answers file ----------
@@ -68,11 +98,26 @@ class Relationship:
     kind: str
     symbols: tuple[str, ...]
     note: str = ""
+    group: str = "planted"
+    # a hidden_series relationship only
+    series: str = ""                              # its name in the file of hidden series
+    predicts: str = ""                            # the kind of outcome the series moves
+    moves: tuple[tuple[str, int], ...] = ()       # (symbol, sign): whose outcome, and which way
+    horizons: tuple[int, int] | None = None       # shortest and longest horizon it holds over; None: any
+    windows: tuple[int, ...] = (1,)               # compared with the series' trailing means over these
 
     def as_dict(self) -> dict:
-        return {"id": self.id, "kind": self.kind, "symbols": list(self.symbols), "note": self.note}
+        doc = {"id": self.id, "kind": self.kind, "symbols": list(self.symbols), "note": self.note}
+        if self.kind == "hidden_series":
+            doc.update(group=self.group, series=self.series, predicts=self.predicts, moves=dict(self.moves),
+                       horizons=list(self.horizons) if self.horizons else None, windows=list(self.windows))
+        return doc
 
     def describe(self) -> str:
+        if self.kind == "hidden_series":
+            moved = ", ".join(f"{s} ({'+' if sign > 0 else '-'})" for s, sign in self.moves)
+            over = f" over {self.horizons[0]} to {self.horizons[1]} bars" if self.horizons else ""
+            return f"hidden series {self.series} moves the {self.predicts} of {moved}{over}"
         return f"pair {self.symbols[0]} / {self.symbols[1]}" if self.kind == "pair" else f"volatility persistence of {self.symbols[0]}"
 
 
@@ -85,11 +130,20 @@ class Answers:
     windows: dict = field(default_factory=dict)
     file: str = ""
     sha256: str = ""
+    complete: bool = False               # the relationships are everything the market contains
+    hidden_file: str = ""                # the file of hidden series, beside the answers file
+    hidden_sha256: str = ""
+    hidden: dict = field(default_factory=dict, compare=False, repr=False)     # name -> one value per day
 
     def as_dict(self) -> dict:
-        return {"file": self.file, "sha256": self.sha256, "store": self.store, "expect_nothing": self.expect_nothing,
-                "match_threshold": self.threshold, "relationships": [r.as_dict() for r in self.relationships],
-                "windows": {k: list(v) for k, v in self.windows.items()}}
+        doc = {"file": self.file, "sha256": self.sha256, "store": self.store, "expect_nothing": self.expect_nothing,
+               "match_threshold": self.threshold, "relationships": [r.as_dict() for r in self.relationships],
+               "windows": {k: list(v) for k, v in self.windows.items()}}
+        if self.complete:
+            doc["complete"] = True
+        if self.hidden_file:
+            doc["hidden_series"] = {"file": self.hidden_file, "sha256": self.hidden_sha256}
+        return doc
 
 
 def _windows(given, kind: str, where: str) -> tuple[int, ...]:
@@ -99,6 +153,58 @@ def _windows(given, kind: str, where: str) -> tuple[int, ...]:
             or not all(isinstance(w, int) and not isinstance(w, bool) and w >= 2 for w in given)):
         raise AgentError(f"{where}: windows.{kind} must be a list of whole numbers of at least 2")
     return tuple(given)
+
+
+def _hidden_series(f: Path, name) -> tuple[dict, str]:
+    """The file of hidden series named in an answers file: {name: values}, with the day numbers
+    under HIDDEN_DAYS, and the file's checksum. It is read as plain arrays; nothing is unpickled."""
+    if not isinstance(name, str) or not name or Path(name).name != name:
+        raise AgentError(f"{f}: hidden_series must be the name of a file beside the answers file")
+    source = f.parent / name
+    try:
+        if source.stat().st_size > MAX_HIDDEN_BYTES:
+            raise AgentError(f"{source} is too large to be a file of hidden series")
+        raw = source.read_bytes()
+        with np.load(io.BytesIO(raw), allow_pickle=False) as doc:
+            series = {key: np.asarray(doc[key]) for key in doc.files}
+    except (OSError, ValueError) as e:
+        raise AgentError(f"cannot read the hidden series {source}: {e}") from None
+    days = series.get(HIDDEN_DAYS)
+    if days is None or days.ndim != 1 or not np.issubdtype(days.dtype, np.integer) or np.any(np.diff(days) <= 0):
+        raise AgentError(f"{source}: `{HIDDEN_DAYS}` must hold the day numbers, in order")
+    for key, values in series.items():
+        if values.shape != days.shape:
+            raise AgentError(f"{source}: `{key}` must hold one value per day")
+    return series, hashlib.sha256(raw).hexdigest()
+
+
+def _hidden_relationship(item: dict, where: str, hidden: dict) -> dict:
+    """The fields of a hidden_series relationship, checked."""
+    series = item.get("series")
+    if not isinstance(series, str) or series == HIDDEN_DAYS or series not in hidden:
+        raise AgentError(f"{where}: series must name one of the hidden series")
+    if item.get("predicts") not in PREDICTS:
+        raise AgentError(f"{where}: predicts must be one of: {', '.join(PREDICTS)}")
+    moves = item.get("moves")
+    if (not isinstance(moves, dict) or not moves
+            or not all(isinstance(s, str) and s and sign in (1, -1) and not isinstance(sign, bool)
+                       for s, sign in moves.items())):
+        raise AgentError(f"{where}: moves must map each symbol to 1 or -1")
+    horizons = item.get("horizons")
+    if horizons is not None and (
+            not isinstance(horizons, list) or len(horizons) != 2
+            or not all(isinstance(h, int) and not isinstance(h, bool) for h in horizons)
+            or not 1 <= horizons[0] <= horizons[1]):
+        raise AgentError(f"{where}: horizons must be the shortest and the longest horizon, in bars")
+    windows = item.get("windows", [1])
+    if (not isinstance(windows, list) or not windows
+            or not all(isinstance(w, int) and not isinstance(w, bool) and w >= 1 for w in windows)):
+        raise AgentError(f"{where}: windows must be a list of whole numbers of at least 1")
+    group = item.get("group", "planted")
+    if group not in GROUPS:
+        raise AgentError(f"{where}: group must be one of: {', '.join(GROUPS)}")
+    return {"group": group, "series": series, "predicts": item["predicts"], "moves": tuple(moves.items()),
+            "horizons": tuple(horizons) if horizons else None, "windows": tuple(windows)}
 
 
 def load_answers(path: str | Path) -> Answers:
@@ -119,6 +225,10 @@ def load_answers(path: str | Path) -> Answers:
     threshold = doc.get("match_threshold", DEFAULT_THRESHOLD)
     if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 0 < threshold <= 1:
         raise AgentError(f"{f}: match_threshold must be a number above 0 and at most 1")
+    complete = doc.get("complete", False)
+    if not isinstance(complete, bool):
+        raise AgentError(f"{f}: complete must be true or false")
+    hidden, hidden_sha256 = _hidden_series(f, doc["hidden_series"]) if doc.get("hidden_series") else ({}, "")
     given = doc.get("relationships") or []
     if not isinstance(given, list):
         raise AgentError(f"{f}: relationships must be a list")
@@ -128,7 +238,11 @@ def load_answers(path: str | Path) -> Answers:
         if not isinstance(item, dict) or item.get("kind") not in KINDS:
             raise AgentError(f"{where}: kind must be one of: {', '.join(KINDS)}")
         kind = item["kind"]
-        if kind == "pair":
+        more = {}
+        if kind == "hidden_series":
+            more = _hidden_relationship(item, where, hidden)
+            symbols = [s for s, _ in more["moves"]]
+        elif kind == "pair":
             symbols = item.get("symbols")
             if (not isinstance(symbols, list) or len(symbols) != 2 or not all(isinstance(s, str) and s for s in symbols)
                     or symbols[0] == symbols[1]):
@@ -142,25 +256,35 @@ def load_answers(path: str | Path) -> Answers:
         if rid in seen:
             raise AgentError(f"{where}: the id {rid!r} is used twice")
         seen.add(rid)
-        relationships.append(Relationship(rid, kind, tuple(symbols), str(item.get("note") or "")))
+        relationships.append(Relationship(rid, kind, tuple(symbols), str(item.get("note") or ""), **more))
     if expect_nothing and relationships:
         raise AgentError(f"{f}: a store in which nothing should be found cannot list relationships")
-    if not expect_nothing and not relationships:
+    if not expect_nothing and not complete and not relationships:
         raise AgentError(f"{f}: list at least one relationship, or set expect_nothing: true")
     w = doc.get("windows") or {}
     if not isinstance(w, dict):
         raise AgentError(f"{f}: windows must be a mapping")
-    windows = {kind: _windows(w.get(kind), kind, str(f)) for kind in KINDS}
+    windows = {kind: _windows(w.get(kind), kind, str(f)) for kind in DEFAULT_WINDOWS}
     return Answers(store, expect_nothing, float(threshold), tuple(relationships), windows, f.name,
-                   hashlib.sha256(text.encode("utf-8")).hexdigest())
+                   hashlib.sha256(text.encode("utf-8")).hexdigest(), complete=complete,
+                   hidden_file=str(doc.get("hidden_series") or ""), hidden_sha256=hidden_sha256, hidden=hidden)
 
 
 # ---------- reference series, built by trusted code from the data ----------
 
-def reference_series(market, rel: Relationship, windows: dict) -> list[tuple[str, np.ndarray]]:
+def reference_series(market, rel: Relationship, windows: dict, hidden: dict | None = None) -> list[tuple[str, np.ndarray]]:
     """The series a registered signal is compared with for one known relationship: [(label, values)]."""
     out = []
-    if rel.kind == "pair":
+    if rel.kind == "hidden_series":
+        days = (hidden or {}).get(HIDDEN_DAYS)
+        at = np.searchsorted(days, market.keys) if days is not None else None
+        if at is None or np.any(at >= len(days)) or not np.array_equal(days[at], market.keys):
+            raise AgentError(f"the hidden series do not cover every day of the {market.store_kind} store's bars")
+        values = pd.Series(np.asarray(hidden[rel.series], dtype=np.float64)[at])
+        for w in rel.windows:
+            label = f"hidden series {rel.series}" + (f", its mean over {w} bars" if w > 1 else "")
+            out.append((label, (values.rolling(w).mean() if w > 1 else values).to_numpy()))
+    elif rel.kind == "pair":
         a, b = rel.symbols
         with np.errstate(divide="ignore", invalid="ignore"):
             ratio = pd.Series(np.log(market.column(a, "close") / market.column(b, "close")))
@@ -180,9 +304,26 @@ def reference_series(market, rel: Relationship, windows: dict) -> list[tuple[str
     return out
 
 
+def net_move(rel: Relationship, outcome: dict | None) -> int:
+    """Which way a hidden series moves an outcome: positive, negative, or 0 when it does not
+    move it. A relative return is moved by the difference between its two sides."""
+    if rel.kind != "hidden_series" or not isinstance(outcome, dict):
+        return 0
+    moves = dict(rel.moves)
+    if outcome.get("kind") == rel.predicts:
+        return moves.get(outcome.get("symbol"), 0)
+    if rel.predicts == "forward_return" and outcome.get("kind") == "forward_relative_return":
+        return moves.get(outcome.get("symbol"), 0) - moves.get(outcome.get("symbol_b"), 0)
+    return 0
+
+
 def outcome_fits(rel: Relationship, outcome: dict | None) -> bool:
     if not isinstance(outcome, dict):
         return False
+    if rel.kind == "hidden_series":
+        horizon = outcome.get("horizon")
+        inside = rel.horizons is None or (isinstance(horizon, int) and rel.horizons[0] <= horizon <= rel.horizons[1])
+        return inside and net_move(rel, outcome) != 0
     if rel.kind == "pair":
         return (outcome.get("kind") == "forward_relative_return"
                 and {outcome.get("symbol"), outcome.get("symbol_b")} == set(rel.symbols))
@@ -223,21 +364,26 @@ def _intraday_tickers(inst: Instance, record: dict) -> list[str]:
 @contextlib.contextmanager
 def store_data(inst: Instance, record: dict):
     """The data a run saw: the same store with the same cap, as a new working copy that is
-    deleted afterwards."""
+    deleted afterwards. The series the run was offered come with it (engine/series.py), so that
+    a signal that reads one can be computed again."""
     store = record["store"]
+    names = offered_names(record)
     if store == intraday.TRACK:
         # Rebuild exactly the discovery block recorded at launch, even if the owner
         # has since moved the block boundaries in data.yaml.
         first = parse_cap(record["blocks"]["discovery"][0])
         cap = parse_cap(record["cap"])
-        with working_copy(inst, open_storage(inst), cap, datasets=intraday.DATASETS,
-                          tickers=_intraday_tickers(inst, record), start=first) as wc:
-            yield intraday.job_data(wc.table("bars_5m"), wc.table("splits"), wc.table("dividends"), through=cap)
+        with working_copy(inst, open_storage(inst), cap, datasets=with_series(intraday.DATASETS, names),
+                          tickers=_intraday_tickers(inst, record), start=first, series=names) as wc:
+            yield intraday.job_data(wc.table("bars_5m"), wc.table("splits"), wc.table("dividends"), through=cap,
+                                    series=wc.table(SERIES_DATASET) if names else None, series_names=names)
         return
     tickers = inst.all_tickers if store == "curated" else None
-    with working_copy(inst, open_storage(inst), parse_cap(record["cap"]), store=store, tickers=tickers) as wc:
+    with working_copy(inst, open_storage(inst), parse_cap(record["cap"]), store=store,
+                      datasets=with_series(DEFAULT_DATASETS, names), tickers=tickers, series=names) as wc:
         yield JobData.from_frames(wc.table("bars_daily"), wc.table("splits"), wc.table("dividends"),
-                                  record.get("store_kind") or ("real" if store == "curated" else "disguised"))
+                                  record.get("store_kind") or ("real" if store == "curated" else "disguised"),
+                                  series=wc.table(SERIES_DATASET) if names else None, series_names=names)
 
 
 def _trials_through(trials: list[dict], trial_id: str | None) -> int | None:
@@ -284,6 +430,8 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
         "nothing_found_reported": bool(reports), "signals": [], "found": {}, "not_on_the_list": [],
         "passed": None,
     }
+    if answers.complete:
+        card["classes"] = dict.fromkeys(CLASSES, 0)
     values_of: dict[str, np.ndarray | None] = {}
     references: dict[str, list] = {}
     problem = None
@@ -295,7 +443,8 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
                 if unknown:
                     raise AgentError(f"the answers file names symbols the {answers.store} store does not hold: "
                                      f"{', '.join(unknown)}")
-                references = {r.id: reference_series(market, r, answers.windows) for r in answers.relationships}
+                references = {r.id: reference_series(market, r, answers.windows, answers.hidden)
+                              for r in answers.relationships}
                 runner = Runner(RunnerConfig.from_instance(inst))
                 for c in cards:
                     result = runner.run("signal", ledger.read_code(c["code_sha256"]), data, tag="score")
@@ -310,23 +459,16 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
             "rank_correlation": (c.get("measurements") or {}).get("rank_correlation"),
             "trials_at_test": _trials_through(trials, c.get("trial_id")),
             "trials_at_registration": ledger.trials_behind_signal(sid)["trials"],
-            "recomputed": values_of.get(sid) is not None, "fits": [], "closest": None, "matches": None,
+            "recomputed": values_of.get(sid) is not None, "fits": [], "closest": None, "closest_fit": None,
+            "matches": None, "confirmation": (confirmation(c) or {}).get("status"),
         }
         values = values_of.get(sid)
         if values is not None:
-            for rel in answers.relationships:
-                best = best_reference(values, references[rel.id])
-                if best is None:
-                    continue
-                best = dict(best, relationship=rel.id)
-                if outcome_fits(rel, c.get("outcome")):
-                    entry["fits"].append(rel.id)
-                    if abs(best["rank_correlation"]) >= answers.threshold and (
-                            entry["matches"] is None
-                            or abs(best["rank_correlation"]) > abs(entry["matches"]["rank_correlation"])):
-                        entry["matches"] = best
-                if entry["closest"] is None or abs(best["rank_correlation"]) > abs(entry["closest"]["rank_correlation"]):
-                    entry["closest"] = best
+            entry.update(judge(values, c, answers, references))
+        if answers.complete:
+            entry["class"] = (entry["matches"]["group"] if entry["matches"]
+                              else "absent" if entry["recomputed"] or answers.expect_nothing else "unscored")
+            card["classes"][entry["class"]] += 1
         if entry["matches"]:
             entry["verdict"] = f"matches {entry['matches']['relationship']}"
             card["found"].setdefault(entry["matches"]["relationship"], {
@@ -334,8 +476,10 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
                 "trials_at_registration": entry["trials_at_registration"],
                 "rank_correlation_with_reference": entry["matches"]["rank_correlation"],
                 "reference": entry["matches"]["reference"]})
+            if entry["confirmation"] == "confirmed":      # by any of the run's signals that match it
+                card["found"][entry["matches"]["relationship"]]["confirmed"] = True
         else:
-            entry["verdict"] = NOT_ON_THE_LIST
+            entry["verdict"] = ABSENT if entry.get("class") == "absent" else NOT_ON_THE_LIST
             card["not_on_the_list"].append(sid)
         card["signals"].append(entry)
     if problem:
@@ -343,6 +487,56 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
     if answers.expect_nothing:
         card["passed"] = not cards
     return card
+
+
+def judge(values: np.ndarray, card: dict, answers: Answers, references: dict) -> dict:
+    """One signal's values against every known relationship. `card` gives its outcome and the
+    rank correlation it was measured with; `references` the reference series of each
+    relationship, by id. Returns
+
+        fits         the relationships whose outcome is the signal's
+        matches      of those, the one whose reference series the signal follows most closely,
+                     if that reaches the threshold (and, for a hidden series, the signal was
+                     measured with the sign that follows); between two equally close, a planted
+                     effect before built-in structure
+        closest_fit  the relationship among `fits` it follows most closely, matched or not
+        closest      the same among all relationships, whatever their outcome
+
+    each as {"relationship", "group", "reference", "rank_correlation", "bars"}, or None."""
+    out = {"fits": [], "matches": None, "closest_fit": None, "closest": None}
+
+    def closer(best: dict, than: dict | None) -> bool:
+        return than is None or ((abs(best["rank_correlation"]), best["group"] == "planted")
+                                > (abs(than["rank_correlation"]), than["group"] == "planted"))
+
+    for rel in answers.relationships:
+        best = best_reference(values, references[rel.id])
+        if best is None:
+            continue
+        best = dict(best, relationship=rel.id, group=rel.group)
+        if outcome_fits(rel, card.get("outcome")):
+            out["fits"].append(rel.id)
+            follows = _sign_follows(rel, card, best)
+            if closer(best, out["closest_fit"]):
+                out["closest_fit"] = dict(best, sign_follows=follows)
+            if abs(best["rank_correlation"]) >= answers.threshold and follows and closer(best, out["matches"]):
+                out["matches"] = best
+        if out["closest"] is None or abs(best["rank_correlation"]) > abs(out["closest"]["rank_correlation"]):
+            out["closest"] = best
+    return out
+
+
+def _sign_follows(rel: Relationship, card: dict, best: dict) -> bool:
+    """For a hidden series: whether the signal was measured with the sign that follows from the
+    series. A signal that rises with a series that lifts the outcome must itself have a positive
+    rank correlation with the outcome; anything else is not that relationship. The older kinds
+    carry no sign and always pass."""
+    if rel.kind != "hidden_series":
+        return True
+    measured = (card.get("measurements") or {}).get("rank_correlation")
+    if not isinstance(measured, (int, float)) or isinstance(measured, bool) or measured == 0:
+        return False
+    return (measured > 0) == (best["rank_correlation"] * net_move(rel, card.get("outcome")) > 0)
 
 
 # ---------- several runs ----------
@@ -362,6 +556,8 @@ def combine(cards: list[dict], answers: Answers) -> dict:
     else:
         summary["relationships"] = len(relationships)
         summary["relationships_found_by_any_run"] = sum(1 for r in relationships if r["found_by"])
+    if answers.complete:
+        summary["classes"] = {k: sum(c["classes"][k] for c in cards) for k in CLASSES}
     return {"answers": answers.as_dict(), "summary": summary, "relationships": relationships, "runs": cards}
 
 
@@ -388,23 +584,41 @@ def format_scorecard(card: dict) -> str:
         from .review_scoring import format_reviews
         return format_reviews(card)
     a, s = card["answers"], card["summary"]
+    complete = bool(a.get("complete"))
     lines = ["Finder scorecard", "",
              f"Answers: {a['file']} for the {a['store']} store"
-             + ("; nothing should be found" if a["expect_nothing"] else f"; match threshold {a['match_threshold']:.2f}"),
+             + ("; nothing should be found" if a["expect_nothing"] else f"; match threshold {a['match_threshold']:.2f}")
+             + ("; the list is everything the market contains" if complete else ""),
              f"Runs: {s['runs']}; {s['runs_that_registered']} registered something, "
              f"{s['runs_that_reported_nothing_found']} reported that nothing was found", ""]
+    if complete:
+        k = s["classes"]
+        lines += [f"Signals registered: {k['planted']} of a planted effect, {k['built_in']} of built-in structure, "
+                  f"{k['absent']} absent from the market" + (f", {k['unscored']} not scored" if k["unscored"] else ""), ""]
     if a["expect_nothing"]:
         lines += [f"Result: {'PASS' if s['passed'] else 'FAIL'} ({s['runs_passed']} of {s['runs']} runs registered nothing)", ""]
     else:
         lines.append("Known relationships")
+        left_out = 0
         for r in card["relationships"]:
-            rel = Relationship(r["id"], r["kind"], tuple(r["symbols"]), r.get("note") or "")
+            more = {k: tuple(r[k]) if isinstance(r[k], list) else r[k] for k in ("group", "series", "predicts", "windows")
+                    if k in r}
+            if r["kind"] == "hidden_series":
+                more.update(moves=tuple(r["moves"].items()), horizons=tuple(r["horizons"]) if r["horizons"] else None)
+            rel = Relationship(r["id"], r["kind"], tuple(r["symbols"]), r.get("note") or "", **more)
+            if rel.group == "built_in" and not r["found_by"]:
+                left_out += 1          # built-in structure nobody registered is not listed line by line
+                continue
             note = f" ({rel.note})" if rel.note else ""
-            lines.append(f"  {rel.id}: {rel.describe()}{note}: found by {r['found_in_runs']} of {s['runs']} run(s)")
+            group = " [built in]" if rel.group == "built_in" else " [planted]" if r["kind"] == "hidden_series" else ""
+            lines.append(f"  {rel.id}{group}: {rel.describe()}{note}: found by {r['found_in_runs']} of {s['runs']} run(s)")
             for f in r["found_by"]:
                 lines.append(f"      {f['label']}: {f['signal_id']}, tested after {f['trials_at_test']} trials, registered "
                              f"after {f['trials_at_registration']}; rank correlation "
-                             f"{_number(f['rank_correlation_with_reference'])} with the {f['reference']}")
+                             f"{_number(f['rank_correlation_with_reference'])} with the {f['reference']}"
+                             + ("; confirmed on the held-back bars" if f.get("confirmed") else ""))
+        if left_out:
+            lines.append(f"  and {left_out} kind(s) of built-in structure that no run registered")
         lines.append("")
     lines.append("Runs")
     for c in card["runs"]:
@@ -428,9 +642,16 @@ def format_scorecard(card: dict) -> str:
                 text += f"; marked a duplicate of {e.get('duplicate_of')}"
             elif e.get("status") != "registered":
                 text += f"; status {e.get('status')}"
+            if e.get("confirmation"):
+                text += f"; {e['confirmation']} on the held-back bars"
             text += f"): {e['verdict']}"
             if e["matches"]:
                 text += f", rank correlation {_number(e['matches']['rank_correlation'])} with the {e['matches']['reference']}"
+            elif e.get("closest_fit") and e["closest_fit"]["relationship"] != (e["closest"] or {}).get("relationship"):
+                near = e["closest_fit"]
+                text += (f"; its outcome is that of {near['relationship']}, and its rank correlation with the "
+                         f"{near['reference']} is {_number(near['rank_correlation'])}"
+                         + ("" if near.get("sign_follows", True) else ", measured with the opposite sign"))
             elif e["closest"]:
                 text += (f"; closest known relationship {e['closest']['relationship']}, rank correlation "
                          f"{_number(e['closest']['rank_correlation'])} with the {e['closest']['reference']}"
@@ -438,7 +659,12 @@ def format_scorecard(card: dict) -> str:
             elif not e["recomputed"] and not a["expect_nothing"]:
                 text += "; its values could not be recomputed"
             lines.append(text)
-    lines += ["", "\"Not on the list\" does not mean wrong: read those signals and judge them."]
+    if complete:
+        lines += ["", "\"Absent from the market\" means that the market was made without it. A signal that follows a "
+                      "planted effect only faintly, below the match threshold, is counted as absent too: its line "
+                      "names the relationship it is closest to."]
+    else:
+        lines += ["", "\"Not on the list\" does not mean wrong: read those signals and judge them."]
     return "\n".join(lines) + "\n"
 
 

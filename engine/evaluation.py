@@ -65,7 +65,8 @@ from .ingest.market_days import MANIFEST_KEY as MARKET_DAYS_KEY
 from .ledger import Ledger, LedgerError
 from .lookahead import same_values
 from .runner import JobData, Runner, runner_for
-from .runs import matches_calendar, measured_with, store_cap
+from .runs import matches_calendar, measured_with, store_cap, with_series
+from .series import names_in_store as series_in_store
 from .sim.declared import DeclarationError, read_declarations, read_stand_ins
 from .sim.decisions import close_source
 from .sim.funds import OUTSIDE_FUNDS, allowed_funds, inverse_in_store
@@ -77,7 +78,7 @@ from .tools.common import no_later
 from .tools.strategies import build_account, code_checksum
 from .tools.universe import names_in_store
 from .util import parse_date
-from .workingcopy import DEFAULT_DATASETS, STORE_ROOTS, build_working_copy, parse_cap
+from .workingcopy import DEFAULT_DATASETS, SERIES_DATASET, STORE_ROOTS, build_working_copy, parse_cap
 
 EVALUATION_FILE = "evaluation.yaml"
 SIGNAL_CHANGED = "signal_used_later_data"      # the failure category of a signal that read later data
@@ -150,16 +151,22 @@ def _load(inst: Instance, storage: Storage, store: str, cap, symbols: list[str] 
     store limited to the instance's universe). With `symbols`, only those symbols are kept, so a
     longer history has exactly the funds of the shorter one."""
     tickers = inst.all_tickers if store == "curated" else None
-    wc = build_working_copy(storage, Cache(inst), parse_cap(cap), store, DEFAULT_DATASETS, tickers)
+    # the series a signal of this store may have read: every one a run could have been offered,
+    # whatever block it had, cut at the same cap as the bars (engine/series.py)
+    names = series_in_store(inst, storage, store)
+    wc = build_working_copy(storage, Cache(inst), parse_cap(cap), store, with_series(DEFAULT_DATASETS, names or []),
+                            tickers, series=names)
     try:
         tables = {ds: wc.table(ds) for ds in DEFAULT_DATASETS}
+        series = wc.table(SERIES_DATASET) if names else None
     finally:
         Cache.remove(wc.path)
     if symbols is not None:
         tables = {ds: t[t["ticker"].isin(symbols)].reset_index(drop=True) for ds, t in tables.items()}
     if len(tables["bars_daily"]) == 0:
         raise EvaluationError(f"the {store} store holds no bars up to {cap}")
-    data = JobData.from_frames(tables["bars_daily"], tables["splits"], tables["dividends"], _store_kind(store))
+    data = JobData.from_frames(tables["bars_daily"], tables["splits"], tables["dividends"], _store_kind(store),
+                               series, names)
     return _Loaded(tables, data, wc.index_sha256)
 
 
