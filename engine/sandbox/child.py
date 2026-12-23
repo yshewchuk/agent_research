@@ -163,6 +163,22 @@ def _aligned(obj, data, what: str):
     raise TypeError(f"{what} must be a pandas Series indexed by data.days, with one value per bar")
 
 
+def _group(obj, data, funds: list[str]):
+    """The values of a signal that ranks a group: one column per fund, in the order of `funds`."""
+    import numpy as np
+    import pandas as pd
+
+    if not isinstance(obj, pd.DataFrame):
+        raise TypeError("signal(data) must return a DataFrame indexed by data.days with one column per fund of "
+                        "outcome.symbols, since the outcome is a group's")
+    names = list(obj.columns)
+    if len(names) != len(funds) or set(names) != set(funds):
+        missing = [f for f in funds if f not in names]
+        raise ValueError("signal(data): the DataFrame must have exactly one column per fund of outcome.symbols"
+                         + (f"; missing: {', '.join(missing[:10])}" if missing else ""))
+    return np.column_stack([_aligned(obj[f], data, f"signal(data), column {f}") for f in funds])
+
+
 def _number(v):
     f = float(v)
     return f if math.isfinite(f) else None
@@ -178,13 +194,16 @@ def _result_signal(out, data, job) -> dict:
     extras = {}
     if isinstance(out, tuple):
         if len(out) != 2:
-            raise TypeError("signal(data) must return a Series, or a pair: the Series and a dict of named numbers")
+            raise TypeError("signal(data) must return a Series, or a pair: the Series and a dict of named numbers"
+                            if not job.get("group") else "signal(data) must return a DataFrame, or a pair: the "
+                            "DataFrame and a dict of named numbers")
         out, extras = out
     if extras is None:
         extras = {}
     if not isinstance(extras, dict):
         raise TypeError("the free-form result must be a dict of named numbers")
-    values = _aligned(out, data, "signal(data)")
+    funds = job.get("group")
+    values = _group(out, data, funds) if funds else _aligned(out, data, "signal(data)")
     clean = {}
     for k, v in extras.items():
         name = _text(k, int(job["max_text"]))

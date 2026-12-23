@@ -542,8 +542,8 @@ class SubmittedRunner:
     def __init__(self, ctx: "RunContext"):
         self._ctx = ctx
 
-    def run(self, entry: str, code: str, data: JobData, tag: str = "", limits=None):
-        result = self._ctx.runner.run(entry, code, data, tag=tag, limits=limits)
+    def run(self, entry: str, code: str, data: JobData, tag: str = "", limits=None, group=None):
+        result = self._ctx.runner.run(entry, code, data, tag=tag, limits=limits, group=group)
         # the runner returns only once the child has locked itself down and begun the code;
         # if the sandbox did not start it raises RunnerError, and nothing is noted
         self._ctx.code_ran = True

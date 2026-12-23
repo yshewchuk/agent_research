@@ -43,7 +43,9 @@ from itertools import product
 import numpy as np
 
 from .. import confirmation
+from ..groups import NOT_READ_YET
 from ..ledger import AssignmentClosed, LedgerError
+from ..outcomes import group_of
 from ..runs import RunContext
 from ..sim.accounting import Inputs as SimInputs
 from ..sim.accounting import RuleBreach, build_inputs, simulate
@@ -155,12 +157,16 @@ def _cards(ctx: RunContext, ids: list[str]) -> dict[str, dict]:
 
 
 def check_confirmed(ctx: RunContext, ids: list[str]) -> None:
-    """Refuse, naming each, the signals a strategy may not read because they are unconfirmed.
+    """Refuse, naming each, the signals a strategy may not read because they are unconfirmed, or
+    because they rank a group of funds, which no strategy can read yet.
     In a store that holds nothing back every signal may be read. A signal whose held-back
     measurement ends after this run's cap is refused without looking at that measurement, so
     neither the refusal nor its reason tells the run anything about bars after its cap."""
     problems = []
     for sid, card in _cards(ctx, ids).items():
+        if group_of(card.get("outcome")):
+            problems.append(f"{sid} {NOT_READ_YET}")
+            continue
         found = confirmation.required(card, ctx.settings,
                                       after_cap=confirmation.measured_after(card, ctx.cap, no_later))
         if found is not None and found["status"] != confirmation.CONFIRMED:

@@ -6,9 +6,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from engine.outcomes import (OUTCOME_KINDS, OutcomeSpec, baseline_values, forward_return, forward_volatility,
+from engine.outcomes import (GROUP_KIND, OUTCOME_KINDS, GroupSpec, OutcomeSpec, baseline_values, forward_return, forward_volatility,
                              forward_volume, outcome_menu, outcome_values, parse_outcome, trailing_return,
                              trailing_volatility, trailing_volume)
+from engine.groups import daily_correlations, group_baselines, group_outcomes
 from engine.measure import spearman
 from engine.sandbox import build_market
 from tests.synth import bars_frame, day_labels, dividends_frame, splits_frame
@@ -136,7 +137,7 @@ def test_outcome_choice_is_validated():
             parse_outcome(bad, syms)
     assert parse_outcome({"kind": "forward_volume", "symbol": "BBB", "horizon": 40}, syms, max_horizon=60).horizon == 40
     menu = outcome_menu(15)
-    assert [k["kind"] for k in menu["kinds"]] == list(OUTCOME_KINDS) and menu["horizon"] == {"min": 1, "max": 15, "unit": "bars"}
+    assert [k["kind"] for k in menu["kinds"]] == [*OUTCOME_KINDS, GROUP_KIND] and menu["horizon"] == {"min": 1, "max": 15, "unit": "bars"}
 
 
 # ---------- no outcome may hold a quantity that is already known at bar t ----------
@@ -153,12 +154,12 @@ NOISE_HORIZONS = (1, 5, 20)
 Z = 4.0        # the bound is Z standard errors; with fixed seeds the test gives the same answer every time
 
 
-def noise_market(seed: int, bars: int = NOISE_BARS):
-    """Two funds whose bars are independent draws: close-to-close returns, overnight gaps and
+def noise_market(seed: int, bars: int = NOISE_BARS, funds=(("AAA", 50.0), ("BBB", 20.0))):
+    """Funds whose bars are independent draws: close-to-close returns, overnight gaps and
     volumes are each independent from bar to bar, and of one another."""
     rng = np.random.default_rng(seed)
     closes, opens, volumes = {}, {}, {}
-    for symbol, start in (("AAA", 50.0), ("BBB", 20.0)):
+    for symbol, start in funds:
         close = start * np.exp(np.cumsum(rng.normal(0.0, 0.01, bars)))
         previous = np.concatenate(([start], close[:-1]))
         closes[symbol] = close
@@ -219,8 +220,9 @@ def noise_bound(horizon: int, bars: int) -> float:
 def test_no_outcome_in_the_menu_is_predictable_from_what_is_known_at_bar_t(seed):
     market = noise_market(seed)
     kinds = [k["kind"] for k in outcome_menu()["kinds"]]
-    assert set(kinds) == set(OUTCOME_KINDS)                    # a kind added to the menu is tested here too
-    for kind in kinds:
+    # a kind added to the menu is tested here too; the group kind in the next test
+    assert set(kinds) == {*OUTCOME_KINDS, GROUP_KIND}
+    for kind in OUTCOME_KINDS:
         for horizon in NOISE_HORIZONS:
             spec = spec_for(kind, horizon)
             outcome = outcome_values(market, spec)
@@ -228,6 +230,26 @@ def test_no_outcome_in_the_menu_is_predictable_from_what_is_known_at_bar_t(seed)
             assert abs(rho) < noise_bound(horizon, bars), (
                 f"{kind}, horizon {horizon}: '{name}' has rank correlation {rho:+.3f} with the outcome on "
                 f"independent draws (bound {noise_bound(horizon, bars):.3f}); the outcome holds something known at bar t")
+
+
+@pytest.mark.parametrize("seed", NOISE_SEEDS)
+def test_nor_is_the_order_of_a_groups_later_returns(seed):
+    """The same for a group: no ranking of independent funds by what is known at bar t agrees with
+    the order of their later returns. A day's rank correlation across n unrelated funds has
+    standard deviation 1 / sqrt(n - 1)."""
+    funds = tuple(f"F{i}" for i in range(6))
+    market = noise_market(seed, funds=[(f, 50.0) for f in funds])
+    known = [observables(market, f) for f in funds]
+    rankings = {name[3:]: np.column_stack([known[i][f"{f} {name[3:]}"] for i, f in enumerate(funds)]) for name in known[0]}
+    for horizon in NOISE_HORIZONS:
+        spec = GroupSpec(funds, horizon)
+        outcome = group_outcomes(market, spec)
+        for name, values in {**rankings, **group_baselines(market, spec)}.items():
+            daily = daily_correlations(values, outcome)
+            daily = daily[np.isfinite(daily)]
+            assert len(daily) > NOISE_BARS - 200, name
+            bound = noise_bound(horizon, len(daily)) / math.sqrt(len(funds) - 1)
+            assert abs(daily.mean()) < bound, (name, horizon, daily.mean(), bound)
 
 
 def test_the_noise_test_catches_an_outcome_divided_by_trailing_volume():

@@ -242,7 +242,9 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
             "functions": {"explore": "explore(data) -> a small table (DataFrame, Series or dict)",
                           "chart": "chart(data) -> named Series: a dict of name to Series, or a DataFrame",
                           "signal": "signal(data) -> a Series with one value per bar, indexed by data.days; or a "
-                                    "pair (Series, dict of named numbers), the dict being the free-form result"},
+                                    "pair (Series, dict of named numbers), the dict being the free-form result. For "
+                                    "the outcome forward_group_return, a DataFrame in place of the Series, with "
+                                    "exactly one column per fund of outcome.symbols"},
             "data": DATA_INTERFACE,
             "ta": ta_section(),
             "study": study_section(),

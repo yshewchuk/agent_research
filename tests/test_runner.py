@@ -438,11 +438,11 @@ def test_child_is_given_only_the_truncated_files(runner, data, monkeypatch):
     seen = {}
     real_execute = Runner._execute
 
-    def looking(self, entry, job, ident, limits, bars):
+    def looking(self, entry, job, ident, limits, bars, columns=None):
         with np.load(job / "input" / "bars.npz", allow_pickle=False) as z:
             seen["rows"], seen["last_day"] = int(len(z["date"])), int(z["date"].max())
         seen["sizes"] = {f.name: f.stat().st_size for f in (job / "input").iterdir()}
-        return real_execute(self, entry, job, ident, limits, bars)
+        return real_execute(self, entry, job, ident, limits, bars, columns)
 
     monkeypatch.setattr(Runner, "_execute", looking)
     out = probe(runner, short, "out['days'] = len(data.days)\nout['last'] = int(data.days[-1].toordinal())\n")
