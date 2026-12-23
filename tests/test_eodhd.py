@@ -3,6 +3,7 @@ import gzip
 import http.client
 import json
 import re
+import threading
 import urllib.parse
 from datetime import date, datetime, timedelta, timezone
 
@@ -34,6 +35,7 @@ class FakeEodhd:
     def __init__(self, stocks=None, today=date(2022, 3, 1), limit=100_000):
         self.stocks, self.today, self.limit = stocks or {}, today, limit
         self.used, self.used_day = 0, today
+        self.lock = threading.Lock()
         self.requests: list[str] = []          # path and query, without the key
         self.fail: dict[str, list] = {}        # part of a request: answers to give first
         self.bars_from: dict[str, date] = {}   # first day of one-minute bars
@@ -42,6 +44,10 @@ class FakeEodhd:
         return sum(needle in r for r in self.requests)
 
     def get(self, url, headers):
+        with self.lock:
+            return self.respond(url, headers)
+
+    def respond(self, url, headers):
         assert KEY not in str(headers)
         u = urllib.parse.urlparse(url)
         q = dict(urllib.parse.parse_qsl(u.query))
@@ -404,7 +410,7 @@ def test_minute_bars_resume_after_the_limit_and_keep_what_other_requests_got(lak
     args = (["OLD"], date(2020, 1, 1), date(2021, 2, 28))
     assert intraday(fake, lake, *args)["stopped"]
     fake.today += timedelta(days=1)
-    fake.fail[f"from={int(datetime(2020, 8, 28, tzinfo=timezone.utc).timestamp())}"] = [HttpResponse(422, b"")]
+    fake.fail["intraday/OLD"] = [HttpResponse(422, b"")]        # one of the two pieces left
     with pytest.raises(EodhdError, match="422"):
         intraday(fake, lake, *args)
     fake.limit = 1000
