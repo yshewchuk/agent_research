@@ -43,6 +43,8 @@ def menu(interval):
     """Every outcome the engine's own menu offers, for the first fund (against the second)."""
     for kind in outcomes.outcome_menu(20, interval)["kinds"]:
         name = kind["kind"]
+        if name not in outcomes.OUTCOME_KINDS:
+            continue                                   # an outcome of a whole group is not one `study` computes
         pair = {"symbol_b": "BBB"} if name == "forward_relative_return" else {}
         for window in kind.get("windows", [None]):
             for h in ((1, 2, 5, 20) if interval == "1d" else (1, 3, 77, 78)) if window in (None, "bars") else (None,):

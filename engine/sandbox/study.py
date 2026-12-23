@@ -294,6 +294,15 @@ def _by_luck(asks: list[_Ask], bars: _Bars) -> None:
             ask.luck, ask.swings = float(luck) if luck > 0 else float("nan"), float(count)
 
 
+def _separate(products: np.ndarray, count: int) -> float:
+    """How many of `count` entries are as good as separate, from their products with themselves at
+    each distance: the fewer, the longer they resemble their neighbours."""
+    if products[0] <= 0:
+        return float(count)
+    like = products[1:max(2, count // 4)] / products[0]
+    return count / (1.0 + 2.0 * float((like ** 2).sum()))
+
+
 @_dataclass
 class _Laid:
     """A column laid out in rows (days or sessions) for sliding."""
@@ -303,6 +312,7 @@ class _Laid:
     square: np.ndarray                  # its standardised values squared
     squares: np.ndarray                 # their sum at each place of the day
     count: np.ndarray                   # how many it has at each place of the day
+    swings: float                       # how many separate values its own slowness leaves
 
 
 def _slide(asks: list[_Ask], first: int, last: int, bars: _Bars):
@@ -321,17 +331,19 @@ def _slide(asks: list[_Ask], first: int, last: int, bars: _Bars):
             laid[at] = v[inside]
             have, even = np.isfinite(laid), _standard(laid, ranks)
             square = (even * even).astype(np.float32)
-            known[key] = _Laid(np.fft.rfft(even), np.fft.rfft(have.astype(np.float64)),
+            waves = np.fft.rfft(even)
+            own = np.fft.irfft(waves * np.conj(waves), length)[::width]
+            known[key] = _Laid(waves, np.fft.rfft(have.astype(np.float64)),
                                _hashlib.blake2b(np.packbits(have).tobytes(), digest_size=16).digest(), square,
                                square.reshape(slides, width).sum(axis=0, dtype=np.float64),
-                               have.reshape(slides, width).sum(axis=0))
+                               have.reshape(slides, width).sum(axis=0), _separate(own, slides))
         return known[key]
 
     overlap: dict = {}
     begin = max(1, int(np.ceil(NEAR_AFTER * slides)))
     end = slides - max(1, int(np.ceil(NEAR_BEFORE * slides)))
     slid = np.empty((len(asks), end - begin))
-    usable, pull, wild = np.empty(len(asks)), np.empty(len(asks)), np.ones(len(asks))
+    usable, pull, wild, swings = np.empty(len(asks)), np.empty(len(asks)), np.ones(len(asks)), np.empty(len(asks))
     for k, ask in enumerate(asks):
         x, y = transform(ask.x, ask.ranks), transform(ask.y, ask.ranks)
         if (x.where, y.where) not in overlap:
@@ -339,7 +351,7 @@ def _slide(asks: list[_Ask], first: int, last: int, bars: _Bars):
             overlap[x.where, y.where] = np.maximum(both.round(), 1.0)
         shared = overlap[x.where, y.where]
         products = np.fft.irfft(np.conj(x.waves) * y.waves, length)
-        usable[k], pull[k] = shared[0], _pull(products, shared[0])
+        usable[k], pull[k], swings[k] = shared[0], _pull(products, shared[0]), x.swings
         # the mean product of squares where the two are, over its mean when they are slid
         here = float(x.square @ y.square) / shared[0]
         slid_there = float(x.squares @ y.squares) / max(float(x.count @ y.count), 1.0)
@@ -349,13 +361,12 @@ def _slide(asks: list[_Ask], first: int, last: int, bars: _Bars):
         slid[k] = ((r - r.mean()) * np.sqrt(shared))[begin:end]
     size = np.sqrt((slid ** 2).mean(axis=1))
     even = slid / np.where(size > 0, size, 1.0)[:, None]
-    # how many of the slides are separate: neighbours resemble each other when values or outcomes are slow
+    # how many of the slides are separate: neighbours resemble each other when values or outcomes are
+    # slow. The value's own slowness is the steadier guide where it is the slower of the two.
     count = even.shape[1]
-    swings = np.empty(len(asks))
     for k, row in enumerate(even):
         f = np.fft.rfft(row, 2 * count)
-        like = np.fft.irfft(f * np.conj(f), 2 * count)[1:max(2, count // 4)] / count
-        swings[k] = count / (1.0 + 2.0 * float((like ** 2).sum()))
+        swings[k] = min(swings[k], _separate(np.fft.irfft(f * np.conj(f), 2 * count), count))
     return size * np.sqrt(wild / usable), pull, np.maximum(swings, 8.0), even @ even.T / count
 
 

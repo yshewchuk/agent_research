@@ -160,6 +160,37 @@ The other fields (baseline, partial correlation, quintiles, turnover, comparison
 
 **Which track.** A card's `store` is `intraday`. Registered signals are compared, listed and reused only within their own store, so a five-minute signal is never a duplicate of a daily one, or compared with one.
 
+## Study: tables for exploring
+
+Code for `explore` and `chart` receives `study` beside `ta`. `ta` works out values known at each bar. `study` works out how values relate to what came after them, so it reads bars after the current one: a signal or a strategy that names it is refused before it runs, and the process that runs those is not given it. It reads only the bars the run holds, which end at the cap. `list_universe` gives every call.
+
+An outcome is the object `test_signal` takes, and its figures are the same to the last digit: `engine/sandbox/later.py` repeats the arithmetic of `engine/outcomes.py` and `engine/measure.py` inside the sandbox, and `tests/test_study.py` compares the two on every kind and window of the outcome menu. **A new kind of outcome must be added in both places**; that test fails until it is. Rank correlations are not rounded. Means and spreads are shown to four significant digits, luck and shares to four decimals.
+
+### What `luck` means
+
+Every table that compares says how many comparisons the call made (`tried`) and what the strongest of them may reach by luck (`luck`). With nothing there, all of them should stay below their `luck` in about 95 of 100 histories. It covers one call, and not the calls made before it. The method is at the top of `engine/sandbox/study.py`: the values are slid along the history against the outcomes, which keeps how slow, how alike and how wild each is, and breaks only the tie between a bar and what followed it.
+
+How often the best of one call passed on made-up markets with nothing in them (five funds that move together, fat tails, volatility that wanders over months). `tests/study_luck.py` repeats any line:
+
+| What was compared, with nothing there | Best of one call past its `luck` |
+|---|---|
+| 8 values unrelated to the market, new on every bar, against 5 funds (40 comparisons) | 4.6% |
+| The same, slow (0.98 of each value carried to the next bar) | 1.0% |
+| 9 values from the funds' own last 5 to 20 bars, against 5 funds (45) | 4.8% |
+| The same with two funds that start late | 4.4% |
+| 9 values from their own last 100 to 250 bars (45) | 6.8% |
+| 3 raw price levels (15) | 11.2% |
+| 8 slow values against later volatility (40) | 1.8% |
+| One value in 5 periods (10); at 7 nearby settings (7) | 5.8%; 4.3% |
+| Five levels of a value; three by three of two values | 4.0%; 2.2% |
+| 20 bars after an event | 2.5% |
+| A state in spells of 60 bars; of 250 bars; above the fund's own 200-bar average | 3.0%; 1.8%; 3.7% |
+| Five-minute bars, 10 values against 3 funds (30): next 6 bars; to the close; overnight | 7.5%; 5.0%; 1.5% |
+
+About 5% is right. Below it, a real relationship needs to be a little stronger to pass. Values from a fund's own long past come out a little above it, and a raw price level twice as high: such rows are usually marked `few swings`. A plain test of a state in spells of 60 to 250 bars, one that takes every bar as separate, is fooled in 36% to 65% of such markets. Daily lines are 2,000 bars and 500 or 600 markets (give or take 1 point), outcomes five bars ahead; five-minute lines are 252 sessions and 200 markets (1.5 points).
+
+`note` marks what no level can settle: `few cases` (under 30 windows that do not overlap; sessions on five-minute bars), `few spells` or `few events` (under 10 separate stretches) and `few swings` (the value turns so seldom that the history holds under 15 separate values of it).
+
 ## Trial counting
 
 A `test_signal` call counts one trial plus one per value in its free-form result, and a result may hold at most 20 values. `explore` and `chart` count one each. Other tools count none when they succeed. Counts are a record and a budget: no pass bar depends on them. The evaluator reports the trials behind a strategy at its screen and decides nothing on them (`docs/evaluation.md`). The table each `explore` call returned is kept in the ledger beside its trial line (`outputs/<run id>/<trial id>.json`, named by the line's `output`), so a search can be reviewed from the ledger alone.

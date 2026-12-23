@@ -49,7 +49,7 @@ def _listed(value) -> list:
 def parse(doc: dict, symbols: list[str], intraday: bool) -> list[Outcome]:
     """The outcomes an object asks for. It is the object `test_signal` takes, and `kind`, `symbol`,
     `horizon` and `window` may also be lists: then every combination is meant. Raises ValueError
-    naming everything that is wrong."""
+    naming the first two things that are wrong, which is what fits a reply."""
     problems = []
     unknown = sorted(str(k)[:40] for k in set(doc) - set(_FIELDS))
     if unknown:
@@ -77,7 +77,7 @@ def parse(doc: dict, symbols: list[str], intraday: bool) -> list[Outcome]:
         problems.append("horizon is needed: how many bars the outcome runs" if in_bars
                         else "horizon goes with the window 'bars' only")
     if problems:
-        raise ValueError("; ".join(problems))
+        raise ValueError("; ".join(problems[:2]))
     out = []
     for kind in kinds:
         for symbol in funds:
