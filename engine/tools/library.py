@@ -6,7 +6,7 @@ are changed together. The lines say what is computed. They never say what a figu
 uses it or what length is usual: that would steer every search to the same few ideas."""
 from __future__ import annotations
 
-from ..outcomes import OUTCOME_KINDS, OUTCOME_NOTES
+from ..outcomes import GROUP_KIND, OUTCOME_KINDS, OUTCOME_NOTES
 from ..sandbox import later, study, ta
 
 TA_ABOUT = ("ta.NAME(...): values known at each bar, from that bar and earlier ones, NaN until the window is full. An "
@@ -34,6 +34,7 @@ def study_section(interval: str = "1d", menu: bool = True) -> dict:
     example = '{"kind": "forward_return", "symbol": "...", ' + ('"window": "to_close"}' if interval == "5m" else
                                                                '"horizon": 5}')
     outcome = (f"outcome: an object such as {example}" + (", as test_signal takes it" if menu else "")
+               + (f" (any kind but {GROUP_KIND})" if menu and interval != "5m" else "")
                + "; kind, symbol, horizon and window may be lists (symbol: data.symbols is every fund). Or a Series, frame "
                "or dict of your own")
     out = {"about": STUDY_ABOUT, "outcome": outcome, "reading": STUDY_READING, "functions": dict(study.CATALOGUE)}

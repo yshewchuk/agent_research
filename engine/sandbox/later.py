@@ -19,6 +19,7 @@ import numpy as np
 
 KINDS = ("forward_return", "forward_relative_return", "forward_volatility", "forward_downside_volatility",
          "forward_volume")
+GROUP_KIND = "forward_group_return"      # ranks funds against each other day by day; test_signal alone measures it
 RETURNS = ("forward_return", "forward_relative_return")
 WINDOWS = ("bars", "to_close", "overnight")
 PERIODS_PER_YEAR = 252
@@ -57,6 +58,9 @@ def parse(doc: dict, symbols: list[str], intraday: bool) -> list[Outcome]:
     if unknown:
         problems.append(f"an outcome has no field {', '.join(unknown[:5])}; its fields are {', '.join(_FIELDS)}")
     kinds, funds = _listed(doc.get("kind")), _listed(doc.get("symbol"))
+    if GROUP_KIND in kinds:
+        raise ValueError(f"study does not compute {GROUP_KIND}, which test_signal measures by ranking the funds each day; "
+                         "here give forward_return and a list of funds as symbol")
     if not kinds or any(k not in KINDS for k in kinds):
         problems.append(f"kind must be one of {', '.join(KINDS)}")
     if not funds or any(s not in symbols for s in funds):

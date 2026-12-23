@@ -246,7 +246,7 @@ The other fields (baseline, partial correlation, quintiles, turnover, comparison
 
 Code for `explore` and `chart` receives `study` beside `ta`. `ta` works out values known at each bar. `study` works out how values relate to what came after them, so it reads bars after the current one: a signal or a strategy that names it is refused before it runs, and the process that runs those is not given it. It reads only the bars the run holds, which end at the cap. `list_universe` gives every call.
 
-An outcome is the object `test_signal` takes, and its figures are the same to the last digit: `engine/sandbox/later.py` repeats the arithmetic of `engine/outcomes.py` and `engine/measure.py` inside the sandbox, and `tests/test_study.py` compares the two on every kind and window of the outcome menu. **A new kind of outcome must be added in both places**; that test fails until it is. Rank correlations are not rounded. Means and spreads are shown to four significant digits, luck and shares to four decimals.
+An outcome is the object `test_signal` takes, and its figures are the same to the last digit: `engine/sandbox/later.py` repeats the arithmetic of `engine/outcomes.py` and `engine/measure.py` inside the sandbox, and `tests/test_study.py` compares the two on every kind and window of the outcome menu. The one kind left out is `forward_group_return`, which ranks funds against each other on each day: `study` says so and points to `forward_return` with a list of funds. **A new kind of outcome must be added in both places**; that test fails until it is. Rank correlations are not rounded. Means and spreads are shown to four significant digits, luck and shares to four decimals.
 
 ### What `luck` means
 

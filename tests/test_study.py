@@ -43,8 +43,8 @@ def menu(interval):
     """Every outcome the engine's own menu offers, for the first fund (against the second)."""
     for kind in outcomes.outcome_menu(20, interval)["kinds"]:
         name = kind["kind"]
-        if name not in outcomes.OUTCOME_KINDS:
-            continue                                   # an outcome of a whole group is not one `study` computes
+        if name == outcomes.GROUP_KIND:
+            continue                                   # measured day by day across funds; `study` says so
         pair = {"symbol_b": "BBB"} if name == "forward_relative_return" else {}
         for window in kind.get("windows", [None]):
             for h in ((1, 2, 5, 20) if interval == "1d" else (1, 3, 77, 78)) if window in (None, "bars") else (None,):
@@ -272,6 +272,9 @@ def test_every_table_fits_a_reply_or_says_what_to_ask_less_of():
     (lambda: study.screen(D, [X], RET), "values must be a Series, a DataFrame, or a dict of names to Series"),
     (lambda: study.screen(D, X, "forward_return"), '"kind": "forward_return", "symbol": "...", "horizon": 5'),
     (lambda: study.screen(D, X, {**RET, "symbol": "ZZZ"}), "symbol must be a symbol of data.symbols"),
+    (lambda: study.screen(D, X, {"kind": outcomes.GROUP_KIND, "symbols": D.symbols, "horizon": 3}),
+     "study does not compute forward_group_return, which test_signal measures by ranking the funds each day; "
+     "here give forward_return and a list of funds as symbol. A correct call"),
     (lambda: study.screen(D, X, {**RET, "window": "to_close"}), "window is for five-minute bars"),
     (lambda: study.screen(FIVE.view(), FIVE.view().series("AAA"), {"kind": "forward_return", "symbol": "AAA"}), "horizon is needed"),
     (lambda: study.screen(D, D.series("AAA").reset_index(drop=True), RET), "must be indexed by data.days"),
