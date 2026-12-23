@@ -689,7 +689,7 @@ def test_other_suites_unchanged(tmp_path):
 def test_offline_graded_bench_secrecy_scoring_and_reserved(tmp_path, reserved):
     seed = bench.GRADED_RESERVED_START if reserved else 0
     market = graded_market(seed, planted=True)
-    e_own = next(e for e in market.effects if e.kind == "own_price")
+    e_own = min((e for e in market.effects if e.kind == "own_price"), key=lambda e: TIERS.index(e.tier))
     e_grp = next(e for e in market.effects if e.kind == "group")
     active = {e.target for e in market.effects} | {s for e in market.effects for s in e.funds} | {
         e.source for e in market.effects if e.kind == "lead"
