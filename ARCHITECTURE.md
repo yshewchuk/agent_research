@@ -117,7 +117,7 @@ The boundaries are instance settings. They map onto what is already built: the d
 - At registration the engine measures the signal on the signal-test block, as it does today on the held-back bars. The finder is not shown the result.
 - A signal is **confirmed** when the 90% range of its rank correlation on the signal-test block lies wholly on the side the finder claimed. Otherwise it stays registered and unconfirmed.
 - A strategy may read confirmed signals only.
-- Confirmation is a filter, not the evidence. Of the signals with nothing behind them, about one in twenty is confirmed by chance (4.8% on made-up markets; about one in ten for signals registered under the first rule and not re-checked), and the owner's pages state how many that is for the number registered. The strategy test uses different data, so a signal confirmed by chance gains nothing there.
+- Confirmation is a filter, not the evidence. Of the signals with nothing behind them, about one in twenty is confirmed by chance (4.8% on made-up markets; 10% of order claims and 6% of payoff claims registered under the first rule and not re-checked), and the owner's pages state how many that is for the number registered. The strategy test uses different data, so a signal confirmed by chance gains nothing there.
 
 **Strategies.**
 

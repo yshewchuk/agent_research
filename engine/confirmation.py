@@ -50,9 +50,9 @@ LATER_CAP = "its held-back measurement lies after this run's cap"
 UNCONFIRMED_SIGNAL = "unconfirmed_signal"       # the evaluation's failure category
 # the share of signals with nothing behind them that chance confirms, as measured on made-up
 # markets (docs/measurements.md, "Confirmation"): by the rule in force, and by the ordinary range
-# that decides a card from before it
+# that decides a card from before it, for each claim
 CHANCE_SHARE = 0.05
-CHANCE_SHARE_BEFORE = 0.10
+CHANCE_SHARE_BEFORE = {"order": 0.10, "payoff": 0.06}
 
 
 def _number(value) -> float | None:
@@ -176,10 +176,10 @@ def chance_summary(cards: Iterable[Mapping]) -> dict:
     confirmed, and how many confirmations chance alone would give if none had anything behind
     it; and how many were registered in a run that held bars back but have no usable
     measurement there (unconfirmed, measurement unavailable), counted apart from the measured."""
-    statuses = [(c, judged_by(card) is not None or group_of(card.get("outcome")) is not None)
-                for card in cards if (c := confirmation(card)) is not None]
-    measured = [(c, present) for c, present in statuses if c["reason"] != UNAVAILABLE]
+    statuses = [(c, card) for card in cards if (c := confirmation(card)) is not None]
+    measured = [(c, card) for c, card in statuses if c["reason"] != UNAVAILABLE]
     confirmed = sum(1 for c, _ in measured if c["status"] == CONFIRMED)
-    expected = sum(CHANCE_SHARE if by_present_rule else CHANCE_SHARE_BEFORE for _, by_present_rule in measured)
+    expected = sum(CHANCE_SHARE if judged_by(card) is not None or group_of(card.get("outcome")) is not None
+                   else CHANCE_SHARE_BEFORE[claim_of(card)] for _, card in measured)
     return {"measured": len(measured), "confirmed": confirmed, "unavailable": len(statuses) - len(measured),
             "expected_by_chance": expected, "chance_share": expected / len(measured) if measured else CHANCE_SHARE}

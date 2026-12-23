@@ -19,7 +19,7 @@ import pandas as pd
 from engine.confirmation import CONFIRMED, confirmation
 from engine.heldback import judge, stretch
 from engine.measure import bootstrap_range, session_bootstrap_range, spearman
-from engine.outcomes import OutcomeSpec, time_units
+from engine.outcomes import OutcomeSpec, parse_outcome, time_units
 from engine.payoff import MIN_BLOCK, difference_range, high_and_low, smallest_effect
 from engine.sandbox.market import FIELDS, MarketData
 
@@ -140,7 +140,7 @@ def earlier_range(s, claim: str, samples: int):
     if claim == "payoff":
         sides = high_and_low(s.values, np.ones(len(s.values), dtype=bool))
         return difference_range(s.outcomes, *sides, s.units, max(MIN_BLOCK, 2 * s.window), 1, samples)
-    if s.units[-1] >= len(s.units):                      # sessions
+    if len(np.unique(s.units)) < len(s.units):           # several bars to a unit: sessions
         return session_bootstrap_range(s.values, s.outcomes, s.units, max(MIN_BLOCK, s.window), 1, samples)
     return bootstrap_range(s.values, s.outcomes, max(MIN_BLOCK, s.window), 1, samples)
 
@@ -206,9 +206,11 @@ def study(make, a, horizons=HORIZONS, work=None) -> None:
 
 # ---------- five-minute bars ----------
 
-SESSION_OUTCOMES = {"12 bars": OutcomeSpec("forward_return", "A", 12), "78 bars": OutcomeSpec("forward_return", "A", 78),
-                    "to close": OutcomeSpec("forward_return", "A", None, None, "to_close"),
-                    "overnight": OutcomeSpec("forward_return", "A", None, None, "overnight")}
+# through the engine's own check: a specification without its window is measured as another outcome
+SESSION_OUTCOMES = {label: parse_outcome({"kind": "forward_return", "symbol": "A", **window}, ["A"], interval="5m")
+                    for label, window in {"12 bars": {"window": "bars", "horizon": 12},
+                                          "78 bars": {"window": "bars", "horizon": 78},
+                                          "to close": {"window": "to_close"}, "overnight": {"window": "overnight"}}.items()}
 
 
 def sessions(finder, held, before, claim, seed, i) -> dict:
@@ -285,7 +287,7 @@ def main():
     p.add_argument("--workers", type=int, default=4)
     a = p.parse_args()
     if a.part == "sessions":
-        study(None, a, work=partial(sessions, a.finder, a.held, 60 if a.before else 0, a.claim, a.seed))
+        study(None, a, work=partial(sessions, a.finder, a.held, 200 if a.before else 0, a.claim, a.seed))
     elif a.part == "effect":
         study(None, a, work=partial(effect, a.finder, a.held, a.claim, a.seed))
     elif a.part == "activity":

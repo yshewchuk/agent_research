@@ -137,10 +137,36 @@ def test_what_chance_gives_is_counted_by_the_rule_each_card_was_judged_by():
              card([0.1, 0.2], outcome=group)]                         # a group's own range is the present rule for it
     got = chance_summary(cards)
     assert (got["measured"], got["confirmed"]) == (4, 3)
-    assert got["expected_by_chance"] == pytest.approx(CHANCE_SHARE_BEFORE + 3 * CHANCE_SHARE)
+    assert got["expected_by_chance"] == pytest.approx(CHANCE_SHARE_BEFORE["order"] + 3 * CHANCE_SHARE)
 
 
 # ---------- chance and power, in small ----------
+
+def test_the_study_measures_the_earlier_rule_and_each_five_minute_outcome_as_the_engine_does(monkeypatch):
+    """The figures in docs/measurements.md compare the two rules, so the study's own shorter code for
+    the earlier one must give what registration gave, and no two outcomes may be the same one."""
+    from types import SimpleNamespace
+
+    from engine.outcomes import outcome_values
+    from engine.tools.signals import measure_on
+    from tests import study_confirmation as study
+
+    seen = []
+    monkeypatch.setattr(study, "decisions", lambda market, values, spec, start, finder, before=0:
+                        seen.append((market, values, spec, start + finder)))
+    study.one(study.nothing_there, "order", (1, 20), 300, 200, 0, 3, 0)
+    study.sessions(60, 40, 0, "order", 3, 0)
+    study.sessions(60, 40, 0, "payoff", 3, 0)
+    ctx = SimpleNamespace(settings={"bootstrap_seed": 1, "bootstrap_samples": 40})
+    for market, values, spec, cut in seen:
+        m, held = measure_on(ctx, market, values, spec, start=cut), stretch(market, values, spec, cut)
+        payoff = spec.claim == "payoff"
+        wanted = m["high_low"]["mean_difference_range_90"] if payoff else m["rank_correlation_range_90"]
+        assert study.earlier_range(held, spec.claim, 40) == pytest.approx(wanted), spec
+    market = seen[-1][0]
+    spreads = {float(np.nanstd(outcome_values(market, spec))) for spec in study.SESSION_OUTCOMES.values()}
+    assert len(spreads) == len(study.SESSION_OUTCOMES) == 4
+
 
 @pytest.mark.heavy
 def test_a_signal_from_its_own_past_is_confirmed_as_rarely_as_any_other():

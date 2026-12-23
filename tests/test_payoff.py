@@ -366,8 +366,8 @@ def test_only_the_claimed_statistic_is_confirmed():
     empty["unseen"]["measurements"]["high_low"] = None         # one value only on the held-back bars
     assert confirmation(empty)["reason"] == UNAVAILABLE
     assert chance_summary([card_of(), card_of("payoff"), empty]) == {
-        "measured": 2, "confirmed": 1, "unavailable": 1, "expected_by_chance": 2 * CHANCE_SHARE_BEFORE,
-        "chance_share": CHANCE_SHARE_BEFORE}      # cards from before rule 2
+        "measured": 2, "confirmed": 1, "unavailable": 1, "expected_by_chance": sum(CHANCE_SHARE_BEFORE.values()),
+        "chance_share": sum(CHANCE_SHARE_BEFORE.values()) / 2}      # cards from before rule 2
 
 
 def test_the_handoff_page_shows_the_claim_and_the_statistic_it_is_judged_on(calibration_instance, capsys):
