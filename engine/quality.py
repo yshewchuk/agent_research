@@ -208,6 +208,10 @@ def check_series(r: Report, series: pd.DataFrame, catalogue: dict, max_gap_days:
             where = f"outside {bounds[0]} to {bounds[1]}" if isinstance(bounds, list) and len(bounds) == 2 else "not finite"
             r.findings["series_implausible_values"].append(
                 f"{name}: {len(bad)} values {where}, first {_s(bad['date'].iloc[0])} ({bad['value'].iloc[0]:g})")
+    for name, entry in sorted(catalogue.items()):
+        if days := entry.get("left_out"):
+            r.findings["series_left_out"].append(f"{name}: {len(days)} days, " + ", ".join(days[:3])
+                                                 + (" ..." if len(days) > 3 else ""))
     for name in sorted(set(catalogue) - set(series["ticker"])):
         r.findings["series_not_in_catalogue"].append(f"{name}: a catalogue entry and no rows")
 
@@ -227,6 +231,7 @@ SERIES_TITLES = {
     "series_duplicate_days": "Series with two rows for one day (hard error)",
     "series_gaps": "Gaps in a series (to explain)",
     "series_implausible_values": "Series values outside their plausible range (to explain)",
+    "series_left_out": "Readings left out of a series as errors (for information)",
     "series_not_in_catalogue": "Series and catalogue that do not match (to explain)",
 }
 

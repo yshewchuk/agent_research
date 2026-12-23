@@ -152,28 +152,29 @@ def test_the_three_measures_of_a_fund_and_the_day_each_became_known():
 
 def test_one_request_a_fund_asks_for_the_documented_fields_and_the_token_is_stored_nowhere(research_instance, tmp_path, monkeypatch):
     storage, cache = LocalStorage(tmp_path / "lake"), Cache(research_instance)
-    fake = FakeSource({"SPY": answer(*(summary(d) for d in DAYS))})
+    days = list(weekdays(date(2021, 11, 1), DAYS[-1]))                       # enough for a level (orats_check)
+    fake = FakeSource({"SPY": answer(*(summary(d) for d in days))})
     run = lambda end, **k: orats.ingest_orats(orats_client(fake), storage, cache, ["SPY", "ZZZ"], end, **{"today": TODAY, **k})
-    s = run(DAYS[-1])
+    s = run(days[-1])
     assert s == {"requests": 2, "downloaded_files": 1, "unchanged": 0, "up_to_date": 0, "no_history": ["ZZZ"]}
     url = urlparse(fake.urls[0])
     query = {k: v[0] for k, v in parse_qs(url.query).items()}
     assert (url.scheme, url.netloc, url.path) == ("https", "api.orats.io", "/datav2/hist/summaries")
     assert query == {"token": TOKEN, "ticker": "SPY",
                      "fields": "ticker,tradeDate,iv30d,iv90d,dlt25Iv30d,dlt75Iv30d,updatedAt"}
-    assert run(DAYS[-1])["requests"] == 0                                    # nothing new is wanted
-    fake.answers["SPY"] = answer(*(summary(d) for d in [*DAYS, date(2021, 11, 30)]))
+    assert run(days[-1])["requests"] == 0                                    # nothing new is wanted
+    fake.answers["SPY"] = answer(*(summary(d) for d in [*days, date(2021, 11, 30)]))
     assert run(TODAY, today=TODAY + timedelta(days=1))["downloaded_files"] == 1      # a later day is
     # a second download on one day: only with refresh, and beside the first file
     later = TODAY + timedelta(days=1)
     assert run(TODAY, today=later)["requests"] == 0
     assert run(TODAY, today=later, refresh=True)["unchanged"] == 1
-    fake.answers["SPY"] = answer(*(summary(d, iv30=0.3) for d in DAYS))
+    fake.answers["SPY"] = answer(*(summary(d, iv30=0.3) for d in days))
     assert run(TODAY, today=later, refresh=True)["downloaded_files"] == 1
     assert len(storage.list("raw/series/orats/summaries/SPY/")) == 3
     assert orats.curated(storage)[0]["value"].iloc[0] == 0.3
     # an answer seen before becomes the latest again, and its file is not written a second time
-    fake.answers["SPY"] = answer(*(summary(d) for d in DAYS))
+    fake.answers["SPY"] = answer(*(summary(d) for d in days))
     monkeypatch.setattr(Cache, "stage_and_upload", lambda *a: pytest.fail("a raw file may not be rewritten"))
     assert run(TODAY, today=later, refresh=True)["unchanged"] == 1
     assert len(storage.list("raw/series/orats/summaries/SPY/")) == 3
