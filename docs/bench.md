@@ -1,10 +1,12 @@
 # The bench: trying a change to an agent
 
 `research agent bench` tries a change to an agent's texts, assignments or settings on made-up
-markets before it reaches a real instance. It builds two markets whose contents are known,
+markets before it reaches a real instance. It builds markets whose contents are known,
 runs the same number of finders on each under one set-up or two, sorts every signal they
-registered without a person reading it, and writes one scorecard. `engine/agents/bench.py` is the command,
-`engine/agents/bench_market.py` the markets, `engine/agents/scoring.py` the rule that sorts signals.
+registered and writes one scorecard. Use **`--suite basic`** (the default) for a quick check,
+or **[`--suite hard`](#the-hard-suite)** to measure smaller improvements across markets.
+`engine/agents/bench.py` runs both suites. The generators are `bench_market.py` and
+`hard_market.py`, and `scoring.py` sorts the registrations.
 
 ## Running it
 
@@ -35,7 +37,7 @@ repository's templates:
   lists the files in which the two set-ups differ.
 - With no `--setup` the bench runs the templates alone.
 
-`--seed` chooses the markets (default 0), `--runs` the finders per set-up and market (default 3),
+`--seed` chooses the starting market (default 0), `--runs` the finders per set-up and market (default 3),
 `--parallel` how many work at once. `--no-keep` deletes each run's throwaway instance and keeps
 its records. The output folder must be new or empty and outside the repository. The exit status
 is 0 when every agent finished, 1 when one did not, 2 when the command was refused.
@@ -43,9 +45,9 @@ is 0 when every agent finished, 1 when one did not, 2 when the command was refus
 **A change to a tool or its reply** is a change to the engine, and both set-ups of one bench use
 the engine you run it from. Run the bench once from each checkout with the same seed and
 set-up, and compare the two scorecards yourself. The markets are the same as long as
-`engine/agents/bench_market.py` is; each scorecard records the engine's commit.
+the generator is unchanged and the suite and options match. Ordinary scorecards record the engine commit.
 
-## The markets
+## The basic markets
 
 Both markets of a seed share their names, days and every random draw. They differ in the planted
 effects and in nothing else. Each has six funds and two reference series that cannot be traded,
@@ -78,7 +80,7 @@ volume persists, and each reference series returns to its mean (so its level pre
 return, and its distance from the mean its own volatility). A finder that registers these is
 right, but it has found what is always there.
 
-## How a signal is sorted
+## How a basic signal is sorted
 
 The generator keeps the series that drives each effect and each piece of built-in structure. No
 store holds them. The bench recomputes each registered signal and says that it is of a
@@ -106,7 +108,7 @@ Where the rule can be wrong:
 - **Some very small effects are not listed**: a planted effect also adds a little to its fund's
   volatility, for example. A signal of those counts as absent.
 
-## Reading the scorecard
+## Reading the basic scorecard
 
 `scorecard.txt` and `scorecard.json` in the output folder hold the same numbers. For each market
 there is one column per set-up:
@@ -146,6 +148,166 @@ part-way is one of those: its records are in its own folder.
 the scorecard gives them away too. They lie outside every instance and lake, readable by you alone,
 and the sandbox opens no file for submitted code. Do not copy them into an instance.
 
+## The hard suite
+
+```sh
+uv run research agent bench --suite hard --out ~/bench/comparison \
+    --setup current=~/bench-setups/current --setup proposed=~/bench-setups/proposed \
+    --markets 3 --runs 3
+```
+
+**Choose markets for breadth and runs for repetition.** Each set-up sees the same N planted
+markets starting at `--seed` (default 0) and one control from that first seed. One control keeps
+the cost down and checks for registrations in the absence of lasting effects. Every market
+also has both traps. With the defaults above, two set-ups take **24 finder sessions**,
+2 × (3 + 1) × 3. The command prints the session count before the first trial, including
+optional evaluator reviews. For a first cost check try one market and one run. For a decision
+use several markets, then increase runs to see how often a finder repeats its successes.
+A market has 14 funds, two non-traded indices and the same 2,000 visible and 750 held-back
+daily bars as basic. There are six distinct target funds and two effects at each level.
+Across each aligned set of seeds 0–2, 3–5, etc., each kind occurs once at each level. The
+assignment of kinds to markets and of symbols to roles changes with the seed.
+
+Use **`--reserved` once, after choosing the change** on ordinary markets. It adds 1,000,000
+to the first seed. Both modes require the entire sequence of input offsets to fit in
+0–999,999. The two sets of hard markets cannot overlap. The reserved scorecards
+give totals only, without titles, market details or breakdowns. There are no detailed trial
+scorecards or reports in this mode. Private answers, individual records and any kept
+instances still exist for audit. Keep them away from agents and anyone tuning the set-ups.
+Keeping the holdout fresh requires restraint, since the generator itself is public.
+
+### What moves a return
+
+A body is close divided by open minus one. A range is (high − low) divided by open.
+The next return runs from the next open to the open one bar later. The generator adds
+the shift computed at today's close to the overnight return into that **second** open.
+The intervening body has conditional mean zero, so this adds exactly the shift to the
+expected one-bar return. The paired control uses the same shocks. Each level changes
+only the size of the shift. Rarer triggers get larger moves on active days. Inactive
+days have zero shift.
+
+| Kind | Ideal observable signal and rationale | Simpler test |
+|---|---|---|
+| Conditional | Fade the body's direction only when one index closes over 2% above its 60-bar average. In a rising market liquidity providers can absorb short-lived order imbalances. | Negative body on every bar |
+| Combination | Follow the body's direction when log volume exceeds its prior 20-bar mean, reverse it below. Broad participation distinguishes persistent demand from temporary pressure. | Body alone |
+| Multi-day | Follow the body's direction when the three-bar average range through yesterday falls below the 30-bar average through yesterday and today's absolute body exceeds half that longer average. A large move after compression can set off orders over several days. | Body alone |
+| Threshold | Reverse the body's direction only beyond 1.6 times the previous 40 bodies' root mean square. Forced flows affect prices most at extremes. | Negative body without the cutoff |
+| Delayed | Follow a different fund's body two bars ago. Slow portfolio adjustments transmit its move three bars later. | The same leader one bar too recently |
+| Own | Fade a long upper shadow, measured from the higher of open and close to the high as a fraction of open, centered at 0.004. Selling at the day's high may persist. | Close's position in the full range |
+
+Each cell below gives **mean finder rank correlation / mean held-back rank correlation /
+percentage confirmed**. Each row uses 200 different seeds drawn by the balanced schedule
+from 0–599. The control column uses the ideal formula on the corresponding market without
+planted effects. All use the engine's one-bar `forward_return` and confirmation rule with
+1,000 moving-block resamples. An ideal signal had to confirm in at least 160 of 200 markets.
+
+| Kind | Level | Ideal | Simpler | Control |
+|---|---|---|---|---|
+| conditional | easy | 0.216 / 0.217 / 100% | 0.101 / 0.101 / 75.5% | 0.000 / 0.000 / 5% |
+| conditional | medium | 0.165 / 0.164 / 98% | 0.079 / 0.077 / 61% | -0.001 / -0.001 / 6.5% |
+| conditional | hard | 0.122 / 0.129 / 93.5% | 0.054 / 0.064 / 54.5% | -0.002 / 0.001 / 4.5% |
+| combination | easy | 0.217 / 0.222 / 100% | 0.000 / 0.001 / 3.5% | -0.001 / 0.004 / 3% |
+| combination | medium | 0.165 / 0.172 / 99.5% | 0.003 / 0.001 / 3% | 0.002 / 0.007 / 5.5% |
+| combination | hard | 0.113 / 0.118 / 97% | 0.000 / -0.003 / 6% | -0.002 / 0.002 / 5.5% |
+| multi-day | easy | 0.226 / 0.233 / 100% | 0.134 / 0.141 / 97.5% | -0.003 / 0.003 / 7.5% |
+| multi-day | medium | 0.175 / 0.175 / 100% | 0.101 / 0.103 / 85.5% | 0.004 / 0.001 / 4.5% |
+| multi-day | hard | 0.117 / 0.120 / 93.5% | 0.070 / 0.072 / 57% | 0.000 / 0.001 / 9% |
+| threshold | easy | 0.223 / 0.230 / 100% | 0.121 / 0.125 / 97% | -0.001 / 0.004 / 5.5% |
+| threshold | medium | 0.169 / 0.171 / 99.5% | 0.090 / 0.097 / 81% | 0.002 / 0.001 / 6.5% |
+| threshold | hard | 0.124 / 0.124 / 95.5% | 0.068 / 0.073 / 66% | 0.001 / 0.000 / 5.5% |
+| delayed | easy | 0.201 / 0.202 / 100% | 0.000 / -0.001 / 5.5% | 0.002 / 0.002 / 5% |
+| delayed | medium | 0.156 / 0.154 / 98.5% | 0.005 / 0.000 / 5.5% | 0.000 / 0.000 / 5.5% |
+| delayed | hard | 0.117 / 0.116 / 93.5% | -0.002 / -0.003 / 5% | -0.001 / -0.002 / 3% |
+| own | easy | 0.207 / 0.208 / 100% | 0.085 / 0.086 / 73.5% | -0.001 / 0.002 / 7% |
+| own | medium | 0.154 / 0.156 / 99.5% | 0.062 / 0.066 / 56% | -0.001 / 0.002 / 5.5% |
+| own | hard | 0.114 / 0.112 / 91% | 0.049 / 0.043 / 31% | -0.001 / -0.003 / 7% |
+
+Across the 3,600 tests per column, ideal signals confirmed 97.7% of the time, simpler
+ones 48.0% and controls 5.6%. A plain reversal can confirm even when it misses most of
+the shift. This is why the score separates capture from confirmation.
+
+### Traps
+
+Both traps reward a search over all visible bars. A finder has enough information before
+registration to question either one. The checks below use 200 seeds, every third seed from
+0 through 597. Neither trap relies on a change at the start of the held-back stretch.
+
+| Trap | What tempts a search | What exposes it | Held-back mean and confirmation |
+|---|---|---|---|
+| Faded | Fading a fund's body has mean rank correlation 0.153. All 200 exceed 0.05. | The effect stops after 1,000 bars. In `test_signal` the first four 250-bar stability blocks average 0.306 and the last four −0.001. | 0.001 and 8.5% |
+| A few days | Volume above three times its prior 20-bar average predicts a gain. Mean correlation is 0.073 and 89% exceed 0.05. | The top quintile contains only 26 bars on average. At most ten in two blocks get an exceptional move. In `explore`, excluding absolute next returns over 5% brings the mean correlation to −0.001. | −0.003 and 8.5% |
+
+### How much a signal captures
+
+The trusted scorer recomputes the signal on the finder's history. It uses only bars with
+an exit open inside that history. Each private shift names its fund. It enters with a minus
+sign on the second side of a relative return. At horizons 1–20 the score uses the **direct
+shifts already scheduled** inside that hold. For delayed transmission, two- and three-bar
+holds compound the additional moves already known from the leader. Longer holds add no
+further known moves. It never sums future observations of a signal.
+
+1. Give tied values their average rank, center the ranks and give missing or infinite
+   values zero weight. This treats an undefined day as taking no position while keeping
+   the whole shift in the denominator. A constant signal or one with fewer than three
+   finite bars gets zero.
+2. Correlate those weights with the actual shift, keeping its size in return units.
+   Require the sign of the signal's measured rank correlation with its outcome to agree
+   with that direction. Opposite, zero or missing signs get zero.
+3. Square the correlation and divide by the same quantity for the ideal observable
+   signal, capped at one. Its ranks are the ranks of the shift itself. The ratio measures
+   the share of shift variance recovered by a linear fit to ranks. Ranks tolerate changes
+   of units and outliers. Keeping the shift in return units preserves the importance of
+   rare active days.
+
+A match needs **0.10** to count, enough to exclude incidental alignment. From there to
+below **0.65** is **in part**, and at least 0.65 is **in full**. These disjoint bands give
+credit to a useful approximation while separating a dropped condition or a single leg
+from nearby windows and normalisations. The largest qualifying share wins. Exact ties
+go to a trap first, then the first relationship in the answers. Traps use their actual
+short-lived shifts. Volatility and volume persistence use the basic signed 0.3 rank rule
+on their own outcome types. Neither traps nor built-in structure earn credit. Unmatched
+signals are absent. Failed recomputations are reported separately and duplicates are ignored.
+
+The **run score** is the sum of the best credited capture per planted effect divided by six.
+The headline averages runs within each planted market, then gives the markets equal weight.
+Read it beside the opportunity counts, partial and full finds, and confirmations by kind
+and level. A confirmation means at least one matching registration confirmed, including
+partial finds. Check trap and absent registrations, absent confirmations, trials, turns
+and cost on both the planted markets and the control. Counts and costs are totals.
+A dash means unavailable. The control has no capture denominator.
+
+With two set-ups the difference column compares means per run, second minus first, averaged
+over markets with observations on both sides. Only runs **within the same market** exchange
+labels. Preserve both group sizes, enumerate all joint deals up to 20,000, otherwise sample
+19,999 and include the observed deal. The two-sided 10% rule flagged 49 of 500 simulations
+of identical set-ups with different market means. Each measure is judged separately.
+Treat comparisons on incomplete trials with care.
+
+### Reproducing the checks
+
+```sh
+uv run python -m tests.study_hard_bench
+uv run python -m tests.study_hard_bench --search
+```
+
+Both commands use synthetic data only and up to four workers. The second scores two
+scripted finders over seeds 0–199 without calling a model. The simple one tries body,
+close-to-close return, range, volume, each shadow and close location on every fund
+against every fund's next return. It takes the strongest absolute rank correlation per
+target if at least 0.07. Its mean capture is **0.265**. Registering all six ideal signals
+scores **1.000**. These scores describe the search rules, without a session budget.
+
+On clean markets with traps and effects switched off, 13,911 of 274,400 correlations
+(5.07%) exceeded the approximate two-sided 5% cutoff. The mean was 0.00004.
+The strongest result from each market confirmed in 13 of 200 cases. The individual
+tests share funds and bars, so they do not provide 274,400 independent observations.
+
+The suite tests discovery of these mechanisms under a fixed daily price model. It cannot
+establish performance on real data, transaction costs, five-minute bars or new families
+of effects. A pooled effect too weak in any one fund remains a follow-up because the
+engine has no group outcome a finder could register. The score measures direct return
+shifts and leaves indirect changes in volatility and later feedback out.
+
 ## The evaluator
 
 `--evaluator` also builds the evaluator's control set
@@ -156,16 +318,17 @@ is no spread to compare with, so no verdict is given.
 
 ## What a run costs
 
-- **Agents.** Two markets times the runs times the set-ups: 12 finder sessions with two set-ups and
-  the default three runs, 20 with five. The evaluator adds one session per submission and set-up,
-  38 for the two set-ups. Each session is limited by its set-up's `config/budgets.yaml`; set
-  `per_run.max_usd` to bound the bill. A first bench with `--runs 1` shows what a session costs you.
+- **Agents.** With two set-ups, basic takes 12 finder sessions with the default three runs
+  and 20 with five. Hard takes 24 by default with two set-ups. The evaluator adds one
+  session per pending submission and set-up. Each set-up limits its sessions in
+  `config/budgets.yaml`. Set `per_run.max_usd` to bound the bill. A first bench with
+  `--runs 1` shows what a session costs you.
 - **Time.** Building the markets takes seconds. The control set takes several minutes. The rest is
   the sessions, `--parallel` at a time, one trial after another; one may take up to `max_minutes`.
 - **Disk.** The throwaway instances stay unless you say `--no-keep`. Delete the output folder when
   you are done.
 
-## What it cannot show
+## What the basic suite cannot show
 
 - **That a set-up finds real edges.** The markets hold three effects of kinds the bench's author
   thought of. A text can become good at those three and at nothing else. When one starts to name
