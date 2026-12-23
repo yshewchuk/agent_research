@@ -80,7 +80,7 @@ class HoldoutUsed(LedgerError):
 
 
 class HoldoutCountChanged(LedgerError):
-    """A strategy sharing a signal spent a holdout while the gates were running."""
+    """The family's count changed while the gates were running."""
 
 
 class TooManyRequests(LedgerError):
@@ -464,30 +464,72 @@ class Ledger:
         return [json.loads(f.read_text()) for f in sorted(d.glob("*.json"))] if d.is_dir() else []
 
     def prior_holdout_runs(self, spec: dict) -> int:
-        """Count each other release that shares one or more signals with this strategy."""
+        """Count each other release in any of this strategy's signal families once."""
+        return self._family_history(spec)[1]
+
+    def _family_history(self, spec: dict) -> tuple[set[str], int]:
+        """The signals linked to any of the strategy's signals, and tests already used.
+        Links come from the cards, never from two signals being used together."""
         signals = set(spec.get("signals") or [])
         if not signals:
-            return 0
-        return sum(1 for r in self.holdout_releases()
-                   if r["checksum"] != spec["checksum"] and signals.intersection(r.get("signals") or []))
+            return signals, 0
+        cards = self.signals()
+        links = {card["signal_id"]: set() for card in cards}
+        releases = self.holdout_releases()
+
+        def require_card(sid):
+            if sid not in links:
+                raise LedgerError(f"cannot count family tests, missing signal card: {sid}")
+
+        for sid in signals:
+            require_card(sid)
+        for release in releases:
+            for sid in release.get("signals") or []:
+                require_card(sid)
+        for card in cards:
+            sid = card["signal_id"]
+            similar = card.get("most_similar")
+            threshold = card.get("duplicate_threshold")
+            related = [card.get("duplicate_of")]
+            if similar:
+                require_card(similar["signal_id"])
+                correlation = similar.get("rank_correlation")
+                if correlation is not None and threshold is not None and abs(correlation) > threshold:
+                    related.append(similar["signal_id"])
+            for other in related:
+                if other is not None:
+                    require_card(other)
+                    links[sid].add(other)
+                    links[other].add(sid)
+
+        pending = list(signals)
+        while pending:
+            new = links[pending.pop()] - signals
+            pending.extend(new)
+            signals.update(new)
+        used = sum(1 for r in releases if r["checksum"] != spec["checksum"]
+                   and signals.intersection(r.get("signals") or []))
+        return signals, used
 
     def record_holdout_release(self, release: dict) -> dict:
         """Record that the holdout of the strategy with `release["checksum"]` is being released,
         and commit, before any holdout bar is loaded. Once this returns, the holdout counts as
         used whatever happens next. Raises HoldoutUsed, writing nothing, if a release is
         already recorded for that checksum, under whatever strategy id. Refuse a stale
-        shared-signal count before writing anything."""
+        family count before writing anything."""
         f = self._holdout_file(release.get("checksum"))
         with self._writing(f"holdout released: {release.get('strategy_id')} ({release['checksum'][:12]})"):
             if f.is_file():
                 raise HoldoutUsed(release["checksum"], json.loads(f.read_text()))
             # The gates used this count to set the holdout bar. Recheck it under the
             # same lock as the write, so two releases cannot use the same stale count.
-            if release.get("prior_holdout_runs", 0) != self.prior_holdout_runs(release):
-                raise HoldoutCountChanged("another strategy using the same signals released its holdout during "
-                                          "evaluation. This holdout is unused. Run the evaluation again.")
+            family, used = self._family_history(release)
+            if release.get("prior_holdout_runs", 0) != used:
+                raise HoldoutCountChanged("the family's test count changed during evaluation. "
+                                          "This holdout is unused. Run the evaluation again.")
             f.parent.mkdir(exist_ok=True)
-            release = dict(release, time=now_utc())
+            # A later card can connect families. Trace this decision with the links known now.
+            release = dict(release, time=now_utc(), family_signals=sorted(family))
             f.write_text(_dump(release))
         return release
 

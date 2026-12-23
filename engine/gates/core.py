@@ -2,7 +2,7 @@
 
 A strategy stops at the first gate it fails. Gates 1 to 5 see only the development
 inputs. The holdout is released, once, only after they have all passed, and only while the
-strategy's family (the strategies sharing a signal with it) has tests left.
+strategy's signal families have tests left.
 
 Every simulation of gates 1 to 5, the strategy's and each benchmark's, starts from cash on the
 strategy's first measured bar (engine/sim/measured.py): the first bar by which every signal it
@@ -61,7 +61,7 @@ class Subject:
     code: str | None = None          # the strategy text, for the undeclared-number check
     reported: dict | None = None     # final_equity, total_return and orders the developer reported
     trials: int = 1                  # trials behind the strategy: reported at the screen, deciding nothing
-    prior_holdout_runs: int = 0      # earlier holdout runs on strategies from the same signals (its family)
+    prior_holdout_runs: int = 0      # earlier holdout runs in any of the strategy's signal families
     # the only funds the strategy may hold (its signals' funds and their inverse funds), or None
     # for no such rule. Every simulation the gates run is guarded (engine/sim/funds.py).
     allowed_funds: frozenset[str] | None = None
@@ -211,7 +211,8 @@ def _plain(value):
 def _neighbours(declared: Params, steps) -> list[tuple[str, int | float, list[float]]]:
     """Each parameter moved by each step, down and up, one at a time, with the steps that
     lead to each distinct value. Integers are rounded; a value equal to the declared one is
-    skipped, and steps that round to the same value share one run."""
+    skipped, and steps that round to the same value share one run. If none moves an
+    integer, try its two adjacent integers with an empty list of percentage steps."""
     rows = []
     signed = sorted({-s for s in steps} | set(steps))
     for name, original in declared.items():
@@ -222,6 +223,8 @@ def _neighbours(declared: Params, steps) -> list[tuple[str, int | float, list[fl
                 value = round(value)
             if value != original:
                 found.setdefault(value, []).append(step)
+        if not found and isinstance(original, Integral):
+            found = {original - 1: [], original + 1: []}
         rows.extend((name, value, found[value]) for value in found)
     return rows
 
@@ -484,6 +487,7 @@ def _stress(r: _Run) -> dict:
         readings.append(found)
         # A value reached by a step that requires a positive edge requires it, whatever else reaches it.
         rows.append({"parameter": name, "value": value, "steps": steps,
+                     **({"whole_number_step": True} if not steps else {}),
                      "positive_required": any(abs(step) in st["nearby_positive_steps"] for step in steps),
                      "permitted": permitted, **numbers})
     # A value the account does not allow is not a neighbour: it is left out of both rules. A
@@ -494,14 +498,17 @@ def _stress(r: _Run) -> dict:
     required = [found is not None and found.holds for row, found in zip(rows, readings)
                 if row["permitted"] and row["positive_required"]]
     median = float(np.median(sizes)) if sizes else None
-    unchecked = sorted({row["parameter"] for row in rows} - {row["parameter"] for row in kept})
-    ok = not rows or (not unchecked and all(required) and median >= st["nearby_median_share"] * base.size)
+    tried = {row["parameter"] for row in rows}
+    unchecked = sorted(set(r.subject.declared) - tried)
+    refused = sorted(tried - {row["parameter"] for row in kept})
+    ok = not rows or (not refused and all(required) and median >= st["nearby_median_share"] * base.size)
     checks.append(_check("nearby_parameters", ok, f"{asked} at every permitted neighbour "
                          f"{'/'.join(f'±{s:.0%}' for s in st['nearby_positive_steps'])}, median permitted neighbour "
                          f"{sized} at least {st['nearby_median_share']:g} of the base {sized}, and every parameter with "
                          "neighbours has at least one the account permits", neighbours=rows,
                          tried=len(rows), not_permitted=len(rows) - len(kept),
-                         parameters_without_permitted_neighbour=unchecked,
+                         parameters_without_permitted_neighbour=refused,
+                         **({"parameters_not_checked": unchecked} if unchecked else {}),
                          **{f"median_{key}": median if median is None or math.isfinite(median) else None,
                             f"base_{key}": base.size}))
 
@@ -715,8 +722,8 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
 
     tests = family_tests(subject.prior_holdout_runs, s)
     if tests["left"] < 1:
-        gate = _gate("holdout", [_check(NO_TESTS_LEFT, False, f"the strategy's family (strategies sharing a signal "
-                                        f"with it) has used fewer than {tests['limit']} holdout runs", **tests)],
+        gate = _gate("holdout", [_check(NO_TESTS_LEFT, False, f"the strategy's signal families have used fewer "
+                                        f"than {tests['limit']} holdout runs", **tests)],
                      note="the family has no tests left, so the holdout was not run")
         gates.append(gate)
         return finish(INSUFFICIENT, failed(gate))

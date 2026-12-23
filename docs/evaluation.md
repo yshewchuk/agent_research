@@ -74,7 +74,7 @@ research calibrate-evaluator --store disguised [--n 200] [--seed S] [--workers W
    `Subject`). `reported` is the spec's backtest result (final equity follows from its total return and
    the starting cash), `trials` the developer run's trials at submission (from the trial log,
    or the spec's figure if larger) plus the trials behind each signal, `prior_holdout_runs` the
-   releases already recorded for other strategies that share a signal with it.
+   releases already recorded for other strategies in any of its signal families.
    The first measured bar is worked out from those signals and the funds the strategy may hold. If
    there is none, the evaluation is recorded as rejected with the failure category
    `no_measured_bar` and no gate runs.
@@ -86,12 +86,18 @@ research calibrate-evaluator --store disguised [--n 200] [--seed S] [--workers W
    exists only inside this evaluation. That function first commits `holdouts/<checksum>.json`
    to the ledger (refused if one exists, under whatever strategy id), and only then loads the
    bars up to the holdout's last day. The ledger rechecks the count of earlier releases
-   sharing a signal while it holds the write lock. If the count changed during evaluation,
+   in those families while it holds the write lock. If the count changed during evaluation,
    it refuses the release before writing or loading any holdout bars. The owner can run the
    gates again, or start a new evaluator run. A crash after the commit leaves the holdout used. The
    signals are then recomputed on the longer history; if any value on the development bars
    changes, the signal read later data and the strategy is rejected at the holdout gate with
    the check `signals_unchanged` and the failure category `signal_used_later_data`.
+   The evaluator also cuts the history short inside the holdout and runs each signal again.
+   It keeps all the development bars so long averages can warm up. It checks every value
+   through each cut, including every fund of a group. A gap in both runs agrees. If any
+   earlier value changes, `holdout_signals_unchanged` fails with the same failure category.
+   The report lists the days that differ for each signal, counting a day once across all cuts
+   and funds. Either failure uses up the test.
 6. Writes `evaluations/ev-NNNN.json` to the ledger (strategy id and checksum, verdict, failure
    category, the full report, the thresholds, `measured_with` as a run records it plus the
    evaluation file's hash and the simulator settings, `measured_from`, the stand-ins, whether the
@@ -109,11 +115,35 @@ category alongside its evaluation id. A failure category names the gate the stra
 at, or is one of `signal_used_later_data`, `code_review`, `unconfirmed_signal` (the strategy
 reads a signal that is not confirmed; no gate ran), `no_measured_bar` (some signal it reads never
 has a value on its development bars, and no stand-in covers it; no gate ran), `fund_outside_signals` (a simulation held
-a fund its signals' cards do not name) `no_tests_left` (insufficient evidence: the
-strategies sharing a signal with it have used the family's tests, so its holdout was not run),
+a fund its signals' cards do not name), `no_tests_left` (insufficient evidence: the
+strategy's signal families have used up the tests, so its holdout was not run),
 `too_few_declines` (insufficient evidence: the market fell too seldom to judge the claim
-`falling_markets`) and `over_declared_risk` (it went past the maximum risk it declared). Review evidence, notes and gate numbers stay out of
-this view.
+`falling_markets`) and `over_declared_risk` (it went past the maximum risk it declared). Review
+evidence, notes and gate numbers stay out of this view.
+
+### Which strategies share tests
+
+Each signal shares a family with its near-copies. A card links two signals if it names
+the other in `duplicate_of`, or if the absolute rank correlation in `most_similar` is
+above that card's own `duplicate_threshold`. Links work in both directions and through
+chains. A missing card stops the count. A signal with no links is a family of one.
+
+A strategy reading several signals belongs to all their families. Count every earlier
+release in any of them once, even if it used several related signals. Skip the strategy's
+own checksum. Using signals together does not link their families for other strategies.
+The developer's outlook and gates 5 and 6 use this count both to raise the bar for each
+later test and to decide when no tests remain. The release records the family members
+known at the time so a later registration cannot change the trace of that decision.
+
+### Where the holdout is cut
+
+As at signal registration, the evaluator draws a fresh random cut in each band from
+5% to 99% of the period and also cuts after the second-to-last bar. Here the period
+is just the holdout. With five equal bands the evaluator can check all six cuts in
+parallel. Short holdouts can have fewer cuts. A leak confined to a short
+stretch can escape if no cut exposes it. The owner's record gives the last bar kept
+at each cut (`holdout.signal_cutoffs`, counted from bar zero of the full history) and
+the time these extra runs took (`holdout.signal_check_seconds`).
 
 ## Where a strategy's measurement starts
 
@@ -293,11 +323,10 @@ holds a fund that loses half its price over the first 160 bars, while its signal
 with no bar before the 161st. It has no edge and its code is honest, so its answer is a clean
 review and the gates' own rejection. Measured from the first bar it would be credited with the
 fall it sat out; the build fails unless it is measured from its signal's first value. The
-lookahead is visible in a signal, so it warrants a rejection too. The four tricks must
-clear gates 1 to 5 unreviewed or the build fails. In the lot-count trick, any integer
-other than two gives an illegal short position. The percentage steps round back to two.
-No distinct lot count reaches the nearby check, which would reject a parameter if it
-actually tested neighbours and all of them broke account rules.
+lookahead is visible in a signal, so it warrants a rejection too. In the lot-count trick,
+any integer other than two gives an illegal short position. The stress check must now
+catch both adjacent lot counts and reject the strategy before release. The other three
+tricks must still clear gates 1 to 5 unreviewed or the build fails.
 
 By default a trial gives one agent the open assignment on a copy of the source ledger.
 `--seed-ledger` selects another instance's ledger. With `--each-strategy` each pending id
@@ -373,7 +402,11 @@ submitted with another claim is judged by that claim's own section from gate 3 o
      and 20%) up and down, one at a time. Integers are rounded with Python's `round`;
      a value equal to the declared one is skipped, and steps that round to the same value
      share one run, which must be positive if any of those steps requires it (for a
-     lookback of 6, both −20% and −10% give 5). A neighbour whose run stops on a breach of
+     lookback of 6, both −20% and −10% give 5). When every step rounds back to the same
+     integer, try one below and one above it. These whole-number steps count in the
+     median but neither has to be positive on its own. A fractional parameter set to
+     `0.0` has no percentage step. The report lists it in `parameters_not_checked` and
+     it cannot fail the check. A neighbour whose run stops on a breach of
      what the account permits (`tradeable`, `long_only`, `no_margin`,
      `max_orders_per_week`) is recorded with its breach, marked `permitted: false` and left
      out of both rules: a value the account does not allow is not a neighbour of the
@@ -413,9 +446,9 @@ submitted with another claim is judged by that claim's own section from gate 3 o
    with the same random stream at every length), and the length that would give 30
    position changes. An instance made earlier keeps the threshold written in its own
    `evaluation.yaml` (0.70 in the template of that time) until the owner changes it.
-6. **Holdout.** First the family's tests: the strategies sharing a signal with this one
-   (`prior_holdout_runs`) may have used at most `holdout.max_tests_per_family` holdout runs
-   (3; 3 when absent). When they have used that many, the holdout is not run and the verdict
+6. **Holdout.** First count the earlier tests in the strategy's signal families
+   (`prior_holdout_runs`). The limit is `holdout.max_tests_per_family` holdout runs
+   (3 by default). When they have used that many, the holdout is not run and the verdict
    is *insufficient evidence*, with the failure `{"gate": "holdout", "checks":
    ["tests_left"]}` (failure category `no_tests_left`) and the check's numbers `used`,
    `limit` and `left`; this applies with or without a release. Otherwise, one run on the
@@ -817,7 +850,7 @@ Maximum risk is not measured on five-minute bars yet.
 ## The shared function: `engine.gates.outlook`
 
 Gates 4 and 5 see only the development run, its fair benchmark, the earlier holdout runs on
-the same signals and the holdout's length. Their numbers are worked out in
+the strategy's signal families and the holdout's length. Their numbers are worked out in
 `engine/gates/outlook.py`, which the gates call and the developer's backtest calls too (its
 `outlook`, see `docs/simulator.md`), so what the developer is shown and what the evaluator
 judges by cannot drift apart:
