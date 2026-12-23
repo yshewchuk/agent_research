@@ -61,6 +61,10 @@ uv run research install-hook             # optional: run the repository check be
    ```
    Both downloads are resumable and can be repeated safely. Download early: the plan's window rolls forward each day.
 
+   For Massive daily bars, the next download starts the day after the last bar received.
+   If the source has no new bars yet, the same days will be requested again. The raw store
+   keeps one empty response for that start date. A later response with bars gets its own file.
+
 ### Optional five-minute bars
 
 Run `uv run research ingest intraday` for all funds in the universe, then repeat
@@ -263,7 +267,7 @@ uv run research evaluate --strategy str-0001                # and the holdout, o
 uv run research calibrate-evaluator --store disguised --n 200
 ```
 
-The thresholds and `holdout_last_day` come from `config/evaluation.yaml`. Gate 4 is a screen at a fixed development t-statistic (`screen.min_t`, 2.0) that no trial count enters; the evidence check's floor is `evidence.threshold` (0.20); and a family of strategies sharing a signal gets at most `holdout.max_tests_per_family` (3) holdout runs, after which a member's verdict is insufficient evidence (`no_tests_left`). Each of these takes the template's value when absent; an older file's `trials.alpha` is ignored, and its own `evidence.threshold` stays in force until the owner changes it. A strategy submitted with the claim `lower_risk`, clearly smaller losses for little or no lost return, is judged by the settings under `lower_risk` instead of the edge ([the rule and how often it passes](docs/evaluation.md#the-lower-risk-claim)). The holdout release is committed to the ledger before any holdout bar is loaded, and a strategy whose holdout was released cannot be evaluated again. Each evaluation is recorded as `evaluations/ev-NNNN.json` in the ledger with a text report under `reports/evaluations/`; `search_ledger` shows a developer only the verdicts and failure categories. [docs/evaluation.md](docs/evaluation.md) has the details.
+The thresholds and `holdout_last_day` come from `config/evaluation.yaml`. Gate 4 is a screen at a fixed development t-statistic (`screen.min_t`, 2.0) that no trial count enters; the evidence check's floor is `evidence.threshold` (0.20); and strategies using a signal or any of its [near-copies](docs/evaluation.md#which-strategies-share-tests) share at most `holdout.max_tests_per_family` (3) holdout runs, after which a member's verdict is insufficient evidence (`no_tests_left`). Each of these takes the template's value when absent; an older file's `trials.alpha` is ignored, and its own `evidence.threshold` stays in force until the owner changes it. A strategy submitted with the claim `lower_risk`, clearly smaller losses for little or no lost return, is judged by the settings under `lower_risk` instead of the edge ([the rule and how often it passes](docs/evaluation.md#the-lower-risk-claim)). The holdout release is committed to the ledger before any holdout bar is loaded, and a strategy whose holdout was released cannot be evaluated again. Each evaluation is recorded as `evaluations/ev-NNNN.json` in the ledger with a text report under `reports/evaluations/`; `search_ledger` shows a developer only the verdicts and failure categories. [docs/evaluation.md](docs/evaluation.md) has the details.
 
 ## Running an agent
 

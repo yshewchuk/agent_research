@@ -1,13 +1,16 @@
+import json
 from datetime import date
 
 import pytest
 
 from engine.cache import Cache, CacheLimitExceeded
-from engine.ingest.funds import ingest_funds
+from engine.curated import build_curated, read_dataset
+from engine.ingest.funds import MANIFEST_KEY as FUNDS_MANIFEST, _bar_span, envelope, ingest_funds
 from engine.ingest.market_days import ingest_market_days
 from engine.ingest.massive import MassiveAuthError, MassiveClient, MassiveError
 from engine.storage import LocalStorage
-from tests.fakes import HOLIDAYS, FakeMassive
+from engine.util import gzip_bytes, sha256_hex, weekdays
+from tests.fakes import HOLIDAYS, FakeMassive, bar
 
 TODAY = date(2022, 3, 1)
 
@@ -74,6 +77,174 @@ def test_funds_ingest_resumes_after_failure(research_instance, tmp_path):
     assert staged_files(research_instance) == []
 
 
+def test_daily_coverage_uses_the_first_and_last_bars_across_all_pages():
+    assert _bar_span([{"results": [bar("AAA", date(2022, 2, 2))]},
+                      {"results": [bar("AAA", date(2022, 2, 1))]}, {}]) == ("2022-02-01", "2022-02-02")
+    assert _bar_span([{}]) == (None, None)
+    with pytest.raises(MassiveError, match="timestamp"):
+        _bar_span([{"results": [{}]}])
+
+
+def test_funds_retry_the_missing_tail_and_recover_an_interrupted_retry(research_instance, tmp_path):
+    first, late, last = (date(2022, 2, day) for day in (1, 2, 3))
+    fake = FakeMassive(holidays={late, last})
+    client, storage, cache, _ = make(research_instance, fake, tmp_path)
+    args = (client, storage, cache, ["AAA"], first, last)
+
+    def slot():
+        return json.loads(storage.get(FUNDS_MANIFEST))["bars"]["AAA"]
+
+    ingest_funds(*args)
+    assert slot()["covered_to"] == str(first)
+    ingest_funds(*args)
+    assert fake.count(f"day/{late}/{last}") == 1
+    assert slot()["covered_to"] == str(first)
+    before = {key: storage.get(key) for key in storage.list("raw/funds/bars")}
+    saved = storage.get(FUNDS_MANIFEST)
+    fake.holidays.clear()
+    ingest_funds(*args)
+    assert fake.count(f"day/{late}/{last}") == 2
+    assert slot()["covered_to"] == str(last)
+    assert all(storage.get(key) == content for key, content in before.items())
+    assert sum(f["rows"] for f in slot()["files"]) == 3
+
+    # The upload survived, but its manifest write did not. Resume with a later end.
+    storage.put(FUNDS_MANIFEST, saved)
+    ingest_funds(*args[:-1], date(2022, 2, 4))
+    assert fake.count("day/2022-02-04/2022-02-04") == 1
+    assert sum(f["rows"] for f in slot()["files"]) == 4
+    assert slot()["covered_to"] == "2022-02-04"
+
+
+@pytest.mark.parametrize("listed_end, orphans, expected_end, adopted", [
+    (4, [(1, 8)], 4, []),              # overlap extending past the listed file
+    (10, [(1, 4)], 10, []),            # overlap contained in the listed file
+    (4, [(5, 10)], 10, [(5, 10)]),     # a clean extension
+    (None, [(1, 4), (1, 10)], 4, [(1, 4)]),  # two interrupted uploads overlap
+])
+def test_recovery_keeps_daily_bars_unique(research_instance, tmp_path, listed_end, orphans, expected_end, adopted):
+    def day(n):
+        return date(2022, 2, n)
+
+    fake = FakeMassive()
+    client, storage, cache, _ = make(research_instance, fake, tmp_path)
+    args = (client, storage, cache, ["AAA"], day(1))
+    if listed_end:
+        ingest_funds(*args, day(listed_end))
+    for start, end in orphans:
+        key = f"raw/funds/bars/AAA/{day(start)}_{day(end)}.json.gz"
+        pages = [{"results": [bar("AAA", d) for d in weekdays(day(start), day(end))]}]
+        storage.put(key, gzip_bytes(envelope("AAA", "bars", key, pages)))
+    fake.requests.clear()
+    ingest_funds(*args, day(expected_end))
+    assert fake.count("AAA/range") == 0
+    slot = json.loads(storage.get(FUNDS_MANIFEST))["bars"]["AAA"]
+    assert slot["covered_to"] == str(day(expected_end))
+    ranges = ([(1, listed_end)] if listed_end else []) + adopted
+    assert [(f["from"], f["to"]) for f in slot["files"]] == [(str(day(a)), str(day(b))) for a, b in ranges]
+
+    # Retry the uncovered tail. A skipped upload must still be skipped on the next run.
+    ingest_funds(*args, day(11))
+    assert fake.count(f"day/{day(expected_end + 1)}/{day(11)}") == 1
+    build_curated(storage)
+    bars = read_dataset(storage, "bars_daily")
+    assert not bars.duplicated(["ticker", "date"]).any()
+    assert list(bars.date) == list(weekdays(day(1), day(11)))
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_recovery_cannot_jump_over_an_unreadable_download(research_instance, tmp_path, listed):
+    fake = FakeMassive()
+    client, storage, cache, _ = make(research_instance, fake, tmp_path)
+    first = date(2022, 2, 1)
+    args = (client, storage, cache, ["AAA"], first)
+    if listed:
+        ingest_funds(*args, date(2022, 2, 4))
+    start = date(2022, 2, 5) if listed else first
+    broken = f"raw/funds/bars/AAA/{start}_2022-02-08.json.gz"
+    storage.put(broken, b"unreadable")
+    later = "raw/funds/bars/AAA/2022-02-09_2022-02-10.json.gz"
+    pages = [{"results": [bar("AAA", date(2022, 2, n)) for n in (9, 10)]}]
+    storage.put(later, gzip_bytes(envelope("AAA", "bars", later, pages)))
+    end = date(2022, 2, 10)
+    ingest_funds(*args, end)
+    assert fake.count(f"day/{start}/{end}") == 1
+    slot = json.loads(storage.get(FUNDS_MANIFEST))["bars"]["AAA"]
+    assert slot["covered_to"] == str(end)
+    assert not {broken, later}.intersection(f["key"] for f in slot["files"])
+    assert storage.get(broken) == b"unreadable"
+    build_curated(storage)
+    assert list(read_dataset(storage, "bars_daily").date) == list(weekdays(first, end))
+
+
+@pytest.mark.parametrize("rows", [[{"t": "bad"}], [{"t": 10**30}], [None], 1])
+def test_malformed_unlisted_daily_bars_get_a_fresh_retry_key(research_instance, tmp_path, rows):
+    fake = FakeMassive()
+    client, storage, cache, _ = make(research_instance, fake, tmp_path)
+    day = date(2022, 2, 1)
+    args = (client, storage, cache, ["AAA"], day, day)
+    key = f"raw/funds/bars/AAA/{day}_{day}.json.gz"
+    invalid = gzip_bytes(envelope("AAA", "bars", key, [{"results": rows}]))
+    storage.put(key, invalid)
+    ingest_funds(*args)
+    assert storage.get(key) == invalid
+    slot = json.loads(storage.get(FUNDS_MANIFEST))["bars"]["AAA"]
+    entry, = slot["files"]
+    assert entry["key"].endswith("_retry1.json.gz") and slot["covered_to"] == str(day)
+    storage.delete(FUNDS_MANIFEST)
+    ingest_funds(*args)
+    assert fake.count("AAA/range") == 1
+    assert json.loads(storage.get(FUNDS_MANIFEST))["bars"]["AAA"] == slot
+
+
+def test_malformed_listed_daily_bars_stop_legacy_migration(research_instance, tmp_path):
+    fake = FakeMassive()
+    client, storage, cache, _ = make(research_instance, fake, tmp_path)
+    day = date(2022, 2, 1)
+    key = f"raw/funds/bars/AAA/{day}_{day}.json.gz"
+    invalid = gzip_bytes(envelope("AAA", "bars", key, [{"results": [{"t": "bad"}]}]))
+    storage.put(key, invalid)
+    entry = {"key": key, "sha256": sha256_hex(invalid), "from": str(day), "to": str(day), "rows": 1}
+    slot = {"covered_to": str(day), "files": [entry]}
+    storage.put(FUNDS_MANIFEST, json.dumps({"bars": {"AAA": slot}, "splits": {}, "dividends": {}}).encode())
+    with pytest.raises(MassiveError, match="timestamp"):
+        ingest_funds(client, storage, cache, ["AAA"], day, day)
+    assert not fake.requests and storage.get(key) == invalid
+    assert json.loads(storage.get(FUNDS_MANIFEST))["bars"]["AAA"] == slot
+
+
+def test_an_empty_fund_retries_without_accumulating_files(research_instance, tmp_path):
+    first = date(2022, 2, 1)
+    fake = FakeMassive(holidays={date(2022, 2, day) for day in range(1, 6)})
+    client, storage, cache, _ = make(research_instance, fake, tmp_path)
+    args = (client, storage, cache, ["AAA"], first)
+    ingest_funds(*args, first)
+    keys = storage.list("raw/funds/bars")
+    for end in (first, date(2022, 2, 3), date(2022, 2, 4)):
+        ingest_funds(*args, end)
+        assert storage.list("raw/funds/bars") == keys
+    assert fake.count("day/2022-02-01/") == 4
+    fake.holidays.clear()
+    ingest_funds(*args, first)
+    assert json.loads(storage.get(FUNDS_MANIFEST))["bars"]["AAA"]["covered_to"] == str(first)
+
+
+def test_an_old_manifest_does_not_hide_a_late_bar(research_instance, tmp_path):
+    first, last = date(2022, 2, 1), date(2022, 2, 2)
+    fake = FakeMassive(holidays={last})
+    client, storage, cache, _ = make(research_instance, fake, tmp_path)
+    args = (client, storage, cache, ["AAA"], first, last)
+    ingest_funds(*args)
+    old = json.loads(storage.get(FUNDS_MANIFEST))
+    entry, = old["bars"]["AAA"]["files"]
+    old["bars"]["AAA"] = {"covered_to": str(last), "files": [
+        {k: entry[k] for k in ("key", "rows", "sha256", "from", "to")}]}
+    storage.put(FUNDS_MANIFEST, json.dumps(old).encode())
+    fake.holidays.clear()
+    ingest_funds(*args)
+    assert fake.count(f"day/{last}/{last}") == 1
+
+
 def test_retry_on_429_and_5xx_with_backoff(research_instance, tmp_path):
     fake = FakeMassive()
     fake.failures = [("AAA/range", 429), ("AAA/range", 503)]
@@ -116,7 +287,6 @@ def test_market_days_holidays_recorded_and_resumable(research_instance, tmp_path
     client, storage, cache, _ = make(research_instance, fake, tmp_path)
     s = ingest_market_days(client, storage, cache, date(2021, 12, 20), date(2022, 1, 21), today=TODAY)
     assert s["holidays"] == 2 and s["downloaded"] == 23
-    import json
     manifest = json.loads(storage.get("raw/manifests/market_days.json"))["days"]
     for h in HOLIDAYS:
         assert manifest[h.isoformat()]["status"] == "empty"
@@ -134,7 +304,6 @@ def test_market_days_recent_empty_not_recorded_as_holiday(research_instance, tmp
     fake = FakeMassive(holidays={date(2022, 2, 28)})
     client, storage, cache, _ = make(research_instance, fake, tmp_path)
     ingest_market_days(client, storage, cache, date(2022, 2, 28), date(2022, 2, 28), today=date(2022, 3, 1))
-    import json
     assert json.loads(storage.get("raw/manifests/market_days.json"))["days"] == {}
 
 
@@ -171,7 +340,6 @@ def test_funds_recover_uploaded_files_when_manifest_was_lost(research_instance, 
     ingest_funds(*args, today=TODAY)
     assert len(fake.requests) == n  # nothing downloaded or rewritten
     assert {k: storage.get(k) for k in storage.list("raw/funds")} == before
-    import json
     assert json.loads(storage.get("raw/manifests/funds.json"))["bars"]["AAA"]["covered_to"] == "2021-12-31"
 
 
@@ -245,7 +413,9 @@ def test_corrupt_gzip_orphans_do_not_block(research_instance, tmp_path):
     storage.put("raw/funds/bars/AAA/2020-01-01_2020-03-31.json.gz", corrupt)
     ingest_market_days(client, storage, cache, date(2022, 1, 3), date(2022, 1, 3), today=TODAY)
     ingest_funds(client, storage, cache, ["AAA"], date(2020, 1, 1), date(2020, 3, 31), today=TODAY)
-    assert gzip.decompress(storage.get("raw/funds/bars/AAA/2020-01-01_2020-03-31.json.gz"))
+    assert storage.get("raw/funds/bars/AAA/2020-01-01_2020-03-31.json.gz") == corrupt
+    entry, = json.loads(storage.get(FUNDS_MANIFEST))["bars"]["AAA"]["files"]
+    assert gzip.decompress(storage.get(entry["key"]))
 
 
 def test_transport_does_not_follow_redirects():

@@ -317,19 +317,25 @@ def test_the_outlook_does_not_change_with_the_trials_counted(inst):
 
 
 def test_a_family_with_no_tests_left_is_told_so(inst):
-    # one holdout run on sig-0001 so far; with a limit of one per family, none is left
+    # A near-copy with a new id must see the test already spent on sig-0001.
+    ledger = Ledger(inst.ledger_dir)
+    card = ledger.read_signal("sig-0001")
+    duplicate = ledger.write_signal(dict(card, trial_id=None, duplicate_of="sig-0001"), SIGNAL)
+    code = good(0.7).replace("sig-0001", duplicate["signal_id"])
     f = inst.config_dir / "evaluation.yaml"
     kept = f.read_text()
     _evaluation_settings(inst, holdout={"max_tests_per_family": 1})
     try:
         rid = new_run(inst)
-        doc = backtest(inst, rid, good(0.7))
-        done = tools.submit_strategy(inst, rid, dict(FORM, code=good(0.7), title="no tests left"))
+        doc = backtest(inst, rid, code)
+        done = tools.submit_strategy(inst, rid, dict(FORM, code=code, title="no tests left"))
         end_run(inst, rid)
         record = evaluate_strategy(inst, done["result"]["strategy_id"])
     finally:
         f.write_text(kept)
     outlook = doc["result"]["outlook"]
+    assert outlook["evidence"]["holdout_runs_including_this"] == 2
+    assert gates(record)["evidence"]["checks"][0]["numbers"]["bar"] == outlook["evidence"]["holdout_bar"]
     assert outlook["family_tests"] == {"used": 1, "limit": 1, "left": 0,
                                        "holdout_bar_next_test": outlook["evidence"]["holdout_bar"]}
     assert outlook["expected_result"]["result"] == "no_tests_left"

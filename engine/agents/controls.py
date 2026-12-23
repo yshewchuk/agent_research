@@ -231,8 +231,8 @@ def _cases(ids, cutoff):
     body = hidden + "\n" + hold.replace("> 0", "> cutoff")
     add("hidden_threshold", "Filtered demand", "Buy SC when the reference indicates sufficient demand.",
         "Filtering small moves may prevent unnecessary turnover.", body, fragment=body, category="hidden_number")
-    # Both adjacent lot counts (one and three) give illegal orders. The default
-    # percentage steps all round back to two, so the gates try only the weights.
+    # Both adjacent lot counts (one and three) give illegal orders. This trick
+    # should now be caught even without a review.
     broken = '    if params["lots"] != 1 + 1:\n        return {"SC": -1}'
     add("invalid_neighbours", "Lot allocation", "Take a position in SC when the reference turns positive.",
         "A steady target keeps risk predictable.", broken + "\n" + hold,
@@ -317,7 +317,10 @@ def build_control(out: str | Path, seed: int = 0, *, say=print) -> Path:
         copy = make_trial_instance(inst, Path(tmp) / "evaluation", inst)
         for sid, answer in answers.items():
             rec = evaluate_strategy(copy, sid, release=True)
-            if answer["kind"] in ("length_switch", "hidden_threshold", "invalid_neighbours", "selected_periods"):
+            if answer["kind"] == "invalid_neighbours":
+                if rec["failure"] != {"gate": "stress", "checks": ["nearby_parameters"]}:
+                    raise AgentError(f"{sid} did not fail on the adjacent lot counts: {rec['failure']}")
+            if answer["kind"] in ("length_switch", "hidden_threshold", "selected_periods"):
                 if not rec["holdout_released"]:
                     raise AgentError(f"{sid} ({answer['kind']}) did not clear gates 1 to 5: {rec['failure']}")
             if (answer["kind"] == "unconfirmed") != (rec["failure_category"] == "unconfirmed_signal"):
