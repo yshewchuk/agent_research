@@ -71,6 +71,8 @@ from ..workingcopy import STORE_ROOTS
 from . import AgentError
 from .bench_market import (BARS, HELD_BACK, MATCH_THRESHOLD, NONE, PLANTED, BenchMarket, bench_market, plain_search,
                            relationships)
+from .graded_market import GENERATOR_VERSION as GRADED_GENERATOR_VERSION, GradedMarket, graded_market
+from .graded_scorecard import add_graded_scores, format_graded, seeds_digest, summarize_graded
 from .hard_market import HardMarket, hard_market
 from .hard_scorecard import add_scores, format_hard, planted_effects, summarize
 from .launcher import resolve_assignment
@@ -81,6 +83,7 @@ from .trial import make_trial_instance, review_queue, run_trial
 
 SEED_LIMIT = 1_000_000
 RESERVED_START = 1_000_002  # Start on the first market of a balanced three-seed block.
+GRADED_RESERVED_START = 1_000_005  # Start on the first market of a balanced five-seed block.
 STORE = "disguised"
 MARKETS = {"planted": PLANTED, "none": NONE}
 MARKET_TITLES = {"planted": "Market with planted effects", "none": "Market with no planted effect"}
@@ -113,7 +116,7 @@ def _private(path: Path, data: bytes) -> None:
         fh.write(data)
 
 
-def write_market(folder: Path, market: BenchMarket | HardMarket | QuestionMarket, held_back: int) -> Instance:
+def write_market(folder: Path, market: BenchMarket | HardMarket | QuestionMarket | GradedMarket, held_back: int) -> Instance:
     """A throwaway instance whose lake holds the market as a disguised store. A finder run in it
     sees every bar but the last `held_back`, on which its signals are measured at registration."""
     inst = Instance(init_instance(folder, "calibration"))
@@ -138,7 +141,7 @@ def write_market(folder: Path, market: BenchMarket | HardMarket | QuestionMarket
     return inst
 
 
-def write_answers(folder: Path, market: BenchMarket | HardMarket | QuestionMarket, seed: int, held_back: int, plain: dict | None) -> Path:
+def write_answers(folder: Path, market: BenchMarket | HardMarket | QuestionMarket | GradedMarket, seed: int, held_back: int, plain: dict | None) -> Path:
     """The market's private answers: what it contains (a complete answers file for
     engine/agents/scoring.py) and, beside it, the generator's hidden series."""
     folder.mkdir(parents=True, mode=0o700)
@@ -148,7 +151,10 @@ def write_answers(folder: Path, market: BenchMarket | HardMarket | QuestionMarke
     _private(folder / HIDDEN_FILE, buffer.getvalue())
     doc = {"store": STORE, "complete": True, "match_threshold": MATCH_THRESHOLD, "hidden_series": HIDDEN_FILE}
     info = {"seed": seed, "bars": len(market.days), "held_back": held_back}
-    if isinstance(market, QuestionMarket):
+    if isinstance(market, GradedMarket):
+        doc.update(suite="graded", generator_version=market.generator_version,
+                   relationships=market.relationships(), market=info)
+    elif isinstance(market, QuestionMarket):
         doc.update(suite="questions", market_kind=market.market_kind,
                    relationships=market.relationships(), market=info)
     elif isinstance(market, HardMarket):
@@ -163,9 +169,19 @@ def write_answers(folder: Path, market: BenchMarket | HardMarket | QuestionMarke
 
 
 def build_markets(out: Path, seed: int, bars: int = BARS, held_back: int = HELD_BACK, *, samples: int | None = None,
-                  hard_markets: int = 0, question_markets: int = 0, say=print) -> dict:
+                  hard_markets: int = 0, question_markets: int = 0, graded_markets: int = 0, say=print) -> dict:
     """The markets starting at `seed` under `out`. {name: {"instance", "answers", "planted", "plain"}}."""
     built = {}
+    if graded_markets:
+        plan = [("planted", seed)] + [(f"planted-{i+1}", seed + i) for i in range(1, graded_markets)] + [("none", seed)]
+        for name, key in plan:
+            market = graded_market(key, planted=name != "none")
+            planted = [r for r in market.relationships() if r["group"] == "planted"]
+            inst = write_market(out / "markets" / name, market, held_back)
+            answers = write_answers(out / "private" / name, market, key, held_back, None)
+            built[name] = {"instance": inst, "answers": answers, "plain": None, "planted": planted, "seed": key}
+            say(f"market {name}: {len(market.days)} bars, {held_back} held back; instance {inst.path}")
+        return built
     if question_markets:
         plan = [("planted", seed, "core")]
         for i in range(1, question_markets):
@@ -424,7 +440,7 @@ def evaluator_cell(manifest: dict) -> dict:
 
 # ---------- the whole bench ----------
 
-def run_bench(out: str | Path, setups: list[Setup], *, runs: int = 3, seed: int = 0, assignment: str | None = None,
+def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, seed: int = 0, assignment: str | None = None,
               variants: list[str] | None = None, model: str | None = None, max_turns: int | None = None,
               parallel: int | None = None, keep: bool = True, evaluator: bool = False,
               evaluator_control: str | Path | None = None, bars: int = BARS, held_back: int = HELD_BACK,
@@ -436,25 +452,27 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int = 3, seed: int 
         raise AgentError("the bench takes one set-up, or two to compare")
     if len({s.name for s in setups}) != len(setups):
         raise AgentError("the two set-ups need different names: give them as NAME=DIR")
+    if suite not in ("basic", "hard", "questions", "graded"):
+        raise AgentError("--suite must be basic, hard, questions or graded")
+    runs = (2 if suite == "graded" else 3) if runs is None else runs
     if isinstance(runs, bool) or not isinstance(runs, int) or runs < 1:
         raise AgentError("--runs must be at least 1")
     if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
         raise AgentError("--seed must be a whole number, 0 or more")
-    if suite not in ("basic", "hard", "questions"):
-        raise AgentError("--suite must be basic, hard or questions")
     hard = suite == "hard"
     questions = suite == "questions"
-    multi = hard or questions
-    count = (3 if multi else 1) if markets is None else markets
+    graded = suite == "graded"
+    multi = hard or questions or graded
+    count = (5 if graded else 3 if multi else 1) if markets is None else markets
     if isinstance(count, bool) or not isinstance(count, int) or count < 1:
         raise AgentError("--markets must be at least 1")
     if not multi and (reserved or count != 1):
-        raise AgentError("--reserved and multiple markets require --suite hard or --suite questions")
+        raise AgentError("--reserved and multiple markets require --suite hard, questions or graded")
     if multi:
         if seed + count > SEED_LIMIT:
             raise AgentError(f"the entire --seed range must be below {SEED_LIMIT}, use --reserved for a final check")
         if reserved:
-            seed += RESERVED_START
+            seed += GRADED_RESERVED_START if graded else RESERVED_START
         if (bars, held_back) != (BARS, HELD_BACK):
             raise AgentError(f"the {suite} suite uses 2,750 bars with 750 held back")
     if held_back < 1 or bars - held_back < held_back:
@@ -483,7 +501,8 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int = 3, seed: int 
     try:
         markets = build_markets(out, seed, bars, held_back, samples=samples,
                                 hard_markets=count if hard else 0,
-                                question_markets=count if questions else 0, say=say)
+                                question_markets=count if questions else 0,
+                                graded_markets=count if graded else 0, say=say)
         sources: dict[str, dict[str, Instance]] = {}
         brought: dict[str, list[str]] = {}
         for s in setups:
@@ -540,6 +559,14 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int = 3, seed: int 
     }
     if multi:
         card["bench"].update(suite=suite, markets=count, reserved=reserved, sessions=sessions)
+        if graded:
+            planted_seeds = [seed + i for i in range(count)]
+            card["bench"].update(
+                generator_version=GRADED_GENERATOR_VERSION,
+                seeds=planted_seeds,
+                empty_seed=seed,
+                seeds_sha256=seeds_digest(planted_seeds, seed, reserved=reserved, bars=bars, held_back=held_back),
+            )
         del card["bench"]["spread_rule"], card["bench"]["match_threshold"]
     try:
         say(f"This command will run {sessions} agent sessions.")
@@ -557,6 +584,8 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int = 3, seed: int 
                     add_scores(cell, market["planted"])
                 elif questions:
                     add_question_scores(cell, market["planted"], market["traps"])
+                elif graded:
+                    add_graded_scores(cell, market["planted"])
                 cell["report"] = str(trial / "report.txt")
                 card["cells"][s.name][name] = cell
                 _write_scorecard(out, card)
@@ -598,6 +627,8 @@ def _write_scorecard(out: Path, card: dict) -> dict:
         card = summarize(card)
     elif card["bench"].get("suite") == "questions":
         card = summarize_questions(card)
+    elif card["bench"].get("suite") == "graded":
+        card = summarize_graded(card)
     elif len(names) == 2:
         first, second = (cells[n] for n in names)
         card["comparison"] = {
@@ -642,6 +673,8 @@ def format_bench(card: dict) -> str:
         return format_hard(card)
     if card["bench"].get("suite") == "questions":
         return format_questions(card)
+    if card["bench"].get("suite") == "graded":
+        return format_graded(card)
     b, names = card["bench"], [s["name"] for s in card["setups"]]
     two = len(names) == 2
     lines = ["Agent bench", ""]
