@@ -72,6 +72,7 @@ steady_growth:
   min_t: 2.0                       # development t-statistic of that gain; the test's bar uses alpha_holdout
   min_block_bars: 63               # resampling block
   samples: 1000                    # resamples behind that t-statistic
+  carried_share: 0.5               # share of the growth over the fixed mix assumed to carry into the test
 
 # A strategy submitted with the claim `falling_markets` (earns while the market falls) is judged by
 # these over whole declines of the benchmark fund. The rule for a decline is the same for every
@@ -84,6 +85,7 @@ falling_markets:
   min_share: 0.6                   # more than cash in at least this share of the declines
   min_edge_share: 0.25             # at least this share of what it earned in them is beyond its own fixed mix
   max_given_back: 1.0              # at most this share of what it earned in them may be lost outside them
+  carried_share: 0.5               # share of the growth beyond the mix in them assumed to carry into the test
   min_t: 2.0                       # development t-statistics; the test's bar uses alpha_holdout
   min_block_bars: 63               # resampling block
 

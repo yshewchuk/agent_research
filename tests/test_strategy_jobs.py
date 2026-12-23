@@ -15,6 +15,7 @@ from engine.gates import FALLING, RETURN, STEADY, CannotJudge, Subject, in_store
 from engine.gates import declines, steady
 from engine.gates.calibration import TargetSource
 from engine.gates.claims import figure_lines
+from engine.gates.jobs import Judge
 from engine.instance import TEMPLATES
 from engine.sim.accounting import build_inputs
 from engine.upgrade import apply_upgrade, inspect_instance
@@ -88,7 +89,7 @@ def test_steady_growth_has_to_be_steadier_than_both_mixes_and_clearly_so():
 
 def test_the_part_kept_for_the_steady_evidence_check_lowers_the_share():
     good, rough = even(3, gain=0.10), even(4, gain=0.05, spread=0.12)
-    whole = resolve_settings({"evidence": {"edge_share": 1.0}})
+    whole = resolve_settings({"steady_growth": {"carried_share": 1.0}})
     half, all_ = (steady_of(good, rough, rough, settings=s).evidence(1764, 1.28) for s in (SETTINGS, whole))
     assert 0 < half["share"] < all_["share"] <= 1 and half["block_bars"] == 63
     assert steady_of(good, rough, rough).evidence(300, 1.28)["share"] == 0                    # under two years
@@ -201,11 +202,43 @@ def test_the_decline_evidence_resamples_whole_declines_and_needs_enough_of_them(
     assert short["holdout_bars_needed"] is None or short["holdout_bars_needed"] > 700
 
 
+def test_each_claim_has_its_own_carried_share_and_the_edge_share_does_not_touch_it():
+    market = bumpy(noise=0.012)
+    down = declines.decline_days(market[None], 0.10, 0.20)[0] > 0
+    noise = np.random.default_rng(1).normal(0, 0.012, size=len(market))
+    good, rough = even(3, gain=0.10), even(4, gain=0.05, spread=0.12)
+    accounts = {STEADY: lambda s: steady_of(good, rough, rough, settings=s),
+                FALLING: lambda s: falling_of(np.where(down, 0.0012 + noise, 0.0), np.zeros(len(market)), market, settings=s)}
+    for claim, account in accounts.items():
+        def share(changed):
+            return account(resolve_settings(changed)).evidence(1764, 1.28)["share"]
+        usual = share({})
+        assert share({"evidence": {"edge_share": 0.05}}) == share({claim: {"carried_share": 0.5}}) == usual
+        assert share({claim: {"carried_share": 0.1}}) < usual < share({claim: {"carried_share": 1.0}})
+        other = FALLING if claim == STEADY else STEADY
+        assert share({other: {"carried_share": 0.1}}) == usual
+        judge = Judge(claim, resolve_settings({claim: {"carried_share": 0.35}, "evidence": {"edge_share": 0.25}}), "A", 1.0)
+        assert judge.kept()[0] == 0.35
+
+
+def test_a_small_carried_share_does_not_fail_the_own_choice_rule_by_arithmetic():
+    market = bumpy()
+    down = declines.decline_days(market[None], 0.10, 0.20)[0] > 0
+    # 30% of what it earns in declines is its own choice; with half of that kept it would be 18%, under the rule's 25%
+    strategy, mix = np.where(down, 0.0020, 0.0), np.where(down, 0.0014, 0.0)
+    found = falling_of(strategy, mix, market)
+    assert found.rules(2.0)["own_choice"]["passed"] and found.evidence(1764, 1.28)["share"] > 0.9
+    # an account whose own part is too small still fails it
+    poor = falling_of(strategy, np.where(down, 0.0017, 0.0), market)
+    assert not poor.rules(2.0)["own_choice"]["passed"] and poor.evidence(1764, 1.28)["share"] == 0
+
+
 # ---------- the settings ----------
 
 def test_bad_settings_are_refused_and_name_maps_are_replaced_whole():
     for section, name, value in (("steady_growth", "min_share", 2), ("steady_growth", "plain_mix", {"A": 0.7, "B": 0.6}),
-                                 ("steady_growth", "samples", 5), ("falling_markets", "min_fall", 0),
+                                 ("steady_growth", "samples", 5), ("steady_growth", "carried_share", 1.5),
+                                 ("falling_markets", "carried_share", -0.1), ("falling_markets", "min_fall", 0),
                                  ("falling_markets", "min_declines", 1), ("maximum_risk", "otherwise", -1),
                                  ("maximum_risk", "terrible_day", {"us_stocks": 3})):
         with pytest.raises(ValueError, match=f"{section}.{name}"):

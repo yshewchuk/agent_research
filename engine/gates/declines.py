@@ -69,12 +69,17 @@ def measure(strategy, mix, cash, declines, block: int) -> dict[str, np.ndarray]:
             "outside": gain.sum(axis=1) - earned, "days_in_declines": inside.mean(axis=1)}
 
 
+def own_choice(above_cash, beyond_mix, limits: Mapping) -> np.ndarray:
+    """Whether enough of the growth above cash in the declines is beyond the fixed mix."""
+    return (above_cash > 0) & (beyond_mix >= limits["min_edge_share"] * above_cash - ROUNDING)
+
+
 def passes(found: Mapping, bar: float, least: int, limits: Mapping) -> dict[str, np.ndarray]:
     """Each rule of the claim, for each row. A missing figure fails its rule."""
     return {"enough_declines": found["declines"] >= least,
             "beats_cash": found["declines_beating_cash"] >= limits["min_share"] - ROUNDING,
             "above_cash_t": found["above_cash_t"] >= bar,
-            "own_choice": (found["above_cash"] > 0) & (found["beyond_mix"] >= limits["min_edge_share"] * found["above_cash"] - ROUNDING),
+            "own_choice": own_choice(found["above_cash"], found["beyond_mix"], limits),
             "beyond_mix_t": found["beyond_mix_t"] >= bar,
             "given_back": (found["above_cash"] > 0) & (-found["outside"] <= limits["max_given_back"] * found["above_cash"] + ROUNDING)}
 
@@ -156,18 +161,23 @@ class Declines:
 
     def _share_passing(self, length: int, bar: float, samples: int, chunk: int = 250) -> float:
         """The share of resampled tests, with part of the growth beyond the mix kept, that pass every rule. The declines
-        are found again in each, so a test with too few of them does not pass."""
+        are found again in each, so a test with too few of them does not pass. `own_choice` reads the growth before the
+        cut: the cut is taken from what the strategy chose alone, so after it the rule would fail an account for how
+        little is assumed to carry over and not for what it holds."""
         limits, inside = self.settings["falling_markets"], self.days > 0
         if not inside.any() or length < 2 * self.block:
             return 0.0
-        cut = max(self.numbers["beyond_mix"], 0.0) * (1 - self.settings["evidence"]["edge_share"]) / inside.sum()
+        cut = max(self.numbers["beyond_mix"], 0.0) * (1 - limits["carried_share"]) / inside.sum()
         strategy = np.where(inside, (1 + self.strategy) * math.exp(-cut) - 1, self.strategy)
         rng, hits = np.random.default_rng(self.settings["evidence"]["seed"]), 0
         for done in range(0, samples, chunk):
             rows = self._resampled(length, min(chunk, samples - done), rng)
             days = decline_days(self.market[rows], limits["min_fall"], limits["rise_to_end"])
             found = measure(strategy[rows], self.mix[rows], self.cash[rows], days, self.block)
-            hits += int(np.logical_and.reduce(list(passes(found, bar, self._least(True), limits).values())).sum())
+            passed = passes(found, bar, self._least(True), limits)
+            taken = cut * (inside[rows] & (days > 0)).sum(axis=1)
+            passed["own_choice"] = own_choice(found["above_cash"] + taken, found["beyond_mix"] + taken, limits)
+            hits += int(np.logical_and.reduce(list(passed.values())).sum())
         return hits / samples
 
     def evidence(self, holdout_bars: int, bar: float) -> dict:

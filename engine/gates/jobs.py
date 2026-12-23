@@ -119,8 +119,8 @@ class Judge:
         """The part of the development result assumed to carry into the test, and what it is a part of."""
         if self.claim == LOWER_RISK:
             return self.settings["lower_risk"]["reduction_share"], "the reduction in downside swings"
-        return self.settings["evidence"]["edge_share"], ("the growth over the fixed mix" if self.claim == STEADY else
-                                                         "the growth beyond the fixed mix during the declines")
+        return self.settings[self.claim]["carried_share"], ("the growth over the fixed mix" if self.claim == STEADY else
+                                                            "the growth beyond the fixed mix during the declines")
 
     def figures(self, comparison: Comparison, run: Simulation, mix: Simulation, inputs: Inputs, block: int) -> dict:
         """Every claim's figures for one account, as plain data. Those of steady growth are None when the plain mix

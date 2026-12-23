@@ -163,7 +163,7 @@ class Steady:
         if n < 2 * YEAR or length < 2 * YEAR:
             return 0.0
         gain = float((m.strategy - m.mix).mean())
-        kept = m.strategy - max(gain, 0.0) * (1 - self.settings["evidence"]["edge_share"])
+        kept = m.strategy - max(gain, 0.0) * (1 - self.settings["steady_growth"]["carried_share"])
         cut = Months(kept, m.mix, m.plain, m.matched, m.block)
         rows = resample_rows(np.random.default_rng(self.settings["evidence"]["seed"]), n, length, m.block, samples)
         found = cut.pick(rows).figures()

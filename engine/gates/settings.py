@@ -126,12 +126,13 @@ def _check(s: dict) -> None:
     fraction(steady["min_t"], "steady_growth.min_t", 0.0, 100.0)
     count(steady["min_block_bars"], "steady_growth.min_block_bars")
     count(steady["samples"], "steady_growth.samples", 100)
+    fraction(steady["carried_share"], "steady_growth.carried_share")
     fall = s["falling_markets"]
     fraction(fall["min_fall"], "falling_markets.min_fall", 0.01, 0.9)
     fraction(fall["rise_to_end"], "falling_markets.rise_to_end", 0.01, 100.0)
     count(fall["min_declines"], "falling_markets.min_declines", 2)
     count(fall["min_declines_in_test"], "falling_markets.min_declines_in_test", 2)
-    for name in ("min_share", "min_edge_share"):
+    for name in ("min_share", "min_edge_share", "carried_share"):
         fraction(fall[name], f"falling_markets.{name}")
     fraction(fall["max_given_back"], "falling_markets.max_given_back", 0.0, 100.0)
     fraction(fall["min_t"], "falling_markets.min_t", 0.0, 100.0)

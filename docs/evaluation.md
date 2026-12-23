@@ -621,7 +621,7 @@ What each gate does:
 - **Stress.** The claim *stands* when the steadiness is above both mixes'. `nearby_parameters` also asks that the
   median gain be at least half the base's.
 - **Screen.** All four checks on the development run.
-- **Evidence.** The growth over the fixed mix is cut to `evidence.edge_share` (half). The share of resampled tests that
+- **Evidence.** The growth over the fixed mix is cut to `steady_growth.carried_share` (half). The share of resampled tests that
   pass all four checks must reach `evidence.threshold`.
 - **Holdout.** All four checks on the test's bars, and `costs`: the claim still stands at twice the costs.
 
@@ -671,7 +671,7 @@ What each gate does:
   `enough_declines`, failure category `too_few_declines`). No test is used.
 - **Stress.** The claim *stands* when growth in the declines is above cash and above the mix, and `given_back` holds.
 - **Screen.** All six checks on the development run.
-- **Evidence.** The growth beyond the mix is cut to `evidence.edge_share` (half). Tests are made by drawing whole
+- **Evidence.** The growth beyond the mix is cut to `falling_markets.carried_share` (half). Tests are made by drawing whole
   declines, each with the stretch before it. Declines are then found again in each, so a test with too few does not pass.
 - **Holdout.** All six checks, and `costs`: the claim still stands at twice the costs. With too few declines in the test the
   verdict is *insufficient evidence*, but **the test is used**: nothing after the cap is read before the release, not

@@ -2,7 +2,7 @@
 strategies pass them on made-up markets, with nothing behind them and with real skill. The figures in
 docs/evaluation.md come from here. From the repository root,
 
-    uv run python -m tests.study_strategy_jobs noskill|skill|choice|carry|settings [--markets N] [--seed S]
+    uv run python -m tests.study_strategy_jobs noskill|skill|choice|carry|carried|settings [--markets N] [--seed S]
         [--years Y] [--test-years T] [--only TEXT]
     uv run python -m tests.study_strategy_jobs full [--markets N] [--workers W]
 
@@ -386,6 +386,65 @@ def carry(args) -> None:
               flush=True)
 
 
+def partly(rng, shape, args) -> tuple[np.ndarray, np.ndarray]:
+    """Always holds some of the inverse, and most of the account in it on a strong warning: much of what it earns in a
+    decline is what it always holds."""
+    r, bear = world(rng, shape)
+    w = nothing(shape)
+    w[INVERSE] = np.where(warned(rng, bear, *WARNINGS["strong"]), 0.9, 0.3)
+    return w, r
+
+
+def carried(args) -> None:
+    """The evidence check at each value of `carried_share`: of the accounts that pass development, the share it lets on to the
+    test. For falling markets also without the rule `own_choice`, which a small value could fail by arithmetic."""
+    parts, claimed = (0.25, 0.35, 0.5), {**{c: {} for c in (STEADY, FALLING)}}
+    print(f"{args.markets} markets; at a carried_share of {', '.join(map(str, parts))}")
+    extra = [("falls: some of the inverse always, more on a warning", *partly(np.random.default_rng([args.seed, 12]), (
+        args.markets, WARM + (args.years + args.test_years) * YEAR), args))] if args.only in "falls: some of the inverse always" else []
+
+    def show(name, claim, clear, own) -> None:
+        clear = np.array(clear, dtype=float).reshape(-1, 2, len(parts)) >= SETTINGS["evidence"]["threshold"]
+        text = " ".join(f"{x:4.0%}" for x in clear[:, 0].mean(axis=0)) if len(clear) else "-"
+        if claim == FALLING and len(clear):
+            text += " | without own_choice " + " ".join(f"{x:4.0%}" for x in clear[:, 1].mean(axis=0)) + (
+                f" | own part of the growth: tenth {np.quantile(own, 0.1):.0%}, median {np.median(own):.0%}; under 50% in {np.mean(np.array(own) < 0.5):.0%}")
+        print(f"{name:52s} {claim:16s} {len(clear):4d} measured: {text}", flush=True)
+
+    def every():
+        yield from cases(args)
+        yield from extra
+
+    for name, w, r in every():
+        first = periods(args)[0]
+        for claim in ((STEADY,) if name.startswith("steady:") else (FALLING,) if name.startswith("falls:") else (STEADY, FALLING)):
+            passed = np.flatnonzero(verdicts(w, r, first, False, (claim,))[0][claim])[:60]
+            s, b, plain = mixes(w, r, first)
+            clear, own, cash = [], [], np.full(s.shape[1], CASH)
+            for k in passed:
+                rows = []
+                for least in (SETTINGS["falling_markets"]["min_edge_share"], 0.0):
+                    for part in parts:
+                        used = resolve_settings({STEADY: {"samples": 300, "carried_share": part}, FALLING: {
+                            "carried_share": part, "min_edge_share": least}})
+                        found = (steady.compare(s[k], b[k], plain[k], cash, 10, used) if claim == STEADY else
+                                 declines.compare(s[k], b[k], cash, r[STOCKS][k, first][1:], 10, used))
+                        rows.append(rows[len(rows) - 3] if claim == STEADY and least == 0.0 else found._share_passing(
+                            (args.test_years * YEAR) // (steady.MONTH if claim == STEADY else 1), BARS[1], 200))
+                clear.append(rows)
+                own.append(found.numbers["beyond_mix"] / found.numbers["above_cash"] if claim == FALLING else 1.0)
+            if name in NO_SKILL:
+                kind = "hidden crash" if name.startswith("hidden") else "best of 20 random" if name.startswith("best") else "all others with no skill"
+                every_clear, every_own = claimed[claim].setdefault(kind, ([], []))
+                every_clear += clear
+                every_own += own
+            else:
+                show(name, claim, clear, own)
+    for claim, kinds in claimed.items():
+        for kind, (clear, own) in kinds.items():
+            show(kind, claim, clear, own)
+
+
 # ---------- the evaluator itself ----------
 
 KINDS = {"shelter": FALLING, "shelter moved": FALLING, "bonds always": FALLING, "leans": STEADY, "leans moved": STEADY, "mix always": STEADY}
@@ -455,7 +514,7 @@ def full(args) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("study", choices=("noskill", "skill", "choice", "carry", "settings", "full"))
+    parser.add_argument("study", choices=("noskill", "skill", "choice", "carry", "carried", "settings", "full"))
     parser.add_argument("--markets", type=int)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--years", type=int, default=10)
@@ -465,4 +524,4 @@ if __name__ == "__main__":
     options = parser.parse_args()
     options.markets = options.markets or {"full": 30}.get(options.study, 1000)
     np.seterr(invalid="ignore")
-    {"noskill": table, "skill": table, "choice": choice, "carry": carry, "settings": settings, "full": full}[options.study](options)
+    {"noskill": table, "skill": table, "choice": choice, "carry": carry, "carried": carried, "settings": settings, "full": full}[options.study](options)
