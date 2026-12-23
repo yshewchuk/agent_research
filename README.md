@@ -70,7 +70,12 @@ uv run research install-hook             # optional: run the repository check be
 Run `uv run research ingest intraday` for all funds in the universe, then repeat
 `uv run research build-curated` and `uv run research check-data`. Use `--to YYYY-MM-DD`
 on the download to stop earlier than yesterday in New York. It resumes by fund and
-date range. Five-minute bars always come from Massive, even with Yahoo daily data.
+date range. Coverage at the recent end follows the bars received, not the dates
+requested: missing trailing days, an empty tail or a last session that stopped before
+the regular close are asked for again on the next run, each new answer getting its own
+raw file while the curated build deduplicates overlaps. An empty or short range settles
+once a later bar arrives or its requested end is more than 7 calendar days behind `--to`.
+Five-minute bars always come from Massive, even with Yahoo daily data.
 Keep running `ingest funds` for daily bars, splits and dividends.
 
 In `config/data.yaml`, `intraday.history_start` defaults to `"2017-01-01"` and
