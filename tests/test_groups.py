@@ -119,6 +119,9 @@ def test_the_range_resamples_days_so_copies_of_the_funds_are_no_more_evidence():
     assert high - low == pytest.approx(2 * 1.645 * day.std() / 20, rel=0.15)              # the mean of 400 days
     slow = date_range(day, 20)
     assert slow is not None and date_range(day[:79], 20) is None                          # needs two blocks of 40
+    # nearly every day at the limit: most resamples miss the one other day, and the range stays a range
+    low, high = date_range(np.append(np.ones(199), -1.0), 20)
+    assert -1 <= low <= high <= 1
 
 
 # ---------- made-up markets ----------
@@ -177,6 +180,11 @@ def test_groups_are_compared_when_they_share_half_of_the_smaller_one():
     assert abs(each["0-6"]["rank_correlation"]) < 0.1
     assert most_similar(list(each.values()))["signal_id"] in ("0-7", "3-9", "0-12")
     assert most_similar([]) is None and most_similar([each["4-12"]]) is None
+    # the reply counts only those that could be compared
+    y = rng.normal(size=(300, 6))
+    m = measure_group(wide[:, :6], y, {"trailing_return": y[::-1]}, list(range(300)), False, spec,
+                      [other(0, 7), other(4, 12)])
+    assert m["registered"]["compared"] == 1 and len(m["registered"]["rank_correlations"]) == 2
 
 
 # ---------- the tools, through the server, with no model ----------

@@ -138,7 +138,7 @@ def date_range(daily: np.ndarray, horizon: int, seed: int = BOOTSTRAP_SEED,
     mean = float(daily.mean())
     spread = widening(n, int(horizon), block) * ((total[ends] - total[starts]).sum(axis=1) / n - mean)
     low, high = np.quantile(spread, [0.05, 0.95])
-    return [max(-1.0, mean + float(low)), min(1.0, mean + float(high))]
+    return [min(1.0, max(-1.0, mean + float(end))) for end in (low, high)]
 
 
 # ---------- what is left once other rankings are removed ----------
@@ -316,7 +316,7 @@ def measure_group(values: np.ndarray, outcomes: np.ndarray, baselines: dict[str,
         "without_largest_contributor": without,
         "baseline": base,
         "stability": stability,
-        "registered": {"compared": len(registered), "most_similar": most_similar(each),
+        "registered": {"compared": sum(e["rank_correlation"] is not None for e in each), "most_similar": most_similar(each),
                        "rank_correlations": each[:MAX_SIMILAR_LISTED],
                        "same_outcome_signals": [r["signal_id"] for r in same_outcome],
                        "partial_rank_correlation": None if beyond is None else _mean(beyond)},
