@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from .. import confirmation
+from ..gates.claims import claim_of
 from ..ledger import TooManyRequests, now_utc
 from ..payoff import displayed
 from ..runs import RunContext
@@ -128,7 +129,9 @@ def _compact(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
     elif kind == "nothing_found":
         item.update(title=rec.get("summary"), status="nothing_found")
     elif kind == "strategy":
-        item.update(title=rec.get("title"), signals=rec.get("signals") if seen else None, status=rec.get("status"),
+        item.update(title=rec.get("title"), claim=claim_of(rec) if seen else None,
+                    signals=rec.get("signals") if seen else None,
+                    status=rec.get("status"),
                     headline=_strategy_headline(rec) if seen else None)
         if seen:
             item["evaluations"] = _verdicts(ctx, ident)

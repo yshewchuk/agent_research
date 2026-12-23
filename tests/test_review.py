@@ -157,6 +157,9 @@ def test_queue_scope_earlier_verdict_and_submission_fields(inst):
     assert item["signals"] == [dict(signal_id="sig-0001", code=SIGNAL, predicts="Activity tomorrow",
                                     reason="Demand persists")]
     assert item["trials_behind"]["total"] == 1
+    assert rows[0]["claim"] == item["claim"] == "return"                 # a submission from before claims existed
+    calmer = submit(ledger, code=CODE + "# calmer\n", claim="lower_risk")
+    assert call_tool(inst, start(inst), "read_submission", {"strategy_id": calmer})["result"]["claim"] == "lower_risk"
     assert not {"development", "report", "measurements", "holdout"} & set(item)
     assert "hidden_backtest" not in json.dumps(item)
     # Developer free text, signal card text, and unknown input keys pass through the reply filter.

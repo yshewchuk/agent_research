@@ -26,6 +26,8 @@ The account is long only, in whole shares, without borrowing. Observe the funds 
 
 Run `check_constraints` for rule breaches, then `run_research_backtest`. Count observations in sessions. Compare net returns with a cost-free mix that holds your average weight in each fund at each time of day, including when you stayed out. Buy and hold is shown too. The outlook gives the edge over the matching mix and its block-based t-statistic. The evaluator has yet to set thresholds for this track. No verdict is available.
 
+A strategy that earns more than its mix has real value here. So does one that loses clearly less for about the same return, and sizing by a forecast of risk is a proper use of a signal. Settle which of the two yours is for before you see its results, not from the number that came out better, and say so in the rationale. The outlook on this track measures only the first so far.
+
 An optional small grid selects parameters by training Sharpe before each walk-forward test. Each test starts from cash. Look for agreement across periods and nearby parameters. The signal itself has already been selected on this history. Check immediate and later fills, doubled costs and the result without the five best sessions. Look at how often and when a person would need to act.
 
 Exploring, charting and checking each count one trial. A backtest counts one or the number of distinct grid points. Stress and nearby values cost no extra trials. A failure after code runs still counts. Replies give your remaining budget. Keep room to test the exact code you can defend.

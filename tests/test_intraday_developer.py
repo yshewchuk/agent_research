@@ -1,4 +1,5 @@
 """Session accounting, admission and developer tools, using only made-up markets."""
+import json
 from datetime import date
 
 import numpy as np
@@ -191,6 +192,9 @@ def test_agent_texts_and_defaults(research_instance):
     assert "DECISIONS" not in str(tool_definitions("developer"))
     assert names["decline"].input_schema["properties"]["signal_ids"]["minItems"] == 0
     daily = {t.name: t for t in tool_definitions("developer")}
+    for name in ("run_research_backtest", "submit_strategy"):
+        assert daily[name].input_schema["properties"]["claim"]["enum"] == ["return", "lower_risk"]
+        assert "claim" not in names[name].input_schema["properties"]
     assert daily["decline"].input_schema["properties"]["signal_ids"]["minItems"] == 1
     inst = research_instance
     section = inst.data_settings["intraday"]
@@ -245,6 +249,10 @@ def test_scripted_developer_submits_and_traces(developer, capsys):
     assert table["table"]["rows"] == [[universe["bars"]["sessions"]]]
     chart = call(session, "chart", code='def chart(data):\n    return {"signal": data.signal("sig-0001")}')
     assert chart["picture"] == "attached"
+    for name in ("run_research_backtest", "submit_strategy"):       # one claim so far on five-minute bars
+        refused = getattr(tools, name)(inst, rid, {"code": CODE, "claim": "lower_risk", "title": "Pulse",
+                                                   "description": "Test", "rationale": "Test"})
+        assert refused["status"] == "rejected" and refused["trials"] == 0 and "claim" in json.dumps(refused)
     checked = call(session, "check_constraints", code=CODE)
     assert checked["permitted"] and checked["measured_from"]["bar"] == 70
     grid = {"size": [.5, 1, 1]}

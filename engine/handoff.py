@@ -7,6 +7,7 @@ import shlex
 from . import confirmation, intraday
 from .config import ConfigError, Instance
 from .evaluation import EVALUATION_FILE, _config as _evaluation_config
+from .gates.claims import DESCRIBED, LOWER_RISK, claim_of, figure_lines
 from .ledger import LedgerError, _check_id, _run_of_trial, read_ledger
 from .owner import MISSING, Page, display, quote_lines
 from .runs import research_settings
@@ -47,6 +48,10 @@ def _expected_result(outlook):
 def _edge_vs_bar(outlook) -> str:
     if not isinstance(outlook, dict):
         return f"edge t {MISSING}"
+    if claim_of(outlook) == LOWER_RISK and isinstance(outlook.get("figures"), dict):
+        change, gate4 = outlook["figures"]["difference"], outlook.get("screen") or {}
+        return (f"downside swings {display(change.get('downside_swings'))} against the fixed mix, "
+                f"t {display(change.get('downside_t'))} vs screen {display(gate4.get('level'))}")
     # the screen's level; a spec frozen before the screen holds the trial adjustment's bar
     gate4 = outlook.get("screen") if "screen" in outlook else outlook.get("trial_adjustment")
     ta = gate4 if isinstance(gate4, dict) else {}
@@ -437,6 +442,7 @@ def _developer(page, ledger, rid, specs, declines):
         page.section(sid, f"strategies/{sid}/spec.json", 3)
         for key in ("title", "description", "rationale", "signals"):
             page.field(key.capitalize(), spec.get(key))
+        page.field("Claim", DESCRIBED.get(claim_of(spec), claim_of(spec)))
         page.line("\nParameters")
         page.data(spec.get("params"))
         _code(page, ledger, f"strategies/{sid}")
@@ -492,6 +498,11 @@ def _evaluator(page, run, results):
         page.section(eid, f"evaluations/{eid}.json", 4)
         page.field("Verdict", ev.get("verdict"))
         page.field("Failure category", ev.get("failure_category"))
+        if ev.get("claim"):
+            page.field("Claim", DESCRIBED.get(ev["claim"], ev["claim"]))
+        for period, found in (ev.get("figures") or {}).items():
+            page.line(f"\nBeside the fixed mix, {period}\n")
+            page.block("\n".join(line.strip() for line in figure_lines(found)))
         if "measured_from" in ev:
             missing = "price" if "funds_have_prices" in (ev.get("failure") or {}).get("checks", []) else "value"
             page.field("Measured from", _measured_from(ev["measured_from"]) or "no bar: "

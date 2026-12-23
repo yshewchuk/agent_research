@@ -225,7 +225,8 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
         view["interface"].pop("explore_and_chart")
         view["interface"].pop("study")
         view["gates"] = ("The six gates run in order with fixed thresholds. They check account fit, audit, "
-                         "stress, screen, evidence and finally the one-time holdout. "
+                         "stress, screen, evidence and finally the one-time holdout, and judge the claim the "
+                         "strategy makes and no other. "
                          "Only the owner's settings can permit a holdout release.")
         view["counting"] = "Every evaluator call is logged and counts zero trials."
         return Reply(result=view)
