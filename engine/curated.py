@@ -296,7 +296,7 @@ def build_curated(storage: Storage, full: bool = False, root: str = CURATED_ROOT
     or "yahoo" (`funds_source` in config/data.yaml). Whole-market days and five-minute bars always come from Massive.
 
     events: also build the calendar and scheduled-event series (`series.events` in
-    config/data.yaml). The downloaded series (Cboe, ORATS) are built whenever the raw zone holds
+    config/data.yaml). The downloaded series (Cboe, ORATS, the Treasury) are built whenever the raw zone holds
     them."""
     index = load_index(storage, root)
     if index.get("build_version") != BUILD_VERSION and index["files"]:
@@ -388,10 +388,11 @@ def build_series(storage: Storage, index: dict, root: str, full: bool, events: b
     """Build `series_daily` and the catalogue from every source the raw zone holds, and the event
     series when `events` is on (they span the store's daily bars). Returns the number of files
     written, or None when nothing changed. A store with no series has no such dataset at all."""
-    from .ingest import cboe, events as event_series, orats, orats_check
+    from .ingest import cboe, events as event_series, orats, orats_check, treasury
 
     span = _bars_span(index) if events else None
     inputs = [f"cboe:{x}" for x in cboe.inputs(storage)] + [f"orats:{x}" for x in orats.inputs(storage)]
+    inputs += [f"treasury:{x}" for x in treasury.inputs(storage)]
     if orats.inputs(storage):                     # its readings are checked against the funds' prices
         prices = sorted({f"{e['dataset']}:{e['inputs_sha256']}" for e in index["files"] if e["dataset"] in PRICES})
         inputs.append(f"orats_check:{orats_check.VERSION}:{','.join(prices)}")
@@ -411,7 +412,8 @@ def build_series(storage: Storage, index: dict, root: str, full: bool, events: b
     if not full and set(current("series_daily").values()) == {fp} and "series" in index:
         return None
     frames, catalogue = [], {}
-    for frame, entries, _ in (cboe.curated(storage), orats.curated(storage, adjusted_closes(storage, index, root))):
+    for frame, entries, _ in (cboe.curated(storage), orats.curated(storage, adjusted_closes(storage, index, root)),
+                              treasury.curated(storage)):
         if frame is not None and len(frame):
             frames.append(frame)
         catalogue.update(entries)

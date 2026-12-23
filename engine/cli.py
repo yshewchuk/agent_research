@@ -22,7 +22,7 @@ from .calibration import build_calibration_store
 from .config import ENV_VAR, ConfigError, Instance, resolve_instance
 from .curated import FUNDS_SOURCES, build_curated, load_index, read_dataset
 from .evaluation import EvaluationError, calibrate_evaluator, calibration_text, evaluate_strategy
-from .ingest import cboe, orats
+from .ingest import cboe, orats, treasury
 from .ingest.funds import ingest_funds
 from .ingest.intraday import ingest_intraday
 from .ingest.market_days import ingest_market_days
@@ -76,6 +76,10 @@ def make_yahoo_client(inst: Instance) -> YahooClient:
 
 def make_cboe_client(inst: Instance) -> cboe.CboeClient:
     return cboe.CboeClient(base_url=series_settings(inst)["cboe"].get("base_url") or cboe.BASE_URL)
+
+
+def make_treasury_client(inst: Instance) -> treasury.TreasuryClient:
+    return treasury.TreasuryClient(base_url=series_settings(inst)["treasury"].get("base_url") or treasury.BASE_URL)
 
 
 def make_orats_client(inst: Instance) -> orats.OratsClient:
@@ -152,6 +156,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="one index (repeatable; default: series.cboe.indices in config/data.yaml, or all the engine knows)")
     c.add_argument("--refresh", action="store_true", help="download again even if already checked today")
     c.set_defaults(func=cmd_ingest_cboe)
+    t = isub.add_parser("treasury", help="daily US Treasury rates, nominal and real, a file a year (series: read, never held)")
+    _add_instance(t)
+    t.add_argument("--refresh", action="store_true", help="download every year again, not only those that can have changed")
+    t.set_defaults(func=cmd_ingest_treasury)
     o = isub.add_parser("orats", help="per-fund implied volatility from ORATS: one request for each fund's history")
     _add_instance(o)
     o.add_argument("--ticker", action="append", metavar="T", help="one fund (repeatable; default: the universe)")
@@ -453,6 +461,14 @@ def cmd_ingest_cboe(args) -> int:
     return 0
 
 
+def cmd_ingest_treasury(args) -> int:
+    inst = resolve_instance(args.instance)
+    s = treasury.ingest_treasury(make_treasury_client(inst), open_storage(inst), Cache(inst), refresh=args.refresh)
+    print(f"Treasury rates: {s['downloaded_files']} raw files downloaded, {s['unchanged']} unchanged, "
+          f"{s['up_to_date']} up to date.")
+    return 0
+
+
 def cmd_ingest_orats(args) -> int:
     inst = resolve_instance(args.instance)
     client = make_orats_client(inst)
@@ -689,7 +705,7 @@ def main(argv: list[str] | None = None) -> int:
         return int(args.func(args) or 0)
     except (ConfigError, InitError, RepoCheckError, StorageError, MassiveError, CacheLimitExceeded, RunnerError,
             RunError, LedgerError, ToolError, SetupError, AgentError, EvaluationError, YahooError, UpgradeError,
-            cboe.CboeError, orats.OratsError, SeriesError, ValueError) as e:
+            cboe.CboeError, orats.OratsError, treasury.TreasuryError, SeriesError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
 
