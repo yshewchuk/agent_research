@@ -163,6 +163,8 @@ def _result(page: Page, record: Record, start: float):
     _table(page, ["", "All sessions", "Recorded in time"], rows)
     page.line("A session counts as recorded in time when its trades were written down before they could be filled. "
               "Only that column is evidence.")
+    if any(d["adjustment"] for d in days):
+        page.line("The largest fall is of the equity as recorded, so it can hold a wrong price that was corrected later.")
     return both
 
 

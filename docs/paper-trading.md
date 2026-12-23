@@ -54,7 +54,7 @@ A file is created whole, once, and never written again. A second update at the s
 A session is recorded only when its data looks complete:
 
 - a session missing for every fund stops the record before it;
-- when a fund the strategy uses has no bar on the newest day, that day waits until the bar arrives or the next session's data does. Then it is recorded without the bar, as the simulator handles it.
+- when a fund the strategy reads or may hold, the benchmark fund or the fund behind the interest on cash has no bar on the newest day, or a daily series its signals read has no value yet, that day waits until it arrives or the next session's data does. Then it is recorded without it, as the simulator handles it. A day that waited past the next open is not recorded in time, so download everything before you update.
 
 A strategy that fails keeps the days before the failure. The failure is noted and shown, the other strategies go on, and the next update tries again.
 
@@ -68,7 +68,7 @@ Vendors correct prices, and a split or dividend can arrive late. Each update com
 
 Splits and dividends that arrive on time change no recorded value, because the engine's adjusted prices are anchored at each fund's first bar.
 
-The page's returns include the corrections, and it states their size.
+The page's returns include the corrections, and it states their size. The largest fall is measured on the equity as recorded, so after a late split it can show a fall that never happened; the page says when that is possible.
 
 ## What counts as evidence
 

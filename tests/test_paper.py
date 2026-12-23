@@ -8,6 +8,7 @@ import signal
 from datetime import date, datetime, timedelta, timezone
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from engine import cli, paper, paper_page
@@ -76,10 +77,9 @@ def test_day_by_day_equals_all_at_once(tmp_path, monkeypatch):
         record = daily.record(sid)
         assert [d["day"] for d in record.days] == [d.isoformat() for d in sessions]
         assert all(d["adjustment"] == 0 for d in record.days)
-        # the two that use BBB waited an evening for the bar that never came, and nothing else was noted
-        waited = [] if sid == names[1] else [str(sessions[20])]
-        assert [d["day"] for d in record.days if not d["in_time"]] == waited
-        assert [n["kind"] for n in record.notes] == ["problem"] * len(waited)
+        # each waited an evening for the bar of BBB that never came, and nothing else was noted
+        assert [d["day"] for d in record.days if not d["in_time"]] == [str(sessions[20])]
+        assert [n["kind"] for n in record.notes] == ["problem"]
         assert [d["in_time"] for d in once.record(sid).days] == [False] * 59 + [True]
     assert len({len(d["fills"]) for d in daily.record(names[0]).days}) > 1      # it really trades
 
@@ -431,6 +431,7 @@ def test_a_split_the_vendor_reports_late(world):
     text = world.page()
     assert "$74,999.00 as recorded, $99,999.00 corrected (+25,000.00)" in text
     assert "| Strategy, return | -0.00% | -0.00% |" in text
+    assert "| Strategy, largest fall | 25.00% | 25.00% |" in text and "largest fall is of the equity as recorded" in text
 
 
 def test_a_holiday_and_an_early_close(world):
@@ -453,7 +454,7 @@ def test_a_holiday_and_an_early_close(world):
 
 def test_a_fund_with_a_missing_bar(world):
     """The newest session waits for the fund's bar; once a later session is there, it is recorded without."""
-    waits, other = world.strategy(HOLD), world.strategy(HOLD.replace("AAA", "BBB"))
+    waits, other = world.strategy(HOLD), world.strategy(HOLD.replace("AAA", "BBB"), allowed=["BBB"])
     d = days_from(4)
     frame = revised(flat_bars(d[-1]), "AAA", d[1])
     world.evening(d[0], frame)
@@ -471,6 +472,32 @@ def test_a_fund_with_a_missing_bar(world):
     world.evening(d[3], flat_bars(d[-1]))
     assert {c["what"] for c in world.record(waits).notes[-1]["changes"]} >= {"AAA open", "AAA close"}
     assert world.record(waits).days[:3] == days
+
+
+def test_a_series_whose_newest_value_is_not_there_yet(world):
+    """A daily series that is a day behind: the session waits, and nothing looks revised afterwards. One
+    with a value now and then is not waited for."""
+    daily, rare = (f'def signal(data):\n    return data.ref("{name}").ffill() - 20\n' for name in ("MOOD", "RARE"))
+    world.signal(daily)
+    world.signal(rare)
+    waits = world.strategy(SWITCH)
+    goes = world.strategy(SWITCH.replace("sig-0001", "sig-0002"))
+    d = days_from(3)
+    all_days = sessions_between(FIRST, d[-1])
+    values = pd.DataFrame([{"ticker": name, "date": day, "known_date": day, "value": 20.0 + i % 7}
+                           for name, step in (("MOOD", 1), ("RARE", 6)) for i, day in enumerate(all_days) if i % step == 0])
+
+    def until(last):
+        return values[values["date"] <= last]
+
+    world.evening(d[0], series=until(d[0]))
+    outcomes = {o.strategy_id: o for o in world.evening(d[1], series=until(d[0]))}
+    assert f"no value for MOOD on {d[1]} yet" in outcomes[waits].text and not outcomes[waits].failed
+    assert len(world.record(waits).days) == 1 and len(world.record(goes).days) == 2
+    assert world.evening(d[1], series=until(d[1]))[0].text == f"1 session added, through {d[1]}"
+    world.evening(d[2], series=until(d[2]))
+    assert [n["kind"] for n in world.record(waits).notes] == ["problem"] and not world.record(goes).notes
+    assert world.record(waits).days[1]["signals"]["sig-0001"] == (len(all_days) - 2) % 7
 
 
 def test_a_missing_day_stops_the_record_before_it(world):

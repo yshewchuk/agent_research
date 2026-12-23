@@ -127,12 +127,14 @@ class World:
         if not there:
             self.store(HOLDOUT)
 
-    def store(self, last: date, frame=None, splits=(), dividends=()):
+    def store(self, last: date, frame=None, splits=(), dividends=(), series=None):
         frame = bars(last) if frame is None else frame
         frame = frame[frame["date"] <= last]
         write_store(self.inst, "curated", frame, splits_frame([s for s in splits if s[1] <= last]),
-                    dividends_frame([d for d in dividends if d[1] <= last]), cap=SEEN)
-        set_config(self.inst, "universe", tradeable=list(FUNDS), non_traded=[], benchmark_fund="CCC", inverse_of={})
+                    dividends_frame([d for d in dividends if d[1] <= last]), cap=SEEN,
+                    series=series)
+        set_config(self.inst, "universe", tradeable=list(FUNDS), non_traded=[], benchmark_fund="CCC", inverse_of={},
+                   series=[] if series is None else sorted(set(series["ticker"])))
         set_config(self.inst, "costs", cash_rate_source=None, cash_rate_flat_annual=0.0, spread_bps=0.0,
                    slippage_bps=0.0, commission_per_order=1.0)
 

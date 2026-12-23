@@ -20,7 +20,6 @@ the corrected account, and the step is its `adjustment`.
 """
 from __future__ import annotations
 
-import ast
 import contextlib
 import fcntl
 import hashlib
@@ -44,7 +43,7 @@ from .gates.edge import fair_benchmark
 from .groups import table
 from .ledger import Ledger, _dump
 from .outcomes import group_of
-from .runner import Runner, runner_for
+from .runner import Runner, runner_for, series_named
 from .sandbox.market import FIELDS
 from .series import catalogue
 from .sessions import EXCHANGE_TZ, last_completed, next_session, opens, sessions_between
@@ -64,6 +63,7 @@ FAIR_MIX = "fair_mix"
 # Two readings of one value are the same within a millionth: less than a cent on any fund, and more
 # than the rounding left when Yahoo's prices are put back as traded after a later split.
 TOLERANCE = 1e-6
+DAILY = 5                       # a series with a value on each of so many sessions running has one every session
 FIVE_MINUTE = "it trades on five-minute bars, and paper trading covers daily bars only so far"
 MADE_UP = "it was developed on made-up day numbers, which have no next session to wait for"
 
@@ -374,18 +374,12 @@ def _day(key: int) -> date:
     return date(1970, 1, 1) + timedelta(days=int(key))
 
 
-def _named(texts, symbols) -> set[str]:
-    """The funds whose names the code writes out."""
-    return {n.value for text in texts for n in ast.walk(ast.parse(text))
-            if isinstance(n, ast.Constant) and isinstance(n.value, str)} & set(symbols)
-
-
-def _recordable(market, start: date, first: int, uses: set[str]) -> tuple[int, str | None, bool]:
+def _recordable(market, start: date, first: int, uses: set[str], series: list[str]) -> tuple[int, str | None, bool]:
     """(how many of the days from bar `first`, the session of `start`, can be recorded, what stops the
     next one, whether that is a fault). A record is never changed, so a day is written only on data
-    that looks complete: every earlier session is there, and on the newest day so is each fund the
-    strategy uses that had a bar the day before. Once a later session is in the store, a fund
-    without a bar is taken as such."""
+    that looks complete: every earlier session is there, and on the newest day so is each fund it
+    uses that had a bar the day before, and each series its signals read that had a value on every
+    day of the week before. Once a later session is in the store, what is missing is taken as such."""
     days = [_day(k) for k in market.keys[first:]]
     for i, (have, due) in enumerate(zip_longest(days, sessions_between(start, days[-1]))):
         if have == due:
@@ -397,9 +391,12 @@ def _recordable(market, start: date, first: int, uses: set[str]) -> tuple[int, s
     last = len(market) - 1
     absent = [f for f in sorted(uses) if last and math.isfinite(market.column(f, "raw_close")[last - 1])
               and not math.isfinite(market.column(f, "raw_close")[last])]
-    if absent:
-        return len(days) - 1, (f"no bar for {', '.join(absent)} on {days[-1]} yet: the day is recorded once it arrives, "
-                               "or the next session's data does"), False
+    silent = [s for s in series if last >= DAILY and math.isnan(market.reference[s][last])
+              and np.isfinite(market.reference[s][last - DAILY:last]).all()]
+    if absent or silent:
+        what = [f"no {kind} for {', '.join(names)}" for kind, names in (("bar", absent), ("value", silent)) if names]
+        return len(days) - 1, (f"{' and '.join(what)} on {days[-1]} yet: the day is recorded once it arrives, or the next "
+                               "session's data does"), False
     return len(days), None, False
 
 
@@ -447,10 +444,13 @@ class _Update:
         codes = signal_codes(self.ledger, spec)
         code = self.ledger.read_strategy_code(sid)
         groups = {s: group for s in codes if (group := group_of(self.ledger.read_signal(s).get("outcome")))}
-        uses = _named([code, *codes.values()], market.symbols).union({local["benchmark_fund"]}, *groups.values())
-        if record.days:
-            uses.update(record.days[-1]["shares"], record.days[-1]["orders"])
-        count, why, fault = _recordable(market, start, first, uses)
+        texts = [code, *codes.values()]          # what they read is written out in them, by name
+        allowed = (evaluation.get("funds") or {}).get("allowed")
+        # every fund whose price, rate or signal value a record keeps
+        uses = {local["benchmark_fund"], account["simulator"]["cash_rate_source"], *may_hold(inputs.tradeable, allowed)}
+        uses = uses.union(*groups.values(), *(series_named(t, market.symbols) for t in texts)) & set(market.symbols)
+        reads = sorted({name for t in texts for name in series_named(t, data.data.series_names)})
+        count, why, fault = _recordable(data.market, start, first, uses, reads)
         count = max(count, known)
         tag = f"paper-{sid}-{secrets.token_hex(4)}"
         try:
@@ -461,10 +461,9 @@ class _Update:
                 self.save(sid, None, [], troubles)
                 return Outcome(sid, why or f"nothing to add, recorded through {record.days[-1]['day']}", fault)
             holdout = next(g for g in evaluation["report"]["gates"] if g["name"] == "holdout")
-            paper = _Paper(self.runner, tag, spec, code, (evaluation.get("funds") or {}).get("allowed"), inputs, local,
-                           signals, first, first + count, {
-                               "weights": holdout["checks"][0]["numbers"]["fair_benchmark_weights"],
-                               "every": evaluation["thresholds"]["edge"]["fixed_mix_every_bars"]})
+            paper = _Paper(self.runner, tag, spec, code, allowed, inputs, local, signals, first, first + count, {
+                "weights": holdout["checks"][0]["numbers"]["fair_benchmark_weights"],
+                "every": evaluation["thresholds"]["edge"]["fixed_mix_every_bars"]})
             main, error = paper.strategy(record.days)
             if error is not None:
                 fault = True
