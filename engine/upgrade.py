@@ -45,6 +45,7 @@ from .agents.settings import load_agents_config, load_budget
 from .config import ConfigError, Instance
 from .curated import FUNDS_SOURCES
 from .evaluation import evaluation_config
+from .gates.settings import NAME_MAPS as EVALUATION_NAME_MAPS
 from .gates.settings import RETIRED as EVALUATION_RETIRED
 from .instance import KINDS, TEMPLATES
 from .runner import RunnerConfig, RunnerError
@@ -71,6 +72,7 @@ RETIRED_KEYS: dict[str, tuple[str, ...]] = {
 VALUE_MAP_SETTINGS: set[tuple[str, tuple[str, ...]]] = {
     ("costs.yaml", ("spread_bps_by_fund",)),
     ("universe.yaml", ("inverse_of",)),
+    *(("evaluation.yaml", tuple(name.split("."))) for name in EVALUATION_NAME_MAPS),
 }
 
 

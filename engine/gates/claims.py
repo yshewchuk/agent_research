@@ -1,11 +1,14 @@
-"""What a strategy claims, and how the second claim is measured.
+"""What a strategy claims, and how the claim of lower risk is measured.
 
-A strategy makes one of two claims, stated when it is submitted and frozen with it:
+A strategy makes one of four claims, stated when it is submitted and frozen with it:
 
 - `return` (the default): it earns more a day than its fair benchmark, the fixed mix at its own
   average holdings. engine/gates/core.py and engine/gates/outlook.py measure it.
 - `lower_risk`: it loses clearly less than that mix on falling days, for little or no lost
   return. It is measured here.
+- `steady_growth`: it beats cash in most years, more dependably than that mix or a plain one.
+  engine/gates/steady.py measures it.
+- `falling_markets`: it earns while the market falls. engine/gates/declines.py measures it.
 
 `Comparison` holds the strategy's daily returns, the mix's and cash's, side by side.
 `numbers` works out every figure of the claim, `rules` judges them, and `lower_risk_evidence`
@@ -26,10 +29,12 @@ import numpy as np
 from engine.sim.accounting import Simulation
 from .edge import daily_returns, max_drawdowns, resample_rows, shortest_length, t_statistic, t_statistics
 
-RETURN, LOWER_RISK = "return", "lower_risk"
-CLAIMS = (RETURN, LOWER_RISK)
+RETURN, LOWER_RISK, STEADY, FALLING = "return", "lower_risk", "steady_growth", "falling_markets"
+CLAIMS = (RETURN, LOWER_RISK, STEADY, FALLING)
 DESCRIBED = {RETURN: "return (more a day than the fixed mix at its own average holdings)",
-             LOWER_RISK: "lower_risk (clearly smaller losses than that mix, for little or no lost return)"}
+             LOWER_RISK: "lower_risk (clearly smaller losses than that mix, for little or no lost return)",
+             STEADY: "steady_growth (beats cash in most 12-month stretches, more dependably than that mix or a plain one)",
+             FALLING: "falling_markets (earns while the market falls, beyond that mix, and keeps it at other times)"}
 MONTH = 21                       # bars in a "month" of the worst-months figure, on any store
 WORST_MONTHS = 0.05              # the share of months that figure averages
 Z90 = 1.6449                     # two-sided 90% range
@@ -273,4 +278,25 @@ def figure_lines(found: Mapping) -> list[str]:
         f"  average of the worst 5% of months: {percent(s['worst_months'])}, fixed mix {percent(m['worst_months'])}",
         f"  yearly return over simply holding less of the mix: {percent(d['over_holding_less'], True)}",
         f"  most invested at any close: {percent(s['most_invested'])}, fixed mix {percent(m['most_invested'])}",
+        *_steady_lines(found.get("steady")), *_decline_lines(found.get("declines")),
     ]
+
+
+def _steady_lines(n: Mapping | None) -> list[str]:
+    if not n or n["steadiness"] is None:
+        return []
+    return [f"  12-month stretches that beat cash: {n['share_beating_cash']:.0%}, fixed mix {n['mix_share_beating_cash']:.0%}, plain "
+            f"mix {n['plain_share_beating_cash']:.0%}; the worst {n['worst_stretch']:+.1%} against cash, plain mix at the same "
+            f"volatility {n['plain_worst_stretch']:+.1%}",
+            f"  yearly growth above cash over its variation: {n['steadiness']:.2f}, fixed mix {n['mix_steadiness']:.2f}, plain mix "
+            f"{n['plain_steadiness']:.2f}"]
+
+
+def _decline_lines(n: Mapping | None) -> list[str]:
+    if not n:
+        return []
+    if not n["declines"]:
+        return ["  declines of the benchmark fund: none"]
+    return [f"  declines of the benchmark fund: {n['declines']}; more than cash in {n['declines_beating_cash']:.0%} of them; growth "
+            f"above cash during them {math.expm1(n['above_cash']):+.1%} in all, beyond the fixed mix {math.expm1(n['beyond_mix']):+.1%}; "
+            f"above cash at other times {math.expm1(n['outside']):+.1%}"]
