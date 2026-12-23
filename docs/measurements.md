@@ -262,7 +262,17 @@ The first rule favoured the opposing drift over the following one by more than t
 
 A very slow signal can still be confirmed by chance in one case of eight there. Longer blocks would lower that and lose more of the real effect in the last row. Volume was not studied by itself.
 
-**Five-minute bars.** @SES@
+**Five-minute bars.** The same rule serves, with sessions as the unit. With 1,000 sessions for the finder and 500 held back, and nothing planted (`sessions`, 2,000 markets, order claims), 4.5% were confirmed by chance on average and 5.7% at most, and at most 4.2% in one direction:
+
+| Signal | 12 bars | 78 bars | to close | overnight |
+|---|---|---|---|---|
+| new every bar | 4.5 | 4.8 | 5.6 | 4.5 |
+| new every session | 4.4 | 4.0 | 4.9 | 4.8 |
+| slow over sessions (0.98) | 4.2 | 4.2 | 4.6 | 3.6 |
+| own return over a session | 4.0 | 3.9 | 4.5 | 4.7 |
+| distance from own 5-session average | 3.9 | 4.1 | 4.0 | 3.9 |
+| distance from own 20-session average | 5.7 | 5.2 | 5.2 | 4.3 |
+| distance from own 60-session average | 5.2 | 4.9 | 4.7 | 4.7 |
 
 ### Re-checking earlier signals
 
