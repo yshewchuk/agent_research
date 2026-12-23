@@ -300,23 +300,35 @@ _CHUNK = 1_000_000               # values a window function holds at once, so a 
 def _num(s, name: str = "s") -> pd.Series:
     """The input as numbers, with an infinite value treated as missing."""
     s = _series(s, name)
-    return s.where(np.isfinite(s))
+    return s.where(np.isfinite(s)) if np.isinf(s.to_numpy()).any() else s
 
 
 def _like(values, s: pd.Series) -> pd.Series:
     return pd.Series(np.asarray(values, dtype=np.float64), index=s.index, name=s.name)
 
 
+def _ratio(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(b != 0, a / b, np.nan)
+
+
 def _over(a, b):
-    """a / b, NaN where b is 0 or either is missing."""
-    return a / b.where(b != 0)
+    """a / b on the same bars, NaN where b is 0 or either is missing."""
+    if isinstance(b, pd.DataFrame):
+        return a / b.where(b != 0)
+    like = a if isinstance(a, pd.Series) else b
+    return pd.Series(_ratio(np.asarray(a, np.float64), np.asarray(b, np.float64)), index=like.index, name=like.name)
 
 
-def _spread(values, n: int, ddof: int = 0, least: int | None = None):
+def _spread(values, n: int, ddof: int = 0):
     """Rolling standard deviation, exactly 0 for a window of equal values. The running sums behind
     pandas' own leave a trace of what came before the window there, and dividing by it gives noise."""
-    window = values.rolling(n, min_periods=n if least is None else least)
-    return window.std(ddof=ddof).mask(window.max() == window.min(), 0.0)
+    x = values.to_numpy()
+    bar = np.arange(len(x)).reshape((-1,) + (1,) * (x.ndim - 1))
+    new = np.ones(x.shape, dtype=bool)
+    new[1:] = x[1:] != x[:-1]
+    began = np.maximum.accumulate(np.where(new, bar, 0), axis=0) if len(x) else bar      # of the run of equal values
+    return values.rolling(n, min_periods=n).std(ddof=ddof).mask(bar - began >= n - 1, 0.0)
 
 
 def _positive(value, what: str) -> float:
@@ -488,14 +500,21 @@ def cci(high, low, close, n):
         "down moves as a percentage of the true range) and adx (Wilder's average of 100 * |plus - minus| / (plus + minus))")
 def adx(high, low, close, n):
     high, low, close, n = _num(high, "high"), _num(low, "low"), _num(close, "close"), _length(n)
-    up, down = high.diff(), -low.diff()
-    known = up.notna() & down.notna() & close.shift(1).notna()
-    moved_up = up.where((up > down) & (up > 0), 0.0).where(known)
-    moved_down = down.where((down > up) & (down > 0), 0.0).where(known)
-    span = _wilder(true_range(high, low, close).where(known), n)
-    plus, minus = 100.0 * _over(_wilder(moved_up, n), span), 100.0 * _over(_wilder(moved_down, n), span)
-    apart = (100.0 * _over((plus - minus).abs(), plus + minus)).where(known)
-    return pd.DataFrame({"adx": _wilder(apart, n), "plus": plus, "minus": minus}).where(known)
+    h, l, c = high.to_numpy(), low.to_numpy(), close.to_numpy()
+    up, down, spans = (np.full(len(h), np.nan) for _ in range(3))
+    up[1:], down[1:] = h[1:] - h[:-1], l[:-1] - l[1:]
+    spans[1:] = np.maximum(h[1:], c[:-1]) - np.minimum(l[1:], c[:-1])       # the true range
+    known = np.isfinite(up) & np.isfinite(down) & np.isfinite(spans)
+
+    def smooth(x):
+        return _wilder(pd.Series(np.where(known, x, np.nan)), n).to_numpy()
+
+    span = smooth(spans)
+    plus = 100.0 * _ratio(smooth(np.where((up > down) & (up > 0), up, 0.0)), span)
+    minus = 100.0 * _ratio(smooth(np.where((down > up) & (down > 0), down, 0.0)), span)
+    index = smooth(100.0 * _ratio(np.abs(plus - minus), plus + minus))
+    return pd.DataFrame({k: np.where(known, v, np.nan) for k, v in (("adx", index), ("plus", plus), ("minus", minus))},
+                        index=high.index)
 
 
 @_offer("bands, channels and oscillators", "|s - s[n bars ago]| / sum of the last n absolute one-bar changes, 0 to 1")
@@ -589,10 +608,10 @@ def obv(close, volume):
         "1; a bar whose high is its low adds 0")
 def money_flow(high, low, close, volume, n):
     h, l, c, v = _num(high, "high"), _num(low, "low"), _num(close, "close"), _num(volume, "volume")
-    span = h - l
-    place = _over(2.0 * c - h - l, span).where(span != 0, 0.0).where(span.notna() & c.notna())
-    total = sma(v, n).where((highest(v, n) > 0) & (highest(span, n) > 0))
-    return _over(sma(place * v, n), total)
+    span = (h - l).to_numpy()
+    place = np.where(span == 0, 0.0, _ratio((2.0 * c - h - l).to_numpy(), span))
+    total = sma(v, n).where((highest(v, n) > 0) & (highest(_like(span, v), n) > 0))
+    return _over(sma(v * np.where(c.notna(), place, np.nan), n), total)
 
 
 @_offer("volume", "sum of price * volume over the last n bars / sum of volume")
@@ -923,11 +942,21 @@ def same_time(s, clock, n):
     at = _Sessions(clock, s.index)
     if not at.shape[0]:
         return pd.DataFrame({"usual": s, "ratio": s, "zscore": s})
-    table, least = pd.DataFrame(at.table(s)), max(2, (n + 1) // 2)
-    ready = np.arange(at.shape[0])[:, None] >= n                     # n earlier sessions must exist
-    usual = at.series(np.where(ready, table.rolling(n, min_periods=least).mean().shift(1).to_numpy(), np.nan), s)
-    spread = at.series(np.where(ready, _spread(table, n, least=least).shift(1).to_numpy(), np.nan), s)
-    return pd.DataFrame({"usual": usual, "ratio": _over(s, usual), "zscore": _over(s - usual, spread.where(spread > 0))})
+    table, sessions = at.table(s), at.shape[0]
+    count, total, away = np.zeros(at.shape), np.zeros(at.shape), np.zeros(at.shape)
+    for k in range(1, min(n, sessions - 1) + 1):                     # the session k before each
+        there = np.isfinite(table[:-k])
+        count[k:] += there
+        total[k:] += np.where(there, table[:-k], 0.0)
+    count[np.arange(sessions) < n] = 0                               # n earlier sessions must exist
+    usual = _ratio(total, np.where(count >= max(2, (n + 1) // 2), count, 0.0))
+    for k in range(1, min(n, sessions - 1) + 1):
+        away[k:] += np.where(np.isfinite(table[:-k]), (table[:-k] - usual[k:]) ** 2, 0.0)
+    # the mean of equal values may miss them by a rounding error; that is no spread
+    spread = np.sqrt(_ratio(away, count))
+    spread = np.where(spread > 1e-12 * np.abs(usual), spread, 0.0)
+    ratio, score = _ratio(table, usual), _ratio(table - usual, spread)
+    return pd.DataFrame({k: at.series(v, s) for k, v in (("usual", usual), ("ratio", ratio), ("zscore", score))})
 
 
 # the families in the order an agent reads them
