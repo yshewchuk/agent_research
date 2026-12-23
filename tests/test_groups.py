@@ -14,7 +14,8 @@ from engine.groups import (MIN_FUNDS, compared, daily_correlations, date_range, 
                            remainder, usable_days)
 from engine.instance import init_instance
 from engine.ledger import Ledger
-from engine.outcomes import GROUP_KIND, GroupSpec, group_of, outcome_menu, parse_outcome
+from engine.outcomes import GROUP_KIND, GroupSpec, group_of, outcome_menu, parse_outcome, target_of
+from engine.payoff import ADDED
 from engine.runs import start_run
 from engine.sandbox import lockdown
 from engine.storage import open_storage
@@ -45,6 +46,11 @@ def test_a_group_outcome_names_its_funds_in_any_order_and_everything_wrong_with_
     for part in ("horizon must be", "not in list_universe: ZZZ", "more than once", "5 to 30 funds; it names 3",
                  "does not take outcome field(s): symbol"):
         assert part in str(e.value)
+    # it claims the order: naming that changes nothing, and the other claim is refused
+    assert parse_outcome(dict(a.as_dict(), claim="order"), FUNDS).key() == a.key() == target_of(a.key())
+    for claim in ("payoff", "x", None, ["order"]):
+        with pytest.raises(ValueError, match="claim must be order, or left out, for forward_group_return"):
+            parse_outcome(dict(a.as_dict(), claim=claim), FUNDS)
     with pytest.raises(ValueError, match="needs outcome.symbols"):
         parse_outcome({"kind": GROUP_KIND, "horizon": 1}, FUNDS)
     with pytest.raises(ValueError, match="daily bars only"):
@@ -262,6 +268,7 @@ def test_a_scripted_finder_lists_tests_and_registers_and_never_sees_the_held_bac
     m = r["measurements"]
     assert docs["test"]["trials"] == 2 == r["trials_counted"] and r["free_form"] == {"funds": 6.0}    # one test, one number
     assert r["outcome"] == GROUP and m["rank_correlation_range_90"][0] > 0
+    assert not set(ADDED) & set(m)                                # the fuller reply is for one fund or one pair
     bars = BARS - HELD
     assert m["bars"] == bars and m["usable_bars"] == bars - 2 == r["registration"]["independent_windows"]
     assert {f["symbol"]: f["days"] for f in m["funds"]} == dict.fromkeys(STORE[:5], bars - 2) | {"F6": bars - 2 - LATE}
@@ -300,6 +307,9 @@ def test_what_the_code_must_return_and_which_groups_are_refused(inst, finder):
     inverse = send(SOUND % names(STORE[4:]), symbols=STORE[:1] + STORE[5:])
     assert inverse["rejection"]["check"] == "input" and "F9 is the inverse of F1" in inverse["rejection"]["message"]
     assert inverse["trials"] == 0
+    payoff = send(SOUND % names(STORE[:6]), claim="payoff")
+    assert payoff["rejection"]["check"] == "input" and "claims an order and nothing else" in payoff["rejection"]["message"]
+    assert payoff["trials"] == 0
     assert send(SOUND % names(STORE[5:]), symbols=STORE[4:])["status"] == "error"          # F9 without F1 is no pair
 
 
@@ -323,3 +333,10 @@ def test_duplicates_and_comparison_between_groups_and_not_with_one_fund_signals(
     seen, other = add('def signal(data):\n    return data.frame(symbols=[%s]).pct_change(20)\n' % names(STORE[:6]), GROUP)
     assert seen["same_outcome_signals"] == ["sig-0001"] and seen["partial_rank_correlation"] is not None
     assert other["status"] == "registered" and abs(other["most_similar"]["rank_correlation"]) < 0.5
+    # beside group signals, a second claim is still looked for among one-fund signals alone
+    t = tools.test_signal(inst, finder, {"code": 'def signal(data):\n    return data.series("F2", "volume")\n',
+                                         "outcome": dict(one, claim="payoff")})
+    assert t["status"] == "ok" and t["result"]["measurements"]["registered"]["compared"] == 1
+    r = tools.register_signal(inst, finder, dict(CARD, trial_id=t["trial_id"]))
+    assert r["status"] == "rejected" and r["rejection"]["check"] == "claim"
+    assert single["signal_id"] in r["rejection"]["message"]
