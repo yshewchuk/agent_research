@@ -170,7 +170,7 @@ def test_an_instance_made_before_these_settings_is_told_what_to_add(tmp_path):
 def test_each_role_is_offered_its_own_tools_and_refused_the_others(inst):
     rid = new_run(inst)
     assert ROLE_TOOLS["developer"] == ("list_universe", "search_ledger", "explore", "chart", "check_constraints",
-                                       "run_research_backtest", "submit_strategy", "decline")
+                                       "run_research_backtest", "submit_strategy", "decline", "request_tool")
     session = ToolSession(inst, rid)
     assert session.tool_names == ROLE_TOOLS["developer"] and set(session.tool_names) <= set(TOOL_SPECS)
     with pytest.raises(ToolError, match="test_signal is not a tool of the developer"):
@@ -192,7 +192,7 @@ def test_the_launcher_gate_refuses_a_developer_session_with_any_other_tool(tmp_p
         problems = check_init(dict(good, tools=good["tools"] + [extra]), "developer", tmp_path)
         assert len(problems) == 1 and f"unexpected tool(s): {extra}" in problems[0]
     problems = check_init(dict(good, tools=good["tools"][:-1]), "developer", tmp_path)
-    assert len(problems) == 1 and "missing tool(s): mcp__research__decline" in problems[0]
+    assert len(problems) == 1 and "missing tool(s): mcp__research__request_tool" in problems[0]
 
 
 # ---------- explore and chart read registered signals ----------

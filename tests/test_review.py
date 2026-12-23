@@ -106,7 +106,7 @@ def test_late_assignment_close_preserves_the_ended_run(inst, monkeypatch):
 
 def test_offered_tools_and_role_isolation(inst):
     expected = ["list_universe", "list_submissions", "read_submission", "review_code", "evaluate",
-                "nothing_to_evaluate"]
+                "nothing_to_evaluate", "request_tool"]
     rid = start(inst)
 
     async def offered(client):
@@ -115,7 +115,7 @@ def test_offered_tools_and_role_isolation(inst):
     assert with_client(inst, rid, offered) == expected
     for role in ("developer", "finder"):
         other = start(inst, role)
-        for run, denied in ((rid, set(ROLE_TOOLS[role]) - set(expected)), (other, expected[1:])):
+        for run, denied in ((rid, set(ROLE_TOOLS[role]) - set(expected)), (other, expected[1:-1])):
             for name in denied:
                 with pytest.raises(ToolError):
                     call_tool(inst, run, name)

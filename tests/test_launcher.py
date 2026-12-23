@@ -203,7 +203,7 @@ def test_the_gate_accepts_exactly_what_the_run_should_have(tmp_path):
 @pytest.mark.parametrize("change, expected", [
     ({"tools": FINDER_TOOLS + ["Read", "WebFetch"]}, "unexpected tool(s): Read, WebFetch"),
     ({"tools": FINDER_TOOLS + ["mcp__other__thing"]}, "unexpected tool(s): mcp__other__thing"),
-    ({"tools": FINDER_TOOLS[:-1]}, "missing tool(s): mcp__research__report_nothing_found"),
+    ({"tools": FINDER_TOOLS[:-1]}, "missing tool(s): mcp__research__request_tool"),
     ({"tools": None}, "did not list its tools"),
     ({"mcp_servers": [{"name": "research", "status": "connected"}, {"name": "extra", "status": "connected"}]},
      "not exactly the one named 'research'"),
