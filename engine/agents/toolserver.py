@@ -51,7 +51,7 @@ from .. import __version__
 from ..config import Instance
 from ..intraday import TRACK
 from ..ledger import Ledger
-from ..outcomes import INTRADAY_MAX_HORIZON, OUTCOME_KINDS, WINDOWS
+from ..outcomes import GROUP_KIND, INTRADAY_MAX_HORIZON, MAX_GROUP, MIN_GROUP, OUTCOME_KINDS, WINDOWS
 from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
 from ..tools import MAX_FREE_FORM, call_tool
 from ..tools.common import json_safe, submitted_code
@@ -198,6 +198,10 @@ TOOL_SPECS: dict[str, dict] = {
             "forward_relative_return also needs `symbol_b`. On five-minute bars the outcome also names a "
             '`window`, such as {"kind": "forward_return", "symbol": "AAA", "window": "to_close"}. The kinds, '
             "windows and horizons allowed are in list_universe's outcome menu. `note` is optional: a line for the record about why you tried this.\n\n"
+            'The outcome {"kind": "forward_group_return", "symbols": ["AAA", "BBB", "CCC", "DDD", "EEE"], '
+            '"horizon": 5} is about a group of funds. `signal(data)` then returns a DataFrame indexed by '
+            "`data.days` with one column per fund of `symbols`, and what is measured is whether, each day, the order "
+            "of the values across the funds agrees with the order of the funds' later returns.\n\n"
             "The function may instead return a pair: the Series and a dict of named numbers of your own, which "
             f"comes back as `free_form`. Each of those numbers counts as one more trial, and there may be at most "
             f"{MAX_FREE_FORM}.\n\n"
@@ -217,18 +221,30 @@ TOOL_SPECS: dict[str, dict] = {
             "with how many periods were measured and how many have the same sign as the whole. `registered` "
             "compares the signal with those already registered. `coverage` counts missing values. Signal values "
             "are never returned.\n\n"
+            "For a group the same names are measured day by day. `rank_correlation` is the mean over the days of "
+            "the rank correlation across the funds, `usable_bars` counts days, and the range resamples whole days. "
+            "`funds` gives what each fund contributes, which adds up to `rank_correlation`, and "
+            "`without_largest_contributor` measures the group again without the fund that contributes most: when "
+            "nothing is left there, the result is about one fund. `baseline` measures two simple rankings of the "
+            "same funds on the same days, by `trailing_return` and by `trailing_volatility`, each with "
+            "`rank_correlation_with_signal`, how much the signal's order repeats it. `partial_rank_correlation` "
+            "and its range are what the signal adds once a fund's place in both is allowed for; a range that "
+            "includes 0 means it has not been shown to add anything. `registered` compares the signal with "
+            "registered signals that rank at least half of the same funds.\n\n"
             "A call counts 1 trial plus 1 for each free-form value. A call that is rejected or fails after "
             "its code has started to run counts 1. The reply's `trial_id` is what register_signal takes."),
         "schema": _object({
             "code": {"type": "string", "description": "Text of a Python function signal(data)."},
             "outcome": _object({
-                "kind": {"type": "string", "enum": list(OUTCOME_KINDS)},
-                "symbol": {"type": "string"},
+                "kind": {"type": "string", "enum": [*OUTCOME_KINDS, GROUP_KIND]},
+                "symbol": {"type": "string", "description": "The fund. Every kind but forward_group_return needs it."},
+                "symbols": {"type": "array", "items": {"type": "string"}, "minItems": MIN_GROUP, "maxItems": MAX_GROUP,
+                            "description": "Only for forward_group_return, in place of symbol: the funds to rank."},
                 "symbol_b": {"type": "string", "description": "Only for forward_relative_return: the second symbol."},
                 "horizon": {"type": "integer", "minimum": 1, "description": "In bars."},
                 "window": {"type": "string", "enum": list(WINDOWS),
                            "description": "Five-minute bars only: bars (with horizon), to_close or overnight."},
-            }, ("kind", "symbol")),
+            }, ("kind",)),
             "note": _text("Optional line for the record.", 500),
         }, ("code", "outcome")),
     },
@@ -534,6 +550,11 @@ def tool_definitions(role: str, store: str | None = None) -> list[types.Tool]:
             if name == "test_signal":
                 schema = deepcopy(schema)
                 fields = schema["properties"]["outcome"]["properties"]
+                # the group outcome is for daily bars only
+                schema["properties"]["outcome"]["required"] = ["kind", "symbol"]
+                fields["kind"]["enum"] = list(OUTCOME_KINDS)
+                fields["symbol"] = {"type": "string"}
+                del fields["symbols"]
                 fields["horizon"].update(maximum=INTRADAY_MAX_HORIZON,
                                          description="Number of five-minute bars. Required only for bars.")
                 fields["window"]["description"] = ("bars (default), to_close or overnight. "

@@ -14,7 +14,7 @@ So work with curiosity and without discouragement. When an idea fails, ask why i
 
 ## What a signal is
 
-A signal is a formula computed from data available up to a given day that says something about what happens afterwards: a later return, the return of one fund relative to another, later volatility or later volume, over a horizon you choose from the menu. Your job is to find such formulas and to establish honestly whether they predict. Deciding how to trade one (entries, exits, sizing, costs) is someone else's job. It happens later and starts from the signal card you leave. So judge a signal by whether it predicts, not by whether you can already see the trade.
+A signal is a formula computed from data available up to a given day that says something about what happens afterwards: a later return, the return of one fund relative to another, the order in which a group of funds will do, later volatility or later volume, over a horizon you choose from the menu. Your job is to find such formulas and to establish honestly whether they predict. Deciding how to trade one (entries, exits, sizing, costs) is someone else's job. It happens later and starts from the signal card you leave. So judge a signal by whether it predicts, not by whether you can already see the trade.
 
 ## How to work
 

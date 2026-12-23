@@ -61,9 +61,11 @@ from .cache import Cache
 from .config import ConfigError, Instance
 from .gates import (FUNDS_CHECK, GATES, NO_TESTS_LEFT, HoldoutRejected, Subject, evaluate, render, resolve_settings)
 from .gates.calibration import run_calibration
+from .groups import NOT_READ_YET
 from .ingest.market_days import MANIFEST_KEY as MARKET_DAYS_KEY
 from .ledger import Ledger, LedgerError
 from .lookahead import same_values
+from .outcomes import group_of
 from .runner import JobData, Runner, runner_for
 from .runs import matches_calendar, measured_with, store_cap, with_series
 from .series import names_in_store as series_in_store
@@ -290,6 +292,8 @@ def signal_codes(ledger: Ledger, spec: dict) -> dict[str, str]:
             raise EvaluationError(str(e)) from None
         if card.get("store") != spec.get("store") or not no_later(card.get("seen_through"), spec.get("seen_through")):
             raise EvaluationError(f"{sid} was not registered on the strategy's own store and data")
+        if group_of(card.get("outcome")):
+            raise EvaluationError(f"{sid} {NOT_READ_YET}")
         code = ledger.read_code(card["code_sha256"])
         if hashlib.sha256(code.encode("utf-8")).hexdigest() != card["code_sha256"]:
             raise EvaluationError(f"{sid}'s stored code does not match its hash; it was not run")

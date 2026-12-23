@@ -20,6 +20,7 @@ An adjusted price of a bar is carried over from the previous bar's close: `(pric
 | `forward_relative_return` | `forward_return` of `symbol` minus `forward_return` of `symbol_b` | the same difference of trailing returns |
 | `forward_volatility` | sample standard deviation of the daily log returns `ln(close[i] / close[i-1])` for *i* = *t+1* .. *t+h*, times √252. For *h* = 1: the absolute value of the one return, times √252 | the same standard deviation over the last 20 returns, *i* = *t-19* .. *t* |
 | `forward_volume` | mean split-adjusted volume over *t+1* .. *t+h* | mean volume over the last 20 bars, *t-19* .. *t* |
+| `forward_group_return` | `forward_return` of every fund of a group, ranked each day: see [Groups of funds](#groups-of-funds) | two rankings, by trailing return and by trailing volatility |
 
 No outcome holds a quantity that is already known at bar *t*: each is made only of what happens after it. An outcome that divided by a trailing average, for example, could be predicted from that average by arithmetic alone, and any signal built from trailing data would appear to work on pure noise. What is known at *t* belongs in the baseline instead. Volume and volatility persist, so their baselines are strong, and the partial rank correlation after removing the baseline is what shows whether a signal adds anything. A test (`tests/test_outcomes.py`) holds every outcome in the menu to this on data whose bars are independent draws.
 
@@ -56,6 +57,44 @@ Every correlation is a Spearman rank correlation: the values are replaced by the
 | `registered.could_not_recompute` | Registered signals whose stored code no longer runs on this store, so the new signal was not compared with them. |
 | `coverage.first_usable_bar` | Day label of the first usable bar. |
 | `coverage.signal_missing`, `coverage.signal_non_finite`, `coverage.outcome_missing` | Signal values that are NaN, signal values that are infinite, and bars with no outcome. |
+
+## Groups of funds
+
+The outcome `forward_group_return` (daily bars only) asks whether a signal puts several funds in the right order. It names 5 to 30 funds in `symbols` and a `horizon` *h*; their order in the list does not matter. `signal(data)` returns a DataFrame with one column per fund, and a fund's outcome is its `forward_return`. The code is in `engine/groups.py`.
+
+- **Each day is measured apart.** On day *t* the funds that have both a value and an outcome are ranked by each, and the day's result is the rank correlation of the two orders. A day counts when at least 4 funds have both and neither side is the same for all of them. A fund that starts late, or has a gap, joins the ranking on the days it can.
+- **The result is the mean over the days that count.** What moves all funds together changes no order, so it drops out.
+- **A day is one observation**, however many funds are ranked. `usable_bars` counts days, and the registration floor counts windows of days that do not overlap.
+- **A fund and its inverse cannot be in one group**, where `inverse_of` in `config/universe.yaml` names the pair. The engine knows of no pair that is not named there.
+- **One test is one trial.** The look-ahead test compares every fund's values: one fund's value that changes on one day fails the test.
+
+| Field | Definition |
+|---|---|
+| `rank_correlation` | The mean over the *N* days that count. |
+| `rank_correlation_range_90` | Moving-block bootstrap over those days in time order. A drawn day brings all of its funds, so funds are never drawn apart. Block length *L* = max(2*h*, 10); starts, joining and seed as for one fund. Each resampled mean is then placed *w* times as far from the result, and the range is the 5th to the 95th percentile. *w* = √( 1 / (1 − (*h*² − 1) / (3*hL*)) × *N* / (*N* − *L*) ) × (1 + 0.93 / (*N* / *L* − 1)): about 1.03 at *h* = 1 and 1.24 at *h* = 20 with 500 days. Not given when *N* < 2*L*. |
+| `funds` | For each fund, the days it was ranked on and its `contribution`: its term of each day's rank correlation, averaged over all the days that count. The contributions add up to `rank_correlation`. |
+| `without_largest_contributor` | The fund that contributes most in the result's direction, and the result and range with the others ranked again without it. |
+| `baseline` | On the funds and days where the signal, the outcome and both baselines exist, still with at least 4 funds: `usable_bars`, `signal_rank_correlation`, and for `trailing_return` (over *h* bars) and `trailing_volatility` (over 120 bars) the result and range of ranking the funds by it, and `rank_correlation_with_signal`, the mean daily rank correlation between it and the signal. |
+| `baseline.partial_rank_correlation` and its range | What the signal adds. For each place in a baseline's daily ranking (tenths of the ranking, so every place has its own in a group of up to ten), the average rank of the signal and of the outcome there is taken out, for both baselines together and over all days; then the remainders are correlated across the funds and averaged over the days. `null` when nothing of the signal is left. |
+| `stability` | The mean within each period, for periods with at least 10 days that count. |
+| `registered` | As for one fund, against registered group signals of the same store only (below). |
+| `coverage` | Also the days with too few funds, the days with no order, and the mean number of funds on a day that counts. |
+
+**Why the range is widened.** With *h* above 1 the outcomes of neighbouring days overlap, and a ranking that changes slowly then makes neighbouring results alike. Blocks cut that overlap at their ends and few of them fit, so the plain range is too narrow: at a horizon of 20 it confirmed 8 to 10% of slow meaningless rankings. The first part of *w* undoes the cut, the rest allows for the small number of blocks.
+
+**Why 5 funds, and 4 on a day.** With a rank correlation of 0.05 in every fund, a common move behind 60% of their variance and a horizon of 1, the share of made-up markets where the ranking is confirmed is 64% with 3 funds, 86% with 4, 94% with 5, 98% with 6 and over 99% with 8. Five is the smallest group that still says something with one fund left out or missing. When the funds share nothing the gain is smaller: 64% with 5 and 76% with 6.
+
+**Why the places are taken out and not a straight line.** When one fund is far riskier than the rest and the rest are alike, a straight line through the volatility ranking leaves part of that one fund behind, and a signal that only puts it first seems to add something. The 120 bars serve the same end: a 20-bar volatility orders the funds so roughly that a longer one adds to it.
+
+**Too close to a registered signal.** Two group signals are compared when they share at least half of the smaller group: the mean, over days, of the rank correlation between their values across the shared funds (at least 3 on a day). Above `duplicate_threshold` in absolute value the new one is a duplicate. So the same formula with a fund added or dropped, or on part of a registered group, is the same signal: most of its evidence has been used already. On mostly other funds it is a new question with evidence of its own, and `rank_correlation` is `null`. As for one fund, the horizon plays no part. A group signal is not compared with signals of one fund or one pair, since the two have no values in common to correlate.
+
+**On made-up markets** (`uv run python -m tests.study_groups`; six funds, 1,512 bars for the finder and 504 held back):
+
+- *Chance.* With nothing planted, 2.7 to 6.9% of 1,000 markets were confirmed in each of 27 cases, 4.8% overall: horizons of 1, 5 and 20; funds independent, sharing 80% of their variance, or also with one twice as volatile; values new every day, slow, or a past return.
+- *One fund supplies everything.* The reply named it in 99.5% of 200 markets, and the range without it included zero in 90%.
+- *The riskiest fund first in a rising market.* The ranking looked good in 65 to 99% of markets and seemed to add to the baselines in at most 6.5%.
+
+**Not yet read by strategies.** `check_constraints`, `run_research_backtest`, `submit_strategy`, the evaluation, `explore` and `chart` refuse a group signal, and the handoff page offers no developer command for one.
 
 ## The look-ahead test
 

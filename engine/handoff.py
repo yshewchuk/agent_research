@@ -8,6 +8,7 @@ from . import confirmation, intraday
 from .config import ConfigError, Instance
 from .evaluation import EVALUATION_FILE, _config as _evaluation_config
 from .ledger import LedgerError, _check_id, _run_of_trial, read_ledger
+from .outcomes import group_of
 from .owner import MISSING, Page, display, quote_lines
 from .runs import research_settings
 from .tools.common import no_later
@@ -530,7 +531,7 @@ def _release_setting(page, inst):
                   "`holdout_not_released`. The owner can still release the holdout.")
 
 
-def _next(page, inst, run, ids, held=None):
+def _next(page, inst, run, ids, held=None, ranked=()):
     page.section("What comes next")
     if run["store"] == intraday.TRACK:
         page.line("Only finders can run on five-minute bars. Backtests and evaluation come later.")
@@ -538,6 +539,9 @@ def _next(page, inst, run, ids, held=None):
     if held:
         page.line("Not offered to a developer, because a strategy may read confirmed signals only: "
                   + ", ".join(f"`{sid}` ({_status_text(found)})" for sid, found in held.items()) + ".\n")
+    if ranked:
+        page.line("Not offered to a developer yet, because a strategy cannot read a signal that ranks a group of "
+                  "funds: " + ", ".join(f"`{sid}`" for sid in ranked) + ".\n")
     instance = ["--instance", str(inst.path)]
     agent = ["uv", "run", "research", "agent", "run", *instance, "--store", run["store"]]
     commands = []
@@ -572,6 +576,8 @@ def handoff(inst: Instance, run_id: str | None, role: str | None) -> int:
             held = {}
             if run["store"] != intraday.TRACK:
                 ids, held = _usable(inst, ledger, ids, run["store"])
+            ranked = [sid for sid in ids if group_of(ledger.read_signal(sid).get("outcome"))]
+            ids = [sid for sid in ids if sid not in ranked]
         elif run["role"] == "developer":
             specs = [s for s in ledger.strategies() if s.get("run") == rid]
             declines = [d for d in ledger.declines() if d.get("run") == rid]
@@ -583,6 +589,7 @@ def handoff(inst: Instance, run_id: str | None, role: str | None) -> int:
             _evaluator_summary(page, run, results)
             _run(page, inst, ledger, run)
             ids = _evaluator(page, run, results)
-    _next(page, inst, run, ids, held if run["role"] == "finder" else {})
+    finder = run["role"] == "finder"
+    _next(page, inst, run, ids, held if finder else {}, ranked if finder else [])
     page.publish(inst, "handoffs", rid)
     return 0

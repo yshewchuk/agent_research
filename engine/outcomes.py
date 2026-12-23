@@ -20,6 +20,9 @@ r[u] = ln(c[u] / c[u-1]):
                              for h = 1, sqrt(252) * |r[t+1]|
     forward_volume           mean(v[t+1] .. v[t+h])
 
+    forward_group_return     forward_return of every fund of a named group (daily bars only): one
+                             value per fund per bar, measured day by day by engine/groups.py
+
 Baselines (what a signal is compared with), all known at the close of bar t:
 
     return kinds   trailing return over h bars: c[t] / c[t-h] - 1  (A minus B for the relative kind)
@@ -43,6 +46,15 @@ import numpy as np
 from .sandbox.market import MarketData
 
 OUTCOME_KINDS = ("forward_return", "forward_relative_return", "forward_volatility", "forward_volume")
+GROUP_KIND = "forward_group_return"
+# The smallest group whose ranking still says something with one fund missing or left out. On made-up
+# markets with a faint effect in every fund (rank correlation 0.05) four funds confirm it 86% of
+# the time and three 64%. See docs/measurements.md ("Groups of funds").
+MIN_GROUP = 5
+MAX_GROUP = 30
+# A long window, unlike the one-fund baseline's 20 bars: it says which fund is the riskier one
+# well enough that a ranking by risk, however it is computed, adds nothing to it.
+GROUP_VOLATILITY_BARS = 120
 DEFAULT_MAX_HORIZON = 20
 PERIODS_PER_YEAR = 252
 BASELINE_VOLATILITY_BARS = 20
@@ -55,6 +67,11 @@ OUTCOME_NOTES = {
     "forward_volume": "mean volume of `symbol` over the next `horizon` bars (split-adjusted; nothing from the "
                       "current bar or earlier is in it)",
 }
+GROUP_NOTE = (f"each day, how the order of the signal's values across the {MIN_GROUP} to {MAX_GROUP} funds in `symbols` "
+              "compares with the order of their later returns (forward_return of each fund). signal(data) returns a "
+              "DataFrame with one column per fund of `symbols`. A fund and its inverse cannot both be in it")
+GROUP_BASELINE = (f"trailing return over the horizon, and trailing {GROUP_VOLATILITY_BARS}-bar realised volatility, each "
+                  "ranked across the group")
 BASELINE_NAMES = {
     "forward_return": "trailing return over the horizon",
     "forward_relative_return": "trailing relative return over the horizon",
@@ -122,10 +139,63 @@ class OutcomeSpec:
         return d
 
 
-def parse_outcome(doc, symbols: list[str], max_horizon: int = DEFAULT_MAX_HORIZON, interval: str = "1d") -> OutcomeSpec:
+@dataclass(frozen=True)
+class GroupSpec:
+    """An outcome with one value per fund per bar: the later return of each fund of a group. The
+    funds are kept in sorted order, so naming them in another order is the same outcome; the
+    values of a group signal have one column per fund in this order wherever the engine holds
+    them."""
+    symbols: tuple[str, ...]
+    horizon: int
+    kind: str = GROUP_KIND
+
+    def key(self) -> str:
+        return json.dumps([self.kind, list(self.symbols), self.horizon], ensure_ascii=False, separators=(",", ":"))
+
+    def as_dict(self) -> dict:
+        return {"kind": self.kind, "symbols": list(self.symbols), "horizon": self.horizon}
+
+
+def group_of(outcome) -> tuple[str, ...] | None:
+    """The funds a trial's or a card's outcome ranks, in column order, or None for an outcome
+    of one fund or one pair."""
+    if not isinstance(outcome, dict) or outcome.get("kind") != GROUP_KIND:
+        return None
+    return tuple(outcome["symbols"])
+
+
+def _parse_group(doc: dict, symbols: list[str], max_horizon: int, interval: str) -> GroupSpec:
+    if interval == "5m":
+        raise ValueError(f"{GROUP_KIND} is measured on daily bars only; on five-minute bars choose an outcome of one "
+                         "fund or one pair")
+    problems = []
+    horizon, funds = doc.get("horizon"), doc.get("symbols")
+    if isinstance(horizon, bool) or not isinstance(horizon, int) or not 1 <= horizon <= max_horizon:
+        problems.append(f"outcome.horizon must be a whole number of bars from 1 to {max_horizon}")
+    if not isinstance(funds, list) or not all(isinstance(s, str) for s in funds):
+        problems.append(f"{GROUP_KIND} needs outcome.symbols: a list of the {MIN_GROUP} to {MAX_GROUP} funds to rank")
+    else:
+        unknown = sorted({s[:40] for s in funds if s not in symbols})
+        if unknown:
+            problems.append(f"outcome.symbols names funds that are not in list_universe: {', '.join(unknown[:10])}")
+        if len(set(funds)) != len(funds):
+            problems.append("outcome.symbols names a fund more than once")
+        if not MIN_GROUP <= len(funds) <= MAX_GROUP:
+            problems.append(f"outcome.symbols must name {MIN_GROUP} to {MAX_GROUP} funds; it names {len(funds)}")
+    other = sorted(str(k)[:40] for k in set(doc) - {"kind", "symbols", "horizon"})
+    if other:
+        problems.append(f"{GROUP_KIND} does not take outcome field(s): {', '.join(other[:10])}")
+    if problems:
+        raise ValueError("; ".join(problems))
+    return GroupSpec(tuple(sorted(funds)), horizon)
+
+
+def parse_outcome(doc, symbols: list[str], max_horizon: int = DEFAULT_MAX_HORIZON, interval: str = "1d") -> OutcomeSpec | GroupSpec:
     """Validate an outcome choice. Raises ValueError with a message for the caller that names
     everything wrong with it, not only the first thing. On five-minute bars (`interval` "5m")
     the outcome also names a window, and the horizon is in five-minute bars."""
+    if isinstance(doc, dict) and doc.get("kind") == GROUP_KIND:
+        return _parse_group(doc, symbols, max_horizon, interval)
     if interval == "5m":
         return _parse_intraday(doc, symbols)
     if not isinstance(doc, dict):
@@ -134,7 +204,7 @@ def parse_outcome(doc, symbols: list[str], max_horizon: int = DEFAULT_MAX_HORIZO
     problems = []
     kind = doc.get("kind")
     if kind not in OUTCOME_KINDS:
-        problems.append(f"outcome.kind must be one of: {', '.join(OUTCOME_KINDS)}")
+        problems.append(f"outcome.kind must be one of: {', '.join((*OUTCOME_KINDS, GROUP_KIND))}")
     horizon = doc.get("horizon")
     if isinstance(horizon, bool) or not isinstance(horizon, int) or not 1 <= horizon <= max_horizon:
         problems.append(f"outcome.horizon must be a whole number of bars from 1 to {max_horizon}")
@@ -194,7 +264,9 @@ def _parse_intraday(doc, symbols: list[str]) -> OutcomeSpec:
                        symbol_b if kind == "forward_relative_return" else None, window)
 
 
-def baseline_name(spec: OutcomeSpec) -> str:
+def baseline_name(spec: OutcomeSpec | GroupSpec) -> str:
+    if isinstance(spec, GroupSpec):
+        return GROUP_BASELINE
     return INTRADAY_BASELINE if spec.window is not None else BASELINE_NAMES[spec.kind]
 
 
@@ -218,7 +290,8 @@ def outcome_menu(max_horizon: int = DEFAULT_MAX_HORIZON, interval: str = "1d") -
             "example": {"kind": "forward_return", "symbol": "...", "window": "to_close"},
         }
     return {
-        "kinds": [{"kind": k, "what": OUTCOME_NOTES[k], "baseline": BASELINE_NAMES[k]} for k in OUTCOME_KINDS],
+        "kinds": [{"kind": k, "what": OUTCOME_NOTES[k], "baseline": BASELINE_NAMES[k]} for k in OUTCOME_KINDS]
+        + [{"kind": GROUP_KIND, "what": GROUP_NOTE, "baseline": GROUP_BASELINE}],
         "horizon": {"min": 1, "max": int(max_horizon), "unit": "bars"},
         "timing": "a signal value for a bar is computed after that bar's close; outcomes start at the next bar",
     }
