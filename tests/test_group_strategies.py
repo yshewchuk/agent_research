@@ -5,8 +5,6 @@ The store is a made-up market of seven funds. A fund's volume today says how it 
 next days against the others. F6 is listed late, F0 is the inverse fund of F4 and in no signal's
 group. The tests that use `inst` share one instance and run in order: a holdout, once released,
 stays released."""
-import json
-
 import numpy as np
 import pytest
 
@@ -188,9 +186,9 @@ def test_explore_and_chart_read_one_fund_of_a_group_signal(inst, developer):
             'np.log(data.series(f, "volume")).tail(3) for f in ["F1", "F6"]})\n')
     rows = ok(tools.explore(inst, developer, {"code": code}))["table"]["rows"]
     assert len(rows) == 3 and all(abs(v) < 1e-9 for row in rows for v in row[-2:])
-    code = 'def chart(data):\n    return {"title": "t", "lines": {"F1": data.signal("sig-0001:F1").tail(50)}}\n'
-    reply = tools.chart(inst, developer, {"code": code})
-    assert "was not given to this code" not in json.dumps(reply, default=str)
+    code = 'def chart(data):\n    return {f: data.signal(f"sig-0001:{f}") for f in ["F1", "F6"]}\n'
+    drawn = {s["name"]: s["points"] for s in ok(tools.chart(inst, developer, {"code": code}))["series"]}
+    assert drawn == {"F1": DEV, "F6": DEV - LATE}                       # F6 is listed late
     whole = tools.explore(inst, developer, {"code": 'def explore(data):\n    return data.signal("sig-0001").tail(3)\n'})
     assert whole["status"] == "error" and "sig-0001:F1" in whole["error"]["message"]
 
