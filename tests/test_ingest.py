@@ -1,13 +1,14 @@
+import json
 from datetime import date
 
 import pytest
 
 from engine.cache import Cache, CacheLimitExceeded
-from engine.ingest.funds import ingest_funds
+from engine.ingest.funds import MANIFEST_KEY as FUNDS_MANIFEST, _last_bar, ingest_funds
 from engine.ingest.market_days import ingest_market_days
 from engine.ingest.massive import MassiveAuthError, MassiveClient, MassiveError
 from engine.storage import LocalStorage
-from tests.fakes import HOLIDAYS, FakeMassive
+from tests.fakes import HOLIDAYS, FakeMassive, bar
 
 TODAY = date(2022, 3, 1)
 
@@ -74,6 +75,77 @@ def test_funds_ingest_resumes_after_failure(research_instance, tmp_path):
     assert staged_files(research_instance) == []
 
 
+def test_daily_coverage_uses_the_latest_bar_across_all_pages():
+    assert _last_bar([{"results": [bar("AAA", date(2022, 2, 2))]},
+                      {"results": [bar("AAA", date(2022, 2, 1))]}, {}]) == "2022-02-02"
+    assert _last_bar([{}]) is None
+    with pytest.raises(MassiveError, match="timestamp"):
+        _last_bar([{"results": [{}]}])
+
+
+def test_funds_retry_the_missing_tail_and_recover_an_interrupted_retry(research_instance, tmp_path):
+    first, late, last = (date(2022, 2, day) for day in (1, 2, 3))
+    fake = FakeMassive(holidays={late, last})
+    client, storage, cache, _ = make(research_instance, fake, tmp_path)
+    args = (client, storage, cache, ["AAA"], first, last)
+
+    def slot():
+        return json.loads(storage.get(FUNDS_MANIFEST))["bars"]["AAA"]
+
+    ingest_funds(*args)
+    assert slot()["covered_to"] == str(first)
+    ingest_funds(*args)
+    assert fake.count(f"day/{late}/{last}") == 1
+    assert slot()["covered_to"] == str(first)
+    before = {key: storage.get(key) for key in storage.list("raw/funds/bars")}
+    saved = storage.get(FUNDS_MANIFEST)
+    fake.holidays.clear()
+    ingest_funds(*args)
+    assert fake.count(f"day/{late}/{last}") == 2
+    assert slot()["covered_to"] == str(last)
+    assert all(storage.get(key) == content for key, content in before.items())
+    assert sum(f["rows"] for f in slot()["files"]) == 3
+
+    # The upload survived, but its manifest write did not. Resume with a later end.
+    storage.put(FUNDS_MANIFEST, saved)
+    ingest_funds(*args[:-1], date(2022, 2, 4))
+    assert fake.count("day/2022-02-04/2022-02-04") == 1
+    assert sum(f["rows"] for f in slot()["files"]) == 4
+    assert slot()["covered_to"] == "2022-02-04"
+
+
+def test_an_empty_fund_retries_without_accumulating_files(research_instance, tmp_path):
+    first = date(2022, 2, 1)
+    fake = FakeMassive(holidays={date(2022, 2, day) for day in range(1, 6)})
+    client, storage, cache, _ = make(research_instance, fake, tmp_path)
+    args = (client, storage, cache, ["AAA"], first)
+    ingest_funds(*args, first)
+    keys = storage.list("raw/funds/bars")
+    for end in (first, date(2022, 2, 3), date(2022, 2, 4)):
+        ingest_funds(*args, end)
+        assert storage.list("raw/funds/bars") == keys
+    assert fake.count("day/2022-02-01/") == 4
+    fake.holidays.clear()
+    ingest_funds(*args, first)
+    assert json.loads(storage.get(FUNDS_MANIFEST))["bars"]["AAA"]["covered_to"] == str(first)
+
+
+def test_an_old_manifest_does_not_hide_a_late_bar(research_instance, tmp_path):
+    first, last = date(2022, 2, 1), date(2022, 2, 2)
+    fake = FakeMassive(holidays={last})
+    client, storage, cache, _ = make(research_instance, fake, tmp_path)
+    args = (client, storage, cache, ["AAA"], first, last)
+    ingest_funds(*args)
+    old = json.loads(storage.get(FUNDS_MANIFEST))
+    entry, = old["bars"]["AAA"]["files"]
+    old["bars"]["AAA"] = {"covered_to": str(last), "files": [
+        {k: entry[k] for k in ("key", "rows", "sha256", "from", "to")}]}
+    storage.put(FUNDS_MANIFEST, json.dumps(old).encode())
+    fake.holidays.clear()
+    ingest_funds(*args)
+    assert fake.count(f"day/{last}/{last}") == 1
+
+
 def test_retry_on_429_and_5xx_with_backoff(research_instance, tmp_path):
     fake = FakeMassive()
     fake.failures = [("AAA/range", 429), ("AAA/range", 503)]
@@ -116,7 +188,6 @@ def test_market_days_holidays_recorded_and_resumable(research_instance, tmp_path
     client, storage, cache, _ = make(research_instance, fake, tmp_path)
     s = ingest_market_days(client, storage, cache, date(2021, 12, 20), date(2022, 1, 21), today=TODAY)
     assert s["holidays"] == 2 and s["downloaded"] == 23
-    import json
     manifest = json.loads(storage.get("raw/manifests/market_days.json"))["days"]
     for h in HOLIDAYS:
         assert manifest[h.isoformat()]["status"] == "empty"
@@ -134,7 +205,6 @@ def test_market_days_recent_empty_not_recorded_as_holiday(research_instance, tmp
     fake = FakeMassive(holidays={date(2022, 2, 28)})
     client, storage, cache, _ = make(research_instance, fake, tmp_path)
     ingest_market_days(client, storage, cache, date(2022, 2, 28), date(2022, 2, 28), today=date(2022, 3, 1))
-    import json
     assert json.loads(storage.get("raw/manifests/market_days.json"))["days"] == {}
 
 
@@ -171,7 +241,6 @@ def test_funds_recover_uploaded_files_when_manifest_was_lost(research_instance, 
     ingest_funds(*args, today=TODAY)
     assert len(fake.requests) == n  # nothing downloaded or rewritten
     assert {k: storage.get(k) for k in storage.list("raw/funds")} == before
-    import json
     assert json.loads(storage.get("raw/manifests/funds.json"))["bars"]["AAA"]["covered_to"] == "2021-12-31"
 
 
@@ -245,7 +314,9 @@ def test_corrupt_gzip_orphans_do_not_block(research_instance, tmp_path):
     storage.put("raw/funds/bars/AAA/2020-01-01_2020-03-31.json.gz", corrupt)
     ingest_market_days(client, storage, cache, date(2022, 1, 3), date(2022, 1, 3), today=TODAY)
     ingest_funds(client, storage, cache, ["AAA"], date(2020, 1, 1), date(2020, 3, 31), today=TODAY)
-    assert gzip.decompress(storage.get("raw/funds/bars/AAA/2020-01-01_2020-03-31.json.gz"))
+    assert storage.get("raw/funds/bars/AAA/2020-01-01_2020-03-31.json.gz") == corrupt
+    entry, = json.loads(storage.get(FUNDS_MANIFEST))["bars"]["AAA"]["files"]
+    assert gzip.decompress(storage.get(entry["key"]))
 
 
 def test_transport_does_not_follow_redirects():

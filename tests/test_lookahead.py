@@ -4,6 +4,7 @@ import math
 import numpy as np
 import pytest
 
+from engine.evaluation import _holdout_changes, _signal_values
 from engine.lookahead import (choose_cutoffs, equal_bands, registration_bands, run_lookahead_test, same_values,
                               test_bands)
 from engine.runner import JobData, Limits, Runner, RunnerConfig
@@ -68,6 +69,18 @@ def test_short_histories_get_fewer_cutoffs_and_one_bar_gets_none():
                 assert cuts and cuts[-1] == bars - 2 and all(0 <= c <= bars - 2 for c in cuts)
     with pytest.raises(ValueError, match="at least 2 bars"):
         choose_cutoffs(1, 0)
+
+
+@needs_sandbox
+def test_holdout_cuts_keep_the_history_for_long_averages_and_gaps(runner, data):
+    codes = {"smooth": """def signal(data):
+    price = data.series("AAA")
+    average = price.rolling(75).mean()
+    return average.where(np.arange(len(price)) % 7 != 0)
+"""}
+    values = _signal_values(runner, codes, data, "full")
+    assert np.isnan(values["smooth"][77]) and np.isfinite(values["smooth"][78])
+    assert _holdout_changes(runner, codes, data, "cut", {}, values, [60, 77, 78, 118]) == {}
 
 
 def test_values_compare_within_relative_tolerance_and_nan_equals_nan():

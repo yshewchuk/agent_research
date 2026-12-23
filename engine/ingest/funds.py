@@ -2,16 +2,17 @@
 from __future__ import annotations
 
 import json
-import zlib
+import re
 import threading
+import zlib
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from ..cache import Cache
 from ..storage import Storage
 from ..util import check_ticker, gzip_bytes, sha256_hex
 from .manifest import Manifest
-from .massive import MassiveClient
+from .massive import MassiveClient, MassiveError
 
 MANIFEST_KEY = "raw/manifests/funds.json"
 
@@ -54,9 +55,34 @@ def count_results(pages: list[dict]) -> int:
     return sum(len(p.get("results") or []) for p in pages)
 
 
-def _recover(storage: Storage, key: str) -> tuple[str, int] | None:
-    found = recover_pages(storage, key)
-    return (found[0], count_results(found[1])) if found else None
+def _last_bar(pages: list[dict]) -> str | None:
+    """Use the same UTC day as the daily curated build, across all result pages."""
+    stamps = [row.get("t") for page in pages for row in page.get("results") or []]
+    if any(type(t) is not int for t in stamps):
+        raise MassiveError("expected a start timestamp in milliseconds on every daily bar")
+    return datetime.fromtimestamp(max(stamps) / 1000, timezone.utc).date().isoformat() if stamps else None
+
+
+def _recover(storage: Storage, prefix: str, slot: dict) -> set[str]:
+    """Recover interrupted uploads, including retries made with a different end date."""
+    files = slot["files"]
+    keys = set(storage.list(prefix))
+    for key in sorted(keys - {f["key"] for f in files}):
+        match = re.fullmatch(r"(\d{4}-\d\d-\d\d)_(\d{4}-\d\d-\d\d)(?:_retry\d+)?\.json\.gz", key.split("/")[-1])
+        if match and (found := recover_pages(storage, key)):
+            sha, pages = found
+            files.append({"key": key, "sha256": sha, "rows": count_results(pages), "last_bar": _last_bar(pages),
+                          "from": match[1], "to": match[2]})
+    files.sort(key=lambda f: f["key"])
+    # Older manifests used the requested end. Read just the last nonempty file once.
+    last = next((f for f in reversed(files) if f["rows"]), None)
+    if last and "last_bar" not in last:
+        found = recover_pages(storage, last["key"])
+        if not found or found[0] != last["sha256"]:
+            raise MassiveError(f"cannot verify daily coverage from {last['key']}")
+        last["last_bar"] = _last_bar(found[1])
+    slot["covered_to"] = last["last_bar"] if last else None
+    return keys
 
 
 def ingest_funds(
@@ -85,40 +111,50 @@ def ingest_funds(
             slot = manifest.data[kind].setdefault(ticker, {"files": []})
             slot["files"].append(entry)
             slot["files"].sort(key=lambda f: f["key"])
-            if kind == "bars":
-                slot["covered_to"] = entry["to"]
+            if kind == "bars" and entry["last_bar"]:
+                slot["covered_to"] = entry["last_bar"]
             summary["downloaded_files"] += 1
 
     def one(ticker: str) -> None:
-        covered = manifest.data["bars"].get(ticker, {}).get("covered_to")
+        prefix = f"raw/funds/bars/{ticker}"
+        slot = manifest.data["bars"].setdefault(ticker, {"files": []})
+        keys = _recover(storage, prefix, slot)
+        covered = slot["covered_to"]
         start = date.fromisoformat(covered) + timedelta(days=1) if covered else history_start
         if start <= end:
-            key = f"raw/funds/bars/{ticker}/{start.isoformat()}_{end.isoformat()}.json.gz"
-            found = _recover(storage, key)
-            if found is None:
-                pages = _fetch_bars(client, ticker, start, end)
+            pages = _fetch_bars(client, ticker, start, end)
+            last = _last_bar(pages)
+            # Keep one empty answer per open tail, even if the requested end keeps moving.
+            if last or not any(f["from"] == str(start) and not f["rows"] for f in slot["files"]):
+                stem = f"{prefix}/{start}_{end}"
+                key = f"{stem}.json.gz"
+                retry = 0
+                while key in keys:
+                    retry += 1
+                    key = f"{stem}_retry{retry}.json.gz"
                 gz = gzip_bytes(envelope(ticker, "bars", key, pages))
                 cache.stage_and_upload(storage, key, gz)
-                found = (sha256_hex(gz), count_results(pages))
-            apply("bars", ticker, {"key": key, "sha256": found[0], "rows": found[1],
-                                   "from": start.isoformat(), "to": end.isoformat()})
+                apply("bars", ticker, {"key": key, "sha256": sha256_hex(gz), "rows": count_results(pages),
+                                       "from": str(start), "to": str(end), "last_bar": last})
         for kind in ("splits", "dividends"):
             have = manifest.data[kind].get(ticker, {}).get("files", [])
             snap = f"raw/funds/{kind}/{ticker}/{today.isoformat()}.json.gz"
             if have and (not refresh_reference or any(f["key"] == snap for f in have)):
                 continue
-            found = _recover(storage, snap)
-            if found is None:
+            found = recover_pages(storage, snap)
+            if found:
+                sha, pages = found
+            else:
                 pages = _fetch_reference(client, kind, ticker)
                 gz = gzip_bytes(envelope(ticker, kind, snap, pages))
                 cache.stage_and_upload(storage, snap, gz)
-                found = (sha256_hex(gz), count_results(pages))
-            apply(kind, ticker, {"key": snap, "sha256": found[0], "rows": found[1],
+                sha = sha256_hex(gz)
+            apply(kind, ticker, {"key": snap, "sha256": sha, "rows": count_results(pages),
                                  "fetched_on": today.isoformat()})
 
     first_error: Exception | None = None
     with ThreadPoolExecutor(max_workers=min(workers, 5)) as pool:
-        futures = {t: pool.submit(one, t) for t in tickers}
+        futures = {t: pool.submit(one, t) for t in dict.fromkeys(tickers)}
         for t, f in futures.items():
             try:
                 f.result()
