@@ -141,6 +141,14 @@ def test_a_session_leaves_a_transcript_and_a_summary_and_no_working_copy(inst, w
     assert any("finished" in line for line in said)
 
 
+def test_a_call_refused_for_its_form_is_in_the_statuses_and_not_in_the_calls(inst, work, tmp_path):
+    use_stub(inst, tmp_path / "stub", {**SESSION, "calls": [["explore", {}], *SESSION["calls"]]}, work)
+    summary = run_agent(inst, "finder", "disguised", "finder_open.md", say=lambda text: None)
+    by_tool = summary["tool_calls"]["by_tool"]
+    assert by_tool["explore"] == {"calls": 0, "ok": 0, "rejected": 1, "error": 0, "trials": 0}
+    assert summary["tool_calls"]["total"] == sum(t["calls"] for t in by_tool.values()) == 3
+
+
 def test_the_agent_command_prints_where_the_records_are(inst, work, tmp_path, capsys):
     use_stub(inst, tmp_path / "stub", SESSION, work)
     set_budget(inst, max_usd=2.5)

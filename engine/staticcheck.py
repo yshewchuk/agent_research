@@ -9,11 +9,15 @@ It rejects:
 - the name `study` in code that is not for `explore` or `chart`: that library reads what came after
   each bar, which a signal or a strategy cannot know;
 - fixed dates, which let a rule be shaped around remembered events:
-    * a string that looks like a calendar date, a year and month, a quarter or a year;
-    * `date`, `datetime`, `Timestamp`, `to_datetime` and similar called with a constant;
-    * a comparison that involves `.year` and a constant, or `.year.isin(...)` with constants;
+    * a string that looks like a calendar date, a year and month, a quarter or a year, also when it
+      is put together from parts;
+    * `date`, `datetime`, `Timestamp`, `to_datetime` and similar where the moment they name is
+      written into the code;
+    * a year read from the data and compared with, looked up in or tested against constants;
     * in a store whose days are numbers, any whole-number literal inside the store's own
       range of day numbers.
+  Rules that come round every year are allowed: a month, a day of the month, a date built for each
+  year of the data. engine/calendarcheck.py tells the two apart.
 
 The check is a matter of hygiene and of honest counting, not the security boundary: that is
 the runner's lockdown, which holds whatever the code does.
@@ -24,6 +28,8 @@ import ast
 import re
 from dataclasses import dataclass
 
+from .calendarcheck import singled_out
+
 ALLOWED_IMPORTS = ("numpy", "pandas", "math", "statistics", "itertools", "functools", "collections")
 
 FORBIDDEN_NAMES = {
@@ -33,11 +39,7 @@ FORBIDDEN_NAMES = {
 
 READABLE_PRIVATE = {"__name__"}      # underscore attributes that may be read (never set)
 
-DATE_CALLS = {
-    "date", "datetime", "Timestamp", "to_datetime", "Period", "PeriodIndex", "DatetimeIndex", "datetime64",
-    "date_range", "period_range", "bdate_range", "fromisoformat", "strptime", "fromordinal", "fromtimestamp",
-    "fromisocalendar", "DateOffset",
-}
+RECURRING = "A rule that comes round every year, such as a month or a day of the month, is allowed"
 
 _MONTHS = (r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|"
            r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?")
@@ -107,39 +109,15 @@ def _aliases(tree: ast.AST) -> dict[str, str]:
                     if isinstance(target, ast.Name) and target.id != original:
                         found[target.id] = original
     # a name for a name for a constructor: follow the chain, but not round a loop
-    resolved = {}
+    resolved: dict[str, str] = {}
     for name in found:
         seen, current = {name}, found[name]
-        while current in found and current not in seen:
+        while current in found and current not in seen and current not in resolved:
             seen.add(current)
             current = found[current]
-        resolved[name] = current
+        current = resolved.get(current, current)
+        resolved.update(dict.fromkeys(seen, current))         # each step is taken once, however long the chain
     return resolved
-
-
-def _call_name(node: ast.Call, aliases: dict[str, str] | None = None) -> str | None:
-    """The name a call is made by: the last part of `a.b.c(...)`, with aliases resolved."""
-    f = node.func
-    if isinstance(f, ast.Name):
-        return (aliases or {}).get(f.id, f.id)
-    if isinstance(f, ast.Attribute):
-        return f.attr
-    return None
-
-
-def _is_constant_number(node: ast.AST) -> bool:
-    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
-        node = node.operand
-    return isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool)
-
-
-def _has_constant(node: ast.AST) -> bool:
-    return any(isinstance(n, ast.Constant) and isinstance(n.value, (int, float, str))
-               and not isinstance(n.value, bool) for n in ast.walk(node))
-
-
-def _mentions_year(node: ast.AST) -> bool:
-    return any(isinstance(n, ast.Attribute) and n.attr == "year" for n in ast.walk(node))
 
 
 def _names_given(tree: ast.AST) -> set[str | None]:
@@ -218,22 +196,8 @@ def check_code(code: str, day_range: tuple[int, int] | None = None, reads_later:
             elif day_range is not None and _whole_number_in(v, day_range):
                 add(node, "fixed_date", f"the number {v} lies inside this store's range of day numbers; "
                                         "code may not refer to specific days")
-        elif isinstance(node, ast.Call):
-            name = _call_name(node, aliases)
-            if name in DATE_CALLS:
-                args = list(node.args) + [k.value for k in node.keywords]
-                if any(isinstance(a, ast.Constant) or _is_constant_number(a) for a in args):
-                    add(node, "fixed_date", f"'{name}' is called with a constant, which names a fixed date; "
-                                            "code may not refer to specific dates")
-            elif name == "isin" and isinstance(node.func, ast.Attribute) and _mentions_year(node.func.value) \
-                    and any(_has_constant(a) for a in [*node.args, *(k.value for k in node.keywords)]):
-                add(node, "fixed_date", "'.year' is tested against constants, which names fixed years; "
-                                        "code may not refer to specific dates")
-        elif isinstance(node, ast.Compare):
-            sides = [node.left, *node.comparators]
-            if any(_mentions_year(s) for s in sides) and any(_has_constant(s) for s in sides):
-                add(node, "fixed_date", "'.year' is compared with a constant, which names a fixed year; "
-                                        "code may not refer to specific dates")
+    for node, text in singled_out(tree, aliases, looks_like_date):
+        add(node, "fixed_date", f"{text}; code may not refer to specific dates. {RECURRING}")
     found.sort(key=lambda p: (p.line if p.line is not None else 0, p.rule))
     return found
 

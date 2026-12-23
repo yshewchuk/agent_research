@@ -254,6 +254,7 @@ def prepared(ctx: RunContext, code: str) -> Prepared:
     static_check(ctx, code)
     declared, ids, stand_ins = _declarations(code)
     schedule = _schedule(ctx, code)
+    ctx.cache["looked_further"] = True          # from here a refusal rests on the ledger or the data
     check_confirmed(ctx, ids)
     signals, funds = values_of(ctx, ids), fund_record(ctx, ids)
     check_group_reads(code, signals)
@@ -463,9 +464,10 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     code = inp.code("decide", "(data, state, params)")
     claim, max_risk = take_claim(ctx, inp), take_max_risk(ctx, inp)
     inp.check()
+    static_check(ctx, code)
+    grid = _grid(args.get("grid"), _declarations(code)[0])         # what is wrong with the call itself comes first
     p = prepared(ctx, code)
     declared, ids, funds, start = p.declared, p.ids, p.funds, p.start
-    grid = _grid(args.get("grid"), declared)
     if p.schedule is not None:
         from .intraday import backtest
         return backtest(ctx, code, p, grid)

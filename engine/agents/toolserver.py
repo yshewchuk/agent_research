@@ -52,14 +52,17 @@ from ..config import Instance
 from ..gates.claims import CLAIMS as STRATEGY_CLAIMS
 from ..intraday import TRACK
 from ..ledger import Ledger
-from ..outcomes import (CLAIMS, GROUP_KIND, INTRADAY_MAX_HORIZON, MAX_GROUP, MIN_GROUP, OUTCOME_KINDS,
-                        WINDOWS)
+from ..outcomes import (CLAIMS, ENTRIES, GROUP_KIND, INTRADAY_MAX_HORIZON, MAX_GROUP, MIN_GROUP, NEXT_OPEN,
+                        OUTCOME_KINDS, WINDOWS)
 from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
+from ..sandbox.study import MAX_PERIODS, MAX_TRIED
 from ..tools import MAX_FREE_FORM, call_tool
-from ..tools.common import json_safe, submitted_code
+from ..tools.common import MAX_CODE_BYTES, json_safe, submitted_code
+from ..tools.exploring import MAX_SIGNALS_READ
 from ..tools.records import MAX_REQUEST_LENGTH, MAX_REQUESTS
 from ..tools.redaction import Scrubber
 from ..tools.review import CATEGORIES
+from ..tools.signals import MAX_SOURCE_LENGTH, MAX_SOURCES
 from ..tools.strategies import MAX_IDEA_LENGTH, MAX_IDEAS
 from . import ROLE_TOOLS, SERVER_NAME, AgentError
 from .settings import Budget, load_budget
@@ -103,9 +106,14 @@ _CODE_NOTE = ("The code receives `data` and the indicator library `ta`, with `np
               "there; list_universe says exactly what each offers and what is not allowed. Nothing else is "
               "installed, so the few pandas methods that need another library fail: for the rank correlation "
               "of two Series, write `a.rank().corr(b.rank())`, not `a.corr(b, method='spearman')`.")
+_CODE_NOTE += (f" At most {MAX_CODE_BYTES} bytes of code, and in explore and chart at most {MAX_SIGNALS_READ} registered "
+               "signals in one piece of it.")
+_FREE = "A call refused for how it is written, before anything runs, uses up no trial and no tool call."
 _STUDY_NOTE = ("Here the code also receives `study`, which works out how values relate to what came after them: "
                "over many values and funds at once, by level of a value or of two together, inside and outside a state, "
-               "around an event, by period. list_universe gives every call.")
+               "around an event, by period. "
+               f"A call may make up to {MAX_TRIED} comparisons and split the history into up to {MAX_PERIODS} periods. "
+               "list_universe gives every call.")
 
 
 def _study_example(outcome: str) -> str:
@@ -124,7 +132,9 @@ TOOL_SPECS: dict[str, dict] = {
             "allowed, and the simple baseline predictor each kind is compared with); `series`, the data beyond bars "
             "this run may read with `data.ref(\"NAME\")`, if any; `interface`, which is the "
             "reference for the code you send to the other tools (the `data` object, the functions in `ta`, what "
-            "may be imported and what is not allowed); `limits`; and `counting`, which says how trials are counted."),
+            "may be imported and what is not allowed); `limits`, every limit a session can meet, on calls, trials, time, "
+            "code, tables and texts; and `counting`, which says how calls and trials are counted. A field that holds no "
+            "values in this store says so."),
         "schema": _object({}),
     },
     "search_ledger": {
@@ -162,7 +172,7 @@ TOOL_SPECS: dict[str, dict] = {
             f"true or false, null, or text of at most {MAX_TEXT} characters. A dict of tables gives `tables` "
             "instead, each under its name, with the cells counted together. Data rows never come back, so "
             "summarise inside the function. Each call counts 1 trial, and so does a call whose code fails "
-            "after it has started to run."),
+            f"after it has started to run. {_FREE}"),
         "schema": _object({"code": {"type": "string", "description": "Text of a Python function explore(data)."}},
                           ("code",)),
     },
@@ -183,7 +193,7 @@ TOOL_SPECS: dict[str, dict] = {
             "comparable), `log` (true: a log value axis), `ratio` (true: a second panel with the first series "
             "divided by the second, or two positions counted from 0, such as [0, 2]), `title`, and `bars` (plot "
             "only the last N bars). All series share one value axis.\n\n"
-            "Each call counts 1 trial, and so does a call whose code fails after it has started to run."),
+            f"Each call counts 1 trial, and so does a call whose code fails after it has started to run. {_FREE}"),
         "schema": _object({
             "series": {"type": "array", "minItems": 1, "maxItems": MAX_SERIES,
                        "description": "Stored series to plot. Give this or `code`, not both.",
@@ -253,22 +263,24 @@ TOOL_SPECS: dict[str, dict] = {
             "the two): the mean, the median, the spread, the mean of the lowest and of the highest 5% of "
             "outcomes, and the mean once the best 5% of days are left out. `mean_difference` is high minus low, with "
             "its 90% range; no range means that one side rests on too few separate stretches to tell. For return "
-            "outcomes, `delay` repeats the result entered 1, 2 and 5 bars later, and `path` gives the average worst "
+            "outcomes, `delay` repeats the result for later entries with the exit left where it is: at the next open "
+            "(`opens_waited` 0) and 1, 2 and 5 opens after it, on the bars that can have them all. An entry that comes "
+            "after the exit for most bars has no result. The entries are the same for everyone and nothing is chosen "
+            "among them. A group has `delay` too. `path` gives the average worst "
             "drop and best gain within the window beside what the volatility known at the time implies; "
             "`beyond_volatility` is what is left between high and low. A drop and a gain that both grow are a wider "
             "range and not a worse one. `smallest_effect` gives a rank correlation and a mean difference large enough "
             "for a test of this many windows to confirm about four times in five or more, on your bars and, from "
             "their number alone, on the bars held back from you.\n\n"
-            "For a return, one fund, one pair or a group, `size_and_cost` gives in basis points the average outcome, how far the mean outcome lies "
-            "from it where the signal is high and where it is low, and `round_trip_cost`: what buying and selling each fund "
-            "once costs in spread and slippage under this system's cost settings. They are facts side by side, not a pass mark.\n\n"
+            "For a return, one fund, one pair or a group, `move_size` gives in basis points the average outcome and how far the "
+            "mean outcome lies from it where the signal is high and where it is low.\n\n"
             "For a return outcome of one fund or one pair you may declare what you claim, as `claim` inside "
             "`outcome`: `order` (the default: higher values come before higher outcomes, judged by `rank_correlation`) or `payoff` (the mean "
             "outcome differs between high and low, judged by `high_low.mean_difference`). Any bars held back "
             "from you are judged on the claimed statistic only. The claim is fixed at the test: registering "
             "cannot change it, and a test under the other claim is a new trial.\n\n"
             "A call counts 1 trial plus 1 for each free-form value. A call that is rejected or fails after "
-            "its code has started to run counts 1. The reply's `trial_id` is what register_signal takes."),
+            f"its code has started to run counts 1. {_FREE} The reply's `trial_id` is what register_signal takes."),
         "schema": _object({
             "code": {"type": "string", "description": "Text of a Python function signal(data)."},
             "outcome": _object({
@@ -294,13 +306,14 @@ TOOL_SPECS: dict[str, dict] = {
             "engine takes the code, the outcome with its claim, and the measurements from that trial itself; you cannot supply "
             "them. Send `title` (one line), `predicts` (what it predicts, over which horizon, in a sentence or "
             "two) and `reason` (why the relationship should exist and keep existing). `sources` (a list of "
-            "short texts) and `notes` (working notes for whoever continues) are optional.\n\n"
+            f"at most {MAX_SOURCES} texts of up to {MAX_SOURCE_LENGTH} characters) and `notes` (working notes for whoever continues) are optional.\n\n"
             "Before the card is written the look-ahead check is repeated with more cut-off points; if it "
             "fails, the registration is rejected and that counts 1 trial. Otherwise registering counts no "
             "trials. The reply gives the `signal_id`, the number of trials behind the signal, and `status`: "
-            "`registered`; `duplicate` when the signal's values are too close to one already registered, in "
-            "which case `duplicate_of` names it; or `registered_unchecked` when some registered signals could "
-            "not be recomputed for the comparison, which `not_compared_with` then lists. The claim is chosen once: "
+            "`registered`; `duplicate` when the signal's values are too close to those of one already registered for the "
+            "same prediction (the same kind of outcome, funds and horizon), in which case `duplicate_of` names it; or `registered_unchecked` when some registered signals could "
+            "not be recomputed for the comparison, which `not_compared_with` then lists. `most_similar` is the closest signal of "
+            "all, whatever it predicts. The claim is chosen once: "
             "a signal, or a near-copy of it, that is already registered for the same outcome under the other claim is "
             "rejected with check `claim`, which counts 1 trial.\n\n"
             "Your data may end before the strategy developer's. If it does, the engine then also runs the code on "
@@ -313,7 +326,7 @@ TOOL_SPECS: dict[str, dict] = {
             "title": _text("One short line.", 120),
             "predicts": _text("What it predicts and over which horizon.", 500),
             "reason": _text("Why the relationship should exist.", 2000),
-            "sources": {"type": "array", "items": {"type": "string"}},
+            "sources": {"type": "array", "maxItems": MAX_SOURCES, "items": _text("A source.", MAX_SOURCE_LENGTH)},
             "notes": _text("Optional working notes.", 4000),
         }, ("trial_id", "title", "predicts", "reason")),
     },
@@ -420,7 +433,7 @@ TOOL_SPECS.update({
             "the worst fall, and doing better than holding less of the mix; for `steady_growth` and `falling_markets`, "
             "each rule of theirs. `evidence`: the "
             "length in bars of the holdout (the unseen data the evaluator will use), the bar there, the share of "
-            "resampled holdouts in which part of the edge (`edge_share`, half by default) reaches it, or in "
+            "resampled holdouts in which part of the edge (`edge_share`, a quarter by default) reaches it, or in "
             "which part of the smaller losses (`reduction_share`) passes every rule of that claim, the share "
             "required, the position changes expected there against the minimum, and roughly the length that would "
             "be enough; for `steady_growth` and `falling_markets` the part is `kept_share`, of `kept_of`. `family_tests`: the holdout tests already used by strategies that share a signal with this "
@@ -566,6 +579,8 @@ ROLE_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "among themselves, the difference as `lean`, and the `range_90` that decides. Where a card has no "
         "`judged` (an older one, or a signal that ranks a group), the range among its `unseen` measurements decides, "
         "or the latest of `unseen.rechecks` where it has them. "
+        "Among the measurements of a return, `move_size` and `trading_cost` give the size of the move and the cost of a round "
+        "trip in basis points, and `delay` what is left of the result when it is entered later. "
         "A strategy may read confirmed signals only."),
     ("developer", "list_universe"): (
         "Describes what this run can work with. Call it first; it takes no input and costs no trials.\n\n"
@@ -583,7 +598,8 @@ ROLE_DESCRIPTIONS: dict[tuple[str, str], str] = {
 INTRADAY_DESCRIPTIONS = {
     "list_universe": (
         "Call this first with no input. It gives the funds, any series beyond bars, fields, coverage, session counts, block dates, "
-        "outcome windows, baseline, Python interface and limits. first_day and last_day are bar ends in "
+        "outcome windows, baseline, Python interface and every limit a session can meet. A field that holds no values "
+        "says so. first_day and last_day are bar ends in "
         "New York time. days.count counts scheduled five-minute bars. Costs no trials."),
     "search_ledger": (
         "Read earlier work on this track. Send nothing for short entries, query to search titles and outcomes, "
@@ -601,7 +617,7 @@ INTRADAY_DESCRIPTIONS = {
         + _study_example("{'kind': 'forward_return', 'symbol': data.symbols, 'window': 'to_close'}") +
         "Use data.signal with a literal signal id to read a registered signal, and data.ref(\"NAME\") with a "
         "literal name to read a series that list_universe offers. A daily value is there from the next session "
-        "on. Costs one trial once code runs. "
+        f"on. Costs one trial once code runs. {_FREE} "
         + _CODE_NOTE),
     "chart": (
         f"Plot up to {MAX_SERIES} series. Send a list of symbol and optional field (default close) in series, "
@@ -611,18 +627,21 @@ INTRADAY_DESCRIPTIONS = {
         "All series share an axis. "
         "Use bars for the last N five-minute slots, rebase to start each series at 100, log for a logarithmic "
         "axis and ratio for a second panel. Returns a picture and short descriptions. Costs one trial, "
-        "including a failure after code runs. " + _CODE_NOTE),
+        f"including a failure after code runs. {_FREE} " + _CODE_NOTE),
     "test_signal": (
         "Send a Python function signal(data) returning a Series indexed by data.days, one value per five-minute "
         "bar end. Use only completed bars up to that point, and any series list_universe offers, read with "
         "data.ref(\"NAME\"). Return NaN where you make no forecast. The engine "
         "repeats the calculation on shortened histories and rejects changing values as look_ahead. "
         "You may return the Series and a dict of named numbers together. A test costs one trial plus one per "
-        f"extra number (at most {MAX_FREE_FORM}). Failure after code runs costs one. " + _CODE_NOTE + "\n\n"
+        f"extra number (at most {MAX_FREE_FORM}). Failure after code runs costs one. {_FREE} " + _CODE_NOTE + "\n\n"
         "Choose an outcome from list_universe. Give kind, symbol, window and, for forward_relative_return, "
         "symbol_b. Only bars takes a horizon. The reply gives trial_id for registration and measurements. "
         "rank_correlation is Spearman correlation on usable bars. Its 90% range resamples whole sessions "
-        "in blocks. A return runs between two prices an order placed by hand can get, as the menu says. A range including zero is weak evidence. independent_observations counts windows sharing "
+        "in blocks. "
+        "A return runs between two prices an order placed by hand can get, as the menu says. For a move that is quick, "
+        f"\"entry\": \"{NEXT_OPEN}\" in the outcome starts it at the very next open instead. The entry is part of what you "
+        "predict and is checked later as you tested it; a test with the other entry is a new trial. A range including zero is weak evidence. independent_observations counts windows sharing "
         "no session. stability gives results by year. baseline compares with a simple forecast that knows the time "
         "of day and, for volatility and volume, how recent bars have run. abs_difference compares strengths and partial_rank_correlation measures "
         "what remains after allowing for the baseline. See also quintiles, turnover, coverage and comparisons "
@@ -630,21 +649,25 @@ INTRADAY_DESCRIPTIONS = {
         "Five more fields count no trials. high_low gives the outcome's mean, median, spread, lowest and highest 5% "
         "and mean without the best 5% of sessions, where the signal is high (highest fifth) and low (lowest fifth, or "
         "the two values of a two-valued signal), and mean_difference, high minus low, with its 90% range. No range "
-        "means one side rests on too few separate stretches. For returns, delay repeats the result entered 1, 2 and 5 "
-        "bars later, and path gives the average worst drop and best gain beside what volatility known at the time "
+        "means one side rests on too few separate stretches. For returns, delay repeats the result for "
+        "later entries with the exit left where it is: at the very next open (opens_waited 0), 1, 2 and 5 opens after it "
+        "and at the one an order placed by hand gets (by_hand). An entry that comes after the exit for most bars has no "
+        "result. Nothing is chosen among them. needs_fast_action is true when the effect is there at the very next open "
+        "and gone by hand; it is kept on the card for the developer and refuses nothing. path gives the average worst drop and best gain beside what volatility known at the time "
         "implies. smallest_effect gives an effect large enough to be confirmed about four times in five or more, on "
-        "your sessions and on the number held back. For returns, size_and_cost gives in basis points the average outcome, "
-        "how far the mean outcome lies from it where the signal is high and where it is low, and round_trip_cost, what "
-        "buying and selling each fund once costs in spread and slippage under this system's cost settings.\n\n"
+        "your sessions and on the number held back. For returns, move_size gives in basis points the average outcome and "
+        "how far the mean outcome lies from it where the signal is high and where it is low.\n\n"
         "A return outcome may carry claim: order (default, judged by rank_correlation) or payoff (judged by "
         "high_low.mean_difference). The signal-test block is judged on that statistic only. The claim is fixed at "
         "the test, and a test under the other claim is a new trial."),
     "register_signal": (
         "Give the trial_id of a successful test_signal in this run, a title, what it predicts and the reason. "
-        "You may add sources and notes. The engine takes the code, outcome with its claim, and measurements from the trial. "
+        f"You may add sources (at most {MAX_SOURCES} texts of up to {MAX_SOURCE_LENGTH} characters) and notes. "
+        "The engine takes the code, outcome with its claim, and measurements from the trial. "
         "It repeats the look-ahead check more densely and on longer history. Changed values can lead to "
         "look_ahead or read_later_data rejection, costing one trial. Success costs none. The reply gives "
-        "signal_id, trials behind it and status (registered, duplicate with duplicate_of, or registered_unchecked "
+        "signal_id, trials behind it, needs_fast_action for a return, and status (registered, duplicate with duplicate_of "
+        "when its values are too close to a signal with the same outcome, or registered_unchecked "
         "with not_compared_with). The claim is chosen once: a signal, or a near-copy of it, already registered for "
         "the same outcome under the other claim is rejected with check claim, costing one trial. Each signal is measured once on the signal-test block. unseen gives the "
         "block dates only. You never see the result."),
@@ -660,7 +683,9 @@ DEVELOPER_INTRADAY = {
     "list_universe": "Begin here. Read the five-minute bars, blocks, placement delay, costs, order limit, "
                      "schedule forms, libraries and simulation limits. No trials.",
     "search_ledger": "List confirmed signals and earlier work on this track. Send an id for the full card, "
-                     "including measurements in discovery and the signal test, or query for a search. No trials.",
+                     "including measurements in discovery and the signal test, or query for a search. needs_fast_action means "
+                     "the effect is there at the very next open and gone at the first price an order placed by hand gets; "
+                     "delay shows both. trading_cost sets a round trip beside move_size. No trials.",
     "explore": INTRADAY_DESCRIPTIONS["explore"] + " Only confirmed signals may be read.",
     "chart": INTRADAY_DESCRIPTIONS["chart"] + " Only confirmed signals may be read.",
     "check_constraints": _SCHEDULE + " Returns permitted and the first breach, including the rolling five-session "
@@ -709,6 +734,8 @@ def tool_definitions(role: str, store: str | None = None) -> list[types.Tool]:
                 del fields["symbols"]
                 fields["horizon"].update(maximum=INTRADAY_MAX_HORIZON,
                                          description="Number of five-minute bars. Required only for bars.")
+                fields["entry"] = {"type": "string", "enum": list(ENTRIES),
+                                   "description": "Return outcomes only: by_hand (default) or next_open."}
                 fields["window"]["description"] = ("bars (default), to_close or overnight. "
                                                    "Volume has no overnight window.")
             elif name == "register_signal":

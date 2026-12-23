@@ -8,7 +8,8 @@ became 0.20 and families got a limit on tests: compared with the earlier reports
 3, every edge, t-statistic, share and holdout number came out the same, and only gate 4, the
 evidence check's rule and the passes that follow from the new thresholds differed. Every
 number, check and verdict must still come out the same, so that no change elsewhere can alter
-a verdict or a random stream unnoticed.
+a verdict or a random stream unnoticed. They are computed with half the edge carried into the
+holdout (`edge_share` 0.5), the template's value when they were pinned.
 """
 import json
 import math
@@ -24,7 +25,7 @@ from engine.sim.accounting import simulate
 
 PINNED = Path(__file__).parent / "pinned_evaluation_reports.json"
 CONSTRAINTS = {"long_only": True, "allow_shorting": False, "allow_margin": False, "max_orders_per_week": 20}
-FAST = {"stress": {"missed_order_seeds": 5, "resampling_samples": 200}, "evidence": {"samples": 500}}
+FAST = {"stress": {"missed_order_seeds": 5, "resampling_samples": 200}, "evidence": {"samples": 500, "edge_share": 0.5}}
 
 
 @lru_cache(maxsize=None)
@@ -153,7 +154,7 @@ def test_the_quick_search_for_the_backtest_changes_only_the_length_needed(name, 
     run = simulate(development, subject.make_source(subject.declared, development.market), starting_cash=100_000,
                    max_orders_per_week=CONSTRAINTS["max_orders_per_week"])
     for samples in (500, 2000):
-        settings = resolve_settings({**FAST, "evidence": {"samples": samples, "threshold": 0.7}})
+        settings = resolve_settings({**FAST, "evidence": {"samples": samples, "threshold": 0.7, "edge_share": 0.5}})
         edge = development_edge(run, development, starting_cash=100_000, settings=settings).edge
         full = evidence(edge, run, holdout, 0, settings)
         quick = evidence(edge, run, holdout, 0, settings, quick_search=True)

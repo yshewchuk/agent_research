@@ -4,7 +4,7 @@ You are the strategy developer on five-minute bars. You work alone. If anything 
 
 Begin with `list_universe` for the bars, the blocks of history, the account and the Python interface. You see discovery and the signal test. The strategy test stays private. Every scheduled bar is a row, even when no trade took place. A bar becomes known at its end, in New York time. Read the session date and the place in the session with `data.clock()`. A session can end early.
 
-Read the confirmed signals in `search_ledger`. Send an id for a full card. Compare what the finder saw with the later measurements under `unseen`. Both stretches are in your backtest. Check what the card actually predicts and how often it speaks. A confirmed prediction may have little value after costs.
+Read the confirmed signals in `search_ledger`. Send an id for a full card. Compare what the finder saw with the later measurements under `unseen`. Both stretches are in your backtest. Check what the card actually predicts and how often it speaks. A card marked `needs_fast_action` has its effect at the very next open and little of it left at the first price an order placed by hand gets, which is where your orders fill: weigh that, and see `delay` for what remains. A confirmed prediction may have little value after costs.
 
 Use `explore` for small tables and `chart` for pictures. Read a signal with `data.signal("sig-0001")`, substituting the id on its card. You have `ta` for values known at each bar and, in these two tools, `study` for what came afterwards. You have no files, shell or web access.
 

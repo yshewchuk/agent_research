@@ -26,7 +26,8 @@ RETURNS = ("forward_return", "forward_relative_return")
 WINDOWS = ("bars", "to_close", "overnight")
 PERIODS_PER_YEAR = 252
 MIN_PAIRS = 3
-_FIELDS = ("kind", "symbol", "symbol_b", "horizon", "window")
+ENTRIES = ("by_hand", "next_open")       # where a five-minute return starts: engine/outcomes.py
+_FIELDS = ("kind", "symbol", "symbol_b", "horizon", "window", "entry")
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,7 @@ class Outcome:
     horizon: int | None = None
     symbol_b: str | None = None
     window: str | None = None            # five-minute bars only
+    entry: str = "by_hand"               # five-minute returns only
 
     @property
     def fund(self) -> str:
@@ -52,7 +54,7 @@ def _listed(value) -> list:
 
 def parse(doc: dict, symbols: list[str], intraday: bool, placement_bars: int = DEFAULT_PLACEMENT_BARS) -> list[Outcome]:
     """The outcomes an object asks for. It is the object `test_signal` takes, and `kind`, `symbol`,
-    `horizon` and `window` may also be lists: then every combination is meant. `placement_bars`:
+    `horizon`, `window` and `entry` may also be lists: then every combination is meant. `placement_bars`:
     how long an order takes to place (fills.py). Raises ValueError naming the first two things that
     are wrong, which is what fits a reply."""
     problems = []
@@ -78,11 +80,19 @@ def parse(doc: dict, symbols: list[str], intraday: bool, placement_bars: int = D
         problems.append("window is for five-minute bars; on daily bars give horizon")
     elif intraday and (not windows or any(w not in WINDOWS for w in windows)):
         problems.append(f"window must be one of {', '.join(WINDOWS)}")
+    entries = _listed(doc.get("entry", "by_hand"))
+    if "entry" in doc and not intraday:
+        problems.append("entry is for five-minute returns; on daily bars every return starts at the next open")
+    elif not entries or any(e not in ENTRIES for e in entries):
+        problems.append(f"entry must be one of {', '.join(ENTRIES)}")
+    elif entries != ["by_hand"] and set(kinds) - set(RETURNS):
+        problems.append(f"entry is for returns only: {', '.join(RETURNS)}")
+    least = shortest_hold(placement_bars if "by_hand" in entries else 0)
     horizons = _listed(doc["horizon"]) if doc.get("horizon") is not None else []
     if any(isinstance(h, bool) or not isinstance(h, (int, np.integer)) or h < 1 for h in horizons):
         problems.append("horizon must be a whole number of bars, 1 or more, or a list of them")
-    elif intraday and any(h < shortest_hold(placement_bars) for h in horizons) and set(kinds) & set(RETURNS):
-        problems.append(f"horizon must be {shortest_hold(placement_bars)} or more for a return: the order that leaves "
+    elif intraday and any(h < least for h in horizons) and set(kinds) & set(RETURNS):
+        problems.append(f"horizon must be {least} or more for a return: the order that leaves "
                         "can be placed only once the one that enters has filled")
     in_bars = not intraday or "bars" in windows
     if in_bars != bool(horizons):
@@ -100,8 +110,9 @@ def parse(doc: dict, symbols: list[str], intraday: bool, placement_bars: int = D
                     raise ValueError("forward_volume has no overnight window: nothing trades between the close and "
                                      "the open")
                 for h in (horizons if window in (None, "bars") else [None]):
-                    out.append(Outcome(kind, symbol, None if h is None else int(h),
-                                       other if kind == "forward_relative_return" else None, window))
+                    for entry in entries:
+                        out.append(Outcome(kind, symbol, None if h is None else int(h),
+                                           other if kind == "forward_relative_return" else None, window, entry))
     if not out:
         raise ValueError("symbol and symbol_b must be different funds")
     return list(dict.fromkeys(out))
@@ -109,9 +120,9 @@ def parse(doc: dict, symbols: list[str], intraday: bool, placement_bars: int = D
 
 def names(outcomes: list[Outcome]) -> list[str]:
     """A short name for each: the fund, and whatever else differs between them."""
-    kinds, spans = {o.kind for o in outcomes}, {o.span for o in outcomes}
+    kinds, spans, entries = {o.kind for o in outcomes}, {o.span for o in outcomes}, {o.entry for o in outcomes}
     return [" ".join([o.fund] + ([o.kind.removeprefix("forward_").removesuffix("_return")] if len(kinds) > 1 else [])
-                     + ([o.span] if len(spans) > 1 else [])) for o in outcomes]
+                     + ([o.span] if len(spans) > 1 else []) + ([o.entry] if len(entries) > 1 else [])) for o in outcomes]
 
 
 # ---------- the outcomes (the arithmetic of engine/outcomes.py) ----------
@@ -172,7 +183,8 @@ def _five_minute(read, to_close: np.ndarray, o: Outcome, symbol: str, placement_
     t = np.arange(len(to_close))
     last = t + to_close                                       # the last bar of each bar's session
     if o.kind in RETURNS:
-        op, (enter, leave) = read(symbol, "open"), window(o.window, to_close, o.horizon, placement_bars)
+        op = read(symbol, "open")
+        enter, leave = window(o.window, to_close, o.horizon, 0 if o.entry == "next_open" else placement_bars)
         return _at(op, leave) / _at(op, enter) - 1.0
     if o.window == "overnight":
         night = np.log(_at(read(symbol, "open"), last + 1) / _at(read(symbol, "close"), last))

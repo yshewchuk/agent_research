@@ -3,6 +3,7 @@ in `study`. The size of a move beside the cost of a round trip. Cards measured u
 definition: their numbers, pinned from the engine as it was, their re-check, and their relation to
 new cards. Everything here is made up. The hand market is that of tests/test_intraday_outcomes.py."""
 import json
+import re
 import math
 from dataclasses import replace
 from datetime import date
@@ -19,14 +20,15 @@ from engine.instance import init_instance
 from engine.intraday_market import Fund, make_market, write_market
 from engine.ledger import Ledger
 from engine.outcomes import (FIRST_DEFINITION, GroupSpec, OutcomeSpec, baseline_values, definition_note, outcome_menu, outcome_values,
-                             parse_outcome, session_spans, stored_outcome)
-from engine.payoff import extremes
+                             parse_outcome, session_spans, stored_outcome, target_of)
+from engine.measure import spearman
+from engine.payoff import extremes, group_delay
 from engine.recheck import recheck
 from engine.runs import end_run, start_run
 from engine.sandbox import fills, lockdown, study
 from engine.sim.accounting import Cost, build_inputs, simulate
 from engine.simconfig import trading_costs
-from engine.sizes import size_and_cost
+from engine.sizes import move_and_cost, without_costs
 from engine.storage import open_storage
 from engine.tools import signals as signals_module
 from tests.stores import set_config
@@ -145,6 +147,46 @@ def test_a_window_spans_the_sessions_between_its_fills():
     assert (ends[at(0, 9)], ends[at(0, 73)], ends[at(0, 77)]) == (0, 1, 1)
 
 
+# ---------- the entry ----------
+
+def test_a_return_can_start_at_the_very_next_open():
+    m = hand_market()
+    o = lambda s, i: price(s, i)[0]
+    fast = lambda window, h=None, **kw: replace(ret(window, h, **kw), entry="next_open")
+    y = outcome_values(m, fast("bars", 1))
+    assert y[at(0, 9)] == pytest.approx(o(0, 11) / o(0, 10) - 1)
+    assert y[at(0, 77)] == pytest.approx(o(1, 1) / o(1, 0) - 1) and y[at(0, 76)] == pytest.approx(o(1, 0) / o(0, 77) - 1)
+    y = outcome_values(m, fast("to_close"))
+    assert y[at(1, 30)] == pytest.approx(o(1, HALF - 1) / o(1, 31) - 1)
+    assert np.isfinite(y[at(1, HALF - 3)]) and np.isnan(y[at(1, HALF - 2):at(2, 0)]).all()
+    y = outcome_values(m, fast("overnight"))
+    assert y[at(0, 76)] == pytest.approx(o(1, 0) / o(0, 77) - 1) and np.isnan(y[at(0, 77)])
+    # the same as if placing an order took no time at all
+    for window, h in (("bars", 5), ("to_close", None), ("overnight", None)):
+        np.testing.assert_array_equal(outcome_values(m, fast(window, h)), outcome_values(m, ret(window, h, d=0)))
+
+
+def test_the_entry_is_part_of_what_is_predicted():
+    doc = {"kind": "forward_return", "symbol": "AAA", "window": "bars", "horizon": 3}
+    plain, by_hand, fast = (parse_outcome({**doc, **more}, ["AAA"], interval="5m")
+                            for more in ({}, {"entry": "by_hand"}, {"entry": "next_open"}))
+    assert plain == by_hand and "entry" not in plain.as_dict() and plain.key() == '["forward_return","AAA",3,"bars"]'
+    assert fast.key() == '["forward_return","AAA",3,"bars",{"entry":"next_open"}]' and fast.as_dict()["entry"] == "next_open"
+    paid = parse_outcome({**doc, "entry": "next_open", "claim": "payoff"}, ["AAA"], interval="5m")
+    assert target_of(paid.key()) == fast.key() == target_of(fast.key()) != target_of(plain.key())
+    again = stored_outcome({"outcome": paid.as_dict(), "measured_by": {"definition": 3, "placement_bars": 1}}, ["AAA"], 20, "5m")
+    assert again == paid
+    assert parse_outcome({**doc, "horizon": 1, "entry": "next_open"}, ["AAA"], interval="5m").wait == 0
+    for bad, problem in ((dict(doc, horizon=1), "may be 1"), (dict(doc, entry="soon"), "must be one of"),
+                         (dict(doc, kind="forward_volume", entry="next_open"), "only for return outcomes")):
+        with pytest.raises(ValueError, match=problem):
+            parse_outcome(bad, ["AAA"], interval="5m")
+    with pytest.raises(ValueError, match="for five-minute returns"):
+        parse_outcome({"kind": "forward_return", "symbol": "AAA", "horizon": 3, "entry": "next_open"}, ["AAA"], 20)
+    menu = json.dumps(outcome_menu(interval="5m"))
+    assert "next_open" in menu and "next_open" not in json.dumps(outcome_menu(20))
+
+
 # ---------- the size of the move beside the cost ----------
 
 def test_the_size_is_measured_from_the_average_and_the_cost_is_the_simulators():
@@ -154,21 +196,26 @@ def test_the_size_is_measured_from_the_average_and_the_cost_is_the_simulators():
     signal = np.arange(n) % 5 * 1.0
     use = np.isfinite(y)
     costs = {"AAA": Cost(0.0003, 0.0, 0.0, open_rate=0.0005, open_bars=6), "BBB": Cost(0.0002, 1.0, 0.0, 0.0002, 6)}
-    got = size_and_cost(m, signal, spec, 0, costs)
+    whole = move_and_cost(m, signal, spec, 0, costs)
+    got, cost = whole["move_size"], whole["trading_cost"]
     assert got["unit"] == "basis points" and got["average_outcome"] == pytest.approx(1e4 * y[use].mean())
     assert got["high_less_average"] == pytest.approx(1e4 * (y[use & (signal == 4)].mean() - y[use].mean()))
     assert got["low_less_average"] == pytest.approx(1e4 * (y[use & (signal == 0)].mean() - y[use].mean()))
     # entered in a session's first six bars it costs 5 and leaves at 3; otherwise 3 and 3
     early = (m.clock["since_open"][np.flatnonzero(use) + 2] <= 6).mean()
-    assert got["round_trip_cost"] == {"AAA": pytest.approx(6 + 2 * early)} and "commissions" not in got
-    both = size_and_cost(m, signal, ret("to_close", kind="forward_relative_return", b="BBB"), 0, costs)
+    assert cost["round_trip_cost"] == {"AAA": pytest.approx(6 + 2 * early)} and "commissions" not in cost
+    both = move_and_cost(m, signal, ret("to_close", kind="forward_relative_return", b="BBB"), 0, costs)["trading_cost"]
     assert set(both["round_trip_cost"]) == {"AAA", "BBB"} and both["round_trip_cost"]["BBB"] == pytest.approx(4)
-    assert size_and_cost(m, signal, spec, 0, None)["round_trip_cost"] is None
-    flat = size_and_cost(m, np.ones(n), spec, 0, costs)
+    assert move_and_cost(m, signal, spec, 0, None)["trading_cost"] is None
+    flat = move_and_cost(m, np.ones(n), spec, 0, costs)["move_size"]
     assert flat["high_less_average"] is None and flat["average_outcome"] == got["average_outcome"]
-    assert size_and_cost(m, np.full(n, np.nan), spec, 0, costs)["average_outcome"] is None
-    dear = size_and_cost(m, signal, spec, 0, {"AAA": Cost(0.0003, 1.5, 0.01, 0.0005, 6)})
+    assert move_and_cost(m, np.full(n, np.nan), spec, 0, costs)["move_size"]["average_outcome"] is None
+    dear = move_and_cost(m, signal, spec, 0, {"AAA": Cost(0.0003, 1.5, 0.01, 0.0005, 6)})["trading_cost"]
     assert dear["commissions"] == {"per_order": 1.5, "per_share": 0.01}
+    # what a finder reads: the size and never the cost, on cards from before the two were apart too
+    assert without_costs(whole) == {"move_size": got}
+    assert without_costs({"size_and_cost": {**got, **dear}, "bars": 3}) == {"move_size": got, "bars": 3}
+    assert without_costs(None) is None
 
 
 def test_the_size_for_a_group_is_against_each_days_mean():
@@ -180,9 +227,40 @@ def test_the_size_for_a_group_is_against_each_days_mean():
     days = np.isfinite(y).all(axis=1)
     assert MIN_FUNDS <= 5 and days.sum() == 57
     top = y[days, values[days].argmax(axis=1)] - y[days].mean(axis=1)
-    got = size_and_cost(m, values, spec, 0, {s: Cost(0.0003, 0, 0) for s in m.symbols})
+    whole = move_and_cost(m, values, spec, 0, {s: Cost(0.0003, 0, 0) for s in m.symbols})
+    got = whole["move_size"]
     assert got["high_less_average"] == pytest.approx(1e4 * top.mean())
-    assert got["round_trip_cost"] == {s: pytest.approx(6) for s in m.symbols}          # daily: no dearer opening
+    assert whole["trading_cost"]["round_trip_cost"] == {s: pytest.approx(6) for s in m.symbols}          # daily: no dearer opening
+
+
+def test_a_group_entered_later_keeps_its_exit():
+    from tests.study_luck import market
+    m = market(np.random.default_rng(3), n=60, funds=5)
+    spec = GroupSpec(tuple(m.symbols), 3)
+    values = np.random.default_rng(4).normal(size=(60, 5))
+    o = np.column_stack([m.column(s, "open") for s in m.symbols])
+    got = group_delay(m, spec, values)
+    days = range(60 - 4)
+    for row, wait in zip(got["entered"], (0, 1, 2, 5)):
+        each = [spearman(values[t], o[t + 4] / o[t + 1 + wait]) for t in days] if wait < 3 else None
+        assert row["opens_waited"] == wait and row["rank_correlation"] == (each and pytest.approx(np.mean(each)))
+    assert got["days"] == len(days)
+
+
+def test_an_entry_few_days_can_make_does_not_take_the_days_of_the_others():
+    from tests.study_luck import market
+    m = market(np.random.default_rng(3), n=60, funds=MIN_FUNDS)
+    spec = GroupSpec(tuple(m.symbols), 3)
+    values = np.full((60, MIN_FUNDS), np.nan)
+    spoken = np.arange(0, 56, 5)
+    values[spoken] = np.random.default_rng(4).normal(size=(len(spoken), MIN_FUNDS))
+    m.arrays["open"][spoken + 3, 0] = np.nan          # one fund has no open three days after each signal
+    o = m.arrays["open"]
+    got = group_delay(m, spec, values)
+    assert got["days"] == len(spoken)
+    for row, wait in zip(got["entered"], (0, 1, 2, 5)):
+        each = [spearman(values[t], o[t + 4] / o[t + 1 + wait]) for t in spoken] if wait < 2 else None
+        assert row["opens_waited"] == wait and row["rank_correlation"] == (each and pytest.approx(np.mean(each)))
 
 
 def test_the_costs_of_a_run_come_from_the_instance_and_are_checked(tmp_path):
@@ -259,7 +337,7 @@ def test_an_old_card_is_checked_again_exactly_as_it_was_measured(inst):
     assert not any("left_alone" in r for r in rows.values()), rows          # each result was reproduced to the last figure
     for sid, card in before.items():
         assert rows[sid]["judged"]["result"] == pytest.approx(card["unseen"]["measurements"]["rank_correlation"], abs=1e-12)
-        assert "size_and_cost" not in card["measurements"]
+        assert not {"move_size", "size_and_cost"} & set(card["measurements"])
     # and it matters: under today's definition the return card's result is another one
     file = inst.ledger_dir / "signals" / "sig-0001" / "card.json"
     kept = file.read_text()
@@ -292,10 +370,10 @@ def test_a_new_card_with_the_same_formula_is_related_to_the_old_one(inst):
     card, old = ledger.read_signal(new), ledger.read_signal("sig-0001")
     assert (card["status"], card["duplicate_of"]) == ("duplicate", "sig-0001")
     assert card["outcome_key"] == old["outcome_key"] and card["outcome"] == old["outcome"]
-    assert card["measured_by"] == {"definition": 2, "placement_bars": 1}
+    assert card["measured_by"] == {"definition": 3, "placement_bars": 1}
     assert card["measurements"]["registered"]["same_outcome_signals"] == ["sig-0001"]
-    assert card["measurements"]["size_and_cost"]["round_trip_cost"]["AAA"] > 0
-    assert card["unseen"]["measurements"]["size_and_cost"]["round_trip_cost"]["AAA"] > 0
+    assert card["measurements"]["trading_cost"]["round_trip_cost"]["AAA"] > 0
+    assert card["unseen"]["measurements"]["trading_cost"]["round_trip_cost"]["AAA"] > 0
     assert card["measurements"]["usable_bars"] < old["measurements"]["usable_bars"]           # the last bars are too late
     rid = start_run(inst, open_storage(inst), "finder", "intraday")["id"]
     try:
@@ -308,6 +386,63 @@ def test_a_new_card_with_the_same_formula_is_related_to_the_old_one(inst):
     assert "before an order placed by hand can fill" in items[0]["measured_under"]
     assert "one plain average" in items[1]["measured_under"] and "measured_under" not in items[2]
     assert refused["rejection"]["check"] == "claim" and "sig-0001" in refused["rejection"]["message"]
+
+
+@needs_sandbox
+def test_a_quick_move_is_measured_registered_and_checked_from_the_same_entry(inst):
+    """The whole way of a signal under the quicker entry, and what each role reads of it."""
+    fast = {"kind": "forward_return", "symbol": "AAA", "window": "bars", "horizon": 1, "entry": "next_open"}
+    rid = start_run(inst, open_storage(inst), "finder", "intraday")["id"]
+    try:
+        trial = tools.test_signal(inst, rid, {"code": LAST_BARS, "outcome": fast})
+        done = tools.register_signal(inst, rid, {"trial_id": trial["trial_id"], "title": "t", "predicts": "p", "reason": "r"})
+        sid = done["result"]["signal_id"]
+        read = tools.search_ledger(inst, rid, {"id": sid})
+    finally:
+        end_run(inst, rid)
+    assert trial["trials"] == 1 and done["status"] == "ok"                    # the later entries count no trial
+    shown = trial["result"]["measurements"]
+    assert shown["move_size"]["unit"] == "basis points"
+    assert [r["opens_waited"] for r in shown["delay"]["entered"]] == [0, 1, 2, 5]
+    for reply in (trial, done, read):
+        assert not re.search("cost|commission|spread_bps|slippage", json.dumps(reply)), reply
+    ledger = Ledger(inst.ledger_dir)
+    card = ledger.read_signal(sid)
+    assert card["outcome"] == fast and card["measured_by"] == {"definition": 3, "placement_bars": 1}
+    assert card["needs_fast_action"] is card["measurements"]["delay"]["needs_fast_action"] is done["result"]["needs_fast_action"]
+    assert read["result"]["item"]["needs_fast_action"] is card["needs_fast_action"]
+    assert card["status"] == "registered"                                     # not a copy of the ones for other outcomes
+    # judged on the held-back bars from the same entry, and again to the last figure
+    judged = card["unseen"]["judged"]["result"]
+    assert judged == card["unseen"]["measurements"]["rank_correlation"] and card["unseen"]["measurements"]["trading_cost"]
+    file = inst.ledger_dir / "signals" / sid / "card.json"
+    old = json.loads(file.read_text())
+    old["unseen"].pop("judged")                                               # as if judged by the rule before
+    with ledger._writing("a test's card"):
+        file.write_text(json.dumps(old))
+    row, = recheck(inst, "intraday", [sid])
+    assert row["judged"]["result"] == pytest.approx(judged, abs=1e-12)
+    spec = stored_outcome(card, ["AAA", "BBB"], 20, "5m")
+    assert spec.wait == 0 and spec.key() == card["outcome_key"]
+
+
+@needs_sandbox
+def test_a_card_of_the_second_definition_is_checked_again_as_it_was_measured(inst):
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(signals_module, "parse_outcome", partial(parse_outcome, definition=2))
+        sid = registered(inst, dict(OUTCOME, symbol="BBB"))
+    ledger = Ledger(inst.ledger_dir)
+    card = ledger.read_signal(sid)
+    assert card["measured_by"] == {"definition": 2, "placement_bars": 1} and "needs_fast_action" not in card
+    assert [r["bars_later"] for r in card["measurements"]["delay"]["entered"]] == [0, 1, 2, 5]
+    assert "moved the whole window" in definition_note(card, "5m", 1)
+    file = inst.ledger_dir / "signals" / sid / "card.json"
+    old = json.loads(file.read_text())
+    old["unseen"].pop("judged")                                               # as if judged by the rule before
+    with ledger._writing("a test's card"):
+        file.write_text(json.dumps(old))
+    row, = recheck(inst, "intraday", [sid])
+    assert "left_alone" not in row, row                                       # reproduced to the last figure
 
 
 def test_a_card_measured_with_another_placement_delay_says_so():

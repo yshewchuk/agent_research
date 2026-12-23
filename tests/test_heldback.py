@@ -155,8 +155,9 @@ def test_the_study_measures_the_earlier_rule_and_each_five_minute_outcome_as_the
     monkeypatch.setattr(study, "decisions", lambda market, values, spec, start, finder, before=0:
                         seen.append((market, values, spec, start + finder)))
     study.one(study.nothing_there, "order", (1, 20), 300, 200, 0, 3, 0)
-    study.sessions(60, 40, 0, "order", 3, 0)
-    study.sessions(60, 40, 0, "payoff", 3, 0)
+    for entry in ("by_hand", "next_open"):
+        study.sessions(60, 40, 0, "order", entry, 3, 0)
+        study.sessions(60, 40, 0, "payoff", entry, 3, 0)
     ctx = SimpleNamespace(cache={}, costs=None, settings={"bootstrap_seed": 1, "bootstrap_samples": 40})
     for market, values, spec, cut in seen:
         m, held = measure_on(ctx, market, values, spec, start=cut), stretch(market, values, spec, cut)
@@ -165,7 +166,7 @@ def test_the_study_measures_the_earlier_rule_and_each_five_minute_outcome_as_the
         assert study.earlier_range(held, spec.claim, 40) == pytest.approx(wanted), spec
     market = seen[-1][0]
     spreads = {float(np.nanstd(outcome_values(market, spec))) for spec in study.SESSION_OUTCOMES.values()}
-    assert len(spreads) == len(study.SESSION_OUTCOMES) == 4
+    assert len(spreads) == len(study.SESSION_OUTCOMES) == 7
 
 
 @pytest.mark.heavy

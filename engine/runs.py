@@ -388,7 +388,7 @@ def _finder_settings(inst: Instance) -> dict:
     return {"costs": trading_costs(inst)}
 
 
-def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file) -> dict:
+def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file, max_turns: int | None = None) -> dict:
     """Physically cut both ends of the visible blocks before opening a run."""
     b = intraday.blocks(inst)
     frozen = measured_with(inst)
@@ -421,6 +421,8 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
             "ended": None, "assignment": assignment, "assignment_closed": None, "working_copy": wc.path.name,
             "rows": wc.rows, "engine_version": __version__, "measured_with": frozen, "series": chosen,
         }
+        if max_turns:
+            record["max_turns"] = max_turns
         Ledger(inst.ledger_dir).write_run(record, f"run {record['id']}: started ({role}, {intraday.TRACK})")
     except BaseException:
         Cache.remove(wc.path)
@@ -429,7 +431,8 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
 
 
 def start_run(inst: Instance, storage: Storage, role: str, store: str, assignment_file: str | Path | None = None,
-              *, strategy_id: str | None = None) -> dict:
+              *, strategy_id: str | None = None, max_turns: int | None = None) -> dict:
+    """`max_turns`: how many turns the launcher gives the agent, for list_universe to say."""
     if role not in ROLES:
         raise RunError(f"role must be one of: {', '.join(ROLES)}")
     if store == intraday.TRACK:
@@ -437,7 +440,7 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
             raise RunError(intraday.EVALUATOR_REFUSAL)
         if strategy_id is not None:
             raise RunError("a strategy assignment is only for the evaluator")
-        return _start_intraday(inst, storage, role, assignment_file)
+        return _start_intraday(inst, storage, role, assignment_file, max_turns)
     cap, day_range = store_cap(inst, storage, store)
     frozen = measured_with(inst)             # checks config/research.yaml before anything is built
     held = frozen["settings"]["finder_unseen_bars"] if role == "finder" else 0
@@ -494,6 +497,8 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
             "assignment": assignment, "assignment_closed": None, "working_copy": wc.path.name,
             "rows": wc.rows, "engine_version": __version__, "measured_with": frozen, "series": chosen,
         }
+        if max_turns:
+            record["max_turns"] = max_turns
         if role == "evaluator":
             record.update(submissions=targets, reviews={}, evaluations_started=[])
         ledger.write_run(record, f"run {record['id']}: started ({role}, {store})")

@@ -241,7 +241,7 @@ The bar does not depend on every attempt the system has ever made. If it did, it
 ### Automatic checks on submitted code
 
 - **Look-ahead test.** Every signal function is re-run on history cut off at several random dates, spread over the whole history. The outputs up to each cut-off must be identical to the outputs from the full run. If they differ, the function used information from the future and is rejected. The test is repeated with more cut-offs before a signal is registered.
-- **No fixed dates.** Code that names specific calendar dates or periods is rejected. This stops a rule being shaped around remembered events.
+- **No fixed dates.** Code that names particular calendar dates, years or periods is rejected. Rules that come round every year, such as a month or a day of the month, are allowed. This stops a rule being shaped around remembered events.
 
 ### Tools by role
 
@@ -472,9 +472,9 @@ The evaluator sees the strategy spec and nothing else from the developer. The ga
    - Comparison, after costs, with the long-term holdings, a fixed mix with the same average exposure, a simple moving-average rule and basic volatility targeting.
    - For slow strategies: at most four tunable parameters, and the same rule run unchanged on markets it was not developed on.
 4. **Trial adjustment.** The bar is raised according to the number of trials behind the strategy.
-5. **Evidence check.** Judged before the holdout is run. The question is whether the holdout is long enough that the edge shown on development data, cut in half, would be likely to show up.
+5. **Evidence check.** Judged before the holdout is run. The question is whether the holdout is long enough that the edge shown on development data, cut to a quarter, would be likely to show up.
    - The edge is the strategy's daily return over its fair benchmark, the fixed mix with the same average exposure.
-   - The development period is resampled in blocks at least as long as the holding period, into many samples the length of the holdout, with the edge halved. The share of those samples that clear the holdout's pass bar is how likely the edge is to show up.
+   - The development period is resampled in blocks at least as long as the holding period, into many samples the length of the holdout, with the edge cut to a quarter. The share of those samples that clear the holdout's pass bar is how likely the edge is to show up.
    - If that share reaches the threshold, the holdout is run. If not, the verdict is insufficient evidence and the holdout stays unused. The report states the share and how much more data would be needed.
    - The holdout must also contain about 30 changes of position, so that a handful of trades cannot carry the result.
 
@@ -482,7 +482,7 @@ The evaluator sees the strategy spec and nothing else from the developer. The ga
 
    Unseen data can be added to the holdout: the same rule, run unchanged on funds it was not developed on. This is required for slow strategies and counts for any strategy.
 
-   Two years of holdout can confirm only a strong edge. As a rough guide, at a 70% threshold and before any trial adjustment: a strategy whose yearly return over its benchmark in development is about two and a half times the volatility of that return can be confirmed in two years. One whose return equals its volatility would need about thirteen years. Insufficient evidence is therefore the expected verdict for most sound strategies, and the usual route to paper trading.
+   Two years of holdout can confirm only a strong edge. As a rough guide, worked out with half the edge, at a 70% threshold and before any trial adjustment: a strategy whose yearly return over its benchmark in development is about two and a half times the volatility of that return can be confirmed in two years. One whose return equals its volatility would need about thirteen years. Insufficient evidence is therefore the expected verdict for most sound strategies, and the usual route to paper trading.
 6. **Holdout.** One logged run on the period after the strategy's seen-through date.
 
 The comparison with a fixed mix of the same average exposure matters because a strategy that often sits in cash will show smaller drawdowns for that reason alone.
@@ -493,9 +493,9 @@ How the gates measure, as built (the exact rules and every setting are in `docs/
 - **Holding period.** Twice the average value invested, divided by the average value traded per bar, kept between 1 and 126 bars.
 - **Stress.** Every stressed run is compared with a fixed mix at its own average weights. The edge must stay positive at twice the costs, with fills a day late, in at least 80% of the runs with one order in ten missed, and at every parameter value 10% away that the account permits; the median edge over the permitted nearby values must be at least half the original. A nearby value that breaks an account rule, such as a weight above 1, is left out, but a parameter must keep at least one permitted neighbour.
 - **Trial adjustment.** The development t-statistic must reach z(1 − 0.05 / N), where N is the trials behind the strategy.
-- **Holdout bar.** The holdout t-statistic must reach z(1 − 0.10 / k), where k counts this and every earlier holdout run on the same signal. With these starting values the rough guide above holds: an edge ratio of 2.5 reaches the 70% threshold at about two years, and a ratio of 1 at about thirteen.
+- **Holdout bar.** The holdout t-statistic must reach z(1 − 0.10 / k), where k counts this and every earlier holdout run on the same signal. The rough guide above uses half the edge. With the starting edge share of a quarter, and the same 70% threshold, the ratio has to be twice as large: about five for two years, and a ratio of 1 needs about fifty years.
 
-With eight years of development data and a two-year holdout, the evidence check asks for a development t-statistic of about 7. That is far above the trial-adjusted bar for any realistic trial count, so on the fast track it is the evidence check that decides whether a holdout is run, and the trial adjustment mostly decides between rejected and parked.
+With eight years of development data and a two-year holdout, the evidence check asks for a development t-statistic of about 14 at a quarter share and a 70% threshold. That is far above the trial-adjusted bar for any realistic trial count, so on the fast track it is the evidence check that decides whether a holdout is run, and the trial adjustment mostly decides between rejected and parked.
 
 Decided on 2026-12-21 (see Evidence by stage; not yet built): gate 4 becomes a fixed screen with no trial count, gate 5 keeps its calculation with a low floor in place of the 70% threshold, and gate 6 runs on the strategy-test block, at most three times per family of strategies sharing a signal.
 
@@ -565,7 +565,7 @@ A small trading portion earns little in absolute terms even when it works, so it
 - The data cap for slow strategies is 2020-12-31.
 - Scratch Python network access is not blocked; it is covered by instruction and logging.
 - Each free-form value counts as one trial, with at most 20 values per result.
-- The evidence check needs enough data to show half the development edge. A count of at least 100 independent decisions was also required at first; it was dropped on 2026-12-21.
+- The evidence check needs enough data to show part of the development edge, a quarter since 2026-12-23 (half before). A count of at least 100 independent decisions was also required at first; it was dropped on 2026-12-21.
 - Slow strategies may have at most four tunable parameters.
 - There is no fixed limit on submissions. Resubmission before the holdout is free, and repeated holdout runs face a rising bar.
 - The first ETF list is the ten funds with the highest 2019 dollar volume, excluding leveraged and inverse funds.
@@ -586,7 +586,7 @@ A small trading portion earns little in absolute terms even when it works, so it
 
 ## Decided on 2026-12-21
 
-- The evidence check is one calculation: how likely half the development edge is to show up in the holdout. The fixed count of 100 decisions is dropped. The threshold starts at 70% and is fixed in calibration with the other thresholds.
+- The evidence check is one calculation: how likely part of the development edge (half at first, a quarter since 2026-12-23) is to show up in the holdout. The fixed count of 100 decisions is dropped. The threshold starts at 70% and is fixed in calibration with the other thresholds.
 - Insufficient evidence is a normal result. The strategy is parked with its holdout unused and can go on paper.
 - Evidence is added with unseen data, not by lowering the bar: the same rule on other funds now, and history from before the engine's own data begins as a later extension.
 

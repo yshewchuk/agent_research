@@ -110,14 +110,30 @@ def test_a_near_copy_from_an_earlier_run_is_refused_and_another_signal_is_not(in
     assert (again["result"]["status"], again["result"]["duplicate_of"]) == ("duplicate", "sig-0001")
 
 
-def test_another_target_is_open_and_its_duplicate_card_closes_it(inst):
+def test_another_target_is_another_prediction_and_no_duplicate(inst):
     rid = start(inst)
     assert register(inst, rid, trial_of(inst, rid, SIGNAL, ORDER))["status"] == "ok"
     for n, change in enumerate(({"horizon": 2}, {"symbol": "BBB"}), 2):
         done = register(inst, rid, trial_of(inst, rid, SIGNAL, dict(PAYOFF, **change)))
-        assert (done["result"]["status"], done["result"]["duplicate_of"]) == ("duplicate", "sig-0001")
-        # the only card for that target is marked a duplicate of one for another; it counts all the same
+        assert (done["result"]["status"], done["result"]["duplicate_of"]) == ("registered", None)
+        # the closest signal of all is named whatever it predicts: near-copies share their final tests by it
+        assert abs(done["result"]["most_similar"]["rank_correlation"]) == pytest.approx(1)
         refused(register(inst, rid, trial_of(inst, rid, SIGNAL, dict(ORDER, **change))), f"sig-000{n}")
+    again = register(inst, rid, trial_of(inst, rid, NEAR, dict(PAYOFF, symbol="BBB")))["result"]
+    assert (again["status"], again["duplicate_of"]) == ("duplicate", "sig-0003")      # the one that predicts BBB
+    assert again["most_similar"]["signal_id"] in ("sig-0001", "sig-0002", "sig-0003")
+
+
+def test_a_card_marked_a_duplicate_of_another_target_still_has_its_own_copies(inst):
+    """Before, a signal could be marked a duplicate of one that predicts something else."""
+    rid = start(inst)
+    first = register(inst, rid, trial_of(inst, rid, SIGNAL, ORDER))["result"]["signal_id"]
+    ledger = Ledger(inst.ledger_dir)
+    card = {k: v for k, v in ledger.read_signal(first).items() if k not in ("signal_id", "registered", "code_sha256", "trial_id")}
+    ledger.write_signal(dict(card, status="duplicate", duplicate_of=first, outcome=dict(ORDER, symbol="BBB"),
+                             outcome_key='["forward_return","BBB",1]'), SIGNAL)
+    done = register(inst, rid, trial_of(inst, rid, SIGNAL, dict(ORDER, symbol="BBB")))["result"]
+    assert (done["status"], done["duplicate_of"], done["most_similar"]["signal_id"]) == ("duplicate", "sig-0002", "sig-0001")
 
 
 def test_an_earlier_signal_that_cannot_be_recomputed_is_named_and_not_passed_off_as_compared(inst):

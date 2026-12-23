@@ -37,7 +37,7 @@ Baselines (what a signal is compared with), all known at the close of bar t:
 Volume and volatility persist, so their baselines are strong predictors. That is the point of
 them: the partial rank correlation shows what a signal adds once the baseline is removed.
 
-Definitions. What is measured has changed once, and a card keeps what it was measured with. A trial
+Definitions. What is measured has changed twice, and a card keeps what it was measured with. A trial
 and a card store it as `measured_by`; one without it was measured under definition 1:
 
     1   five-minute returns ran from the open right after the signal's bar to a close or an open,
@@ -46,6 +46,9 @@ and a card store it as `measured_by`; one without it was measured under definiti
     2   five-minute returns run between two fills of the simulator (engine/sandbox/fills.py), with
         the `placement_bars` stored beside it; volatility and volume are compared with the forecast
         above. Daily returns and every volatility and volume outcome are as they were
+    3   a five-minute return may name its `entry`: "by_hand" (the default) is definition 2, and
+        "next_open" starts at the very next open. `delay` keeps the exit and moves the entry only
+        (engine/payoff.py), where it moved the whole window before. Everything else is as it was
 
 The outcome's key says nothing about the definition: two cards that predict the same thing are
 compared as such whichever they were measured under.
@@ -53,7 +56,8 @@ compared as such whichever they were measured under.
 A return outcome also carries the finder's claim, declared before the test: "order" (higher values
 come before higher outcomes: the rank correlation, the default) or "payoff" (the mean outcome where
 the signal is high differs from the mean where it is low, engine/payoff.py). It says which statistic
-the held-back bars must confirm and changes nothing in the outcome itself.
+the held-back bars must confirm and changes nothing in the outcome itself. The entry is another matter:
+it is part of what is predicted, and two cards that differ in it have different targets.
 
 Five-minute bars (a market with a schedule, engine/intraday.py) have their own menu: the same
 kinds, each over a `window`, and a baseline that knows the time of day. See `intraday_values`
@@ -74,7 +78,10 @@ OUTCOME_KINDS = ("forward_return", "forward_relative_return", "forward_volatilit
                  "forward_volume")
 RETURN_KINDS = ("forward_return", "forward_relative_return")
 CLAIMS = ("order", "payoff")
-FIRST_DEFINITION, DEFINITION = 1, 2        # what is measured (see the module text): the oldest, and today's
+FIRST_DEFINITION, DEFINITION = 1, 3        # what is measured (see the module text): the oldest, and today's
+FIXED_EXIT = 3                             # the first definition whose `delay` keeps the exit
+BY_HAND, NEXT_OPEN = "by_hand", "next_open"
+ENTRIES = (BY_HAND, NEXT_OPEN)             # where a five-minute return starts
 CLAIM_NOTES = {
     "order": "higher signal values come before higher outcomes (or before lower ones): the rank correlation. This is "
              "the default",
@@ -183,6 +190,22 @@ def fills_note(placement_bars: int) -> str:
             "open. The last open of a session is that of its last bar, and an exit is decided only once the entry has filled")
 
 
+def entry_notes(placement_bars: int) -> dict:
+    """The choices of `entry`, for the menu."""
+    return {BY_HAND: "the default: the first price an order placed by hand can get, as `fills` says",
+            NEXT_OPEN: "the very next open after the signal's bar: a signal at 10:00 starts there. For a move that is quick. "
+                       "An order placed by hand comes later, and `delay` in the reply shows what is left for it. A horizon "
+                       f"of 1 is allowed. {_late(0)}",
+            "about": "return outcomes only, as `entry` inside the outcome. It is part of what you predict: a test with the other "
+                     "entry is a new trial, and the later check uses the entry you tested"}
+
+
+def _late(placement_bars: int) -> str:
+    late, latest = placement_bars + 1 + fills.shortest_hold(placement_bars), placement_bars + 1
+    return (f"With to_close the last {late} bars of a session have no return, with overnight the last "
+            f"{'one' if latest == 1 else latest}")
+
+
 def no_entry_note(placement_bars: int) -> str:
     """The bars from which a return's window cannot be entered, for the menu."""
     late, latest = placement_bars + 1 + fills.shortest_hold(placement_bars), placement_bars + 1
@@ -200,7 +223,13 @@ class OutcomeSpec:
     window: str | None = None          # five-minute bars only: one of WINDOWS
     claim: str = "order"               # one of CLAIMS; "payoff" for RETURN_KINDS only
     definition: int = DEFINITION       # what is measured (see the module text); not part of what is predicted
-    placement_bars: int = fills.DEFAULT_PLACEMENT_BARS      # five-minute returns: how long an order takes to place
+    placement_bars: int = fills.DEFAULT_PLACEMENT_BARS      # five-minute returns: how long an order takes to place by hand
+    entry: str = BY_HAND               # five-minute returns: one of ENTRIES
+
+    @property
+    def wait(self) -> int:
+        """Whole bars between the signal's bar and the one a five-minute return is entered at."""
+        return 0 if self.entry == NEXT_OPEN else self.placement_bars
 
     def key(self) -> str:
         """Identifies the outcome: two signals target the same thing exactly when their keys
@@ -211,6 +240,8 @@ class OutcomeSpec:
         parts = [self.kind, self.symbol] + ([self.symbol_b] if self.symbol_b else []) + [self.horizon]
         if self.window is not None:        # five-minute bars: the window too, as in ["forward_return","AAA",null,"to_close"]
             parts.append(self.window)
+        if self.entry != BY_HAND:
+            parts.append({"entry": self.entry})
         if self.claim != "order":          # an object, which no symbol, horizon or window can look like
             parts.append({"claim": self.claim})
         return json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
@@ -223,6 +254,8 @@ class OutcomeSpec:
             d["horizon"] = self.horizon
         if self.symbol_b:
             d["symbol_b"] = self.symbol_b
+        if self.entry != BY_HAND:
+            d["entry"] = self.entry
         if self.claim != "order":
             d["claim"] = self.claim
         return d
@@ -234,7 +267,7 @@ def target_of(key: str | None) -> str | None:
         parts = json.loads(key)
     except (TypeError, ValueError):
         return key
-    if isinstance(parts, list) and parts and isinstance(parts[-1], dict):
+    if isinstance(parts, list) and parts and isinstance(parts[-1], dict) and "claim" in parts[-1]:
         return json.dumps(parts[:-1], ensure_ascii=False, separators=(",", ":"))
     return key
 
@@ -251,7 +284,7 @@ def stored_outcome(record: dict, symbols: list[str], max_horizon: int, interval:
     """The outcome of a stored trial or card, under the definition it was measured with. One stored
     before definitions were numbered was measured with the first."""
     by = record.get("measured_by") or {"definition": FIRST_DEFINITION}
-    if by.get("definition") not in (FIRST_DEFINITION, DEFINITION):
+    if by.get("definition") not in range(FIRST_DEFINITION, DEFINITION + 1):
         raise ValueError("it was measured under a definition this version of the engine does not know")
     return parse_outcome(record.get("outcome"), symbols, max_horizon, interval, definition=by["definition"],
                          placement_bars=by.get("placement_bars", fills.DEFAULT_PLACEMENT_BARS))
@@ -261,18 +294,20 @@ def definition_note(card: dict, interval: str, placement_bars: int) -> str | Non
     """What a reader of a card that was measured another way than this run measures should know, or None."""
     kind = (card.get("outcome") or {}).get("kind")
     by = card.get("measured_by") or {}
-    if by.get("definition", FIRST_DEFINITION) != FIRST_DEFINITION:
+    definition, notes = by.get("definition", FIRST_DEFINITION), []
+    if definition == FIRST_DEFINITION and kind in RETURN_KINDS and interval == "5m":
+        notes.append("an earlier definition: the return was measured from the open right after the signal's bar, before an "
+                     "order placed by hand can fill, so part of it was over by then")
+    elif definition == FIRST_DEFINITION and kind in OUTCOME_KINDS and kind not in RETURN_KINDS:
+        notes.append("an earlier definition: the baseline was one plain average of the recent past, which is easier to add "
+                     "to than the forecast used now")
+    elif kind in RETURN_KINDS and interval == "5m":
         own = by.get("placement_bars", placement_bars)
-        if kind in RETURN_KINDS and interval == "5m" and own != placement_bars:
-            return f"another placement delay: orders took {own} bar(s) to place, and take {placement_bars} in this run"
-        return None
-    if kind in RETURN_KINDS and interval == "5m":
-        return ("an earlier definition: the return was measured from the open right after the signal's bar, before an "
-                "order placed by hand can fill, so part of it was over by then")
-    if kind in OUTCOME_KINDS and kind not in RETURN_KINDS:
-        return ("an earlier definition: the baseline was one plain average of the recent past, which is easier to add "
-                "to than the forecast used now")
-    return None
+        if own != placement_bars:
+            notes.append(f"another placement delay: orders took {own} bar(s) to place, and take {placement_bars} in this run")
+    if definition < FIXED_EXIT and (card.get("measurements") or {}).get("delay"):
+        notes.append("its delay moved the whole window, exit included; today the exit stays where it is")
+    return "; ".join(notes) or None
 
 
 def _claim(doc: dict, problems: list[str]) -> str:
@@ -282,6 +317,17 @@ def _claim(doc: dict, problems: list[str]) -> str:
     elif claim != "order" and doc.get("kind") in OUTCOME_KINDS and doc.get("kind") not in RETURN_KINDS:
         problems.append(f"outcome.claim '{claim}' is only for return outcomes: {', '.join(RETURN_KINDS)}")
     return claim
+
+
+def _entry(doc: dict, problems: list[str], interval: str) -> str:
+    entry = doc.get("entry", BY_HAND)
+    if entry not in ENTRIES:
+        problems.append(f"outcome.entry must be one of: {', '.join(ENTRIES)}")
+    elif "entry" in doc and interval != "5m":
+        problems.append("outcome.entry is for five-minute returns: on daily bars every return starts at the next open")
+    elif entry != BY_HAND and doc.get("kind") in OUTCOME_KINDS and doc.get("kind") not in RETURN_KINDS:
+        problems.append(f"outcome.entry is only for return outcomes: {', '.join(RETURN_KINDS)}")
+    return entry
 
 
 @dataclass(frozen=True)
@@ -369,7 +415,8 @@ def parse_outcome(doc, symbols: list[str], max_horizon: int = DEFAULT_MAX_HORIZO
     elif symbol_b is not None and kind in OUTCOME_KINDS:
         problems.append("outcome.symbol_b is only used with forward_relative_return")
     claim = _claim(doc, problems)
-    unknown = sorted(str(k)[:40] for k in set(doc) - {"kind", "symbol", "symbol_b", "horizon", "claim"})
+    _entry(doc, problems, interval)
+    unknown = sorted(str(k)[:40] for k in set(doc) - {"kind", "symbol", "symbol_b", "horizon", "claim", "entry"})
     if unknown:
         problems.append(f"outcome has unknown field(s): {', '.join(unknown[:10])}")
     if problems:
@@ -392,14 +439,17 @@ def _parse_intraday(doc, symbols: list[str], definition: int, placement_bars: in
     elif kind == "forward_volume" and window == "overnight":
         problems.append("forward_volume has no overnight window: no regular-session volume trades between the close "
                         "and the next open")
+    entry = _entry(doc, problems, "5m")
+    wait = 0 if entry == NEXT_OPEN else placement_bars
     horizon = doc.get("horizon")
     if window == "bars":
         if isinstance(horizon, bool) or not isinstance(horizon, int) or not 1 <= horizon <= INTRADAY_MAX_HORIZON:
             problems.append(f"outcome.horizon must be a whole number of five-minute bars from 1 to "
                             f"{INTRADAY_MAX_HORIZON} with the window 'bars'")
-        elif kind in RETURN_KINDS and horizon < _least(definition, placement_bars):
-            problems.append(f"outcome.horizon must be {_least(definition, placement_bars)} or more for a return: the order "
-                            "that leaves can be placed only once the one that enters has filled")
+        elif kind in RETURN_KINDS and horizon < _least(definition, wait):
+            problems.append(f"outcome.horizon must be {_least(definition, wait)} or more for a return: the order "
+                            "that leaves can be placed only once the one that enters has filled. With "
+                            f"\"entry\": \"{NEXT_OPEN}\" it may be 1")
     elif horizon is not None and window in WINDOWS:
         problems.append(f"outcome.horizon is only used with the window 'bars'; the window '{window}' sets its own end")
     symbol = doc.get("symbol")
@@ -412,13 +462,13 @@ def _parse_intraday(doc, symbols: list[str], definition: int, placement_bars: in
     elif symbol_b is not None and kind in OUTCOME_KINDS:
         problems.append("outcome.symbol_b is only used with forward_relative_return")
     claim = _claim(doc, problems)
-    unknown = sorted(str(k)[:40] for k in set(doc) - {"kind", "symbol", "symbol_b", "horizon", "window", "claim"})
+    unknown = sorted(str(k)[:40] for k in set(doc) - {"kind", "symbol", "symbol_b", "horizon", "window", "claim", "entry"})
     if unknown:
         problems.append(f"outcome has unknown field(s): {', '.join(unknown[:10])}")
     if problems:
         raise ValueError("; ".join(problems))
     return OutcomeSpec(kind, symbol, horizon if window == "bars" else None,
-                       symbol_b if kind == "forward_relative_return" else None, window, claim, definition, placement_bars)
+                       symbol_b if kind == "forward_relative_return" else None, window, claim, definition, placement_bars, entry)
 
 
 def _least(definition: int, placement_bars: int) -> int:
@@ -454,8 +504,9 @@ def outcome_menu(max_horizon: int = DEFAULT_MAX_HORIZON, interval: str = "1d",
                         "unit": "five-minute bars", "only_with_window": "bars"},
             "timing": "a signal value for a bar is computed once that bar has ended. Volatility and volume are measured "
                       "from the next bar on: they say what happens, and nothing has to be bought for that. A return "
-                      "starts where an order can fill",
+                      "starts where an order placed by hand can fill, unless you choose the very next open (`entry`)",
             "fills": fills_note(placement_bars),
+            "entry": entry_notes(placement_bars),
             "no_entry": no_entry_note(placement_bars),
             "missing": "a return has no outcome when its entry or exit price is missing (it reads only the two opens); "
                        "volatility and volume have none when any bar inside the window is missing; "
@@ -636,6 +687,7 @@ def _recent_past(market: MarketData, spec: OutcomeSpec, close: np.ndarray | None
 #                                   bars      o[t+2+h] / o[t+2] - 1
 #                                   to_close  o[L] / o[t+2] - 1         none at a session's last 4 bars
 #                                   overnight o[L+1] / o[L] - 1         none at a session's last 2 bars
+#                                 With the entry "next_open" it is the same with no bar to place it.
 #   window "bars", horizon h      volatility  sqrt(r[t+1]^2 + ... + r[t+h]^2)
 #                                 volume      mean(v[t+1] .. v[t+h])
 #   window "to_close" (t < L)     volatility  sqrt(r[t+1]^2 + ... + r[L]^2)
@@ -680,7 +732,7 @@ def _at(x: np.ndarray, idx: np.ndarray) -> np.ndarray:
 
 def return_window(market: MarketData, spec: OutcomeSpec) -> tuple[np.ndarray, np.ndarray]:
     """The bars at whose opens a five-minute return is entered and left; -1 where it cannot be."""
-    return fills.window(spec.window, market.clock["to_close"], spec.horizon, spec.placement_bars)
+    return fills.window(spec.window, market.clock["to_close"], spec.horizon, spec.wait)
 
 
 def _intraday_one(market: MarketData, spec: OutcomeSpec, symbol: str, close: np.ndarray | None = None) -> np.ndarray:

@@ -6,9 +6,10 @@ import json
 import numpy as np
 
 from ..confirmation import holds_back
-from ..outcomes import fills_note, outcome_menu
+from ..outcomes import MAX_GROUP, MIN_GROUP, fills_note, outcome_menu
 from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
 from ..runs import RunContext
+from ..sandbox import study
 from ..sandbox.market import FIELD_NOTES, FIELDS
 from ..staticcheck import ALLOWED_IMPORTS
 from .common import MAX_CODE_BYTES, MAX_FREE_FORM, Inputs, Reply
@@ -67,6 +68,80 @@ def _symbols(ctx: RunContext, tradeable: dict) -> list[dict]:
             row["share_of_scheduled_bars"] = round(len(have) / scheduled, 4) if scheduled else None
         out.append(row)
     return out
+
+
+def _fields(ctx: RunContext) -> list[dict]:
+    """The fields of a bar, and what the store's own data lacks: a field without one value, for every
+    fund or for some, and one with a value on only part of the bars that have a close."""
+    if "fields" not in ctx.cache:
+        market, out = ctx.market, []
+        bars = {s: np.isfinite(market.column(s, "raw_close")) for s in market.symbols}
+        bars = {s: have for s, have in bars.items() if have.any()}
+        for f in FIELDS:
+            row = {"field": f, "what": FIELD_NOTES[f]}
+            share = {s: float(np.isfinite(market.column(s, f))[have].mean()) for s, have in bars.items()}
+            none = [s for s, part in share.items() if part == 0]
+            thin = {s: round(part, 3) for s, part in share.items() if 0 < part < WELL_FILLED}
+            if share and len(none) == len(share):
+                row["empty"] = "no fund in this store has a value for this field: reading it gives NaN on every bar"
+            elif none:
+                row["empty_for"] = none
+            if thin:
+                row["share_of_bars_with_a_value"] = thin
+            out.append(row)
+        ctx.cache["fields"] = out
+    return ctx.cache["fields"]
+
+
+WELL_FILLED = 0.99         # a field with a value on fewer of a fund's bars than this says so
+FREE_REFUSAL = ("A call refused for how it was written, before anything ran (check `input`, `static` or `declarations`, "
+                "or a `schedule` that cannot be read), uses up no tool call and no trial: correct it and send it again. "
+                "Every other call uses one tool call, refused or not, except request_tool.")
+
+
+def _session_limits(ctx: RunContext) -> dict:
+    """What the whole session may use, from the settings the tool server and the launcher enforce."""
+    from ..agents.settings import load_budget
+    budget = load_budget(ctx.inst)
+    usd = {} if budget.max_usd is None else {"usd": budget.max_usd}
+    return {"tool_calls": budget.max_tool_calls, "trials": budget.max_trials, "minutes": budget.max_minutes,
+            "turns": ctx.record.get("max_turns") or budget.max_turns, **usd,
+            "note": "for the whole session; each reply's `budget` says how many calls and trials are left"}
+
+
+def _study_limits() -> dict:
+    return {"comparisons_per_call": study.MAX_TRIED, "periods": study.MAX_PERIODS,
+            "equal_parts_of_a_value": study.MAX_PARTS, "values_taken_together_by_level": study.MAX_LEVELLED}
+
+
+def _per_job(ctx: RunContext) -> dict:
+    limits = ctx.runner.config.limits
+    return {"wall_seconds": limits.wall_seconds, "cpu_seconds": limits.cpu_seconds, "memory_mb": limits.memory_mb,
+            "output_total_mb": limits.output_total_mb, "output_files": limits.output_files}
+
+
+def _finder_limits(ctx: RunContext) -> dict:
+    """Every limit a finder can meet, from the constants that enforce them."""
+    from .exploring import MAX_SIGNALS_READ
+    from .records import MAX_REQUESTS
+    from .signals import MAX_SOURCE_LENGTH, MAX_SOURCES
+    test = {"max_free_form_values": MAX_FREE_FORM}
+    if ctx.interval != "5m":
+        test.update(max_horizon=ctx.settings["max_horizon"], funds_in_a_group=[MIN_GROUP, MAX_GROUP])
+    return {
+        "session": _session_limits(ctx),
+        "code_bytes": MAX_CODE_BYTES,
+        "signals_per_code": MAX_SIGNALS_READ,
+        "explore": {"max_cells": MAX_CELLS, "max_text_length": MAX_TEXT},
+        "study": _study_limits(),
+        "chart": {"max_series": MAX_SERIES},
+        "test_signal": test,
+        "register_signal": {"duplicate_threshold": ctx.settings["duplicate_threshold"],
+                            "min_independent_windows": ctx.settings["min_independent_windows"],
+                            "max_sources": MAX_SOURCES, "max_source_length": MAX_SOURCE_LENGTH},
+        "request_tool": {"max_requests": MAX_REQUESTS},
+        "per_job": _per_job(ctx),
+    }
 
 
 READ_A_SIGNAL = ("a registered signal's values up to now, as a Series; name it by its id "
@@ -132,7 +207,7 @@ def _developer_universe(ctx: RunContext) -> dict:
         "store_kind": ctx.store_kind,
         "store_note": REAL_NOTE if ctx.store_kind == "real" else DISGUISE_NOTE,
         "symbols": _symbols(ctx, tradeable),
-        "fields": [{"field": f, "what": FIELD_NOTES[f]} for f in FIELDS],
+        "fields": _fields(ctx),
         "days": {"first": market.label(0), "last": market.label(len(market) - 1), "count": len(market),
                  "labels": "calendar dates (YYYY-MM-DD)" if market.calendar else "day numbers"},
         "cap": ctx.cap,
@@ -177,7 +252,8 @@ def _developer_universe(ctx: RunContext) -> dict:
             "study": study_section(menu=False),
             "also_available": ["np", "pd", "math"],
             "imports_allowed": list(ALLOWED_IMPORTS),
-            "not_allowed": "other imports; fixed dates or day numbers written into the code; reading files; "
+            "not_allowed": "other imports; particular dates, years or day numbers written into the code (a rule that comes "
+                           "round every year is fine, such as a month or a day of the month); reading files; "
                            "numbers in the code that are not declared in PARAMS (they block submission)",
         },
         "research": {"walk_forward_train_bars": ctx.settings["walk_forward_train_bars"],
@@ -188,19 +264,21 @@ def _developer_universe(ctx: RunContext) -> dict:
                                                      "search_ledger" if holds_back(ctx.settings)
                                                      else "any registered signal of this store")},
         "limits": {
+            "session": _session_limits(ctx),
             "code_bytes": MAX_CODE_BYTES,
             "grid": {"max_points": MAX_GRID_POINTS, "max_values_per_parameter": MAX_GRID_VALUES},
             "signals_per_code": MAX_SIGNALS_READ,
             "per_decision_seconds": limits.decision_seconds, "per_simulation_seconds": limits.simulation_seconds,
             "memory_mb": limits.memory_mb,
             "explore": {"max_cells": MAX_CELLS, "max_text_length": MAX_TEXT}, "chart": {"max_series": MAX_SERIES},
+            "study": _study_limits(),
         },
         "counting": "explore, chart and check_constraints count 1 trial each. run_research_backtest counts 1 per "
                     "parameter setting it is asked to try: 1 for the declared values alone, or the number of "
                     "distinct points of the grid, also when it fails after its code has run. Any other call that fails "
                     "after the code has run counts 1. A call refused "
                     "before any code runs counts 0, and so do list_universe, search_ledger, submit_strategy and "
-                    "decline. Every call is logged.",
+                    "decline. " + FREE_REFUSAL + " Every call is logged.",
     }
 
 
@@ -224,6 +302,7 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
         view = _developer_universe(ctx)
         view["interface"].pop("explore_and_chart")
         view["interface"].pop("study")
+        view["limits"].pop("study")
         view["gates"] = ("The six gates run in order with fixed thresholds. They check account fit, audit, "
                          "stress, screen, evidence and finally the one-time holdout, and judge the claim the "
                          "strategy makes and no other. "
@@ -233,12 +312,11 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
     if ctx.role == "developer":
         return Reply(result=_developer_universe(ctx))
     symbols = _symbols(ctx, tradeable_symbols(ctx))
-    limits = ctx.runner.config.limits
     result = {
         "store_kind": ctx.store_kind,
         "store_note": REAL_NOTE if ctx.store_kind == "real" else DISGUISE_NOTE,
         "symbols": symbols,
-        "fields": [{"field": f, "what": FIELD_NOTES[f]} for f in FIELDS],
+        "fields": _fields(ctx),
         "days": {"first": market.label(0), "last": market.label(len(market) - 1), "count": len(market),
                  "labels": "calendar dates (YYYY-MM-DD)" if market.calendar else "day numbers"},
         "cap": ctx.cap,
@@ -257,26 +335,17 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
             "study": study_section(),
             "also_available": ["np", "pd", "math"],
             "imports_allowed": list(ALLOWED_IMPORTS),
-            "not_allowed": "other imports; fixed dates or day numbers written into the code; reading files; "
+            "not_allowed": "other imports; particular dates, years or day numbers written into the code (a rule that comes "
+                           "round every year is fine, such as a month or a day of the month); reading files; "
                            "any value for a bar that depends on later bars",
         },
-        "limits": {
-            "code_bytes": MAX_CODE_BYTES,
-            "explore": {"max_cells": MAX_CELLS, "max_text_length": MAX_TEXT},
-            "chart": {"max_series": MAX_SERIES},
-            "test_signal": {"max_free_form_values": MAX_FREE_FORM, "max_horizon": ctx.settings["max_horizon"]},
-            "register_signal": {"duplicate_threshold": ctx.settings["duplicate_threshold"],
-                                "min_independent_windows": ctx.settings["min_independent_windows"]},
-            "per_job": {"wall_seconds": limits.wall_seconds, "cpu_seconds": limits.cpu_seconds,
-                        "memory_mb": limits.memory_mb, "output_total_mb": limits.output_total_mb,
-                        "output_files": limits.output_files},
-        },
+        "limits": _finder_limits(ctx),
         "counting": "test_signal counts 1 trial plus 1 per free-form value; explore and chart count 1 each. A call "
                     "that fails or is rejected after its code has run on the data also counts 1: an error raised "
                     "by the code, a time, processor, memory or output limit, output that is refused, more than "
                     f"{MAX_FREE_FORM} free-form values, or a look-ahead rejection (in test_signal or "
-                    "register_signal). A call refused before any code runs (bad input, the static check) counts "
-                    "0. Every call is logged.",
+                    "register_signal). A call refused before any code runs counts 0 trials. " + FREE_REFUSAL
+                    + " Every call is logged.",
     }
     return Reply(result=result)
 
@@ -284,7 +353,7 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
 def _intraday_universe(ctx: RunContext) -> dict:
     """Describe the same clock to both roles, with each role's own account or outcomes."""
     from ..intraday import BARS_NOTE
-    market, limits = ctx.market, ctx.runner.config.limits
+    market = ctx.market
     blocks = ctx.record.get("blocks") or {}
     sessions = market.clock["session"]
     _days, bars_per_session = np.unique(sessions, return_counts=True)
@@ -300,7 +369,7 @@ def _intraday_universe(ctx: RunContext) -> dict:
         "track": "intraday",
         "bars": bars,
         "symbols": _symbols(ctx, tradeable_symbols(ctx)),
-        "fields": [{"field": f, "what": FIELD_NOTES[f]} for f in FIELDS],
+        "fields": _fields(ctx),
         "days": {"first": market.label(0), "last": market.label(len(market) - 1), "count": len(market),
                  "labels": "bar end times, New York time (YYYY-MM-DD HH:MM)"},
         "cap": ctx.cap,
@@ -322,27 +391,18 @@ def _intraday_universe(ctx: RunContext) -> dict:
             "study": study_section("5m"),
             "also_available": ["np", "pd", "math"],
             "imports_allowed": list(ALLOWED_IMPORTS),
-            "not_allowed": "other imports; fixed dates written into the code; reading files; any value for a bar "
+            "not_allowed": "other imports; particular dates or years written into the code (a rule that comes round every "
+                           "year is fine, such as a month or a day of the month); reading files; any value for a bar "
                            "that depends on later bars, including later bars of the same session",
         },
         "measurements": "as on daily bars, except that whole sessions are the unit where independence matters: the "
                         "90% range resamples blocks of whole sessions, independent_observations counts outcome "
                         "windows that share no session, and stability is by calendar year (years with at least 10 "
                         "usable sessions). The range of high_low.mean_difference resamples whole sessions too",
-        "limits": {
-            "code_bytes": MAX_CODE_BYTES,
-            "explore": {"max_cells": MAX_CELLS, "max_text_length": MAX_TEXT},
-            "chart": {"max_series": MAX_SERIES},
-            "test_signal": {"max_free_form_values": MAX_FREE_FORM},
-            "register_signal": {"duplicate_threshold": ctx.settings["duplicate_threshold"],
-                                "min_independent_windows": ctx.settings["min_independent_windows"]},
-            "per_job": {"wall_seconds": limits.wall_seconds, "cpu_seconds": limits.cpu_seconds,
-                        "memory_mb": limits.memory_mb, "output_total_mb": limits.output_total_mb,
-                        "output_files": limits.output_files},
-        },
+        "limits": _finder_limits(ctx),
         "counting": "as on daily bars: test_signal counts 1 trial plus 1 per free-form value; explore and chart "
                     "count 1 each; a call that fails or is rejected after its code has run counts 1; a call refused "
-                    "before any code runs counts 0. Every call is logged.",
+                    "before any code runs counts 0. " + FREE_REFUSAL + " Every call is logged.",
     }
 
 

@@ -13,6 +13,7 @@ on a series a year or two shorter than the store usually does. 0 turns the floor
 from __future__ import annotations
 
 import io
+import json
 from collections.abc import Callable
 from datetime import date
 from functools import partial
@@ -29,23 +30,24 @@ from ..lookahead import equal_bands, registration_bands, run_lookahead_test, sam
 from ..measure import independent_windows, measure_signal, spearman
 from ..outcomes import (FIRST_DEFINITION, RETURN_KINDS, GroupSpec, baseline_name, baseline_values, group_of, measured_by,
                         outcome_values, parse_outcome, session_spans, stored_outcome, target_of)
-from ..payoff import displayed, fuller_reply
+from ..payoff import displayed, fuller_reply, group_delay
 from ..runner import RunnerError, series_named
 from ..runs import RunContext, UnseenUnavailable
 from ..sim.accounting import load_costs
 from ..sim.funds import inverse_in_store
-from ..sizes import size_and_cost
+from ..sizes import move_and_cost, without_costs
 from .common import MAX_FREE_FORM, Inputs, Rejected, Reply, json_safe, no_later, static_check
 from .universe import store_names
 
 MAX_SOURCES = 20
+MAX_SOURCE_LENGTH = 300
 # the statuses of a signal card. New work is compared with the first two; a duplicate is left
 # out, since whatever it duplicates is already there to compare with.
 #   registered            compared with every registered signal it was allowed to see
 #   registered_unchecked  as above, except that some of them could not be recomputed (their
 #                         stored code no longer runs on the store), so it may duplicate one of
 #                         those; the card lists them under `not_compared_with`
-#   duplicate             too close to the signal named in `duplicate_of`
+#   duplicate             too close to the signal named in `duplicate_of`, which predicts the same thing
 COMPARED_STATUSES = ("registered", "registered_unchecked")
 
 
@@ -124,6 +126,31 @@ def closest(values: np.ndarray, others: list[dict]) -> dict | None:
         if rho is not None and (most is None or abs(rho) > abs(most["rank_correlation"])):
             most = {"signal_id": other["signal_id"], "title": other["title"], "rank_correlation": rho}
     return most
+
+
+def copy_of(ctx: RunContext, trial: dict, values: np.ndarray, registered: list[dict]) -> tuple[str | None, list[str]]:
+    """The registered signal that predicts the same thing (kind, funds, horizon, window and entry) and
+    whose values are closest to these, when they are closer than `duplicate_threshold`. The same
+    formula asked about another fund or another outcome is another prediction, and no copy. For a
+    group the same thing is the same horizon and at least half of the same funds, which is where
+    groups.compared draws its line: a fund added or dropped leaves most of the evidence as it was. A card
+    marked a duplicate is looked at too, after the others: before this rule one could be a copy of a
+    signal with another target, and be the only card for its own. Also the ids that could not be
+    recomputed."""
+    target, group, horizon = target_of(trial.get("outcome_key")), group_of(trial["outcome"]), trial["outcome"].get("horizon")
+
+    def same(record: dict) -> bool:
+        key = record.get("outcome_key")
+        return target_of(key) == target if group is None else bool(key) and json.loads(key)[-1] == horizon
+
+    marked, failed = registered_values(ctx, lambda card: card.get("status") not in COMPARED_STATUSES and same(card),
+                                       ranked=group is not None)
+    for others in ([r for r in registered if same(r)], marked):
+        most = (groups.most_similar(groups.compared(values, GroupSpec(group, trial["outcome"]["horizon"]), others))
+                if group else closest(values, others))
+        if most is not None and abs(most["rank_correlation"]) > ctx.settings["duplicate_threshold"]:
+            return most["signal_id"], failed
+    return None, failed
 
 
 def refuse_second_claim(ctx: RunContext, trial: dict, values: np.ndarray, code: str, record: dict) -> list[str]:
@@ -205,15 +232,16 @@ def measure_on(ctx: RunContext, market, values: np.ndarray, spec, registered: li
     `start` onwards; on five-minute bars with whole sessions as the unit (engine/measure.py), and
     for a group day by day across its funds (engine/groups.py). Beside them, except for a group, the fuller
     reply (engine/payoff.py); `held_back` is the number of units held back from a finder. For a
-    return, the size of the move beside the cost (engine/sizes.py), except where a signal is measured
-    under the first definition, whose cards did not have it."""
+    return, the size of the move, and its trading cost for the card (engine/sizes.py), except where a
+    signal is measured under the first definition, whose cards did not have them."""
     if isinstance(spec, GroupSpec):
         m = groups.measure_group(
             values[start:], groups.group_outcomes(market, spec)[start:],
             {name: b[start:] for name, b in groups.group_baselines(market, spec).items()}, market.labels()[start:],
             market.calendar, spec, registered, seed=ctx.settings["bootstrap_seed"],
             samples=ctx.settings["bootstrap_samples"])
-        return dict(m, size_and_cost=size_and_cost(market, values, spec, start, fund_costs(ctx)))
+        return dict(m, delay=group_delay(market, spec, values, start),
+                    **move_and_cost(market, values, spec, start, fund_costs(ctx)))
     sessions = end_sessions = None
     if market.clock is not None:
         sessions, end_sessions = (a[start:] for a in session_spans(market, spec))
@@ -224,8 +252,14 @@ def measure_on(ctx: RunContext, market, values: np.ndarray, spec, registered: li
     m.update(fuller_reply(market, values, spec, start, m["independent_observations"], ctx.settings["bootstrap_seed"],
                           ctx.settings["bootstrap_samples"], held_back))
     if spec.kind in RETURN_KINDS and spec.definition != FIRST_DEFINITION:
-        m["size_and_cost"] = size_and_cost(market, values, spec, start, fund_costs(ctx))
+        m.update(move_and_cost(market, values, spec, start, fund_costs(ctx)))
     return m
+
+
+def needs_fast_action(measurements: dict | None) -> bool | None:
+    """Whether the effect is there at the next open and gone for an order placed by hand; None where
+    the two are the same open (daily bars) or it was not measured."""
+    return ((measurements or {}).get("delay") or {}).get("needs_fast_action")
 
 
 def held_back_units(ctx: RunContext) -> int | None:
@@ -271,7 +305,7 @@ def windows_behind(market, values: np.ndarray, spec, measurements: dict) -> int:
 def test_signal(ctx: RunContext, args: dict) -> Reply:
     """Input: {"code": text of `signal(data)`, "outcome": {"kind", "symbol", "horizon",
     "symbol_b" for forward_relative_return, and optionally "claim": "order" (default) or
-    "payoff"}, or for a group {"kind": "forward_group_return", "symbols", "horizon"};
+    "payoff", and for a five-minute return "entry": "by_hand" (default) or "next_open"}, or for a group {"kind": "forward_group_return", "symbols", "horizon"};
     "note": optional text}.
 
     The code passes the static check and the look-ahead test, or the call is rejected (a
@@ -315,7 +349,7 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
     counted = 1 + len(free_form)
     record["free_form"] = free_form
     result = {"outcome": outcome, "baseline": baseline_name(spec), "bars": len(market),
-              "measurements": displayed(m), "free_form": free_form, "trials_counted": counted}
+              "measurements": displayed(without_costs(m)), "free_form": free_form, "trials_counted": counted}
     if read:
         result["series_read"] = read
     floor = ctx.settings["min_independent_windows"]
@@ -437,8 +471,10 @@ def _sources(args: dict) -> list[str]:
     v = args.get("sources")
     if v is None:
         return []
-    if not isinstance(v, list) or len(v) > MAX_SOURCES or not all(isinstance(s, str) and 0 < len(s) <= 300 for s in v):
-        raise Rejected("input", f"sources must be a list of at most {MAX_SOURCES} texts of at most 300 characters")
+    if not isinstance(v, list) or len(v) > MAX_SOURCES or not all(isinstance(s, str) and 0 < len(s) <= MAX_SOURCE_LENGTH
+                                                                 for s in v):
+        raise Rejected("input", f"sources must be a list of at most {MAX_SOURCES} texts of at most "
+                                f"{MAX_SOURCE_LENGTH} characters")
     return [s.strip() for s in v]
 
 
@@ -472,7 +508,9 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     signal is measured there and how many bars that is. The card also records its
     `confirmation` (engine/confirmation.py), which the reply never gives.
 
-    "status" is "duplicate" when the signal is too close to a registered one, else "registered".
+    "status" is "duplicate" when the signal is too close to a registered one that predicts the same
+    thing (copy_of), else "registered". "most_similar" is the closest signal of all, whatever that one
+    predicts: strategies built on near-copies share their final tests by it.
     If some registered signals could not be recomputed for the comparison, their ids are in
     "not_compared_with" and a signal that is not a duplicate of the others gets the status
     "registered_unchecked" instead: nothing says it is new with respect to those.
@@ -544,14 +582,16 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     else:
         most = closest(values, registered)
     threshold = ctx.settings["duplicate_threshold"]
-    duplicate = most is not None and abs(most["rank_correlation"]) > threshold
+    copied, unknown = copy_of(ctx, trial, values, registered)
+    not_compared += [sid for sid in unknown if sid not in not_compared]
+    duplicate = copied is not None
 
     ancestry = [t["id"] for t in ctx.ledger.trials(ctx.run_id)]
     # a signal that could not be compared with everything is not passed off as checked
     status = "duplicate" if duplicate else "registered_unchecked" if not_compared else "registered"
     fields = {
         "status": status,
-        "duplicate_of": most["signal_id"] if duplicate else None,
+        "duplicate_of": copied,
         "most_similar": most, "duplicate_threshold": threshold, "not_compared_with": not_compared,
         "title": title, "predicts": predicts, "reason": reason, "sources": sources, "notes": notes,
         "outcome": trial["outcome"], "outcome_key": trial.get("outcome_key"),
@@ -559,6 +599,9 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
         "run": ctx.run_id, "role": ctx.role, "trial_id": trial_id, "ancestry": ancestry,
         "measurements": trial["measurements"], "free_form": trial.get("free_form") or {},
     }
+    fast = needs_fast_action(trial["measurements"])
+    if fast is not None:
+        fields["needs_fast_action"] = fast                # from the finder's own bars (engine/payoff.py)
     if trial.get("measured_by"):
         fields["measured_by"] = trial["measured_by"]      # what was measured (engine/outcomes.py, definitions)
     if read:
@@ -585,7 +628,9 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     result = {"signal_id": card["signal_id"], "status": card["status"], "duplicate_of": card["duplicate_of"],
               "most_similar": most, "not_compared_with": not_compared, "seen_through": ctx.cap,
               "trials_behind": {"trial_ids": len(behind["trial_ids"]), "trials": behind["trials"]},
-              "outcome": trial["outcome"], "measurements": displayed(trial["measurements"])}
+              "outcome": trial["outcome"], "measurements": displayed(without_costs(trial["measurements"]))}
+    if fast is not None:
+        result["needs_fast_action"] = fast
     if unseen is not None:
         # the fact and the length of the stretch, never what was measured there (nor whether it could be)
         if ctx.interval == "5m":

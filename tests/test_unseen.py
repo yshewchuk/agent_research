@@ -27,6 +27,7 @@ from engine.ledger import Ledger
 from engine.measure import measure_signal, spearman
 from engine.outcomes import baseline_values, outcome_values, parse_outcome
 from engine.payoff import displayed
+from engine.sizes import without_costs
 from engine.runs import DEFAULT_SETTINGS, RunError, check_settings, end_run, open_run, start_run
 from engine.sandbox import lockdown
 from engine.storage import open_storage
@@ -259,7 +260,7 @@ def check_expected(inst, seed: int, strength: float) -> tuple[dict, dict]:
     assert registered["status"] == "ok", registered
     card = Ledger(inst.ledger_dir).read_signal(registered["result"]["signal_id"])
     m, u = card["measurements"], card["unseen"]
-    assert card["seen_through"] == FINDER_CAP and displayed(m) == tested["result"]["measurements"]
+    assert card["seen_through"] == FINDER_CAP and displayed(without_costs(m)) == tested["result"]["measurements"]
     assert (m["usable_bars"], round(m["rank_correlation"], 6)) == finder
     assert u["first_day"] == FINDER_CAP + 1 and u["last_day"] == STORE_CAP and u["bars"] == HELD
     assert (u["measurements"]["usable_bars"], round(u["measurements"]["rank_correlation"], 6)) == unseen
