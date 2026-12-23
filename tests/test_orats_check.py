@@ -30,21 +30,29 @@ def history(seed=0):
     return pd.DataFrame(levels, index=days), pd.DataFrame(closes, index=days)
 
 
+def errors(levels, closes, on_time=None):
+    """What is left out after the first readings of all, which have nothing to be compared with."""
+    out = orats_check.left_out(levels, closes, on_time)
+    assert out[:orats_check.MIN_WINDOW].to_numpy().all()
+    out[:orats_check.MIN_WINDOW] = False
+    return out
+
+
 def left_out(levels, closes, fund="AAA"):
-    wrong = orats_check.errors(levels, closes)
+    wrong = errors(levels, closes)
     return [levels.index.get_loc(d) for d in wrong.index[wrong[fund]]]
 
 
 def test_ordinary_days_are_never_left_out():
     for seed in range(20):
-        assert not orats_check.errors(*history(seed)).to_numpy().any()
+        assert not errors(*history(seed)).to_numpy().any()
 
 
 @pytest.mark.parametrize("factor", [40, 3, 1 / 5])
 def test_a_reading_nothing_explains_is_left_out_on_that_day_only(factor):
     levels, closes = history()
     levels.iloc[200, 0] *= factor
-    wrong = orats_check.errors(levels, closes)
+    wrong = errors(levels, closes)
     assert left_out(levels, closes) == [200] and wrong.to_numpy().sum() == 1
     assert left_out(levels, None) == [200]                    # a store without prices
 
@@ -53,7 +61,7 @@ def test_a_panic_stays_whether_the_funds_share_it_or_the_price_explains_it():
     levels, closes = history()
     shared = levels.copy()
     shared.iloc[200:204] *= 3
-    assert not orats_check.errors(shared, closes).to_numpy().any()
+    assert not errors(shared, closes).to_numpy().any()
     alone = levels.copy()
     alone.iloc[200, 0] *= 2.5
     assert left_out(alone, closes) == [200]
@@ -80,15 +88,15 @@ def test_no_later_reading_or_price_decides_anything():
     levels.iloc[150, 0] *= 6
     levels.iloc[200:, 1] *= 2.4
     levels.iloc[260, 2] /= 4
-    whole = orats_check.errors(levels, closes)
+    whole = errors(levels, closes)
     assert whole.to_numpy().any()
     rng = np.random.default_rng(1)
     for cut in (100, 150, 151, 200, 203, 259, 260, 261):
-        pd.testing.assert_frame_equal(orats_check.errors(levels[:cut + 1], closes[:cut + 1]), whole[:cut + 1])
+        pd.testing.assert_frame_equal(errors(levels[:cut + 1], closes[:cut + 1]), whole[:cut + 1])
         later, prices = levels.copy(), closes.copy()
         later.iloc[cut + 1:] *= np.exp(rng.normal(0, 1, later.iloc[cut + 1:].shape))
         prices.iloc[cut + 1:] *= np.exp(rng.normal(0, 0.2, prices.iloc[cut + 1:].shape))
-        pd.testing.assert_frame_equal(orats_check.errors(later, prices)[:cut + 1], whole[:cut + 1])
+        pd.testing.assert_frame_equal(errors(later, prices)[:cut + 1], whole[:cut + 1])
 
 
 def test_nothing_is_judged_without_three_other_funds():
@@ -98,14 +106,15 @@ def test_nothing_is_judged_without_three_other_funds():
     assert left_out(levels[FUNDS[:3]], closes) == []
 
 
-def test_a_few_readings_before_a_long_gap_are_no_history():
-    first = date(2008, 4, 4)
-    later = [date(2011, 3, 23) + timedelta(days=i) for i in range(100)]
-    stray = [first, first + timedelta(days=55), date(2010, 11, 22)]
-    assert orats_check.strays(stray + later) == stray
-    assert orats_check.strays(later) == []
-    long = [first + timedelta(days=i) for i in range(orats_check.STRAY_READINGS)]
-    assert orats_check.strays(long + later) == []              # enough of a history to keep
+def test_a_reading_with_no_recent_level_is_left_out():
+    levels, closes = history()
+    levels.iloc[2:30, 0] = levels.iloc[31:100, 0] = np.nan    # two, one alone, then a history after a long gap
+    wrong = orats_check.left_out(levels, closes)["AAA"].to_numpy().nonzero()[0].tolist()
+    assert wrong == [0, 1, 30, 100, 101, 102]
+    late = pd.DataFrame(True, index=levels.index, columns=levels.columns)
+    levels.iloc[80, 0] = 0.2                                  # known only later: it does not bridge the gap
+    late.iloc[80, 0] = False
+    assert orats_check.left_out(levels, closes, late)["AAA"].to_numpy().nonzero()[0].tolist() == [0, 1, 30, 80, 100, 101, 102]
 
 
 def test_a_reading_known_late_is_judged_and_nothing_is_compared_with_it():
@@ -113,17 +122,17 @@ def test_a_reading_known_late_is_judged_and_nothing_is_compared_with_it():
     levels.iloc[200, 0] *= 40
     on_time = pd.DataFrame(True, index=levels.index, columns=levels.columns)
     on_time.iloc[200, 0] = False
-    assert orats_check.errors(levels, closes, on_time)["AAA"].to_numpy().nonzero()[0].tolist() == [200]
+    assert errors(levels, closes, on_time)["AAA"].to_numpy().nonzero()[0].tolist() == [200]
     everyone = levels.copy()
     everyone.iloc[210] *= 3                                   # a shared move, but the others were known only later
     late = on_time.copy()
     late.iloc[210, 1:] = False
-    assert not orats_check.errors(everyone, closes, on_time).iloc[210].any()
-    assert not orats_check.errors(everyone, closes, late).iloc[210, 0]      # nobody to compare with: not judged
-    whole = orats_check.errors(everyone, closes, late)
+    assert not errors(everyone, closes, on_time).iloc[210].any()
+    assert not errors(everyone, closes, late).iloc[210, 0]      # nobody to compare with: not judged
+    whole = errors(everyone, closes, late)
     other = everyone.copy()
     other.iloc[210, 1:] *= 5                                  # late values change no judgement of an on-time one
-    pd.testing.assert_series_equal(orats_check.errors(other, closes, late)["AAA"], whole["AAA"])
+    pd.testing.assert_series_equal(errors(other, closes, late)["AAA"], whole["AAA"])
 
 
 def test_no_judgement_changes_with_what_comes_later():
@@ -134,10 +143,10 @@ def test_no_judgement_changes_with_what_comes_later():
     levels.iloc[8:90, 1] = np.nan                             # strays, twice, then a history of its own
     levels.iloc[100:180, 1] = np.nan
     levels.iloc[230:300, 2] = np.nan                          # a gap in the middle of a history
-    whole = orats_check.errors(levels, closes)
+    whole = errors(levels, closes)
     assert whole.to_numpy().sum() > 10
     for cut in (5, 40, 95, 101, 185, 232, 301, 310):
-        pd.testing.assert_frame_equal(orats_check.errors(levels.iloc[:cut], closes.iloc[:cut]), whole.iloc[:cut])
+        pd.testing.assert_frame_equal(errors(levels.iloc[:cut], closes.iloc[:cut]), whole.iloc[:cut])
 
 
 def test_the_build_compares_with_the_price_of_the_same_day(research_instance, tmp_path):
@@ -151,7 +160,7 @@ def test_the_build_compares_with_the_price_of_the_same_day(research_instance, tm
     rows = {f: answer(*(summary(d, ticker=f, iv30=0.4 if f == "AAA" and d in (wild, calm) else 0.2) for d in span)) for f in FUNDS}
     orats.ingest_orats(orats_client(FakeSource(rows)), storage, cache, FUNDS, span[-1], today=TODAY)
     build_curated(storage)
-    assert load_index(storage)["series"]["AAA.IV30"]["left_out"] == [calm.isoformat()]
+    assert load_index(storage)["series"]["AAA.IV30"]["left_out"][orats_check.MIN_WINDOW:] == [calm.isoformat()]
 
 
 def test_a_day_on_which_no_fund_has_a_price_does_not_stop_the_build(research_instance, tmp_path):
@@ -176,19 +185,21 @@ def test_the_curated_series_miss_the_day_and_the_agent_is_not_told_which(researc
     orats.ingest_orats(orats_client(FakeSource(rows)), storage, cache, FUNDS, span[-1], today=TODAY)
     build_curated(storage)
     table, index = read_dataset(storage, "series_daily"), load_index(storage)
+    first = span[:orats_check.MIN_WINDOW]                     # nothing to compare them with
     for measure in orats.MEASURES:
-        assert set(span) - set(table[table["ticker"] == f"AAA.{measure}"]["date"]) == {bad}
-        assert set(table[table["ticker"] == f"BBB.{measure}"]["date"]) == set(span)
+        assert set(span) - set(table[table["ticker"] == f"AAA.{measure}"]["date"]) == {*first, bad}
+        assert set(span) - set(table[table["ticker"] == f"BBB.{measure}"]["date"]) == set(first)
     assert table[table["ticker"] == "AAA.IV30"]["value"].max() == 0.2
     entry = index["series"]["AAA.IV30"]
-    assert entry["left_out"] == [bad.isoformat()] and "left_out" not in index["series"]["BBB.IV30"]
+    assert entry["left_out"] == [d.isoformat() for d in (*first, bad)]
+    assert index["series"]["BBB.IV30"]["left_out"] == [d.isoformat() for d in first]
     assert "left_out" not in series_rules.shown("AAA.IV30", entry) and bad.isoformat() not in str(series_rules.shown("AAA.IV30", entry))
     assert {k: v for k, v in storage_state(storage).items() if "series" not in k} == bars     # no price file changed
     raw = json_rows(storage, "AAA")
     assert max(r["iv30d"] for r in raw) == 7.3                                                 # the raw file keeps it
     report = Report()
     check_series(report, table, index["series"])
-    assert any(line.startswith("AAA.IV30: 1 days") for line in report.findings["series_left_out"])
+    assert any(line.startswith("AAA.IV30: 4 days") for line in report.findings["series_left_out"])
     before = storage.get("curated/index.json")
     assert "series_daily" not in build_curated(storage)
     build_curated(storage, full=True)

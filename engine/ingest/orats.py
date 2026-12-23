@@ -308,16 +308,13 @@ def inputs(storage: Storage) -> list[str]:
 
 
 def _left_out(frame: pd.DataFrame, closes: pd.DataFrame | None) -> dict[str, list[date]]:
-    """{fund: the days whose readings are errors}, by the rules of orats_check."""
+    """{fund: the days whose readings are left out}, by the rules of orats_check."""
     level = frame[frame["ticker"].str.endswith(".IV30")]
     level = level.assign(ticker=level["ticker"].str.rsplit(".", n=1).str[0], on_time=level["known_date"] == level["date"])
     wide = level.pivot(index="date", columns="ticker", values="value").sort_index()
     on_time = level.pivot(index="date", columns="ticker", values="on_time").reindex(wide.index).eq(True)
-    # A stray is known only by what follows it, so it is left out of its own fund's days alone:
-    # no other reading is judged differently for it.
-    begins = {fund: orats_check.strays(list(wide[fund].dropna().index)) for fund in wide}
-    wrong = orats_check.errors(wide, closes, on_time)
-    return {fund: sorted({*begins[fund], *wrong.index[wrong[fund]]}) for fund in wide}
+    wrong = orats_check.left_out(wide, closes, on_time)
+    return {fund: list(wrong.index[wrong[fund]]) for fund in wide}
 
 
 def curated(storage: Storage, closes: pd.DataFrame | None = None) -> tuple[pd.DataFrame | None, dict[str, dict], list[str]]:
