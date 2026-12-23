@@ -9,10 +9,10 @@ from ..confirmation import holds_back
 from ..outcomes import outcome_menu
 from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
 from ..runs import RunContext
-from ..sandbox import ta
 from ..sandbox.market import FIELD_NOTES, FIELDS
 from ..staticcheck import ALLOWED_IMPORTS
 from .common import MAX_CODE_BYTES, MAX_FREE_FORM, Inputs, Reply
+from .library import study_section, ta_section
 
 DISGUISE_NOTE = ("This store is disguised: symbols are made-up names, prices and volumes are scaled by hidden "
                  "constants, and days are numbers (one per trading day, no weekends or holidays) instead of "
@@ -168,7 +168,8 @@ def _developer_universe(ctx: RunContext) -> dict:
                                  "registered signals with data.signal(\"sig-0001\") and series with "
                                  "data.ref(name). decide() reads no series itself: a strategy reaches one through "
                                  "a signal that reads it",
-            "ta": list(ta.__all__),
+            "ta": ta_section(),
+            "study": study_section(menu=False),
             "also_available": ["np", "pd", "math"],
             "imports_allowed": list(ALLOWED_IMPORTS),
             "not_allowed": "other imports; fixed dates or day numbers written into the code; reading files; "
@@ -217,6 +218,7 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
     if ctx.role == "evaluator":
         view = _developer_universe(ctx)
         view["interface"].pop("explore_and_chart")
+        view["interface"].pop("study")
         view["gates"] = ("The six gates run in order with fixed thresholds. They check account fit, audit, "
                          "stress, screen, evidence and finally the one-time holdout. "
                          "Only the owner's settings can permit a holdout release.")
@@ -242,7 +244,8 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
                           "signal": "signal(data) -> a Series with one value per bar, indexed by data.days; or a "
                                     "pair (Series, dict of named numbers), the dict being the free-form result"},
             "data": DATA_INTERFACE,
-            "ta": list(ta.__all__),
+            "ta": ta_section(),
+            "study": study_section(),
             "also_available": ["np", "pd", "math"],
             "imports_allowed": list(ALLOWED_IMPORTS),
             "not_allowed": "other imports; fixed dates or day numbers written into the code; reading files; "
@@ -302,7 +305,8 @@ def _intraday_universe(ctx: RunContext) -> dict:
                                     "pair (Series, dict of named numbers). Return NaN at bars you make no forecast "
                                     "at: only finite forecasts are measured"},
             "data": interface,
-            "ta": list(ta.__all__),
+            "ta": ta_section("5m"),
+            "study": study_section("5m"),
             "also_available": ["np", "pd", "math"],
             "imports_allowed": list(ALLOWED_IMPORTS),
             "not_allowed": "other imports; fixed dates written into the code; reading files; any value for a bar "

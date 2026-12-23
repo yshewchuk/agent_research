@@ -137,7 +137,7 @@ def test_list_universe_says_what_the_store_is_and_what_is_allowed(cal, run):
     assert r["outcome_menu"]["horizon"] == {"min": 1, "max": 20, "unit": "bars"}
     assert r["limits"]["explore"] == {"max_cells": 400, "max_text_length": 40}
     assert r["limits"]["chart"] == {"max_series": 6} and r["limits"]["test_signal"]["max_free_form_values"] == 20
-    assert "sma" in r["interface"]["ta"] and r["interface"]["imports_allowed"][0] == "numpy"
+    assert "sma(s, n)" in r["interface"]["ta"]["averages and lines"] and r["interface"]["imports_allowed"][0] == "numpy"
     # nothing real leaks: no real ticker from the instance's universe, no mapping
     text = json.dumps(doc)
     assert "SPY" not in text and "BIL" not in text and "mapping" not in text

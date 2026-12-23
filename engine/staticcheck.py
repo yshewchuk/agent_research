@@ -6,6 +6,8 @@ It rejects:
 - imports outside the allow-list (numpy, pandas, math, statistics, itertools, functools,
   collections), and the usual ways round an import check: `__import__`, `eval`, `exec`, `open`
   and their relatives, and attributes whose names begin with an underscore;
+- the name `study` in code that is not for `explore` or `chart`: that library reads what came after
+  each bar, which a signal or a strategy cannot know;
 - fixed dates, which let a rule be shaped around remembered events:
     * a string that looks like a calendar date, a year and month, a quarter or a year;
     * `date`, `datetime`, `Timestamp`, `to_datetime` and similar called with a constant;
@@ -61,7 +63,7 @@ _YEAR_MONTH_ONLY = re.compile(rf"\s*{_YEAR}(?:0[1-9]|1[0-2])\s*")
 @dataclass(frozen=True)
 class Problem:
     line: int | None
-    rule: str       # "syntax" | "import" | "restricted" | "fixed_date"
+    rule: str       # "syntax" | "import" | "restricted" | "fixed_date" | "reads_later"
     message: str
 
     def as_dict(self) -> dict:
@@ -140,10 +142,27 @@ def _mentions_year(node: ast.AST) -> bool:
     return any(isinstance(n, ast.Attribute) and n.attr == "year" for n in ast.walk(node))
 
 
-def check_code(code: str, day_range: tuple[int, int] | None = None) -> list[Problem]:
+def _names_given(tree: ast.AST) -> set[str]:
+    """Every name the code itself gives to something: assigned, imported, defined or an argument."""
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            found.add(node.id)
+        elif isinstance(node, ast.arg):
+            found.add(node.arg)
+        elif isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            found.add(node.name)
+        elif isinstance(node, ast.alias):
+            found.add(node.asname or node.name.split(".")[0])
+    return found
+
+
+def check_code(code: str, day_range: tuple[int, int] | None = None, reads_later: bool = False) -> list[Problem]:
     """Problems found in submitted code, in line order. An empty list means it may run.
 
     day_range: (first_day, last_day) of a store whose days are numbers; None for calendar dates.
+    reads_later: the code is for explore or chart, which are given `study`. Anywhere else the name
+    is refused, unless the code gives it to something of its own.
     """
     if not isinstance(code, str) or not code.strip():
         return [Problem(None, "syntax", "no code was submitted")]
@@ -162,6 +181,7 @@ def check_code(code: str, day_range: tuple[int, int] | None = None) -> list[Prob
 
     allowed = ", ".join(ALLOWED_IMPORTS)
     aliases = _aliases(tree)
+    no_study = not reads_later and "study" not in _names_given(tree)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -175,6 +195,9 @@ def check_code(code: str, day_range: tuple[int, int] | None = None) -> list[Prob
         elif isinstance(node, ast.Name):
             if node.id in FORBIDDEN_NAMES or (node.id.startswith("__") and node.id.endswith("__")):
                 add(node, "restricted", f"'{node.id}' may not be used in submitted code")
+            elif no_study and node.id == "study":
+                add(node, "reads_later", "'study' works in explore and chart only: it reads what came after each bar, "
+                                         "which a signal or a strategy cannot know. Use ta and data here")
         elif isinstance(node, ast.Attribute):
             # one exception: reading `__name__`, as in `type(e).__name__`. It is a plain string
             # and leads nowhere. Setting or deleting it stays refused, like every other such name.

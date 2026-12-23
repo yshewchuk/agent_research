@@ -100,6 +100,16 @@ _CODE_NOTE = ("The code receives `data` and the indicator library `ta`, with `np
               "there; list_universe says exactly what each offers and what is not allowed. Nothing else is "
               "installed, so the few pandas methods that need another library fail: for the rank correlation "
               "of two Series, write `a.rank().corr(b.rank())`, not `a.corr(b, method='spearman')`.")
+_STUDY_NOTE = ("Here the code also receives `study`, which works out how values relate to what came after them: "
+               "over many values and funds at once, by level of a value or of two together, inside and outside a state, "
+               "around an event, by period. list_universe gives every call.")
+
+
+def _study_example(outcome: str) -> str:
+    """Placeholders only: raw prices of two made-up funds stand in for any values."""
+    return ("def explore(data):\n"
+            "    values = {'x': data.series('AAA'), 'y': data.series('BBB')}\n"
+            f"    return study.screen(data, values, {outcome})\n\n")
 
 TOOL_SPECS: dict[str, dict] = {
     "list_universe": {
@@ -140,6 +150,8 @@ TOOL_SPECS: dict[str, dict] = {
             "def explore(data):\n"
             "    returns = data.frame('close').pct_change()\n"
             "    return returns.corr().round(2)\n\n"
+            f"{_STUDY_NOTE} With placeholders for the values:\n\n"
+            + _study_example("{'kind': 'forward_return', 'symbol': data.symbols, 'horizon': 5}") +
             f"{_CODE_NOTE} A registered signal's values are read with `data.signal(\"sig-0001\")`, the id "
             "written out in the code, and a series that list_universe offers with `data.ref(\"NAME\")`.\n\n"
             f"The reply holds `table` with `columns`, `index` and `rows`: at most {MAX_CELLS} cells, each a number, "
@@ -161,7 +173,7 @@ TOOL_SPECS: dict[str, dict] = {
             "def chart(data):\n"
             "    spread = np.log(data.series('AAA') / data.series('BBB'))\n"
             "    return {'log ratio': spread, '60-bar mean': ta.sma(spread, 60)}\n\n"
-            f"{_CODE_NOTE}\n\n"
+            f"{_CODE_NOTE} `study` is there too, as in explore; `study.outcome` gives a Series to plot.\n\n"
             "Options: `rebase` (true: every series starts at 100, which makes series of different size "
             "comparable), `log` (true: a log value axis), `ratio` (true: a second panel with the first series "
             "divided by the second, or two positions counted from 0, such as [0, 2]), `title`, and `bars` (plot "
@@ -486,6 +498,8 @@ INTRADAY_DESCRIPTIONS = {
         f"be a number, true or false, null, or text up to {MAX_TEXT} characters. To read the schedule, try\n\n"
         "def explore(data):\n"
         "    return {'sessions': data.clock()['session'].nunique()}\n\n"
+        f"{_STUDY_NOTE} With placeholders for the values:\n\n"
+        + _study_example("{'kind': 'forward_return', 'symbol': data.symbols, 'window': 'to_close'}") +
         "Use data.signal with a literal signal id to read a registered signal, and data.ref(\"NAME\") with a "
         "literal name to read a series that list_universe offers. A daily value is there from the next session "
         "on. Costs one trial once code runs. "
@@ -494,7 +508,8 @@ INTRADAY_DESCRIPTIONS = {
         f"Plot up to {MAX_SERIES} series. Send a list of symbol and optional field (default close) in series, "
         "or a Python function chart(data) returning a dict of named Series or a DataFrame in code. In the list "
         "{\"ref\": \"NAME\"} plots a series that list_universe offers. Use "
-        "data.signal with a literal signal id to read a registered signal. All series share an axis. "
+        "data.signal with a literal signal id to read a registered signal. The code receives `study` as in explore. "
+        "All series share an axis. "
         "Use bars for the last N five-minute slots, rebase to start each series at 100, log for a logarithmic "
         "axis and ratio for a second panel. Returns a picture and short descriptions. Costs one trial, "
         "including a failure after code runs. " + _CODE_NOTE),

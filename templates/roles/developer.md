@@ -72,7 +72,7 @@ A stronger strategy comes from using what the signals say well, not from searchi
 
 ## How to work
 
-Read the signal cards first, and look before you test: `explore` and `chart` show how a signal behaves, how the funds move, and how often the signal would make you trade. Decide what the trade is and why it should work, then write the strategy and test it.
+Read the signal cards first, and look before you test: `explore` and `chart` show how a signal behaves, how the funds move, and how often the signal would make you trade. Two libraries are at hand, `ta` for values known at each bar and, in those two tools, `study` for what came after them; a question richer than one value against one outcome is a call away. Decide what the trade is and why it should work, then write the strategy and test it.
 
 Every `explore`, `chart` and `check_constraints` call is counted as a trial. A backtest counts one trial for each parameter setting it tries: one with no grid, or the number of grid points. The count is kept with the run as a record and against the budget; it does not change the screen or the holdout's bar. It is still true that trying many things produces good-looking results by chance, and such results fail on bars nobody has seen, spending a test. So keep grids small and chosen for a reason, change one thing at a time, and do not sweep settings hoping one of them shines.
 
