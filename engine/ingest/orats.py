@@ -54,6 +54,7 @@ from .. import series as series_rules
 from ..cache import Cache
 from ..storage import Storage
 from ..util import check_ticker, gzip_bytes, sha256_hex
+from . import orats_check
 from .manifest import Manifest
 from .massive import HttpTransport, TransportError, UrllibTransport
 
@@ -69,7 +70,8 @@ UNIT = "annualised volatility, as a fraction (0.105 is 10.5 percent)"
 KNOWN = ("the same day, after the close (ORATS takes its picture of the options market about a quarter of an "
          "hour before the close); a value ORATS updated on a later day in New York is known from that day")
 NOTE = ("ORATS does not say when each day's value was first published or whether history was recalculated; "
-        "no publication day is recorded.")
+        "no publication day is recorded. A day holds no value when ORATS's figure for it was far from the fund's last two "
+        "weeks and neither the other funds nor the fund's own price that day explained it.")
 MEASURES = {
     "IV30": "30-day implied volatility of {fund} options (ORATS iv30d)",
     "IVTERM": "term-structure slope of {fund} options: 90-day minus 30-day implied volatility (ORATS iv90d - iv30d)",
@@ -305,20 +307,39 @@ def inputs(storage: Storage) -> list[str]:
     return [f"{f['key']}:{f['sha256']}" for _, f in latest_files(json.loads(storage.get(MANIFEST_KEY)))]
 
 
-def curated(storage: Storage) -> tuple[pd.DataFrame | None, dict[str, dict], list[str]]:
-    """The rows of every downloaded fund's series for `series_daily`, their catalogue entries,
-    and what they were built from."""
+def _left_out(frame: pd.DataFrame, closes: pd.DataFrame | None) -> dict[str, list[date]]:
+    """{fund: the days whose readings are left out}, by the rules of orats_check."""
+    level = frame[frame["ticker"].str.endswith(".IV30")]
+    level = level.assign(ticker=level["ticker"].str.rsplit(".", n=1).str[0], on_time=level["known_date"] == level["date"])
+    wide = level.pivot(index="date", columns="ticker", values="value").sort_index()
+    on_time = level.pivot(index="date", columns="ticker", values="on_time").reindex(wide.index).eq(True)
+    wrong = orats_check.left_out(wide, closes, on_time)
+    return {fund: list(wrong.index[wrong[fund]]) for fund in wide}
+
+
+def curated(storage: Storage, closes: pd.DataFrame | None = None) -> tuple[pd.DataFrame | None, dict[str, dict], list[str]]:
+    """The rows of every downloaded fund's series for `series_daily` without the readings that
+    are errors (orats_check), their catalogue entries, and what they were built from. closes:
+    adjusted closes, a row per day and a column per fund. An entry's `left_out` lists the days
+    for the data check; agents are not shown it, because it covers days after their cap."""
     if not storage.exists(MANIFEST_KEY):
         return None, {}, []
     parts, entries, inputs = [], {}, []
     for ticker, f in latest_files(json.loads(storage.get(MANIFEST_KEY))):
-        frame = frames(raw_document(storage, f["key"]), ticker)
+        parts.append(frames(raw_document(storage, f["key"]), ticker))
         inputs.append(f"{f['key']}:{f['sha256']}")
-        for name, rows in frame.groupby("ticker"):
-            measure = name.rsplit(".", 1)[1]
-            entries[name] = series_rules.entry(MEASURES[measure].format(fund=ticker), UNIT, SOURCE,
-                                               rows["date"].min(), rows["date"].max(), KNOWN, None, NOTE, ticker)
-            entries[name]["plausible"] = list(PLAUSIBLE[measure])
-        if len(frame):
-            parts.append(frame)
-    return (pd.concat(parts, ignore_index=True) if parts else None), entries, inputs
+    parts = [p for p in parts if len(p)]
+    if not parts:
+        return None, {}, inputs
+    frame = pd.concat(parts, ignore_index=True)
+    left_out = _left_out(frame, closes)
+    dropped = {(series_name(fund, m), day) for fund, days in left_out.items() for m in MEASURES for day in days}
+    frame = frame[[pair not in dropped for pair in zip(frame["ticker"], frame["date"])]].reset_index(drop=True)
+    for name, rows in frame.groupby("ticker"):
+        fund, measure = name.rsplit(".", 1)
+        entries[name] = series_rules.entry(MEASURES[measure].format(fund=fund), UNIT, SOURCE, rows["date"].min(),
+                                           rows["date"].max(), KNOWN, None, NOTE, fund)
+        entries[name]["plausible"] = list(PLAUSIBLE[measure])
+        if left_out.get(fund):
+            entries[name]["left_out"] = [d.isoformat() for d in left_out[fund]]
+    return frame, entries, inputs
