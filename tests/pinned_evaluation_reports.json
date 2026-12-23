@@ -2198,7 +2198,7 @@
      {
       "name": "tests_left",
       "passed": false,
-      "rule": "the strategy's family (strategies sharing a signal with it) has used fewer than 3 holdout runs",
+      "rule": "the strategy's signal families have used fewer than 3 holdout runs",
       "numbers": {
        "used": 3,
        "limit": 3,

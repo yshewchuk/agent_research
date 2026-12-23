@@ -190,7 +190,13 @@ def length_needed(edge: Edge, bar: float, *, share: float, threshold: float, sam
     def enough(bars):
         return evidence_share(edge, bars - 1, bar, share=share, samples=samples, seed=seed) >= threshold
 
-    if edge.mean <= 0 or not enough(limit):
+    return shortest_length(enough, start=start, limit=limit, precision=precision) if edge.mean > 0 else None
+
+
+def shortest_length(enough, *, start: int, limit: int, precision: int = 100) -> int | None:
+    """The shortest length from `start` for which `enough(length)` holds, to within 1/precision of
+    itself (or one bar), or None when it does not hold at `limit`."""
+    if not enough(limit):
         return None
     low, high = max(start, 2), limit          # not enough at low (the caller checked), enough at high
     if enough(low):

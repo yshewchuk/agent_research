@@ -1,7 +1,7 @@
 """Gates 4 and 5, and the holdout's bar, as numbers worked out from a development run alone.
 
 The screen (gate 4) and the evidence check (gate 5) see nothing but the development run, its
-fair benchmark, the earlier holdout runs of its family (strategies sharing a signal with it) and
+fair benchmark, the earlier holdout runs in its signal families and
 the holdout's length. No trial count enters either. The gates take their numbers from the
 functions here, and so does the developer's backtest (`engine.tools.outlook`), so what the
 developer is shown and what the evaluator judges by cannot drift apart.
@@ -46,6 +46,7 @@ class DevelopmentEdge:
     holding_period: float            # bars, within edge.holding_period_bars
     block: int                       # the block length every t-statistic of the evaluation uses
     edge: Edge
+    mix: Simulation                  # the fair benchmark's own run
 
 
 def development_edge(run: Simulation, inputs: Inputs, *, starting_cash: float, settings: Mapping) -> DevelopmentEdge:
@@ -58,7 +59,7 @@ def development_edge(run: Simulation, inputs: Inputs, *, starting_cash: float, s
     block = block_length(holding, e["min_block_bars"])
     mix = fair_benchmark(inputs, weights, starting_cash=starting_cash, start=run.start,
                          every=e["fixed_mix_every_bars"])
-    return DevelopmentEdge(weights, holding, block, edge_of(run, mix, block, settings["bars_per_year"]))
+    return DevelopmentEdge(weights, holding, block, edge_of(run, mix, block, settings["bars_per_year"]), mix)
 
 
 def screen(edge: Edge, settings: Mapping) -> dict:
@@ -71,14 +72,14 @@ def screen(edge: Edge, settings: Mapping) -> dict:
 
 def holdout_bar(prior_holdout_runs: int, settings: Mapping) -> tuple[float, int]:
     """(the holdout bar z(1 - alpha_holdout / k), k): k counts this run and the earlier
-    holdout runs on strategies from the same signals."""
+    holdout runs in any of the strategy's signal families."""
     k = max(0, int(prior_holdout_runs)) + 1
     return z_upper(settings["evidence"]["alpha_holdout"] / k), k
 
 
 def family_tests(prior_holdout_runs: int, settings: Mapping) -> dict:
-    """{"used", "limit", "left"}: the holdout runs already made by the family (other strategies
-    sharing a signal with this one), the most a family gets (`holdout.max_tests_per_family`),
+    """{"used", "limit", "left"}: the holdout runs already made in the strategy's signal
+    families, the most a family gets (`holdout.max_tests_per_family`),
     and how many are left. With none left, the holdout is not run."""
     used = max(0, int(prior_holdout_runs))
     limit = int(settings["holdout"]["max_tests_per_family"])
@@ -105,19 +106,23 @@ def evidence(edge: Edge, run: Simulation, holdout_bars: int, prior_holdout_runs:
         needed = length_needed(edge, bar, threshold=ev["threshold"],
                                start=min(holdout_bars + 1, ev["max_holdout_bars"]), limit=ev["max_holdout_bars"],
                                precision=QUICK_SEARCH["precision"], **options)
-    fill_bars = len({f.bar for f in run.fills})
-    rate = fill_bars / len(run.equity)
-    expected = rate * holdout_bars
-    floor = ev["min_position_changes"]
     return {
         "edge_shows": {"passed": share >= ev["threshold"], "share": share, "holdout_bars": holdout_bars, "bar": bar,
                        "holdout_runs_including_this": k, "holdout_bars_needed": needed,
                        "searched_up_to_bars": ev["max_holdout_bars"], "samples": ev["samples"],
                        "block_bars": edge.block},
-        "position_changes": {"passed": expected >= floor, "expected": expected, "development_rate": rate,
-                             "holdout_bars": holdout_bars,
-                             "holdout_bars_needed": math.ceil(floor / rate) if rate > 0 else None},
+        "position_changes": position_changes(run, holdout_bars, settings),
     }
+
+
+def position_changes(run: Simulation, holdout_bars: int, settings: Mapping) -> dict:
+    """Whether the holdout would hold enough bars with a fill, at the development rate."""
+    fill_bars = len({f.bar for f in run.fills})
+    rate = fill_bars / len(run.equity)
+    expected = rate * holdout_bars
+    floor = settings["evidence"]["min_position_changes"]
+    return {"passed": expected >= floor, "expected": expected, "development_rate": rate, "holdout_bars": holdout_bars,
+            "holdout_bars_needed": math.ceil(floor / rate) if rate > 0 else None}
 
 
 def expected_result(gate4: dict, checks: dict | None, tests: dict | None = None) -> str | None:

@@ -263,6 +263,11 @@ Found while trying a change to the role texts on made-up markets (a market with 
 - **A standing test bench for changes to agents.** That trial was assembled by hand. Needed as one command: the same assignments on a made-up market with planted effects and on one with none, repeated runs on separate ledgers, and a scorecard of tests made, planted effects found and confirmed, and signals registered that the market does not contain. No change to a role text, an assignment or a tool's reply should reach a real instance without it.
 - **The evaluator's control set marks a correct review as wrong.** Its six no-edge strategies name a signal they never read, so that the funds rule lets them hold their fund, and the reviewer rightly records `signal_use`; the answers file expects a clean review. The verdicts are unaffected. Make those strategies read their signal, or expect the finding. The fixed level in the control's reference signal, noted before, still draws a `hidden_number` finding on whichever strategy the reviewer looks at hardest, the known-good one included.
 
+### Deferred with the lower-risk claim (2026-12-23)
+
+- **A sudden fall on the fullest day.** No rule on past returns sees a rare loss that has not happened yet. The report shows the most ever invested; a stress check could apply a made-up sudden fall on that day to the strategy and to its mix.
+- **The lower-risk claim on five-minute bars.** That track's backtest measures the edge only, and its thresholds are not set.
+
 ### A strategy's edge is measured from when its pieces exist (decided 2026-12-22)
 
 Found on a real run: a strategy read a signal built on a fund that was listed part-way through the history. Before the listing the signal had no value, the strategy held cash, and the market fell; the benchmark it is compared with held its fund throughout. The edge the developer saw, and the one gates 4 and 5 would use, credited the strategy with a fall it never had the means to avoid or to suffer. No gate catches this today.

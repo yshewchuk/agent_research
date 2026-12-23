@@ -1,0 +1,132 @@
+"""What `explore` returned, as tables an agent can read.
+
+One table comes back as `table`. A dict that holds tables, or dicts with values of their own, comes
+back as `tables`: each under its name, names inside names joined with " / ". What fits one table
+stays one: named numbers, and columns that share their row labels. Nothing is dropped or blanked:
+what a cell cannot show is refused with a message that says how to return it, text too long for a
+cell ends in an ellipsis, and only NaN, NaT and None are null.
+"""
+from __future__ import annotations
+
+import datetime
+import math
+
+import numpy as np
+import pandas as pd
+
+CUT = "\u2026"
+MAX_NAME = 120                     # characters in a table's name
+HOW = ("Return tables by name, such as {'first': table_a, 'second': table_b}: each comes back labelled. For numbers, give "
+       "each its own column")
+HOLDERS = (pd.DataFrame, pd.Series, pd.Index, dict, list, tuple, set, frozenset, np.ndarray)
+
+
+def _text(v, limit: int) -> str:
+    s = " / ".join(str(p) for p in v) if isinstance(v, tuple) else str(v)
+    s = "".join(ch if ch.isprintable() else " " for ch in s)
+    return s if len(s) <= limit else s[:limit - 1] + CUT
+
+
+def _cell(v, limit: int, where: str):
+    if v is None or v is pd.NaT or v is pd.NA:
+        return None
+    if isinstance(v, (bool, np.bool_)):
+        return bool(v)
+    if isinstance(v, (int, np.integer)):
+        return int(v) if abs(int(v)) < 2 ** 53 else _text(v, limit)      # exact, where a float would round
+    if isinstance(v, (float, np.floating)):
+        v = float(v)
+        return None if math.isnan(v) else v if math.isfinite(v) else str(v)
+    if isinstance(v, (pd.Timestamp, np.datetime64, datetime.date)):
+        t = pd.Timestamp(v)
+        return None if t is pd.NaT else _text(t.date() if t == t.normalize() else t, limit)
+    if isinstance(v, HOLDERS):
+        flat = isinstance(v, (list, tuple)) and not any(isinstance(x, HOLDERS) for x in v)
+        short = "[" + ", ".join(f"{x:.6g}" if isinstance(x, (float, np.floating)) else str(x) for x in v) + "]" if flat else ""
+        if flat and len(short) <= limit:
+            return short
+        raise TypeError(f"{where} holds a {type(v).__name__}, which a cell cannot show. {HOW}")
+    return _text(v, limit)
+
+
+def _join(name: str | None, key) -> str:
+    return str(key) if name is None else f"{name} / {key}"
+
+
+def _same_labels(indexes: list) -> bool:
+    return all(i.is_unique and len(i) == len(indexes[0]) and i.isin(indexes[0]).all() for i in indexes)
+
+
+def _split(out, name: str | None = None) -> list[tuple[str | None, pd.DataFrame]]:
+    """The tables in what was returned, in order, each with its name (None for a lone one)."""
+    if isinstance(out, pd.DataFrame):
+        return [(name, out)]
+    if isinstance(out, pd.Series):
+        return [(name, out.to_frame(name=out.name if out.name is not None else "value"))]
+    if not isinstance(out, HOLDERS):
+        return [(name, pd.DataFrame({"value": pd.Series([out], dtype=object)}))]
+    if isinstance(out, (list, tuple)) and any(isinstance(v, (pd.DataFrame, pd.Series)) for v in out):
+        out = {i: v for i, v in enumerate(out, 1)}
+    if not isinstance(out, dict):
+        try:
+            return [(name, pd.DataFrame(list(out) if isinstance(out, (set, frozenset)) else out))]
+        except Exception:
+            raise TypeError(f"explore(data) must return a small table: a DataFrame, a Series or a dict. {HOW}") from None
+    values = list(out.values())
+    single = [not isinstance(v, HOLDERS) for v in values]
+    if all(single):
+        return [(name, pd.DataFrame({"value": pd.Series(out, dtype=object)}))]
+    # columns of one table, when they share their row labels
+    columns = [pd.Series(v, dtype=object) if isinstance(v, dict) and not any(isinstance(x, HOLDERS) for x in v.values())
+               else v for v in values]
+    if all(isinstance(v, pd.Series) for v in columns) and _same_labels([v.index for v in columns]):
+        return [(name, pd.DataFrame({k: v.reindex(columns[0].index) for k, v in zip(out, columns)}))]
+    if all(isinstance(v, (list, tuple, np.ndarray, pd.Index)) and np.ndim(np.asarray(v, dtype=object)) == 1 for v in values) \
+            and len({len(v) for v in values}) == 1:
+        return [(name, pd.DataFrame({k: pd.Series(list(v)) for k, v in out.items()}))]
+    found = []
+    alone = {k: v for (k, v), one in zip(out.items(), single) if one}
+    if alone:
+        found += _split(alone, _join(name, "values"))
+    for (k, v), one in zip(out.items(), single):
+        if not one:
+            found += _split(v, _join(name, k))
+    return found
+
+
+def _check_summary(table: pd.DataFrame, ends) -> None:
+    """Five-minute bars: a table is a summary, never the bars. It can have as many funds as there
+    are bars, so look for the bar ends themselves, also after a transpose, a sort or reset_index()."""
+    def covers_bars(labels):
+        return len(labels) >= len(ends) and ends.isin(labels).all()
+
+    timestamps = (col for _, col in table.items() if pd.api.types.is_datetime64_any_dtype(col))
+    if covers_bars(table.index) or covers_bars(table.columns) or any(covers_bars(col) for col in timestamps):
+        raise ValueError("summarise the five-minute bars before returning a table, even on a short history")
+
+
+def readable(out, data, job: dict) -> dict:
+    """{"table": one} or {"tables": {name: one, ...}}, one being {"columns", "index", "rows"}."""
+    limit, max_cells = int(job["max_text"]), int(job["max_cells"])
+    found = _split(out)
+    sizes = [t.shape for _, t in found]
+    cells = sum(max(1, r, c, r * c) for r, c in sizes)
+    if len(found) == 1 and sizes[0][0] * sizes[0][1] > max_cells:
+        raise ValueError("the table has {} rows x {} columns = {} cells; at most {} are returned".format(
+            *sizes[0], sizes[0][0] * sizes[0][1], max_cells))
+    if cells > max_cells and len(found) > 1:
+        raise ValueError(f"the {len(found)} tables have {cells} cells together; at most {max_cells} are returned")
+    shown = {}
+    for name, table in found:
+        if job.get("interval") == "5m":
+            _check_summary(table, data.days)
+        columns = [_text(c, limit) if isinstance(c, tuple) else _cell(c, limit, "a column label") for c in table.columns]
+        index = [_text(i, limit) if isinstance(i, tuple) else _cell(i, limit, "a row label") for i in table.index]
+        inside = "" if name is None else f" of table {_text(name, limit)!r}"
+        rows = [[_cell(v, limit, f"the cell in row {index[i]!r}, column {columns[j]!r}{inside}") for j, v in enumerate(row)]
+                for i, row in enumerate(table.itertuples(index=False, name=None))]
+        label = None if name is None else _text(name, MAX_NAME)
+        if label in shown:
+            raise ValueError(f"two tables have the name {label!r}; give each a name of its own")
+        shown[label] = {"columns": columns, "index": index, "rows": rows}
+    return {"table": shown[None]} if None in shown else {"tables": shown}

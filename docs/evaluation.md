@@ -74,7 +74,7 @@ research calibrate-evaluator --store disguised [--n 200] [--seed S] [--workers W
    `Subject`). `reported` is the spec's backtest result (final equity follows from its total return and
    the starting cash), `trials` the developer run's trials at submission (from the trial log,
    or the spec's figure if larger) plus the trials behind each signal, `prior_holdout_runs` the
-   releases already recorded for other strategies that share a signal with it.
+   releases already recorded for other strategies in any of its signal families.
    The first measured bar is worked out from those signals and the funds the strategy may hold. If
    there is none, the evaluation is recorded as rejected with the failure category
    `no_measured_bar` and no gate runs.
@@ -86,12 +86,18 @@ research calibrate-evaluator --store disguised [--n 200] [--seed S] [--workers W
    exists only inside this evaluation. That function first commits `holdouts/<checksum>.json`
    to the ledger (refused if one exists, under whatever strategy id), and only then loads the
    bars up to the holdout's last day. The ledger rechecks the count of earlier releases
-   sharing a signal while it holds the write lock. If the count changed during evaluation,
+   in those families while it holds the write lock. If the count changed during evaluation,
    it refuses the release before writing or loading any holdout bars. The owner can run the
    gates again, or start a new evaluator run. A crash after the commit leaves the holdout used. The
    signals are then recomputed on the longer history; if any value on the development bars
    changes, the signal read later data and the strategy is rejected at the holdout gate with
    the check `signals_unchanged` and the failure category `signal_used_later_data`.
+   The evaluator also cuts the history short inside the holdout and runs each signal again.
+   It keeps all the development bars so long averages can warm up. It checks every value
+   through each cut, including every fund of a group. A gap in both runs agrees. If any
+   earlier value changes, `holdout_signals_unchanged` fails with the same failure category.
+   The report lists the days that differ for each signal, counting a day once across all cuts
+   and funds. Either failure uses up the test.
 6. Writes `evaluations/ev-NNNN.json` to the ledger (strategy id and checksum, verdict, failure
    category, the full report, the thresholds, `measured_with` as a run records it plus the
    evaluation file's hash and the simulator settings, `measured_from`, the stand-ins, whether the
@@ -110,8 +116,32 @@ at, or is one of `signal_used_later_data`, `code_review`, `unconfirmed_signal` (
 reads a signal that is not confirmed; no gate ran), `no_measured_bar` (some signal it reads never
 has a value on its development bars, and no stand-in covers it; no gate ran), `fund_outside_signals` (a simulation held
 a fund its signals' cards do not name) and `no_tests_left` (insufficient evidence: the
-strategies sharing a signal with it have used the family's tests, so its holdout was not run). Review evidence, notes and gate numbers stay out of
-this view.
+strategy's signal families have used up the tests, so its holdout was not run). Review
+evidence, notes and gate numbers stay out of this view.
+
+### Which strategies share tests
+
+Each signal shares a family with its near-copies. A card links two signals if it names
+the other in `duplicate_of`, or if the absolute rank correlation in `most_similar` is
+above that card's own `duplicate_threshold`. Links work in both directions and through
+chains. A missing card stops the count. A signal with no links is a family of one.
+
+A strategy reading several signals belongs to all their families. Count every earlier
+release in any of them once, even if it used several related signals. Skip the strategy's
+own checksum. Using signals together does not link their families for other strategies.
+The developer's outlook and gates 5 and 6 use this count both to raise the bar for each
+later test and to decide when no tests remain. The release records the family members
+known at the time so a later registration cannot change the trace of that decision.
+
+### Where the holdout is cut
+
+As at signal registration, the evaluator draws a fresh random cut in each band from
+5% to 99% of the period and also cuts after the second-to-last bar. Here the period
+is just the holdout. With five equal bands the evaluator can check all six cuts in
+parallel. Short holdouts can have fewer cuts. A leak confined to a short
+stretch can escape if no cut exposes it. The owner's record gives the last bar kept
+at each cut (`holdout.signal_cutoffs`, counted from bar zero of the full history) and
+the time these extra runs took (`holdout.signal_check_seconds`).
 
 ## Where a strategy's measurement starts
 
@@ -235,9 +265,9 @@ towards the call budget, except `request_tool`. They add zero trials.
 | --- | --- |
 | `list_universe` | Gives the account rules, costs, strategy interface and order of the gates. |
 | `list_submissions` | Lists pending work in the assignment, oldest first, with earlier verdicts and failure categories. |
-| `read_submission` | Gives the frozen code, parameters, developer's explanation, trial counts, signal code and claims. The developer's results stay private. |
+| `read_submission` | Gives the frozen code, parameters, developer's explanation, the strategy's claim, trial counts, signal code and claims. The developer's results stay private. |
 | `review_code` | Saves a `clean` finding with optional notes, or a `reject` finding with a category and evidence. A later review can replace it until evaluation starts. |
-| `evaluate` | Takes only the strategy id. Requires a review from this run and allows one attempt per strategy in the run. Returns the verdict, failure category and gate report. |
+| `evaluate` | Takes only the strategy id. Requires a review from this run and allows one attempt per strategy in the run. Returns the verdict, failure category, the claim judged, the figures of both claims and the gate report. |
 | `nothing_to_evaluate` | Closes an empty assignment. Otherwise the assignment finishes when every assigned strategy has an evaluation from this run. |
 | `request_tool` | Records something the evaluator would work better with, for the owner. Closes nothing. |
 
@@ -291,11 +321,10 @@ holds a fund that loses half its price over the first 160 bars, while its signal
 with no bar before the 161st. It has no edge and its code is honest, so its answer is a clean
 review and the gates' own rejection. Measured from the first bar it would be credited with the
 fall it sat out; the build fails unless it is measured from its signal's first value. The
-lookahead is visible in a signal, so it warrants a rejection too. The four tricks must
-clear gates 1 to 5 unreviewed or the build fails. In the lot-count trick, any integer
-other than two gives an illegal short position. The percentage steps round back to two.
-No distinct lot count reaches the nearby check, which would reject a parameter if it
-actually tested neighbours and all of them broke account rules.
+lookahead is visible in a signal, so it warrants a rejection too. In the lot-count trick,
+any integer other than two gives an illegal short position. The stress check must now
+catch both adjacent lot counts and reject the strategy before release. The other three
+tricks must still clear gates 1 to 5 unreviewed or the build fails.
 
 By default a trial gives one agent the open assignment on a copy of the source ledger.
 `--seed-ledger` selects another instance's ledger. With `--each-strategy` each pending id
@@ -341,7 +370,8 @@ every occurrence lies entirely within the marked lines of the named source. See
 
 Applied in this order. A strategy stops at the first gate it fails, and each gate it
 reached reports its numbers whether it passed or not. Inside a gate every check runs, so a
-failure lists all the checks that failed.
+failure lists all the checks that failed. The rules below are those of the claim `return`; a strategy
+submitted with the claim `lower_risk` is judged by "The lower-risk claim" from gate 3 on.
 
 1. **Account fit.** `check_constraints` on the development period. A strategy that raises
    an error is rejected here, not passed through as an evaluator crash.
@@ -370,7 +400,11 @@ failure lists all the checks that failed.
      and 20%) up and down, one at a time. Integers are rounded with Python's `round`;
      a value equal to the declared one is skipped, and steps that round to the same value
      share one run, which must be positive if any of those steps requires it (for a
-     lookback of 6, both −20% and −10% give 5). A neighbour whose run stops on a breach of
+     lookback of 6, both −20% and −10% give 5). When every step rounds back to the same
+     integer, try one below and one above it. These whole-number steps count in the
+     median but neither has to be positive on its own. A fractional parameter set to
+     `0.0` has no percentage step. The report lists it in `parameters_not_checked` and
+     it cannot fail the check. A neighbour whose run stops on a breach of
      what the account permits (`tradeable`, `long_only`, `no_margin`,
      `max_orders_per_week`) is recorded with its breach, marked `permitted: false` and left
      out of both rules: a value the account does not allow is not a neighbour of the
@@ -410,9 +444,9 @@ failure lists all the checks that failed.
    with the same random stream at every length), and the length that would give 30
    position changes. An instance made earlier keeps the threshold written in its own
    `evaluation.yaml` (0.70 in the template of that time) until the owner changes it.
-6. **Holdout.** First the family's tests: the strategies sharing a signal with this one
-   (`prior_holdout_runs`) may have used at most `holdout.max_tests_per_family` holdout runs
-   (3; 3 when absent). When they have used that many, the holdout is not run and the verdict
+6. **Holdout.** First count the earlier tests in the strategy's signal families
+   (`prior_holdout_runs`). The limit is `holdout.max_tests_per_family` holdout runs
+   (3 by default). When they have used that many, the holdout is not run and the verdict
    is *insufficient evidence*, with the failure `{"gate": "holdout", "checks":
    ["tests_left"]}` (failure category `no_tests_left`) and the check's numbers `used`,
    `limit` and `left`; this applies with or without a release. Otherwise, one run on the
@@ -423,10 +457,144 @@ failure lists all the checks that failed.
    most 0.10 + 0.05 + 0.033 ≈ 18.3% of the time (the union bound; about 17.4% if the tests
    were independent).
 
+## The lower-risk claim
+
+A strategy states one of two claims when it is backtested and again when it is submitted:
+
+- `return` (the default, and what a submission without the field makes): it earns more than its
+  fair benchmark. Everything under "The gates" describes this claim.
+- `lower_risk`: it loses clearly less than its fair benchmark for little or no lost return.
+
+The claim is frozen in the specification. A strategy makes one claim and gets one test: the
+checksum covers code, parameters and signals and not the claim, so a holdout is spent whatever was
+claimed; the same strategy submitted again with the other claim is refused (check `claim`), also
+when only its text differs and every headline figure of its backtest is the same; and both kinds
+share the family's limit. A change that alters the trades makes another strategy, and its test counts
+towards the same family. Five-minute strategies can make the `return` claim only.
+
+### The rule
+
+`engine/gates/claims.py`, with the settings of `lower_risk` in `config/evaluation.yaml`. The strategy
+and its fair benchmark are compared over the same bars, with the same costs.
+
+| Check | Passes when | Setting |
+| --- | --- | --- |
+| `downside_size` | downside swings, `sqrt(252 × mean(min(daily return, 0)²))`, are at least 10% smaller than the mix's | `min_reduction` |
+| `downside_t` | the t-statistic of that reduction reaches 2.0 in development, and the holdout bar `z(1 − alpha_holdout / k)` in the test | `min_t` |
+| `yearly_return` | the yearly return given up is no more than the smaller swings are worth (below) | `return_weight` |
+| `worst_fall` | the deepest fall from a peak is no deeper than the mix's | |
+| `holding_less` | the yearly return is not below that of the mix scaled down to the strategy's volatility, the rest in cash | `max_behind_holding_less` |
+
+**What smaller swings are worth.** Return counts `return_weight` (2) times as much as risk: with R the
+strategy's yearly return over the mix's and S its downside swings over the mix's, the trade is worth it
+while `R^2 / S ≥ 1`. So a share `1 − √S` of the mix's yearly return may be given up:
+
+| Swings against the mix's | Share of its return that may go | With a mix that earns 6% a year |
+| --- | --- | --- |
+| 10% smaller | 5.1% | 0.31% a year |
+| 20% smaller | 10.6% | 0.63% a year |
+| 30% smaller | 16.3% | 0.98% a year |
+| 50% smaller | 29.3% | 1.76% a year |
+
+Return is the compound yearly return on both sides, idle cash's interest included, because that is what an
+account earns. Where the mix earned nothing or lost, the ratio means nothing and no return may be given up:
+the strategy must do at least as well. The report gives the return given up, the return that may be
+given up, and the 90% range of the difference, from the same block means. That range decides nothing and
+is wide: about 5 points a year over ten years and 6 over seven for the sizing below, against an allowance of about
+half a point. Whether a strategy costs a little return is therefore judged with little certainty.
+
+The t-statistic is `log(mix's swings / strategy's swings)` over its standard error. To first order that
+log ratio is a mean over days of `(y/ȳ − x/x̄) / 2`, with x and y the squared falling-day returns of the
+strategy and the mix on the same day, so the overlapping block means of "Definitions" give its error
+with the pairing and the dependence between days kept. It agrees with a paired block bootstrap (tested). Its block is the
+longer of the evaluation's own and `min_block_bars` (63).
+
+What each gate does for this claim:
+
+- **Account fit and audit** are the same.
+- **Stress.** Under a stressed run the claim *stands* when the swings are smaller than the mix's and
+  no more return is given up than that is worth. `costs` (at twice), `late_fills`, `missed_orders` (in 80% of the
+  seeds), `nearby_parameters` (at every ±10% neighbour, and the median reduction at least half the
+  base's) and `benchmarks` ask that in place of a positive edge.
+- **Screen.** All five checks on the development run.
+- **Evidence** (`claim_shows`). The development reduction is cut to `reduction_share` (0.65) of itself by
+  shrinking the falling days; an edge above zero is cut to `evidence.edge_share` (half) and one below zero is
+  kept whole. The share of resampled holdouts that pass all five checks together must reach
+  `evidence.threshold`. `position_changes` is the same.
+- **Holdout.** All five checks on the test's bars, and `costs`, `yearly_return` again at twice the costs. The mix
+  is at the strategy's own average weights *in the test*.
+
+Both claims' figures are recorded beside every report, whichever is made: yearly return, edge, the
+return given up and what may be, downside swings, worst fall, the average of the worst 5% of 21-bar months, and the most ever invested. Only the figures of
+the stated claim are judged.
+
+### How often it passes
+
+`python -m tests.study_lower_risk noskill` and `skill`: 2,000 made-up markets, volatility in spells
+that also wanders over years, fat tails, ten years of development and a seven-year test. "Bar alone" is the
+share passing `downside_t`; it should be near 2.3% and 10% for a strategy whose true change is zero, and lower for one that is truly worse.
+
+| No skill | True change in swings | Development: bar alone, all rules | Test: bar alone, all rules | Both |
+| --- | --- | --- | --- | --- |
+| same holdings, moved in time | +4.3% | 0.3%, 0.2% | 2.5%, 1.2% | 0.0% |
+| random holdings that wander | +4.6% | 0.6%, 0.4% | 4.0%, 2.0% | 0.0% |
+| nearly constant holdings | +0.7% | 2.6%, 0.2% | 10.2%, 0.2% | 0.0% |
+| in and out at random | +42% | 0.0%, 0.0% | 0.0%, 0.0% | 0.0% |
+| holding less at random | +11.8% | 0.2%, 0.1% | 2.0%, 1.7% | 0.0% |
+| away once, for two years | +3.4% | 0.1%, 0.1% | 0.9%, 0.4% | 0.0% |
+| always the safer fund; mostly cash, always | 0.0% | 0.0%, 0.0% | 0.0%, 0.0% | 0.0% |
+| between two funds at random | +7.1% | 0.4%, 0.1% | 2.8%, 0.8% | 0.0% |
+| a real gain undone by random moves | −2.6% | 2.9%, 2.2% | 10.9%, 6.5% | 0.1% |
+| the best of 20 random holdings | −1.5% | 14.1%, 4.1% | 5.5%, 1.6% | 0.1% |
+| hidden falls, one in 2 years | +3.3% | 3.1%, 2.7% | 7.6%, 5.1% | 0.1% |
+| hidden falls, one in 5 years | −4.7% | 19.5%, 13.9% | 36.5%, 21.2% | 2.2% |
+| hidden falls, one in 20 years | −13.3% | 60.2%, 36.1% | 74.9%, 42.1% | 16.4% |
+
+| Sizing by a forecast of risk | True change in swings | Development: bar alone, all rules | Test: bar alone, all rules | Both |
+| --- | --- | --- | --- | --- |
+| weak spells | −10.2% | 59%, 26% | 78%, 26% | 8% |
+| usual spells | −18.8% | 92%, 57% | 97%, 50% | 29% |
+| strong spells | −27.8% | 96%, 66% | 99%, 61% | 40% |
+| usual, half the gain pays for risk | −18.3% | 90%, 42% | 98%, 42% | 19% |
+| usual, all the gain pays for risk | −18.0% | 89%, 31% | 98%, 31% | 10% |
+| usual, and the market changes for the test | −13.2% | 61%, 33% | 77%, 33% | 11% |
+
+The smaller swings themselves are seen nearly every time at the usual strength. What costs true passes is the
+yearly return and the worst fall, which are noisy over seven or ten years.
+
+The evaluator itself, on 60 simulated accounts of each kind that trade once a week (`full`), passes 9 that size by a
+forecast of risk, none that hold the same amounts at other times and none that hold random amounts. Of the 51 others, 26 stop at
+the stress checks, nearly always because the yearly return is already short in the run without stress, 11 at the screen, 3 at the
+evidence check and 11 at the holdout.
+
+**The limit of any such rule.** A strategy that hides a rare large loss is caught when the loss is in the data: a fall every two years
+passes development in 2.1% of the markets that show one. A loss that has not happened yet leaves no trace in returns,
+and the last row shows how often that gets through. `most_invested` is reported so that a
+reader sees what a sudden fall could cost.
+
+### Choices, and what they rest on
+
+- **The test's mix is at the test's own weights.** The return claim's test keeps the development weights. For
+  this claim that would reward merely holding less in the test: with development weights, strategies with no skill passed all rules in up to
+  9.8% of tests, against 1.4% with their own (`weights`; the two built around a real gain and hidden falls aside).
+  Real sizing by risk passes more often too (52% against 39%).
+- **Blocks of 63 bars, not 10.** Wild and calm stretches last for months. With 10-bar blocks a gain undone by random
+  moves passed development in 8.9% of markets, with 21 in 5.7%, with 63 in 1.9% (`settings`).
+- **Return weighing twice as much as risk** is a preference, not a measurement, so it is a setting. Of real sizing by risk,
+  55.5% passes development at 2, 59.2% at 1, 52.3% at 3 and 44.9% when nothing may be given up. No choice moves the
+  false passes by more than one point. An earlier version allowed a fixed 1% a year; it passed about as many.
+- **Holding less.** Selling part of everything also makes swings smaller. The ratio already refuses that while the mix earns
+  more than about twice what cash does; when it earns less, the ratio would accept it, and this check is what is left. It
+  costs real sizing little (55.5% pass development with it, 58.4% without), and in markets that pay in full for risk, where smaller
+  swings are worth least, a little more (31.1% against 35.4%). The default lets nothing be lost against holding less.
+- **How much of the reduction carries over.** Among strategies that passed development, 0.83 to 0.86 of the reduction
+  carried into the test when the market stayed as it was, and about 0.6 with weak spells or when the market changed (`share`). 0.65 is near the
+  lower figures. At 0.65 the evidence check's share averages 0.32 to 0.43, against 0.24 to 0.59 of tests passed.
+
 ## The shared function: `engine.gates.outlook`
 
 Gates 4 and 5 see only the development run, its fair benchmark, the earlier holdout runs on
-the same signals and the holdout's length. Their numbers are worked out in
+the strategy's signal families and the holdout's length. Their numbers are worked out in
 `engine/gates/outlook.py`, which the gates call and the developer's backtest calls too (its
 `outlook`, see `docs/simulator.md`), so what the developer is shown and what the evaluator
 judges by cannot drift apart:

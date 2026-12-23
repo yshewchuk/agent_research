@@ -61,6 +61,10 @@ uv run research install-hook             # optional: run the repository check be
    ```
    Both downloads are resumable and can be repeated safely. Download early: the plan's window rolls forward each day.
 
+   For Massive daily bars, the next download starts the day after the last bar received.
+   If the source has no new bars yet, the same days will be requested again. The raw store
+   keeps one empty response for that start date. A later response with bars gets its own file.
+
 ### Optional five-minute bars
 
 Run `uv run research ingest intraday` for all funds in the universe, then repeat
@@ -243,7 +247,7 @@ A call that fails or is rejected after its code has run on the data counts one t
 | Tool | Input | Result |
 |---|---|---|
 | `list_universe` | none | Symbols and which are tradeable, fields, day coverage, the store kind (saying plainly when names, price levels and dates are disguised), the cap, the outcome menu, the limits. |
-| `explore` | `code`: `explore(data)` | A small table: at most 400 cells, numbers or strings of at most 40 characters. Counts 1 trial. |
+| `explore` | `code`: `explore(data)` | A small table, or a dict of tables, each labelled: at most 400 cells together, numbers or strings of at most 40 characters. Counts 1 trial. |
 | `chart` | `series`: up to six `{"symbol", "field"}` pairs or `{"ref"}` names of series, or `code`: `chart(data)` returning named Series; optional `rebase`, `log`, `ratio`, `title`, `bars` | The path of a PNG under `reports/runs/<run>/charts/`. Counts 1 trial. |
 | `test_signal` | `code`: `signal(data)` returning one value per bar, or a pair of that and a dict of at most 20 named numbers; `outcome`: `kind`, `symbol`, `horizon`, and `symbol_b` for a relative return | The standard measurements and the free-form result. Never signal values. Counts 1 trial plus 1 per free-form value. |
 | `register_signal` | `trial_id` of a passing `test_signal` call of the same run, `title`, `predicts`, `reason`, optional `sources`, `notes` | The new signal card's id. Measurements are copied from the trial by the engine. The look-ahead test is repeated with more cut-offs first, and a failure rejects the registration. A signal too close to a registered one is marked a duplicate. If some registered signals could not be recomputed for that comparison, the reply lists them in `not_compared_with` and the card's status is `registered_unchecked`, not `registered`. |
@@ -251,7 +255,7 @@ A call that fails or is rejected after its code has run on the data counts one t
 | `report_nothing_found` | `summary`, `reasons`, `tried` | Records the report and closes the assignment. |
 | `request_tool` | `need`, `why`, optional `title` | Records what the agent asks for, for `research tool-requests`. The same reply every time. Every role has it, and it answers after the assignment is closed or the budget is used up. |
 
-The outcome kinds are `forward_return`, `forward_relative_return`, `forward_volatility`, `forward_downside_volatility`, `forward_volume` and `forward_group_return` (which ranks a group of funds each day, see [docs/measurements.md](docs/measurements.md#groups-of-funds)), each for a horizon of 1 to 20 daily bars by default. A return outcome of one fund or one pair may carry a [claim](docs/measurements.md#the-fuller-reply), `order` (the default) or `payoff`: which statistic the held-back bars must confirm. On five-minute bars choose a [window](docs/measurements.md#five-minute-bars) of 1 to 78 bars, to the close or overnight. Volume has no overnight window. The same functions are available in Python as `engine.tools.call_tool(instance, run_id, name, input)`.
+The outcome kinds are `forward_return`, `forward_relative_return`, `forward_volatility`, `forward_downside_volatility`, `forward_volume` and `forward_group_return` (which ranks a group of funds each day, see [docs/measurements.md](docs/measurements.md#groups-of-funds)), each for a horizon of 1 to 20 daily bars by default. A return outcome of one fund or one pair may carry a [claim](docs/measurements.md#the-fuller-reply), `order` (the default) or `payoff`: which statistic the held-back bars must confirm. On five-minute bars choose a [window](docs/measurements.md#five-minute-bars) of 1 to 78 bars, to the close or overnight. Volume has no overnight window. A five-minute return runs between two prices an order placed by hand can get. For returns the reply also gives the size of the move beside the cost of a round trip (`config/costs.yaml`). The same functions are available in Python as `engine.tools.call_tool(instance, run_id, name, input)`.
 
 ## Evaluating a strategy
 
@@ -263,7 +267,7 @@ uv run research evaluate --strategy str-0001                # and the holdout, o
 uv run research calibrate-evaluator --store disguised --n 200
 ```
 
-The thresholds and `holdout_last_day` come from `config/evaluation.yaml`. Gate 4 is a screen at a fixed development t-statistic (`screen.min_t`, 2.0) that no trial count enters; the evidence check's floor is `evidence.threshold` (0.20); and a family of strategies sharing a signal gets at most `holdout.max_tests_per_family` (3) holdout runs, after which a member's verdict is insufficient evidence (`no_tests_left`). Each of these takes the template's value when absent; an older file's `trials.alpha` is ignored, and its own `evidence.threshold` stays in force until the owner changes it. The holdout release is committed to the ledger before any holdout bar is loaded, and a strategy whose holdout was released cannot be evaluated again. Each evaluation is recorded as `evaluations/ev-NNNN.json` in the ledger with a text report under `reports/evaluations/`; `search_ledger` shows a developer only the verdicts and failure categories. [docs/evaluation.md](docs/evaluation.md) has the details.
+The thresholds and `holdout_last_day` come from `config/evaluation.yaml`. Gate 4 is a screen at a fixed development t-statistic (`screen.min_t`, 2.0) that no trial count enters; the evidence check's floor is `evidence.threshold` (0.20); and strategies using a signal or any of its [near-copies](docs/evaluation.md#which-strategies-share-tests) share at most `holdout.max_tests_per_family` (3) holdout runs, after which a member's verdict is insufficient evidence (`no_tests_left`). Each of these takes the template's value when absent; an older file's `trials.alpha` is ignored, and its own `evidence.threshold` stays in force until the owner changes it. A strategy submitted with the claim `lower_risk`, clearly smaller losses for little or no lost return, is judged by the settings under `lower_risk` instead of the edge ([the rule and how often it passes](docs/evaluation.md#the-lower-risk-claim)). The holdout release is committed to the ledger before any holdout bar is loaded, and a strategy whose holdout was released cannot be evaluated again. Each evaluation is recorded as `evaluations/ev-NNNN.json` in the ledger with a text report under `reports/evaluations/`; `search_ledger` shows a developer only the verdicts and failure categories. [docs/evaluation.md](docs/evaluation.md) has the details.
 
 ## Running an agent
 

@@ -24,8 +24,9 @@ def chain(calibration_instance):
         ledger.write_run(dict(id=role, role=role, cap=150 if role == "finder" else 654,
                               assignment={"file": f"{role}.md"}, unseen_through=654))
     tested = ledger.append_trial("finder", dict(tool="test_signal", status="ok", trials=4), SIGNAL)
-    card = ledger.write_signal(dict(run="finder", ancestry=[tested["id"]], duplicate_of="sig-0042",
+    card = ledger.write_signal(dict(run="finder", ancestry=[tested["id"]], duplicate_of="sig-0002",
                                     trial_id=tested["id"]), SIGNAL)
+    ledger.write_signal({}, "# related")
     first = ledger.append_trial("developer", dict(tool="list_universe", status="ok", trials=0))
     second = ledger.append_trial("developer", dict(tool="explore", status="error", trials=1), "# different code")
     backtest = ledger.append_trial("developer", dict(tool="run_research_backtest", status="ok", trials=2), CODE)
@@ -118,14 +119,21 @@ def test_unevaluated_strategy_then_latest_without_a_release(chain, capsys):
 def test_number_and_every_link(chain, capsys):
     inst, ledger, ev = chain
     release = dict(checksum=ev["checksum"], strategy_id=ev["strategy_id"], signals=ev["signals"])
-    ledger.record_holdout_release(dict(release, checksum="f" * 64, strategy_id="str-0011", prior_holdout_runs=0))
+    ledger.write_signal({}, "# unrelated at the time of release")
+    ledger.record_holdout_release(dict(release, checksum="e" * 64, strategy_id="str-0010", signals=["sig-0003"]))
+    ledger.record_holdout_release(dict(release, checksum="f" * 64, strategy_id="str-0011", signals=["sig-0002"],
+                                       prior_holdout_runs=0))
     used = ledger.record_holdout_release(dict(release, prior_holdout_runs=1))
     ledger.write_evaluation(dict(ev, verdict="passed", holdout_released=True, release=used))
+    # A later link changes today's count, but cannot change the original decision.
+    ledger.write_signal(dict(duplicate_of="sig-0001", duplicate_threshold=0.8,
+                             most_similar={"signal_id": "sig-0003", "rank_correlation": 0.9}), "# bridge")
+    assert ledger.prior_holdout_runs(release) == 2
     text = trace(inst, capsys, number=NUMBER)
     for part in ("evaluations/ev-0001.json", "passed", "engine-revision", ledger.first_commit_id("evaluations/ev-0001.json"),
                  NUMBER, "1.23456789", "screen", ev["checksum"], "disguised", "index-hash", "max_horizon",
                  "min_t", "strategies/str-0001/spec.json", "developer.md", "signals/sig-0001/card.json", "finder.md",
-                 "150", "654", "unseen_through", "duplicate_of", "sig-0042", "developer-t0002", "explore", "error",
+                 "150", "654", "unseen_through", "duplicate_of", "sig-0002", "developer-t0002", "explore", "error",
                  "finder-t0001", "evaluator.md", "clean", "strategy lines 2, 3", "sig-0001 lines 1–2", SIGNAL,
                  "str-0011", "Earlier holdout runs counted (1)", used["time"], "3 (developer) + 4 (sig-0001) = 7"):
         assert part in text

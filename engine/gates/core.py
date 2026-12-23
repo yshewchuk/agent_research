@@ -2,7 +2,7 @@
 
 A strategy stops at the first gate it fails. Gates 1 to 5 see only the development
 inputs. The holdout is released, once, only after they have all passed, and only while the
-strategy's family (the strategies sharing a signal with it) has tests left.
+strategy's signal families have tests left.
 
 Every simulation of gates 1 to 5, the strategy's and each benchmark's, starts from cash on the
 strategy's first measured bar (engine/sim/measured.py): the first bar by which every signal it
@@ -30,8 +30,9 @@ from engine.sim.declared import undeclared_numbers
 from engine.sim.funds import FundRecord
 from engine.sim.measured import funds_from, may_hold
 from engine.sim.stats import stats
+from .claims import CLAIMS, LOWER_RISK, RETURN, Comparison, compare, figures, lower_risk_evidence, rules, stands
 from .edge import Edge, average_weights, daily_returns, edge_of, fair_benchmark, resampled_outcomes
-from .outlook import development_edge, evidence, family_tests, holdout_bar, screen
+from .outlook import development_edge, evidence, family_tests, holdout_bar, position_changes, screen
 from .outlook import z_upper  # noqa: F401 - re-exported
 from .settings import resolve_settings
 
@@ -54,7 +55,7 @@ class Subject:
     code: str | None = None          # the strategy text, for the undeclared-number check
     reported: dict | None = None     # final_equity, total_return and orders the developer reported
     trials: int = 1                  # trials behind the strategy: reported at the screen, deciding nothing
-    prior_holdout_runs: int = 0      # earlier holdout runs on strategies from the same signals (its family)
+    prior_holdout_runs: int = 0      # earlier holdout runs in any of the strategy's signal families
     # the only funds the strategy may hold (its signals' funds and their inverse funds), or None
     # for no such rule. Every simulation the gates run is guarded (engine/sim/funds.py).
     allowed_funds: frozenset[str] | None = None
@@ -62,6 +63,9 @@ class Subject:
     # had a value (engine.sim.measured.signals_from); bar 0 for a strategy whose signals all
     # have one from the start. The gates add the funds' part of the rule themselves.
     signals_from: int = 0
+    # what the strategy claims (engine/gates/claims.py): the claim every gate from the stress
+    # checks on judges, and no other
+    claim: str = RETURN
 
 
 @dataclass(frozen=True)
@@ -75,6 +79,10 @@ class Evaluation:
     # there. Kept beside the report, not in it, so a report reads the same as before for a
     # strategy measured from bar 0.
     measured_from: int = 0
+    # the claim judged, and both claims' figures side by side for each period reached
+    # ({"development": ..., "holdout": ...}, engine.gates.claims.figures). Kept beside the report too.
+    claim: str = RETURN
+    figures: dict = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         return _plain({"verdict": self.verdict, "failure": self.failure, "gates": self.gates,
@@ -192,7 +200,8 @@ def _plain(value):
 def _neighbours(declared: Params, steps) -> list[tuple[str, int | float, list[float]]]:
     """Each parameter moved by each step, down and up, one at a time, with the steps that
     lead to each distinct value. Integers are rounded; a value equal to the declared one is
-    skipped, and steps that round to the same value share one run."""
+    skipped, and steps that round to the same value share one run. If none moves an
+    integer, try its two adjacent integers with an empty list of percentage steps."""
     rows = []
     signed = sorted({-s for s in steps} | set(steps))
     for name, original in declared.items():
@@ -203,8 +212,24 @@ def _neighbours(declared: Params, steps) -> list[tuple[str, int | float, list[fl
                 value = round(value)
             if value != original:
                 found.setdefault(value, []).append(step)
+        if not found and isinstance(original, Integral):
+            found = {original - 1: [], original + 1: []}
         rows.extend((name, value, found[value]) for value in found)
     return rows
+
+
+@dataclass(frozen=True)
+class _Reading:
+    """One simulation measured by the strategy's claim, for the stress checks."""
+    holds: bool                      # return: edge positive. lower_risk: engine.gates.claims.stands
+    size: float                      # the annual edge, or the reduction in downside swings
+    numbers: dict
+
+
+# What the stress checks ask of a run, in words, and the names of the median rule's numbers.
+_ASKED = {RETURN: ("edge positive", "edge", "annual_edge"),
+          LOWER_RISK: ("downside swings smaller than the fixed mix's and no more yearly return given up than that is worth",
+                       "reduction in downside swings", "downside_reduction")}
 
 
 @dataclass
@@ -223,6 +248,12 @@ class _Run:
     edge: Edge | None = None
     funds: FundRecord | None = None
     start: int = 0                   # the first measured bar of the development inputs
+    comparison: Comparison | None = None     # the base run beside its fair benchmark
+    figures: dict = field(default_factory=dict)
+
+    @property
+    def lower_risk(self) -> bool:
+        return self.subject.claim == LOWER_RISK
 
     def source(self, params: Params | None = None, market: MarketData | None = None) -> DecisionSource:
         chosen = dict(self.subject.declared if params is None else params)
@@ -238,17 +269,35 @@ class _Run:
     def edge_of(self, run: Simulation, inputs: Inputs | None = None) -> Edge:
         """The edge over the fixed mix at this run's own average weights, on the same inputs and
         costs and from the run's own first bar."""
-        inputs = self.development if inputs is None else inputs
-        mix = fair_benchmark(inputs, average_weights(run), starting_cash=self.starting_cash, start=run.start,
-                             every=self.settings["edge"]["fixed_mix_every_bars"])
-        return edge_of(run, mix, self.block, self.settings["bars_per_year"])
+        return edge_of(run, self.mix_of(run, inputs), self.block, self.settings["bars_per_year"])
 
-    def try_edge(self, params=None, inputs=None, **options) -> tuple[Edge | None, dict]:
+    def mix_of(self, run: Simulation, inputs: Inputs | None = None) -> Simulation:
+        """The fixed mix at this run's own average weights, on its inputs and from its first bar."""
+        return fair_benchmark(self.development if inputs is None else inputs, average_weights(run),
+                              starting_cash=self.starting_cash, start=run.start,
+                              every=self.settings["edge"]["fixed_mix_every_bars"])
+
+    def reading_of(self, run: Simulation, inputs: Inputs | None = None) -> _Reading:
+        """This run measured by the strategy's claim, for the stress checks."""
+        if self.lower_risk:
+            return self.risk_reading(compare(run, self.mix_of(run, inputs), self.block, self.settings))
+        return self.edge_reading(self.edge_of(run, inputs))
+
+    def edge_reading(self, edge: Edge) -> _Reading:
+        return _Reading(edge.mean > 0, edge.annual_mean, edge.numbers())
+
+    def risk_reading(self, found: Comparison) -> _Reading:
+        change = found.numbers["downside_change"]
+        return _Reading(stands(found, self.settings), -math.inf if change is None else -change,
+                        {k: found.numbers[k] for k in ("downside_change", "downside_t", "return_difference",
+                                                       "return_may_be_given_up", "worst_fall", "mix_worst_fall")})
+
+    def try_reading(self, params=None, inputs=None, **options) -> tuple[_Reading | None, dict]:
         try:
-            edge = self.edge_of(self.run(params, inputs, **options), inputs)
+            reading = self.reading_of(self.run(params, inputs, **options), inputs)
         except Exception as exc:  # a strategy error or breach under stress fails the check
             return None, _error(exc)
-        return edge, edge.numbers()
+        return reading, reading.numbers
 
 
 # Breaches of what the account permits. A neighbour that stops on one of these is a value the
@@ -257,9 +306,9 @@ class _Run:
 ACCOUNT_RULES = ("tradeable", "long_only", "no_margin", "max_orders_per_week")
 
 
-def _nearby_edge(r: _Run, params: Params) -> tuple[Edge | None, dict, bool]:
-    """(edge, numbers, permitted) for one neighbour. Only the strategy's own run can be not
-    permitted; a failure of the benchmark or of the edge counts like any other failure."""
+def _nearby(r: _Run, params: Params) -> tuple[_Reading | None, dict, bool]:
+    """(reading, numbers, permitted) for one neighbour. Only the strategy's own run can be not
+    permitted; a failure of the benchmark or of the reading counts like any other failure."""
     try:
         run = r.run(params)
     except RuleBreach as exc:
@@ -267,10 +316,10 @@ def _nearby_edge(r: _Run, params: Params) -> tuple[Edge | None, dict, bool]:
     except Exception as exc:
         return None, _error(exc), True
     try:
-        edge = r.edge_of(run)
+        reading = r.reading_of(run)
     except Exception as exc:
         return None, _error(exc), True
-    return edge, edge.numbers(), True
+    return reading, reading.numbers, True
 
 
 def _funds_from(r: _Run, inputs: Inputs) -> int:
@@ -343,11 +392,14 @@ def _audit(r: _Run) -> dict:
     r.base = first
     dev = development_edge(first, r.development, starting_cash=r.starting_cash, settings=s)
     r.weights, holding, r.block, r.edge = dev.weights, dev.holding_period, dev.block, dev.edge
+    r.comparison = compare(first, dev.mix, r.block, s)
+    r.figures["development"] = figures(r.comparison, r.block)
+    more = {"lower_risk": r.comparison.numbers} if r.lower_risk else {}
     fill_bars = len({f.bar for f in first.fills})
     return _gate("audit", checks, final_equity=rerun["final_equity"], total_return=rerun["total_return"],
                  orders=rerun["orders"], bars=len(first.equity), bars_with_fills=fill_bars,
                  average_weights=r.weights, holding_period_bars=holding, block_bars=r.block,
-                 edge=r.edge.numbers())
+                 edge=r.edge.numbers(), **more)
 
 
 def _slow_strategy_checks(r: _Run) -> list[dict]:
@@ -358,67 +410,76 @@ def _slow_strategy_checks(r: _Run) -> list[dict]:
 
 def _stress(r: _Run) -> dict:
     st = r.settings["stress"]
-    base = r.edge
+    base = r.risk_reading(r.comparison) if r.lower_risk else r.edge_reading(r.edge)
+    asked, sized, key = _ASKED[r.subject.claim]
     checks = []
 
     rows = []
     for multiple in st["cost_multiples"]:
         if multiple == 1:
-            edge, numbers = base, base.numbers()
+            found, numbers = base, base.numbers
         else:
-            edge, numbers = r.try_edge(inputs=scale_costs(r.development, multiple))
+            found, numbers = r.try_reading(inputs=scale_costs(r.development, multiple))
         rows.append({"multiple": multiple, **numbers})
         if multiple == st["cost_pass_multiple"]:
-            at_pass = edge
-    checks.append(_check("costs", at_pass is not None and at_pass.mean > 0,
-                         f"edge positive at {st['cost_pass_multiple']:g} times spread and slippage", runs=rows))
+            at_pass = found
+    checks.append(_check("costs", at_pass is not None and at_pass.holds,
+                         f"{asked} at {st['cost_pass_multiple']:g} times spread and slippage", runs=rows))
 
-    edge, numbers = r.try_edge(fill_delay=st["fill_delay_bars"])
-    checks.append(_check("late_fills", edge is not None and edge.mean > 0,
-                         f"edge positive with every order filled {st['fill_delay_bars']} bar(s) late", **numbers))
+    found, numbers = r.try_reading(fill_delay=st["fill_delay_bars"])
+    checks.append(_check("late_fills", found is not None and found.holds,
+                         f"{asked} with every order filled {st['fill_delay_bars']} bar(s) late", **numbers))
 
-    rows, positive = [], 0
+    rows, held = [], 0
     seeds = st["missed_order_seeds"]
     for i in range(seeds):
         seed = [st["seed"], i]
-        edge, numbers = r.try_edge(missed_orders=st["missed_order_probability"], missed_seed=seed)
-        positive += edge is not None and edge.mean > 0
+        found, numbers = r.try_reading(missed_orders=st["missed_order_probability"], missed_seed=seed)
+        held += found is not None and found.holds
         rows.append(numbers)
-    share = positive / seeds
+    share = held / seeds
+    if r.lower_risk:
+        shown = {"share": share, "runs_missed": rows}
+    else:
+        shown = {"positive_share": share, "annual_edges": [n.get("annual_edge") for n in rows],
+                 "errors": [n for n in rows if "annual_edge" not in n]}
     checks.append(_check("missed_orders", share >= st["missed_order_pass_share"],
-                         f"edge positive in at least {st['missed_order_pass_share']:.0%} of {seeds} seeds with "
-                         f"each order missed with probability {st['missed_order_probability']:g}",
-                         positive_share=share, annual_edges=[n.get("annual_edge") for n in rows],
-                         errors=[n for n in rows if "annual_edge" not in n]))
+                         f"{asked} in at least {st['missed_order_pass_share']:.0%} of {seeds} seeds with "
+                         f"each order missed with probability {st['missed_order_probability']:g}", **shown))
 
-    resampled = resampled_outcomes(daily_returns(r.base), base, samples=st["resampling_samples"], seed=st["seed"])
+    resampled = resampled_outcomes(daily_returns(r.base), r.edge, samples=st["resampling_samples"], seed=st["seed"])
     checks.append(_check("resampling", None, "reported only", **resampled))
 
-    rows = []
+    rows, readings = [], []
     for name, value, steps in _neighbours(r.subject.declared, st["nearby_steps"]):
-        edge, numbers, permitted = _nearby_edge(r, {**r.subject.declared, name: value})
+        found, numbers, permitted = _nearby(r, {**r.subject.declared, name: value})
+        readings.append(found)
         # A value reached by a step that requires a positive edge requires it, whatever else reaches it.
         rows.append({"parameter": name, "value": value, "steps": steps,
+                     **({"whole_number_step": True} if not steps else {}),
                      "positive_required": any(abs(step) in st["nearby_positive_steps"] for step in steps),
                      "permitted": permitted, **numbers})
     # A value the account does not allow is not a neighbour: it is left out of both rules. A
     # parameter whose every neighbour is left out fails, so that a strategy cannot escape the check
     # by breaching the account rules wherever its parameters move.
     kept = [row for row in rows if row["permitted"]]
-    annual = [row["annual_edge"] if row.get("annual_edge") is not None else -math.inf for row in kept]
-    required = [a for a, row in zip(annual, kept) if row["positive_required"]]
-    median = float(np.median(annual)) if annual else None
-    unchecked = sorted({row["parameter"] for row in rows} - {row["parameter"] for row in kept})
-    ok = not rows or (not unchecked and all(a > 0 for a in required)
-                      and median >= st["nearby_median_share"] * base.annual_mean)
-    checks.append(_check("nearby_parameters", ok, "edge positive at every permitted neighbour "
+    sizes = [-math.inf if found is None else found.size for row, found in zip(rows, readings) if row["permitted"]]
+    required = [found is not None and found.holds for row, found in zip(rows, readings)
+                if row["permitted"] and row["positive_required"]]
+    median = float(np.median(sizes)) if sizes else None
+    tried = {row["parameter"] for row in rows}
+    unchecked = sorted(set(r.subject.declared) - tried)
+    refused = sorted(tried - {row["parameter"] for row in kept})
+    ok = not rows or (not refused and all(required) and median >= st["nearby_median_share"] * base.size)
+    checks.append(_check("nearby_parameters", ok, f"{asked} at every permitted neighbour "
                          f"{'/'.join(f'±{s:.0%}' for s in st['nearby_positive_steps'])}, median permitted neighbour "
-                         f"edge at least {st['nearby_median_share']:g} of the base edge, and every parameter with "
+                         f"{sized} at least {st['nearby_median_share']:g} of the base {sized}, and every parameter with "
                          "neighbours has at least one the account permits", neighbours=rows,
                          tried=len(rows), not_permitted=len(rows) - len(kept),
-                         parameters_without_permitted_neighbour=unchecked,
-                         median_annual_edge=median if median is None or math.isfinite(median) else None,
-                         base_annual_edge=base.annual_mean))
+                         parameters_without_permitted_neighbour=refused,
+                         **({"parameters_not_checked": unchecked} if unchecked else {}),
+                         **{f"median_{key}": median if median is None or math.isfinite(median) else None,
+                            f"base_{key}": base.size}))
 
     try:
         report = benchmark_report(r.development, r.source(), benchmark_fund=r.benchmark_fund,
@@ -426,8 +487,9 @@ def _stress(r: _Run) -> dict:
         report = {name: {k: v for k, v in result.items() if k != "by_year"} for name, result in report.items()}
     except Exception as exc:
         report = _error(exc)
-    checks.append(_check("benchmarks", base.mean > 0, "edge over the fair benchmark positive at one times costs",
-                         fair_benchmark_weights=r.weights, base_annual_edge=base.annual_mean, report=report))
+    rule = f"{asked} at one times costs" if r.lower_risk else "edge over the fair benchmark positive at one times costs"
+    checks.append(_check("benchmarks", base.holds, rule, fair_benchmark_weights=r.weights,
+                         **{f"base_{key}": base.size}, report=report))
 
     checks.extend(_slow_strategy_checks(r))
     return _gate("stress", checks)
@@ -437,7 +499,16 @@ def _numbers(result: dict) -> dict:
     return {k: v for k, v in result.items() if k != "passed"}
 
 
+def _rule_checks(found: dict[str, dict]) -> list[dict]:
+    """The lower-risk claim's rules (engine.gates.claims.rules) as checks of a gate."""
+    return [_check(name, part["passed"], part["rule"], **{k: v for k, v in part.items() if k not in ("passed", "rule")})
+            for name, part in found.items()]
+
+
 def _screen(r: _Run) -> dict:
+    if r.lower_risk:
+        return _gate("screen", _rule_checks(rules(r.comparison, r.settings["lower_risk"]["min_t"], r.settings)),
+                     trials=int(r.subject.trials))
     # the numbers come from engine.gates.outlook, which the developer's backtest uses too
     found = screen(r.edge, r.settings)
     rule = f"development edge t-statistic at least {found['level']:g}"
@@ -461,6 +532,17 @@ def _holdout_bar(r: _Run) -> tuple[float, int]:
 
 def _evidence(r: _Run, holdout_bars: int) -> dict:
     ev = r.settings["evidence"]
+    if r.lower_risk:
+        bar, k = _holdout_bar(r)
+        shows = lower_risk_evidence(r.comparison, holdout_bars, bar, r.settings)
+        changes = position_changes(r.base, holdout_bars, r.settings)
+        return _gate("evidence", [
+            _check("claim_shows", shows["passed"],
+                   f"share of resampled holdouts, with {r.settings['lower_risk']['reduction_share']:g} of the reduction in "
+                   f"downside swings, that pass every rule of the claim at a bar of z(1 - {ev['alpha_holdout']:g} / {k}) "
+                   f"is at least {ev['threshold']:g}", holdout_runs_including_this=k, **_numbers(shows)),
+            _check("position_changes", changes["passed"], "expected bars with a fill in the holdout at least "
+                   f"{ev['min_position_changes']}", **_numbers(changes))])
     found = evidence(r.edge, r.base, holdout_bars, r.subject.prior_holdout_runs, r.settings)
     shows, changes = found["edge_shows"], found["position_changes"]
     return _gate("evidence", [
@@ -489,12 +571,37 @@ def _holdout(r: _Run, full: Inputs) -> dict:
     edge = edge_of(run, mix, r.block, r.settings["bars_per_year"])
     t = edge.t
     summary = stats(run)
+    if r.lower_risk:
+        return _lower_risk_holdout(r, full, run, bar, k, summary)
+    r.figures["holdout"] = figures(compare(run, mix, r.block, r.settings), r.block)
     return _gate("holdout", [_check("edge_t", t is not None and t >= bar,
                                     f"holdout edge t-statistic at least z(1 - "
                                     f"{r.settings['evidence']['alpha_holdout']:g} / {k})",
                                     bar=bar, fair_benchmark_weights=r.weights, **edge.numbers())],
                  first_bar=start, bars=len(run.equity), orders=summary["orders"],
                  total_return=summary["total_return"], max_drawdown=summary["max_drawdown"])
+
+
+def _lower_risk_holdout(r: _Run, full: Inputs, run: Simulation, bar: float, k: int, summary: dict) -> dict:
+    """The strategy test of the lower-risk claim: the same rules on the test's bars, and the yearly return
+    once more at a multiple of the costs. The mix holds the run's own average weights in the test, not
+    the development ones: against those, a strategy that merely held less in the test would seem calmer
+    (docs/evaluation.md)."""
+    comparison = compare(run, r.mix_of(run, full), r.block, r.settings)
+    r.figures["holdout"] = figures(comparison, r.block)
+    checks = _rule_checks(rules(comparison, bar, r.settings))
+    multiple = r.settings["stress"]["cost_pass_multiple"]
+    dear = scale_costs(full, multiple)
+    try:
+        again = r.run(inputs=dear, start=run.start, max_orders_per_week=r.limit)
+        found = rules(compare(again, r.mix_of(again, dear), r.block, r.settings), bar, r.settings)["yearly_return"]
+        words, passed, numbers = found["rule"], found["passed"], {n: v for n, v in found.items() if n not in ("passed", "rule")}
+    except Exception as exc:
+        words, passed, numbers = "the run completes", False, _error(exc)
+    checks.append(_check("costs", passed, f"{words}, at {multiple:g} times spread and slippage", **numbers))
+    return _gate("holdout", checks, first_bar=run.start, bars=len(run.equity), orders=summary["orders"],
+                 total_return=summary["total_return"], max_drawdown=summary["max_drawdown"],
+                 holdout_runs_including_this=k, fair_benchmark_weights=average_weights(run))
 
 
 def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable[[], Inputs] | None,
@@ -518,8 +625,15 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
     Every simulation of gates 1 to 5 starts from cash on the strategy's first measured bar
     (engine/sim/measured.py), worked out here once from `subject.signals_from` and the funds
     the strategy may hold, and returned as `Evaluation.measured_from`.
+
+    The gates from the stress checks on judge `subject.claim` and no other. For `return` they are,
+    and the report is, what they were before there was a second claim.
     """
     s = resolve_settings(settings)
+    if subject.claim not in CLAIMS:
+        raise ValueError(f"the claim must be one of {', '.join(CLAIMS)}, not {subject.claim!r}")
+    # the thresholds in force are those that decide something for this claim
+    shown = s if subject.claim == LOWER_RISK else {k: v for k, v in s.items() if k != "lower_risk"}
     if type(holdout_bars) is not int or holdout_bars < 2:
         raise ValueError("holdout_bars must be a whole number of at least 2")
     fund = development.tradeable[0] if benchmark_fund is None else benchmark_fund
@@ -532,7 +646,7 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
     gates = []
 
     def finish(verdict, failure=None, released=False):
-        return Evaluation(verdict, failure, _plain(gates), s, released, r.start)
+        return Evaluation(verdict, failure, _plain(gates), shown, released, r.start, subject.claim, _plain(r.figures))
 
     def failed(gate):
         return {"gate": gate["name"], "checks": [c["name"] for c in gate["checks"] if c["passed"] is False]}
@@ -549,8 +663,8 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
 
     tests = family_tests(subject.prior_holdout_runs, s)
     if tests["left"] < 1:
-        gate = _gate("holdout", [_check(NO_TESTS_LEFT, False, f"the strategy's family (strategies sharing a signal "
-                                        f"with it) has used fewer than {tests['limit']} holdout runs", **tests)],
+        gate = _gate("holdout", [_check(NO_TESTS_LEFT, False, f"the strategy's signal families have used fewer "
+                                        f"than {tests['limit']} holdout runs", **tests)],
                      note="the family has no tests left, so the holdout was not run")
         gates.append(gate)
         return finish(INSUFFICIENT, failed(gate))

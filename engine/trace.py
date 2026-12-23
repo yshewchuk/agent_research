@@ -7,6 +7,7 @@ import re
 
 from .config import Instance
 from .evaluation import combined_trials
+from .gates.claims import claim_of
 from .ledger import Ledger, LedgerError, _check_id, _run_of_trial, read_ledger
 from .owner import MISSING, Page, display, quote_lines
 from .tools.strategies import code_checksum
@@ -178,6 +179,7 @@ class Trace(Page):
             self.complete = False
             return 0
         self.show_run(spec.get("run"))
+        self.field("Claim", claim_of(spec))
         self.field("Parameters", spec.get("params"))
         self.field("Signals", spec.get("signals"))
         sha = spec.get("code_sha256")
@@ -192,7 +194,8 @@ class Trace(Page):
         self.check(f"Strategy checksum {display(checksum)}", matches)
         if ev:
             self.check("Evaluation names this frozen strategy", ev.get("checksum") == checksum
-                       and all(ev[k] == spec.get(k) for k in ("params", "signals", "store", "seen_through") if k in ev))
+                       and all(ev[k] == spec.get(k) for k in ("params", "signals", "store", "seen_through") if k in ev)
+                       and claim_of(ev) == claim_of(spec))
         return self.trials(spec)
 
     def signal(self, sid):
@@ -246,11 +249,12 @@ class Trace(Page):
         commit = self.ledger.first_commit_id(path)
         before = commit and evaluation_commit and self.ledger.precedes(commit, evaluation_commit)
         self.check(f"Release commit {display(commit)} precedes evaluation commit {display(evaluation_commit)}", before)
-        # Count shared signals once per earlier release, even if several signals overlap.
+        # Older releases counted exact ids. New ones record the family at release time.
+        family = set(release.get("family_signals", release["signals"]))
         prior = []
         if commit:
             for other in self.ledger.holdout_releases():
-                if other["checksum"] == checksum or not set(release["signals"]).intersection(other.get("signals", [])):
+                if other["checksum"] == checksum or not family.intersection(other.get("signals", [])):
                     continue
                 earlier = self.ledger.first_commit_id(f"holdouts/{other['checksum']}.json")
                 if earlier and self.ledger.precedes(earlier, commit):

@@ -34,6 +34,9 @@ def test_a_missing_folder_is_refused_and_a_plain_folder_becomes_a_repository(tmp
 
 
 def test_concurrent_releases_must_use_a_current_shared_signal_count(ledger):
+    for _ in range(3):
+        ledger.write_signal({}, "# signal")
+    before = ledger.commit_count()
     ready = Barrier(2)
 
     def release(i):
@@ -49,13 +52,55 @@ def test_concurrent_releases_must_use_a_current_shared_signal_count(ledger):
     with ThreadPoolExecutor(2) as pool:
         refused, = [r for r in pool.map(release, (1, 2)) if r]
     first, = ledger.holdout_releases()
-    assert ledger.commit_count() == 1 and first["prior_holdout_runs"] == 0
+    assert ledger.commit_count() == before + 1 and first["prior_holdout_runs"] == 0
     assert ledger.holdout_release(refused["checksum"]) is None
     other = dict(checksum="3" * 64, strategy_id="str-0003", signals=["sig-0003"], prior_holdout_runs=0)
     ledger.record_holdout_release(other)
     # One release counts once even when two signals overlap. An unrelated release adds nothing.
     refused["prior_holdout_runs"] = ledger.prior_holdout_runs(refused)
     assert ledger.record_holdout_release(refused)["prior_holdout_runs"] == 1
+
+
+def test_families_follow_links_both_ways_and_count_each_release_once(ledger):
+    def signal(**fields):
+        return ledger.write_signal(fields, "# signal")["signal_id"]
+
+    a = signal(duplicate_threshold=0.99)
+    b = signal(duplicate_of=a)
+    c = signal(most_similar={"signal_id": b, "rank_correlation": -0.81}, duplicate_threshold=0.8)
+    d = signal(most_similar={"signal_id": a, "rank_correlation": 0.95}, duplicate_threshold=0.95)
+    e = signal()
+
+    def spec(number, *signals):
+        return dict(checksum=str(number) * 64, signals=list(signals))
+
+    ledger.record_holdout_release(spec(1, a, b))
+    with pytest.raises(HoldoutCountChanged):
+        ledger.record_holdout_release(spec(2, c))
+    ledger.record_holdout_release(dict(spec(2, c), prior_holdout_runs=1))
+    ledger.record_holdout_release(spec(3, d, e))
+    assert ledger.prior_holdout_runs(spec(4, a)) == ledger.prior_holdout_runs(spec(4, c)) == 2
+    assert ledger.prior_holdout_runs(spec(4, d)) == 1
+    assert ledger.prior_holdout_runs(spec(4, b, d)) == 3
+    assert ledger.prior_holdout_runs(spec(1, a, b)) == 1
+    assert ledger.prior_holdout_runs(spec(4)) == 0
+
+
+def test_missing_family_cards_cannot_hide_an_earlier_test(ledger):
+    with pytest.raises(LedgerError, match="sig-0001"):
+        ledger.prior_holdout_runs({"signals": ["sig-0001"], "checksum": "a"})
+    ledger.write_signal({}, "# first")
+    ledger.record_holdout_release({"signals": ["sig-0001"], "checksum": "a" * 64})
+    ledger.write_signal({}, "# second")
+    (ledger.path / "signals/sig-0001/card.json").unlink()
+    with pytest.raises(LedgerError, match="sig-0001"):
+        ledger.prior_holdout_runs({"signals": ["sig-0002"], "checksum": "b"})
+
+
+def test_a_dangling_duplicate_link_names_the_missing_signal(ledger):
+    ledger.write_signal({"duplicate_of": "sig-0042"}, "# signal")
+    with pytest.raises(LedgerError, match="sig-0042"):
+        ledger.prior_holdout_runs({"signals": ["sig-0001"], "checksum": "a"})
 
 
 def test_latest_verdict_after_four_digit_evaluation_ids(ledger):

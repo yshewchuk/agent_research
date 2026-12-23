@@ -4,8 +4,10 @@ from __future__ import annotations
 import re
 
 from .. import confirmation
+from ..gates.claims import claim_of
 from ..ledger import TooManyRequests, now_utc
 from ..payoff import displayed
+from ..outcomes import definition_note
 from ..runs import RunContext
 from .common import Inputs, Rejected, Reply, no_later
 
@@ -128,7 +130,9 @@ def _compact(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
     elif kind == "nothing_found":
         item.update(title=rec.get("summary"), status="nothing_found")
     elif kind == "strategy":
-        item.update(title=rec.get("title"), signals=rec.get("signals") if seen else None, status=rec.get("status"),
+        item.update(title=rec.get("title"), claim=claim_of(rec) if seen else None,
+                    signals=rec.get("signals") if seen else None,
+                    status=rec.get("status"),
                     headline=_strategy_headline(rec) if seen else None)
         if seen:
             item["evaluations"] = _verdicts(ctx, ident)
@@ -152,6 +156,9 @@ def _full(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
         item.update(predicts=rec.get("predicts"), reason=rec.get("reason"), sources=rec.get("sources"),
                     notes=rec.get("notes"), trials_behind=behind["trials"], measurements=displayed(rec.get("measurements")),
                     free_form=rec.get("free_form"))
+        note = definition_note(rec, ctx.interval, ctx.placement_bars)
+        if note:
+            item["measured_under"] = note
         if rec.get("series"):
             item["series"] = rec["series"]        # what it read besides bars (engine/series.py)
         if "unseen" in rec:

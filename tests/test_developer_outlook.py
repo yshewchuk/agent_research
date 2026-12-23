@@ -15,6 +15,7 @@ import yaml
 import engine.evaluation as wiring
 import engine.workingcopy
 from engine import tools
+from engine.cli import main
 from engine.config import Instance
 from engine.evaluation import evaluate_strategy
 from engine.gates.market import Planted, synthetic_market
@@ -61,6 +62,19 @@ IDLE = '''PARAMS = {"weight": 0.5}
 
 def decide(data, state, params):
     return None
+'''
+CALMER = '''PARAMS = {"high": 0.8, "low": 0.3}
+SIGNALS = ["sig-0001"]
+
+
+def decide(data, state, params):
+    s = state.signal("sig-0001")
+    if not math.isfinite(s.iloc[-1]):
+        return None
+    good, was_good = s.iloc[-1] > 0, s.shift(1).iloc[-1] > 0
+    if state.shares["SC"] > 0 and good == was_good:
+        return None
+    return {"SC": params["high"] if good else params["low"]}
 '''
 
 
@@ -194,7 +208,9 @@ def test_the_outlook_equals_what_the_evaluator_reports_for_the_strategy_submitte
     outlook = doc["result"]["outlook"]
     assert record["verdict"] == "holdout_not_released"
     assert_outlook_matches(outlook, record)
-    assert set(outlook) == {"note", "edge", "screen", "evidence", "family_tests", "expected_result"}
+    assert set(outlook) == {"note", "claim", "figures", "edge", "screen", "evidence", "family_tests", "expected_result"}
+    assert outlook["claim"] == record["claim"] == "return"                                # nothing was stated
+    assert {k: v for k, v in outlook["figures"].items() if k != "note"} == record["figures"]["development"]
     assert outlook["evidence"]["holdout_bars"] == BARS - DEV and outlook["evidence"]["holdout_bars_needed"] is None
     text = outlook["expected_result"]["text"]
     assert text.startswith("Would go to the holdout: the edge's t-statistic of ")
@@ -216,6 +232,48 @@ def test_the_outlook_equals_what_the_evaluator_reports_for_the_strategy_submitte
     text = outlook["expected_result"]["text"]
     assert text.startswith("Parked as insufficient evidence: half the edge reaches the holdout bar")
     assert f"a holdout of about {needed} bars would be enough" in text and "position changes are expected" in text
+
+
+def test_the_outlook_of_the_lower_risk_claim_equals_what_the_evaluator_reports(inst, capsys):
+    rid = new_run(inst)
+    doc = backtest(inst, rid, CALMER, claim="lower_risk")
+    other = backtest(inst, rid, CALMER)["result"]["outlook"]
+    done = tools.submit_strategy(inst, rid, dict(FORM, code=CALMER, title="calmer", claim="lower_risk"))
+    assert done["status"] == "ok", done
+    end_run(inst, rid)
+    record = evaluate_strategy(inst, done["result"]["strategy_id"], release=False)
+    outlook, g = doc["result"]["outlook"], gates(record)
+    assert outlook["claim"] == record["claim"] == g["audit"]["numbers"].get("claim", "lower_risk") == "lower_risk"
+    # what it earns and what it loses, side by side, whichever claim is made
+    shown = {k: v for k, v in outlook["figures"].items() if k != "note"}
+    assert shown == {k: v for k, v in other["figures"].items() if k != "note"} == record["figures"]["development"]
+    assert other["claim"] == "return" and "rules" not in other["screen"] and other["edge"] == outlook["edge"]
+
+    screen = {c["name"]: c for c in g["screen"]["checks"]}
+    assert set(outlook["screen"]["rules"]) == set(screen) and len(screen) == 5
+    for name, check in screen.items():
+        shown = outlook["screen"]["rules"][name]
+        assert shown["passed"] == check["passed"] and shown["rule"] == check["rule"]
+        assert {k: v for k, v in shown.items() if k not in ("passed", "rule")} == check["numbers"]
+    assert outlook["screen"]["passes"] is True and outlook["screen"]["t"] == screen["downside_t"]["numbers"]["downside_t"]
+    shows, changes = g["evidence"]["checks"]
+    ev = outlook["evidence"]
+    assert shows["name"] == "claim_shows" and ev["claim_shows"] == shows["passed"]
+    assert (ev["share"], ev["holdout_bar"], ev["block_bars"]) == tuple(
+        shows["numbers"][k] for k in ("share", "bar", "block_bars"))
+    assert ev["expected_position_changes"] == changes["numbers"]["expected"]
+    expected = {"holdout_not_released": "holdout", "insufficient_evidence": "insufficient_evidence"}
+    assert outlook["expected_result"]["result"] == expected[record["verdict"]]
+    # the owner's pages and the text report say which claim was judged, with the figures behind it
+    capsys.readouterr()
+    assert main(["handoff", "--instance", str(inst.path), "--run", rid]) == 0
+    page = capsys.readouterr().out
+    assert "downside swings" in page and "for little or no lost return" in page
+    assert main(["trace", "--instance", str(inst.path), "--strategy", done["result"]["strategy_id"]]) == 0
+    assert "lower_risk" in capsys.readouterr().out
+    (report,) = (inst.path / "reports" / "evaluations").glob(f"{record['evaluation_id']}-*.txt")
+    text = report.read_text()
+    assert "Claim:" in text and "worst 5% of months" in text
 
 
 def test_an_earlier_holdout_run_on_the_signal_raises_the_holdout_bar_in_the_outlook(inst):
@@ -259,19 +317,25 @@ def test_the_outlook_does_not_change_with_the_trials_counted(inst):
 
 
 def test_a_family_with_no_tests_left_is_told_so(inst):
-    # one holdout run on sig-0001 so far; with a limit of one per family, none is left
+    # A near-copy with a new id must see the test already spent on sig-0001.
+    ledger = Ledger(inst.ledger_dir)
+    card = ledger.read_signal("sig-0001")
+    duplicate = ledger.write_signal(dict(card, trial_id=None, duplicate_of="sig-0001"), SIGNAL)
+    code = good(0.7).replace("sig-0001", duplicate["signal_id"])
     f = inst.config_dir / "evaluation.yaml"
     kept = f.read_text()
     _evaluation_settings(inst, holdout={"max_tests_per_family": 1})
     try:
         rid = new_run(inst)
-        doc = backtest(inst, rid, good(0.7))
-        done = tools.submit_strategy(inst, rid, dict(FORM, code=good(0.7), title="no tests left"))
+        doc = backtest(inst, rid, code)
+        done = tools.submit_strategy(inst, rid, dict(FORM, code=code, title="no tests left"))
         end_run(inst, rid)
         record = evaluate_strategy(inst, done["result"]["strategy_id"])
     finally:
         f.write_text(kept)
     outlook = doc["result"]["outlook"]
+    assert outlook["evidence"]["holdout_runs_including_this"] == 2
+    assert gates(record)["evidence"]["checks"][0]["numbers"]["bar"] == outlook["evidence"]["holdout_bar"]
     assert outlook["family_tests"] == {"used": 1, "limit": 1, "left": 0,
                                        "holdout_bar_next_test": outlook["evidence"]["holdout_bar"]}
     assert outlook["expected_result"]["result"] == "no_tests_left"

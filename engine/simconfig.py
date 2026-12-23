@@ -47,17 +47,8 @@ def _number(value) -> bool:
         return False
 
 
-def simulator_settings(inst: Instance) -> dict:
-    """The checked settings, with fund names as in the configuration. Raises ConfigError naming
-    every problem, including each key an older instance lacks."""
-    files = {name: inst.load_config(name) for name in ("costs", "constraints", "universe")}
-    missing = [f"config/{name}.yaml: add {key}: {what}" for (name, key), what in NEW_KEYS.items()
-               if files[name].get(key) is None]
-    if missing:
-        raise ConfigError("this instance was made before strategies could be simulated, or its configuration is "
-                          "incomplete; " + "; ".join(missing) + " (see the repository's templates/config)")
-    costs, constraints = files["costs"], files["constraints"]
-    tradeable = inst.universe["tradeable"]
+def _checked_costs(costs: dict, funds: list[str]) -> tuple[dict, list[str]]:
+    """The trading costs of config/costs.yaml with every key filled in, and what is wrong with them."""
     problems = []
     for key in COST_KEYS:
         if key in costs and costs[key] is not None and not (_number(costs[key]) and costs[key] >= 0):
@@ -80,9 +71,39 @@ def simulator_settings(inst: Instance) -> dict:
         by_fund = {}
     if not problems:
         try:
-            load_costs(costs, list(tradeable))
+            load_costs(costs, funds)
         except (ValueError, OverflowError) as e:
             problems.append(f"config/costs.yaml: {e}")
+    if problems:
+        return {}, problems
+    return {**{k: float(costs.get(k, 0) or 0) for k in COST_KEYS},
+            "spread_bps_by_fund": {k: float(v) for k, v in by_fund.items()},
+            "open_spread_bars": int(open_bars), "open_spread_multiplier": float(open_mult)}, []
+
+
+def trading_costs(inst: Instance) -> dict | None:
+    """The costs a finder's run shows beside the size of a move, or None for an instance without
+    config/costs.yaml. Raises ConfigError naming what is wrong with the file."""
+    if not (inst.config_dir / "costs.yaml").is_file():
+        return None
+    checked, problems = _checked_costs(inst.load_config("costs"), list(inst.all_tickers))
+    if problems:
+        raise ConfigError("; ".join(problems))
+    return checked
+
+
+def simulator_settings(inst: Instance) -> dict:
+    """The checked settings, with fund names as in the configuration. Raises ConfigError naming
+    every problem, including each key an older instance lacks."""
+    files = {name: inst.load_config(name) for name in ("costs", "constraints", "universe")}
+    missing = [f"config/{name}.yaml: add {key}: {what}" for (name, key), what in NEW_KEYS.items()
+               if files[name].get(key) is None]
+    if missing:
+        raise ConfigError("this instance was made before strategies could be simulated, or its configuration is "
+                          "incomplete; " + "; ".join(missing) + " (see the repository's templates/config)")
+    costs, constraints = files["costs"], files["constraints"]
+    tradeable = inst.universe["tradeable"]
+    checked, problems = _checked_costs(costs, list(tradeable))
     source = costs.get("cash_rate_source")
     if source is not None and not isinstance(source, str):
         problems.append("config/costs.yaml: cash_rate_source must be a fund name")
@@ -116,10 +137,7 @@ def simulator_settings(inst: Instance) -> dict:
     if problems:
         raise ConfigError("; ".join(problems))
     return {
-        "costs": {**{k: float(costs.get(k, 0) or 0) for k in COST_KEYS},
-                  "spread_bps_by_fund": {k: float(v) for k, v in by_fund.items()},
-                  "open_spread_bars": int(open_bars),
-                  "open_spread_multiplier": float(open_mult)},
+        "costs": checked,
         "cash_rate_source": source,
         "cash_rate_flat_annual": float(flat),
         "constraints": {"max_orders_per_week": limit, "long_only": True, "allow_shorting": False,

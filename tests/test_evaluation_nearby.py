@@ -97,3 +97,26 @@ def test_a_parameter_whose_every_neighbour_breaches_fails_the_check():
     assert len(weights) == 4 and not any(r["permitted"] for r in weights)
     assert check["numbers"]["parameters_without_permitted_neighbour"] == ["weight"]
     assert check["passed"] is False
+
+
+def test_small_integers_take_whole_steps_and_fractional_zero_is_listed():
+    original = subject(0.8)
+    params = {**original.declared, "lots": 2, "offset": 0, "count": 1, "threshold": 0.0}
+
+    def make(chosen, market):
+        # One weak whole-number neighbour is allowed, but must count in the median.
+        if chosen["lots"] == 1:
+            chosen = dict(chosen, weight=0.0)
+        return original.make_source(chosen, market)
+
+    evaluation = run(Subject(make, params))
+    check = nearby(evaluation)
+    numbers = check["numbers"]
+    rows = numbers["neighbours"]
+    whole = [(r["parameter"], r["value"]) for r in rows if r.get("whole_number_step")]
+    assert whole == [("lots", 1), ("lots", 3), ("offset", -1), ("offset", 1), ("count", 0), ("count", 2)]
+    assert all(not r["steps"] and not r["positive_required"] for r in rows if r.get("whole_number_step"))
+    assert numbers["parameters_not_checked"] == ["threshold"]
+    assert numbers["median_annual_edge"] == np.median([r["annual_edge"] for r in rows])
+    assert check["passed"] and "lots=1 (whole-number step)" in render(evaluation)
+    assert "parameters_not_checked=[threshold]" in render(evaluation)

@@ -113,6 +113,12 @@ PEEKS = SIGNAL.replace("    return ", "    v = ") + '''    if len(v) > 1200:
         v["F3"] = -v["F3"]
     return v
 '''
+# Only F3 sees the next bar, and only after development. At each cut the last
+# value becomes missing. The full run agrees with every development value.
+LATE_PEEK = SIGNAL.replace("    return ", "    v = ") + '''    s = v["F3"]
+    v["F3"] = s.where(np.arange(len(s)) < 1000, s.shift(-1))
+    return v
+'''
 # holds the two funds ranked first, and trades only when they change
 STRATEGY = '''PARAMS = {"funds": 2, "weight": 0.45}
 SIGNALS = ["sig-0001"]
@@ -163,14 +169,14 @@ def begin(inst, role, **more) -> str:
 @pytest.fixture(scope="module")
 def developer(inst) -> str:
     finder = begin(inst, "finder")
-    for code in (SIGNAL, PEEKS):
+    for code in (SIGNAL, PEEKS, LATE_PEEK):
         tested = tools.test_signal(inst, finder, {"code": code, "outcome": OUTCOME})
         assert tested["status"] == "ok", tested
         card = tools.register_signal(inst, finder, {"trial_id": tested["trial_id"], "title": "t", "predicts": "p",
                                                     "reason": "r"})
         assert card["status"] == "ok", card
     end_run(inst, finder)
-    assert [s["confirmation"]["status"] for s in Ledger(inst.ledger_dir).signals()] == ["confirmed"] * 2
+    assert [s["confirmation"]["status"] for s in Ledger(inst.ledger_dir).signals()] == ["confirmed"] * 3
     return begin(inst, "developer")
 
 
@@ -228,6 +234,23 @@ def test_one_fund_changing_on_the_longer_history_fails_the_evaluation(inst, deve
     done = ok(tools.submit_strategy(inst, developer, dict(FORM, code=code)))
     record = evaluate_strategy(inst, done["strategy_id"])
     assert record["verdict"] == "rejected" and record["failure_category"] == SIGNAL_CHANGED, record["failure"]
+
+
+@needs_sandbox
+@pytest.mark.heavy
+def test_one_fund_looking_ahead_only_during_the_holdout_spends_the_test(inst, developer):
+    code = STRATEGY.replace("sig-0001", "sig-0003")
+    ok(tools.run_research_backtest(inst, developer, {"code": code}))
+    done = ok(tools.submit_strategy(inst, developer, dict(FORM, code=code)))
+    record = evaluate_strategy(inst, done["strategy_id"])
+    assert record["verdict"] == "rejected" and record["failure_category"] == SIGNAL_CHANGED
+    assert record["holdout_released"] and Ledger(inst.ledger_dir).holdout_release(record["checksum"])
+    assert record["failure"] == {"gate": "holdout", "checks": ["holdout_signals_unchanged"]}
+    changed = record["report"]["gates"][-1]["checks"][0]["numbers"]["changed"]["sig-0003"]
+    days = changed["days_differing"]
+    assert len(days) == changed["bars_differing"] >= 3
+    assert FIRST + DEV <= days[0] == changed["first_day_differing"]
+    assert days[-1] == FIRST + BARS - 2
 
 
 @needs_sandbox
