@@ -39,6 +39,7 @@ import traceback
 SUBMITTED = "<submitted>"
 MAX_MESSAGE = 300
 ENTRIES = ("signal", "explore", "chart", "probe", "strategy")
+READS_LATER = ("explore", "chart")       # the entries whose code is given `study`, which reads what came later
 
 
 def _status(fd: int, report: dict) -> None:
@@ -319,6 +320,10 @@ def _run(code: str, job: dict, data) -> dict:
     entry = job["entry"]
     try:
         namespace = {"__name__": "submitted", "np": np, "pd": pd, "math": math, "ta": ta}
+        if entry in READS_LATER:
+            from . import study
+
+            namespace["study"] = study
         exec(compile(code, SUBMITTED, "exec"), namespace)
         fn = namespace.get(entry)
         if not callable(fn):

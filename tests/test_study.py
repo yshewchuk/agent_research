@@ -1,0 +1,447 @@
+"""`study`: the same figures as the engine's own, tables checked against plain calculations, luck that is
+stated honestly, and nothing of it where code may not see what comes later."""
+from __future__ import annotations
+
+import inspect
+import json
+import math
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from engine import measure, outcomes, tools
+from engine.runner import JobData, Limits, Runner, RunnerConfig
+from engine.runs import end_run, start_run
+from engine.sandbox import later, lockdown, study, ta
+from engine.staticcheck import check_code
+from engine.storage import open_storage
+from tests import study_luck as luck
+from tests.agentkit import make_instance
+from tests.synth import two_fund_market
+
+needs_sandbox = pytest.mark.skipif(not lockdown.support()["ok"], reason="runner isolation is not available here")
+
+
+def gappy(m, seed=3):
+    """Bars missing in one fund, and one bar on which nothing traded at all."""
+    rng = np.random.default_rng(seed)
+    for a in m.arrays.values():
+        a[rng.random(len(m)) < 0.05, 1] = np.nan
+    m.arrays["volume"][40:44, 0] = 0.0
+    return m
+
+
+DAILY = gappy(luck.market(np.random.default_rng(1), 300, funds=3, late=(0.4,)))
+FIVE = gappy(luck.market(np.random.default_rng(2), funds=3, sessions=62))
+MARKETS = {"1d": DAILY, "5m": FIVE}
+
+
+# ---------- the same figures as test_signal ----------
+
+def menu(interval):
+    """Every outcome the engine's own menu offers, for the first fund (against the second)."""
+    for kind in outcomes.outcome_menu(20, interval)["kinds"]:
+        name = kind["kind"]
+        if name == outcomes.GROUP_KIND:
+            continue                                   # measured day by day across funds; `study` says so
+        pair = {"symbol_b": "BBB"} if name == "forward_relative_return" else {}
+        for window in kind.get("windows", [None]):
+            for h in ((1, 2, 5, 20) if interval == "1d" else (1, 3, 77, 78)) if window in (None, "bars") else (None,):
+                yield {"kind": name, "symbol": "AAA", **pair, **({"window": window} if window else {}),
+                       **({"horizon": h} if h else {})}
+
+
+@pytest.mark.parametrize("interval", ["1d", "5m"])
+def test_every_outcome_of_the_menu_is_the_engines_own_to_the_last_bit(interval):
+    m, seen = MARKETS[interval], set()
+    for doc in menu(interval):
+        for fund in m.symbols:
+            doc = {**doc, "symbol": fund, **({"symbol_b": "BBB" if fund != "BBB" else "AAA"} if "symbol_b" in doc else {})}
+            theirs = outcomes.outcome_values(m, outcomes.parse_outcome(doc, m.symbols, 78, interval))
+            ours = study.outcome(m.view(), doc)
+            assert ours.index.equals(m.view().days)
+            theirs = np.where(np.isfinite(theirs), theirs, np.nan)          # neither uses an infinite one
+            assert np.array_equal(ours.to_numpy(), theirs, equal_nan=True), doc
+            seen.add(doc["kind"])
+    assert seen == set(outcomes.OUTCOME_KINDS) == set(later.KINDS), "engine/sandbox/later.py must follow the engine's menu"
+
+
+def test_an_outcome_object_with_a_claim_is_taken_as_test_signal_takes_it():
+    doc = {"kind": "forward_return", "symbol": "AAA", "horizon": 5}
+    for claim in outcomes.CLAIMS:
+        assert outcomes.parse_outcome({**doc, "claim": claim}, DAILY.symbols, 20).horizon == 5
+        assert study.outcome(DAILY.view(), {**doc, "claim": claim}).equals(study.outcome(DAILY.view(), doc))
+
+
+def test_an_outcome_never_reaches_past_the_bars_the_code_was_given():
+    whole = study.outcome(DAILY.view(), {"kind": "forward_return", "symbol": "AAA", "horizon": 5})
+    cut = study.outcome(DAILY.view(200), {"kind": "forward_return", "symbol": "AAA", "horizon": 5})
+    assert cut.iloc[-6:].isna().all() and cut.iloc[:-6].equals(whole.iloc[:195])
+
+
+def test_rank_correlation_is_the_engines_own():
+    rng = np.random.default_rng(4)
+    for n in (0, 1, 2, 3, 10, 500):
+        for x, y in ((rng.normal(size=n), rng.normal(size=n)), (np.round(rng.normal(size=n)), rng.integers(0, 3, n) * 1.0),
+                     (np.ones(n), rng.normal(size=n))):
+            theirs, ours = measure.spearman(x, y), later.spearman(x, y)
+            assert ours == theirs or (theirs is None and math.isnan(ours))
+
+
+VALUE = "ta.zscore(data.series('AAA') / data.series('BBB'), 20)"
+
+
+@pytest.fixture(scope="module")
+def inst(tmp_path_factory):
+    return make_instance(tmp_path_factory.mktemp("study") / "inst")
+
+
+@pytest.fixture(scope="module")
+def finder(inst):
+    rid = start_run(inst, open_storage(inst), "finder", "disguised")["id"]
+    yield rid
+    end_run(inst, rid)
+
+
+def rows_of(doc) -> dict:
+    assert doc["status"] == "ok", doc
+    t = doc["result"]["table"]
+    return {i: dict(zip(t["columns"], r)) for i, r in zip(t["index"], t["rows"])}
+
+
+@needs_sandbox
+def test_explore_and_test_signal_give_the_same_figures(inst, finder):
+    outcome = {"kind": "forward_relative_return", "symbol": "AAA", "symbol_b": "BBB", "horizon": 5}
+    tested = tools.test_signal(inst, finder, {"code": f"def signal(data):\n    return {VALUE}\n", "outcome": outcome})
+    m = tested["result"]["measurements"]
+    doc = tools.explore(inst, finder, {"code": f"def explore(data):\n    return study.screen(data, {{'x': {VALUE}}}, {outcome})\n"})
+    row = rows_of(doc)["x"]
+    assert row["rank_correlation"] == m["rank_correlation"] and row["bars"] == m["usable_bars"]
+    assert doc["trials"] == 1 and row["tried"] == 1 and row["luck"] > 0
+    table = rows_of(tools.explore(inst, finder, {"code": f"def explore(data):\n    return study.levels(data, {VALUE}, {outcome}, 5)\n"}))
+    assert [table[f"{k} of 5"]["bars"] for k in range(1, 6)] == m["quintiles"]["counts"]
+    assert [table[f"{k} of 5"]["mean"] for k in range(1, 6)] == [float(f"{v:.4g}") for v in m["quintiles"]["mean_outcome"]]
+
+
+@needs_sandbox
+def test_the_figures_agree_on_five_minute_bars_too(tmp_path):
+    """The engine's five-minute measurement and `study`, on the same bars (the tools add nothing to either)."""
+    d = FIVE.view()
+    x = d.series("AAA").pct_change(6)
+    for doc in ({"kind": "forward_return", "symbol": "AAA", "window": "to_close"},
+                {"kind": "forward_volatility", "symbol": "BBB", "window": "bars", "horizon": 12},
+                {"kind": "forward_return", "symbol": "CCC", "window": "overnight"}):
+        spec = outcomes.parse_outcome(doc, FIVE.symbols, 78, "5m")
+        after, base = outcomes.intraday_values(FIVE, spec)
+        sessions, ends = outcomes.session_spans(FIVE, spec)
+        m = measure.measure_signal(x.to_numpy(), after, base, [FIVE.session_label(i) for i in range(len(FIVE))], True,
+                                   spec.horizon or 1, samples=20, sessions=sessions, end_sessions=ends)
+        row = study.screen(d, {"x": x}, doc).iloc[0]
+        assert row["rank_correlation"] == m["rank_correlation"] and row["bars"] == m["usable_bars"]
+        assert m["rank_correlation"] is not None and row["sessions"] == m["usable_sessions"]
+
+
+# ---------- each table against a plain calculation ----------
+
+D = DAILY.view()
+A = D.series("AAA")
+X = ta.zscore(A, 10)
+RET = {"kind": "forward_return", "symbol": "AAA", "horizon": 3}
+AFTER = study.outcome(D, RET)
+
+
+def four(v):
+    return float(f"{v:.4g}")
+
+
+def test_screen_covers_every_pair_and_sorts_by_strength():
+    values = {"x": X, "closes": D.frame()}
+    t = study.screen(D, values, {**RET, "symbol": D.symbols, "horizon": [1, 3]})
+    assert len(t) == 4 * 6 and set(t["tried"]) == {24} and t["rank_correlation"].abs().is_monotonic_decreasing
+    assert set(t.index) == {"x", "closes AAA", "closes BBB", "closes CCC"} and set(t["outcome"]) == {
+        f"{s} h{h}" for s in D.symbols for h in (1, 3)}
+    own = study.screen(D, D.frame(), {**RET, "symbol": D.symbols}, same_fund=True)
+    assert len(own) == 3 and all(i == o for i, o in zip(own.index, own["outcome"]))
+    assert len(study.screen(D, values, {**RET, "symbol": D.symbols}, rows=5)) == 5
+    split = study.screen(D, {"x": X}, RET, periods=2)
+    both = X.notna() & AFTER.notna()
+    first = both & (pd.Series(range(len(X)), X.index) < len(X) / 2)
+    assert split["bars"].sum() == both.sum() and list(split["tried"]) == [2, 2]
+    assert split["rank_correlation"].iloc[0] == later.spearman(X[first].to_numpy(), AFTER[first].to_numpy())
+
+
+def test_levels_by_cut_points_and_of_two_values():
+    t = study.levels(D, X, RET, [-1, 0.5])
+    both = X.notna() & AFTER.notna()
+    for name, at in (("1 of 3", X <= -1), ("2 of 3", (X > -1) & (X <= 0.5)), ("3 of 3", X > 0.5), ("all", both)):
+        y, row = AFTER[at & both], t.loc[name]
+        assert (row["bars"], row["mean"], row["median"], row["spread"]) == (
+            len(y), four(y.mean()), four(y.median()), four(y.std(ddof=0)))
+        assert row["above_zero"] == round((y > 0).mean(), 4)
+    other = D.series("CCC").diff()
+    t = study.levels(D, {"x": X, "up": other}, RET, {"x": 2, "up": [0]})
+    both &= other.notna()
+    half = X[both].rank(method="average").le((both.sum() + 1) / 2 - 0.25).reindex(X.index, fill_value=False)
+    assert t.loc["x 1, up 2", "bars"] == (half & both & (other > 0)).sum() and t.loc["all", "bars"] == both.sum()
+    assert list(t.index) == ["x 1, up 1", "x 1, up 2", "x 2, up 1", "x 2, up 2", "all"]
+
+
+def test_levels_of_values_with_long_names_can_be_told_apart():
+    names = ["distance from the average", "volume against its usual", "place among the funds"]
+    for k, parts in ((2, 5), (3, 2)):
+        t = study.levels(D, dict(zip(names, (X, A.diff(), D.series("CCC").diff()))) if k == 3 else
+                         dict(zip(names, (X, A.diff()))), RET, parts)
+        assert t.index.is_unique and len(t) == parts ** k + 1 and max(map(len, t.index)) <= 40
+        assert t.index[-2] == ("distance from th 5, volume against i 5" if k == 2 else "distance 2, volume ag 2, place amo 2")
+    wide = study.levels(D, {"a" * 16: X, "b" * 16: A.diff()}, {**RET, "symbol": "AAA"}, {"a" * 16: 12, "b" * 16: [0]})
+    assert max(map(len, wide.index)) <= 40 and wide.index[-2] == "a" * 16 + " 12, " + "b" * 16 + " 2"
+
+
+def test_states_against_a_plain_calculation():
+    on = A > ta.sma(A, 30)
+    t = study.states(D, on, RET, value=X)
+    both = X.notna() & AFTER.notna()
+    figures = {}
+    for name, at in (("inside", on & both), ("outside", ~on & both)):
+        x, y = X[at].to_numpy(), AFTER[at].to_numpy()
+        figures[name] = y.mean(), later.spearman(x, y)
+        flags, counted = (on if name == "inside" else ~on).tolist(), at.tolist()
+        runs, run = [], []
+        for f, c in zip(flags + [False], counted + [False]):
+            run = run + [c] if f else (runs.append(run) if run else None) or []
+        spells = sum(any(r) for r in runs)
+        assert (t.loc[name, "bars"], t.loc[name, "spells"], t.loc[name, "mean"]) == (len(y), spells, four(y.mean()))
+        assert t.loc[name, "rank_correlation"] == figures[name][1]
+    assert t.loc["difference", "mean"] == four(figures["inside"][0] - figures["outside"][0])
+    assert t.loc["difference", "rank_correlation"] == figures["inside"][1] - figures["outside"][1]
+    assert t.loc["luck", "mean"] > 0 and t.loc["luck", "rank_correlation"] > 0 and set(t["tried"]) == {2}
+
+
+def test_a_missing_outcome_neither_joins_two_spells_nor_makes_an_unknown_bar_a_known_one():
+    n = len(X)
+    y = pd.Series(np.arange(n) * 1.0, index=X.index)
+    on = pd.Series(np.arange(n) % 10 != 5, index=X.index)             # one bar off in ten
+    y[~on] = np.nan
+    assert study.states(D, on, y).loc["inside", "spells"] == 31       # 0-4, 6-14, ... , 296-299
+    some = on.astype(float).where(np.arange(n) % 10 < 7)              # unknown on three bars in ten, which split nothing
+    assert study.states(D, some, y).loc["inside", "spells"] == 31
+    few = pd.Series([0.0, 1.0], index=X.index[[50, 60]])              # known on two bars: one event, one other
+    t = study.path(D, few, "AAA", 0, 1, "return")
+    assert t.loc[1, "events"] == 1 and t.loc[1, "others"] == four(A.iloc[51] / A.iloc[50] - 1)
+
+
+def test_path_against_a_plain_calculation():
+    event = X < -1.5
+    t = study.path(D, event, "AAA", 2, 4, "return")
+    starts = [i for i in range(len(X)) if event.iloc[i] and not (i and event.iloc[i - 1])]
+    prices = A.tolist()
+    for k in range(-2, 5):
+        moves = {i: prices[i + k] / prices[i] - 1 for i in range(len(prices)) if 0 <= i + k < len(prices)}
+        moves = {i: v for i, v in moves.items() if v == v}
+        here, others = [v for i, v in moves.items() if i in starts], [v for i, v in moves.items() if i not in starts]
+        assert t.loc[k, "events"] == len(here)
+        assert t.loc[k, "mean"] == pytest.approx(np.mean(here), rel=1e-3, abs=1e-12)
+        assert t.loc[k, "others"] == pytest.approx(np.mean(others), rel=1e-3, abs=1e-12)
+    assert t["luck"].notna().tolist() == [False] * 3 + [True] * 4 and set(t["tried"]) == {4}
+    levels = study.path(D, event, X, 0, 1, "level")
+    assert levels.loc[0, "mean"] == four(X[[X.index[i] for i in starts]].mean())
+
+
+def test_lags_and_nearby_are_screens_of_the_moved_and_recalculated_values():
+    t = study.lags(D, X, RET, [-1, 0, 4])
+    assert list(t.index) == ["lag -1", "lag 0", "lag 4"]
+    for k in (-1, 0, 4):
+        assert t.loc[f"lag {k}", "rank_correlation"] == study.screen(D, X.shift(k), RET)["rank_correlation"].iloc[0]
+    t = study.nearby(D, lambda a, b: ta.sma(A, a) / ta.sma(A, b), [(3, 10), (4, 10)], RET)
+    assert list(t.index) == ["(3, 10)", "(4, 10)"] and set(t["tried"]) == {2}
+    assert t["rank_correlation"].iloc[1] == study.screen(D, ta.sma(A, 4) / ta.sma(A, 10), RET)["rank_correlation"].iloc[0]
+
+
+def test_few_cases_and_few_spells_are_marked_and_not_hidden():
+    assert "few cases" in study.levels(D, X, RET, [-2.6])["note"].iloc[0]
+    long = pd.Series(np.arange(len(X)) > 150, index=X.index)
+    t = study.states(D, long, RET)
+    assert "few spells" in t.loc["inside", "note"] and t.loc["inside", "spells"] == 1
+    rare = pd.Series(np.arange(len(X)) % 100 == 50, index=X.index)
+    assert set(study.path(D, rare, "AAA", 1, 2, "return")["note"]) == {"few events"}
+    assert study.screen(D, A.rolling(150).mean(), RET)["note"].iloc[0] == "few swings"
+
+
+def test_nothing_to_compare_gives_empty_figures_and_not_an_error():
+    nothing = pd.Series(np.nan, index=X.index)
+    for t in (study.screen(D, {"x": nothing, "flat": nothing * 0 + 1}, RET), study.levels(D, nothing, RET, 3),
+              study.states(D, X > 99, RET, value=X), study.path(D, X > 99, "AAA", 1, 1, "return"),
+              study.lags(D, nothing, RET, [0, 1]), study.screen(DAILY.view(3), {"x": X.iloc[:4]}, RET)):
+        numbers = t.select_dtypes("number").to_numpy(dtype=float)
+        assert len(t) and not np.isinf(numbers).any()
+
+
+# ---------- limits, and what is said when a call is wrong ----------
+
+def test_every_table_fits_a_reply_or_says_what_to_ask_less_of():
+    many = {f"v{i}": X.shift(i) for i in range(60)}
+    everything = {**RET, "symbol": D.symbols}
+    for t in (study.screen(D, many, everything), study.screen(D, many, everything, rows=500), study.levels(D, X, everything, 9),
+              study.path(D, X < -1, "AAA", 120, 120, "return"), study.states(D, X > 0, everything, value=X, periods=2)):
+        assert t.size <= 400
+    for call in (lambda: study.levels(D, {"a": X, "b": A, "c": A}, RET, 9), lambda: study.lags(D, X, everything, range(60)),
+                 lambda: study.screen(D, many, everything, periods=2)):
+        with pytest.raises(ValueError, match="an explore reply holds 400 cells. Ask for fewer"):
+            call()
+    for call in (lambda: study.screen(D, {f"v{i}": X for i in range(200)}, everything), lambda: study.lags(D, X, everything, range(200))):
+        with pytest.raises(ValueError, match="at most 500 are made in one call"):
+            call()
+
+
+def test_a_grid_too_large_to_show_is_refused_before_it_is_worked_out(monkeypatch):
+    monkeypatch.setattr(study, "_Ask", None)                          # nothing may be compared
+    with pytest.raises(ValueError, match="the table would have 8001 rows of 8 columns"):
+        study.levels(D, {"a": X, "b": A, "c": D.series("CCC")}, RET, 20)
+
+
+def test_two_outcomes_that_would_share_a_name_are_not_merged():
+    d = luck.market(np.random.default_rng(1), 100, funds=5)
+    d.symbols[:4] = ["A-B", "C", "A", "B-C"]
+    m = type(d)(d.keys, d.calendar, d.symbols, d.arrays)
+    pair = {"kind": "forward_relative_return", "horizon": 1}
+    both = [{**pair, "symbol": "A-B", "symbol_b": "C"}, {**pair, "symbol": "A", "symbol_b": "B-C"}]
+    assert study.outcome(m.view(), both[0]).notna().any()
+    with pytest.raises(ValueError, match="would have the same name in the table"):
+        study.outcome(m.view(), both)
+
+
+@pytest.mark.parametrize("call, said", [
+    (lambda: study.screen(D, X), "missing a required argument: 'outcome'"),
+    (lambda: study.screen(X, X, RET), "the first argument must be data"),
+    (lambda: study.screen(D, [X], RET), "values must be a Series, a DataFrame, or a dict of names to Series"),
+    (lambda: study.screen(D, X, "forward_return"), '"kind": "forward_return", "symbol": "...", "horizon": 5'),
+    (lambda: study.screen(D, X, {**RET, "symbol": "ZZZ"}), "symbol must be a symbol of data.symbols"),
+    (lambda: study.screen(D, X, {"kind": outcomes.GROUP_KIND, "symbols": D.symbols, "horizon": 3}),
+     "study does not compute forward_group_return, which test_signal measures by ranking the funds each day; "
+     "here give forward_return and a list of funds as symbol. A correct call"),
+    (lambda: study.screen(D, X, {**RET, "window": "to_close"}), "window is for five-minute bars"),
+    (lambda: study.screen(FIVE.view(), FIVE.view().series("AAA"), {"kind": "forward_return", "symbol": "AAA"}), "horizon is needed"),
+    (lambda: study.screen(D, D.series("AAA").reset_index(drop=True), RET), "must be indexed by data.days"),
+    (lambda: study.screen(D, X, RET, same_fund=True), "same_fund needs values as a DataFrame"),
+    (lambda: study.levels(D, X, RET, [1, 0]), "increasing numbers"),
+    (lambda: study.states(D, X, RET), "state must be a condition"),
+    (lambda: study.path(D, X > 1, "AAA", 1, 1, "price"), "measure must be one of return, change, level"),
+    (lambda: study.nearby(D, 5, [1], RET), "calculate must be a function"),
+])
+def test_a_mistake_is_answered_with_what_was_wrong_and_a_correct_call(call, said):
+    with pytest.raises((TypeError, ValueError)) as e:
+        call()
+    message = str(e.value)
+    assert said in message and "A correct call: study." in message and len(message) <= 600
+    assert type(e.value).__name__ in ("TypeError", "ValueError")
+
+
+# ---------- luck ----------
+
+@pytest.mark.parametrize("name, most", [("unrelated_slow", 0.15), ("own_past", 0.17), ("levels", 0.17), ("path", 0.17),
+                                        ("states_60", 0.15), ("states_250", 0.15), ("late_starts", 0.15)])
+def test_with_nothing_there_the_best_seldom_passes_its_luck(name, most):
+    """About 5% should pass; with 60 markets, more than `most` would come up less than once in 200.
+    docs/measurements.md has the figures from many more markets (tests/study_luck.py)."""
+    assert luck.share_passing(name, 60, 700, 5) <= most
+
+
+def test_a_state_in_long_spells_fools_a_plain_test_and_not_this_one():
+    rng, plain, ours = np.random.default_rng(8), 0, 0
+    for _ in range(80):
+        d = luck.market(rng, 800).view()
+        on = luck.series(d, luck.spells(rng, 800, 100.0))
+        y = study.outcome(d, luck.ret(d, 20, "AAA"))
+        a, b = y[on].dropna(), y[~on].dropna()
+        plain += abs(a.mean() - b.mean()) > 1.96 * math.sqrt(a.var() / len(a) + b.var() / len(b))
+        t = study.states(d, on, luck.ret(d, 20, "AAA"))
+        ours += abs(t.loc["difference", "mean"]) > t.loc["luck", "mean"]
+    assert plain / 80 > 0.3 and ours / 80 <= 0.14
+
+
+def test_a_table_that_states_no_luck_is_not_counted_as_one_that_did_not_pass():
+    with pytest.raises(ValueError, match="no luck level is stated"):
+        luck.share_passing("five_minute_bars", 1, 2000, 6)            # 25 sessions are too few to say
+
+
+def test_what_is_there_is_found():
+    rng = np.random.default_rng(9)
+    d = luck.market(rng, 2000).view()
+    y = study.outcome(d, luck.ret(d, 1, "AAA"))
+    x = {f"v{i}": luck.series(d, rng.normal(size=2000)) for i in range(20)}
+    x["v7"] = x["v7"] + 0.15 * y / y.std()
+    t = study.screen(d, x, luck.ret(d, 1))
+    assert t.index[0] == "v7" and t["outcome"].iloc[0] == "AAA" and luck.passes(t.iloc[:1]) and not luck.passes(t[t.index != "v7"])
+
+
+# ---------- where it may be used ----------
+
+READS = "study.outcome(data, {'kind': 'forward_return', 'symbol': 'AAA', 'horizon': 1})"
+
+
+@needs_sandbox
+def test_study_is_refused_in_a_signal_and_a_strategy_before_any_code_runs(inst, finder):
+    before = tools.list_universe(inst, finder)
+    code = f"def signal(data):\n    return {READS}\n"
+    doc = tools.test_signal(inst, finder, {"code": code, "outcome": RET})
+    assert doc["status"] == "rejected" and doc["trials"] == 0
+    assert "'study' works in explore and chart only" in json.dumps(doc) and before["status"] == "ok"
+    rid = start_run(inst, open_storage(inst), "developer", "disguised")["id"]
+    code = "PARAMS = {'weight': 0.5}\n\n\ndef decide(data, state, params):\n" + \
+        f"    return {{'AAA': params['weight']}} if {READS}.iloc[-2] > 0 else {{}}\n"
+    for tool in (tools.check_constraints, tools.run_research_backtest):
+        doc = tool(inst, rid, {"code": code})
+        assert doc["status"] == "rejected" and doc["trials"] == 0 and "'study' works in explore" in json.dumps(doc)
+    end_run(inst, rid)
+
+
+@needs_sandbox
+def test_the_sandbox_hands_study_to_explore_and_chart_alone(tmp_path):
+    """Whatever the static check lets through: the process that runs a signal has no `study` to give."""
+    runner = Runner(RunnerConfig(jobs_dir=tmp_path / "jobs", limits=Limits(wall_seconds=30)))
+    data = JobData.from_frames(*two_fund_market(80), "real")
+    r = runner.run("signal", f"def signal(data):\n    return {READS}\n", data)
+    assert not r.ok and r.error["type"] == "NameError"
+    assert runner.run("explore", f"def explore(data):\n    return {READS}.describe()\n", data).ok
+    chart = runner.run("chart", f"def chart(data):\n    return {{'after': {READS}}}\n", data)
+    assert chart.ok, chart.error
+    every = ("def explore(data):\n    x, o = ta.zscore(data.series('AAA'), 5), {'kind': 'forward_return', 'symbol': data.symbols, 'horizon': 2}\n"
+             "    made = [study.screen(data, x, o), study.levels(data, x, o, 3), study.states(data, x > 0, o, x),\n"
+             "            study.path(data, x > 1, 'AAA', 2, 3, 'return'), study.lags(data, x, o, [0, 1]),\n"
+             "            study.nearby(data, lambda n: ta.roc(data.series('AAA'), n), [2, 3], o)]\n"
+             "    return {'rows': sum(len(t) for t in made)}\n")
+    r = runner.run("explore", every, data)
+    assert r.ok, r.error
+
+
+def test_the_static_check_knows_the_library_from_a_name_of_the_codes_own():
+    assert [p.rule for p in check_code("def signal(data):\n    return study.outcome(data, {})\n")] == ["reads_later"]
+    assert check_code("def explore(data):\n    return study.outcome(data, {})\n", reads_later=True) == []
+    for own in ("def signal(data):\n    study = data.series('AAA')\n    return study\n",
+                "def signal(data):\n    return data.frame().apply(lambda study: study.mean())\n",
+                "def study(x):\n    return x\n\ndef signal(data):\n    return study(data.series('AAA'))\n",
+                "def signal(data):\n    try:\n        return data.series('AAA')\n    except KeyError as study:\n        raise study\n",
+                "def signal(data):\n    match data.symbols:\n        case [first, *study]:\n            return data.series(study[0])\n"):
+        assert check_code(own) == []
+
+
+# ---------- what an agent is told ----------
+
+def test_every_function_is_described_by_the_call_it_takes():
+    names = [call.split("(")[0] for call in study.CATALOGUE]
+    assert names == study.__all__ == ["outcome", "screen", "levels", "states", "path", "lags", "nearby"]
+    for name, call in zip(names, study.CATALOGUE):
+        assert call == f"{name}{inspect.signature(getattr(study, name))}".replace("'", '"')
+
+
+@needs_sandbox
+def test_list_universe_describes_both_libraries_to_those_who_may_use_them(inst, finder):
+    for role in ("finder", "developer", "evaluator"):
+        rid = finder if role == "finder" else start_run(inst, open_storage(inst), role, "disguised")["id"]
+        said = tools.list_universe(inst, rid)["result"]["interface"]
+        calls = [c.split("(")[0] for family, c in said["ta"].items() if family != "about" for c in c]
+        assert len(calls) == len(ta.__all__) - 4 and ta.INTRADAY_FAMILY not in said["ta"]
+        assert ("study" in said) == (role != "evaluator")
+        if role != "finder":
+            end_run(inst, rid)

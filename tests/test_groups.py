@@ -285,6 +285,32 @@ def test_a_scripted_finder_lists_tests_and_registers_and_never_sees_the_held_bac
 
 
 @needs_sandbox
+def test_a_group_signal_works_with_ta_and_its_values_can_be_studied_fund_by_fund(inst, finder):
+    frame = f'data.frame("volume", symbols=[{names(STORE[:6])}])'
+    by_hand = (f"def signal(data):\n    v = {frame}\n    v = v / v.shift(1).rolling(5).mean()\n"
+               "    return (v.rank(axis=1) - 1).div(v.notna().sum(axis=1) - 1, axis=0)\n")
+    with_ta = f"def signal(data):\n    return ta.rank_across(ta.vs_usual({frame}, 5))\n"
+    a, b = (tools.test_signal(inst, finder, {"code": code, "outcome": GROUP}) for code in (by_hand, with_ta))
+    assert a["status"] == b["status"] == "ok", (a, b)
+    measured = [d["result"]["measurements"] for d in (a, b)]
+    assert measured[0]["rank_correlation"] == pytest.approx(measured[1]["rank_correlation"], abs=1e-12)
+    assert measured[0]["usable_bars"] == measured[1]["usable_bars"] and measured[0]["funds"] == measured[1]["funds"]
+
+    # `study` reads what came later, so a group signal may not use it either
+    refused = tools.test_signal(inst, finder, {"code": f"def signal(data):\n    study.outcome(data, {{}})\n    return {frame}\n",
+                                               "outcome": GROUP})
+    assert refused["status"] == "rejected" and refused["trials"] == 0 and "'study' works in explore" in json.dumps(refused)
+
+    # in explore the group outcome is explained, and what it says to give instead works
+    code = f"def explore(data):\n    return study.screen(data, ta.vs_usual({frame}, 5), %s, same_fund=True)\n"
+    whole = tools.explore(inst, finder, {"code": code % GROUP})
+    assert whole["status"] == "error" and "study does not compute forward_group_return" in whole["error"]["message"]
+    assert "give forward_return and a list of funds as symbol" in whole["error"]["message"]
+    each = tools.explore(inst, finder, {"code": code % {"kind": "forward_return", "symbol": STORE[:6], "horizon": 1}})
+    assert each["status"] == "ok" and sorted(each["result"]["table"]["index"]) == STORE[:6], each
+
+
+@needs_sandbox
 def test_reading_later_data_in_one_fund_only_is_caught(inst, finder):
     r = tools.test_signal(inst, finder, {"code": PEEKS_IN_ONE % names(STORE[:6]), "outcome": GROUP})
     assert r["status"] == "rejected" and r["rejection"]["check"] == "look_ahead" and r["trials"] == 1

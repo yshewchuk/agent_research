@@ -54,7 +54,7 @@ def explore(ctx: RunContext, args: dict) -> Reply:
     inp = Inputs(args, "code")
     code = inp.code("explore")
     inp.check()
-    static_check(ctx, code)
+    static_check(ctx, code, reads_later=True)
     record = series_record(ctx, code)
     run = ctx.submitted.run("explore", code, data_for(ctx, code), tag=ctx.run_id)
     if not run.ok:
@@ -163,7 +163,7 @@ def chart(ctx: RunContext, args: dict) -> Reply:
     market = ctx.market
     read = {}
     if code is not None:
-        static_check(ctx, code)
+        static_check(ctx, code, reads_later=True)
         read = series_record(ctx, code)
         run = ctx.submitted.run("chart", code, data_for(ctx, code), tag=ctx.run_id)
         if not run.ok:
