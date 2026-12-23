@@ -1,0 +1,428 @@
+"""EODHD's downloads, against a fake that behaves as EODHD was found to on 2026-12-23. All made up."""
+import gzip
+import http.client
+import json
+import re
+import urllib.parse
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
+
+from engine import cli
+from engine.cache import Cache
+from engine.config import ConfigError
+from engine.ingest import eodhd, eodhd_sample
+from engine.ingest.eodhd import EodhdAuthError, EodhdClient, EodhdError
+from engine.ingest.eodhd_intraday import ingest_eodhd_intraday
+from engine.ingest.eodhd_sample import choose, ingest_eodhd_sample, one_code_a_company, sample_settings
+from engine.ingest.massive import HttpResponse, TransportError
+from engine.storage import LocalStorage
+from engine.util import weekdays
+
+KEY = "made-up-key-0123"
+HOLIDAY = date(2020, 12, 25)
+SETTINGS = {"first_year": 2021, "most_traded": 2, "smaller": 1, "smaller_min_daily_value": 1_000_000}
+
+
+def stock(value_m, price=10.0, first=date(2020, 1, 2), last=date(2022, 6, 30), **more):
+    """A stock trading `value_m` million a day as traded."""
+    return {"price": price, "shares": value_m * 1e6 / price, "first": first, "last": last, "splits": {},
+            "kind": "Common Stock", "name": None, "isin": None, "delisted": False, "in_bulk": True, **more}
+
+
+class FakeEodhd:
+    def __init__(self, stocks=None, today=date(2022, 3, 1), limit=100_000):
+        self.stocks, self.today, self.limit = stocks or {}, today, limit
+        self.used, self.used_day = 0, today
+        self.requests: list[str] = []          # path and query, without the key
+        self.fail: dict[str, list] = {}        # part of a request: answers to give first
+        self.bars_from: dict[str, date] = {}   # first day of one-minute bars
+
+    def count(self, needle):
+        return sum(needle in r for r in self.requests)
+
+    def get(self, url, headers):
+        assert KEY not in str(headers)
+        u = urllib.parse.urlparse(url)
+        q = dict(urllib.parse.parse_qsl(u.query))
+        assert q.pop("api_token") == KEY
+        path = u.path.removeprefix("/api/")
+        request = path + "?" + urllib.parse.urlencode(q)
+        if path == "user":
+            return self.answer(json.dumps({"apiRequests": self.used, "apiRequestsDate": str(self.used_day),
+                                           "dailyRateLimit": self.limit}))
+        self.requests.append(request)
+        if self.used_day != self.today:
+            self.used, self.used_day = 0, self.today
+        self.used += {"eod-bulk-last-day": 100, "intraday": 5}.get(path.split("/")[0], 1)
+        assert self.used <= self.limit, "the day's limit was passed"
+        for needle, answers in self.fail.items():
+            if needle in request and answers:
+                found = answers.pop(0)
+                if isinstance(found, BaseException):
+                    raise found
+                return found
+        kind, name = path.split("/")
+        if kind == "exchange-symbol-list":
+            return self.answer(json.dumps([
+                {"Code": c, "Name": s["name"] or f"Company {c}", "Type": s["kind"], "Isin": s["isin"], "Exchange": "NYSE"}
+                for c, s in self.stocks.items() if s["delisted"] == (q.get("delisted") == "1")]))
+        if kind == "eod-bulk-last-day":
+            day = date.fromisoformat(q["date"])
+            while day == HOLIDAY or day.weekday() > 4:
+                day -= timedelta(days=1)
+            return self.answer("Code,Ex,Date,Open,High,Low,Close,Adjusted_close,Volume\n" + "".join(
+                f"{c},US,{self.row(s, day)}\n" for c, s in self.stocks.items()
+                if s["in_bulk"] and s["first"] <= day <= s["last"]))
+        code = name.removesuffix(".US")
+        if kind == "intraday":
+            return self.intraday(code, int(q["from"]), int(q["to"]))
+        s = self.stocks.get(code)
+        if s is None or (kind == "splits" and s["splits"] is None):
+            return HttpResponse(404, b"Ticker Not Found.")
+        if kind == "splits":
+            return self.answer("Date,Stock Splits\n" + "".join(f"{d},{r:.6f}/1.000000\n" for d, r in s["splits"].items()))
+        return self.answer("Date,Open,High,Low,Close,Adjusted_close,Volume\n" + "".join(
+            self.row(s, d) + "\n" for d in weekdays(s["first"], s["last"]) if d != HOLIDAY))
+
+    @staticmethod
+    def answer(text):
+        return HttpResponse(200, text.encode())
+
+    def row(self, s, day):
+        """Price as traded; volume adjusted for every later split EODHD knows of."""
+        shares = s["shares"] * (1 + day.day / 1000)
+        for when, ratio in (s["splits"] or {}).items():
+            if day < when <= self.today:
+                shares *= ratio
+        return f"{day},{s['price']},{s['price']},{s['price']},{s['price']},1,{shares}"
+
+    def intraday(self, code, low, high):
+        assert 0 < high - low < 120 * 86400
+        head = "Timestamp,Gmtoffset,Datetime,Open,High,Low,Close,Volume\n"
+        first = self.bars_from.get(code, date(2100, 1, 1))
+        stamp = max(low, int(datetime(first.year, first.month, first.day, 9, tzinfo=timezone.utc).timestamp()))
+        return self.answer(head + (f"{stamp},0,x,1,1,1,1,5\n" if stamp < high else ""))
+
+
+def client_of(fake, **more):
+    return EodhdClient(KEY, fake, sleep=lambda s: None, clock=lambda: 0.0,
+                       now=lambda: datetime(fake.today.year, fake.today.month, fake.today.day, tzinfo=timezone.utc),
+                       **{"keep_calls": 0, **more})
+
+
+@pytest.fixture
+def lake(research_instance, tmp_path):
+    return LocalStorage(tmp_path / "lake"), Cache(research_instance)
+
+
+def sample(fake, lake, settings=SETTINGS, refetch_before=None, **more):
+    return ingest_eodhd_sample(client_of(fake, **more), *lake, settings, refetch_before)
+
+
+def intraday(fake, lake, tickers, start, end):
+    return ingest_eodhd_intraday(client_of(fake), *lake, tickers, start, end)
+
+
+def load(lake, key):
+    return json.loads(gzip.decompress(lake[0].get(key)))
+
+
+def members(lake):
+    return load(lake, [k for k in lake[0].list("raw/eodhd/sample")][-1])
+
+
+def manifest(lake):
+    return json.loads(lake[0].get(eodhd.MANIFEST_KEY))
+
+
+def market():
+    return {
+        "BIG": stock(90),
+        "FAILS": stock(80, last=date(2021, 3, 1), delisted=True),
+        "WINNER": stock(5, splits={date(2021, 8, 2): 40.0}),       # 200 a day without undoing the split
+        "MID": stock(6),
+        "TINY": stock(0.5),
+        "FUND": stock(500, kind="ETF"),
+    }
+
+
+# ---------- the sample ----------
+
+def test_members_are_chosen_from_volume_as_traded_and_failed_companies_stay(lake):
+    fake = FakeEodhd(market())
+    s = sample(fake, lake)
+    chosen = members(lake)
+    assert chosen["2021"]["most_traded"] == ["BIG", "FAILS"]           # WINNER would lead on volume as sent
+    assert chosen["2021"]["smaller"][0] in ("WINNER", "MID")           # TINY trades too little, FUND is no stock
+    assert chosen["2022"]["most_traded"] == ["BIG", "MID"] and chosen["2022"]["smaller"] == ["WINNER"]
+    assert s["years"] == {"2021": 3, "2022": 3} and not s["stopped"] and not s["unranked"]
+    codes = {c for k in lake[0].list("raw/eodhd/eod") for c, text in load(lake, k).items() if text.startswith("Date,Open")}
+    assert {"BIG", "FAILS", "WINNER"} <= codes and "FUND" not in codes
+
+
+def test_the_raw_layout_and_the_calls_of_a_first_and_a_later_run(lake):
+    fake = FakeEodhd(market())
+    s = sample(fake, lake)
+    december_days = 23 + 23
+    assert fake.count("eod-bulk-last-day") == december_days and fake.count("exchange-symbol-list") == 2
+    assert fake.count("splits/") == 5                                  # every common stock that traded
+    histories = len({c for y in members(lake).values() for g in y.values() for c in g})
+    assert fake.count("eod/") == histories
+    assert s["calls"] == fake.used == december_days * 100 + 2 + 5 + histories
+    keys = lake[0].list("raw/eodhd")
+    assert {"raw/eodhd/symbols/active-2022-03-01.json.gz", "raw/eodhd/symbols/delisted-2022-03-01.json.gz",
+            "raw/eodhd/sample/members-2022-03-01.json.gz", "raw/eodhd/eod/2022-03-01.json.gz",
+            "raw/eodhd/splits/2022-03-01.json.gz", "raw/eodhd/bulk/2020-12-01_2022-03-01.csv.gz"} <= set(keys)
+    files = manifest(lake)["files"]
+    assert set(files) == set(keys) - {eodhd.MANIFEST_KEY}
+    assert all(eodhd.sha256_hex(lake[0].get(k)) == entry["sha256"] for k, entry in files.items())
+    again = sample(fake, lake)
+    assert again["calls"] == again["downloaded_files"] == 0 and lake[0].list("raw/eodhd") == keys
+
+
+def test_a_day_without_trading_is_recognised_by_the_date_in_its_rows(lake):
+    sample(FakeEodhd(market()), lake)
+    assert manifest(lake)["closed_days"] == ["2020-12-25"]
+    assert not [k for k in lake[0].list("raw/eodhd/bulk") if "2020-12-25_" in k]
+    assert manifest(lake)["sample"]["2021"]["days"] == 22
+
+
+def test_a_company_whose_ticker_was_reused_is_added_before_ranking(lake):
+    stocks = {**market(), "GONE_old": stock(300, last=date(2021, 2, 1), delisted=True, in_bulk=False),
+              "GONE": stock(1, first=date(2021, 11, 1))}
+    fake = FakeEodhd(stocks)
+    sample(fake, lake)
+    assert members(lake)["2021"]["most_traded"] == ["GONE_old", "BIG"]
+    assert fake.count("eod/GONE_old.US") == 1
+
+
+def test_a_company_under_two_tickers_counts_once():
+    bars = {c: [(f"2020-12-{d:02d}", 10.0, v * d) for d in range(1, 9)] for c, v in
+            {"NEW": 1, "OLDQ": 1, "GOOA": 3, "GOOB": 2, "XA": 5, "XB": 4, "S1": 7, "S2": 8}.items()}
+    listed = {c: {"Name": n, "Isin": i, "active": a} for c, n, i, a in [
+        ("NEW", "Renamed Inc", None, True), ("OLDQ", "Former Inc", None, False),               # the same bars
+        ("GOOA", "Letters Inc Class A", "US02079K3059", True), ("GOOB", "Letters C", "US02079K1079", True),
+        ("XA", "Twice Corp", None, False), ("XB", "TWICE Corp.", "CA0000000001", False),
+        ("S1", "One", "KY0000000001", True), ("S2", "Two", "KY0000000002", True)]}
+    values = {c: sum(p * v for _, p, v in b) for c, b in bars.items()}
+    assert set(one_code_a_company(values, bars, listed)) == {"NEW", "GOOA", "XA", "S1", "S2"}
+
+
+def test_a_stock_without_a_split_list_is_not_ranked_and_is_reported(lake):
+    stocks = {**market(), "NOLIST": stock(900, splits=None), "ERRORS": stock(800)}
+    fake = FakeEodhd(stocks)
+    fake.fail["splits/ERRORS"] = [HttpResponse(500, b"")] * 99
+    s = sample(fake, lake)
+    assert s["unranked"] == {"2021": ["ERRORS", "NOLIST"], "2022": ["ERRORS", "NOLIST"]}
+    assert "HTTP 500" in s["failed"]["splits"]["ERRORS"] and fake.count("splits/ERRORS") == 6
+    assert members(lake)["2021"]["most_traded"] == ["BIG", "FAILS"]
+    assert manifest(lake)["sample"]["2021"]["unranked"] == ["ERRORS", "NOLIST"]
+
+
+def test_no_member_is_chosen_when_many_split_lists_are_missing(lake):
+    fake = FakeEodhd({**market(), **{f"N{i}": stock(1, splits=None) for i in range(11)}})
+    with pytest.raises(EodhdError, match="11 of 16 stocks .* no member was chosen"):
+        sample(fake, lake)
+    assert not lake[0].list("raw/eodhd/sample")
+
+
+def test_a_new_year_keeps_old_members_and_asks_for_split_lists_as_new_as_its_volume(lake):
+    fake = FakeEodhd(market(), today=date(2021, 3, 1))
+    sample(fake, lake)
+    first = members(lake)
+    assert list(first) == ["2021"]
+    fake.today = date(2022, 3, 1)          # WINNER has split in the meantime, and MID after its December
+    fake.stocks["MID"]["splits"] = {date(2022, 2, 1): 50.0}
+    fake.requests.clear()
+    sample(fake, lake)
+    assert members(lake)["2021"] == first["2021"]
+    assert members(lake)["2022"]["most_traded"] == ["BIG", "MID"] and fake.count("splits/MID") == 1
+    assert fake.count("date=2020-12") == 0
+    latest = {}
+    for kind in ("splits", "eod"):
+        latest[kind] = {c: k for k in lake[0].list(f"raw/eodhd/{kind}") for c in load(lake, k)}
+    assert "2022-03-01" in latest["splits"]["MID"] and "2022-03-01" in latest["eod"]["MID"]
+
+
+def test_a_year_waits_for_the_last_days_of_its_december(lake):
+    fake = FakeEodhd(market(), today=date(2022, 1, 1))
+    for s in fake.stocks.values():
+        s["last"] = min(s["last"], date(2021, 12, 30))
+    real = fake.get
+    fake.get = lambda url, h: real(url.replace("date=2021-12-31", "date=2021-12-30"), h)   # not published yet
+    assert sample(fake, lake)["not_ready"] == [2022]
+    assert list(members(lake)) == ["2021"] and "2021-12-31" not in manifest(lake)["closed_days"]
+
+
+def test_refetching_replaces_what_is_older_and_never_hides_a_history_that_is_gone(lake):
+    fake = FakeEodhd(market())
+    sample(fake, lake)
+    fake.today, n = date(2022, 5, 2), len(fake.requests)
+    del fake.stocks["FAILS"]
+    sample(fake, lake, refetch_before=date(2022, 5, 1))
+    assert len(fake.requests) > n
+    held = [load(lake, k) for k in lake[0].list("raw/eodhd/eod")]
+    assert "FAILS" in held[0] and "FAILS" not in held[1] and "BIG" in held[1]
+    with pytest.raises(ValueError, match="future"):
+        sample(fake, lake, refetch_before=date(2022, 5, 3))
+
+
+def test_the_draw_is_by_a_hash_of_the_code_and_takes_no_stock_under_the_minimum():
+    values = {f"S{i}": 1e6 * i for i in range(1, 40)}
+    chosen = choose(values, 2, {**SETTINGS, "most_traded": 5, "smaller": 10})
+    assert chosen["most_traded"] == ["S39", "S38", "S37", "S36", "S35"]
+    assert len(chosen["smaller"]) == 10 and all(int(c[1:]) > 2 for c in chosen["smaller"])
+    del values[chosen["smaller"][0]]
+    fewer = choose(values, 2, {**SETTINGS, "most_traded": 5, "smaller": 9})
+    assert fewer["smaller"] == chosen["smaller"][1:]     # one stock leaving moves no other
+
+
+# ---------- stopping and going on ----------
+
+def test_an_interrupted_run_goes_on_without_asking_again(lake, monkeypatch):
+    monkeypatch.setattr(eodhd_sample, "CODES_A_FILE", 2)
+    fake = FakeEodhd(market())
+    fake.fail["splits/WINNER"] = [KeyboardInterrupt()]
+    monkeypatch.setattr(eodhd.Manifest, "save", lambda self: None)     # killed: not even the manifest is saved
+    with pytest.raises(KeyboardInterrupt):
+        sample(fake, lake)
+    monkeypatch.undo()
+    monkeypatch.setattr(eodhd_sample, "CODES_A_FILE", 2)
+    done = len(fake.requests)
+    s = sample(fake, lake)
+    assert not s["stopped"] and members(lake)["2021"]["most_traded"] == ["BIG", "FAILS"]
+    asked = [r for r in fake.requests if "2020-12-25" not in r]        # only the holiday was in the lost manifest
+    assert len(asked) - len(set(asked)) <= 2 and len(fake.requests) > done
+    assert set(manifest(lake)["files"]) == set(lake[0].list("raw/eodhd")) - {eodhd.MANIFEST_KEY}
+
+
+def test_a_run_stops_before_the_days_limit_and_goes_on_the_next_day(lake):
+    fake = FakeEodhd(market(), limit=3000)
+    fake.used = 100                                     # another program's
+    first = sample(fake, lake, keep_calls=150)
+    assert "2800 of the day's 3000" in first["stopped"] and first["calls"] == 2700 and fake.used == 2800
+    assert not lake[0].list("raw/eodhd/sample")
+    fake.today += timedelta(days=1)                     # `user` still shows yesterday's count
+    second = sample(fake, lake, keep_calls=150)
+    assert not second["stopped"] and second["calls"] < 2000 and set(members(lake)) == {"2021", "2022"}
+    assert max(fake.requests.count(r) for r in fake.requests) == 1
+
+
+def test_calls_of_other_programs_are_noticed_and_402_stops_the_run(lake, monkeypatch):
+    monkeypatch.setattr(eodhd, "RECOUNT_AFTER", 500)
+    fake = FakeEodhd(market(), limit=10_000)
+    client = client_of(fake)
+    for _ in range(5):
+        client.get("eod-bulk-last-day/US", "x", 100, date="2020-12-01")
+    fake.used = 9_990                                   # this client alone has used 500
+    with pytest.raises(eodhd.DailyLimitReached, match="9990 of the day's 10000"):
+        client.get("eod-bulk-last-day/US", "x", 100, date="2020-12-01")
+    fake = FakeEodhd(market())
+    fake.fail["splits/"] = [HttpResponse(402, b"API Rate Limit Exceeded")]
+    assert "used up" in sample(fake, lake)["stopped"]
+
+
+def test_requests_are_spaced_and_a_429_waits_as_told():
+    fake, sleeps = FakeEodhd(market()), []
+    fake.fail["eod/BIG"] = [HttpResponse(429, b"", {"Retry-After": "40"}), TransportError("reset"),
+                            http.client.IncompleteRead(b"")]
+    client = EodhdClient(KEY, fake, sleep=sleeps.append, clock=lambda: 0.0,
+                         now=lambda: datetime(2022, 3, 1, tzinfo=timezone.utc))
+    assert client.get("eod/BIG.US", "x", 1).startswith(b"Date")
+    assert 40 in sleeps and client.calls == 4            # failed requests are charged too
+    assert [round(s * 15) for s in sleeps if s < 1] == [1, 2, 3, 4]
+
+
+# ---------- one-minute bars ----------
+
+def test_minute_bars_are_asked_for_in_pieces_and_empty_ones_only_once(lake):
+    fake = FakeEodhd()
+    fake.bars_from = {"OLD": date(2020, 1, 1), "NEW": date(2021, 1, 10)}
+    s = intraday(fake, lake, ["OLD", "NEW", "NONE"], date(2020, 1, 1), date(2021, 2, 28))
+    assert s["no_bars"] == ["NONE"] and s["calls"] == 3 * 4 * 5
+    keys = lake[0].list("raw/eodhd/intraday_1m")
+    assert "raw/eodhd/intraday_1m/OLD/2020-01-01_2020-04-29.csv.gz" in keys
+    assert [k for k in keys if "/NEW/" in k] == ["raw/eodhd/intraday_1m/NEW/2020-12-26_2021-02-28.csv.gz"]
+    midnight = int(datetime(2020, 1, 1, tzinfo=timezone.utc).timestamp())
+    assert fake.count(f"from={midnight}&to={midnight + 120 * 86400 - 1}") == 3          # whole UTC days
+    assert intraday(fake, lake, ["OLD", "NEW", "NONE"], date(2020, 1, 1), date(2021, 2, 28))["calls"] == 0
+    assert intraday(fake, lake, ["NEW"], date(2019, 12, 1), date(2021, 3, 31))["calls"] == 10   # both ends
+
+
+def test_minute_bars_resume_after_the_limit_and_keep_what_other_requests_got(lake):
+    fake = FakeEodhd(limit=12)
+    fake.bars_from = {"OLD": date(2020, 1, 1)}
+    args = (["OLD"], date(2020, 1, 1), date(2021, 2, 28))
+    assert intraday(fake, lake, *args)["stopped"]
+    fake.today += timedelta(days=1)
+    fake.fail[f"from={int(datetime(2020, 8, 28, tzinfo=timezone.utc).timestamp())}"] = [HttpResponse(422, b"")]
+    with pytest.raises(EodhdError, match="422"):
+        intraday(fake, lake, *args)
+    fake.limit = 1000
+    s = intraday(fake, lake, *args)
+    assert s["calls"] == 5 and len(lake[0].list("raw/eodhd/intraday_1m")) == 4
+    with pytest.raises(ValueError, match="3 days ago"):
+        intraday(fake, lake, ["OLD"], date(2020, 1, 1), fake.today)
+
+
+# ---------- the key ----------
+
+def test_the_key_is_in_no_message_and_no_file(lake, research_instance, monkeypatch, capsys):
+    fake = FakeEodhd(market())
+    sample(fake, lake)
+    for key in lake[0].list("raw/eodhd"):
+        body = lake[0].get(key)
+        assert KEY.encode() not in (gzip.decompress(body) if key.endswith(".gz") else body)
+    bad = [HttpResponse(401, KEY.encode()), HttpResponse(422, KEY.encode()), HttpResponse(200, KEY.encode()),
+           http.client.InvalidURL(f"bad {KEY}")]
+    for answer in bad:
+        fake.fail["eod/BIG"] = [answer] * 6
+        with pytest.raises(EodhdError) as e:
+            client_of(fake).get("eod/BIG.US", "eod of BIG", 1)
+        assert KEY not in str(e.value) and "api_token" not in str(e.value)
+    with pytest.raises(EodhdError, match="https"):
+        EodhdClient(KEY, fake, base_url="http://eodhd.com/api")
+
+    monkeypatch.setenv("EODHD_API_KEY", KEY)
+    monkeypatch.setattr(eodhd, "UrllibTransport", lambda: fake)
+    monkeypatch.setattr(eodhd, "_utc_now", lambda: datetime(2022, 3, 1, tzinfo=timezone.utc))
+    fake.fail = {"": [HttpResponse(403, KEY.encode())]}
+    where = ["--instance", str(research_instance.path)]
+    assert cli.main(["ingest", "eodhd-intraday", "--ticker", "SPY", *where]) == 2
+    said = capsys.readouterr()
+    assert "check EODHD_API_KEY" in said.err and KEY not in said.err + said.out
+
+
+def test_a_refused_key_stops_at_once(lake):
+    fake = FakeEodhd(market())
+    fake.fail["eod-bulk"] = [HttpResponse(401, b"")] * 999
+    with pytest.raises(EodhdAuthError):
+        sample(fake, lake)
+    assert len(fake.requests) <= eodhd.WORKERS
+
+
+# ---------- settings and commands ----------
+
+def test_the_commands_report_and_a_stopped_run_exits_1(research_instance, monkeypatch, capsys):
+    fake = FakeEodhd({**market(), "NOLIST": stock(900, splits=None)}, limit=5700)
+    monkeypatch.setenv("EODHD_API_KEY", KEY)
+    monkeypatch.setattr(eodhd, "UrllibTransport", lambda: fake)
+    monkeypatch.setattr(eodhd, "_utc_now", lambda: datetime(2022, 3, 1, tzinfo=timezone.utc))
+    monkeypatch.setattr(eodhd, "REQUESTS_A_MINUTE", 1e9)
+    monkeypatch.setattr(eodhd_sample, "DEFAULTS", SETTINGS)
+    monkeypatch.setattr(type(research_instance), "data_settings", {"eodhd": {"keep_calls": 1000}})
+    where = ["--instance", str(research_instance.path)]
+    assert cli.main(["ingest", "eodhd-sample", *where]) == 0
+    out = capsys.readouterr().out
+    assert "chosen for 2 years, 2 of them now" in out and "2021: left out of the ranking" in out and "NOLIST" in out
+    assert re.search(r"46\d\d EODHD calls used", out)
+    assert cli.main(["ingest", "eodhd-intraday", "--ticker", "SPY", "--to", "2022-02-20", *where]) == 1
+    assert "Run the same command again after midnight UTC" in capsys.readouterr().out
+
+
+def test_settings_are_checked_and_the_template_holds_the_defaults(research_instance):
+    assert sample_settings(research_instance.data_settings["eodhd"]["sample"]) == eodhd_sample.DEFAULTS == sample_settings(None)
+    for bad in ({"most_traded": -1}, {"smaller": "many"}, {"typo": 1}, {"first_year": 0}, [1]):
+        with pytest.raises(ConfigError):
+            sample_settings(bad)
