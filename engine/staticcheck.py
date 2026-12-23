@@ -142,16 +142,20 @@ def _mentions_year(node: ast.AST) -> bool:
     return any(isinstance(n, ast.Attribute) and n.attr == "year" for n in ast.walk(node))
 
 
-def _names_given(tree: ast.AST) -> set[str]:
-    """Every name the code itself gives to something: assigned, imported, defined or an argument."""
+def _names_given(tree: ast.AST) -> set[str | None]:
+    """Every name the code itself gives to something: assigned, imported, defined, caught, matched or
+    an argument."""
     found = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
             found.add(node.id)
         elif isinstance(node, ast.arg):
             found.add(node.arg)
-        elif isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler, ast.MatchAs,
+                               ast.MatchStar)):
             found.add(node.name)
+        elif isinstance(node, ast.MatchMapping):
+            found.add(node.rest)
         elif isinstance(node, ast.alias):
             found.add(node.asname or node.name.split(".")[0])
     return found

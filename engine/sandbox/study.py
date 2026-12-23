@@ -209,6 +209,8 @@ def _outcomes(bars: _Bars, given) -> list[_Column]:
             if bars.intraday:            # sessions: this one, and those a longer window reaches into
                 span = 1 + (o.window == "overnight" or (o.horizon or 0) // bars.width)
             out.append(_Column(name[:MAX_NAME], _later.values(bars.market, bars.count, o), o.symbol, span))
+        if len({c.name for c in out}) < len(out):
+            raise ValueError("two of the outcomes would have the same name in the table; ask for them in separate calls")
         return out
     if isinstance(given, (pd.Series, pd.DataFrame, np.ndarray)) or (isinstance(given, dict) and given and all(
             isinstance(v, (pd.Series, pd.DataFrame, np.ndarray)) for v in given.values())):
@@ -390,10 +392,14 @@ def _table(rows: list[dict], index: list, advice: str) -> pd.DataFrame:
     for c in ("bars", "sessions", "spells"):                   # counts stay whole beside a row without one
         if c in out and out[c].isna().any():
             out[c] = pd.Series([None if v != v or v is None else int(v) for v in out[c]], index=out.index, dtype=object)
-    if out.size > MAX_CELLS:
-        raise ValueError(f"the table would have {len(out)} rows of {out.shape[1]} columns; an explore reply holds "
-                         f"{MAX_CELLS} cells. {advice}")
+    _check_size(len(out), out.shape[1], advice)
     return out
+
+
+def _check_size(rows: int, columns: int, advice: str) -> None:
+    if rows * columns > MAX_CELLS:
+        raise ValueError(f"the table would have {rows} rows of {columns} columns; an explore reply holds "
+                         f"{MAX_CELLS} cells. {advice}")
 
 
 def _cases(bars: _Bars, usable: np.ndarray, span: int) -> dict:
@@ -414,9 +420,12 @@ def _note(cases: dict, span: int, swings: float = float("inf"), spells: int | No
     return ", ".join(said) or None
 
 
-def _spells(flag: np.ndarray) -> int:
-    """Separate stretches of True among consecutive entries."""
-    return int(flag[0]) + int((flag[1:] & ~flag[:-1]).sum()) if len(flag) else 0
+def _spells(on: np.ndarray, known: np.ndarray, usable: np.ndarray) -> int:
+    """Separate stretches of True that hold a usable bar. The stretches are those of the bars on which
+    the state is known, so a bar without an outcome does not join the two on either side of it."""
+    here = on[known]
+    first = here & ~np.concatenate(([False], here[:-1]))
+    return len(np.unique(np.cumsum(first)[here & usable[known]]))
 
 
 def _check_tried(count: int) -> int:
@@ -516,6 +525,10 @@ def levels(data, values, outcome, levels, periods=1):
         raise ValueError(f"levels takes one, two or three values; {len(values)} were given")
     hows = [levels.get(v.name) if isinstance(levels, dict) else levels for v in values]
     stretches = bars.stretches(periods, [v.x for v in values] + [y.x for y in outcomes])
+    # before anything is worked out: a large grid of a long history would not fit in memory
+    cells = int(np.prod([_cut(np.empty(0), how)[1] for how in hows]))
+    advice = "Ask for fewer levels, outcomes or periods."
+    _check_size((cells + 1) * len(outcomes) * len(stretches), 10 if len(values) == 1 else 8, advice)
     rows, index, asks = [], [], []
     for period, inside in stretches:
         for y in outcomes:
@@ -553,7 +566,7 @@ def levels(data, values, outcome, levels, periods=1):
         row["luck"] = float("nan") if ask is None else _short(ask.luck * factor)
         row["tried"] = tried
         row["note"] = _note(row, span, float("inf") if ask is None else ask.swings)
-    return _table([r for r, *_ in rows], index, "Ask for fewer levels, outcomes or periods.")
+    return _table([r for r, *_ in rows], index, advice)
 
 
 @_offer("the outcome inside and outside a state (True or False per bar), the difference, and in the row luck how large "
@@ -577,8 +590,9 @@ def states(data, state, outcome, value=None, periods=1):
             on = flag[usable] == 1
             both = (usable & (flag == 1), usable & (flag == 0))
             head = {"period": period, "outcome": y.name if len(outcomes) > 1 else None}
-            parts, share = [], on.mean() if len(on) else 0.0
-            for at, spells in zip(both, (_spells(on), _spells(~on))):
+            parts, share, known = [], on.mean() if len(on) else 0.0, np.isfinite(flag)
+            for value_of_state, at in zip((1, 0), both):
+                spells = _spells(flag == value_of_state, known, at)
                 part = {**head, **_cases(bars, at, y.span), "spells": spells, **_figures(y.x[at])}
                 if values:
                     part["rank_correlation"] = _later.spearman(values[0].x[at], y.x[at])
@@ -667,7 +681,7 @@ def path(data, event, series, before, after, measure, periods=1):
                 y = there / x - 1.0 if measure == "return" else there - x if measure == "change" else \
                     np.where(np.isfinite(x), there, np.nan)
                 y = np.where(np.isfinite(y) & inside, y, np.nan)
-                usable = np.isfinite(y)
+                usable = np.isfinite(y) & np.isfinite(flag)
                 here, others = y[usable & starts], y[usable & ~starts]
                 row = {"period": period, "events": len(here), "mean": _short(here.mean()) if len(here) else np.nan,
                        "median": _short(np.median(here)) if len(here) else np.nan,
@@ -701,6 +715,7 @@ def lags(data, value, outcome, lags, periods=1):
         raise ValueError("lags must be a list of whole numbers of bars, such as [0, 1, 2]")
     if len(values) > 1:
         raise ValueError("lags takes one value at a time")
+    _check_tried(len(set(lags)) * len(outcomes))
     moved = [_Column(f"lag {k}", pd.Series(values[0].x).shift(int(k)).to_numpy()) for k in dict.fromkeys(lags)]
     pairs = [(i, j) for j in range(len(outcomes)) for i in range(len(moved))]
     return _show(_relate(bars, moved, outcomes, pairs, periods), "Ask for fewer lags, outcomes or periods.")

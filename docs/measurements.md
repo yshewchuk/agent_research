@@ -266,7 +266,7 @@ How often the best of one call passed on made-up markets with nothing in them (f
 | One value in 5 periods (10); at 7 nearby settings (7) | 5.8%; 4.3% |
 | Five levels of a value; three by three of two values | 4.0%; 2.2% |
 | 20 bars after an event | 2.5% |
-| A state in spells of 60 bars; of 250 bars; above the fund's own 200-bar average | 3.0%; 1.8%; 3.7% |
+| A state in spells of 60 bars; of 250 bars; above the fund's own 200-bar average | 3.0%; 2.2%; 3.7% |
 | Five-minute bars, 10 values against 3 funds (30): next 6 bars; to the close; overnight | 7.5%; 5.0%; 1.5% |
 
 About 5% is right. Below it, a real relationship needs to be a little stronger to pass. Values from a fund's own long past come out a little above it, and a raw price level twice as high: such rows are usually marked `few swings`. A plain test of a state in spells of 60 to 250 bars, one that takes every bar as separate, is fooled in 36% to 65% of such markets. Daily lines are 2,000 bars and 500 or 600 markets (give or take 1 point), outcomes five bars ahead; five-minute lines are 252 sessions and 200 markets (1.5 points).

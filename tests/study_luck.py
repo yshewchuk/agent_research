@@ -76,8 +76,12 @@ def unrelated(rng, n: int, count: int, memory: float) -> np.ndarray:
 
 
 def spells(rng, n: int, length: float) -> np.ndarray:
-    """A state that has nothing to do with the market, in stretches of about `length` bars."""
-    return np.cumsum(rng.random(n) < 1.0 / length) % 2 == 1
+    """A state that has nothing to do with the market, in stretches of about `length` bars. One that
+    never changes has nothing to compare, and is drawn again."""
+    while True:
+        on = np.cumsum(rng.random(n) < 1.0 / length) % 2 == 1
+        if 0.05 < on.mean() < 0.95:
+            return on
 
 
 def series(data, x) -> pd.Series:
@@ -92,16 +96,25 @@ def ret(data, h, funds=None):
     return {"kind": "forward_return", "symbol": funds or data.symbols, "horizon": h}
 
 
+def stated(luck) -> None:
+    """A table that states no luck at all has not been tested, and must not count as one that did not pass."""
+    if not np.isfinite(np.asarray(luck, dtype=float)).any():
+        raise ValueError("no luck level is stated: give the case more bars (five-minute cases need 40 sessions of 78)")
+
+
 def passes(table: pd.DataFrame, statistic: str = "rank_correlation") -> bool:
+    stated(table["luck"])
     return bool((table[statistic].abs() > table["luck"]).any())
 
 
 def by_level(table: pd.DataFrame) -> bool:
+    stated(table["luck"])
     whole = table.loc["all", "mean"]
     return bool(((table["mean"] - whole).abs() > table["luck"]).any())
 
 
 def by_state(table: pd.DataFrame) -> bool:
+    stated(table.loc["luck", ["mean", "rank_correlation"]])
     return any(abs(table.loc["difference", c]) > table.loc["luck", c] for c in ("mean", "rank_correlation"))
 
 

@@ -195,13 +195,29 @@ def test_states_against_a_plain_calculation():
     for name, at in (("inside", on & both), ("outside", ~on & both)):
         x, y = X[at].to_numpy(), AFTER[at].to_numpy()
         figures[name] = y.mean(), later.spearman(x, y)
-        flags = at[both].tolist()
-        spells = sum(b and not a for a, b in zip([False] + flags, flags))
+        flags, counted = (on if name == "inside" else ~on).tolist(), at.tolist()
+        runs, run = [], []
+        for f, c in zip(flags + [False], counted + [False]):
+            run = run + [c] if f else (runs.append(run) if run else None) or []
+        spells = sum(any(r) for r in runs)
         assert (t.loc[name, "bars"], t.loc[name, "spells"], t.loc[name, "mean"]) == (len(y), spells, four(y.mean()))
         assert t.loc[name, "rank_correlation"] == figures[name][1]
     assert t.loc["difference", "mean"] == four(figures["inside"][0] - figures["outside"][0])
     assert t.loc["difference", "rank_correlation"] == figures["inside"][1] - figures["outside"][1]
     assert t.loc["luck", "mean"] > 0 and t.loc["luck", "rank_correlation"] > 0 and set(t["tried"]) == {2}
+
+
+def test_a_missing_outcome_neither_joins_two_spells_nor_makes_an_unknown_bar_a_known_one():
+    n = len(X)
+    y = pd.Series(np.arange(n) * 1.0, index=X.index)
+    on = pd.Series(np.arange(n) % 10 != 5, index=X.index)             # one bar off in ten
+    y[~on] = np.nan
+    assert study.states(D, on, y).loc["inside", "spells"] == 31       # 0-4, 6-14, ... , 296-299
+    some = on.astype(float).where(np.arange(n) % 10 < 7)              # unknown on three bars in ten, which split nothing
+    assert study.states(D, some, y).loc["inside", "spells"] == 31
+    few = pd.Series([0.0, 1.0], index=X.index[[50, 60]])              # known on two bars: one event, one other
+    t = study.path(D, few, "AAA", 0, 1, "return")
+    assert t.loc[1, "events"] == 1 and t.loc[1, "others"] == four(A.iloc[51] / A.iloc[50] - 1)
 
 
 def test_path_against_a_plain_calculation():
@@ -262,8 +278,26 @@ def test_every_table_fits_a_reply_or_says_what_to_ask_less_of():
                  lambda: study.screen(D, many, everything, periods=2)):
         with pytest.raises(ValueError, match="an explore reply holds 400 cells. Ask for fewer"):
             call()
-    with pytest.raises(ValueError, match="at most 500 are made in one call"):
-        study.screen(D, {f"v{i}": X for i in range(200)}, everything)
+    for call in (lambda: study.screen(D, {f"v{i}": X for i in range(200)}, everything), lambda: study.lags(D, X, everything, range(200))):
+        with pytest.raises(ValueError, match="at most 500 are made in one call"):
+            call()
+
+
+def test_a_grid_too_large_to_show_is_refused_before_it_is_worked_out(monkeypatch):
+    monkeypatch.setattr(study, "_Ask", None)                          # nothing may be compared
+    with pytest.raises(ValueError, match="the table would have 8001 rows of 8 columns"):
+        study.levels(D, {"a": X, "b": A, "c": D.series("CCC")}, RET, 20)
+
+
+def test_two_outcomes_that_would_share_a_name_are_not_merged():
+    d = luck.market(np.random.default_rng(1), 100, funds=5)
+    d.symbols[:4] = ["A-B", "C", "A", "B-C"]
+    m = type(d)(d.keys, d.calendar, d.symbols, d.arrays)
+    pair = {"kind": "forward_relative_return", "horizon": 1}
+    both = [{**pair, "symbol": "A-B", "symbol_b": "C"}, {**pair, "symbol": "A", "symbol_b": "B-C"}]
+    assert study.outcome(m.view(), both[0]).notna().any()
+    with pytest.raises(ValueError, match="would have the same name in the table"):
+        study.outcome(m.view(), both)
 
 
 @pytest.mark.parametrize("call, said", [
@@ -313,6 +347,11 @@ def test_a_state_in_long_spells_fools_a_plain_test_and_not_this_one():
         t = study.states(d, on, luck.ret(d, 20, "AAA"))
         ours += abs(t.loc["difference", "mean"]) > t.loc["luck", "mean"]
     assert plain / 80 > 0.3 and ours / 80 <= 0.14
+
+
+def test_a_table_that_states_no_luck_is_not_counted_as_one_that_did_not_pass():
+    with pytest.raises(ValueError, match="no luck level is stated"):
+        luck.share_passing("five_minute_bars", 1, 2000, 6)            # 25 sessions are too few to say
 
 
 def test_what_is_there_is_found():
@@ -370,7 +409,9 @@ def test_the_static_check_knows_the_library_from_a_name_of_the_codes_own():
     assert check_code("def explore(data):\n    return study.outcome(data, {})\n", reads_later=True) == []
     for own in ("def signal(data):\n    study = data.series('AAA')\n    return study\n",
                 "def signal(data):\n    return data.frame().apply(lambda study: study.mean())\n",
-                "def study(x):\n    return x\n\ndef signal(data):\n    return study(data.series('AAA'))\n"):
+                "def study(x):\n    return x\n\ndef signal(data):\n    return study(data.series('AAA'))\n",
+                "def signal(data):\n    try:\n        return data.series('AAA')\n    except KeyError as study:\n        raise study\n",
+                "def signal(data):\n    match data.symbols:\n        case [first, *study]:\n            return data.series(study[0])\n"):
         assert check_code(own) == []
 
 
