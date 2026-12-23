@@ -265,6 +265,9 @@ def test_insufficient_evidence_leaves_the_holdout_untouched_and_a_pass_spends_it
     holdout = record["report"]["gates"][-1]
     assert holdout["passed"] and holdout["numbers"]["first_bar"] == DEV and holdout["numbers"]["bars"] == BARS - DEV
     assert loads == [CAP, CAP, LAST] and record["holdout"]["bars"] == BARS - DEV
+    cuts = record["holdout"]["signal_cutoffs"]
+    assert DEV <= cuts[0] < cuts[-1] == BARS - 2 and len(cuts) >= 3
+    assert 0 < record["holdout"]["signal_check_seconds"] < record["seconds"]
     (release,) = ledger.holdout_releases()
     assert release["checksum"] == record["checksum"] == ledger.read_strategy(ids["good"])["checksum"]
     assert release["strategy_id"] == ids["good"] and release["signals"] == ["sig-0001"]
@@ -335,6 +338,7 @@ def test_a_signal_that_reads_later_data_is_caught_when_the_holdout_is_released(s
     inst, ids = setup
     ledger = Ledger(inst.ledger_dir)
     dry = evaluate_strategy(inst, ids["peeking"], release=False)
+    assert dry["subject"]["prior_holdout_runs"] == 1  # its near-copy on sig-0001
     assert dry["verdict"] == "holdout_not_released" and dry["failure_category"] is None
     assert gate_names(dry) == ["account_fit", "audit", "stress", "screen", "evidence", "holdout"]
     assert dry["report"]["gates"][-1]["passed"] is None and not dry["holdout_released"]
@@ -368,7 +372,7 @@ def test_a_crash_between_the_release_record_and_the_run_still_spends_the_holdout
     checksum = ledger.read_strategy(ids["good2"])["checksum"]
     release = ledger.holdout_release(checksum)
     assert release is not None and release["strategy_id"] == ids["good2"]
-    assert release["prior_holdout_runs"] == 1          # the first strategy on sig-0001 spent its holdout before
+    assert release["prior_holdout_runs"] == 2          # the first strategy and its near-copy on sig-0002
     assert ledger.commit_messages()[0].startswith(f"holdout released: {ids['good2']}")
     assert ledger.evaluations(ids["good2"]) == []
     with pytest.raises(EvaluationError, match="was released already"):

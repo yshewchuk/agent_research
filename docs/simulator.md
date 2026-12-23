@@ -290,7 +290,8 @@ the run's cap. Grid points, walk-forward blocks and neighbours get none.
   it, so the outlook does not change as the run's trials grow.
 - `evidence`: `holdout_bars`, counted as the evaluator would count it now (`holdout_span`,
   from the store's calendar and `holdout_last_day`, never from prices); `prior_holdout_runs`
-  on strategies sharing a signal (`prior_holdout_runs`) and the `holdout_bar` they give; the
+  in any of the strategy's [signal families](evaluation.md#which-strategies-share-tests)
+  and the `holdout_bar` they give, the
   `share` of resampled holdouts in which `edge_share` of the edge reaches that bar, the
   `threshold` and `edge_shows`; `holdout_bars_needed`, the length that would be enough, up
   to `searched_up_to_bars`; `expected_position_changes` against `min_position_changes`, the
@@ -299,12 +300,12 @@ the run's cap. Grid points, walk-forward blocks and neighbours get none.
   and to within 5% (`QUICK_SEARCH` in `engine/gates/outlook.py`), where the evaluator uses
   `evidence.samples` (2,000) and 1%, because the full search alone can take several seconds.
   `holdout_bars_needed_is` says so. The share at the holdout's own length is never coarsened.
-- `family_tests`: the holdout runs already `used` by strategies sharing a signal with this
-  one, the `limit` (`holdout.max_tests_per_family`), how many are `left`, and
+- `family_tests` gives the holdout runs already `used` across those families,
+  the `limit` (`holdout.max_tests_per_family`), how many are `left`, and
   `holdout_bar_next_test`, the bar this strategy's test would have to reach.
 - `expected_result`: `result` (`rejected_at_screen`, `insufficient_evidence`,
   `no_tests_left` or `holdout`), the same in words, and what it assumes: that the account,
-  audit and stress checks pass, and that no other strategy sharing a signal uses a test
+  audit and stress checks pass, and that no other strategy in those families uses a test
   before this one is evaluated.
 
 Settings come from the instance's `config/evaluation.yaml` through `evaluation_config`, the

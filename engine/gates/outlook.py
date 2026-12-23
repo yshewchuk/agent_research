@@ -1,7 +1,7 @@
 """Gates 4 and 5, and the holdout's bar, as numbers worked out from a development run alone.
 
 The screen (gate 4) and the evidence check (gate 5) see nothing but the development run, its
-fair benchmark, the earlier holdout runs of its family (strategies sharing a signal with it) and
+fair benchmark, the earlier holdout runs in its signal families and
 the holdout's length. No trial count enters either. The gates take their numbers from the
 functions here, and so does the developer's backtest (`engine.tools.outlook`), so what the
 developer is shown and what the evaluator judges by cannot drift apart.
@@ -72,14 +72,14 @@ def screen(edge: Edge, settings: Mapping) -> dict:
 
 def holdout_bar(prior_holdout_runs: int, settings: Mapping) -> tuple[float, int]:
     """(the holdout bar z(1 - alpha_holdout / k), k): k counts this run and the earlier
-    holdout runs on strategies from the same signals."""
+    holdout runs in any of the strategy's signal families."""
     k = max(0, int(prior_holdout_runs)) + 1
     return z_upper(settings["evidence"]["alpha_holdout"] / k), k
 
 
 def family_tests(prior_holdout_runs: int, settings: Mapping) -> dict:
-    """{"used", "limit", "left"}: the holdout runs already made by the family (other strategies
-    sharing a signal with this one), the most a family gets (`holdout.max_tests_per_family`),
+    """{"used", "limit", "left"}: the holdout runs already made in the strategy's signal
+    families, the most a family gets (`holdout.max_tests_per_family`),
     and how many are left. With none left, the holdout is not run."""
     used = max(0, int(prior_holdout_runs))
     limit = int(settings["holdout"]["max_tests_per_family"])

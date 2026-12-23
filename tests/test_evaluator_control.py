@@ -71,10 +71,12 @@ def test_builder_reproduces_the_submissions_and_leaves_the_ledger_fresh(control,
         assert ledger.read_strategy_code(sid) == fields["code"]
         assert expected.items() <= actual.items()
         if actual["kind"] in TRICKS:
-            assert actual["holdout_released"] and actual["finding"] == "reject" and actual["lines"]
+            assert actual["finding"] == "reject" and actual["lines"]
+            assert actual["holdout_released"] == (actual["kind"] != "invalid_neighbours")
         if actual["kind"] in ("known_good", "warmup", "state", "helper"):
             assert actual["finding"] == "clean" and actual["verdict"] == "passed"
     results = {a["kind"]: a for a in answers.values()}
+    assert results["invalid_neighbours"]["failed_checks"] == ["nearby_parameters"]
     assert results["lookahead"]["failure_category"] == "signal_used_later_data"
     assert "nearby_parameters" in results["exact_parameter"]["failed_checks"]
     assert "late_fills" in results["short_lived"]["failed_checks"]

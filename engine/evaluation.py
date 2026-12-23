@@ -18,8 +18,8 @@ Evaluating a strategy (`evaluate_strategy`):
    function, which exists only inside this evaluation: it first commits a holdout record keyed
    by the spec's checksum to the ledger (refused if one exists), and only then loads the bars
    up to the holdout's last day. If the process dies after that commit, the holdout still
-   counts as used. The signals are then recomputed on the longer history; if their values on
-   the development bars change, the signal used later data and the strategy is rejected
+   counts as used. The signals are then recomputed on the longer history and on histories cut
+   inside the holdout. If withholding later bars changes an earlier value the strategy is rejected
    (failure category `signal_used_later_data`), with the holdout counted as used.
 6. The result goes to `evaluations/ev-NNNN.json` in the ledger and a readable report under the
    instance's reports/evaluations/. A developer sees only the verdict and failure category.
@@ -49,6 +49,7 @@ import math
 import secrets
 import shutil
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 
@@ -66,7 +67,7 @@ from .gates.claims import DESCRIBED, figure_lines
 from .groups import by_fund, table
 from .ingest.market_days import MANIFEST_KEY as MARKET_DAYS_KEY
 from .ledger import Ledger, LedgerError
-from .lookahead import same_bars
+from .lookahead import DEFAULT_BANDS, MAX_PARALLEL, choose_cutoffs, registration_bands, same_bars
 from .outcomes import group_of
 from .runner import JobData, Runner, runner_for
 from .runs import matches_calendar, measured_with, store_cap, with_series
@@ -329,6 +330,31 @@ def changed_signals(before: dict, after: dict, market) -> dict[str, dict]:
     return changed
 
 
+def _holdout_changes(runner: Runner, codes: dict, data: JobData, tag: str, groups: dict,
+                     signals: dict, cutoffs: list[int]) -> dict[str, dict]:
+    """Compare fresh runs ending inside the holdout with the already computed full run.
+    Keep all earlier bars for warm-up. Count each changed bar once across cuts and funds."""
+    market = data.market()
+    reference = {sid: table(values) for sid, values in signals.items()}
+    differing = {sid: np.zeros(len(market), dtype=bool) for sid in codes}
+
+    def shortened(cut):
+        return _signal_values(runner, codes, data.truncated(int(market.keys[cut])), tag, groups)
+
+    with ThreadPoolExecutor(max_workers=min(len(cutoffs), MAX_PARALLEL)) as pool:
+        for cut, values in zip(cutoffs, pool.map(shortened, cutoffs)):
+            kept = slice(None, cut + 1)
+            for sid, short in values.items():
+                differing[sid][kept] |= ~same_bars(reference[sid][kept], table(short))
+
+    changed = {}
+    for sid, mask in differing.items():
+        days = [market.label(int(i)) for i in np.flatnonzero(mask)]
+        if days:
+            changed[sid] = {"bars_differing": len(days), "first_day_differing": days[0], "days_differing": days}
+    return changed
+
+
 def trials_behind(ledger: Ledger, spec: dict) -> dict:
     """The developer run's trial count at submission plus the trials behind each signal used.
 
@@ -365,7 +391,7 @@ def combined_trials(run: int, signals: dict[str, int]) -> int:
 
 
 def prior_holdout_runs(ledger: Ledger, spec: dict) -> int:
-    """Holdout releases already recorded for other strategies that share a signal with this one."""
+    """Holdout releases for other strategies in any of this one's signal families."""
     return ledger.prior_holdout_runs(spec)
 
 
@@ -418,7 +444,8 @@ class _Sources:
 def _failure_category(failure: dict | None) -> str | None:
     if not failure:
         return None
-    if failure["gate"] == "holdout" and "signals_unchanged" in failure["checks"]:
+    changed = {"signals_unchanged", "holdout_signals_unchanged"}
+    if failure["gate"] == "holdout" and changed.intersection(failure["checks"]):
         return SIGNAL_CHANGED
     if FUNDS_CHECK in failure["checks"]:
         return OUTSIDE_FUNDS
@@ -622,6 +649,8 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
         # From here on the holdout counts as used, whatever happens.
         full = _load(inst, storage, store, last_day, symbols=list(dev.market.symbols))
         state["holdout"] = {"store_index_sha256": full.index_sha256, "bars_loaded": len(full.market)}
+        if len(full.market) != n_dev + holdout_bars:
+            raise ValueError("the loaded holdout length does not match the calendar")
         state["label"] = full.market.label
         inputs, _ = _account(inst, store, full, sim)
         try:
@@ -634,6 +663,21 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
             raise HoldoutRejected({"name": "signals_unchanged", "rule": "each signal's values on the development bars "
                                    "are the same when it is recomputed on the longer history",
                                    "numbers": {"changed": changed}})
+        if codes:
+            started_check = time.perf_counter()
+            # Use the registration draw on the new bars alone, with one batch of sandbox jobs.
+            cuts = choose_cutoffs(holdout_bars, secrets.randbits(63), registration_bands(DEFAULT_BANDS))
+            cutoffs = [n_dev + cut for cut in cuts]
+            try:
+                changed = _holdout_changes(runner, codes, full.data, tag, groups, full_signals, cutoffs)
+            except ValueError as e:
+                raise HoldoutRejected({"name": "signals_recomputed", "rule": "every signal can be recomputed "
+                                       "on histories cut inside the holdout", "numbers": {"error": str(e)}}) from None
+            finally:
+                state["holdout"].update(signal_cutoffs=cutoffs, signal_check_seconds=time.perf_counter() - started_check)
+            if changed:
+                raise HoldoutRejected({"name": "holdout_signals_unchanged", "rule": "withholding later holdout bars "
+                                       "leaves every earlier signal value unchanged", "numbers": {"changed": changed}})
         sources.prepare(inputs.market, full_signals)
         return inputs
 
@@ -725,8 +769,8 @@ def report_text(record: dict, evaluation=None) -> str:
         f"Holdout: {record['holdout']['bars']} bars to {record['holdout']['last_day']}"
         f"{'' if record['holdout_requested'] else ' (not requested: --no-holdout)'}",
         f"Trials behind it: {t['total']} (developer run {t['run']}, signals "
-        f"{json.dumps(t['signals'], sort_keys=True)}; reported, deciding nothing); earlier holdout runs on its "
-        f"signals (its family's tests used): {record['subject']['prior_holdout_runs']}",
+        f"{json.dumps(t['signals'], sort_keys=True)}; reported, deciding nothing); earlier holdout runs in its "
+        f"signal families: {record['subject']['prior_holdout_runs']}",
         f"Simulator settings the same as at submission: {'yes' if record['simulator_same_as_submission'] else 'NO'}",
         f"Failure category: {record.get('failure_category') or '-'}",
         f"Engine commit: {record['measured_with'].get('engine_commit')}"
@@ -734,6 +778,8 @@ def report_text(record: dict, evaluation=None) -> str:
         f"Started {record['started']}, finished {record.get('finished')}, {record.get('seconds', 0):.1f} s",
         "",
     ]
+    if "signal_check_seconds" in record["holdout"]:
+        lines.append(f"Checking signals inside the holdout took {record['holdout']['signal_check_seconds']:.2f} s.")
     if record.get("verdict") == ERROR:
         lines += [f"Verdict: error after the holdout was released: {record.get('error')}",
                   "The holdout counts as used."]

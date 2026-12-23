@@ -67,15 +67,15 @@ def render(evaluation: Evaluation | Mapping) -> str:
             for row in numbers.get("runs", []):
                 lines.append(f"      costs x{_number(row.get('multiple'))}: {_reading(row, lower_risk)}")
             for row in numbers.get("neighbours", []):
+                step = "whole-number step" if row.get("whole_number_step") else "/".join(
+                    f"{s:+.0%}" for s in row["steps"])
                 if row.get("permitted") is False:
                     lines.append("      {}={} ({}): not permitted by the account ({}), left out".format(
-                        row["parameter"], _number(row["value"]), "/".join(f"{s:+.0%}" for s in row["steps"]),
-                        (row.get("breach") or {}).get("rule")))
+                        row["parameter"], _number(row["value"]), step, (row.get("breach") or {}).get("rule")))
                     continue
                 must = (", must hold" if lower_risk else ", must be positive") if row["positive_required"] else ""
                 lines.append("      {}={} ({}{}): {}".format(
-                    row["parameter"], _number(row["value"]), "/".join(f"{s:+.0%}" for s in row["steps"]), must,
-                    _reading(row, lower_risk)))
+                    row["parameter"], _number(row["value"]), step, must, _reading(row, lower_risk)))
             if "annual_edges" in numbers:
                 edges = [e for e in numbers["annual_edges"] if e is not None]
                 if edges:

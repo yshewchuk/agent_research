@@ -249,11 +249,12 @@ class Trace(Page):
         commit = self.ledger.first_commit_id(path)
         before = commit and evaluation_commit and self.ledger.precedes(commit, evaluation_commit)
         self.check(f"Release commit {display(commit)} precedes evaluation commit {display(evaluation_commit)}", before)
-        # Count shared signals once per earlier release, even if several signals overlap.
+        # Older releases counted exact ids. New ones record the family at release time.
+        family = set(release.get("family_signals", release["signals"]))
         prior = []
         if commit:
             for other in self.ledger.holdout_releases():
-                if other["checksum"] == checksum or not set(release["signals"]).intersection(other.get("signals", [])):
+                if other["checksum"] == checksum or not family.intersection(other.get("signals", [])):
                     continue
                 earlier = self.ledger.first_commit_id(f"holdouts/{other['checksum']}.json")
                 if earlier and self.ledger.precedes(earlier, commit):
