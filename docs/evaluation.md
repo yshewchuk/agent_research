@@ -673,6 +673,7 @@ What each gate does:
 - **Screen.** All six checks on the development run.
 - **Evidence.** The growth beyond the mix is cut to `falling_markets.carried_share` (half). Tests are made by drawing whole
   declines, each with the stretch before it. Declines are then found again in each, so a test with too few does not pass.
+  `own_choice` is read before the cut ("How much is assumed to carry over").
 - **Holdout.** All six checks, and `costs`: the claim still stands at twice the costs. With too few declines in the test the
   verdict is *insufficient evidence*, but **the test is used**: nothing after the cap is read before the release, not
   even to count declines.
@@ -769,6 +770,50 @@ true gain. When the crash is in the data, `steady_growth` passed in none of them
 | the inverse on a very good warning | `falling_markets` | 4 | stress 1, screen 12, evidence 11 and test 2 (both insufficient evidence) |
 | the same, moved in time | `falling_markets` | 0 | stress 23, screen 5, evidence 2 |
 | always bonds | `falling_markets` | 0 | stress 26, screen 2, evidence 2 |
+
+### How much is assumed to carry over
+
+Part of any development result is luck, so the evidence check asks whether the test could still show it if only part carried
+over. Each claim has its own part. For the two new ones it is `carried_share`, 0.5 in the template, and
+`evidence.edge_share` does not touch them. `python -m tests.study_strategy_jobs carried` takes accounts that pass
+development (at most 60 of each kind from 1,000 markets, 200 resamples each) and gives the share that the check lets on to a seven-year test:
+
+| Accounts that passed development | Measured | At 0.25 | At 0.35 | At 0.5 |
+| --- | --- | --- | --- | --- |
+| **`steady_growth`** | | | | |
+| stocks or inverse daily: weak | 60 | 5% | 23% | 60% |
+| stocks or inverse daily: usual | 60 | 8% | 28% | 68% |
+| stocks or inverse daily: strong | 60 | 2% | 18% | 65% |
+| leans stocks or bonds: weak | 60 | 0% | 2% | 43% |
+| leans stocks or bonds: usual | 60 | 0% | 5% | 53% |
+| leans stocks or bonds: strong | 60 | 7% | 50% | 93% |
+| no skill: best of 20 random | 20 | 5% | 25% | 60% |
+| no skill: hidden crash | 40 | 15% | 30% | 62% |
+| no skill: all others | 14 | 0% | 14% | 36% |
+| **`falling_markets`** | | | | |
+| inverse on a warning: weak | 30 | 17% | 30% | 67% |
+| inverse on a warning: usual | 60 | 32% | 58% | 87% |
+| inverse on a warning: strong | 60 | 43% | 65% | 88% |
+| bonds on a warning, all three | 21 | 19% | 48% | 76% |
+| daily trades on a warning: weak | 16 | 25% | 38% | 75% |
+| daily trades on a warning: usual | 60 | 20% | 53% | 88% |
+| daily trades on a warning: strong | 60 | 25% | 55% | 80% |
+| some of the inverse always, more on a warning | 60 | 32% | 58% | 90% |
+| no skill: best of 20 random | 40 | 28% | 38% | 72% |
+| no skill: hidden crash | 67 | 28% | 43% | 63% |
+| no skill: all others | 30 | 20% | 30% | 70% |
+
+- **At 0.25 `steady_growth` hardly ever reaches its test,** even with strong skill. A quarter of a gain near 1 is about the 0.2
+  that `steadier` asks for, so the rule itself is then out of reach.
+- **A lower value does not tell skill from luck.** It stops both. This check asks whether a test is long enough to be
+  worth spending. Development and the test keep out strategies without skill.
+- The groups without skill are small, because few of them pass development. Read their figures as rough.
+
+**`own_choice` and the cut.** The cut is taken only from what the strategy chose, so it also lowers the part of the growth that is
+its own. Read after a cut to 0.5, the rule would ask for about 40% in development and not 25%. That did matter at 0.5: of 16 accounts that always
+hold some of the inverse and more on a warning, which owe 37% of their growth to their choices, 50% were let on with the rule and 88% without it. The check
+now reads this one rule on the resampled growth before the cut. It then lets on the same share with and without the rule for every kind of account
+with skill. The screen and the test apply the rule in full, as before.
 
 ### Choosing the claim after the fact
 
