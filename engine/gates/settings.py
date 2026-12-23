@@ -91,3 +91,10 @@ def _check(s: dict) -> None:
     count(ev["samples"], "evidence.samples")
     count(ev["max_holdout_bars"], "evidence.max_holdout_bars", 2)
     count(s["holdout"]["max_tests_per_family"], "holdout.max_tests_per_family")
+    risk = s["lower_risk"]
+    fraction(risk["min_reduction"], "lower_risk.min_reduction", 0.0, 0.99)
+    fraction(risk["min_t"], "lower_risk.min_t", 0.0, 100.0)
+    fraction(risk["return_weight"], "lower_risk.return_weight", 0.1, 100.0)
+    fraction(risk["max_behind_holding_less"], "lower_risk.max_behind_holding_less")
+    fraction(risk["reduction_share"], "lower_risk.reduction_share")
+    count(risk["min_block_bars"], "lower_risk.min_block_bars")

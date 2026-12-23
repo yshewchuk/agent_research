@@ -273,6 +273,10 @@ simulation the backtest already made, by the functions the gates themselves call
 (`engine.gates.outlook`), so it runs no strategy code, counts no trial and reads no bar after
 the run's cap. Grid points, walk-forward blocks and neighbours get none.
 
+- `claim`: what the backtest's `claim` argument said, `return` when absent, and `figures`: what the
+  strategy earns and what it loses beside the fixed mix, the same whichever claim is made. With
+  `lower_risk`, `screen` holds that claim's `rules` and `evidence` its `claim_shows`
+  (`docs/evaluation.md`, "The lower-risk claim").
 - `edge`: the annual edge over the fair benchmark (the fixed mix at the run's own average
   weights, as the evaluator builds it), its yearly volatility, their ratio, the t-statistic,
   the number of returns, the block length, the holding period and the benchmark's weights.
