@@ -87,12 +87,13 @@ def add_parsers(sub, add_instance) -> None:
                         "assignments/, config/budgets.yaml, agents.yaml, runner.yaml, bench.yaml); an instance's own "
                         "folder will do, and `templates` means the templates as they are. Give it once, or twice to "
                         "compare (default: templates)")
-    b.add_argument("--runs", type=int, default=3, metavar="N", help="finder runs for each set-up on each market (default 3)")
-    b.add_argument("--suite", choices=("basic", "hard", "questions"), default="basic",
+    b.add_argument("--runs", type=int, default=None, metavar="N",
+                   help="finder runs for each set-up on each market (default 2 for graded, 3 otherwise)")
+    b.add_argument("--suite", choices=("basic", "hard", "questions", "graded"), default="basic",
                    help="daily benchmark suite (default basic)")
-    b.add_argument("--markets", type=int, metavar="N", help="planted markets on consecutive seeds, plus one control "
-                   "(hard and questions default 3, basic fixed at 1; questions also builds one group market)")
-    b.add_argument("--reserved", action="store_true", help="final hard or questions check on separate seeds, totals only")
+    b.add_argument("--markets", type=int, metavar="N", help="planted markets on consecutive seeds, plus one control/empty market "
+                   "(graded defaults 5, hard and questions default 3, basic fixed at 1; questions also builds one group market)")
+    b.add_argument("--reserved", action="store_true", help="final hard, questions or graded check on separate seeds, totals only")
     b.add_argument("--seed", type=int, default=0, help="first market seed, or offset with --reserved (default 0)")
     b.add_argument("--assignment", metavar="FILE", help="the finders' assignment, unless the set-up's bench.yaml names one (default: finder_open.md)")
     b.add_argument("--variants", metavar="LIST", help="method paragraphs to use, one per run in turn, e.g. a,b,c")
@@ -107,6 +108,17 @@ def add_parsers(sub, add_instance) -> None:
     b.add_argument("--keep", action=argparse.BooleanOptionalAction, default=True,
                    help="keep each run's throwaway instance (default); --no-keep keeps only its records")
     b.set_defaults(func=cmd_agent_bench)
+
+    cmp_p = asub.add_parser("compare", help="compare two finished graded bench scorecards on the same seeds",
+                            description="Compares two finished `--suite graded` scorecards built on the same seeds "
+                                        "and generator version (even from different engine commits) by dealing "
+                                        "sessions between versions within each market.")
+    cmp_p.add_argument("first", metavar="FIRST", help="baseline scorecard.json or bench output directory")
+    cmp_p.add_argument("second", metavar="SECOND", help="candidate scorecard.json or bench output directory")
+    cmp_p.add_argument("--setup-a", metavar="NAME", help="set-up name in the first scorecard (needed if it holds two)")
+    cmp_p.add_argument("--setup-b", metavar="NAME", help="set-up name in the second scorecard (needed if it holds two)")
+    cmp_p.add_argument("--json", action="store_true", dest="as_json", help="print the comparison as JSON")
+    cmp_p.set_defaults(func=cmd_agent_compare)
 
 
 def cmd_tool_server(args) -> int:
@@ -244,12 +256,24 @@ def cmd_agent_bench(args) -> int:
     if args.keep:
         print("The throwaway instances were kept: delete the output folder when you are done.")
     reviewed = list((card["evaluator"] or {}).get("setups", {}).values())
-    if args.suite in ("hard", "questions"):
+    if args.suite in ("hard", "questions", "graded"):
         done = all(c["finished"] == c["sessions"] for group in card["totals"].values() for c in group.values())
     else:
         done = all(c["finished"] == len(c["runs"]) for cells in card["cells"].values() for c in cells.values())
     done = done and all(c["finished"] == c["sessions"] for c in reviewed)
     return 0 if done else 1
+
+
+def cmd_agent_compare(args) -> int:
+    import json
+    from .graded_scorecard import compare_scorecards, format_comparison
+
+    result = compare_scorecards(args.first, args.second, setup_a=args.setup_a, setup_b=args.setup_b)
+    if args.as_json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    else:
+        print(format_comparison(result), end="")
+    return 0
 
 
 __all__ = ["add_parsers", "AgentError"]

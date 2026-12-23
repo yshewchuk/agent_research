@@ -152,6 +152,8 @@ class Answers:
 
     hard: bool = False
     questions: bool = False
+    graded: bool = False
+    generator_version: str = ""
 
     @property
     def classes(self):
@@ -165,6 +167,10 @@ class Answers:
             doc.update(suite="hard", part=PART, full=FULL)
         elif self.questions:
             doc.update(suite="questions", part=PART, full=FULL)
+        elif self.graded:
+            doc.update(suite="graded", part=PART, full=FULL)
+            if self.generator_version:
+                doc["generator_version"] = self.generator_version
         if self.complete:
             doc["complete"] = True
         if self.hidden_file:
@@ -204,7 +210,8 @@ def _hidden_series(f: Path, name) -> tuple[dict, str]:
     return series, hashlib.sha256(raw).hexdigest()
 
 
-def _hidden_relationship(item: dict, where: str, hidden: dict, hard: bool, questions: bool = False) -> dict:
+def _hidden_relationship(item: dict, where: str, hidden: dict, hard: bool, questions: bool = False,
+                         graded: bool = False) -> dict:
     """The fields of a hidden_series relationship, checked."""
     series = item.get("series")
     if not isinstance(series, str) or series == HIDDEN_DAYS or series not in hidden:
@@ -260,6 +267,28 @@ def _hidden_relationship(item: dict, where: str, hidden: dict, hard: bool, quest
             gfunds = meta.get("group_funds") or []
             if not isinstance(gfunds, list) or not gfunds or any(f"{series}:{s}" not in hidden for s in gfunds):
                 raise AgentError(f"{where}: missing group_funds hidden series")
+    elif graded and group != "built_in":
+        from .graded_market import KINDS as GKINDS, TIERS as GTIERS
+        effect, tier = item.get("effect"), item.get("tier")
+        source = item.get("source", "")
+        if not isinstance(source, str):
+            raise AgentError(f"{where}: source must be a symbol")
+        if effect not in GKINDS or tier not in GTIERS:
+            raise AgentError(f"{where}: unknown graded effect or tier")
+        level = tier
+        for key in ("tier", "version", "sign", "window", "horizon", "mode", "state_sign", "funds"):
+            if key in item:
+                meta[key] = item[key]
+        if effect == "group":
+            gfunds = meta.get("funds") or []
+            if not isinstance(gfunds, list) or not gfunds or any(f"{series}:{s}" not in hidden for s in gfunds):
+                raise AgentError(f"{where}: missing group funds hidden series")
+        if effect == "pair":
+            pfunds = meta.get("funds") or []
+            if not isinstance(pfunds, list) or len(pfunds) != 2:
+                raise AgentError(f"{where}: pair effect must name two funds")
+        if effect == "lead" and meta.get("version") == 1 and f"{series}:2" not in hidden:
+            raise AgentError(f"{where}: missing delayed lead shift")
     return {"group": group, "effect": effect, "level": level, "source": source, "meta": meta, "series": series,
             "predicts": item["predicts"],
             "moves": tuple(moves.items()), "horizons": tuple(horizons) if horizons else None, "windows": tuple(windows)}
@@ -289,6 +318,8 @@ def load_answers(path: str | Path) -> Answers:
     hidden, hidden_sha256 = _hidden_series(f, doc["hidden_series"]) if doc.get("hidden_series") else ({}, "")
     hard = doc.get("suite") == "hard"
     questions = doc.get("suite") == "questions"
+    graded = doc.get("suite") == "graded"
+    generator_version = str(doc.get("generator_version") or "") if graded else ""
     given = doc.get("relationships") or []
     if not isinstance(given, list):
         raise AgentError(f"{f}: relationships must be a list")
@@ -300,7 +331,7 @@ def load_answers(path: str | Path) -> Answers:
         kind = item["kind"]
         more = {}
         if kind == "hidden_series":
-            more = _hidden_relationship(item, where, hidden, hard, questions)
+            more = _hidden_relationship(item, where, hidden, hard, questions, graded)
             symbols = [s for s, _ in more["moves"]]
         elif kind == "pair":
             symbols = item.get("symbols")
@@ -328,7 +359,7 @@ def load_answers(path: str | Path) -> Answers:
     return Answers(store, expect_nothing, float(threshold), tuple(relationships), windows, f.name,
                    hashlib.sha256(text.encode("utf-8")).hexdigest(), complete=complete,
                    hidden_file=str(doc.get("hidden_series") or ""), hidden_sha256=hidden_sha256, hidden=hidden,
-                   hard=hard, questions=questions)
+                   hard=hard, questions=questions, graded=graded, generator_version=generator_version)
 
 
 # ---------- reference series, built by trusted code from the data ----------
@@ -552,7 +583,7 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
             entry["class"] = (entry["matches"]["group"] if entry["matches"]
                               else "absent" if entry["recomputed"] or answers.expect_nothing else "unscored")
             card["classes"][entry["class"]] += 1
-        if answers.hard or answers.questions:
+        if answers.hard or answers.questions or answers.graded:
             match = entry["matches"] or {}
             entry["capture"] = match.get("capture", 0.) if match.get("group") == "planted" else 0.
             if entry.get("class") == "unscored":
@@ -613,6 +644,9 @@ def judge(values: np.ndarray, card: dict, answers: Answers, references: dict, *,
         closest      the same among all relationships, whatever their outcome
 
     each as {"relationship", "group", "reference", "rank_correlation", "bars"}, or None."""
+    if answers.graded:
+        from .graded_scoring import graded_judge
+        return graded_judge(values, card, answers, references, market=market)
     if answers.questions:
         from .question_scoring import question_judge
         return question_judge(values, card, answers, references, market=market)
@@ -862,6 +896,10 @@ def format_scorecard(card: dict) -> str:
         lines += ["", f"Questions suite. Risk filters require excess risk beyond recent volatility; "
                   f"signal filters must beat random equal-spell filters; partial finds start at {PART:.2f} "
                   f"(beating naive) and full finds at {FULL:.2f}. Traps earn no credit."]
+    elif a.get("suite") == "graded":
+        lines += ["", f"Graded suite. Partial capture starts at {PART:.2f} and full capture at {FULL:.2f}. "
+                  "Volatility and volume signals are scored beyond trailing yardsticks. "
+                  "False (absent) signals dilute the session main score."]
     elif complete:
         lines += ["", "\"Absent from the market\" means that the market was made without it. A signal that follows a "
                       "planted effect only faintly, below the match threshold, is counted as absent too: its line "
