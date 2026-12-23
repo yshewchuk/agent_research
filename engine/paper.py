@@ -135,7 +135,14 @@ def read_record(ledger: Ledger, sid: str) -> Record:
         return [json.loads(f.read_text()) for f in sorted((folder / what).glob("*.json"))]
 
     f = folder / "account.json"
-    return Record(json.loads(f.read_text()) if f.is_file() else None, read("days"), read("notes"))
+    record = Record(json.loads(f.read_text()) if f.is_file() else None, read("days"), read("notes"))
+    account = record.account
+    if (account is not None or record.days) and not (
+            isinstance(account, dict) and isinstance(account.get("start"), str)
+            and isinstance(account.get("simulator"), dict)
+            and isinstance(account["simulator"].get("starting_cash"), Real)):
+        raise ValueError("account.json is missing, or lacks its start or starting cash")
+    return record
 
 
 def _status(ledger: Ledger, *args: str) -> str:

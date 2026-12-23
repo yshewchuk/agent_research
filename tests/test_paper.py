@@ -247,12 +247,15 @@ def test_looking_at_the_ledger_takes_no_lock_another_writer_needs(world, monkeyp
     assert looks and all(args[0] == "--no-optional-locks" for args in looks)
 
 
-@pytest.mark.parametrize("which,content", [(1, b"{"), (0, b"\xff\xfe\x00")])      # a new file, and a recorded one
+@pytest.mark.parametrize("which,content", [
+    (1, b"{"), (0, b"\xff\xfe\x00"),                                              # a new file, and a recorded one
+    ("account", b"{}"), ("account", b'{"start": "2026-01-02", "simulator": {}}')])  # readable, but not an account
 def test_a_record_that_cannot_be_read_stops_only_its_strategy(world, which, content):
     broken, fine = world.strategy(HOLD), world.strategy(CASH)
     world.evening(START)
     second = days_from(2)[-1]
-    (world.ledger.path / "paper" / broken / "days" / f"{days_from(2)[which]}.json").write_bytes(content)
+    file = "account.json" if which == "account" else f"days/{days_from(2)[which]}.json"
+    (world.ledger.path / "paper" / broken / file).write_bytes(content)
     outcomes = {o.strategy_id: o for o in world.evening(second)}
     assert outcomes[broken].failed and not outcomes[fine].failed
     text = world.page()
