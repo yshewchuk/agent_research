@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import calendar
+import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
@@ -33,16 +34,33 @@ def file_order(entry: dict) -> tuple[str, str, int, str]:
     return (entry["from"], entry["to"], retry, entry["key"])
 
 
+def revision_order(entry: dict) -> tuple[int, int, int, str, str, int, str]:
+    """Precedence order for overlapping raw files (later wins in curated dedup).
+    Uses the upload-time revision (`rev`) when present; falls back deterministically
+    for legacy entries without a revision."""
+    rev = entry.get("rev")
+    if isinstance(rev, int) and not isinstance(rev, bool) and rev > 0:
+        return (1, rev, 0, "", "", 0, entry["key"])
+    return (0, 0, int(bool(entry.get("complete"))), *file_order(entry))
+
+
+def _bars_sha256(bar_rows: list[dict]) -> str:
+    """Canonical SHA-256 of the bar payloads across all pages, ignoring request/paging metadata."""
+    return sha256_hex(json.dumps(bar_rows, sort_keys=True, separators=(",", ":")).encode())
+
+
 def _day_complete(day: date, starts: pd.Series) -> bool:
-    """Whether `starts` (in EXCHANGE_TZ, all on trade date `day`) reach the regular close."""
+    """Whether regular-session bars in `starts` (in EXCHANGE_TZ, on trade date `day`) reach the close."""
     if day not in schedule(day.year):
         return True
     close_bar = pd.Timestamp(closes(day)) - BAR
-    return bool(regular_mask(starts).any() and starts.max() >= close_bar)
+    regular = starts[regular_mask(starts)]
+    return bool(not regular.empty and regular.max() >= close_bar)
 
 
 def _analyze_pages(ticker: str, first: date, last: date, pages: list[dict]) -> dict:
     """Validate raw pages for [first, last] and summarize actual bar coverage in exchange time."""
+    bar_rows: list[dict] = []
     stamps: list[int] = []
     for page in pages:
         if page.get("adjusted") or page.get("ticker", ticker) != ticker:
@@ -56,11 +74,13 @@ def _analyze_pages(ticker: str, first: date, last: date, pages: list[dict]) -> d
             if not isinstance(row, dict) or type(row.get("t")) is not int:
                 raise MassiveError("expected a start timestamp in milliseconds on every five-minute bar")
             stamps.append(row["t"])
+            bar_rows.append(row)
 
     months = {first.isoformat()[:7]}  # retain coverage of empty ranges
+    bars_digest = _bars_sha256(bar_rows)
     if not stamps:
         return {"rows": 0, "months": sorted(months), "first_bar": None, "last_bar": None,
-                "prev_bar": None, "complete": False, "last_ts": None}
+                "prev_bar": None, "complete": False, "last_ts": None, "bars_sha256": bars_digest}
 
     try:
         starts = pd.Series(pd.to_datetime(stamps, unit="ms", utc=True)).dt.tz_convert(EXCHANGE_TZ)
@@ -79,7 +99,7 @@ def _analyze_pages(ticker: str, first: date, last: date, pages: list[dict]) -> d
     months.update(d.isoformat()[:7] for d in tdates.unique())
     if not in_range.any():
         return {"rows": len(stamps), "months": sorted(months), "first_bar": None, "last_bar": None,
-                "prev_bar": None, "complete": False, "last_ts": None}
+                "prev_bar": None, "complete": False, "last_ts": None, "bars_sha256": bars_digest}
 
     in_tdates = tdates[in_range]
     in_starts = starts[in_range]
@@ -94,6 +114,7 @@ def _analyze_pages(ticker: str, first: date, last: date, pages: list[dict]) -> d
         "prev_bar": unique_days[-2].isoformat() if len(unique_days) >= 2 else None,
         "complete": _day_complete(last_day, in_starts[in_tdates == last_day]),
         "last_ts": last_ts,
+        "bars_sha256": bars_digest,
     }
 
 
@@ -230,6 +251,7 @@ def _migrate_legacy(storage: Storage, ticker: str, files: list[dict]) -> None:
             "prev_bar": info["prev_bar"],
             "complete": info["complete"],
             "last_ts": info["last_ts"],
+            "bars_sha256": info["bars_sha256"],
             "settled": False,
         }
         updates.append((legacy, patch))
@@ -243,12 +265,17 @@ def _migrate_legacy(storage: Storage, ticker: str, files: list[dict]) -> None:
         legacy.update(patch)
 
 
+def _next_rev(files: list[dict]) -> int:
+    return max((f["rev"] for f in files if isinstance(f.get("rev"), int) and not isinstance(f["rev"], bool)), default=0) + 1
+
+
 def _recover_uploads(storage: Storage, ticker: str, prefix: str, files: list[dict]) -> set[str]:
     """Recover valid unlisted uploads and return every occupied key under `prefix`."""
     # A process may die after an upload, even partway through a month. The next run
     # can have a later end date, so looking up only the new request's key would miss it.
     known = {f["key"] for f in files}
     keys = set(storage.list(prefix))
+    recovered: list[dict] = []
     for key in sorted(keys - known):
         match = _KEY_RE.fullmatch(key.rsplit("/", 1)[-1])
         if not match:
@@ -269,7 +296,14 @@ def _recover_uploads(storage: Storage, ticker: str, prefix: str, files: list[dic
         except MassiveError:
             # An invalid unlisted upload reserves its key, never its dates.
             continue
-        files.append({"key": key, "from": first_s, "to": last_s, "sha256": sha, **info, "settled": False})
+        recovered.append({"key": key, "from": first_s, "to": last_s, "sha256": sha, **info, "settled": False})
+    # Assign upload revisions after any entries already listed in the manifest; among multiple
+    # recovered orphans, prefer completed sessions and then chronological/retry order.
+    rev = _next_rev(files)
+    for entry in sorted(recovered, key=lambda e: (bool(e["complete"]), file_order(e))):
+        entry["rev"] = rev
+        rev += 1
+        files.append(entry)
     return keys
 
 
@@ -315,45 +349,45 @@ def ingest_intraday(client: MassiveClient, storage: Storage, cache: Cache, ticke
                         or (end - last > timedelta(days=RECENT_DAYS))
                     )
                 )
-                if info["rows"] == 0:
-                    if settled:
-                        existing = next(
-                            (f for f in files if f["from"] == first_s and f["to"] == last_s and not f["rows"]),
-                            None,
-                        )
-                        if existing is not None:
-                            existing.update(
-                                first_bar=None, last_bar=None, prev_bar=None,
-                                complete=False, last_ts=None, settled=True,
+                if not info["complete"]:
+                    if info["rows"] == 0:
+                        if settled:
+                            existing = next(
+                                (f for f in files if f["from"] == first_s and f["to"] == last_s and not f["rows"]),
+                                None,
                             )
-                            continue
-                    else:
-                        # Keep one empty answer per open tail start date, even as `end` advances.
-                        existing = next((f for f in files if f["from"] == first_s and not f["rows"]), None)
-                        if existing is not None:
-                            if "last_bar" not in existing:
+                            if existing is not None:
                                 existing.update(
-                                    first_bar=None, last_bar=None, prev_bar=None,
-                                    complete=False, last_ts=None, settled=False,
+                                    first_bar=None, last_bar=None, prev_bar=None, complete=False,
+                                    last_ts=None, bars_sha256=info["bars_sha256"], settled=True,
                                 )
-                            continue
-                elif info["last_bar"] is not None and not info["complete"]:
-                    if settled:
-                        existing = next(
-                            (f for f in files if f["from"] == first_s and f["to"] == last_s
-                             and not f.get("complete") and f["rows"] == info["rows"]
-                             and f.get("last_bar") == info["last_bar"] and f.get("last_ts") == info["last_ts"]),
-                            None,
+                                continue
+                        else:
+                            # Keep one empty answer per open tail start date, even as `end` advances.
+                            existing = next((f for f in files if f["from"] == first_s and not f["rows"]), None)
+                            if existing is not None:
+                                if "last_bar" not in existing:
+                                    existing.update(
+                                        first_bar=None, last_bar=None, prev_bar=None, complete=False,
+                                        last_ts=None, bars_sha256=info["bars_sha256"], settled=False,
+                                    )
+                                continue
+                    else:
+                        # Covers both short sessions and overnight-spillover-only responses (rows > 0,
+                        # last_bar=None): reuse only when canonical bar contents match the latest entry.
+                        latest_same_start = max(
+                            (f for f in files if f["from"] == first_s and f["rows"]),
+                            key=revision_order,
+                            default=None,
                         )
-                        if existing is not None:
-                            existing["settled"] = True
-                            continue
-                    elif any(
-                        f["from"] == first_s and not f.get("complete") and f["rows"] == info["rows"]
-                        and f.get("last_bar") == info["last_bar"] and f.get("last_ts") == info["last_ts"]
-                        for f in files
-                    ):
-                        continue
+                        if (latest_same_start is not None
+                                and not latest_same_start.get("complete")
+                                and latest_same_start.get("bars_sha256") == info["bars_sha256"]):
+                            if not settled:
+                                continue
+                            if latest_same_start["to"] == last_s:
+                                latest_same_start["settled"] = True
+                                continue
 
                 stem = f"{prefix}/{first_s}_{last_s}"
                 key = f"{stem}.json.gz"
@@ -365,7 +399,7 @@ def ingest_intraday(client: MassiveClient, storage: Storage, cache: Cache, ticke
                 cache.stage_and_upload(storage, key, gz)
                 keys.add(key)
                 files.append({"key": key, "from": first_s, "to": last_s, "sha256": sha256_hex(gz),
-                              **info, "settled": settled})
+                              **info, "settled": settled, "rev": _next_rev(files)})
                 _settle_before_latest(files)
                 slot["covered_to"] = _covered_to(files)
                 downloaded += 1

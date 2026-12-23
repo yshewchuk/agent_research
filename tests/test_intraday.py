@@ -708,3 +708,131 @@ def test_malformed_unlisted_upload_reserves_key_and_gets_retry(source, pages):
     fake.requests.clear()
     assert download(day, day) == {"downloaded_files": 0, "gaps": {}} and not fake.requests
     assert json.loads(storage.get(MANIFEST_KEY))["bars_5m"]["AAA"] == slot
+
+
+def test_extended_hours_do_not_mask_incomplete_regular_session(source):
+    fake, storage, download, _ = source
+    day = "2024-02-02"
+    # Regular session stops at 12:55, but an after-hours bar at 16:05 is present.
+    fake.rows["AAA"] = {day: [*session(day, 42), bar(day, "16:05")]}
+    assert download(day, day) == {"downloaded_files": 1, "gaps": {"AAA": [[day, day]]}}
+    assert json.loads(storage.get(MANIFEST_KEY))["bars_5m"]["AAA"]["covered_to"] is None
+
+    # Half-day missing its 12:55 regular close bar is still incomplete despite a 13:05 bar.
+    half = "2024-11-29"
+    fake.rows["BBB"] = {half: [*session(half, 41), bar(half, "13:05")]}
+    assert download(half, half, symbols=("BBB",)) == {"downloaded_files": 1, "gaps": {"BBB": [[half, half]]}}
+
+    # Adding the 15:55 / 12:55 regular close bars completes both sessions.
+    fake.rows["AAA"][day] = [*session(day), bar(day, "16:05")]
+    fake.rows["BBB"][half] = [*session(half, 42), bar(half, "13:05")]
+    assert download(day, day) == {"downloaded_files": 1, "gaps": {}}
+    assert download(half, half, symbols=("BBB",)) == {"downloaded_files": 1, "gaps": {}}
+
+
+def test_short_response_revision_is_stored_before_settling(source):
+    fake, storage, download, _ = source
+    day = "2024-02-29"
+    bars_v1 = session(day, 42)
+    fake.rows["AAA"] = {day: bars_v1}
+    assert download(day, day) == {"downloaded_files": 1, "gaps": {"AAA": [[day, day]]}}
+    # Identical short retry does not upload another file.
+    assert download(day, day) == {"downloaded_files": 0, "gaps": {"AAA": [[day, day]]}}
+
+    # Same row count and final timestamp, revised volume on an open retry: must be stored.
+    bars_v2 = [dict(r) for r in bars_v1]
+    bars_v2[10]["v"] = 250
+    fake.rows["AAA"][day] = bars_v2
+    assert download(day, day) == {"downloaded_files": 1, "gaps": {"AAA": [[day, day]]}}
+    assert download(day, day) == {"downloaded_files": 0, "gaps": {"AAA": [[day, day]]}}
+
+    # Revise again on a later run where 2024-02-29 qualifies for settling (> RECENT_DAYS behind end):
+    # must store the revised bars under a new key before settling, never discard them.
+    bars_v3 = [dict(r) for r in bars_v1]
+    bars_v3[10]["v"] = 375
+    fake.rows["AAA"][day] = bars_v3
+    r = download(day, "2024-03-15")
+    assert r["downloaded_files"] == 2  # revised 2024-02-29 (settled) + empty 2024-03-01..15 (open)
+    assert r["gaps"] == {"AAA": [["2024-03-01", "2024-03-15"]]}
+
+    # Subsequent run does not re-request the settled February day.
+    fake.requests.clear()
+    download(day, "2024-03-15")
+    assert fake.requests == [("AAA", "2024-03-01", "2024-03-15", 0)]
+
+    build_curated(storage)
+    bars = read_dataset(storage, "bars_5m")
+    assert len(bars) == 42 and bars.volume.iloc[10] == 375
+
+
+def test_overnight_spillover_only_response_deduplicates_without_claiming_coverage(source):
+    fake, storage, download, _ = source
+    march = "2027-03-31"
+    fake.rows["AAA"] = {march: [bar(march, "21:00", volume=100)]}
+
+    assert download(march, march) == {"downloaded_files": 1, "gaps": {"AAA": [[march, march]]}}
+    assert json.loads(storage.get(MANIFEST_KEY))["bars_5m"]["AAA"]["covered_to"] is None
+    keys = storage.list("raw/funds/bars_5m")
+
+    # Repeated unchanged spillover-only answer does not create extra retry files and keeps March 31 open.
+    for _ in range(2):
+        assert download(march, march) == {"downloaded_files": 0, "gaps": {"AAA": [[march, march]]}}
+        assert storage.list("raw/funds/bars_5m") == keys
+
+    # Revised spillover bar uploads a new file; March 31 still remains uncovered until its own bars arrive.
+    fake.rows["AAA"][march] = [bar(march, "21:00", volume=225)]
+    assert download(march, march) == {"downloaded_files": 1, "gaps": {"AAA": [[march, march]]}}
+    assert json.loads(storage.get(MANIFEST_KEY))["bars_5m"]["AAA"]["covered_to"] is None
+
+    fake.rows["AAA"][march] = [*session(march), bar(march, "21:00", volume=225)]
+    assert download(march, march) == {"downloaded_files": 1, "gaps": {}}
+    assert json.loads(storage.get(MANIFEST_KEY))["bars_5m"]["AAA"]["covered_to"] == march
+    build_curated(storage, extended_hours=True)
+    bars = read_dataset(storage, "bars_5m")
+    april_overnight = bars[bars.date == date(2027, 4, 1)]
+    assert len(april_overnight) == 1 and april_overnight.volume.iloc[0] == 225
+
+
+def test_curated_revision_order_prefers_newer_upload_over_requested_dates(source):
+    fake, storage, download, _ = source
+    # Path 1: later run uses an earlier --to (2024-02-01..02 after open 2024-02-01..05).
+    partial_feb1 = session("2024-02-01", 42)
+    fake.rows["AAA"] = {"2024-02-01": partial_feb1}
+    assert download("2024-02-01", "2024-02-05") == {"downloaded_files": 1, "gaps": {"AAA": [["2024-02-01", "2024-02-05"]]}}
+    saved = storage.get(MANIFEST_KEY)
+
+    revised_feb1 = session("2024-02-01")
+    revised_feb1[0]["v"] = 300
+    fake.rows["AAA"] = {"2024-02-01": revised_feb1, "2024-02-02": session("2024-02-02")}
+    assert download("2024-02-01", "2024-02-02") == {"downloaded_files": 1, "gaps": {}}
+    build_curated(storage)
+    aaa = read_dataset(storage, "bars_5m")
+    feb1_open = aaa[(aaa.ticker == "AAA") & (aaa.date == date(2024, 2, 1)) & (aaa.bar_start.dt.strftime("%H:%M") == "09:30")]
+    assert len(feb1_open) == 1 and feb1_open.volume.iloc[0] == 300
+
+    # Also verify crash-recovery preserves revision precedence when the newer earlier-`to` file is unlisted.
+    storage.put(MANIFEST_KEY, saved)
+    fake.requests.clear()
+    assert download("2024-02-01", "2024-02-02") == {"downloaded_files": 0, "gaps": {}} and not fake.requests
+    build_curated(storage, full=True)
+    aaa = read_dataset(storage, "bars_5m")
+    feb1_open = aaa[(aaa.ticker == "AAA") & (aaa.date == date(2024, 2, 1)) & (aaa.bar_start.dt.strftime("%H:%M") == "09:30")]
+    assert len(feb1_open) == 1 and feb1_open.volume.iloc[0] == 300
+
+    # Path 2: later run uses an earlier history_start (2024-02-01..05 after open 2024-02-02..05).
+    fake.rows["BBB"] = {"2024-02-02": session("2024-02-02", 42)}
+    assert download("2024-02-02", "2024-02-05", symbols=("BBB",)) == {
+        "downloaded_files": 1, "gaps": {"BBB": [["2024-02-02", "2024-02-05"]]},
+    }
+    revised_feb2 = session("2024-02-02")
+    revised_feb2[0]["v"] = 450
+    fake.rows["BBB"] = {
+        "2024-02-01": session("2024-02-01"),
+        "2024-02-02": revised_feb2,
+        "2024-02-05": session("2024-02-05"),
+    }
+    assert download("2024-02-01", "2024-02-05", symbols=("BBB",)) == {"downloaded_files": 1, "gaps": {}}
+    build_curated(storage)
+    bbb = read_dataset(storage, "bars_5m")
+    feb2_open = bbb[(bbb.ticker == "BBB") & (bbb.date == date(2024, 2, 2)) & (bbb.bar_start.dt.strftime("%H:%M") == "09:30")]
+    assert len(feb2_open) == 1 and feb2_open.volume.iloc[0] == 450

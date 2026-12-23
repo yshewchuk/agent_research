@@ -26,7 +26,7 @@ import pyarrow.parquet as pq
 
 from .ingest import yahoo
 from .ingest.funds import MANIFEST_KEY as FUNDS_MANIFEST
-from .ingest.intraday import MANIFEST_KEY as INTRADAY_MANIFEST, file_order as intraday_file_order
+from .ingest.intraday import MANIFEST_KEY as INTRADAY_MANIFEST, revision_order as intraday_revision_order
 from .ingest.market_days import MANIFEST_KEY as MARKET_MANIFEST
 from .sessions import BAR, EXCHANGE_TZ, regular_mask, trade_dates
 from .storage import Storage
@@ -245,7 +245,7 @@ def _merge_date_ranges(ranges: list[list[str]]) -> list[list[str]]:
 def _intraday_month(storage: Storage, month: str, items, extended_hours: bool) -> tuple[pd.DataFrame, dict]:
     frames = []
     coverage: dict[str, list[list[str]]] = {}
-    for ticker, entry in sorted(items, key=lambda x: (x[0], intraday_file_order(x[1]))):
+    for ticker, entry in sorted(items, key=lambda x: (x[0], intraday_revision_order(x[1]))):
         if entry["from"][:7] == month:
             coverage.setdefault(ticker, []).append([entry["from"], entry["to"]])
         rows = [dict(row, T=ticker) for page in _load_raw(storage, entry["key"])["pages"]
