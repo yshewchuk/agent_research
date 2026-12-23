@@ -18,16 +18,21 @@ from datetime import date
 
 import numpy as np
 
+from .. import groups
+from ..config import ConfigError
 from ..confirmation import confirmation
 from ..intraday import session_schedule
 from ..ledger import AlreadyRegistered, LedgerError
-from ..lookahead import equal_bands, registration_bands, run_lookahead_test, same_values, test_bands
+from ..lookahead import equal_bands, registration_bands, run_lookahead_test, same_bars, test_bands
 from ..measure import independent_windows, measure_signal, spearman
-from ..outcomes import baseline_name, baseline_values, outcome_values, parse_outcome, session_spans, target_of
+from ..outcomes import (GroupSpec, baseline_name, baseline_values, group_of, outcome_values, parse_outcome,
+                        session_spans, target_of)
 from ..payoff import displayed, fuller_reply
 from ..runner import RunnerError, series_named
 from ..runs import RunContext, UnseenUnavailable
+from ..sim.funds import inverse_in_store
 from .common import MAX_FREE_FORM, Inputs, Rejected, Reply, json_safe, no_later, static_check
+from .universe import store_names
 
 MAX_SOURCES = 20
 # the statuses of a signal card. New work is compared with the first two; a duplicate is left
@@ -42,12 +47,17 @@ COMPARED_STATUSES = ("registered", "registered_unchecked")
 
 # ---------- values of signals already registered ----------
 
-def _cached(ctx: RunContext, signal_id: str, bars: int) -> np.ndarray | None:
+def values_shape(bars: int, group: tuple[str, ...] | None) -> tuple[int, ...]:
+    """The shape of a signal's values: one per bar, or for a group one per bar and fund."""
+    return (bars, len(group)) if group else (bars,)
+
+
+def _cached(ctx: RunContext, signal_id: str, shape: tuple[int, ...]) -> np.ndarray | None:
     f = ctx.registered_dir / f"{signal_id}.npy"
     if not f.is_file():
         return None
     arr = np.load(io.BytesIO(f.read_bytes()), allow_pickle=False)
-    return arr if arr.dtype == np.float64 and arr.shape == (bars,) else None
+    return arr if arr.dtype == np.float64 and arr.shape == shape else None
 
 
 def _cache(ctx: RunContext, signal_id: str, values: np.ndarray | None) -> None:
@@ -59,9 +69,12 @@ def _cache(ctx: RunContext, signal_id: str, values: np.ndarray | None) -> None:
             np.save(fh, np.asarray(values, dtype=np.float64), allow_pickle=False)
 
 
-def registered_values(ctx: RunContext, wanted: Callable[[dict], bool] | None = None) -> tuple[list[dict], list[str]]:
+def registered_values(ctx: RunContext, wanted: Callable[[dict], bool] | None = None,
+                      ranked: bool = False) -> tuple[list[dict], list[str]]:
     """Registered signals of the run's store with their values on the run's own capped data:
     [{"signal_id", "title", "outcome_key", "values"}], and the ids that could not be recomputed.
+    Those of one fund or pair, or with `ranked` those that rank a group (each then also has
+    `group`, its funds): a signal is compared with its own sort only.
 
     The values are recomputed by running each card's stored code through the runner, once per
     run (they are kept beside the working copy and deleted with it). Duplicates are left out,
@@ -77,19 +90,23 @@ def registered_values(ctx: RunContext, wanted: Callable[[dict], bool] | None = N
             continue
         if not no_later(card.get("seen_through"), ctx.cap):
             continue
+        group = group_of(card.get("outcome"))
+        if (group is not None) != ranked:
+            continue
         sid = card["signal_id"]
-        values = _cached(ctx, sid, bars)
+        values = _cached(ctx, sid, values_shape(bars, group))
         if values is None and not (ctx.registered_dir / f"{sid}.failed").exists():
             # stored code of an earlier, registered signal: not code submitted in this call, so it
             # goes to the runner directly and does not mark the call as having run code
-            run = ctx.runner.run("signal", ctx.ledger.read_code(card["code_sha256"]), ctx.data, tag=ctx.run_id)
+            run = ctx.runner.run("signal", ctx.ledger.read_code(card["code_sha256"]), ctx.data, tag=ctx.run_id,
+                                 group=group)
             values = run.arrays["signal"] if run.ok else None
             _cache(ctx, sid, values)
         if values is None:
             failed.append(sid)
         else:
             found.append({"signal_id": sid, "title": card.get("title"), "outcome_key": card.get("outcome_key"),
-                          "values": values})
+                          "values": values, **({"group": group} if group else {})})
     return found, failed
 
 
@@ -109,7 +126,10 @@ def refuse_second_claim(ctx: RunContext, trial: dict, values: np.ndarray, code: 
     """Raise Rejected("claim") when these values duplicate a signal registered for the same target
     under another claim. The claim is chosen once: each claim is another chance to be confirmed on
     the held-back bars. Duplicates count here too, since one may be the only card for its target.
-    Says nothing about how the earlier signal did. Returns the ids that could not be recomputed."""
+    Says nothing about how the earlier signal did. Returns the ids that could not be recomputed.
+    A signal that ranks a group can claim the order only, so it has no second claim."""
+    if group_of(trial["outcome"]):
+        return []
     outcome_key = trial.get("outcome_key")
     others, failed = registered_values(ctx, lambda card: card.get("outcome_key") != outcome_key
                                        and target_of(card.get("outcome_key")) == target_of(outcome_key))
@@ -150,7 +170,10 @@ def values_of(ctx: RunContext, ids: list[str]) -> dict[str, np.ndarray]:
         if not no_later(card.get("seen_through"), ctx.cap):
             problems.append(f"{sid} was found on data seen through a later date than this run's cap")
             continue
-        values = _cached(ctx, sid, bars)
+        if group_of(card.get("outcome")):
+            problems.append(f"{sid} {groups.NOT_READ_YET}")
+            continue
+        values = _cached(ctx, sid, (bars,))
         if values is None and not (ctx.registered_dir / f"{sid}.failed").exists():
             run = ctx.runner.run("signal", ctx.ledger.read_code(card["code_sha256"]), ctx.data, tag=ctx.run_id)
             values = run.arrays["signal"] if run.ok else None
@@ -167,8 +190,15 @@ def values_of(ctx: RunContext, ids: list[str]) -> dict[str, np.ndarray]:
 def measure_on(ctx: RunContext, market, values: np.ndarray, spec, registered: list[dict] | None = None,
                start: int = 0, held_back: int | None = None) -> dict:
     """The standard measurements of `values` against the outcome `spec` on `market`, over bars
-    `start` onwards; on five-minute bars with whole sessions as the unit (engine/measure.py). Beside them, the fuller
+    `start` onwards; on five-minute bars with whole sessions as the unit (engine/measure.py), and
+    for a group day by day across its funds (engine/groups.py). Beside them, except for a group, the fuller
     reply (engine/payoff.py); `held_back` is the number of units held back from a finder."""
+    if isinstance(spec, GroupSpec):
+        return groups.measure_group(
+            values[start:], groups.group_outcomes(market, spec)[start:],
+            {name: b[start:] for name, b in groups.group_baselines(market, spec).items()}, market.labels()[start:],
+            market.calendar, spec, registered, seed=ctx.settings["bootstrap_seed"],
+            samples=ctx.settings["bootstrap_samples"])
     sessions = end_sessions = None
     if market.clock is not None:
         sessions, end_sessions = (a[start:] for a in session_spans(market, spec))
@@ -192,13 +222,30 @@ def held_back_units(ctx: RunContext) -> int | None:
     return ctx.settings["finder_unseen_bars"]
 
 
+def _mirrored(ctx: RunContext, spec) -> None:
+    """Refuse a group that holds a fund and its inverse: the second only repeats the first
+    upside down. Which funds are inverse is what config/universe.yaml says (`inverse_of`)."""
+    if not isinstance(spec, GroupSpec):
+        return
+    said = ctx.inst.load_config("universe").get("inverse_of") or {}
+    if not isinstance(said, dict):
+        raise ConfigError("config/universe.yaml: inverse_of must map an inverse fund to the fund it is the inverse of")
+    pairs = groups.mirrored(spec, inverse_in_store(said, store_names(ctx)))
+    if pairs:
+        raise ValueError("outcome.symbols holds a fund and its inverse, which would count one fund's moves twice: "
+                         + ", ".join(f"{i} is the inverse of {f}" for i, f in pairs))
+
+
 def windows_behind(market, values: np.ndarray, spec, measurements: dict) -> int:
     """How many outcome windows that do not overlap a signal's usable bars give, taken in time
     order: what the registration floor counts. On daily bars the window of bar t ends where that
     of bar t + horizon begins; on five-minute bars the measurements count whole sessions already."""
     if market.clock is not None:
         return int(measurements["independent_observations"])
-    usable = np.flatnonzero(np.isfinite(values) & np.isfinite(outcome_values(market, spec)))
+    if isinstance(spec, GroupSpec):              # days, however many funds each ranks
+        usable = groups.usable_days(values, groups.group_outcomes(market, spec))
+    else:
+        usable = np.flatnonzero(np.isfinite(values) & np.isfinite(outcome_values(market, spec)))
     return independent_windows(usable, usable + spec.horizon - 1)
 
 
@@ -207,7 +254,8 @@ def windows_behind(market, values: np.ndarray, spec, measurements: dict) -> int:
 def test_signal(ctx: RunContext, args: dict) -> Reply:
     """Input: {"code": text of `signal(data)`, "outcome": {"kind", "symbol", "horizon",
     "symbol_b" for forward_relative_return, and optionally "claim": "order" (default) or
-    "payoff"}, "note": optional text}.
+    "payoff"}, or for a group {"kind": "forward_group_return", "symbols", "horizon"};
+    "note": optional text}.
 
     The code passes the static check and the look-ahead test, or the call is rejected (a
     look-ahead rejection counts one trial, since the code ran). Output:
@@ -219,13 +267,14 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
     note = inp.text("note", 500, required=False)
     spec = inp.take(parse_outcome, args.get("outcome"), ctx.market.symbols, ctx.settings["max_horizon"], ctx.interval)
     outcome = spec.as_dict() if spec else None
+    inp.take(_mirrored, ctx, spec)
     code = inp.code("signal")
     inp.check(outcome=outcome)
     static_check(ctx, code, outcome=outcome)
 
     read = ctx.cache["series_named"] = series_named(code, ctx.series_names)
     test = run_lookahead_test(ctx.submitted, code, ctx.data, tag=ctx.run_id,
-                              edges=test_bands(ctx.settings["lookahead_bands"]))
+                              edges=test_bands(ctx.settings["lookahead_bands"]), group=group_of(outcome))
     record = {"outcome_key": spec.key(), "lookahead": test.record(), "note": note}
     if read:
         record["series"] = read
@@ -240,7 +289,7 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
                        outcome=outcome, record=record)
 
     market = ctx.market
-    registered, failed = registered_values(ctx)
+    registered, failed = registered_values(ctx, ranked=group_of(outcome) is not None)
     for r in registered:
         r["same_outcome"] = target_of(r["outcome_key"]) == target_of(spec.key())
     m = measure_on(ctx, market, test.full.arrays["signal"], spec, registered, held_back=held_back_units(ctx))
@@ -310,7 +359,7 @@ def measure_unseen(ctx: RunContext, code: str, outcome: dict, values: np.ndarray
         return unavailable("the store's data after this run's cap could not be prepared", error=type(e).__name__)
     market, n = data.market(), len(values)
     try:
-        test = run_lookahead_test(ctx.submitted, code, data, tag=ctx.run_id,
+        test = run_lookahead_test(ctx.submitted, code, data, tag=ctx.run_id, group=group_of(outcome),
                                   edges=equal_bands(UNSEEN_BANDS, n / len(market), (len(market) - 1) / len(market)))
     except RunnerError:
         return unavailable("the sandbox could not run the code on the longer history")
@@ -320,7 +369,7 @@ def measure_unseen(ctx: RunContext, code: str, outcome: dict, values: np.ndarray
         return unavailable(f"the signal's code did not run to the end on the longer history "
                            f"({str(error.get('type') or 'error')[:60]})", error=error)
     longer = np.asarray(test.full.arrays["signal"], dtype=np.float64)
-    same = same_values(values, longer[:n])
+    same = same_bars(values, longer[:n])
     if not same.all():
         differing = np.flatnonzero(~same)
         raise Rejected(READ_LATER_DATA, READ_LATER_MESSAGE, outcome=outcome, code=code, record={
@@ -437,7 +486,8 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     # uses, from a fresh hidden seed. Its full run also gives the values to compare with.
     code = ctx.ledger.read_code(trial["code_sha256"])
     read = ctx.cache["series_named"] = series_named(code, ctx.series_names)
-    test = run_lookahead_test(ctx.submitted, code, ctx.data, tag=ctx.run_id,
+    group = group_of(trial["outcome"])
+    test = run_lookahead_test(ctx.submitted, code, ctx.data, tag=ctx.run_id, group=group,
                               edges=registration_bands(ctx.settings["lookahead_bands_at_registration"]))
     record = {"registered_from": trial_id, "lookahead": test.record()}
     if test.error:
@@ -455,9 +505,12 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
         except Rejected as r:
             r.record = dict(record, **r.record)
             raise
-    registered, not_compared = registered_values(ctx)
+    registered, not_compared = registered_values(ctx, ranked=group is not None)
     not_compared += [sid for sid in unknown if sid not in not_compared]
-    most = closest(values, registered)
+    if group:
+        most = groups.most_similar(groups.compared(values, GroupSpec(group, trial["outcome"]["horizon"]), registered))
+    else:
+        most = closest(values, registered)
     threshold = ctx.settings["duplicate_threshold"]
     duplicate = most is not None and abs(most["rank_correlation"]) > threshold
 

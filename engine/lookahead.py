@@ -150,10 +150,20 @@ def same_values(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return np.isclose(a, b, rtol=RELATIVE_TOLERANCE, atol=0.0, equal_nan=True)
 
 
+def same_bars(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Bar by bar: whether a signal's values are the same. The values of a signal that ranks a
+    group have one column per fund, and a bar is the same only when every fund's value is."""
+    same = same_values(a, b)
+    return same if same.ndim == 1 else same.all(axis=1)
+
+
 def run_lookahead_test(runner: Runner, code: str, data: JobData, tag: str = "", seed: int | None = None,
-                       edges: tuple[float, ...] = TEST_BANDS, cutoffs: list[int] | None = None) -> LookaheadResult:
+                       edges: tuple[float, ...] = TEST_BANDS, cutoffs: list[int] | None = None,
+                       group: tuple[str, ...] | None = None) -> LookaheadResult:
     """Run the test. `edges` are the band edges the cut-offs are drawn from; `cutoffs`, if given,
-    replaces the draw (positions of the last bar kept), which is how tests make it exact."""
+    replaces the draw (positions of the last bar kept), which is how tests make it exact.
+    `group`: the funds of a signal that ranks a group; every fund's values are compared."""
+    ranked = {"group": group} if group else {}
     seed = secrets.randbits(63) if seed is None else int(seed)
     out = LookaheadResult(passed=False, seed=seed)
     market = data.market()
@@ -168,7 +178,7 @@ def run_lookahead_test(runner: Runner, code: str, data: JobData, tag: str = "", 
     if any(not 0 <= c <= bars - 2 for c in out.cutoffs):
         raise ValueError("a cut-off must keep at least one bar and withhold at least one")
 
-    full = runner.run("signal", code, data, tag=tag)
+    full = runner.run("signal", code, data, tag=tag, **ranked)
     out.full = full
     if not full.ok:
         out.error = full.error
@@ -178,7 +188,7 @@ def run_lookahead_test(runner: Runner, code: str, data: JobData, tag: str = "", 
     def rerun(cut: int | None) -> JobResult:
         """A fresh process: on everything (None), or on the bars up to and including `cut`."""
         subset = data if cut is None else data.truncated(int(market.keys[cut]))
-        return runner.run("signal", code, subset, tag=tag)
+        return runner.run("signal", code, subset, tag=tag, **ranked)
 
     jobs: list[int | None] = [None] + out.cutoffs
     with ThreadPoolExecutor(max_workers=min(len(jobs), MAX_PARALLEL)) as pool:
@@ -193,7 +203,7 @@ def run_lookahead_test(runner: Runner, code: str, data: JobData, tag: str = "", 
             out.error = err
             return out
         kept = bars if cut is None else cut + 1
-        differing[:kept] |= ~same_values(reference[:kept], res.arrays["signal"])
+        differing[:kept] |= ~same_bars(reference[:kept], res.arrays["signal"])
     out.bars_differing = int(differing.sum())
     if out.bars_differing:
         out.message = (
