@@ -110,7 +110,8 @@ def test_the_owner_is_told_how_many_confirmations_chance_alone_would_give():
     # registered where bars were held back, but with no usable measurement there: not among the measured
     cards += [card_with(0.1, "unavailable"), card_with(0.1, None)]
     assert confirmation.chance_summary(cards) == {"measured": 40, "confirmed": 3, "unavailable": 2,
-                                                  "expected_by_chance": 4.0, "chance_share": 0.1}
+                                                  "expected_by_chance": pytest.approx(4.0),
+                                                  "chance_share": pytest.approx(0.1)}
 
 
 def test_the_owners_summary_counts_as_measured_only_the_signals_with_a_held_back_measurement():

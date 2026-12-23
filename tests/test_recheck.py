@@ -2,7 +2,8 @@
 
 A made-up store of two random walks, the second of which follows the first by a day: 400 bars, of
 which the last 100 before the cap are held back from finders. Cards from before the present rule are made
-by taking the `judged` block out of new ones. Submitted code runs in the sandbox."""
+by taking the `judged` block out of new ones. Submitted code runs in the sandbox. The tests share
+one store and run in order."""
 import json
 
 import pytest

@@ -286,6 +286,10 @@ def main():
     p.add_argument("--before", action="store_true", help="also by the earlier rule")
     p.add_argument("--workers", type=int, default=4)
     a = p.parse_args()
+    if a.part == "effect" and a.before:
+        p.error("effect plants what the present rule should confirm; it does not measure the earlier one")
+    if a.part == "activity" and a.claim != "order":
+        p.error("a volatility outcome can only claim an order")
     if a.part == "sessions":
         study(None, a, work=partial(sessions, a.finder, a.held, 200 if a.before else 0, a.claim, a.seed))
     elif a.part == "effect":
