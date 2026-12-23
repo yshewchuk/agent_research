@@ -43,6 +43,8 @@ def add_parsers(sub, add_instance) -> None:
     c.add_argument("--role", choices=["evaluator"], required=True)
     c.add_argument("--out", required=True, metavar="DIR")
     c.add_argument("--seed", type=int, default=0)
+    c.add_argument("--parallel", type=int, metavar="K",
+                   help="evaluations to run at once (1 to 4; default: up to 4)")
     c.set_defaults(func=cmd_agent_control)
 
     m = asub.add_parser("intraday-market", help="make a throwaway five-minute market and private answers")
@@ -165,7 +167,7 @@ def cmd_agent_control(args) -> int:
 
     if args.seed < 0:
         raise AgentError("--seed must be non-negative")
-    path = build_control(args.out, args.seed)
+    path = build_control(args.out, args.seed, workers=args.parallel)
     print(f"Control instance: {path.parent.parent} (store: disguised)")
     print(f"Private answers: {path}")
     return 0

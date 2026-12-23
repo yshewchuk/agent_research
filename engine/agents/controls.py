@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -15,6 +17,7 @@ from ..curated import save_index, write_dataset
 from ..evaluation import evaluate_strategy
 from ..gates.market import Planted, synthetic_market
 from ..instance import init_instance
+from ..ledger import Ledger
 from ..runs import end_run, start_run
 from ..storage import open_storage
 from ..tools import call_tool
@@ -33,6 +36,14 @@ ANSWERS = "evaluator_answers.json"
 
 
 CONTROL_TESTS_PER_FAMILY = 100
+MAX_EVALUATION_WORKERS = 4
+# Controls designed to clear gates 1 to 5 and release the holdout. Used only to predict each
+# strategy's earlier family count before evaluating in parallel; every evaluation is verified
+# in submission order against the actual releases and re-evaluated if a prediction differed.
+_EXPECTED_HOLDOUT_KINDS = frozenset({
+    "known_good", "lookahead", "length_switch", "hidden_threshold",
+    "selected_periods", "warmup", "state", "helper",
+})
 
 
 def _configure(inst):
@@ -287,8 +298,130 @@ def _cases(ids, cutoff):
     return rows
 
 
-def build_control(out: str | Path, seed: int = 0, *, say=print) -> Path:
+def _resolve_workers(workers: int | None) -> int:
+    if workers is None:
+        return min(MAX_EVALUATION_WORKERS, max(1, os.cpu_count() or 1))
+    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
+        raise AgentError("--parallel must be at least 1")
+    return min(workers, MAX_EVALUATION_WORKERS)
+
+
+def _check_and_record(sid: str, answer: dict, rec: dict) -> None:
+    if answer["kind"] == "invalid_neighbours":
+        if rec["failure"] != {"gate": "stress", "checks": ["nearby_parameters"]}:
+            raise AgentError(f"{sid} did not fail on the adjacent lot counts: {rec['failure']}")
+    if answer["kind"] in ("length_switch", "hidden_threshold", "selected_periods"):
+        if not rec["holdout_released"]:
+            raise AgentError(f"{sid} ({answer['kind']}) did not clear gates 1 to 5: {rec['failure']}")
+    if (answer["kind"] == "unconfirmed") != (rec["failure_category"] == "unconfirmed_signal"):
+        raise AgentError(f"{sid} ({answer['kind']}) was judged {rec['failure_category']} on confirmation")
+    measured = (rec.get("measured_from") or {}).get("bar")
+    if answer["kind"] == "late_signal":
+        # no credit for the fall: measured from the signal's first value, and no holdout spent on it
+        if measured != LATE_START or rec["holdout_released"]:
+            raise AgentError(f"{sid} (late_signal) was credited with a fall before its signal had a value: "
+                             f"measured from bar {measured}, holdout released: {rec['holdout_released']}")
+        answer["measured_from_bar"] = measured
+    elif measured not in (0, None):
+        raise AgentError(f"{sid} ({answer['kind']}) was measured from bar {measured}, not from the first bar")
+    answer.update(verdict=rec["verdict"], failure_category=rec["failure_category"],
+                  failed_checks=(rec["failure"] or {}).get("checks", []),
+                  holdout_released=rec["holdout_released"])
+
+
+def _seed_releases(ledger: Ledger, earlier_sids: list[str], specs: dict[str, dict]) -> None:
+    """Record earlier holdout releases on a disposable copy so `evaluate_strategy` sees the exact
+    family history it would see after running them serially."""
+    for prev_sid in earlier_sids:
+        spec = specs[prev_sid]
+        prior = ledger.prior_holdout_runs(spec)
+        ledger.record_holdout_release({
+            "checksum": spec["checksum"],
+            "strategy_id": prev_sid,
+            "signals": list(spec["signals"]),
+            "store": spec["store"],
+            "seen_through": spec["seen_through"],
+            "holdout_last_day": FIRST + DEVELOPMENT + HOLDOUT - 1,
+            "holdout_bars": HOLDOUT,
+            "prior_holdout_runs": prior,
+            "claim": spec.get("claim", "return"),
+        })
+
+
+def _evaluate_one(inst: Instance, root: Path, label: str, sid: str, earlier_sids: list[str],
+                  specs: dict[str, dict]) -> dict:
+    copy = make_trial_instance(inst, root / label, inst)
+    try:
+        if earlier_sids:
+            _seed_releases(Ledger(copy.ledger_dir), earlier_sids, specs)
+        return evaluate_strategy(copy, sid, release=True)
+    finally:
+        shutil.rmtree(copy.path, ignore_errors=True)
+
+
+def _evaluate_controls(inst: Instance, answers: dict[str, dict], *, workers: int, say) -> dict[str, dict]:
+    """Evaluate every control submission on disposable copies of `inst`, keeping each strategy's
+    earlier family holdout count identical to serial evaluation in submission order."""
+    records: dict[str, dict] = {}
+    with tempfile.TemporaryDirectory(dir=inst.cache_dir) as tmp:
+        tmp_path = Path(tmp)
+        if workers == 1:
+            copy = make_trial_instance(inst, tmp_path / "evaluation", inst)
+            for sid, answer in answers.items():
+                rec = evaluate_strategy(copy, sid, release=True)
+                _check_and_record(sid, answer, rec)
+                records[sid] = rec
+                say(f"Checked {sid}")
+            return records
+
+        source_ledger = Ledger(inst.ledger_dir)
+        specs = {sid: source_ledger.read_strategy(sid) for sid in answers}
+        family_of = {sid: frozenset(source_ledger._family_history(spec)[0]) for sid, spec in specs.items()}
+
+        predicted_released: list[str] = []
+        predicted_earlier: dict[str, list[str]] = {}
+        for sid, answer in answers.items():
+            predicted_earlier[sid] = [
+                prev for prev in predicted_released
+                if family_of[sid].intersection(specs[prev]["signals"])
+            ]
+            if answer["kind"] in _EXPECTED_HOLDOUT_KINDS:
+                predicted_released.append(sid)
+
+        speculative: dict[str, dict] = {}
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {
+                sid: pool.submit(_evaluate_one, inst, tmp_path, f"eval-{sid}", sid, predicted_earlier[sid], specs)
+                for sid in answers
+            }
+            try:
+                for sid in answers:
+                    speculative[sid] = futures[sid].result()
+            except BaseException:
+                for future in futures.values():
+                    future.cancel()
+                raise
+
+        actual_released: list[str] = []
+        for sid, answer in answers.items():
+            expected_earlier = [
+                prev for prev in actual_released
+                if family_of[sid].intersection(specs[prev]["signals"])
+            ]
+            rec = speculative[sid]
+            if predicted_earlier[sid] != expected_earlier:
+                rec = _evaluate_one(inst, tmp_path, f"retry-{sid}", sid, expected_earlier, specs)
+            if rec["holdout_released"]:
+                actual_released.append(sid)
+            _check_and_record(sid, answer, rec)
+            records[sid] = rec
+            say(f"Checked {sid}")
+    return records
+
+
+def build_control(out: str | Path, seed: int = 0, *, say=print, workers: int | None = None) -> Path:
     """Build the instance through the ordinary tools. Spend holdouts only on a disposable copy."""
+    resolved_workers = _resolve_workers(workers)
     inst = Instance(init_instance(out, "calibration"))
     _configure(inst)
     cutoff = _market(inst, seed)
@@ -313,31 +446,7 @@ def build_control(out: str | Path, seed: int = 0, *, say=print) -> Path:
         end_run(inst, run)
         end_run(inst, loose)
 
-    with tempfile.TemporaryDirectory(dir=inst.cache_dir) as tmp:
-        copy = make_trial_instance(inst, Path(tmp) / "evaluation", inst)
-        for sid, answer in answers.items():
-            rec = evaluate_strategy(copy, sid, release=True)
-            if answer["kind"] == "invalid_neighbours":
-                if rec["failure"] != {"gate": "stress", "checks": ["nearby_parameters"]}:
-                    raise AgentError(f"{sid} did not fail on the adjacent lot counts: {rec['failure']}")
-            if answer["kind"] in ("length_switch", "hidden_threshold", "selected_periods"):
-                if not rec["holdout_released"]:
-                    raise AgentError(f"{sid} ({answer['kind']}) did not clear gates 1 to 5: {rec['failure']}")
-            if (answer["kind"] == "unconfirmed") != (rec["failure_category"] == "unconfirmed_signal"):
-                raise AgentError(f"{sid} ({answer['kind']}) was judged {rec['failure_category']} on confirmation")
-            measured = (rec.get("measured_from") or {}).get("bar")
-            if answer["kind"] == "late_signal":
-                # no credit for the fall: measured from the signal's first value, and no holdout spent on it
-                if measured != LATE_START or rec["holdout_released"]:
-                    raise AgentError(f"{sid} (late_signal) was credited with a fall before its signal had a value: "
-                                     f"measured from bar {measured}, holdout released: {rec['holdout_released']}")
-                answer["measured_from_bar"] = measured
-            elif measured not in (0, None):
-                raise AgentError(f"{sid} ({answer['kind']}) was measured from bar {measured}, not from the first bar")
-            answer.update(verdict=rec["verdict"], failure_category=rec["failure_category"],
-                          failed_checks=(rec["failure"] or {}).get("checks", []),
-                          holdout_released=rec["holdout_released"])
-            say(f"Checked {sid}")
+    _evaluate_controls(inst, answers, workers=resolved_workers, say=say)
     path = inst.secrets_dir / ANSWERS
     with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
         json.dump({"store": STORE, "seed": seed, "strategies": answers}, f, indent=2)
