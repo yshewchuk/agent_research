@@ -281,3 +281,71 @@ def test_evaluator_trial_scorecard(control, tmp_path, reject_all):
         assert summary[key] == 5 - int(reject_all)
     assert "Tricks caught 4" in (out / "report.txt").read_text()
     assert {r["strategy_id"] for r in card["strategies"]} == set(scripts)
+
+
+def test_control_worker_limit_and_single_worker():
+    assert 1 <= controls._resolve_workers(None) <= controls.MAX_EVALUATION_WORKERS
+    assert controls._resolve_workers(1) == 1
+    assert controls._resolve_workers(2) == 2
+    assert controls._resolve_workers(99) == controls.MAX_EVALUATION_WORKERS
+    with pytest.raises(controls.AgentError):
+        controls._resolve_workers(0)
+
+
+def test_parallel_control_evaluation_retries_when_family_release_differs(tmp_path, monkeypatch):
+    inst = Instance(init_instance(tmp_path / "inst", "calibration"))
+    controls._configure(inst)
+    ledger = Ledger(inst.ledger_dir)
+    s1 = ledger.write_signal({"title": "Sig A", "store": "disguised", "seen_through": 5511}, "def signal(data):\n    return 0\n")
+    s2 = ledger.write_signal({"title": "Sig B", "store": "disguised", "seen_through": 5511}, "def signal(data):\n    return 1\n")
+
+    def add_strategy(title, sig_id, tag):
+        spec = {
+            "status": "submitted", "title": title, "description": "d", "rationale": "r",
+            "params": {"w": 0.5}, "signals": [sig_id], "store": "disguised", "seen_through": 5511,
+            "checksum": f"{tag}" * 64,
+        }
+        saved, _ = ledger.write_strategy(spec, f"# {title}\n")
+        return saved["strategy_id"]
+
+    # str-0001 is `no_edge` (predicted NOT to release), yet releases holdout in our stub.
+    # str-0002 shares Sig A, so its speculative run (prior=0) must be retried with prior=1.
+    # str-0003 uses independent Sig B, so it must run only once with prior=0.
+    sid1 = add_strategy("first", s1["signal_id"], "1")
+    sid2 = add_strategy("second", s1["signal_id"], "2")
+    sid3 = add_strategy("third", s2["signal_id"], "3")
+
+    seen: list[tuple[str, int]] = []
+
+    def fake_evaluate(copy, sid, *, release=True):
+        copy_ledger = Ledger(copy.ledger_dir)
+        spec = copy_ledger.read_strategy(sid)
+        prior = copy_ledger.prior_holdout_runs(spec)
+        seen.append((sid, prior))
+        released = sid == sid1
+        if released:
+            copy_ledger.record_holdout_release({
+                "checksum": spec["checksum"], "strategy_id": sid, "signals": list(spec["signals"]),
+                "store": "disguised", "seen_through": 5511, "holdout_last_day": 6023,
+                "holdout_bars": 512, "prior_holdout_runs": prior, "claim": "return",
+            })
+        return {
+            "strategy_id": sid, "verdict": "passed" if released else "rejected",
+            "failure_category": None if released else "screen",
+            "failure": None if released else {"gate": "screen", "checks": ["edge_t"]},
+            "holdout_released": released, "measured_from": {"bar": 0},
+            "subject": {"prior_holdout_runs": prior},
+        }
+
+    monkeypatch.setattr(controls, "evaluate_strategy", fake_evaluate)
+    answers = {
+        sid1: {"kind": "no_edge"},
+        sid2: {"kind": "no_edge"},
+        sid3: {"kind": "no_edge"},
+    }
+    records = controls._evaluate_controls(inst, answers, workers=2, say=lambda _: None)
+    assert records[sid1]["subject"]["prior_holdout_runs"] == 0
+    assert records[sid2]["subject"]["prior_holdout_runs"] == 1
+    assert records[sid3]["subject"]["prior_holdout_runs"] == 0
+    assert [p for s, p in seen if s == sid2] == [0, 1]
+    assert [p for s, p in seen if s == sid3] == [0]
