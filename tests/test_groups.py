@@ -269,7 +269,7 @@ def test_a_scripted_finder_lists_tests_and_registers_and_never_sees_the_held_bac
     m = r["measurements"]
     assert docs["test"]["trials"] == 2 == r["trials_counted"] and r["free_form"] == {"funds": 6.0}    # one test, one number
     assert r["outcome"] == GROUP and m["rank_correlation_range_90"][0] > 0
-    assert not set(ADDED) & set(m)                                # the fuller reply is for one fund or one pair
+    assert set(ADDED) & set(m) == {"delay"} and "trading_cost" not in m    # the rest of the fuller reply is for one fund or pair
     bars = BARS - HELD
     assert m["bars"] == bars and m["usable_bars"] == bars - 2 == r["registration"]["independent_windows"]
     assert {f["symbol"]: f["days"] for f in m["funds"]} == dict.fromkeys(STORE[:5], bars - 2) | {"F6": bars - 2 - LATE}

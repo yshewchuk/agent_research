@@ -21,7 +21,8 @@ from engine.intraday_market import Fund, make_market, write_market
 from engine.ledger import Ledger
 from engine.outcomes import (FIRST_DEFINITION, GroupSpec, OutcomeSpec, baseline_values, definition_note, outcome_menu, outcome_values,
                              parse_outcome, session_spans, stored_outcome, target_of)
-from engine.payoff import extremes
+from engine.measure import spearman
+from engine.payoff import extremes, group_delay
 from engine.recheck import recheck
 from engine.runs import end_run, start_run
 from engine.sandbox import fills, lockdown, study
@@ -232,6 +233,20 @@ def test_the_size_for_a_group_is_against_each_days_mean():
     assert whole["trading_cost"]["round_trip_cost"] == {s: pytest.approx(6) for s in m.symbols}          # daily: no dearer opening
 
 
+def test_a_group_entered_later_keeps_its_exit():
+    from tests.study_luck import market
+    m = market(np.random.default_rng(3), n=60, funds=5)
+    spec = GroupSpec(tuple(m.symbols), 3)
+    values = np.random.default_rng(4).normal(size=(60, 5))
+    o = np.column_stack([m.column(s, "open") for s in m.symbols])
+    got = group_delay(m, spec, values)
+    days = range(60 - 4)
+    for row, wait in zip(got["entered"], (0, 1, 2, 5)):
+        each = [spearman(values[t], o[t + 4] / o[t + 1 + wait]) for t in days] if wait < 3 else None
+        assert row["opens_waited"] == wait and row["rank_correlation"] == (each and pytest.approx(np.mean(each)))
+    assert got["days"] == len(days)
+
+
 def test_the_costs_of_a_run_come_from_the_instance_and_are_checked(tmp_path):
     inst = Instance(init_instance(tmp_path / "inst", "research"))
     assert trading_costs(inst)["spread_bps"] == 2.0
@@ -384,8 +399,13 @@ def test_a_quick_move_is_measured_registered_and_checked_from_the_same_entry(ins
     # judged on the held-back bars from the same entry, and again to the last figure
     judged = card["unseen"]["judged"]["result"]
     assert judged == card["unseen"]["measurements"]["rank_correlation"] and card["unseen"]["measurements"]["trading_cost"]
+    file = inst.ledger_dir / "signals" / sid / "card.json"
+    old = json.loads(file.read_text())
+    old["unseen"].pop("judged")                                               # as if judged by the rule before
+    with ledger._writing("a test's card"):
+        file.write_text(json.dumps(old))
     row, = recheck(inst, "intraday", [sid])
-    assert "judged by the rule in force" in row["left_alone"]
+    assert row["judged"]["result"] == pytest.approx(judged, abs=1e-12)
     spec = stored_outcome(card, ["AAA", "BBB"], 20, "5m")
     assert spec.wait == 0 and spec.key() == card["outcome_key"]
 

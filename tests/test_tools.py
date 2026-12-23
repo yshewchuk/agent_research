@@ -21,7 +21,8 @@ from engine.config import Instance
 from engine.instance import init_instance
 from engine.ledger import Ledger
 from engine.lookahead import choose_cutoffs, registration_bands, test_bands
-from engine.payoff import SHORTENED, displayed
+from engine.payoff import ADDED, displayed
+from engine.sizes import without_costs
 from engine.runner import JobResult, Runner, RunnerError
 from engine.runs import RunError, end_run, list_runs, open_run, start_run
 from engine.sandbox import lockdown
@@ -205,7 +206,7 @@ def test_sound_signal_passes_and_every_measurement_matches_the_hand_calculation(
     want = handcalc.expected_measurements(signal, outcome, baseline, labels, False, 3, BOOTSTRAP_SEED, BOOTSTRAP_SAMPLES)
     want["registered"]["could_not_recompute"] = []
     got = doc["result"]["measurements"]
-    assert set(got) - set(want) == set(SHORTENED)                # the fuller reply (tests/test_payoff.py)
+    assert set(got) - set(want) == {*ADDED, "move_size"}                        # the fuller reply (tests/test_payoff.py)
     handcalc.assert_same({k: got[k] for k in want}, want)
 
     # a few of them spelled out: 5 bars have no signal yet, the last 4 have no outcome
@@ -519,7 +520,7 @@ def test_register_signal_copies_the_trial_and_refuses_anything_else(cal, run):
         assert commits(cal) == before + 2                                       # the card, then the log line
         r = doc["result"]
         assert r["signal_id"] == "sig-0001" and r["status"] == "registered" and r["duplicate_of"] is None
-        assert r["seen_through"] == CAP_DAY and r["measurements"] == displayed(passing["measurements"])
+        assert r["seen_through"] == CAP_DAY and r["measurements"] == displayed(without_costs(passing["measurements"]))
         card = ledger.read_signal("sig-0001")
         assert card["measurements"] == passing["measurements"] and card["outcome"] == OUTCOME
         assert card["free_form"] == passing["free_form"] and card["seen_through"] == CAP_DAY
@@ -903,8 +904,8 @@ def test_a_call_counts_a_trial_once_its_code_has_run_whatever_its_fate(tmp_path,
         registered = check(tools.register_signal(inst, rid, {"trial_id": passing["trial_id"], "title": "t", "predicts": "p",
                                                               "reason": "r"}), "ok", 0)
         behind = ledger.trials_behind_signal(registered["result"]["signal_id"])
-        assert behind["trials"] == before["trials"] and len(behind["trial_ids"]) == len(expected)
-        assert registered["result"]["trials_behind"] == {"trial_ids": len(expected), "trials": before["trials"]}
+        assert behind["trials"] == before["trials"] and len(behind["trial_ids"]) == len(expected) - 1
+        assert registered["result"]["trials_behind"] == {"trial_ids": len(expected) - 1, "trials": before["trials"]}
 
         # --- a closed assignment: refused before anything runs ---
         check(tools.report_nothing_found(inst, rid, {"summary": "s", "reasons": "r", "tried": "t"}), "ok", 0)

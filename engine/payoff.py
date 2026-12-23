@@ -42,7 +42,7 @@ import numpy as np
 import pandas as pd
 
 from .groups import daily_terms
-from .measure import bootstrap_range, independent_windows, quintile, session_bootstrap_range, spearman
+from .measure import independent_windows, quintile, session_bootstrap_range, spearman
 from .outcomes import (FIRST_DEFINITION, FIXED_EXIT, RETURN_KINDS, OutcomeSpec, _at, baseline_values, outcome_values, return_window,
                        time_units, trailing_volatility)
 from .sandbox import fills
