@@ -249,13 +249,16 @@ def test_looking_at_the_ledger_takes_no_lock_another_writer_needs(world, monkeyp
 
 @pytest.mark.parametrize("which,content", [
     (1, b"{"), (0, b"\xff\xfe\x00"),                                              # a new file, and a recorded one
+    (1, b"{}"), ("note", b"{}"), ("note", b'{"kind": "revision"}'),                # readable, but not a record
     ("account", b"{}"), ("account", b'{"start": "2026-01-02", "simulator": {}}')])  # readable, but not an account
 def test_a_record_that_cannot_be_read_stops_only_its_strategy(world, which, content):
     broken, fine = world.strategy(HOLD), world.strategy(CASH)
     world.evening(START)
     second = days_from(2)[-1]
-    file = "account.json" if which == "account" else f"days/{days_from(2)[which]}.json"
-    (world.ledger.path / "paper" / broken / file).write_bytes(content)
+    names = {"account": "account.json", "note": "notes/0001.json"}
+    file = world.ledger.path / "paper" / broken / (names.get(which) or f"days/{days_from(2)[which]}.json")
+    file.parent.mkdir(exist_ok=True)
+    file.write_bytes(content)
     outcomes = {o.strategy_id: o for o in world.evening(second)}
     assert outcomes[broken].failed and not outcomes[fine].failed
     text = world.page()

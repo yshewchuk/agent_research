@@ -129,6 +129,13 @@ def first_session(spec: dict, evaluation: dict) -> date:
     return next_session(max(fixed, parse_date(evaluation["holdout"]["last_day"])))
 
 
+# What `_Update` writes in every file of a kind. A file without them was not written by it.
+DAY_FIELDS = {"day", "shares", "cash", "equity", "adjustment", "decision", "orders", "fills", "unfilled", "dividends",
+              "interest", "late", "comparisons", "prices", "cash_return", "signals", "fingerprint", "written",
+              "next_open", "in_time"}
+NOTE_FIELDS = {"problem": {"kind", "after", "message"}, "revision": {"kind", "through", "changes", "equity"}}
+
+
 def read_record(ledger: Ledger, sid: str) -> Record:
     folder = ledger.path / FOLDER / sid
 
@@ -143,6 +150,10 @@ def read_record(ledger: Ledger, sid: str) -> Record:
             and isinstance(account.get("simulator"), dict)
             and isinstance(account["simulator"].get("starting_cash"), Real)):
         raise ValueError("account.json is missing, or lacks its start or starting cash")
+    if not all(isinstance(d, dict) and DAY_FIELDS <= d.keys() for d in record.days):
+        raise ValueError("a file in days lacks fields every session has")
+    if not all(isinstance(n, dict) and NOTE_FIELDS.get(n.get("kind"), {"kind"}) <= n.keys() for n in record.notes):
+        raise ValueError("a file in notes lacks fields every note has")
     return record
 
 
