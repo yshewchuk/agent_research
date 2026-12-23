@@ -245,17 +245,18 @@ REQUEST_REPLY = ("Recorded. The owner of the system reads every request. What yo
 def _working_on(ctx: RunContext) -> dict | None:
     """What the run was at work on, for the owner: from its trial log, the newest call that sent
     code or named a registered signal or a strategy. Before any such call, those its assignment
-    names, or else the one strategy an evaluator was given, if it was one."""
+    names; where they name no strategy, the one an evaluator was given, if it was one."""
     for t in reversed(ctx.ledger.trials(ctx.run_id)):
         signals = t.get("signals") or [s for s in (t.get("signal_id"),) if s]
         if t.get("code_sha256") or signals or t.get("strategy_id"):
             return {"trial_id": t["id"], "tool": t["tool"], "signals": signals, "strategy_id": t.get("strategy_id")}
     text = (ctx.record.get("assignment") or {}).get("text") or ""
     signals, strategies = (list(dict.fromkeys(re.findall(rf"\b{kind}-\d{{4,}}\b", text))) for kind in ("sig", "str"))
+    given = ctx.record.get("submissions") or []
+    if not strategies and len(given) == 1:
+        strategies = given
     if not signals and not strategies:
-        strategies = ctx.record.get("submissions") or []
-        if len(strategies) != 1:
-            return None
+        return None
     return {"trial_id": None, "tool": None, "signals": signals, "strategy_id": strategies[0] if strategies else None}
 
 
