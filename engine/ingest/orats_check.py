@@ -39,10 +39,12 @@ GAP_DAYS = 60               # calendar days without a reading
 STRAY_READINGS = 60         # fewer readings than this before such a gap are no history
 
 
-def level_change(readings: pd.Series) -> pd.Series:
-    """The log of each reading over the median of the fund's WINDOW readings before it."""
-    logs = np.log(readings.where(readings > 0).dropna())
-    return logs - logs.rolling(WINDOW, min_periods=MIN_WINDOW).median().shift(1)
+def level_change(readings: pd.Series, on_time: pd.Series) -> pd.Series:
+    """The log of each reading over the median of the fund's last WINDOW readings before its day,
+    counting those that were known on their own day (`on_time`)."""
+    logs = np.log(on_time.where(on_time > 0).dropna())
+    before = logs.rolling(WINDOW, min_periods=MIN_WINDOW).median().reindex(readings.index).ffill().shift(1)
+    return np.log(readings.where(readings > 0)) - before
 
 
 def price_moves(closes: pd.DataFrame) -> pd.DataFrame:
@@ -52,16 +54,19 @@ def price_moves(closes: pd.DataFrame) -> pd.DataFrame:
     return size / usual.where(usual > 0)
 
 
-def errors(levels: pd.DataFrame, closes: pd.DataFrame | None = None) -> pd.DataFrame:
+def errors(levels: pd.DataFrame, closes: pd.DataFrame | None = None, on_time: pd.DataFrame | None = None) -> pd.DataFrame:
     """True where a reading is an error. levels: 30-day implied volatility, a row per day and a
     column per fund, NaN without a reading. closes: adjusted closes by the same labels; a fund or
-    a day without one counts as a day on which the price did nothing unusual."""
-    change = pd.DataFrame({fund: level_change(levels[fund]) for fund in levels}, index=levels.index)
+    a day without one counts as a day on which the price did nothing unusual. on_time: True where
+    a reading was known on its own day. A later one is judged too, but no other reading is compared
+    with it."""
+    known = levels if on_time is None else levels.where(on_time)
+    change = pd.DataFrame({fund: level_change(levels[fund], known[fund]) for fund in levels}, index=levels.index)
     moved = (price_moves(closes).reindex(index=levels.index, columns=levels.columns) if closes is not None
              else pd.DataFrame(np.nan, index=levels.index, columns=levels.columns)).fillna(0.0)
     out = pd.DataFrame(False, index=levels.index, columns=levels.columns)
     for fund in levels:
-        rest = change.drop(columns=fund)
+        rest = change.where(known.notna()).drop(columns=fund)
         others = rest.median(axis=1).where(rest.notna().sum(axis=1) >= MIN_OTHERS)
         own, allowed = change[fund], FAR * (1 + moved[fund] / PRICE_SCALE)
         shared = (np.sign(own) == np.sign(others)) & (others.abs() >= own.abs())

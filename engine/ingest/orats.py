@@ -308,15 +308,15 @@ def inputs(storage: Storage) -> list[str]:
 
 
 def _left_out(frame: pd.DataFrame, closes: pd.DataFrame | None) -> dict[str, list[date]]:
-    """{fund: the days whose readings are errors}, by the rules of orats_check. A reading is
-    compared only with those that were known by the end of the same day."""
-    level = frame[frame["ticker"].str.endswith(".IV30") & (frame["known_date"] == frame["date"])]
-    wide = level.assign(ticker=level["ticker"].str.rsplit(".", n=1).str[0]).pivot(
-        index="date", columns="ticker", values="value").sort_index()
+    """{fund: the days whose readings are errors}, by the rules of orats_check."""
+    level = frame[frame["ticker"].str.endswith(".IV30")]
+    level = level.assign(ticker=level["ticker"].str.rsplit(".", n=1).str[0], on_time=level["known_date"] == level["date"])
+    wide = level.pivot(index="date", columns="ticker", values="value").sort_index()
+    on_time = level.pivot(index="date", columns="ticker", values="on_time").reindex(wide.index).eq(True)
     begins = {fund: orats_check.strays(list(wide[fund].dropna().index)) for fund in wide}
     for fund, days in begins.items():
         wide.loc[days, fund] = float("nan")
-    wrong = orats_check.errors(wide, closes)
+    wrong = orats_check.errors(wide, closes, on_time)
     return {fund: sorted([*begins[fund], *wrong.index[wrong[fund]]]) for fund in wide}
 
 

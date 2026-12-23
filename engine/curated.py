@@ -381,8 +381,7 @@ def adjusted_closes(storage: Storage, index: dict, root: str) -> pd.DataFrame | 
     if not len(bars):
         return None
     market = build_market(bars, splits, dividends)
-    return pd.DataFrame({s: market.column(s, "close") for s in market.symbols},
-                        index=sorted(bars["date"].unique()))
+    return pd.DataFrame({s: market.column(s, "close") for s in market.symbols}, index=pd.to_datetime(market.days).date)
 
 
 def build_series(storage: Storage, index: dict, root: str, full: bool, events: bool, current) -> int | None:

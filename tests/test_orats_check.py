@@ -9,7 +9,7 @@ import pytest
 
 from engine import series as series_rules
 from engine.cache import Cache
-from engine.curated import build_curated, load_index, read_dataset
+from engine.curated import adjusted_closes, build_curated, load_index, read_dataset, write_dataset, year_partition
 from engine.ingest import orats, orats_check
 from engine.quality import Report, check_series
 from engine.util import weekdays
@@ -106,6 +106,50 @@ def test_a_few_readings_before_a_long_gap_are_no_history():
     assert orats_check.strays(later) == []
     long = [first + timedelta(days=i) for i in range(orats_check.STRAY_READINGS)]
     assert orats_check.strays(long + later) == []              # enough of a history to keep
+
+
+def test_a_reading_known_late_is_judged_and_nothing_is_compared_with_it():
+    levels, closes = history()
+    levels.iloc[200, 0] *= 40
+    on_time = pd.DataFrame(True, index=levels.index, columns=levels.columns)
+    on_time.iloc[200, 0] = False
+    assert orats_check.errors(levels, closes, on_time)["AAA"].to_numpy().nonzero()[0].tolist() == [200]
+    everyone = levels.copy()
+    everyone.iloc[210] *= 3                                   # a shared move, but the others were known only later
+    late = on_time.copy()
+    late.iloc[210, 1:] = False
+    assert not orats_check.errors(everyone, closes, on_time).iloc[210].any()
+    assert not orats_check.errors(everyone, closes, late).iloc[210, 0]      # nobody to compare with: not judged
+    whole = orats_check.errors(everyone, closes, late)
+    other = everyone.copy()
+    other.iloc[210, 1:] *= 5                                  # late values change no judgement of an on-time one
+    pd.testing.assert_series_equal(orats_check.errors(other, closes, late)["AAA"], whole["AAA"])
+
+
+def test_the_build_compares_with_the_price_of_the_same_day(research_instance, tmp_path):
+    storage, cache = populate(research_instance, tmp_path / "lake"), Cache(research_instance)
+    build_curated(storage)
+    closes = adjusted_closes(storage, load_index(storage), "curated")
+    moved = orats_check.price_moves(closes[["AAA"]])["AAA"].iloc[100:-20]
+    wild, calm = moved.idxmax(), moved.idxmin()
+    assert moved[wild] > 2.5 and moved[calm] < 0.1
+    span = list(weekdays(closes.index[0], closes.index[-1]))
+    rows = {f: answer(*(summary(d, ticker=f, iv30=0.4 if f == "AAA" and d in (wild, calm) else 0.2) for d in span)) for f in FUNDS}
+    orats.ingest_orats(orats_client(FakeSource(rows)), storage, cache, FUNDS, span[-1], today=TODAY)
+    build_curated(storage)
+    assert load_index(storage)["series"]["AAA.IV30"]["left_out"] == [calm.isoformat()]
+
+
+def test_a_day_on_which_no_fund_has_a_price_does_not_stop_the_build(research_instance, tmp_path):
+    storage = populate(research_instance, tmp_path / "lake")
+    build_curated(storage)
+    index = load_index(storage)
+    bars = read_dataset(storage, "bars_daily")
+    day = sorted(bars["date"].unique())[50]
+    bars.loc[bars["date"] == day, "close"] = np.nan
+    write_dataset(storage, index, "curated", "bars_daily", bars, year_partition, "x")
+    closes = adjusted_closes(storage, index, "curated")
+    assert day not in closes.index and len(closes) == bars["date"].nunique() - 1
 
 
 def test_the_curated_series_miss_the_day_and_the_agent_is_not_told_which(research_instance, tmp_path):
