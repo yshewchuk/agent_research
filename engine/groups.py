@@ -15,6 +15,7 @@ the funds have in common stays in every resample. See `date_range`.
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 
 import numpy as np
 
@@ -29,8 +30,40 @@ POSITIONS = 10        # places in a baseline's daily ranking that `remainder` te
 MEASURED = ("Each day the funds are ranked by the signal's value and by their later return, and the two orders are "
             "compared by rank correlation. rank_correlation is the mean over the days. A day is one observation, "
             "however many funds are ranked: the range resamples whole days.")
-NOT_READ_YET = ("ranks a group of funds (its outcome is forward_group_return), and strategies, explore and chart "
-                "cannot read such a signal yet")
+
+
+# ---------- the values as other code reads them ----------
+#
+# Outside the measurements a group signal's values are {fund: one value per bar}, where any other
+# signal's are one array. Submitted code reads one fund at a time, under the name
+# "sig-0001:AAA", so what reaches the sandbox is one value per bar for every signal.
+
+def by_fund(values: np.ndarray, group: tuple[str, ...] | None):
+    """A signal's values as strategies, explore and chart are given them."""
+    return {fund: values[:, i] for i, fund in enumerate(group)} if group else values
+
+
+def table(values) -> np.ndarray:
+    """The values in one array: a column per fund for a group."""
+    return np.column_stack(list(values.values())) if isinstance(values, Mapping) else np.asarray(values, dtype=float)
+
+
+def columns(signals: Mapping | None) -> dict[str, np.ndarray]:
+    """{name submitted code reads: one value per bar}: a group signal gives one for each fund."""
+    out = {}
+    for sid, values in (signals or {}).items():
+        if isinstance(values, Mapping):
+            out.update({f"{sid}:{fund}": v for fund, v in values.items()})
+        else:
+            out[sid] = values
+    return out
+
+
+def first_day(values) -> int | None:
+    """The first bar on which a signal says something: for a group, one with enough funds to rank."""
+    has = np.isfinite(table(values))
+    found = np.flatnonzero(has if has.ndim == 1 else has.sum(axis=1) >= MIN_FUNDS)
+    return int(found[0]) if len(found) else None
 
 
 # ---------- one day's ranking ----------

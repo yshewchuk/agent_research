@@ -1,10 +1,15 @@
 """The `ta` library: hand-checked values, and no function may look forward."""
+import inspect
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from engine.sandbox import ta
+from tests import first_ta
 
+# the functions registered signals may already use; the ones added since are in test_ta_functions.py
 NAMES = ["sma", "ema", "wma", "stdev", "zscore", "change", "roc", "log_return", "rsi", "highest", "lowest",
          "true_range", "atr", "correlation", "beta", "percent_rank", "realized_vol"]
 
@@ -13,8 +18,54 @@ def series(values):
     return pd.Series(np.asarray(values, dtype=float), index=range(100, 100 + len(values)))
 
 
-def test_library_holds_exactly_the_documented_indicators():
-    assert ta.__all__ == NAMES and all(callable(getattr(ta, n)) for n in NAMES)
+def test_the_first_functions_still_lead_the_library():
+    assert ta.__all__[:len(NAMES)] == NAMES and all(callable(getattr(ta, n)) for n in NAMES)
+
+
+def _shapes():
+    """Histories with everything that trips an indicator: gaps, late starts, constants, zeros,
+    infinities, huge and tiny numbers, whole numbers, and none or one bar."""
+    rng = np.random.default_rng(17)
+    walk = 100 * np.exp(np.cumsum(rng.normal(0, 0.02, 400)))
+    gaps, late, still, wild = walk.copy(), walk.copy(), walk.copy(), walk * np.exp(rng.normal(0, 6, 400))
+    gaps[rng.random(400) < 0.1], late[:150], still[100:260] = np.nan, np.nan, walk[100]
+    wild[[40, 41, 300]] = [0.0, np.inf, -5.0]
+    for x in (walk, gaps, late, still, wild, rng.normal(size=400) * 1e-9, np.round(walk).astype(np.int64),
+              np.zeros(60), np.full(60, np.nan), walk[:1], walk[:0]):
+        yield pd.Series(x, index=pd.RangeIndex(5000, 5000 + len(x)), name="AAA")
+
+
+def test_the_first_functions_give_what_they_always_gave_to_the_last_digit():
+    """Registered signals are recomputed with these, so not one bit of a result may change."""
+    compared = 0
+    for s in _shapes():
+        rng = np.random.default_rng(3)
+        other = pd.Series(50 + np.cumsum(rng.normal(size=len(s))), index=s.index, name="BBB")
+        h, l = s + rng.random(len(s)), s - rng.random(len(s))
+        for name in NAMES:
+            now, then = getattr(ta, name), getattr(first_ta, name)
+            assert inspect.signature(now) == inspect.signature(then)
+            given = {"true_range": (h, l, s), "atr": (h, l, s), "correlation": (s, other), "beta": (s, other)}.get(name, (s,))
+            for n in ((), *((k,) for k in (1, 2, 5, 14, 60, 252))):
+                for more in {"stdev": ({}, {"ddof": 1}), "realized_vol": ({}, {"periods_per_year": 19656})}.get(name, ({},)):
+                    results = []
+                    for fn in (now, then):
+                        try:
+                            got = fn(*given, *n, **more)
+                            assert got.index.equals(s.index)
+                            results.append((got.to_numpy().tobytes(), got.dtype, got.name))
+                        except (TypeError, ValueError) as e:
+                            results.append(type(e).__name__)
+                    assert results[0] == results[1], (name, n, more)
+                    compared += not isinstance(results[0], str)
+    assert compared > 900
+
+
+def test_the_saved_copy_of_the_first_functions_is_not_edited():
+    import hashlib
+
+    code = (Path(__file__).parent / "first_ta.py").read_text().split("import pandas as pd\n", 1)[1].strip()
+    assert hashlib.sha256(code.encode()).hexdigest() == "87e1b810f686cd2a56a7aa0ea6acc1d6402bf7f13b4c62fa95d17766d00a6a57"
 
 
 def test_hand_checked_values():

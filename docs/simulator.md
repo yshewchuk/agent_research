@@ -106,7 +106,8 @@ the target fraction of equity divided by the raw close, rounded down. The last d
 is checked, but no open is invented beyond the end of a run.
 
 The in-process source gives the strategy a `DataView` and a copy of the holdings with
-`state.signal(id)`. Even the arrays behind them end at the current bar. Copying these
+`state.signal(id)`. The values of a signal that ranks a group of funds are read one fund at a
+time, as `state.signal("sig-0001:AAA")`; `SIGNALS` lists the signal itself. Even the arrays behind them end at the current bar. Copying these
 prefixes takes work proportional to the square of the history length over a full run.
 Each simulation should use a fresh source so strategy globals start fresh too.
 

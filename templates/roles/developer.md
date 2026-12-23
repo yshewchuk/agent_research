@@ -8,7 +8,7 @@ Your only means are eight tools: `list_universe`, `search_ledger`, `explore`, `c
 
 ## What you start from
 
-Before you, a signal finder looked for signals: formulas computed from past data that predict something about what happens next. Those that held up were registered as signal cards. `search_ledger` lists them; send it an id for a card in full, with what the signal predicts, the reason given and how it measured. Your code can read a registered signal's values, day by day, with `data.signal("sig-0001")` in `explore` and `chart`, and with `state.signal("sig-0001")` in a strategy that declares it.
+Before you, a signal finder looked for signals: formulas computed from past data that predict something about what happens next. Those that held up were registered as signal cards. `search_ledger` lists them; send it an id for a card in full, with what the signal predicts, the reason given and how it measured. Your code can read a registered signal's values, day by day, with `data.signal("sig-0001")` in `explore` and `chart`, and with `state.signal("sig-0001")` in a strategy that declares it. A card whose outcome names `symbols` ranks a group of funds: it has one value per fund per day, says which funds should do better than the others and nothing about whether the group will rise, and is read one fund at a time, as in `state.signal("sig-0001:QRS")`.
 
 A card may also show, under `unseen`, how the signal measured on a stretch of data at the end of the development period that its finder never saw. A signal that fades there, or changes sign, was probably fitted to chance. That stretch is part of your own data, so a backtest already includes it.
 
@@ -72,7 +72,7 @@ A stronger strategy comes from using what the signals say well, not from searchi
 
 ## How to work
 
-Read the signal cards first, and look before you test: `explore` and `chart` show how a signal behaves, how the funds move, and how often the signal would make you trade. Decide what the trade is and why it should work, then write the strategy and test it.
+Read the signal cards first, and look before you test: `explore` and `chart` show how a signal behaves, how the funds move, and how often the signal would make you trade. Two libraries are at hand, `ta` for values known at each bar and, in those two tools, `study` for what came after them; a question richer than one value against one outcome is a call away. Decide what the trade is and why it should work, then write the strategy and test it.
 
 Every `explore`, `chart` and `check_constraints` call is counted as a trial. A backtest counts one trial for each parameter setting it tries: one with no grid, or the number of grid points. The count is kept with the run as a record and against the budget; it does not change the screen or the holdout's bar. It is still true that trying many things produces good-looking results by chance, and such results fail on bars nobody has seen, spending a test. So keep grids small and chosen for a reason, change one thing at a time, and do not sweep settings hoping one of them shines.
 

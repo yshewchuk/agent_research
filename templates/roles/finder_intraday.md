@@ -14,7 +14,7 @@ So work with curiosity and without discouragement. When an idea fails, ask why i
 
 ## How to work
 
-Check `search_ledger` for earlier work. Use `explore` for small tables and `chart` for pictures. You have no files, shell or web access. Prices and volumes alone are enough to work from. What to look for is up to you.
+Check `search_ledger` for earlier work. Use `explore` for small tables and `chart` for pictures. Your code has two libraries at hand, `ta` for values known at each bar and `study` for what came after them, and a question richer than one value against one outcome is a call away. You have no files, shell or web access. Prices and volumes alone are enough to work from. What to look for is up to you.
 
 Use `test_signal` to test a formula against a later outcome. Write one value per bar using only that bar and earlier bars. Return NaN where you make no forecast: a signal need not speak at every bar, and only the bars where it speaks are measured. What it says may depend on the state the market is in, and it may describe when an effect has ended as well as when it begins. Work out the state from the data yourself, and have a reason for it. The fewer separate stretches a claim rests on, the less evidence there is behind it. The engine repeats the calculation on shortened histories to catch use of later data. Fix any look-ahead before going on.
 

@@ -86,10 +86,11 @@ def add_parsers(sub, add_instance) -> None:
                         "folder will do, and `templates` means the templates as they are. Give it once, or twice to "
                         "compare (default: templates)")
     b.add_argument("--runs", type=int, default=3, metavar="N", help="finder runs for each set-up on each market (default 3)")
-    b.add_argument("--suite", choices=("basic", "hard"), default="basic", help="daily benchmark suite (default basic)")
+    b.add_argument("--suite", choices=("basic", "hard", "questions"), default="basic",
+                   help="daily benchmark suite (default basic)")
     b.add_argument("--markets", type=int, metavar="N", help="planted markets on consecutive seeds, plus one control "
-                   "(hard default 3, basic fixed at 1)")
-    b.add_argument("--reserved", action="store_true", help="final hard check on separate seeds, totals only")
+                   "(hard and questions default 3, basic fixed at 1; questions also builds one group market)")
+    b.add_argument("--reserved", action="store_true", help="final hard or questions check on separate seeds, totals only")
     b.add_argument("--seed", type=int, default=0, help="first market seed, or offset with --reserved (default 0)")
     b.add_argument("--assignment", metavar="FILE", help="the finders' assignment, unless the set-up's bench.yaml names one (default: finder_open.md)")
     b.add_argument("--variants", metavar="LIST", help="method paragraphs to use, one per run in turn, e.g. a,b,c")
@@ -240,7 +241,7 @@ def cmd_agent_bench(args) -> int:
     if args.keep:
         print("The throwaway instances were kept: delete the output folder when you are done.")
     reviewed = list((card["evaluator"] or {}).get("setups", {}).values())
-    if args.suite == "hard":
+    if args.suite in ("hard", "questions"):
         done = all(c["finished"] == c["sessions"] for group in card["totals"].values() for c in group.values())
     else:
         done = all(c["finished"] == len(c["runs"]) for cells in card["cells"].values() for c in cells.values())

@@ -9,10 +9,10 @@ from ..confirmation import holds_back
 from ..outcomes import outcome_menu
 from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
 from ..runs import RunContext
-from ..sandbox import ta
 from ..sandbox.market import FIELD_NOTES, FIELDS
 from ..staticcheck import ALLOWED_IMPORTS
 from .common import MAX_CODE_BYTES, MAX_FREE_FORM, Inputs, Reply
+from .library import study_section, ta_section
 
 DISGUISE_NOTE = ("This store is disguised: symbols are made-up names, prices and volumes are scaled by hidden "
                  "constants, and days are numbers (one per trading day, no weekends or holidays) instead of "
@@ -69,14 +69,16 @@ def _symbols(ctx: RunContext, tradeable: dict) -> list[dict]:
     return out
 
 
+READ_A_SIGNAL = ("a registered signal's values up to now, as a Series; name it by its id "
+                 "written out in the code, such as data.signal(\"sig-0001\")")
 DATA_INTERFACE = {
     "symbols": "list of symbols", "fields": "list of fields", "days": "day labels up to now",
     "now": "the label of the current bar", "store_kind": "'real' or 'disguised'",
     "series(symbol, field='close', bars=None)": "Series of the last `bars` values up to now",
     "price(symbol, field='close', back=0)": "one value, `back` bars ago",
     "frame(field='close', symbols=None, bars=None)": "one column per symbol",
-    "signal(signal_id, bars=None)": "a registered signal's values up to now, as a Series; name it by its id "
-                                    "written out in the code, such as data.signal(\"sig-0001\")",
+    "signal(signal_id, bars=None)": READ_A_SIGNAL + ". One that ranks a group (its outcome names `symbols`) is read "
+                                                    "one fund at a time, as data.signal(\"sig-0001:AAA\")",
     "ref(name, bars=None)": "a series that is read and never held (see `series`), as a Series indexed like "
                             "data.days: each value on the first bar on or after the day it became known, NaN where "
                             "nothing new became known; name it written out in the code, such as data.ref(\"VIX\")",
@@ -84,6 +86,7 @@ DATA_INTERFACE = {
 }
 # what the data object adds on five-minute bars (engine/sandbox/market.py, IntradayView)
 INTRADAY_INTERFACE = {
+    "signal(signal_id, bars=None)": READ_A_SIGNAL,          # no signal ranks a group there
     "days": "the bars' labels up to now: each bar's END, New York time (10:05 labels the 10:00-10:05 bar)",
     "now": "the end of the current bar",
     "interval": "'5m'",
@@ -163,12 +166,15 @@ def _developer_universe(ctx: RunContext) -> dict:
             "data": DATA_INTERFACE,
             "state": {"shares": "{fund: whole shares}", "cash": "cash", "equity": "cash plus holdings at the close",
                       "weights": "{fund: share of equity}",
-                      "signal(signal_id)": "a registered signal named in SIGNALS, as a Series up to now"},
+                      "signal(signal_id)": "a registered signal named in SIGNALS, as a Series up to now; for one "
+                                           "that ranks a group, one fund's values, such as "
+                                           "state.signal(\"sig-0001:AAA\"), with \"sig-0001\" in SIGNALS"},
             "explore_and_chart": "explore(data) -> a small table; chart(data) -> named Series. Both may read "
                                  "registered signals with data.signal(\"sig-0001\") and series with "
                                  "data.ref(name). decide() reads no series itself: a strategy reaches one through "
                                  "a signal that reads it",
-            "ta": list(ta.__all__),
+            "ta": ta_section(),
+            "study": study_section(menu=False),
             "also_available": ["np", "pd", "math"],
             "imports_allowed": list(ALLOWED_IMPORTS),
             "not_allowed": "other imports; fixed dates or day numbers written into the code; reading files; "
@@ -217,6 +223,7 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
     if ctx.role == "evaluator":
         view = _developer_universe(ctx)
         view["interface"].pop("explore_and_chart")
+        view["interface"].pop("study")
         view["gates"] = ("The six gates run in order with fixed thresholds. They check account fit, audit, "
                          "stress, screen, evidence and finally the one-time holdout. "
                          "Only the owner's settings can permit a holdout release.")
@@ -244,7 +251,8 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
                                     "the outcome forward_group_return, a DataFrame in place of the Series, with "
                                     "exactly one column per fund of outcome.symbols"},
             "data": DATA_INTERFACE,
-            "ta": list(ta.__all__),
+            "ta": ta_section(),
+            "study": study_section(),
             "also_available": ["np", "pd", "math"],
             "imports_allowed": list(ALLOWED_IMPORTS),
             "not_allowed": "other imports; fixed dates or day numbers written into the code; reading files; "
@@ -304,7 +312,8 @@ def _intraday_universe(ctx: RunContext) -> dict:
                                     "pair (Series, dict of named numbers). Return NaN at bars you make no forecast "
                                     "at: only finite forecasts are measured"},
             "data": interface,
-            "ta": list(ta.__all__),
+            "ta": ta_section("5m"),
+            "study": study_section("5m"),
             "also_available": ["np", "pd", "math"],
             "imports_allowed": list(ALLOWED_IMPORTS),
             "not_allowed": "other imports; fixed dates written into the code; reading files; any value for a bar "

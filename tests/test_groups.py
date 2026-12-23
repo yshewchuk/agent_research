@@ -11,7 +11,6 @@ import pytest
 from engine import tools
 from engine.cli import main
 from engine.config import Instance
-from engine.evaluation import EvaluationError, signal_codes
 from engine.groups import (MIN_FUNDS, compared, daily_correlations, date_range, measure_group, mirrored, most_similar,
                            remainder, usable_days)
 from engine.instance import init_instance
@@ -292,6 +291,32 @@ def test_a_scripted_finder_lists_tests_and_registers_and_never_sees_the_held_bac
 
 
 @needs_sandbox
+def test_a_group_signal_works_with_ta_and_its_values_can_be_studied_fund_by_fund(inst, finder):
+    frame = f'data.frame("volume", symbols=[{names(STORE[:6])}])'
+    by_hand = (f"def signal(data):\n    v = {frame}\n    v = v / v.shift(1).rolling(5).mean()\n"
+               "    return (v.rank(axis=1) - 1).div(v.notna().sum(axis=1) - 1, axis=0)\n")
+    with_ta = f"def signal(data):\n    return ta.rank_across(ta.vs_usual({frame}, 5))\n"
+    a, b = (tools.test_signal(inst, finder, {"code": code, "outcome": GROUP}) for code in (by_hand, with_ta))
+    assert a["status"] == b["status"] == "ok", (a, b)
+    measured = [d["result"]["measurements"] for d in (a, b)]
+    assert measured[0]["rank_correlation"] == pytest.approx(measured[1]["rank_correlation"], abs=1e-12)
+    assert measured[0]["usable_bars"] == measured[1]["usable_bars"] and measured[0]["funds"] == measured[1]["funds"]
+
+    # `study` reads what came later, so a group signal may not use it either
+    refused = tools.test_signal(inst, finder, {"code": f"def signal(data):\n    study.outcome(data, {{}})\n    return {frame}\n",
+                                               "outcome": GROUP})
+    assert refused["status"] == "rejected" and refused["trials"] == 0 and "'study' works in explore" in json.dumps(refused)
+
+    # in explore the group outcome is explained, and what it says to give instead works
+    code = f"def explore(data):\n    return study.screen(data, ta.vs_usual({frame}, 5), %s, same_fund=True)\n"
+    whole = tools.explore(inst, finder, {"code": code % GROUP})
+    assert whole["status"] == "error" and "study does not compute forward_group_return" in whole["error"]["message"]
+    assert "give forward_return and a list of funds as symbol" in whole["error"]["message"]
+    each = tools.explore(inst, finder, {"code": code % {"kind": "forward_return", "symbol": STORE[:6], "horizon": 1}})
+    assert each["status"] == "ok" and sorted(each["result"]["table"]["index"]) == STORE[:6], each
+
+
+@needs_sandbox
 def test_reading_later_data_in_one_fund_only_is_caught(inst, finder):
     r = tools.test_signal(inst, finder, {"code": PEEKS_IN_ONE % names(STORE[:6]), "outcome": GROUP})
     assert r["status"] == "rejected" and r["rejection"]["check"] == "look_ahead" and r["trials"] == 1
@@ -348,33 +373,3 @@ def test_duplicates_and_comparison_between_groups_and_not_with_one_fund_signals(
     r = tools.register_signal(inst, finder, dict(CARD, trial_id=t["trial_id"]))
     assert r["status"] == "rejected" and r["rejection"]["check"] == "claim"
     assert single["signal_id"] in r["rejection"]["message"]
-
-
-@needs_sandbox
-def test_everything_downstream_refuses_a_group_signal_with_a_plain_message(inst, finder):
-    dev = new_run(inst, "developer")
-    code = ('PARAMS = {"w": 0.5}\nSIGNALS = ["sig-0001"]\n\n\ndef decide(data, state, params):\n'
-            '    return {"F1": params["w"]}\n')
-    read = 'def explore(data):\n    return {"last": float(data.signal("sig-0001").iloc[-1])}\n'
-    card = {"title": "t", "description": "d", "rationale": "r"}
-    for r in (tools.check_constraints(inst, dev, {"code": code}), tools.run_research_backtest(inst, dev, {"code": code}),
-              tools.submit_strategy(inst, dev, dict(card, code=code)), tools.explore(inst, dev, {"code": read}),
-              tools.chart(inst, finder, {"code": read.replace("explore", "chart")})):
-        assert r["status"] == "rejected" and "sig-0001 ranks a group of funds" in r["rejection"]["message"], r
-        assert r["trials"] == 0
-    spec = {"signals": ["sig-0001"], "store": "disguised", "seen_through": 10 ** 6}
-    with pytest.raises(EvaluationError, match="sig-0001 ranks a group of funds"):
-        signal_codes(Ledger(inst.ledger_dir), spec)
-
-
-def test_the_handoff_page_offers_no_developer_command_for_a_group_signal(calibration_instance, capsys):
-    from tests.test_handoff import page, run
-    ledger = Ledger(calibration_instance.ledger_dir)
-    run(ledger, "f")
-    for outcome in (GROUP, {"kind": "forward_return", "symbol": "F1", "horizon": 1}):
-        ledger.write_signal({"run": "f", "store": "disguised", "status": "registered", "outcome": outcome,
-                             "trial_id": outcome["kind"], "seen_through": 2500}, "def signal(data):\n    return 1\n")
-    set_config(calibration_instance, "research", finder_unseen_bars=0)
-    text = page(calibration_instance, capsys, "f")
-    assert "--signal sig-0002" in text and "--signal sig-0001" not in text
-    assert "ranks a group of funds: `sig-0001`" in text

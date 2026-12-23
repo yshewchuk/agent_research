@@ -15,7 +15,8 @@ strategy as history. They are left out of its returns and of every benchmark's.
 
 How the two parts are read:
 
-- A signal counts from its first value on, and a fund from its first price on. A gap later in
+- A signal counts from its first value on (one that ranks a group of funds, from the first bar
+  with enough of them to rank), and a fund from its first price on. A gap later in
   the series does not move the start.
 - The funds a strategy may hold are those the funds rule allows it (engine/sim/funds.py): the
   funds its signals' cards name and their inverse funds, whether or not it ever holds them. Where
@@ -44,13 +45,15 @@ from collections.abc import Iterable, Mapping
 
 import numpy as np
 
+from engine.groups import first_day
+
 NO_MEASURED_BAR = "no_measured_bar"        # the evaluation's failure category
 
 
 def first_value(values) -> int | None:
-    """The first bar with a finite value, or None when there is none."""
-    found = np.flatnonzero(np.isfinite(np.asarray(values, dtype=float)))
-    return int(found[0]) if len(found) else None
+    """The first bar with a finite value, or None when there is none. For a signal that ranks a
+    group of funds, the first with values for enough of them to rank (engine/groups.py)."""
+    return first_day(values)
 
 
 def signal_starts(signals: Mapping[str, np.ndarray],

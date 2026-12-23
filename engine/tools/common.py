@@ -144,9 +144,10 @@ def submitted_code(args) -> str | None:
     return None
 
 
-def static_check(ctx: RunContext, code: str, outcome: dict | None = None) -> str:
-    """The code, once the static check has passed it. Nothing has run at this point."""
-    problems = check_code(code, ctx.day_range)
+def static_check(ctx: RunContext, code: str, outcome: dict | None = None, reads_later: bool = False) -> str:
+    """The code, once the static check has passed it. Nothing has run at this point. reads_later:
+    the code is for explore or chart, which may use `study`."""
+    problems = check_code(code, ctx.day_range, reads_later)
     if problems:
         raise Rejected("static", rejection_message(problems), [p.as_dict() for p in problems], outcome=outcome)
     return code

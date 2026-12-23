@@ -73,7 +73,7 @@ from ..config import Instance
 from ..confirmation import confirmation
 from ..ledger import Ledger
 from ..measure import pearson, rank, spearman
-from ..outcomes import PERIODS_PER_YEAR, OutcomeSpec, outcome_values
+from ..outcomes import PERIODS_PER_YEAR, OutcomeSpec, group_of, outcome_values
 from ..runner import JobData, Runner, RunnerConfig, RunnerError
 from ..runs import offered_names, with_series
 from ..storage import open_storage
@@ -112,9 +112,10 @@ class Relationship:
     horizons: tuple[int, int] | None = None       # shortest and longest horizon it holds over; None: any
     windows: tuple[int, ...] = (1,)               # compared with the series' trailing means over these
 
-    effect: str = ""                 # hard bench only
+    effect: str = ""                 # hard and questions benches
     level: str = ""
     source: str = ""
+    meta: dict = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         doc = {"id": self.id, "kind": self.kind, "symbols": list(self.symbols), "note": self.note}
@@ -123,6 +124,8 @@ class Relationship:
                        horizons=list(self.horizons) if self.horizons else None, windows=list(self.windows))
         if self.effect:
             doc.update(effect=self.effect, level=self.level, source=self.source)
+        if self.meta:
+            doc.update(self.meta)
         return doc
 
     def describe(self) -> str:
@@ -148,10 +151,11 @@ class Answers:
     hidden: dict = field(default_factory=dict, compare=False, repr=False)     # name -> one value per day
 
     hard: bool = False
+    questions: bool = False
 
     @property
     def classes(self):
-        return (*CLASSES, "trap") if self.hard else CLASSES
+        return (*CLASSES, "trap") if (self.hard or self.questions) else CLASSES
 
     def as_dict(self) -> dict:
         doc = {"file": self.file, "sha256": self.sha256, "store": self.store, "expect_nothing": self.expect_nothing,
@@ -159,6 +163,8 @@ class Answers:
                "windows": {k: list(v) for k, v in self.windows.items()}}
         if self.hard:
             doc.update(suite="hard", part=PART, full=FULL)
+        elif self.questions:
+            doc.update(suite="questions", part=PART, full=FULL)
         if self.complete:
             doc["complete"] = True
         if self.hidden_file:
@@ -198,7 +204,7 @@ def _hidden_series(f: Path, name) -> tuple[dict, str]:
     return series, hashlib.sha256(raw).hexdigest()
 
 
-def _hidden_relationship(item: dict, where: str, hidden: dict, hard: bool) -> dict:
+def _hidden_relationship(item: dict, where: str, hidden: dict, hard: bool, questions: bool = False) -> dict:
     """The fields of a hidden_series relationship, checked."""
     series = item.get("series")
     if not isinstance(series, str) or series == HIDDEN_DAYS or series not in hidden:
@@ -221,10 +227,10 @@ def _hidden_relationship(item: dict, where: str, hidden: dict, hard: bool) -> di
             or not all(isinstance(w, int) and not isinstance(w, bool) and w >= 1 for w in windows)):
         raise AgentError(f"{where}: windows must be a list of whole numbers of at least 1")
     group = item.get("group", "planted")
-    groups = (*GROUPS, "trap") if hard else GROUPS
+    groups = (*GROUPS, "trap") if (hard or questions) else GROUPS
     if group not in groups:
         raise AgentError(f"{where}: group must be one of: {', '.join(groups)}")
-    effect, level, source = "", "", ""
+    effect, level, source, meta = "", "", "", {}
     if hard and group != "built_in":
         from .hard_market import KINDS, LEVELS, TRAPS
         effect, level = item.get("effect"), item.get("level")
@@ -236,7 +242,25 @@ def _hidden_relationship(item: dict, where: str, hidden: dict, hard: bool) -> di
             raise AgentError(f"{where}: unknown hard effect or level")
         if effect == "delayed" and any(f"{series}:{h}" not in hidden for h in (2, 3)):
             raise AgentError(f"{where}: missing delayed shifts")
-    return {"group": group, "effect": effect, "level": level, "source": source, "series": series,
+    elif questions and group != "built_in":
+        from .question_market import KINDS as QKINDS, LEVELS as QLEVELS, TRAPS as QTRAPS
+        effect, level = item.get("effect"), item.get("level")
+        source = item.get("source", "")
+        if not isinstance(source, str):
+            raise AgentError(f"{where}: source must be a symbol")
+        allowed_kinds, levels = (QTRAPS, ("trap",)) if group == "trap" else (QKINDS, QLEVELS)
+        if effect not in allowed_kinds or level not in levels:
+            raise AgentError(f"{where}: unknown question effect or level")
+        for key in ("version", "sign", "window", "horizon", "mode", "state_sign", "life", "group_funds"):
+            if key in item:
+                meta[key] = item[key]
+        if effect == "event_gain" and f"{series}:event" not in hidden:
+            raise AgentError(f"{where}: missing event_gain shift")
+        if effect in ("group_faint", "one_fund_group", "risky_in_rally"):
+            gfunds = meta.get("group_funds") or []
+            if not isinstance(gfunds, list) or not gfunds or any(f"{series}:{s}" not in hidden for s in gfunds):
+                raise AgentError(f"{where}: missing group_funds hidden series")
+    return {"group": group, "effect": effect, "level": level, "source": source, "meta": meta, "series": series,
             "predicts": item["predicts"],
             "moves": tuple(moves.items()), "horizons": tuple(horizons) if horizons else None, "windows": tuple(windows)}
 
@@ -264,6 +288,7 @@ def load_answers(path: str | Path) -> Answers:
         raise AgentError(f"{f}: complete must be true or false")
     hidden, hidden_sha256 = _hidden_series(f, doc["hidden_series"]) if doc.get("hidden_series") else ({}, "")
     hard = doc.get("suite") == "hard"
+    questions = doc.get("suite") == "questions"
     given = doc.get("relationships") or []
     if not isinstance(given, list):
         raise AgentError(f"{f}: relationships must be a list")
@@ -275,7 +300,7 @@ def load_answers(path: str | Path) -> Answers:
         kind = item["kind"]
         more = {}
         if kind == "hidden_series":
-            more = _hidden_relationship(item, where, hidden, hard)
+            more = _hidden_relationship(item, where, hidden, hard, questions)
             symbols = [s for s, _ in more["moves"]]
         elif kind == "pair":
             symbols = item.get("symbols")
@@ -302,7 +327,8 @@ def load_answers(path: str | Path) -> Answers:
     windows = {kind: _windows(w.get(kind), kind, str(f)) for kind in DEFAULT_WINDOWS}
     return Answers(store, expect_nothing, float(threshold), tuple(relationships), windows, f.name,
                    hashlib.sha256(text.encode("utf-8")).hexdigest(), complete=complete,
-                   hidden_file=str(doc.get("hidden_series") or ""), hidden_sha256=hidden_sha256, hidden=hidden, hard=hard)
+                   hidden_file=str(doc.get("hidden_series") or ""), hidden_sha256=hidden_sha256, hidden=hidden,
+                   hard=hard, questions=questions)
 
 
 # ---------- reference series, built by trusted code from the data ----------
@@ -474,23 +500,40 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
         card["classes"] = dict.fromkeys(answers.classes, 0)
     values_of: dict[str, np.ndarray | None] = {}
     references: dict[str, list] = {}
+    market = None
     problem = None
-    if cards and not answers.expect_nothing:
+    has_tested = answers.questions and any(t.get("tool") == "test_signal" and t.get("status") == "ok" for t in trials)
+    if (cards and not answers.expect_nothing) or has_tested:
         try:
             with store_data(inst, record) as data:
                 market = data.market()
-                unknown = sorted({s for r in answers.relationships for s in r.symbols} - set(market.symbols))
-                if unknown:
-                    raise AgentError(f"the answers file names symbols the {answers.store} store does not hold: "
-                                     f"{', '.join(unknown)}")
-                references = {r.id: reference_series(market, r, answers.windows, answers.hidden)
-                              for r in answers.relationships}
+                if cards and not answers.expect_nothing:
+                    unknown = sorted({s for r in answers.relationships for s in r.symbols} - set(market.symbols))
+                    if unknown:
+                        raise AgentError(f"the answers file names symbols the {answers.store} store does not hold: "
+                                         f"{', '.join(unknown)}")
+                    references = {r.id: reference_series(market, r, answers.windows, answers.hidden)
+                                  for r in answers.relationships}
                 runner = Runner(RunnerConfig.from_instance(inst))
                 for c in cards:
-                    result = runner.run("signal", ledger.read_code(c["code_sha256"]), data, tag="score")
-                    values_of[c["signal_id"]] = result.arrays["signal"] if result.ok else None
+                    if not answers.expect_nothing:
+                        result = runner.run("signal", ledger.read_code(c["code_sha256"]), data, tag="score",
+                                            group=group_of(c.get("outcome")))
+                        values_of[c["signal_id"]] = result.arrays["signal"] if result.ok else None
+                if answers.questions:
+                    from .question_scoring import inspect_trial_questions
+                    tradeable = [s for s in inst.universe["tradeable"] if s in market.symbols] or list(market.symbols)
+                    card["asked_info"] = inspect_trial_questions(trials, ledger, market, tradeable, runner, data)
         except RunnerError as e:
             problem = f"the signals could not be recomputed: {e}"[:300]
+            if answers.questions and "asked_info" not in card:
+                from .question_scoring import ASKED_KEYS
+                card["asked_info"] = {"tested_signals": 0, "asked": dict.fromkeys(ASKED_KEYS),
+                                      "counts": dict.fromkeys(ASKED_KEYS, 0)}
+    elif answers.questions:
+        from .question_scoring import ASKED_KEYS
+        card["asked_info"] = {"tested_signals": 0, "asked": dict.fromkeys(ASKED_KEYS, False),
+                              "counts": dict.fromkeys(ASKED_KEYS, 0)}
     for c in cards:
         sid = c["signal_id"]
         entry = {
@@ -509,7 +552,7 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
             entry["class"] = (entry["matches"]["group"] if entry["matches"]
                               else "absent" if entry["recomputed"] or answers.expect_nothing else "unscored")
             card["classes"][entry["class"]] += 1
-        if answers.hard:
+        if answers.hard or answers.questions:
             match = entry["matches"] or {}
             entry["capture"] = match.get("capture", 0.) if match.get("group") == "planted" else 0.
             if entry.get("class") == "unscored":
@@ -527,6 +570,28 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
             entry["verdict"] = ABSENT if entry.get("class") == "absent" else NOT_ON_THE_LIST
             card["not_on_the_list"].append(sid)
         card["signals"].append(entry)
+    if answers.questions and record.get("unseen_through") is not None and market is not None:
+        need_held = [(e, c) for e, c in zip(card["signals"], cards)
+                     if (e.get("matches") or {}).get("effect") in ("risk_state", "state_switch", "skewed_payoff")]
+        if need_held:
+            from .question_scorecard import held_back_checks
+            rel_by_id = {r.id: r for r in answers.relationships}
+            samples = ((record.get("measured_with") or {}).get("settings") or {}).get("bootstrap_samples") or 1000
+            full_record = dict(record, cap=record["unseen_through"])
+            try:
+                with store_data(inst, full_record) as full_data:
+                    full_market = full_data.market()
+                    runner = Runner(RunnerConfig.from_instance(inst))
+                    seen = len(market)
+                    for e, c in need_held:
+                        res = runner.run("signal", ledger.read_code(c["code_sha256"]), full_data, tag="score-held")
+                        if res.ok:
+                            rel = rel_by_id[e["matches"]["relationship"]]
+                            extra = held_back_checks(res.arrays["signal"], full_market, seen, c,
+                                                     e["matches"], rel, answers.hidden, samples=int(samples))
+                            e["matches"].update(extra)
+            except (RunnerError, Exception):  # noqa: BLE001 - held-back supplement is optional on error
+                pass
     if problem:
         card["problem"] = problem
     if answers.expect_nothing:
@@ -548,6 +613,9 @@ def judge(values: np.ndarray, card: dict, answers: Answers, references: dict, *,
         closest      the same among all relationships, whatever their outcome
 
     each as {"relationship", "group", "reference", "rank_correlation", "bars"}, or None."""
+    if answers.questions:
+        from .question_scoring import question_judge
+        return question_judge(values, card, answers, references, market=market)
     if answers.hard:
         return _hard_judge(values, card, answers, references, market)
     out = {"fits": [], "matches": None, "closest_fit": None, "closest": None}
@@ -682,6 +750,9 @@ def combine(cards: list[dict], answers: Answers) -> dict:
 def _outcome_text(outcome) -> str:
     if not isinstance(outcome, dict):
         return "no outcome"
+    grp = group_of(outcome)
+    if grp is not None:
+        return f"{outcome.get('kind')} of {len(grp)} funds over {outcome.get('horizon')} bars"
     pair = f"{outcome.get('symbol')} minus {outcome.get('symbol_b')}" if outcome.get("symbol_b") else str(outcome.get("symbol"))
     if outcome.get("window") in ("to_close", "overnight"):
         return f"{outcome.get('kind')} of {pair} {outcome['window'].replace('_', ' ')}"
@@ -787,6 +858,10 @@ def format_scorecard(card: dict) -> str:
         lines += ["", f"Hard suite. Partial finds require capture of at least {PART:.2f} and must beat naive. "
                   f"Full finds start at {FULL:.2f}. "
                   "Only planted effects earn credit. Built-in structure uses the rank threshold."]
+    elif a.get("suite") == "questions":
+        lines += ["", f"Questions suite. Risk filters require excess risk beyond recent volatility; "
+                  f"signal filters must beat random equal-spell filters; partial finds start at {PART:.2f} "
+                  f"(beating naive) and full finds at {FULL:.2f}. Traps earn no credit."]
     elif complete:
         lines += ["", "\"Absent from the market\" means that the market was made without it. A signal that follows a "
                       "planted effect only faintly, below the match threshold, is counted as absent too: its line "

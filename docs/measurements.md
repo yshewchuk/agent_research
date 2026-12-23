@@ -133,7 +133,7 @@ The outcome `forward_group_return` (daily bars only) asks whether a signal puts 
 - *One fund supplies everything.* The reply named it in 99.5% of 200 markets, and the range without it included zero in 90%.
 - *The riskiest fund first in a rising market.* The ranking looked good in 65 to 99% of markets and seemed to add to the baselines in at most 6.5%.
 
-**Not yet read by strategies.** `check_constraints`, `run_research_backtest`, `submit_strategy`, the evaluation, `explore` and `chart` refuse a group signal, and the handoff page offers no developer command for one.
+**Read by strategies, `explore` and `chart` one fund at a time.** `state.signal("sig-0001:AAA")` and `data.signal("sig-0001:AAA")` give the values the signal has for fund `AAA`, one per bar. A strategy lists the signal itself (`"sig-0001"`) in `SIGNALS`. The rules are those of any signal: it must be confirmed, the strategy may hold the group's funds and their inverse funds, and the evaluator recomputes every fund's values. The strategy is measured from the first day on which at least 4 funds have a value and every fund it may hold has a price, so a fund of the group that starts late moves the start.
 
 ## The look-ahead test
 
@@ -333,6 +333,37 @@ The other fields (baseline, partial correlation, quintiles, turnover, comparison
 **The blocks and confirmation.** The track's held-back stretch is not `finder_unseen_bars` but its own blocks, `intraday.discovery_start`, `signal_test_start` and `strategy_test_start` in `config/data.yaml` (2017-01-01, 2021-01-01 and 2023-01-01 in the template). A finder's working copy holds the five-minute bars of the discovery block only, cut at both ends when it is built. At registration the engine builds a second copy through the day before `strategy_test_start`, checks that it begins with the finder's own bars, runs the screens of the unseen stretch above on the signal-test bars, and measures the signal there once. The card's `unseen` block gives the block's first and last session dates and `confirmation` follows by the rule above. `register_signal`'s reply gives the block's dates and nothing measured there. Nothing of the strategy-test block is copied for a finder. The figures that follow are for the range of the ordinary measurement, by which the first rule decided. On made-up markets with nothing in them and a one-year signal-test block (about 250 sessions), 5.7% of 3,000 candidate signals were confirmed with the template's 1,000 resamples, against 5% ± 0.8% by chance alone. Fewer resamples make the range's ends noisier and confirm more noise (8% of 1,200 with 200 resamples), and so may a shorter block (11 of 120 with a half-year), so keep `bootstrap_samples` at 1,000 or more on this track. Longer blocks of 20 sessions (6.9%), a circular block bootstrap (5.9%) and a stationary bootstrap (6.4%) did no better (`tests/test_intraday_outcomes.py`).
 
 **Which track.** A card's `store` is `intraday`. Registered signals are compared, listed and reused only within their own store, so a five-minute signal is never a duplicate of a daily one, or compared with one.
+
+## Study: tables for exploring
+
+Code for `explore` and `chart` receives `study` beside `ta`. `ta` works out values known at each bar. `study` works out how values relate to what came after them, so it reads bars after the current one: a signal or a strategy that names it is refused before it runs, and the process that runs those is not given it. It reads only the bars the run holds, which end at the cap. `list_universe` gives every call.
+
+An outcome is the object `test_signal` takes, and its figures are the same to the last digit: `engine/sandbox/later.py` repeats the arithmetic of `engine/outcomes.py` and `engine/measure.py` inside the sandbox, and `tests/test_study.py` compares the two on every kind and window of the outcome menu. The one kind left out is `forward_group_return`, which ranks funds against each other on each day: `study` says so and points to `forward_return` with a list of funds. **A new kind of outcome must be added in both places**; that test fails until it is. Rank correlations are not rounded. Means and spreads are shown to four significant digits, luck and shares to four decimals.
+
+### What `luck` means
+
+Every table that compares says how many comparisons the call made (`tried`) and what the strongest of them may reach by luck (`luck`). With nothing there, all of them should stay below their `luck` in about 95 of 100 histories. It covers one call, and not the calls made before it. The method is at the top of `engine/sandbox/study.py`: the values are slid along the history against the outcomes, which keeps how slow, how alike and how wild each is, and breaks only the tie between a bar and what followed it.
+
+How often the best of one call passed on made-up markets with nothing in them (five funds that move together, fat tails, volatility that wanders over months). `tests/study_luck.py` repeats any line:
+
+| What was compared, with nothing there | Best of one call past its `luck` |
+|---|---|
+| 8 values unrelated to the market, new on every bar, against 5 funds (40 comparisons) | 4.6% |
+| The same, slow (0.98 of each value carried to the next bar) | 1.0% |
+| 9 values from the funds' own last 5 to 20 bars, against 5 funds (45) | 4.8% |
+| The same with two funds that start late | 4.4% |
+| 9 values from their own last 100 to 250 bars (45) | 6.8% |
+| 3 raw price levels (15) | 11.2% |
+| 8 slow values against later volatility (40) | 1.8% |
+| One value in 5 periods (10); at 7 nearby settings (7) | 5.8%; 4.3% |
+| Five levels of a value; three by three of two values | 4.0%; 2.2% |
+| 20 bars after an event | 2.5% |
+| A state in spells of 60 bars; of 250 bars; above the fund's own 200-bar average | 3.0%; 2.2%; 3.7% |
+| Five-minute bars, 10 values against 3 funds (30): next 6 bars; to the close; overnight | 7.5%; 5.0%; 1.5% |
+
+About 5% is right. Below it, a real relationship needs to be a little stronger to pass. Values from a fund's own long past come out a little above it, and a raw price level twice as high: such rows are usually marked `few swings`. A plain test of a state in spells of 60 to 250 bars, one that takes every bar as separate, is fooled in 36% to 65% of such markets. Daily lines are 2,000 bars and 500 or 600 markets (give or take 1 point), outcomes five bars ahead; five-minute lines are 252 sessions and 200 markets (1.5 points).
+
+`note` marks what no level can settle: `few cases` (under 30 windows that do not overlap; sessions on five-minute bars), `few spells` or `few events` (under 10 separate stretches) and `few swings` (the value turns so seldom that the history holds under 15 separate values of it).
 
 ## Trial counting
 

@@ -180,8 +180,9 @@ rules keep the developer to that, and the engine enforces both.
   be used.
 - **The funds its signals name.** With `strategy_funds_from_signals` on in `config/research.yaml`
   (true in the template, and true when the line is absent) a strategy may hold only the funds
-  named in the outcomes of the signals it declares (`symbol`, and `symbol_b` of a relative
-  outcome), the inverse funds of those funds, and cash. A strategy that reads no signal may hold
+  named in the outcomes of the signals it declares (`symbol`, `symbol_b` of a relative
+  outcome, and all `symbols` of a group), the inverse funds of those funds, and cash. A strategy
+  that reads no signal may hold
   cash only. Inverse funds come from `inverse_of` in `config/universe.yaml`, a mapping of an
   inverse fund to the fund it is the inverse of (`{SH: SPY}`; `{}` when absent; a pair whose
   inverse fund is not tradeable or whose fund is not in the universe is left out). The
