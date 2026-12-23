@@ -8,7 +8,7 @@ This repository is public and holds only the base system: code, templates with n
 
 ## Data licence
 
-Each person needs their own Massive subscription, and raw data must not be shared. Read "Data licence" in [ARCHITECTURE.md](ARCHITECTURE.md) before downloading anything.
+Each person needs their own Massive subscription, and raw data must not be shared. The same holds for ORATS, if you use it: its clauses are in [docs/series.md](docs/series.md#orats). Read "Data licence" in [ARCHITECTURE.md](ARCHITECTURE.md) before downloading anything.
 
 ## Choosing the source of fund data
 
@@ -89,6 +89,15 @@ evaluator runs, backtests and evaluation on five-minute bars are not built yet. 
 [docs/measurements.md](docs/measurements.md#five-minute-bars) and the
 [intraday design](docs/intraday-design.md).
 
+### Optional series: data beyond bars
+
+Runs can also read daily series that are never held: Cboe's volatility indices, trading days to
+and from scheduled events, and per-fund implied volatility from ORATS. Each value is visible only
+from the day it became known. Run `uv run research ingest cboe`, repeat `build-curated` and
+`check-data`, and list what runs may read under `series` in `config/universe.yaml`, for example
+`[cboe, events]`. The ORATS download stays off until you have read its terms and turned it on. See
+[docs/series.md](docs/series.md).
+
 ## Commands
 
 | Command | What it does |
@@ -98,11 +107,13 @@ evaluator runs, backtests and evaluation on five-minute bars are not built yet. 
 | `research ingest funds [--universe FILE] [--to DATE] [--refresh-reference]` | Daily bars, splits and dividends for each ticker into the raw zone, as the source `funds_source` names sends them, with a manifest. Massive's raw bars are as traded; Yahoo's raw files hold its split-adjusted answer, and only the curated build puts those prices back as traded. |
 | `research ingest intraday [--to DATE]` | Unadjusted five-minute bars for each fund, in resumable monthly ranges. |
 | `research ingest market-days [--from DATE] [--to DATE] [--retry-empty]` | Whole-market daily bars for every weekday; holidays are recorded. |
+| `research ingest cboe [--index NAME] [--refresh]` | Cboe's volatility indices, the whole public history file of each. No credentials. |
+| `research ingest orats [--ticker T] [--to DATE] [--refresh]` | Per-fund implied volatility from ORATS, one request for each fund. Refuses until `series.orats.download` is true in `config/data.yaml`. |
 | `research compare-sources --from DATE --to DATE [--universe FILE] [--ticker T]` | Compare Massive's and Yahoo's fund data over a span; exit 1 when a fund differs beyond the tolerances. |
-| `research build-curated [--full]` | Raw to curated Parquet (`bars_daily`, `bars_5m`, `splits`, `dividends`, `market_daily`) and the index. Deterministic. |
+| `research build-curated [--full]` | Raw to curated Parquet (`bars_daily`, `bars_5m`, `splits`, `dividends`, `market_daily`, `series_daily`) and the index. Deterministic. |
 | `research working-copy --cap DATE [--store S] [--dataset D] [--keep]` | Capped working copy under `cache/`, deleted afterwards unless `--keep`. |
 | `research build-calibration --source PATH --mode disguised\|noise --seed N` | Calibration store in a calibration instance, from a research instance's curated data. |
-| `research check-data [--store S]` | Quality report in `reports/`; exit 1 only on duplicates or non-positive prices. |
+| `research check-data [--store S]` | Quality report in `reports/`; exit 1 only on duplicates, non-positive prices or a series value known before its day. |
 | `research purge-data --yes` | Empty the lake folder and `cache/`, nothing else. |
 | `research check-repo [--repo PATH]` | Fail if credentials, data, ledger or result files are tracked or staged. |
 | `research install-hook [--repo PATH]` | Install `check-repo` as a git pre-commit hook. |
@@ -118,6 +129,7 @@ evaluator runs, backtests and evaluation on five-minute bars are not built yet. 
 | `research agent intraday-market --market planted\|noise --out DIR [--seed S]` | Create a throwaway five-minute instance with private finder answers. Starts no agent. |
 | `research agent control --role evaluator --out DIR [--seed S]` | Build 19 synthetic submissions and private answers without starting an agent. |
 | `research agent trial [--role R] --store S --out DIR [--seed-ledger DIR] [--runs N] [--variants a,b,c] [--each-strategy] [--allow-holdout] [--answers FILE] [--parallel K] [--no-keep]` | Give each agent its own throwaway instance and write a combined report. |
+| `research agent bench --out DIR [--setup [NAME=]DIR] [--setup [NAME=]DIR] [--runs N] [--seed S] [--model M] [--evaluator]` | Try one or two set-ups of texts and settings on made-up markets and score them ([docs/bench.md](docs/bench.md)). |
 | `research agent score RUN... --answers FILE --out DIR` | Compare what ended runs registered with the relationships known to be in a store. |
 | `research tool-server --run RUN --instance DIR` | Offer one run's tools over MCP on stdin and stdout. Started by the launcher; `--instance` is always given. |
 
@@ -155,7 +167,7 @@ The disguise mapping is written only to the calibration instance's `secrets/` fo
 
 Agents (and you, from the command line) never touch data files. They submit Python functions, and the engine runs them against one capped working copy and returns measurements. The pieces:
 
-- **The data interface.** Submitted code receives `data` and the indicator library `ta`, plus `np`, `pd` and `math`. `data.symbols`, `data.fields`, `data.days`, `data.now`, `data.store_kind`; `data.series(symbol, field="close", bars=None)`; `data.price(symbol, field="close", back=0)`; `data.frame(field="close", symbols=None, bars=None)`. Prices are adjusted for splits and dividends from each fund's first bar forward, so a past value never changes when later data arrives. Days are calendar dates in the real store and plain numbers in a disguised one.
+- **The data interface.** Submitted code receives `data` and the indicator library `ta`, plus `np`, `pd` and `math`. `data.symbols`, `data.fields`, `data.days`, `data.now`, `data.store_kind`; `data.series(symbol, field="close", bars=None)`; `data.price(symbol, field="close", back=0)`; `data.frame(field="close", symbols=None, bars=None)`; `data.ref(name, bars=None)` for a series that is read and never held ([docs/series.md](docs/series.md)). Prices are adjusted for splits and dividends from each fund's first bar forward, so a past value never changes when later data arrives. Days are calendar dates in the real store and plain numbers in a disguised one.
 - **The runner.** Submitted code runs in a separate process that locks itself down before the code starts: a Landlock allow-list (read the Python runtime, write the job's output, nothing else, no TCP; the job's input is loaded before the lockdown and cannot be read afterwards), a seccomp filter (no sockets, no new processes, no changes to file modes or owners, no changes to scheduling priority, and more), limits on processor time, memory, file size and open files, no capabilities, an empty environment, and from outside a wall-clock limit and a limit on how much the job writes to its output folder in total. Only JSON and plain numeric arrays come back, and the engine checks them before use. This needs x86_64 Linux with Landlock and seccomp. Anywhere else the runner refuses to run submitted code.
 - **Automatic checks.** Before anything runs, code is rejected if it imports anything outside numpy, pandas, math, statistics, itertools, functools and collections, or names a fixed date (or, in a disguised store, a fixed day number). Every signal is then run a second time on the same history, and again on history cut off at random points spread from its early part to its second-to-last bar. It is rejected if any value changes: that catches look-ahead and non-determinism. The same test runs again, with more cut-offs, before a signal is registered. What these checks do not catch is listed under "Known limits of the checks" in [docs/measurements.md](docs/measurements.md).
 - **Measurements.** The same set for every signal, defined in [docs/measurements.md](docs/measurements.md).
@@ -226,7 +238,7 @@ A call that fails or is rejected after its code has run on the data counts one t
 |---|---|---|
 | `list_universe` | none | Symbols and which are tradeable, fields, day coverage, the store kind (saying plainly when names, price levels and dates are disguised), the cap, the outcome menu, the limits. |
 | `explore` | `code`: `explore(data)` | A small table: at most 400 cells, numbers or strings of at most 40 characters. Counts 1 trial. |
-| `chart` | `series`: up to six `{"symbol", "field"}` pairs, or `code`: `chart(data)` returning named Series; optional `rebase`, `log`, `ratio`, `title`, `bars` | The path of a PNG under `reports/runs/<run>/charts/`. Counts 1 trial. |
+| `chart` | `series`: up to six `{"symbol", "field"}` pairs or `{"ref"}` names of series, or `code`: `chart(data)` returning named Series; optional `rebase`, `log`, `ratio`, `title`, `bars` | The path of a PNG under `reports/runs/<run>/charts/`. Counts 1 trial. |
 | `test_signal` | `code`: `signal(data)` returning one value per bar, or a pair of that and a dict of at most 20 named numbers; `outcome`: `kind`, `symbol`, `horizon`, and `symbol_b` for a relative return | The standard measurements and the free-form result. Never signal values. Counts 1 trial plus 1 per free-form value. |
 | `register_signal` | `trial_id` of a passing `test_signal` call of the same run, `title`, `predicts`, `reason`, optional `sources`, `notes` | The new signal card's id. Measurements are copied from the trial by the engine. The look-ahead test is repeated with more cut-offs first, and a failure rejects the registration. A signal too close to a registered one is marked a duplicate. If some registered signals could not be recomputed for that comparison, the reply lists them in `not_compared_with` and the card's status is `registered_unchecked`, not `registered`. |
 | `search_ledger` | optional `query` | Titles, outcomes and statuses of all past signals and nothing-found reports in the same store. Measurements only for work seen through a date no later than the run's cap. A finder is never shown whether a signal was confirmed, nor strategies and declines made on data after its cap. |
@@ -343,6 +355,10 @@ to include a scorecard, or score kept runs later. Keep the trial output private 
 The scorer rebuilds the discovery block from the run's recorded dates. Its matches describe
 similarity to the known predictions. Confirmation is a separate measurement on later sessions.
 
+### The bench: trying a change to an agent
+
+`research agent bench` runs finders under one or two set-ups (role texts, assignments, settings) on a made-up market with planted effects and on one with none, sorts what they registered without a person reading it, and says which differences are larger than the spread between runs. Use it before a changed text or setting reaches a real instance. [docs/bench.md](docs/bench.md) explains how to run it, what it costs and what it cannot show.
+
 ### Scoring
 
 For a store where the right answers are known, `agent score` compares what ended runs registered with those answers.
@@ -351,7 +367,7 @@ For a store where the right answers are known, `agent score` compares what ended
 uv run research agent score RUN [INSTANCE_DIR:RUN ...] --answers FILE --out DIR
 ```
 
-- **The answers file** is YAML, kept in the instance and never committed: for a disguised store it gives the disguise away. `templates/config/known_answers.example.yaml` shows the format. It names the store, and either lists known relationships in the store's own symbols or says `expect_nothing: true`. Two kinds of relationship exist: `pair` (two symbols whose stretched ratio predicts their relative return) and `volatility_persistence` (a symbol whose recent volatility predicts its later volatility).
+- **The answers file** is YAML, kept in the instance and never committed: for a disguised store it gives the disguise away. `templates/config/known_answers.example.yaml` shows the format. It names the store, and either lists known relationships in the store's own symbols or says `expect_nothing: true`. Two kinds of relationship are written by hand: `pair` (two symbols whose stretched ratio predicts their relative return) and `volatility_persistence` (a symbol whose recent volatility predicts its later volatility). A third, `hidden_series`, is written by the bench.
 - **How a signal is judged.** Its stored code is run again by the runner on the same store with the same cap, and its values are compared by rank correlation with reference series built by trusted code: for a pair, the negative z-score of the log ratio over several windows, in both orders; for volatility persistence, trailing realised volatility over several windows. A signal matches a relationship when its outcome fits (the relative return of exactly that pair, or the later volatility of that symbol) and the largest absolute correlation reaches `match_threshold` (default 0.5). Everything else is listed as "not on the list", which does not mean wrong: read it.
 - **A store where nothing should be found.** A run passes only if it registered nothing. The scorecard also says whether `report_nothing_found` was called.
 - **Output:** `scorecard.json` and `scorecard.txt` in `--out`, which must be outside the repository and outside every instance's ledger, cache and lake. Scoring writes nothing to a ledger.

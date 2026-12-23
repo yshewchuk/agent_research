@@ -77,9 +77,11 @@ def _load_market(input_dir: str, job: dict):
         stored = _table(input_dir, "signals")
         signals = {sid: stored[f"signal_{i}"] for i, sid in enumerate(ids)}
     clock = _table(input_dir, "clock") if job.get("interval") == "5m" else None
+    names = list(job.get("series") or [])
+    series = _table(input_dir, "series") if names else None
     return market_from_columns(list(job["symbols"]), bool(job["calendar"]), job["store_kind"],
                                _table(input_dir, "bars"), _table(input_dir, "splits"), _table(input_dir, "dividends"),
-                               signals, clock)
+                               signals, clock, series, names)
 
 
 def _load_book(input_dir: str, job: dict):

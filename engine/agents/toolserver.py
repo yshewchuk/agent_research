@@ -108,7 +108,8 @@ TOOL_SPECS: dict[str, dict] = {
             "It returns: whether the data is real or disguised, and what that means; the symbols, each with its "
             "first and last day, its number of bars and whether it can be traded; the fields a bar has; the range "
             "of days; the outcome menu (the kinds of later outcome a signal can be tested against, the horizons "
-            "allowed, and the simple baseline predictor each kind is compared with); `interface`, which is the "
+            "allowed, and the simple baseline predictor each kind is compared with); `series`, the data beyond bars "
+            "this run may read with `data.ref(\"NAME\")`, if any; `interface`, which is the "
             "reference for the code you send to the other tools (the `data` object, the functions in `ta`, what "
             "may be imported and what is not allowed); `limits`; and `counting`, which says how trials are counted."),
         "schema": _object({}),
@@ -140,7 +141,7 @@ TOOL_SPECS: dict[str, dict] = {
             "    returns = data.frame('close').pct_change()\n"
             "    return returns.corr().round(2)\n\n"
             f"{_CODE_NOTE} A registered signal's values are read with `data.signal(\"sig-0001\")`, the id "
-            "written out in the code.\n\n"
+            "written out in the code, and a series that list_universe offers with `data.ref(\"NAME\")`.\n\n"
             f"The reply holds `table` with `columns`, `index` and `rows`: at most {MAX_CELLS} cells, each a number, "
             f"true or false, null, or text of at most {MAX_TEXT} characters. Data rows never come back, so "
             "summarise inside the function. Each call counts 1 trial, and so does a call whose code fails "
@@ -154,7 +155,8 @@ TOOL_SPECS: dict[str, dict] = {
             "each series comes back; no values.\n\n"
             "Either send `series`, a list of stored series to plot, such as "
             '[{"symbol": "AAA"}, {"symbol": "BBB", "field": "volume"}] (the field is "close" unless you say '
-            f"otherwise; at most {MAX_SERIES} series), or send `code`, the text of a Python function `chart(data)` "
+            f"otherwise, and {{\"ref\": \"NAME\"}} plots a series that list_universe offers; at most {MAX_SERIES} "
+            "in all), or send `code`, the text of a Python function `chart(data)` "
             f"that returns up to {MAX_SERIES} named Series as a dict or a DataFrame. For example:\n\n"
             "def chart(data):\n"
             "    spread = np.log(data.series('AAA') / data.series('BBB'))\n"
@@ -169,8 +171,9 @@ TOOL_SPECS: dict[str, dict] = {
             "series": {"type": "array", "minItems": 1, "maxItems": MAX_SERIES,
                        "description": "Stored series to plot. Give this or `code`, not both.",
                        "items": _object({"symbol": {"type": "string"},
-                                         "field": {"type": "string", "description": 'Defaults to "close".'}},
-                                        ("symbol",))},
+                                         "field": {"type": "string", "description": 'Defaults to "close".'},
+                                         "ref": {"type": "string", "description": "A series from list_universe, "
+                                                 "instead of a symbol."}})},
             "code": {"type": "string", "description": "Text of a Python function chart(data). Give this or `series`, not both."},
             "rebase": {"type": "boolean"},
             "log": {"type": "boolean"},
@@ -456,7 +459,7 @@ ROLE_DESCRIPTIONS: dict[tuple[str, str], str] = {
 # schemas intact, including when both kinds of run share the process.
 INTRADAY_DESCRIPTIONS = {
     "list_universe": (
-        "Call this first with no input. It gives the funds, fields, coverage, session counts, block dates, "
+        "Call this first with no input. It gives the funds, any series beyond bars, fields, coverage, session counts, block dates, "
         "outcome windows, baseline, Python interface and limits. first_day and last_day are bar ends in "
         "New York time. days.count counts scheduled five-minute bars. Costs no trials."),
     "search_ledger": (
@@ -471,18 +474,22 @@ INTRADAY_DESCRIPTIONS = {
         f"be a number, true or false, null, or text up to {MAX_TEXT} characters. To read the schedule, try\n\n"
         "def explore(data):\n"
         "    return {'sessions': data.clock()['session'].nunique()}\n\n"
-        "Use data.signal with a literal signal id to read a registered signal. Costs one trial once code runs. "
+        "Use data.signal with a literal signal id to read a registered signal, and data.ref(\"NAME\") with a "
+        "literal name to read a series that list_universe offers. A daily value is there from the next session "
+        "on. Costs one trial once code runs. "
         + _CODE_NOTE),
     "chart": (
         f"Plot up to {MAX_SERIES} series. Send a list of symbol and optional field (default close) in series, "
-        "or a Python function chart(data) returning a dict of named Series or a DataFrame in code. Use "
+        "or a Python function chart(data) returning a dict of named Series or a DataFrame in code. In the list "
+        "{\"ref\": \"NAME\"} plots a series that list_universe offers. Use "
         "data.signal with a literal signal id to read a registered signal. All series share an axis. "
         "Use bars for the last N five-minute slots, rebase to start each series at 100, log for a logarithmic "
         "axis and ratio for a second panel. Returns a picture and short descriptions. Costs one trial, "
         "including a failure after code runs. " + _CODE_NOTE),
     "test_signal": (
         "Send a Python function signal(data) returning a Series indexed by data.days, one value per five-minute "
-        "bar end. Use only completed bars up to that point. Return NaN where you make no forecast. The engine "
+        "bar end. Use only completed bars up to that point, and any series list_universe offers, read with "
+        "data.ref(\"NAME\"). Return NaN where you make no forecast. The engine "
         "repeats the calculation on shortened histories and rejects changing values as look_ahead. "
         "You may return the Series and a dict of named numbers together. A test costs one trial plus one per "
         f"extra number (at most {MAX_FREE_FORM}). Failure after code runs costs one. " + _CODE_NOTE + "\n\n"

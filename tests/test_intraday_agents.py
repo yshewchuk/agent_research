@@ -35,6 +35,9 @@ def test_daily_tools_are_unchanged_and_the_long_search_is_shared():
     assert "whole sessions" in test.description and "divided by the horizon" not in test.description
     assert "block dates" in tools["register_signal"].description
     assert "bar ends" in tools["list_universe"].description
+    assert "series beyond bars" in tools["list_universe"].description
+    assert all('data.ref("NAME")' in tools[name].description for name in ("explore", "test_signal"))
+    assert '{"ref": "NAME"}' in tools["chart"].description
     assert all("trial" in t.description for t in tools.values())
 
     def long_search(file):

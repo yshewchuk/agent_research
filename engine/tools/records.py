@@ -132,6 +132,8 @@ def _full(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
         item.update(predicts=rec.get("predicts"), reason=rec.get("reason"), sources=rec.get("sources"),
                     notes=rec.get("notes"), trials_behind=behind["trials"], measurements=rec.get("measurements"),
                     free_form=rec.get("free_form"))
+        if rec.get("series"):
+            item["series"] = rec["series"]        # what it read besides bars (engine/series.py)
         if "unseen" in rec:
             item["unseen"] = _unseen(ctx, rec)
     elif kind == "nothing_found":

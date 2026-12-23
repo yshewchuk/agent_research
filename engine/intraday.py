@@ -33,7 +33,7 @@ import numpy as np
 import pandas as pd
 
 from .config import ConfigError, Instance
-from .runner import BAR_COLUMNS, JobData, RunnerError
+from .runner import BAR_COLUMNS, JobData, RunnerError, series_columns
 from .sessions import EXCHANGE_TZ, schedule
 
 TRACK = "intraday"
@@ -125,12 +125,17 @@ def _day_keys(values) -> np.ndarray:
 
 
 def job_data(bars: pd.DataFrame, splits: pd.DataFrame | None, dividends: pd.DataFrame | None,
-             store_kind: str = "real", through: date | None = None) -> JobData:
+             store_kind: str = "real", through: date | None = None, series: pd.DataFrame | None = None,
+             series_names: list[str] | None = None) -> JobData:
     """The tables of a five-minute run in the form jobs are given: bars keyed by their end, events
     by the start of their day, and the schedule from the first session with a bar to the last
     session on or before `through` (by default the last session with a bar). A run passes its cap,
     so that its schedule ends at the block's end even when no fund traded in its last session, and
-    a longer copy through a later day begins with exactly the same bars."""
+    a longer copy through a later day begins with exactly the same bars.
+
+    series: the rows of `series_daily`. A daily value is joined by session: its key is the start
+    of the day after it became known, so it is first there in the next session, where it holds
+    for every bar (engine/sandbox/market.py, place_series)."""
     if bars is None or len(bars) == 0:
         raise RunnerError("the working copy holds no five-minute bars")
     if "regular_session" in bars:
@@ -161,5 +166,7 @@ def job_data(bars: pd.DataFrame, splits: pd.DataFrame | None, dividends: pd.Data
         out.update({c: numbers(frame, c)[keep] for c in columns})
         return out
 
+    names, table = series_columns(series, True, series_names)
+    table = dict(table, date=table["date"] * MINUTES_PER_DAY, known_date=(table["known_date"] + 1) * MINUTES_PER_DAY)
     return JobData(symbols, True, store_kind, b, events(splits, ("split_from", "split_to")),
-                   events(dividends, ("cash_amount",)), clock=clock)
+                   events(dividends, ("cash_amount",)), clock=clock, series=table, series_names=names)

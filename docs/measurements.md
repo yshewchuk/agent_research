@@ -33,7 +33,7 @@ Every correlation is a Spearman rank correlation: the values are replaced by the
 |---|---|
 | `bars` | Bars in the capped data. |
 | `usable_bars` | Bars where the signal and the outcome are both finite. Call the count *N*. |
-| `independent_observations` | *N* / *h*. Outcomes of neighbouring bars overlap when *h* > 1. |
+| `independent_observations` | *N* / *h*. Outcomes of neighbouring bars overlap when *h* > 1. The registration floor (`min_independent_windows`) counts windows that do not overlap instead: see [series.md](series.md#histories-of-unequal-length). |
 | `rank_correlation` | Between signal and outcome, over the usable bars. |
 | `rank_correlation_range_90` | Moving-block bootstrap over the usable bars in time order. Block length *L* = max(*h*, 10). For each of `bootstrap_samples` resamples (default 1000), draw ceil(*N* / *L*) block starts uniformly from 0 .. *N* − *L*, join the blocks, keep the first *N* observations, and take their rank correlation. The range is the 5th to the 95th percentile of those values (linear interpolation). The draws come from numpy's `default_rng(bootstrap_seed).integers`, one row of starts per resample, so the same signal always gets the same range. Not given when *N* < 2 *L*. |
 | `baseline.usable_bars` | Bars where signal, outcome and baseline are all finite. The other `baseline` fields use these bars. |
