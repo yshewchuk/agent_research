@@ -67,6 +67,13 @@ def test_every_outcome_of_the_menu_is_the_engines_own_to_the_last_bit(interval):
     assert seen == set(outcomes.OUTCOME_KINDS) == set(later.KINDS), "engine/sandbox/later.py must follow the engine's menu"
 
 
+def test_an_outcome_object_with_a_claim_is_taken_as_test_signal_takes_it():
+    doc = {"kind": "forward_return", "symbol": "AAA", "horizon": 5}
+    for claim in outcomes.CLAIMS:
+        assert outcomes.parse_outcome({**doc, "claim": claim}, DAILY.symbols, 20).horizon == 5
+        assert study.outcome(DAILY.view(), {**doc, "claim": claim}).equals(study.outcome(DAILY.view(), doc))
+
+
 def test_an_outcome_never_reaches_past_the_bars_the_code_was_given():
     whole = study.outcome(DAILY.view(), {"kind": "forward_return", "symbol": "AAA", "horizon": 5})
     cut = study.outcome(DAILY.view(200), {"kind": "forward_return", "symbol": "AAA", "horizon": 5})

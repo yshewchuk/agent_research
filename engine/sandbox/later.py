@@ -17,7 +17,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-KINDS = ("forward_return", "forward_relative_return", "forward_volatility", "forward_volume")
+KINDS = ("forward_return", "forward_relative_return", "forward_volatility", "forward_downside_volatility",
+         "forward_volume")
 RETURNS = ("forward_return", "forward_relative_return")
 WINDOWS = ("bars", "to_close", "overnight")
 PERIODS_PER_YEAR = 252
@@ -51,7 +52,8 @@ def parse(doc: dict, symbols: list[str], intraday: bool) -> list[Outcome]:
     `horizon` and `window` may also be lists: then every combination is meant. Raises ValueError
     naming the first two things that are wrong, which is what fits a reply."""
     problems = []
-    unknown = sorted(str(k)[:40] for k in set(doc) - set(_FIELDS))
+    # a claim says which figure of a test is judged; what came after each bar is the same
+    unknown = sorted(str(k)[:40] for k in set(doc) - set(_FIELDS) - {"claim"})
     if unknown:
         problems.append(f"an outcome has no field {', '.join(unknown[:5])}; its fields are {', '.join(_FIELDS)}")
     kinds, funds = _listed(doc.get("kind")), _listed(doc.get("symbol"))
@@ -127,14 +129,17 @@ def _daily(read, o: Outcome) -> np.ndarray:
         return _daily_return(read(o.symbol, "open"), h)
     if o.kind == "forward_relative_return":
         return _daily_return(read(o.symbol, "open"), h) - _daily_return(read(o.symbol_b, "open"), h)
-    x = read(o.symbol, "close" if o.kind == "forward_volatility" else "volume")
+    x = read(o.symbol, "volume" if o.kind == "forward_volume" else "close")
     out = np.full(len(x), np.nan)
     if len(x) > h and o.kind == "forward_volume":
         out[: len(x) - h] = _rows(x[1:], h).mean(axis=1)
     elif len(x) > h:
         w = _rows(_log_returns(x)[1:], h)
-        out[: len(x) - h] = np.abs(w[:, 0]) if h == 1 else w.std(axis=1, ddof=1)
-    return out * np.sqrt(PERIODS_PER_YEAR) if o.kind == "forward_volatility" else out
+        if o.kind == "forward_downside_volatility":
+            out[: len(x) - h] = np.sqrt((np.minimum(w, 0.0) ** 2).mean(axis=1))
+        else:
+            out[: len(x) - h] = np.abs(w[:, 0]) if h == 1 else w.std(axis=1, ddof=1)
+    return out if o.kind == "forward_volume" else out * np.sqrt(PERIODS_PER_YEAR)
 
 
 def _at(x: np.ndarray, where: np.ndarray) -> np.ndarray:
@@ -164,11 +169,14 @@ def _five_minute(read, to_close: np.ndarray, o: Outcome, symbol: str) -> np.ndar
             return np.where(t < last, _at(c, last) / _at(op, t + 1) - 1.0, np.nan)
         return _at(op, last + 1) / _at(c, last) - 1.0
     if o.window == "overnight":
-        return np.abs(np.log(_at(read(symbol, "open"), last + 1) / _at(read(symbol, "close"), last)))
+        night = np.log(_at(read(symbol, "open"), last + 1) / _at(read(symbol, "close"), last))
+        return np.abs(np.minimum(night, 0.0) if o.kind == "forward_downside_volatility" else night)
     stop = t + o.horizon if o.window == "bars" else np.where(t < last, last, -1)
     if o.kind == "forward_volume":
         return _sum_over(read(symbol, "volume"), t + 1, stop) / (stop - t)
     r = _log_returns(read(symbol, "close"))
+    if o.kind == "forward_downside_volatility":
+        r = np.minimum(r, 0.0)
     return np.sqrt(_sum_over(r * r, t + 1, stop))
 
 
