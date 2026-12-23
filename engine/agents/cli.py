@@ -76,7 +76,7 @@ def add_parsers(sub, add_instance) -> None:
     t.set_defaults(func=cmd_agent_trial)
 
     b = asub.add_parser("bench", help="try one or two set-ups of texts and settings on made-up markets and score them",
-                        description="Builds a made-up market with planted effects and one with none, runs finders on "
+                        description="Builds made-up markets with and without planted effects, runs finders on "
                                     "each under every set-up, scores what they registered against the generator's own "
                                     "series, and writes a scorecard. See docs/bench.md.")
     b.add_argument("--out", required=True, metavar="DIR", help="a new or empty output folder, outside the repository")
@@ -86,7 +86,11 @@ def add_parsers(sub, add_instance) -> None:
                         "folder will do, and `templates` means the templates as they are. Give it once, or twice to "
                         "compare (default: templates)")
     b.add_argument("--runs", type=int, default=3, metavar="N", help="finder runs for each set-up on each market (default 3)")
-    b.add_argument("--seed", type=int, default=0, help="the seed both markets are made from (default 0)")
+    b.add_argument("--suite", choices=("basic", "hard"), default="basic", help="daily benchmark suite (default basic)")
+    b.add_argument("--markets", type=int, metavar="N", help="planted markets on consecutive seeds, plus one control "
+                   "(hard default 3, basic fixed at 1)")
+    b.add_argument("--reserved", action="store_true", help="final hard check on separate seeds, totals only")
+    b.add_argument("--seed", type=int, default=0, help="first market seed, or offset with --reserved (default 0)")
     b.add_argument("--assignment", metavar="FILE", help="the finders' assignment, unless the set-up's bench.yaml names one (default: finder_open.md)")
     b.add_argument("--variants", metavar="LIST", help="method paragraphs to use, one per run in turn, e.g. a,b,c")
     b.add_argument("--model", metavar="M", help="model for every agent of a set-up whose bench.yaml names none "
@@ -220,6 +224,7 @@ def cmd_agent_bench(args) -> int:
     try:
         with terminate_as_interrupt():
             card = run_bench(args.out, [read_setup(spec) for spec in args.setup], runs=args.runs, seed=args.seed,
+                             suite=args.suite, markets=args.markets, reserved=args.reserved,
                              assignment=args.assignment, variants=variants, model=args.model,
                              max_turns=args.max_turns, parallel=args.parallel, keep=args.keep,
                              evaluator=args.evaluator, evaluator_control=args.evaluator_control, say=say)
@@ -234,9 +239,12 @@ def cmd_agent_bench(args) -> int:
     print(f"\nWritten to {args.out}/{SCORECARD_TEXT}")
     if args.keep:
         print("The throwaway instances were kept: delete the output folder when you are done.")
-    cells = [cell for per_setup in card["cells"].values() for cell in per_setup.values()]
     reviewed = list((card["evaluator"] or {}).get("setups", {}).values())
-    done = (all(c["finished"] == len(c["runs"]) for c in cells) and all(c["finished"] == c["sessions"] for c in reviewed))
+    if args.suite == "hard":
+        done = all(c["finished"] == c["sessions"] for group in card["totals"].values() for c in group.values())
+    else:
+        done = all(c["finished"] == len(c["runs"]) for cells in card["cells"].values() for c in cells.values())
+    done = done and all(c["finished"] == c["sessions"] for c in reviewed)
     return 0 if done else 1
 
 

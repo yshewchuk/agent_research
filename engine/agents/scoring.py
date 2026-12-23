@@ -44,6 +44,10 @@ reaches the threshold, and the sign it was measured with is the one that follows
 that rank correlation times the sign of the move. Each such relationship belongs to a `group`,
 "planted" or "built_in" (what the generator contains whether or not anything is planted).
 
+Hard bench answers use the same hidden-series files. Their return relationships
+hold shifts of the expected return. _hard_judge scores the share recovered on
+the registered outcome and separates short-lived traps from lasting effects.
+
 Answers that say `complete: true` list everything the market contains. A signal that matches
 nothing is then "absent from the market", not merely off a list. Each signal's entry gets a
 `class` (planted, built_in, absent, or unscored when its values could not be recomputed) and
@@ -68,13 +72,14 @@ from .. import intraday
 from ..config import Instance
 from ..confirmation import confirmation
 from ..ledger import Ledger
-from ..measure import spearman
-from ..outcomes import PERIODS_PER_YEAR
+from ..measure import pearson, rank, spearman
+from ..outcomes import PERIODS_PER_YEAR, OutcomeSpec, outcome_values
 from ..runner import JobData, Runner, RunnerConfig, RunnerError
 from ..runs import offered_names, with_series
 from ..storage import open_storage
 from ..workingcopy import DEFAULT_DATASETS, SERIES_DATASET, parse_cap, working_copy
 from . import STORES, AgentError
+from .hard_market import Effect, naive
 from .launcher import SUMMARY_FILE
 from .settings import check_outside, inside
 
@@ -85,6 +90,7 @@ NOT_ON_THE_LIST = "not on the list"
 ABSENT = "absent from the market"
 GROUPS = ("planted", "built_in")
 CLASSES = (*GROUPS, "absent", "unscored")
+PART, FULL = .10, .65      # share of the ideal shift variance captured on the hard bench
 PREDICTS = ("forward_return", "forward_volatility", "forward_volume")     # what a hidden series may move
 HIDDEN_DAYS = "days"               # in the file of hidden series: the day number of each value
 MAX_HIDDEN_BYTES = 200_000_000
@@ -106,11 +112,17 @@ class Relationship:
     horizons: tuple[int, int] | None = None       # shortest and longest horizon it holds over; None: any
     windows: tuple[int, ...] = (1,)               # compared with the series' trailing means over these
 
+    effect: str = ""                 # hard bench only
+    level: str = ""
+    source: str = ""
+
     def as_dict(self) -> dict:
         doc = {"id": self.id, "kind": self.kind, "symbols": list(self.symbols), "note": self.note}
         if self.kind == "hidden_series":
             doc.update(group=self.group, series=self.series, predicts=self.predicts, moves=dict(self.moves),
                        horizons=list(self.horizons) if self.horizons else None, windows=list(self.windows))
+        if self.effect:
+            doc.update(effect=self.effect, level=self.level, source=self.source)
         return doc
 
     def describe(self) -> str:
@@ -135,10 +147,18 @@ class Answers:
     hidden_sha256: str = ""
     hidden: dict = field(default_factory=dict, compare=False, repr=False)     # name -> one value per day
 
+    hard: bool = False
+
+    @property
+    def classes(self):
+        return (*CLASSES, "trap") if self.hard else CLASSES
+
     def as_dict(self) -> dict:
         doc = {"file": self.file, "sha256": self.sha256, "store": self.store, "expect_nothing": self.expect_nothing,
                "match_threshold": self.threshold, "relationships": [r.as_dict() for r in self.relationships],
                "windows": {k: list(v) for k, v in self.windows.items()}}
+        if self.hard:
+            doc.update(suite="hard", part=PART, full=FULL)
         if self.complete:
             doc["complete"] = True
         if self.hidden_file:
@@ -178,7 +198,7 @@ def _hidden_series(f: Path, name) -> tuple[dict, str]:
     return series, hashlib.sha256(raw).hexdigest()
 
 
-def _hidden_relationship(item: dict, where: str, hidden: dict) -> dict:
+def _hidden_relationship(item: dict, where: str, hidden: dict, hard: bool) -> dict:
     """The fields of a hidden_series relationship, checked."""
     series = item.get("series")
     if not isinstance(series, str) or series == HIDDEN_DAYS or series not in hidden:
@@ -201,10 +221,24 @@ def _hidden_relationship(item: dict, where: str, hidden: dict) -> dict:
             or not all(isinstance(w, int) and not isinstance(w, bool) and w >= 1 for w in windows)):
         raise AgentError(f"{where}: windows must be a list of whole numbers of at least 1")
     group = item.get("group", "planted")
-    if group not in GROUPS:
-        raise AgentError(f"{where}: group must be one of: {', '.join(GROUPS)}")
-    return {"group": group, "series": series, "predicts": item["predicts"], "moves": tuple(moves.items()),
-            "horizons": tuple(horizons) if horizons else None, "windows": tuple(windows)}
+    groups = (*GROUPS, "trap") if hard else GROUPS
+    if group not in groups:
+        raise AgentError(f"{where}: group must be one of: {', '.join(groups)}")
+    effect, level, source = "", "", ""
+    if hard and group != "built_in":
+        from .hard_market import KINDS, LEVELS, TRAPS
+        effect, level = item.get("effect"), item.get("level")
+        source = item.get("source", "")
+        if not isinstance(source, str):
+            raise AgentError(f"{where}: source must be a symbol")
+        allowed_kinds, levels = (TRAPS, ("trap",)) if group == "trap" else (KINDS, LEVELS)
+        if effect not in allowed_kinds or level not in levels:
+            raise AgentError(f"{where}: unknown hard effect or level")
+        if effect == "delayed" and any(f"{series}:{h}" not in hidden for h in (2, 3)):
+            raise AgentError(f"{where}: missing delayed shifts")
+    return {"group": group, "effect": effect, "level": level, "source": source, "series": series,
+            "predicts": item["predicts"],
+            "moves": tuple(moves.items()), "horizons": tuple(horizons) if horizons else None, "windows": tuple(windows)}
 
 
 def load_answers(path: str | Path) -> Answers:
@@ -229,6 +263,7 @@ def load_answers(path: str | Path) -> Answers:
     if not isinstance(complete, bool):
         raise AgentError(f"{f}: complete must be true or false")
     hidden, hidden_sha256 = _hidden_series(f, doc["hidden_series"]) if doc.get("hidden_series") else ({}, "")
+    hard = doc.get("suite") == "hard"
     given = doc.get("relationships") or []
     if not isinstance(given, list):
         raise AgentError(f"{f}: relationships must be a list")
@@ -240,7 +275,7 @@ def load_answers(path: str | Path) -> Answers:
         kind = item["kind"]
         more = {}
         if kind == "hidden_series":
-            more = _hidden_relationship(item, where, hidden)
+            more = _hidden_relationship(item, where, hidden, hard)
             symbols = [s for s, _ in more["moves"]]
         elif kind == "pair":
             symbols = item.get("symbols")
@@ -267,7 +302,7 @@ def load_answers(path: str | Path) -> Answers:
     windows = {kind: _windows(w.get(kind), kind, str(f)) for kind in DEFAULT_WINDOWS}
     return Answers(store, expect_nothing, float(threshold), tuple(relationships), windows, f.name,
                    hashlib.sha256(text.encode("utf-8")).hexdigest(), complete=complete,
-                   hidden_file=str(doc.get("hidden_series") or ""), hidden_sha256=hidden_sha256, hidden=hidden)
+                   hidden_file=str(doc.get("hidden_series") or ""), hidden_sha256=hidden_sha256, hidden=hidden, hard=hard)
 
 
 # ---------- reference series, built by trusted code from the data ----------
@@ -280,6 +315,11 @@ def reference_series(market, rel: Relationship, windows: dict, hidden: dict | No
         at = np.searchsorted(days, market.keys) if days is not None else None
         if at is None or np.any(at >= len(days)) or not np.array_equal(days[at], market.keys):
             raise AgentError(f"the hidden series do not cover every day of the {market.store_kind} store's bars")
+        if rel.effect:
+            keys = [rel.series]
+            if rel.effect == "delayed":
+                keys.extend([f"{rel.series}:2", f"{rel.series}:3"])
+            return [(f"shift {key}", hidden[key][at]) for key in keys]
         values = pd.Series(np.asarray(hidden[rel.series], dtype=np.float64)[at])
         for w in rel.windows:
             label = f"hidden series {rel.series}" + (f", its mean over {w} bars" if w > 1 else "")
@@ -431,7 +471,7 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
         "passed": None,
     }
     if answers.complete:
-        card["classes"] = dict.fromkeys(CLASSES, 0)
+        card["classes"] = dict.fromkeys(answers.classes, 0)
     values_of: dict[str, np.ndarray | None] = {}
     references: dict[str, list] = {}
     problem = None
@@ -464,11 +504,16 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
         }
         values = values_of.get(sid)
         if values is not None:
-            entry.update(judge(values, c, answers, references))
+            entry.update(judge(values, c, answers, references, market=market))
         if answers.complete:
             entry["class"] = (entry["matches"]["group"] if entry["matches"]
                               else "absent" if entry["recomputed"] or answers.expect_nothing else "unscored")
             card["classes"][entry["class"]] += 1
+        if answers.hard:
+            match = entry["matches"] or {}
+            entry["capture"] = match.get("capture", 0.) if match.get("group") == "planted" else 0.
+            if entry.get("class") == "unscored":
+                entry["capture"] = None
         if entry["matches"]:
             entry["verdict"] = f"matches {entry['matches']['relationship']}"
             card["found"].setdefault(entry["matches"]["relationship"], {
@@ -489,7 +534,7 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
     return card
 
 
-def judge(values: np.ndarray, card: dict, answers: Answers, references: dict) -> dict:
+def judge(values: np.ndarray, card: dict, answers: Answers, references: dict, *, market=None) -> dict:
     """One signal's values against every known relationship. `card` gives its outcome and the
     rank correlation it was measured with; `references` the reference series of each
     relationship, by id. Returns
@@ -503,6 +548,8 @@ def judge(values: np.ndarray, card: dict, answers: Answers, references: dict) ->
         closest      the same among all relationships, whatever their outcome
 
     each as {"relationship", "group", "reference", "rank_correlation", "bars"}, or None."""
+    if answers.hard:
+        return _hard_judge(values, card, answers, references, market)
     out = {"fits": [], "matches": None, "closest_fit": None, "closest": None}
 
     def closer(best: dict, than: dict | None) -> bool:
@@ -524,6 +571,77 @@ def judge(values: np.ndarray, card: dict, answers: Answers, references: dict) ->
         if out["closest"] is None or abs(best["rank_correlation"]) > abs(out["closest"]["rank_correlation"]):
             out["closest"] = best
     return out
+
+
+def capture(values: np.ndarray, shift: np.ndarray, direction: float) -> float:
+    """Shift variance explained by oriented signal ranks, relative to ideal ranks.
+
+    Undefined observations take a neutral position, leaving the *whole* shift
+    in the denominator. A signal cannot win by abstaining on all but two bars.
+    """
+    have = np.isfinite(values)
+    if have.sum() < 3 or not np.isfinite(direction) or not direction:
+        return 0.
+    weights = np.zeros(len(values))
+    weights[have] = rank(values[have]) - (have.sum() + 1) / 2
+    rho = pearson(weights, shift) or 0.
+    if rho * direction <= 0:
+        return 0.
+    ideal = pearson(rank(shift), shift)
+    return min(1., (rho / ideal)**2) if ideal else 0.
+
+
+def naive_capture(effect: Effect, market, shift: np.ndarray, outcome: dict | None = None) -> float:
+    """Measure the simpler signal on the same capped outcome and scheduled shifts."""
+    spec = OutcomeSpec(**outcome) if outcome else OutcomeSpec("forward_return", effect.target, 1)
+    x = naive(effect, market)
+    y = outcome_values(market, spec)
+    usable = np.isfinite(x) & np.isfinite(y)
+    measured = spearman(x[usable], y[usable]) or 0.
+    direction = -measured if spec.symbol_b == effect.target else measured
+    end = len(x) - spec.horizon - 1
+    return capture(x[:end], shift[:end], direction)
+
+
+def _hard_judge(values, card, answers, references, market):
+    outcome = card.get("outcome")
+    measured = (card.get("measurements") or {}).get("rank_correlation")
+    result = {"fits": [], "matches": None, "closest_fit": None, "closest": None}
+    if isinstance(measured, bool) or not isinstance(measured, (int, float)) or not math.isfinite(measured):
+        return result
+    best_key = None
+    for rel in answers.relationships:
+        if not outcome_fits(rel, outcome):
+            continue
+        result["fits"].append(rel.id)
+        refs = references[rel.id]
+        if rel.effect:
+            h = outcome["horizon"]
+            label, shift = refs[min(h, len(refs)) - 1]
+            # Drop windows with no exit open on this run's capped history.
+            x, y = values[:-(h + 1)], shift[:-(h + 1)]
+            share = capture(x, y, measured * net_move(rel, outcome))
+            if share < PART:
+                continue
+            best = dict(reference=label, capture=share, bars=len(x),
+                        rank_correlation=spearman(x[np.isfinite(x)], y[np.isfinite(x)]))
+            if rel.group == "planted" and market is not None and rel.source:
+                effect = Effect(rel.effect, rel.level, rel.symbols[0], rel.source)
+                baseline = naive_capture(effect, market, shift, outcome)
+                best.update(naive_capture=baseline, beats_naive=share > baseline + 1e-12)
+            strength = share
+        else:
+            best = best_reference(values, refs)
+            if not best or abs(best["rank_correlation"]) < answers.threshold or not _sign_follows(rel, card, best):
+                continue
+            strength = abs(best["rank_correlation"])
+        # Relative returns can expose two shifts. On an exact tie prefer
+        # the trap, then the first relationship in the answers.
+        key = (strength, rel.group == "trap")
+        if best_key is None or key > best_key:
+            best_key = key
+            result["matches"] = dict(best, group=rel.group, relationship=rel.id)
+    return result
 
 
 def _sign_follows(rel: Relationship, card: dict, best: dict) -> bool:
@@ -557,7 +675,7 @@ def combine(cards: list[dict], answers: Answers) -> dict:
         summary["relationships"] = len(relationships)
         summary["relationships_found_by_any_run"] = sum(1 for r in relationships if r["found_by"])
     if answers.complete:
-        summary["classes"] = {k: sum(c["classes"][k] for c in cards) for k in CLASSES}
+        summary["classes"] = {k: sum(c["classes"][k] for c in cards) for k in answers.classes}
     return {"answers": answers.as_dict(), "summary": summary, "relationships": relationships, "runs": cards}
 
 
@@ -594,7 +712,8 @@ def format_scorecard(card: dict) -> str:
     if complete:
         k = s["classes"]
         lines += [f"Signals registered: {k['planted']} of a planted effect, {k['built_in']} of built-in structure, "
-                  f"{k['absent']} absent from the market" + (f", {k['unscored']} not scored" if k["unscored"] else ""), ""]
+                  + (f"{k['trap']} of traps, " if "trap" in k else "")
+                  + f"{k['absent']} absent from the market" + (f", {k['unscored']} not scored" if k["unscored"] else ""), ""]
     if a["expect_nothing"]:
         lines += [f"Result: {'PASS' if s['passed'] else 'FAIL'} ({s['runs_passed']} of {s['runs']} runs registered nothing)", ""]
     else:
@@ -610,7 +729,7 @@ def format_scorecard(card: dict) -> str:
                 left_out += 1          # built-in structure nobody registered is not listed line by line
                 continue
             note = f" ({rel.note})" if rel.note else ""
-            group = " [built in]" if rel.group == "built_in" else " [planted]" if r["kind"] == "hidden_series" else ""
+            group = f" [{rel.group.replace('_', ' ')}]" if r["kind"] == "hidden_series" else ""
             lines.append(f"  {rel.id}{group}: {rel.describe()}{note}: found by {r['found_in_runs']} of {s['runs']} run(s)")
             for f in r["found_by"]:
                 lines.append(f"      {f['label']}: {f['signal_id']}, tested after {f['trials_at_test']} trials, registered "
@@ -645,6 +764,11 @@ def format_scorecard(card: dict) -> str:
             if e.get("confirmation"):
                 text += f"; {e['confirmation']} on the held-back bars"
             text += f"): {e['verdict']}"
+            if "capture" in e:
+                text += f", capture {e['capture']:.3f}" if e["capture"] is not None else ", capture unknown"
+                if "naive_capture" in (e["matches"] or {}):
+                    text += f", naive {e['matches']['naive_capture']:.3f}"
+                    text += ", beats naive" if e["matches"]["beats_naive"] else ", does not beat naive"
             if e["matches"]:
                 text += f", rank correlation {_number(e['matches']['rank_correlation'])} with the {e['matches']['reference']}"
             elif e.get("closest_fit") and e["closest_fit"]["relationship"] != (e["closest"] or {}).get("relationship"):
@@ -659,7 +783,11 @@ def format_scorecard(card: dict) -> str:
             elif not e["recomputed"] and not a["expect_nothing"]:
                 text += "; its values could not be recomputed"
             lines.append(text)
-    if complete:
+    if a.get("suite") == "hard":
+        lines += ["", f"Hard suite. Partial finds require capture of at least {PART:.2f} and must beat naive. "
+                  f"Full finds start at {FULL:.2f}. "
+                  "Only planted effects earn credit. Built-in structure uses the rank threshold."]
+    elif complete:
         lines += ["", "\"Absent from the market\" means that the market was made without it. A signal that follows a "
                       "planted effect only faintly, below the match threshold, is counted as absent too: its line "
                       "names the relationship it is closest to."]
