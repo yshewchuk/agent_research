@@ -253,8 +253,11 @@ class _Run:
     comparison: Comparison | None = None     # the base run beside its fair benchmark
     figures: dict = field(default_factory=dict)
     risks: dict = field(default_factory=dict)        # maximum risk for each period reached
-    judge: Judge | None = None
     found: object = None             # the base run measured by a claim other than return
+    judge: Judge = field(init=False)
+
+    def __post_init__(self):
+        self.judge = Judge(self.subject.claim, self.settings, self.benchmark_fund, self.starting_cash)
 
     @property
     def other_claim(self) -> bool:
@@ -688,7 +691,6 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
     if subject.allowed_funds is not None:
         r.funds = FundRecord(frozenset(subject.allowed_funds))
     r.start = _measured_from(r)
-    r.judge = Judge(subject.claim, s, fund, starting_cash)
     gates = []
 
     def finish(verdict, failure=None, released=False):
