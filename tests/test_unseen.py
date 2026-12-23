@@ -26,6 +26,7 @@ from engine.instance import init_instance
 from engine.ledger import Ledger
 from engine.measure import measure_signal, spearman
 from engine.outcomes import baseline_values, outcome_values, parse_outcome
+from engine.payoff import displayed
 from engine.runs import DEFAULT_SETTINGS, RunError, check_settings, end_run, open_run, start_run
 from engine.sandbox import lockdown
 from engine.storage import open_storage
@@ -258,7 +259,7 @@ def check_expected(inst, seed: int, strength: float) -> tuple[dict, dict]:
     assert registered["status"] == "ok", registered
     card = Ledger(inst.ledger_dir).read_signal(registered["result"]["signal_id"])
     m, u = card["measurements"], card["unseen"]
-    assert card["seen_through"] == FINDER_CAP and m == tested["result"]["measurements"]
+    assert card["seen_through"] == FINDER_CAP and displayed(m) == tested["result"]["measurements"]
     assert (m["usable_bars"], round(m["rank_correlation"], 6)) == finder
     assert u["first_day"] == FINDER_CAP + 1 and u["last_day"] == STORE_CAP and u["bars"] == HELD
     assert (u["measurements"]["usable_bars"], round(u["measurements"]["rank_correlation"], 6)) == unseen
@@ -355,7 +356,8 @@ def test_the_finder_never_sees_an_unseen_number_and_the_developer_sees_them_all(
         shown = tools.search_ledger(inst, dev, {"id": card["signal_id"]})["result"]["item"]
     finally:
         end_run(inst, dev)
-    assert shown["unseen"] == card["unseen"] and shown["measurements"] == card["measurements"]
+    assert shown["unseen"] == {**card["unseen"], "measurements": displayed(card["unseen"]["measurements"])}
+    assert shown["measurements"] == displayed(card["measurements"])
 
 
 # ---------- 5. a signal chosen from noise ----------
@@ -438,3 +440,52 @@ def test_the_longer_history_is_kept_for_the_run_and_deleted_with_it(inst):
     end_run(inst, rid)
     assert not kept.exists() and not ctx.workdir.exists()
     assert not [p for p in inst.cache_dir.iterdir() if p.name.startswith("workingcopy-")]
+
+
+# ---------- a claim about the average payoff ----------
+
+@pytest.mark.heavy
+def test_a_payoff_claim_from_the_test_to_the_card_and_what_the_finder_is_told(tmp_path):
+    inst = make_instance(tmp_path / "inst", 7, Planted("SC", 0.45, 0.8))
+    paid = dict(OUTCOME, claim="payoff")
+    rid = start(inst)["id"]
+    try:
+        plain = tools.test_signal(inst, rid, {"code": SIGNAL, "outcome": OUTCOME})
+        tested = tools.test_signal(inst, rid, {"code": SIGNAL, "outcome": paid})
+        assert tested["status"] == "ok" and (plain["trials"], tested["trials"]) == (1, 1)
+        assert tested["run_totals"]["trials"] == 2                       # the other claim is a new trial
+        a, b = plain["result"], tested["result"]
+        assert (a["outcome"], b["outcome"]) == (OUTCOME, paid)
+        assert (a["measurements"].pop("claim"), b["measurements"].pop("claim")) == ("order", "payoff")
+        assert a["measurements"] == b["measurements"]                    # both statistics, under either claim
+        card_text = dict(CARD, trial_id=tested["trial_id"])
+        for changed in ({"claim": "order"}, {"outcome": OUTCOME}):       # fixed at the test
+            assert tools.register_signal(inst, rid, dict(card_text, **changed))["rejection"]["check"] == "input"
+        done = tools.register_signal(inst, rid, card_text)
+        later = tools.test_signal(inst, rid, {"code": SIGNAL, "outcome": OUTCOME})
+        listed = [tools.search_ledger(inst, rid), tools.search_ledger(inst, rid, {"id": "sig-0001"})]
+    finally:
+        end_run(inst, rid)
+    ledger = Ledger(inst.ledger_dir)
+    card = ledger.read_signal("sig-0001")
+    trials = {t["id"]: t for t in ledger.trials(rid)}
+    assert card["outcome"] == paid == trials[tested["trial_id"]]["outcome"]
+    assert card["outcome_key"] == '["forward_return","SC",1,{"claim":"payoff"}]'
+    assert trials[plain["trial_id"]]["outcome_key"] == '["forward_return","SC",1]'
+    # a signal registered under either claim is one about the same outcome
+    assert later["result"]["measurements"]["registered"]["same_outcome_signals"] == ["sig-0001"]
+    held = card["unseen"]["measurements"]
+    low, high = held["high_low"]["mean_difference_range_90"]
+    assert low > 0 and card["confirmation"] == {"status": "confirmed", "reason": None}
+    assert held["claim"] == "payoff" and "smallest_effect" not in held
+    # the finder is told the number of held-back bars and nothing measured on them
+    assert b["measurements"]["smallest_effect"]["held_back_bars"]["windows"] == pytest.approx(HELD, abs=2)
+    figures = set(numbers_in(held)) | set(numbers_in({k: displayed(held)[k] for k in ("high_low", "path", "delay")}))
+    for doc in (plain, tested, done, later, *listed):
+        assert figures.isdisjoint(numbers_in(doc)) and "confirm" not in json.dumps(doc)
+    dev = start(inst, "developer")["id"]
+    try:
+        entry = tools.search_ledger(inst, dev)["result"]["signals"][0]
+    finally:
+        end_run(inst, dev)
+    assert entry["headline"]["claim"] == "payoff" and entry["confirmation"]["status"] == "confirmed"
