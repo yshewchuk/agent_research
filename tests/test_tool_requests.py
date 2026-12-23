@@ -85,6 +85,7 @@ def test_every_role_is_offered_it_on_every_store_in_the_same_words():
     ("finder", "Look here.\n", None),
     ("developer", "Work on sig-0001 and no other. sig-0001 is confirmed.\n", {"signals": ["sig-0001"], "strategy_id": None}),
     ("evaluator", "Review str-0001.\n", {"signals": [], "strategy_id": "str-0001"}),
+    ("evaluator", "Review what awaits a verdict.\n", {"signals": [], "strategy_id": "str-0001"}),
 ])
 def test_a_request_is_recorded_with_what_the_owner_needs_to_place_it(inst, tmp_path, role, text, named):
     assignment = tmp_path / "job.md"
