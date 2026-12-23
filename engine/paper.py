@@ -133,7 +133,8 @@ def first_session(spec: dict, evaluation: dict) -> date:
 DAY_FIELDS = {"day", "shares", "cash", "equity", "adjustment", "decision", "orders", "fills", "unfilled", "dividends",
               "interest", "late", "comparisons", "prices", "cash_return", "signals", "fingerprint", "written",
               "next_open", "in_time"}
-NOTE_FIELDS = {"problem": {"kind", "after", "message"}, "revision": {"kind", "through", "changes", "equity"}}
+NOTE_FIELDS = {"problem": {"kind", "after", "message", "written"},
+               "revision": {"kind", "through", "changes", "equity", "written"}}
 
 
 def read_record(ledger: Ledger, sid: str) -> Record:
