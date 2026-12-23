@@ -57,7 +57,7 @@ from ..outcomes import (CLAIMS, GROUP_KIND, INTRADAY_MAX_HORIZON, MAX_GROUP, MIN
 from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
 from ..tools import MAX_FREE_FORM, call_tool
 from ..tools.common import json_safe, submitted_code
-from ..tools.records import MAX_REQUEST_LENGTH
+from ..tools.records import MAX_REQUEST_LENGTH, MAX_REQUESTS
 from ..tools.redaction import Scrubber
 from ..tools.review import CATEGORIES
 from ..tools.strategies import MAX_IDEA_LENGTH, MAX_IDEAS
@@ -516,7 +516,7 @@ TOOL_SPECS["request_tool"] = {
         "decides what gets built.\n\n"
         "Send `need`: what you want, as exactly as you can, with what would go in and what would come back. Send "
         "`why`: what it would let you find or do that you cannot now. `title` is optional, one short line. Ask for one "
-        "thing per call, and as many times as you have something to ask for.\n\n"
+        f"thing per call; a session can record {MAX_REQUESTS}, and one past that is refused.\n\n"
         "It runs nothing, costs no trials and uses up no tool calls, and it still answers when the budget is used up "
         "and after the assignment is closed. The reply is the same every time: the request is recorded, and what you "
         "asked for will not appear in this session, so carry on with what you have. A request is not a result and does "
