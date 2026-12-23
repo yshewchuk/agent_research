@@ -8,7 +8,9 @@ record of what was tried has a history that cannot be quietly rewritten.
     trials/<run id>.jsonl          the trial log: one line per tool call, append-only
     outputs/<run id>/<trial id>.json  what an `explore` call returned, beside its trial line
     code/<sha256>.py               submitted code, stored once by content hash
-    signals/<signal id>/card.json  one folder per signal card, with code.py beside it
+    signals/<signal id>/card.json  one folder per signal card, with code.py beside it, and
+                                   rechecks.jsonl once the owner has re-checked it: one line per
+                                   re-check, added beside the card, which is never rewritten
     nothing_found/<id>.json        reports that an assignment produced no signal
     strategies/<id>/spec.json      one folder per submitted strategy spec, with code.py beside it
     declines/<id>.json             signals a developer closed with no strategy, and why
@@ -308,13 +310,32 @@ class Ledger:
         d = self.path / "signals"
         if not d.is_dir():
             return []
-        return [json.loads((p / "card.json").read_text()) for p in sorted(d.iterdir()) if (p / "card.json").is_file()]
+        return [self._card(p) for p in sorted(d.iterdir()) if (p / "card.json").is_file()]
+
+    @staticmethod
+    def _card(folder: Path) -> dict:
+        """The card and, under `rechecks`, what was added beside it since (oldest first)."""
+        card, added = json.loads((folder / "card.json").read_text()), folder / "rechecks.jsonl"
+        if added.is_file():
+            card["rechecks"] = [json.loads(line) for line in added.read_text().splitlines() if line.strip()]
+        return card
 
     def read_signal(self, signal_id: str) -> dict:
-        f = self.path / "signals" / _check_id(signal_id) / "card.json"
-        if not f.is_file():
+        folder = self.path / "signals" / _check_id(signal_id)
+        if not (folder / "card.json").is_file():
             raise LedgerError(f"no such signal: {signal_id}")
-        return json.loads(f.read_text())
+        return self._card(folder)
+
+    def add_recheck(self, signal_id: str, recheck: dict) -> bool:
+        """Add the owner's re-check beside a signal card (engine/recheck.py). False, and nothing
+        written, when the card has one by the same rule already."""
+        with self._writing(f"re-check: {_check_id(signal_id)} by rule {recheck['rule']}"):
+            if any(r.get("rule") == recheck["rule"] for r in self.read_signal(signal_id).get("rechecks", [])):
+                return False
+            line = json.dumps(dict(recheck, date=now_utc()), sort_keys=True, allow_nan=False) + "\n"
+            with open(self.path / "signals" / signal_id / "rechecks.jsonl", "a") as fh:
+                fh.write(line)
+        return True
 
     def write_signal(self, card: dict, code: str, check: Callable[[], object] | None = None) -> dict:
         """Record a new signal card in its own folder, give it the next id, and rebuild the index.

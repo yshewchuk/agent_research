@@ -1,8 +1,7 @@
 """Decision schedules for five-minute simulations.
 
 A strategy declares when during a session it wants to be asked to decide, and optionally whether
-it ends every session flat. Parsed here in its own module so `engine/sim/declared.py` stays
-untouched until the second half wires schedules into strategy declarations.
+it ends every session flat. Developer tools read these literals before starting a strategy.
 
 Literal forms:
 

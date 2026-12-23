@@ -185,7 +185,10 @@ class Trace(Page):
         self.sources["strategy"] = code
         self.blob(sha)
         checksum = spec.get("checksum")
-        matches = code is not None and code_checksum(code, spec.get("params"), spec.get("signals")) == checksum
+        if spec.get("store") == "intraday":
+            for key in ("interval", "schedule", "placement_bars"):
+                self.field(key, spec.get(key))
+        matches = code is not None and code_checksum(code, spec.get("params"), spec.get("signals"), spec) == checksum
         self.check(f"Strategy checksum {display(checksum)}", matches)
         if ev:
             self.check("Evaluation names this frozen strategy", ev.get("checksum") == checksum

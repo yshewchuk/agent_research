@@ -21,7 +21,9 @@ def _unseen(ctx: RunContext, card: dict) -> dict | None:
     if not isinstance(block, dict):
         return None
     if ctx.role == "developer" and ("unavailable" in block or no_later(block.get("last_day"), ctx.cap)):
-        return {**block, "measurements": displayed(block["measurements"])} if "measurements" in block else block
+        if "measurements" in block:
+            block = {**block, "measurements": displayed(block["measurements"])}
+        return {**block, "rechecks": card["rechecks"]} if card.get("rechecks") else block
     return {"note": UNSEEN_NOTE}
 
 
@@ -34,6 +36,12 @@ def _confirmation(ctx: RunContext, card: dict) -> dict | None:
     the bars it never saw). A status that rests on bars after this run's cap is not given."""
     if ctx.role == "finder":
         return None
+    if ctx.interval == "5m":
+        # This track always has a signal test, independently of the daily held-back bar count.
+        if confirmation.measured_after(card, ctx.cap, no_later):
+            return {"status": confirmation.UNCONFIRMED, "reason": LATER_CAP}
+        return confirmation.confirmation(card) or {"status": confirmation.UNCONFIRMED,
+                                                   "reason": confirmation.UNAVAILABLE}
     return confirmation.required(card, ctx.settings,
                                  after_cap=confirmation.measured_after(card, ctx.cap, no_later))
 
@@ -92,6 +100,10 @@ def _entries(ctx: RunContext) -> list[tuple[str, str, dict]]:
     for dec in ctx.ledger.declines():
         if dec.get("store") == ctx.store and not _hidden_from_finder(ctx, "decline", dec):
             out.append(("decline", dec["decline_id"], dec))
+    if ctx.interval == "5m" and ctx.role == "developer":
+        return [(kind, ident, rec) for kind, ident, rec in out
+                if no_later(rec.get("seen_through"), ctx.cap)
+                and (kind != "signal" or _confirmation(ctx, rec)["status"] == confirmation.CONFIRMED)]
     return out
 
 
@@ -109,6 +121,8 @@ def _compact(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
         found = _confirmation(ctx, rec) if seen else None
         if found is not None:
             item["confirmation"] = found
+            if ctx.interval == "5m" and item["headline"]:
+                item["headline"]["usable_sessions"] = rec["measurements"].get("usable_sessions")
     elif kind == "nothing_found":
         item.update(title=rec.get("summary"), status="nothing_found")
     elif kind == "strategy":
@@ -176,12 +190,16 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
     wanted = inp.text("id", 40, required=False)
     inp.check()
     entries = _entries(ctx)
+    scope = {"cap": ctx.cap, "rule": VISIBILITY_RULE}
+    if ctx.interval == "5m" and ctx.role == "developer":
+        scope.update(interval="5m", blocks=ctx.record["blocks"],
+                     rule="Only confirmed signals and work on five-minute bars through this run's cap are shown.")
     if wanted:
         for kind, ident, rec in entries:
             if ident == wanted:
-                return Reply(result={"cap": ctx.cap, "rule": VISIBILITY_RULE, "item": _full(ctx, kind, ident, rec)})
+                return Reply(result={**scope, "item": _full(ctx, kind, ident, rec)})
         raise Rejected("id", f"nothing in this store's ledger has the id {wanted!r}; send no id to list everything")
-    result = {"cap": ctx.cap, "rule": VISIBILITY_RULE, **{g: [] for g in GROUPS.values()}}
+    result = {**scope, **{g: [] for g in GROUPS.values()}}
     for kind, ident, rec in entries:
         item = _compact(ctx, kind, ident, rec)
         if query and query not in f"{item['title']} {rec.get('outcome_key', '')}".lower():

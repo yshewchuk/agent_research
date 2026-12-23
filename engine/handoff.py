@@ -98,16 +98,10 @@ def _finder_summary(page, run, cards, reports):
             held = f"held-back unavailable ({_one_line(unseen['unavailable'])})"
         else:
             held = f"held-back {MISSING}"
-        status = _status_text(confirmation.confirmation(card))
+        status = confirmation.history_text(card)
         page.line(f"- {label}: {name} {own} on finder bars, {held}" + (f"; {status}" if status else ""))
     for report in reports:
         page.line(f"- Nothing found (`{report['report_id']}`): {_one_line(report.get('summary'))}")
-
-
-def _status_text(found) -> str | None:
-    if found is None:
-        return None
-    return found["status"] + (f" ({found['reason']})" if found.get("reason") else "")
 
 
 def _store_confirmations(page, store, cards):
@@ -145,6 +139,10 @@ def _developer_summary(page, run, specs, declines, ideas=0):
         title = _one_line(spec["title"], 80) if spec.get("title") else None
         label = f"`{sid}` ({title})" if title else f"`{sid}`"
         outlook = (spec.get("development") or {}).get("outlook")
+        if run["store"] == intraday.TRACK:
+            edge = (outlook or {}).get("edge") or {}
+            page.line(f"- {label} · time-of-day edge t {display(edge.get('t'))} · thresholds uncalibrated")
+            continue
         expected = _one_line(_expected_result(outlook))
         page.line(f"- {label}: expected {expected}, {_edge_vs_bar(outlook)}")
     for decline in declines:
@@ -278,6 +276,8 @@ def _measurements(page, card):
         page.field("Unseen", None)
     for key, value in unseen.items():
         page.field(f"Unseen {key}", value)
+    for recheck in card.get("rechecks") or []:
+        page.field(f"Re-check of {recheck['date'][:10]}", recheck.get("judged"))
 
     def rows(block, prefix=""):
         for key, value in block.items():
@@ -344,7 +344,7 @@ def _finder(page, ledger, rid, cards, reports):
         page.field("Claim", CLAIMS[confirmation.claim_of(card)])
         found = confirmation.confirmation(card)
         if found is not None:
-            page.field("Confirmation", _status_text(found))
+            page.field("Confirmation", confirmation.history_text(card))
         page.field("Test", card.get("trial_id"))
         behind = ledger.trials_behind_signal(sid)
         page.field("Trials behind it", behind["trials"] if card.get("ancestry") is not None else None)
@@ -447,7 +447,8 @@ def _developer(page, ledger, rid, specs, declines):
         page.field("Measured from", _measured_from(results.get("measured_from")))
         _development(page, results)
         page.section("Outlook", level=4)
-        page.field("Expected result", _expected_result(outlook))
+        if spec.get("store") != intraday.TRACK:
+            page.field("Expected result", _expected_result(outlook))
         page.data(outlook)
     for decline in declines:
         page.section("Decline", f"declines/{decline['decline_id']}.json", 3)
@@ -543,11 +544,17 @@ def _release_setting(page, inst):
 def _next(page, inst, run, ids, held=None):
     page.section("What comes next")
     if run["store"] == intraday.TRACK:
-        page.line("Only finders can run on five-minute bars. Backtests and evaluation come later.")
+        if run["role"] == "finder":
+            page.line("Developers can use confirmed five-minute signals with `developer_intraday_open.md`.")
+        else:
+            page.line(intraday.EVALUATOR_REFUSAL)
+            for sid in ids:
+                page.block(shlex.join(["uv", "run", "research", "trace", "--instance", str(inst.path),
+                                       "--strategy", sid]), "sh")
         return
     if held:
         page.line("Not offered to a developer, because a strategy may read confirmed signals only: "
-                  + ", ".join(f"`{sid}` ({_status_text(found)})" for sid, found in held.items()) + ".\n")
+                  + ", ".join(f"`{sid}` ({confirmation.status_text(found)})" for sid, found in held.items()) + ".\n")
     instance = ["--instance", str(inst.path)]
     agent = ["uv", "run", "research", "agent", "run", *instance, "--store", run["store"]]
     commands = []

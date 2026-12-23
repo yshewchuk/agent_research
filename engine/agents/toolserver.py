@@ -504,10 +504,15 @@ ROLE_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "description, rationale, parameters and development results. Work this run may not see in full "
         "shows only its title and status, with `hidden` saying why. A signal's full card may also have "
         "`unseen`: how it measured on a later stretch of data that its finder never saw. Where signals are "
-        "measured there, each signal also has `confirmation`: `confirmed` when the 90% range of its rank "
-        "correlation on that stretch lies wholly on the side its finder's data points to, otherwise "
-        "`unconfirmed` with a reason. A signal whose outcome says `claim: payoff` is judged in the same way on "
-        "`high_low.mean_difference`, the mean outcome where it is high minus the mean where it is low. A strategy may read confirmed signals only."),
+        "measured there, each signal also has `confirmation`: `confirmed` when the 90% range of its result "
+        "on that stretch lies wholly on the side its finder's data points to, otherwise `unconfirmed` with a reason. "
+        "The result is the rank correlation or, when the outcome says `claim: payoff`, `high_low.mean_difference`, the "
+        "mean outcome where the signal is high minus the mean where it is low. `unseen.judged` gives the ordinary "
+        "`result`, `result_less_lean`, which places the values of that stretch among the finder's bars instead of "
+        "among themselves, the difference as `lean`, and the `range_90` that decides. Where a card has no "
+        "`judged` (an older one, or a signal that ranks a group), the range among its `unseen` measurements decides, "
+        "or the latest of `unseen.rechecks` where it has them. "
+        "A strategy may read confirmed signals only."),
     ("developer", "list_universe"): (
         "Describes what this run can work with. Call it first; it takes no input and costs no trials.\n\n"
         "It returns: whether the data is real or disguised, and what that means; the symbols, each with its first "
@@ -590,11 +595,46 @@ INTRADAY_DESCRIPTIONS = {
 }
 
 
+_SCHEDULE = ("Send strategy code with literal PARAMS, SIGNALS and DECISIONS, optional FLAT and STAND_INS, "
+             "and decide(data, state, params). See list_universe for the schedule forms and account rules. "
+             "Only confirmed signals on this track may be read. Measurement starts at the first bar by which "
+             "each signal or stand-in has had a value and each fund you may hold has had a price.")
+
+DEVELOPER_INTRADAY = {
+    "list_universe": "Begin here. Read the five-minute bars, blocks, placement delay, costs, order limit, "
+                     "schedule forms, libraries and simulation limits. No trials.",
+    "search_ledger": "List confirmed signals and earlier work on this track. Send an id for the full card, "
+                     "including measurements in discovery and the signal test, or query for a search. No trials.",
+    "explore": INTRADAY_DESCRIPTIONS["explore"] + " Only confirmed signals may be read.",
+    "chart": INTRADAY_DESCRIPTIONS["chart"] + " Only confirmed signals may be read.",
+    "check_constraints": _SCHEDULE + " Returns permitted and the first breach, including the rolling five-session "
+                         "order limit and the promise to finish flat. Counts one trial once code runs.",
+    "run_research_backtest": _SCHEDULE + " Optionally give grid mapping parameter names to lists of values. "
+        "Each walk-forward test uses the best training Sharpe and starts from cash. Returns full and yearly "
+        "results, manual order times, buy and hold, a cost-free time-of-day mix, walk-forward, neighbours and "
+        "stress at immediate and delayed fills, doubled costs and without the five best sessions. Outlook gives "
+        "session edge and its t-statistic. Evaluation thresholds are uncalibrated. Counts one trial per distinct "
+        "grid point or one without a grid, even on failure once code runs. Stress adds no trials.",
+    "submit_strategy": "Send exact code from a successful backtest with all numbers declared, title, description "
+                       "and rationale. Freezes schedule, FLAT, bar interval and placement delay. Evaluation remains "
+                       "closed. " + _IDEAS + " No trials.",
+}
+
+
 def tool_definitions(role: str, store: str | None = None) -> list[types.Tool]:
     definitions = []
     for name in ROLE_TOOLS[role]:
         description = ROLE_DESCRIPTIONS.get((role, name), TOOL_SPECS[name]["description"])
         schema = TOOL_SPECS[name]["schema"]
+        if store == TRACK and role == "developer":
+            description = DEVELOPER_INTRADAY.get(name, description)
+            if name in ("check_constraints", "run_research_backtest"):
+                schema = deepcopy(schema)
+                schema["properties"]["code"]["description"] = _SCHEDULE
+            elif name == "decline":
+                description += " If no confirmed signals were available, send an empty signal_ids list."
+                schema = deepcopy(schema)
+                schema["properties"]["signal_ids"]["minItems"] = 0
         if store == TRACK and role == "finder":
             description = INTRADAY_DESCRIPTIONS.get(name, description)
             if name == "test_signal":

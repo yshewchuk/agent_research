@@ -847,14 +847,14 @@ def test_session_statistics_use_sessions_not_bars_and_api_guards():
             simulate(daily, InProcessSource(daily.market, lambda *_: None), starting_cash=100, **bad_kw)
 
 
-def test_developer_and_evaluator_runs_on_intraday_remain_refused(research_instance):
+def test_evaluator_runs_on_intraday_remain_refused(research_instance):
     from engine.runs import RunError, start_run
     from engine.storage import open_storage
 
     storage = open_storage(research_instance)
-    for role in ("developer", "evaluator"):
-        with pytest.raises(RunError, match="finder"):
-            start_run(research_instance, storage, role, store="intraday")
+    for strategy_id in (None, "strat-0001"):
+        with pytest.raises(RunError, match="not been calibrated"):
+            start_run(research_instance, storage, "evaluator", store="intraday", strategy_id=strategy_id)
 
 
 def test_missing_first_bar_on_split_and_dividend_day_and_cash_cuts_and_missed_orders():

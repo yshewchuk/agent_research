@@ -34,7 +34,7 @@ import numpy as np
 import pandas as pd
 
 from .measure import independent_windows, quintile, spearman
-from .outcomes import RETURN_KINDS, OutcomeSpec, baseline_values, outcome_values, session_spans, trailing_volatility
+from .outcomes import RETURN_KINDS, OutcomeSpec, baseline_values, outcome_values, time_units, trailing_volatility
 
 ADDED = ("claim", "high_low", "delay", "path", "smallest_effect")      # what this module adds to the measurements
 TAIL = 0.05                      # the share of bars in each tail, and of days left out as the best
@@ -209,13 +209,7 @@ def fuller_reply(market, signal: np.ndarray, spec: OutcomeSpec, start: int, wind
     """The fields in ADDED for `signal` on `market`, over bars `start` onwards. `windows` is the
     standard set's independent_observations. `held_back`: how many bars (sessions on five-minute
     bars) are held back from the finder, whose number alone is used, or None."""
-    n = len(market)
-    if market.clock is None:
-        units = np.arange(n - start)
-        spans = np.full(n - start, spec.horizon)
-    else:
-        first, last = (a[start:] for a in session_spans(market, spec))
-        units, spans = first - first[0], last - first + 1
+    units, spans = time_units(market, spec, start)
     signal, outcome = np.asarray(signal, dtype=np.float64), outcome_values(market, spec)
     measured, y = signal[start:], outcome[start:]
     usable = np.isfinite(measured) & np.isfinite(y)

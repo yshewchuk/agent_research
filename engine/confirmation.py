@@ -3,15 +3,21 @@
 A store that holds bars back from finders (`finder_unseen_bars` above 0 in config/research.yaml)
 measures each signal on those bars when it is registered: the card's `unseen` block (see
 docs/measurements.md, "The unseen stretch"). The signal is **confirmed** when that block has
-measurements and the 90% range of the rank correlation there lies wholly on the same side of
-zero as the rank correlation on the finder's own bars. Otherwise it is **unconfirmed**, for one
-of three reasons: the range includes zero, it lies on the opposite side, or the measurement is
+measurements and the 90% range of its result there lies wholly on the same side of zero as the
+rank correlation on the finder's own bars. Otherwise it is **unconfirmed**, for one of three
+reasons: the range includes zero, it lies on the opposite side, or the measurement is
 unavailable.
+
+Which range depends on when the card was judged. The `judged` block beside the measurements holds
+the range of rule 2 (engine/heldback.py). A card registered before that block existed has none, and
+keeps the range of its ordinary measurement and so its status, until the owner re-checks it
+(engine/recheck.py): the latest re-check, kept beside the card, then decides. A signal that ranks a
+group of funds has no such block either: its own range (engine/groups.py) is the rule for it.
 
 That is a claim about **order**, the default. A signal tested under `"claim": "payoff"` is judged by
 the same rule on the statistic it claimed and no other: the mean outcome where it is high minus the
-mean where it is low, and that difference's 90% range (`high_low`, engine/payoff.py). The claim is
-part of the outcome, fixed at the test.
+mean where it is low (`high_low`, engine/payoff.py). The claim is part of the outcome, fixed at the
+test.
 
 `confirmation` derives the status from the card alone. `register_signal` records its result on
 the card; a card registered before the status existed gets it from the same function, so no
@@ -31,6 +37,8 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Mapping
 
+from .outcomes import group_of
+
 CONFIRMED, UNCONFIRMED = "confirmed", "unconfirmed"
 RANGE_INCLUDES_ZERO = "range includes zero"
 OPPOSITE_SIGN = "opposite sign"
@@ -40,10 +48,11 @@ REASONS = (RANGE_INCLUDES_ZERO, OPPOSITE_SIGN, UNAVAILABLE)
 # strategy) asking, so it is not looked at there
 LATER_CAP = "its held-back measurement lies after this run's cap"
 UNCONFIRMED_SIGNAL = "unconfirmed_signal"       # the evaluation's failure category
-# the share of signals with nothing behind them that would be confirmed by chance: the 90%
-# range lies wholly above zero 5% of the time, and wholly below it 5% of the time, so wholly on
-# the side the finder's bars point to 5% of the time
+# the share of signals with nothing behind them that chance confirms, as measured on made-up daily
+# markets (docs/measurements.md, "Confirmation"): by the rule in force, and by the ordinary range
+# that decides a card from before it, for each claim
 CHANCE_SHARE = 0.05
+CHANCE_SHARE_BEFORE = {"order": 0.10, "payoff": 0.06}
 
 
 def _number(value) -> float | None:
@@ -60,6 +69,14 @@ def claim_of(card: Mapping) -> str:
     return "payoff" if isinstance(outcome, Mapping) and outcome.get("claim") == "payoff" else "order"
 
 
+def judged_by(card: Mapping) -> Mapping | None:
+    """What decides the card: the `judged` block (engine/heldback.py) of its latest re-check, else
+    of its registration. None for a card from before that rule: its ordinary range decides."""
+    rechecks, unseen = card.get("rechecks"), card.get("unseen")
+    block = rechecks[-1].get("judged") if rechecks else unseen.get("judged") if isinstance(unseen, Mapping) else None
+    return block if isinstance(block, Mapping) else None
+
+
 def confirmation(card: Mapping) -> dict | None:
     """{"status": "confirmed" or "unconfirmed", "reason": None or one of REASONS} from the
     card's own measurements, or None for a card with no `unseen` block (registered in a run that
@@ -69,13 +86,17 @@ def confirmation(card: Mapping) -> dict | None:
     unseen = card.get("unseen")
     later = unseen.get("measurements") if isinstance(unseen, Mapping) else None
     own = card.get("measurements")
+    judged = judged_by(card)
     if claim_of(card) == "payoff":
         own, later = (m.get("high_low") if isinstance(m, Mapping) else None for m in (own, later))
         statistic = "mean_difference"
     else:
         statistic = "rank_correlation"
     found = _number(own.get(statistic)) if isinstance(own, Mapping) else None
-    span = later.get(f"{statistic}_range_90") if isinstance(later, Mapping) else None
+    if judged is not None:
+        span = judged.get("range_90")
+    else:
+        span = later.get(f"{statistic}_range_90") if isinstance(later, Mapping) else None
     if (found is None or found == 0 or not isinstance(span, (list, tuple)) or len(span) != 2
             or any(_number(v) is None for v in span)):
         return {"status": UNCONFIRMED, "reason": UNAVAILABLE}
@@ -85,6 +106,25 @@ def confirmation(card: Mapping) -> dict | None:
     if (found > 0 and high < 0) or (found < 0 and low > 0):
         return {"status": UNCONFIRMED, "reason": OPPOSITE_SIGN}
     return {"status": UNCONFIRMED, "reason": RANGE_INCLUDES_ZERO}
+
+
+def at_registration(card: Mapping) -> dict | None:
+    """The status the card was registered with, whatever a re-check says since."""
+    return confirmation({k: v for k, v in card.items() if k != "rechecks"})
+
+
+def status_text(found: Mapping | None) -> str | None:
+    if found is None:
+        return None
+    return found["status"] + (f" ({found['reason']})" if found.get("reason") else "")
+
+
+def history_text(card: Mapping) -> str | None:
+    """The status in force and, where a re-check changed it, the one at registration."""
+    now, first = confirmation(card), at_registration(card)
+    if now == first:
+        return status_text(now)
+    return f"{status_text(now)} since the re-check of {card['rechecks'][-1]['date'][:10]}; {status_text(first)} at registration"
 
 
 def holds_back(settings: Mapping) -> bool:
@@ -136,8 +176,10 @@ def chance_summary(cards: Iterable[Mapping]) -> dict:
     confirmed, and how many confirmations chance alone would give if none had anything behind
     it; and how many were registered in a run that held bars back but have no usable
     measurement there (unconfirmed, measurement unavailable), counted apart from the measured."""
-    statuses = [c for c in (confirmation(card) for card in cards) if c is not None]
-    measured = [c for c in statuses if c["reason"] != UNAVAILABLE]
-    confirmed = sum(1 for c in measured if c["status"] == CONFIRMED)
+    statuses = [(c, card) for card in cards if (c := confirmation(card)) is not None]
+    measured = [(c, card) for c, card in statuses if c["reason"] != UNAVAILABLE]
+    confirmed = sum(1 for c, _ in measured if c["status"] == CONFIRMED)
+    expected = sum(CHANCE_SHARE if judged_by(card) is not None or group_of(card.get("outcome")) is not None
+                   else CHANCE_SHARE_BEFORE[claim_of(card)] for _, card in measured)
     return {"measured": len(measured), "confirmed": confirmed, "unavailable": len(statuses) - len(measured),
-            "expected_by_chance": CHANCE_SHARE * len(measured), "chance_share": CHANCE_SHARE}
+            "expected_by_chance": expected, "chance_share": expected / len(measured) if measured else CHANCE_SHARE}

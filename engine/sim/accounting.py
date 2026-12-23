@@ -524,6 +524,7 @@ def _forward_marks(market: MarketData, cols: list[int], start: int, stop: int) -
 
 def _simulate_intraday(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
                        start: int, stop: int, schedule: Schedule, placement_bars: int,
+                       enforce_flat: bool,
                        limit: int | None, miss: Callable[[int, str, int], bool] | None) -> Simulation:
     market = inputs.market
     funds = inputs.tradeable
@@ -724,6 +725,8 @@ def _simulate_intraday(inputs: Inputs, source: DecisionSource, *, starting_cash:
             ended_with_holdings.append(sess_ts)
             if schedule.flat:
                 held_map = {funds[j]: cur_shares[j] for j in range(n_funds) if cur_shares[j]}
+                if enforce_flat:
+                    raise RuleBreach(bar, "flat", f"held {held_map} at the close despite FLAT = True")
                 flat_breaches.append(FlatBreach(bar, sess_ts, held_map))
 
         i += 1
@@ -786,7 +789,7 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
              missed_seed: int | None = None,
              schedule: Schedule | str | Sequence[str] | None = None,
              placement_bars: int | None = None,
-             flat: bool | None = None,
+             flat: bool | None = None, enforce_flat: bool = False,
              placed: Mapping[int, Mapping[str, int]] | None = None) -> Simulation:
     """Trade bars [start, stop) from cash. Bar numbers always refer to the original market.
 
@@ -804,6 +807,8 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
       0 is the ideal next-bar open). `fill_delay` must stay 0. Orders are sized at the decision
       and kept through the delay (adjusted for splits); `max_orders_per_week` limits fills per
       rolling five sessions; idle cash earns interest once per session.
+      With `enforce_flat=True`, a broken promise to end flat raises at that close.
+      By default the simulation records breaches and continues for stress analysis.
 
     `missed_orders` is a probability (drawn with `missed_seed`) or a function of
     `(bar, fund, shares)` that returns True to drop an order at the open where it would fill.
@@ -836,7 +841,7 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
             raise ValueError("placement_bars must be a non-negative integer")
         parsed = parse_schedule(schedule, flat=flat)
         return _simulate_intraday(inputs, source, starting_cash=starting_cash, start=start, stop=stop,
-                                  schedule=parsed, placement_bars=delay, limit=limit, miss=miss)
+                                  schedule=parsed, placement_bars=delay, enforce_flat=enforce_flat, limit=limit, miss=miss)
 
     if schedule is not None:
         raise ValueError("schedule applies only to five-minute simulations")

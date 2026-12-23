@@ -47,17 +47,19 @@ from .. import confirmation
 from ..ledger import AssignmentClosed, LedgerError
 from ..runs import RunContext
 from ..sim.accounting import Inputs as SimInputs
-from ..sim.accounting import RuleBreach, build_inputs, simulate
+from ..sim.accounting import RuleBreach, build_inputs, inputs_from_market, simulate
 from ..sim.benchmarks import compare_with_benchmarks
 from ..sim.constraints import check_constraints as run_constraint_check
 from ..sim.declared import DeclarationError, read_declarations, read_stand_ins, undeclared_numbers
 from ..sim.funds import FUND_RULE, FundRecord, allowed_funds, inverse_in_store
 from ..sim.measured import described, may_hold, measured_start, without_value
 from ..sim.sandboxed import sandbox_factory
+from ..sim.schedule import Schedule, ScheduleError, read_schedule
 from ..sim.stats import stats as _stats_of
 from ..sim.walkforward import nearby_parameters, walk_forward
 from ..staticcheck import check_code
 from .common import Inputs, Rejected, Reply, no_later, static_check
+from .records import _confirmation
 from .signals import values_of
 from .universe import store_names
 
@@ -85,6 +87,17 @@ def cash_returns(market, fund: str | None, flat_annual: float) -> np.ndarray:
     bars the fund missed lands on its next bar; the missed bars earn nothing."""
     n = len(market)
     daily = (1.0 + flat_annual) ** (1.0 / 252) - 1.0
+    if market.clock is not None:
+        # Interest is credited at the open. Only yesterday's completed session can set its rate.
+        ends = np.flatnonzero(market.clock["to_close"] == 0)
+        rates = np.full(len(ends), daily)
+        if fund in market.symbols:
+            close = market.column(fund, "close")[ends[:-1]]
+            have = np.flatnonzero(np.isfinite(close) & (close > 0))
+            if len(have):
+                rates[1 + have[0]:] = 0.0
+                rates[1 + have[1:]] = close[have[1:]] / close[have[:-1]] - 1.0
+        return np.maximum(rates, -1.0)
     rates = np.full(n, daily)
     if fund is None or fund not in market.symbols:
         return rates
@@ -112,8 +125,11 @@ def build_account(settings: dict, names: dict[str, str], table, market, store_ki
     costs["spread_bps_by_fund"] = {names[r]: v for r, v in settings["costs"]["spread_bps_by_fund"].items() if r in names}
     cash_fund = names.get(settings["cash_rate_source"]) if settings["cash_rate_source"] else None
     rates = cash_returns(market, cash_fund, settings["cash_rate_flat_annual"])
-    inputs = build_inputs(table("bars_daily"), table("splits"), table("dividends"), tradeable=tradeable,
-                          costs=costs, cash_returns=rates, store_kind=store_kind, symbols=list(market.symbols))
+    if market.clock is not None:
+        inputs = inputs_from_market(market, splits=table("splits"), tradeable=tradeable, costs=costs, cash_returns=rates)
+    else:
+        inputs = build_inputs(table("bars_daily"), table("splits"), table("dividends"), tradeable=tradeable,
+                              costs=costs, cash_returns=rates, store_kind=store_kind, symbols=list(market.symbols))
     if not np.array_equal(inputs.market.keys, market.keys):
         raise RuntimeError("the simulator's market does not line up with the run's data")
     local = {"tradeable": tradeable, "benchmark_fund": benchmark, "cash_fund": cash_fund,
@@ -161,9 +177,11 @@ def check_confirmed(ctx: RunContext, ids: list[str]) -> None:
     measurement ends after this run's cap is refused without looking at that measurement, so
     neither the refusal nor its reason tells the run anything about bars after its cap."""
     problems = []
-    for sid, card in _cards(ctx, ids).items():
-        found = confirmation.required(card, ctx.settings,
-                                      after_cap=confirmation.measured_after(card, ctx.cap, no_later))
+    cards = _cards(ctx, ids)
+    if ctx.interval == "5m":
+        problems.extend(f"{sid} is not a signal available on this track at this cap" for sid in ids if sid not in cards)
+    for sid, card in cards.items():
+        found = _confirmation(ctx, card)
         if found is not None and found["status"] != confirmation.CONFIRMED:
             problems.append(confirmation.refusal(sid, found))
     if problems:
@@ -197,7 +215,12 @@ def measured_bar(ctx: RunContext, signals: dict, stand_ins: dict[str, str],
                        "is measured from the first bar on which every signal it reads has a value. Read signals that "
                        "have values on this data, or give the late signal a stand-in that does, beside SIGNALS: "
                        f"{STAND_IN_EXAMPLE}")
-    return start, {**described(inputs.market, start, signals, stand_ins, held), "note": MEASURED_NOTE}
+    info = {**described(inputs.market, start, signals, stand_ins, held), "note": MEASURED_NOTE}
+    if ctx.interval == "5m":
+        info.update(sessions=len(np.unique(inputs.market.clock["session"][start:])),
+                    note="First bar end by which every signal or stand-in has had a value and every eligible "
+                         "fund a price. All comparisons start from cash here. Earlier bars are history only.")
+    return start, info
 
 
 @dataclass(frozen=True)
@@ -210,6 +233,16 @@ class Prepared:
     funds: FundRecord | None         # the record of the funds it may hold, or None for no such rule
     start: int                       # its first measured bar
     measured: dict                   # that bar as the replies give it
+    schedule: Schedule | None = None
+
+
+def _schedule(ctx: RunContext, code: str) -> Schedule | None:
+    if ctx.interval == "5m":
+        try:
+            return read_schedule(code)
+        except ScheduleError as exc:
+            raise Rejected("schedule", str(exc)) from None
+    return None
 
 
 def prepared(ctx: RunContext, code: str) -> Prepared:
@@ -218,11 +251,14 @@ def prepared(ctx: RunContext, code: str) -> Prepared:
     strategy has a bar to be measured from."""
     static_check(ctx, code)
     declared, ids, stand_ins = _declarations(code)
+    schedule = _schedule(ctx, code)
     check_confirmed(ctx, ids)
     signals, funds = values_of(ctx, ids), fund_record(ctx, ids)
     check_group_reads(code, signals)
     start, measured = measured_bar(ctx, signals, stand_ins, funds)
-    return Prepared(declared, ids, stand_ins, signals, funds, start, measured)
+    if schedule and not schedule.mask(ctx.market, start).any():
+        raise Rejected("schedule", "no declared decision occurs in the measured period")
+    return Prepared(declared, ids, stand_ins, signals, funds, start, measured, schedule)
 
 
 def check_group_reads(code: str, signals: dict) -> None:
@@ -275,14 +311,24 @@ def _breach(market, exc: RuleBreach) -> dict:
     return {"day": market.label(exc.bar), "rule": exc.rule, "detail": exc.detail[:300]}
 
 
-def code_checksum(code: str, params: dict, signals: list[str]) -> str:
+def code_checksum(code: str, params: dict, signals: list[str], spec: dict | None = None) -> str:
     """One checksum over the code, the parameter values and the signals: what the evaluator runs."""
-    canonical = json.dumps({"code": code, "params": params, "signals": signals}, sort_keys=True, allow_nan=False)
+    payload = {"code": code, "params": params, "signals": signals}
+    if spec and spec.get("store") == "intraday":
+        payload.update({key: spec.get(key) for key in ("interval", "schedule", "placement_bars")})
+    canonical = json.dumps(payload, sort_keys=True, allow_nan=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _sha(code: str) -> str:
     return hashlib.sha256(code.encode("utf-8")).hexdigest()
+
+
+def execution(ctx: RunContext, schedule: Schedule | None) -> dict:
+    if schedule is None:
+        return {}
+    return {"interval": ctx.interval, "schedule": schedule.as_dict(),
+            "placement_bars": ctx.intraday_settings["placement_bars"]}
 
 
 # ---------- check_constraints ----------
@@ -300,20 +346,23 @@ def check_constraints(ctx: RunContext, args: dict) -> Reply:
     inp.check()
     p = prepared(ctx, code)
     inputs, local = account(ctx)
+    timing = execution(ctx, p.schedule)
     make_source, declared = _factory(ctx, code, inputs, p.signals, p.funds)
     source = make_source(declared)
     try:
         result = run_constraint_check(inputs, source, local["constraints"], starting_cash=local["starting_cash"],
-                                      start=p.start)
+                                      start=p.start, schedule=p.schedule, placement_bars=timing.get("placement_bars"))
     finally:
         source.close()
     m = inputs.market
     detail = p.funds.message() if result.rule == FUND_RULE and p.funds is not None else result.detail
     breach = None if result.permitted else {"day": m.label(result.bar), "rule": result.rule,
                                             "detail": (detail or "")[:600]}
-    return Reply(result={"permitted": result.permitted, "breach": breach, "bars": len(m), "first_day": m.label(0),
+    if timing:
+        timing["sessions"] = len(np.unique(m.clock["session"]))
+    return Reply(result={**timing, "permitted": result.permitted, "breach": breach, "bars": len(m), "first_day": m.label(0),
                          "last_day": m.label(len(m) - 1), "measured_from": p.measured},
-                 trials=1, record={"permitted": result.permitted, "breach": breach, "declared": declared,
+                 trials=1, record={**timing, "permitted": result.permitted, "breach": breach, "declared": declared,
                                    "signals": p.ids, "stand_ins": p.stand_ins, "funds": _funds_record(p.funds),
                                    "measured_from": p.measured})
 
@@ -387,6 +436,9 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     p = prepared(ctx, code)
     declared, ids, funds, start = p.declared, p.ids, p.funds, p.start
     grid = _grid(args.get("grid"), declared)
+    if p.schedule is not None:
+        from .intraday import backtest
+        return backtest(ctx, code, p, grid)
     inputs, local = account(ctx)
     m = inputs.market
     s = ctx.settings
@@ -568,6 +620,7 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
                        [{"missing": k} for k in missing])
 
     backtest = trial.get("backtest") or {}
+    timing = execution(ctx, _schedule(ctx, code))
     totals = ctx.ledger.run_totals(ctx.run_id)
     log = ctx.ledger.trials(ctx.run_id)
     behind = {}
@@ -579,13 +632,13 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
             behind[sid] = None
     spec = {
         "status": "submitted", "title": title, "description": description, "rationale": rationale,
-        "params": declared, "signals": ids, "stand_ins": stand_ins, "checksum": code_checksum(code, declared, ids),
+        "params": declared, "signals": ids, "stand_ins": stand_ins, **timing,
         "store": ctx.store, "store_kind": ctx.store_kind, "seen_through": ctx.cap, "run": ctx.run_id,
         "role": ctx.role, "backtest_trial_id": trial["id"],
         "development": backtest,
         "simulator": ctx.simulator,
-        "research_settings": {k: ctx.settings[k] for k in ("walk_forward_train_bars", "walk_forward_test_bars",
-                                                            "walk_forward_gap")},
+        "research_settings": ctx.intraday_settings if timing else {
+            k: ctx.settings[k] for k in ("walk_forward_train_bars", "walk_forward_test_bars", "walk_forward_gap")},
         "trials": {"run": {"calls": totals["calls"], "trials": totals["trials"],
                            "backtests": totals["by_tool"].get("run_research_backtest", {}).get("calls", 0),
                            "simulations": sum(int(t.get("simulations") or 0) for t in log),
@@ -593,6 +646,7 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
                    "signals": behind},
         "ancestry": [t["id"] for t in log],
     }
+    spec["checksum"] = code_checksum(code, declared, ids, spec)
     try:
         spec, created = ctx.ledger.write_strategy(spec, code, _admissible(ctx, ctx.settings["max_strategies_per_signal"],
                                                                            ids, ctx.store), ideas=ideas)
@@ -600,7 +654,7 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
         raise Rejected(r.check, r.message, code=code) from None
     result = {"strategy_id": spec["strategy_id"], "status": "submitted", "checksum": spec["checksum"],
               "seen_through": ctx.cap, "params": declared, "signals": ids, "stand_ins": stand_ins,
-              "trials_behind": spec["trials"], "ideas_recorded": len(ideas)}
+              "trials_behind": spec["trials"], "ideas_recorded": len(ideas), **timing}
     if not created:
         # the same code, parameters and signals on the same data were frozen before: that spec stands
         result["already_submitted"] = (f"this exact strategy was submitted before as {spec['strategy_id']}; "
@@ -623,10 +677,15 @@ def decline(ctx: RunContext, args: dict) -> Reply:
     reasons, tried = inp.text("reasons", 4000), inp.text("tried", 4000)
     ideas = take_ideas(inp, args)
     ids = args.get("signal_ids")
-    if (not isinstance(ids, list) or not 1 <= len(ids) <= 20
+    # A five-minute assignment may have no visible cards at all. It must
+    # still be possible to close it without guessing a hidden signal id.
+    empty = ctx.interval == "5m" and ids == []
+    if not empty and (not isinstance(ids, list) or not 1 <= len(ids) <= 20
             or not all(isinstance(i, str) and len(i) <= 40 for i in ids) or len(set(ids)) != len(ids)):
         inp.problem("signal_ids must be a list of 1 to 20 different registered signal ids, such as [\"sig-0001\"]")
     inp.check()
+    if ctx.interval == "5m":
+        check_confirmed(ctx, ids)
     problems = []
     for sid in ids:
         try:

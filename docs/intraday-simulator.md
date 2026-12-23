@@ -5,9 +5,8 @@ simulation (`docs/simulator.md`) is unchanged: given daily inputs, `simulate`, `
 `load_costs`, `InProcessSource` and `SandboxedSource` produce identical fills, cash, equity and
 errors to the last digit.
 
-Developer tools, walk-forward folds, benchmarks, outlook, evaluation gates and wiring schedules
-into `engine/sim/declared.py` belong to slice 3b. Developer and evaluator runs on the `intraday`
-track remain refused until then.
+[Developer tools](#developer-tools) on the `intraday` track use this simulator. Evaluation
+is closed until its gates are calibrated.
 
 ## Decision schedules
 
@@ -15,7 +14,7 @@ A strategy on five-minute bars may decide at any five-minute boundary or on ever
 no list of approved times; declaring a schedule keeps simulations fast and tells a person when
 to look.
 
-Parsing lives in `engine/sim/schedule.py` so `engine/sim/declared.py` stays untouched for now:
+The tools read schedules with `engine/sim/schedule.py`.
 
 ```python
 from engine.sim.schedule import parse_schedule, read_schedule
@@ -249,3 +248,93 @@ and 1,024 MB sandbox limits without raising them. Strategies that allocate panda
 `DataFrame` slices on all 194,712 bars can still exceed the 300 s limit; when that happens,
 `StrategyProcess` stops the child cleanly with `StrategyError("TimeLimit")` and removes all
 temporary files.
+
+## Developer tools
+
+A five-minute developer sees discovery and the signal test in a single physically capped
+working copy. It ends the day before `strategy_test_start`. Neither daily bars nor the strategy
+test are copied. Signals are recomputed there from their registered code. Only confirmed
+five-minute signals are available, even if the daily setting `finder_unseen_bars` is zero.
+The usual funds and stand-in rules apply. A strategy reaches reference series through signals.
+
+The optional settings live under `intraday` in `config/data.yaml`. They are frozen at launch
+beside the simulator settings. `research upgrade-instance --apply` supplies missing defaults.
+
+| Setting | Default | Reason |
+|---|---:|---|
+| `placement_bars` | 1 | One complete bar for a person to place an order after seeing the decision |
+| `walk_forward_train_sessions` | 756 | About three years for the first fit and three left for testing in 1,500 sessions |
+| `walk_forward_test_sessions` | 252 | About a year per test to limit the number of refits and show changes across years |
+| `walk_forward_gap_sessions` | 2 | Leave two sessions out of each fit to span the usual forecast and execution delay across a short session |
+
+The gap is part of the training span. Increase it for longer dependencies. A short session
+counts once. A late start counts its first, partly measured session once too. Idle cash earns
+the configured rate at the open. With a cash fund, the last completed session's adjusted
+close-to-close return supplies that rate, so an opening balance cannot reveal the coming close.
+Without that fund the configured flat annual rate applies, converted to a session rate.
+
+### Checking and fitting
+
+Declare `PARAMS`, `SIGNALS` as needed, `DECISIONS` and optionally `FLAT` and `STAND_INS`.
+`check_constraints` and `run_research_backtest` start at the first bar by which every
+signal or substitute has had a value and every eligible fund a price. The earlier history
+is available for indicators. The full run and walk-forward runs must honour a promise
+to finish flat. A broken promise in a neighbour is reported beside that value. Stress
+keeps the actual holdings, gains, losses and breach count.
+
+The first test starts at the opening bar after the initial training span. Every test starts
+from cash with fresh strategy state and no pending orders. Its last position is marked at
+the close, with no invented liquidation. Test returns chain in order. The last test can be
+shorter. Each grid point runs through the last training cutoff once. Earlier fits use only
+the session returns ending at or before their own cutoff. The declared run can supply these
+prefixes too. The best training Sharpe wins, with ties going to the earlier point. With no
+grid the declared parameters are used throughout.
+
+`grid_points_tried` counts each score at each cut. `simulations` counts actual strategy
+runs, excluding the engine's own benchmarks. One trial is charged per distinct grid point
+or one without a grid, even on failure once the strategy runs. The three stress simulations
+and nearby parameters are diagnostic and add no trials. The engine budgets at most
+1,000,000 scheduled decisions per call across these simulations, reserving a training run
+for every grid point even when it can reuse one. It checks the count before running the
+strategy and suggests a smaller grid or fewer decisions per session. This bounds exchanges
+with the child. The per-decision and simulation time limits still apply.
+
+### Comparisons and stress
+
+Buy and hold starts from cash and uses the same placement delay and costs. A time-of-day
+mix replaces the daily fixed mix. The daily moving-average and volatility-target rules
+are omitted because their lookbacks and rebalance periods are defined on daily closes.
+
+The mix averages each fund's weight at the start of each interval, counting cash days too.
+It distinguishes sessions by length. Across a gap from close to next open, including overnight,
+it uses the prior closing weight and includes cash interest, splits and dividends. For the
+move from open to close it uses the post-fill weight at the open. This keeps price moves
+on the correct side of both a purchase and a sale. Fractional rebalancing costs nothing,
+so the comparison gets no penalty for matching the strategy's hours every day. Compound
+the intervals within each session before subtracting that return from the strategy's.
+
+The outlook gives mean session edge times 252 and a t-statistic from overlapping blocks.
+The block spans at least ten sessions and at least the longest unbroken position in any
+fund, including the session of sale. Fewer than two blocks or negligible variation leaves
+the statistic unavailable. A long continuous holding can therefore prevent an estimate.
+The evaluator has no calibrated thresholds on this track.
+
+The strategy runs again with immediate placement, with two extra bars and with all costs
+doubled, including commissions and opening spreads. Each run gets its own matching mix.
+The fourth comparison removes the five highest strategy returns and the corresponding
+benchmark returns from the original paired series. It leaves the strategy's path unchanged.
+`manual_orders` counts days with an order decision, including unsuccessful attempts, and
+lists both decision and fill times in New York.
+
+Submissions bind the interval, canonical schedule including the flat flag, and placement
+delay into the strategy checksum. Daily checksums retain their previous form. The evaluator
+must still freeze the development profile and block length for the strategy test, calibrate
+the gates on synthetic session returns, and enforce one-use release and family limits.
+
+### Made-up market
+
+`research agent intraday-market --market developer --out DIR` runs the finder tools to
+register two signals. One fund's later return contains an effect from its opening bars.
+A second fund has independent return shocks. Its activity predicts later volume, giving
+it a genuine confirmation with no planted directional edge. The private answers file
+identifies both. No strategy-test prices or model calls are needed.

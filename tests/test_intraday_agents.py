@@ -46,14 +46,13 @@ def test_daily_tools_are_unchanged_and_the_long_search_is_shared():
     assert long_search("finder_intraday.md") == long_search("finder.md")
 
 
-@pytest.mark.parametrize("role", ["developer", "evaluator"])
 @pytest.mark.parametrize("command", ["run", "trial"])
-def test_finder_only_before_model_or_copy(research_instance, tmp_path, capsys, command, role):
+def test_evaluator_refused_before_model_or_copy(research_instance, tmp_path, capsys, command):
     out = tmp_path / "out"
     options = ["--assignment", "unused.md"] if command == "run" else ["--out", str(out)]
     assert main(["agent", command, "--instance", str(research_instance.path), "--store", "intraday",
-                 "--role", role, *options]) == 2
-    assert "finder runs only" in capsys.readouterr().err
+                 "--role", "evaluator", *options]) == 2
+    assert "not been calibrated" in capsys.readouterr().err
     assert not out.exists() and not Ledger(research_instance.ledger_dir).runs()
 
 
@@ -158,6 +157,16 @@ def test_agent_registers_and_scores_on_the_discovery_block_only(tmp_path, capsys
     for text in ("intraday", "2017-01-01 to 2020-12-31", "2021-01-01 to 2022-12-31", "2023-01-01", "confirmed"):
         assert text in page
     assert "--role developer" not in page
+
+    # The owner's re-check judges the same card, made to look like one from before the present rule.
+    path = inst.ledger_dir / "signals" / "sig-0001" / "card.json"
+    judged = card["unseen"].pop("judged")
+    path.write_text(json.dumps(card))
+    assert main(["recheck-signals", *args, "--store", "intraday", "--record"]) == 0
+    assert "sig-0001 (Comparison): confirmed, as before." in capsys.readouterr().out
+    again, = ledger.signals()
+    assert again["rechecks"][0]["judged"] == judged and json.loads(path.read_text()) == card
+    assert len(ledger.runs()) == 1 and ledger.runs()[0]["totals"]["trials"] == 3
 
     # Removing a fund used in the signal after launch must not change its replay.
     assert run["tickers"] == inst.all_tickers

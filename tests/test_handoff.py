@@ -101,7 +101,7 @@ def test_finder_cards_summary_and_commands(calibration_instance, capsys):
     assert "--signal sig-0001" not in text and "--signal sig-0002" not in text
     assert "`sig-0001` (unconfirmed (opposite sign))" in text and "**Confirmation**  unconfirmed (opposite sign)" in text
     # the duplicate has no usable measurement on the held-back bars, so it is counted apart from the measured
-    assert "1 signal measured on held-back bars, 0 confirmed" in text and "about 0.05 (5% of those measured)" in text
+    assert "1 signal measured on held-back bars, 0 confirmed" in text and "about 0.1 (10% of those measured)" in text
     assert "1 more was registered with no usable measurement on held-back bars" in text
     assert f"--instance {shlex.quote(str(inst.path))} --store disguised" in text
 

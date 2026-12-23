@@ -103,10 +103,16 @@ def test_a_finder_run_holds_the_discovery_block_and_nothing_else(inst, run):
     assert ctx.market.label(len(ctx.market) - 1) == "2019-12-31 16:00"
 
 
-def test_other_roles_are_refused_on_this_track_for_now(inst):
-    for role in ("developer", "evaluator"):
-        with pytest.raises(RunError, match="finder runs only"):
-            start_run(inst, open_storage(inst), role, "intraday")
+def test_developers_see_both_blocks_but_evaluation_stays_closed(inst):
+    record = start_run(inst, open_storage(inst), "developer", "intraday")
+    assert record["cap"] == "2020-12-31" and record["unseen_through"] is None
+    ctx = open_run(inst, record["id"])
+    bars = _bars_in(ctx.workdir / "bars_5m")
+    assert set(bars["date"].astype(str).str[:4]) == {"2019", "2020"}
+    assert ctx.market.label(len(ctx.market) - 1) == "2020-12-31 16:00"
+    end_run(inst, record["id"])
+    with pytest.raises(RunError, match="not been calibrated"):
+        start_run(inst, open_storage(inst), "evaluator", "intraday")
 
 
 def test_list_universe_says_what_the_bars_are(inst, run):

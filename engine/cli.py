@@ -227,7 +227,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_instance(r)
     r.add_argument("--role", required=True, choices=list(ROLES))
     r.add_argument("--store", required=True, choices=["curated", "disguised", "noise", "intraday"],
-                   help="intraday: five-minute bars of the real store (finder runs only, so far)")
+                   help="intraday: five-minute bars for finders and developers")
     r.add_argument("--assignment", metavar="FILE", help="text of the assignment, recorded with the run")
     r.set_defaults(func=cmd_run_start)
     r = rsub.add_parser("end", help="delete the run's working copy and close its record")
@@ -254,6 +254,15 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--latest", action="store_true", help="the run that started most recently")
     p.add_argument("--role", choices=ROLES, help="limit --latest to one role")
     p.set_defaults(func=cmd_handoff)
+
+    p = sub.add_parser("recheck-signals", help="judge registered signals again by the confirmation rule in force; "
+                                               "prints what would change")
+    _add_instance(p)
+    p.add_argument("--store", required=True, choices=["curated", "disguised", "noise", "intraday"])
+    p.add_argument("--signal", action="append", metavar="ID", help="only this signal (may be repeated)")
+    p.add_argument("--record", action="store_true",
+                   help="also record the outcomes beside the cards: they then decide what a strategy may read")
+    p.set_defaults(func=cmd_recheck_signals)
 
     p = sub.add_parser("trace", help="trace a strategy or evaluation and check its links in the ledger")
     _add_instance(p)
@@ -576,6 +585,15 @@ def cmd_handoff(args) -> int:
     if args.role and not args.latest:
         raise ValueError("--role needs --latest")
     return handoff(resolve_instance(args.instance), args.run, args.role)
+
+
+def cmd_recheck_signals(args) -> int:
+    from .recheck import recheck, report
+
+    rows = recheck(resolve_instance(args.instance), args.store, args.signal, args.record)
+    for line in report(rows, args.store, args.record):
+        print(line, flush=True)
+    return 0
 
 
 def cmd_trace(args) -> int:

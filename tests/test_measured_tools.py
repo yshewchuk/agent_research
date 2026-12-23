@@ -88,7 +88,8 @@ def inst(tmp_path_factory) -> Instance:
                 if k not in ("signal_id", "registered", "code_sha256", "trial_id", "confirmation")}
         title = f"Card {len(ledger.signals())}"
         card["measurements"]["rank_correlation"] = 0.2
-        card["unseen"]["measurements"] = {"rank_correlation": 0.1, "rank_correlation_range_90": span}
+        card["unseen"] = {**{k: v for k, v in card["unseen"].items() if k != "judged"},
+                          "measurements": {"rank_correlation": 0.1, "rank_correlation_range_90": span}}
         card.update(title=title, outcome=dict(outcome, symbol=fund), outcome_key=f"forward_return:{fund}:5:{title}")
         ledger.write_signal(card, code)
     return inst
