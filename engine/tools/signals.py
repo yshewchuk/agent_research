@@ -13,6 +13,7 @@ on a series a year or two shorter than the store usually does. 0 turns the floor
 from __future__ import annotations
 
 import io
+from collections.abc import Callable
 from datetime import date
 
 import numpy as np
@@ -58,7 +59,7 @@ def _cache(ctx: RunContext, signal_id: str, values: np.ndarray | None) -> None:
             np.save(fh, np.asarray(values, dtype=np.float64), allow_pickle=False)
 
 
-def registered_values(ctx: RunContext) -> tuple[list[dict], list[str]]:
+def registered_values(ctx: RunContext, wanted: Callable[[dict], bool] | None = None) -> tuple[list[dict], list[str]]:
     """Registered signals of the run's store with their values on the run's own capped data:
     [{"signal_id", "title", "outcome_key", "values"}], and the ids that could not be recomputed.
 
@@ -66,11 +67,13 @@ def registered_values(ctx: RunContext) -> tuple[list[dict], list[str]]:
     run (they are kept beside the working copy and deleted with it). Duplicates are left out,
     and so is work seen through a later date than this run's cap: the same rule search_ledger
     applies, so that a run with an earlier cap learns nothing from being compared with it.
+    `wanted` chooses the cards by another rule than their status.
     """
+    wanted = wanted or (lambda card: card.get("status") in COMPARED_STATUSES)
     bars = len(ctx.market)
     found, failed = [], []
     for card in ctx.ledger.signals():
-        if card.get("store") != ctx.store or card.get("status") not in COMPARED_STATUSES:
+        if card.get("store") != ctx.store or not wanted(card):
             continue
         if not no_later(card.get("seen_through"), ctx.cap):
             continue
@@ -88,6 +91,35 @@ def registered_values(ctx: RunContext) -> tuple[list[dict], list[str]]:
             found.append({"signal_id": sid, "title": card.get("title"), "outcome_key": card.get("outcome_key"),
                           "values": values})
     return found, failed
+
+
+def closest(values: np.ndarray, others: list[dict]) -> dict | None:
+    """Of these registered signals (as registered_values gives them), the one whose values are most
+    like `values`: {"signal_id", "title", "rank_correlation"}, or None."""
+    have, most = np.isfinite(values), None
+    for other in others:
+        both = have & np.isfinite(other["values"])
+        rho = spearman(values[both], other["values"][both])
+        if rho is not None and (most is None or abs(rho) > abs(most["rank_correlation"])):
+            most = {"signal_id": other["signal_id"], "title": other["title"], "rank_correlation": rho}
+    return most
+
+
+def refuse_second_claim(ctx: RunContext, trial: dict, values: np.ndarray, code: str, record: dict) -> list[str]:
+    """Raise Rejected("claim") when these values duplicate a signal registered for the same target
+    under another claim. The claim is chosen once: each claim is another chance to be confirmed on
+    the held-back bars. Duplicates count here too, since one may be the only card for its target.
+    Says nothing about how the earlier signal did. Returns the ids that could not be recomputed."""
+    outcome_key = trial.get("outcome_key")
+    others, failed = registered_values(ctx, lambda card: card.get("outcome_key") != outcome_key
+                                       and target_of(card.get("outcome_key")) == target_of(outcome_key))
+    most = closest(values, others)
+    if most is not None and abs(most["rank_correlation"]) > ctx.settings["duplicate_threshold"]:
+        raise Rejected("claim", f"this signal, or one very close to it, is already registered as {most['signal_id']} "
+                                "for the same outcome under the other claim. The claim is chosen once, so it cannot "
+                                "be registered under this one as well. No card was written.",
+                       outcome=trial["outcome"], record=record, code=code)
+    return failed
 
 
 def values_of(ctx: RunContext, ids: list[str]) -> dict[str, np.ndarray]:
@@ -345,6 +377,11 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     is refused with check `too_few_windows` before any code runs, so it counts no trial. A
     signal that reads series has them on its card under `series`.
 
+    The claim is chosen once. When the signal is a duplicate (rank correlation above
+    `duplicate_threshold`) of one registered for the same target under another claim, by any run,
+    the call is rejected with check `claim` (counting one trial, since the code ran) before
+    anything is measured on held-back bars. The message does not say how the earlier one did.
+
     In a run that holds bars back (`unseen_through` in its record), the engine then runs the
     code on the longer history through `unseen_through` (measure_unseen). If its values on the
     run's own bars change there, or its values on the later bars change when the longer history
@@ -408,6 +445,9 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     if not test.passed:
         raise Rejected("look_ahead", test.message, outcome=trial["outcome"], record=record, code=code)
     values = test.full.arrays["signal"]
+
+    # before anything is measured on the held-back bars
+    unknown = refuse_second_claim(ctx, trial, values, code, record)
     unseen = None
     if ctx.unseen_through is not None:
         try:
@@ -415,14 +455,9 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
         except Rejected as r:
             r.record = dict(record, **r.record)
             raise
-    have = np.isfinite(values)
     registered, not_compared = registered_values(ctx)
-    most = None
-    for other in registered:
-        both = have & np.isfinite(other["values"])
-        rho = spearman(values[both], other["values"][both])
-        if rho is not None and (most is None or abs(rho) > abs(most["rank_correlation"])):
-            most = {"signal_id": other["signal_id"], "title": other["title"], "rank_correlation": rho}
+    not_compared += [sid for sid in unknown if sid not in not_compared]
+    most = closest(values, registered)
     threshold = ctx.settings["duplicate_threshold"]
     duplicate = most is not None and abs(most["rank_correlation"]) > threshold
 
@@ -449,7 +484,10 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
         # recorded for the developer, the evaluator and the owner; the finder is never told it
         fields["confirmation"] = confirmation(fields)
     try:
-        card = ctx.ledger.write_signal(fields, code)
+        # and once more with the ledger's lock held: calls of one run, and other runs, may be
+        # registering at the same moment
+        card = ctx.ledger.write_signal(fields, code,
+                                       check=lambda: refuse_second_claim(ctx, trial, values, code, record))
     except AlreadyRegistered as e:
         # another call registered this trial after the check above and before this write
         raise Rejected("trial", f"that trial is already registered as {e.signal_id}",

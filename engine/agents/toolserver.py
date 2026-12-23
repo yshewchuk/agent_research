@@ -264,7 +264,9 @@ TOOL_SPECS: dict[str, dict] = {
             "trials. The reply gives the `signal_id`, the number of trials behind the signal, and `status`: "
             "`registered`; `duplicate` when the signal's values are too close to one already registered, in "
             "which case `duplicate_of` names it; or `registered_unchecked` when some registered signals could "
-            "not be recomputed for the comparison, which `not_compared_with` then lists.\n\n"
+            "not be recomputed for the comparison, which `not_compared_with` then lists. The claim is chosen once: "
+            "a signal, or a near-copy of it, that is already registered for the same outcome under the other claim is "
+            "rejected with check `claim`, which counts 1 trial.\n\n"
             "Your data may end before the strategy developer's. If it does, the engine then also runs the code on "
             "the longer history, and on it cut short at several points. If any value changes, the code used later "
             "data: the registration is rejected with check `read_later_data`, which counts 1 trial. Otherwise the engine "
@@ -548,7 +550,8 @@ INTRADAY_DESCRIPTIONS = {
         "It repeats the look-ahead check more densely and on longer history. Changed values can lead to "
         "look_ahead or read_later_data rejection, costing one trial. Success costs none. The reply gives "
         "signal_id, trials behind it and status (registered, duplicate with duplicate_of, or registered_unchecked "
-        "with not_compared_with). Each signal is measured once on the signal-test block. unseen gives the "
+        "with not_compared_with). The claim is chosen once: a signal, or a near-copy of it, already registered for "
+        "the same outcome under the other claim is rejected with check claim, costing one trial. Each signal is measured once on the signal-test block. unseen gives the "
         "block dates only. You never see the result."),
 }
 
