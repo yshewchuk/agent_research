@@ -126,6 +126,8 @@ from the day it became known. Run `uv run research ingest cboe`, repeat `build-c
 | `research agent run --role finder\|developer\|evaluator --store S --assignment FILE [--signal ID] [--strategy ID] [--variant NAME] [--model M] [--max-turns N]` | Run one agent for one new run, with that run's tools and nothing else. Writes a transcript and a summary. |
 | `research handoff --run RUN_ID` or `research handoff --latest [--role ROLE]` | Show what an open or closed run produced and write the page under `reports/handoffs/`. |
 | `research trace --evaluation EV_ID [--number PATH]` or `research trace --strategy STRATEGY_ID` | Check the links in the ledger and write the page under `reports/traces/`. A strategy uses its latest evaluation if it has one. |
+| `research paper update` | Record what each passed strategy would have held and traded, session by session, since its rules were fixed. Downloads nothing ([docs/paper-trading.md](docs/paper-trading.md)). |
+| `research paper show` | The page for the next open: trades, holdings, the result so far and what needs attention. Written to `reports/paper/latest.md`. |
 | `research agent intraday-market --market planted\|noise --out DIR [--seed S]` | Create a throwaway five-minute instance with private finder answers. Starts no agent. |
 | `research agent control --role evaluator --out DIR [--seed S]` | Build 20 synthetic submissions and private answers without starting an agent. |
 | `research agent trial [--role R] --store S --out DIR [--seed-ledger DIR] [--runs N] [--variants a,b,c] [--each-strategy] [--allow-holdout] [--answers FILE] [--parallel K] [--no-keep]` | Give each agent its own throwaway instance and write a combined report. |

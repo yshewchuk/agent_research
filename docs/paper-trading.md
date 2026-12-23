@@ -1,0 +1,94 @@
+# Paper trading
+
+A strategy that passes the evaluator goes on paper: the engine works out, one session at a time, what it would have held and traded since its rules were fixed, and writes that down. This is the only test on data that no model has seen and nobody has looked at. It places no orders.
+
+```sh
+uv run research paper update    # record the sessions that are missing
+uv run research paper show      # holdings, the trades for the next open and the result, on one page
+```
+
+The page goes to `reports/paper/latest.md` in the instance, and to the screen.
+
+## Which strategies, and from when
+
+- **Those whose latest evaluation passed**, and no others. There is no switch to add one. With none, both commands say so.
+- **Nothing is refitted.** The frozen code, parameters and signals run as they are, after the evaluator's own check of their checksums. A strategy that fails the check is reported and not run.
+- **The start** is the first session after both the day the specification was fixed (New York time) and the last day of the evaluation's holdout. The account starts in cash. Earlier bars serve as history only.
+- **The settings** (starting cash, costs, account rules, funds) are the instance's on the day the account opens, and it keeps them. The page says so if the instance's have changed since.
+- **Daily bars only.** A five-minute strategy is refused with a message.
+
+The account is the evaluator's: the same loading, signals, sandbox and simulator. Started on the holdout's first day, it gives the evaluator's holdout result to the cent (`tests/test_paper_sandboxed.py`).
+
+## Each day
+
+Run this after 20:00 New York time, or the next morning before the open:
+
+```sh
+uv run research ingest funds --refresh-reference
+uv run research ingest cboe          # and `ingest orats`, if a strategy reads those series
+uv run research build-curated
+uv run research paper update
+uv run research paper show
+```
+
+- `paper update` downloads nothing. It prints the day the data ends on, and these steps when a session is missing.
+- `ingest` asks for bars up to yesterday in UTC, which is the last session from 20:00 New York on. Do not ask for a day before the vendor has it: Massive's downloads go on from the last day asked for, so a day that came back empty is not asked for again.
+- `--refresh-reference` matters with Massive: without it, splits and dividends are fetched only once. Yahoo sends them with the bars.
+- `paper update` ends with exit code 1 when a strategy failed or was reported, and 0 otherwise.
+- Nothing is scheduled. If you miss some days, the next update records them, marked as written late.
+
+When the data does not include the last completed session, or the next open has passed, the page lists no trades and says why.
+
+## What is recorded
+
+Everything is in the instance's ledger, which is its own private git repository, under `paper/<strategy id>/`:
+
+| File | What it holds |
+| --- | --- |
+| `account.json` | The start, the funds and the settings the account opened with. |
+| `days/<day>.json` | One session: fills with prices and costs, holdings, cash and equity at the close, the decision and the share orders for the next open, the same account with every fill one session late, the equity of the evaluator's benchmarks, the prices and signal values of the day, the strategy's checksum, a fingerprint of all bars and signal values up to that day, when it was written, and whether that was before the next open (`in_time`). |
+| `notes/<n>.json` | Data revised under recorded sessions, and what kept a session from being recorded. |
+
+A file is created whole, once, and never written again. A second update at the same time waits for the first, and then finds nothing to add. A killed update leaves whole records or none. If a file is changed afterwards, the ledger's history shows it: the strategy is reported, and nothing more is added to it. That protects against accidents and quiet edits, not against someone who rewrites the git history; push the ledger to a private remote if that matters to you.
+
+A session is recorded only when its data looks complete:
+
+- a session missing for every fund stops the record before it;
+- when a fund the strategy uses has no bar on the newest day, that day waits until the bar arrives or the next session's data does. Then it is recorded without the bar, as the simulator handles it.
+
+A strategy that fails keeps the days before the failure. The failure is noted and shown, the other strategies go on, and the next update tries again.
+
+No agent tool reads any of this. Paper results lie after every agent's data cap, so keep them out of assignments too.
+
+## When the data is revised
+
+Vendors correct prices, and a split or dividend can arrive late. Each update compares the prices, events, signal values and decisions of every recorded session with what today's data gives. A difference above one part in a million is noted: the session, what changed, and the equity as recorded, as corrected, and as it would be had the strategy decided every day afresh. The records stay as written.
+
+**The account then goes on with the trades it recorded, at the corrected prices.** The first new session starts from the corrected equity, and its record states the step (`adjustment`). This is what would happen to a real account: the orders were placed and cannot be taken back, while a wrong price in a file never was the price paid. Keeping the wrong prices would leave a late split in the account as a loss for good. Deciding again with the corrected data would swap the trades made for better-informed ones.
+
+Splits and dividends that arrive on time change no recorded value, because the engine's adjusted prices are anchored at each fund's first bar.
+
+The page's returns include the corrections, and it states their size.
+
+## What counts as evidence
+
+Every total is given twice: for all sessions, and for those **recorded in time**. A session counts as recorded in time when the trades it rests on were written down before they could be filled, that is, when the record of the session before it was written before its open. Sessions filled in later come out the same, but nobody can show that they were not looked at first. Only the second column is evidence.
+
+Even that column says little for a long time. These figures are for made-up strategies (`tests/study_paper.py`). The ratio is a strategy's yearly lead over the fair benchmark divided by the yearly spread of that lead; 1 is very good, and the true ratio is usually well below the measured one.
+
+Share of strategies that are ahead of the fair benchmark:
+
+| True ratio | 20 sessions | 60 sessions | 1 year | 3 years | 5 years |
+| --- | --- | --- | --- | --- | --- |
+| 0 (empty) | 51% | 50% | 50% | 50% | 50% |
+| 0.5 | 60% | 64% | 72% | 82% | 88% |
+| 1 | 67% | 75% | 87% | 96% | 98% |
+| 2 | 79% | 88% | 97% | 100% | 100% |
+
+A test that is wrong one time in twenty and finds four working strategies in five needs about 25 years at a ratio of 0.5, 6 years at 1 and a year and a half at 2.
+
+The page puts the strategy's own figures beside the result: the range its return should fall in nine times in ten, and the range of its lead over the fair benchmark if it keeps the share of its measured edge the evaluator assumes (`evidence.edge_share`), and if it has none.
+
+What a few weeks can show is whether the machinery holds: signals that come out the same, trades that can be placed in time, few revisions, and a result that does not depend on filling at the very next open. That is why the page also shows the account with every fill one session late.
+
+How long a strategy stays on paper, what moves it to a small live size and what retires it is the owner's decision. Nothing here changes a strategy's status, its size or the evaluator's gates.

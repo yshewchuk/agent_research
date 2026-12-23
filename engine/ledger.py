@@ -17,6 +17,8 @@ record of what was tried has a history that cannot be quietly rewritten.
     holdouts/<checksum>.json       one per holdout release, keyed by the strategy's checksum,
                                    committed before any holdout bar is loaded
     evaluations/<id>.json          one per evaluation of a strategy (engine/evaluation.py)
+    paper/<strategy id>/           what a passed strategy did on paper, day by day, for the owner only:
+                                   no agent tool reads it (engine/paper.py)
     index.jsonl                    generated: one line per signal, then one per strategy
 
 Counting trials: a successful `test_signal` call counts 1 plus one per free-form value, and
