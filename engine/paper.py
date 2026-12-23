@@ -107,16 +107,17 @@ def kept_out(ledger: Ledger, spec: dict) -> str | None:
     try:
         frozen, _ = checked_spec(ledger, spec["strategy_id"])
         signal_codes(ledger, frozen)
-    except (EvaluationError, OSError) as e:
-        return str(e)
-    if changed := altered(ledger, spec["strategy_id"]):
+    except (EvaluationError, OSError, ValueError) as e:
+        return f"{e}"
+    try:
+        changed = altered(ledger, spec["strategy_id"])
+        read_record(ledger, spec["strategy_id"])
+    except (OSError, ValueError) as e:       # not text, or not JSON
+        return f"its paper record cannot be read: {e}"
+    if changed:
         return (f"its paper record was changed after it was written ({', '.join(changed[:3])}"
                 f"{', ...' if len(changed) > 3 else ''}), so nothing is added to it or shown from it; the ledger's "
                 "history holds the original")
-    try:
-        read_record(ledger, spec["strategy_id"])
-    except (OSError, ValueError) as e:
-        return f"its paper record cannot be read: {e}"
     return None
 
 

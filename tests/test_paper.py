@@ -247,11 +247,12 @@ def test_looking_at_the_ledger_takes_no_lock_another_writer_needs(world, monkeyp
     assert looks and all(args[0] == "--no-optional-locks" for args in looks)
 
 
-def test_a_record_that_cannot_be_read_stops_only_its_strategy(world):
+@pytest.mark.parametrize("which,content", [(1, b"{"), (0, b"\xff\xfe\x00")])      # a new file, and a recorded one
+def test_a_record_that_cannot_be_read_stops_only_its_strategy(world, which, content):
     broken, fine = world.strategy(HOLD), world.strategy(CASH)
     world.evening(START)
     second = days_from(2)[-1]
-    (world.ledger.path / "paper" / broken / "days" / f"{second}.json").write_text("{")
+    (world.ledger.path / "paper" / broken / "days" / f"{days_from(2)[which]}.json").write_bytes(content)
     outcomes = {o.strategy_id: o for o in world.evening(second)}
     assert outcomes[broken].failed and not outcomes[fine].failed
     text = world.page()
@@ -296,7 +297,7 @@ def test_only_passed_strategies(world):
     assert "left out" not in world.page()
 
 
-@pytest.mark.parametrize("what", ["code", "params", "signal"])
+@pytest.mark.parametrize("what", ["code", "params", "signal", "not text"])
 def test_changed_code_is_reported_and_not_run(world, what):
     world.signal()
     broken, fine = world.strategy(SWITCH), world.strategy(HOLD)
@@ -305,6 +306,8 @@ def test_changed_code_is_reported_and_not_run(world, what):
     folder = world.ledger.path / "strategies" / broken
     if what == "code":
         (folder / "code.py").write_text(SWITCH.replace("0.7", "0.6"))
+    elif what == "not text":
+        (folder / "code.py").write_bytes(b"\xff\xfe")
     elif what == "params":
         spec = json.loads((folder / "spec.json").read_text())
         (folder / "spec.json").write_text(json.dumps({**spec, "params": {"high": 0.6, "low": 0.2}}))
@@ -450,6 +453,8 @@ def test_a_split_the_vendor_reports_late(world):
         world.evening(day, frame)
     before = world.files()
     assert world.record().days[3]["equity"] == 74_999 and world.record().days[3]["shares"] == {"AAA": 500}
+    world.evening(d[3], frame, splits=[("AAA", d[2], 1, 2)])        # noted at once, with no new session to add
+    assert len(world.record().days) == 4 and "largest fall is of the equity as recorded" in world.page()
     world.evening(d[4], frame, splits=[("AAA", d[2], 1, 2)])
     assert {k: world.files()[k] for k in before} == before
     last = world.record().days[4]
