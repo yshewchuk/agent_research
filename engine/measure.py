@@ -199,6 +199,13 @@ def independent_windows(sessions: np.ndarray, end_sessions: np.ndarray) -> int:
     return count
 
 
+def overlap_kept(window: int, block: int) -> float:
+    """How much of the variance that overlapping outcome windows cause is seen in the sums of
+    blocks, since a block cuts the overlap at its ends: exact for a signal that stays the same
+    while its outcomes overlap. Dividing a block variance by it makes up for the rest."""
+    return 1.0 - (window ** 2 - 1) / (3.0 * window * block)
+
+
 def partial_spearman(x: np.ndarray, y: np.ndarray, controls: list[np.ndarray]) -> float | None:
     """Rank correlation of x and y after removing the controls: both are ranked, regressed on
     the controls' ranks (with a constant) by least squares, and the residuals correlated."""

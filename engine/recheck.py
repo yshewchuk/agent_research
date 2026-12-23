@@ -25,7 +25,7 @@ from .confirmation import confirmation, status_text
 from .heldback import RULE, stretch
 from .ledger import Ledger, LedgerError
 from .measure import spearman
-from .outcomes import parse_outcome
+from .outcomes import group_of, parse_outcome
 from .payoff import high_and_low
 from .runs import RunError, UnseenUnavailable, engine_commit, rebuilt
 from .tools.signals import held_back_block
@@ -62,6 +62,8 @@ def _own_figures(m: Mapping, payoff: bool) -> dict:
 
 def _refuse(card: Mapping) -> None:
     """The cards that need no data to be left alone."""
+    if group_of(card.get("outcome")):
+        raise LeftAlone("it ranks a group of funds, and the rule for those has not changed")
     unseen = card.get("unseen")
     if not isinstance(unseen, Mapping):
         raise LeftAlone("it was registered in a run that held no bars back, so there is no measurement to re-check")

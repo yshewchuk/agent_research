@@ -11,7 +11,8 @@ unavailable.
 Which range depends on when the card was judged. The `judged` block beside the measurements holds
 the range of rule 2 (engine/heldback.py). A card registered before that block existed has none, and
 keeps the range of its ordinary measurement and so its status, until the owner re-checks it
-(engine/recheck.py): the latest re-check, kept beside the card, then decides.
+(engine/recheck.py): the latest re-check, kept beside the card, then decides. A signal that ranks a
+group of funds has no such block either: its own range (engine/groups.py) is the rule for it.
 
 That is a claim about **order**, the default. A signal tested under `"claim": "payoff"` is judged by
 the same rule on the statistic it claimed and no other: the mean outcome where it is high minus the
@@ -35,6 +36,8 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Mapping
+
+from .outcomes import group_of
 
 CONFIRMED, UNCONFIRMED = "confirmed", "unconfirmed"
 RANGE_INCLUDES_ZERO = "range includes zero"
@@ -173,9 +176,10 @@ def chance_summary(cards: Iterable[Mapping]) -> dict:
     confirmed, and how many confirmations chance alone would give if none had anything behind
     it; and how many were registered in a run that held bars back but have no usable
     measurement there (unconfirmed, measurement unavailable), counted apart from the measured."""
-    statuses = [(c, judged_by(card)) for card in cards if (c := confirmation(card)) is not None]
-    measured = [(c, judged) for c, judged in statuses if c["reason"] != UNAVAILABLE]
+    statuses = [(c, judged_by(card) is not None or group_of(card.get("outcome")) is not None)
+                for card in cards if (c := confirmation(card)) is not None]
+    measured = [(c, present) for c, present in statuses if c["reason"] != UNAVAILABLE]
     confirmed = sum(1 for c, _ in measured if c["status"] == CONFIRMED)
-    expected = sum(CHANCE_SHARE if judged is not None else CHANCE_SHARE_BEFORE for _, judged in measured)
+    expected = sum(CHANCE_SHARE if by_present_rule else CHANCE_SHARE_BEFORE for _, by_present_rule in measured)
     return {"measured": len(measured), "confirmed": confirmed, "unavailable": len(statuses) - len(measured),
             "expected_by_chance": expected, "chance_share": expected / len(measured) if measured else CHANCE_SHARE}

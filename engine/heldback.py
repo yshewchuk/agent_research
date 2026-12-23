@@ -26,9 +26,11 @@ to cover that drift: an eighth of the stretch.
 Range. result -+ 1.645 standard errors. The variance of the sum comes from all runs of L units in
 a row (bars, or sessions on five-minute bars), L = max(2 x window, 10): the mean square of their
 sums, taken about zero, times N / L. About zero, few blocks widen the range as Student's t would.
-Overlapping windows are cut at a block's ends, which divides the variance by
-1 - (h^2 - 1) / (3 h L). For returns the finder's mean outcome is itself an estimate, and its
+Overlapping windows are cut at a block's ends, which `overlap_kept` makes up for. For returns the finder's mean outcome is itself an estimate, and its
 variance times the squared mean of the signal's part is added. Nothing is drawn at random.
+
+Signals that rank a group of funds are compared within a day and do not lean. They keep the range
+of their own measurement (engine/groups.py) and have no `judged` block.
 """
 from __future__ import annotations
 
@@ -37,6 +39,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .measure import overlap_kept
 from .outcomes import RETURN_KINDS, OutcomeSpec, outcome_values, time_units
 from .payoff import MIN_BLOCK, high_and_low
 
@@ -80,8 +83,7 @@ def _variance(each: np.ndarray, units: np.ndarray, count: int, block: int, windo
     """The variance of the sum of `each` (one entry per bar) over `count` units."""
     total = np.concatenate(([0.0], np.cumsum(np.bincount(units, weights=each, minlength=count))))
     sums = total[block:] - total[:-block]
-    overlap = 1.0 - (window ** 2 - 1) / (3.0 * window * block)
-    return float((sums * sums).mean()) * count / block / overlap
+    return float((sums * sums).mean()) * count / block / overlap_kept(window, block)
 
 
 def judge(spec: OutcomeSpec, finder: Stretch, held: Stretch, result: float | None) -> dict:

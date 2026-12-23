@@ -431,14 +431,16 @@ def output_problem(output: Path, limits: Limits) -> str | None:
     return None
 
 
-def _load_array(path: Path, bars: int) -> np.ndarray:
-    raw = _read_limited(path, 8 * bars + 4096)
+def _load_array(path: Path, bars: int, columns: int | None = None) -> np.ndarray:
+    """One float per bar, or with `columns` one per bar and column."""
+    shape = (bars,) if columns is None else (bars, columns)
+    raw = _read_limited(path, 8 * bars * (columns or 1) + 4096)
     try:
         arr = np.load(io.BytesIO(raw), allow_pickle=False)
     except Exception:
         raise _BadOutput(f"{path.name} is not a plain numeric array") from None
-    if not isinstance(arr, np.ndarray) or arr.dtype != np.float64 or arr.shape != (bars,):
-        raise _BadOutput(f"{path.name} must hold one 64-bit float per bar")
+    if not isinstance(arr, np.ndarray) or arr.dtype != np.float64 or arr.shape != shape:
+        raise _BadOutput(f"{path.name} must hold one 64-bit float per bar" + (" and fund" if columns else ""))
     return arr
 
 
@@ -475,7 +477,7 @@ def _check_error(e) -> dict:
     return {"type": kind, "message": message, "line": line}
 
 
-def _validate(entry: str, doc, output: Path, bars: int) -> JobResult:
+def _validate(entry: str, doc, output: Path, bars: int, columns: int | None = None) -> JobResult:
     if not isinstance(doc, dict) or not isinstance(doc.get("ok"), bool):
         raise _BadOutput("result.json is malformed")
     if not doc["ok"]:
@@ -489,7 +491,7 @@ def _validate(entry: str, doc, output: Path, bars: int) -> JobResult:
             if not isinstance(k, str) or len(k) > MAX_TEXT or not (v is None or _is_number(v)):
                 raise _BadOutput("the free-form result must map short names to numbers")
             clean[k] = None if v is None else float(v)
-        return JobResult(ok=True, arrays={"signal": _load_array(output / "signal.npy", bars)},
+        return JobResult(ok=True, arrays={"signal": _load_array(output / "signal.npy", bars, columns)},
                          payload={"extras": clean})
     if entry == "chart":
         names = doc.get("names")
@@ -631,8 +633,11 @@ class Runner:
 
     # ----- one job -----
 
-    def run(self, entry: str, code: str, data: JobData, tag: str = "", limits: Limits | None = None) -> JobResult:
-        """Run `entry(data)` from the submitted code on exactly the tables in `data`."""
+    def run(self, entry: str, code: str, data: JobData, tag: str = "", limits: Limits | None = None,
+            group: tuple[str, ...] | None = None) -> JobResult:
+        """Run `entry(data)` from the submitted code on exactly the tables in `data`. `group`, for
+        a signal that ranks funds: those funds; the values then have one column for each, in
+        that order, in place of one value per bar."""
         if entry not in ENTRIES:
             raise RunnerError(f"unknown entry {entry!r}")
         sup = self.support()
@@ -653,10 +658,11 @@ class Runner:
                 "entry": entry, "symbols": data.symbols, "calendar": data.calendar,
                 "store_kind": data.store_kind, "limits": limits.as_dict(), "signals": list(data.signals),
                 "series": data.series_names,
+                **({"group": list(group)} if group else {}),
                 "interval": data.interval, "max_cells": MAX_CELLS, "max_text": MAX_TEXT, "max_series": MAX_SERIES,
             }))
             self._hand_over(job, ident)
-            result = self._execute(entry, job, ident, limits, bars)
+            result = self._execute(entry, job, ident, limits, bars, len(group) if group else None)
             result.seconds = time.monotonic() - started
             return result
         finally:
@@ -669,7 +675,8 @@ class Runner:
         caller sends it bar `stop` and each one after that through `exchange`, and closes it."""
         return _start_strategy(self, code, market, stop, funds, params, dict(signals or {}), tag, limits)
 
-    def _execute(self, entry: str, job: Path, ident, limits: Limits, bars: int) -> JobResult:
+    def _execute(self, entry: str, job: Path, ident, limits: Limits, bars: int,
+                 columns: int | None = None) -> JobResult:
         output = job / "output"
         r, w = os.pipe()
         extra: dict[str, Any] = {}
@@ -745,7 +752,7 @@ class Runner:
                 "type": "Exited", "line": None, "message": f"the process ended early with status {proc.returncode}"})
         try:
             doc = json.loads(_read_limited(output / "result.json", MAX_RESULT_BYTES).decode("utf-8"))
-            result = _validate(entry, doc, output, bars)
+            result = _validate(entry, doc, output, bars, columns)
         except _BadOutput as e:
             result = JobResult(ok=False, error={"type": "BadOutput", "message": str(e)[:MAX_MESSAGE], "line": None})
         except (ValueError, RecursionError):

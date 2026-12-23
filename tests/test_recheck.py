@@ -179,9 +179,11 @@ def test_the_recheck_decides_and_both_statuses_are_shown(inst, capsys):
 @pytest.mark.parametrize("change, said", [
     (lambda c: c["unseen"]["measurements"].update(rank_correlation=0.123), "Rank_correlation was 0.123 and is now"),
     (lambda c: c["measurements"].update(usable_bars=7), "usable_bars on the finder's bars was 7 and is now"),
+    (lambda c: c.update(outcome={"kind": "forward_group_return", "symbols": ["A", "B", "C", "D", "E"], "horizon": 1}),
+     "It ranks a group of funds, and the rule for those has not changed"),
     (lambda c: c.update(run="run-gone"), "The record of the run that registered it is missing"),
     (lambda c: c.update(unseen={"unavailable": "the sandbox could not start"}), "Its held-back measurement is unavailable"),
-], ids=["held-back result", "finder's result", "no run", "unavailable"])
+], ids=["held-back result", "finder's result", "a group", "no run", "unavailable"])
 def test_what_cannot_be_reproduced_is_reported_and_left_alone(inst, capsys, change, said):
     file = inst.ledger_dir / "signals" / "sig-0001"
     kept, rechecks = (file / "card.json").read_text(), (file / "rechecks.jsonl").read_text()

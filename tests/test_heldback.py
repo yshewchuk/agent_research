@@ -132,10 +132,12 @@ def test_the_block_decides_where_a_card_has_one_and_the_latest_recheck_after_tha
 
 
 def test_what_chance_gives_is_counted_by_the_rule_each_card_was_judged_by():
-    cards = [card([0.01, 0.2]), card([-0.1, 0.2], [0.01, 0.2]), card([0.1, 0.2], rechecks=[-0.1, 0.2])]
+    group = {"kind": "forward_group_return", "symbols": ["A", "B", "C", "D", "E"], "horizon": 1}
+    cards = [card([0.01, 0.2]), card([-0.1, 0.2], [0.01, 0.2]), card([0.1, 0.2], rechecks=[-0.1, 0.2]),
+             card([0.1, 0.2], outcome=group)]                         # a group's own range is the present rule for it
     got = chance_summary(cards)
-    assert (got["measured"], got["confirmed"]) == (3, 2)
-    assert got["expected_by_chance"] == pytest.approx(CHANCE_SHARE_BEFORE + 2 * CHANCE_SHARE)
+    assert (got["measured"], got["confirmed"]) == (4, 3)
+    assert got["expected_by_chance"] == pytest.approx(CHANCE_SHARE_BEFORE + 3 * CHANCE_SHARE)
 
 
 # ---------- chance and power, in small ----------

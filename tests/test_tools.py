@@ -134,7 +134,8 @@ def test_list_universe_says_what_the_store_is_and_what_is_allowed(cal, run):
     assert [f["field"] for f in r["fields"]] == ["open", "high", "low", "close", "vwap", "volume", "raw_open",
                                                  "raw_high", "raw_low", "raw_close", "raw_volume", "dividend"]
     assert [k["kind"] for k in r["outcome_menu"]["kinds"]] == ["forward_return", "forward_relative_return",
-                                                               "forward_volatility", "forward_downside_volatility", "forward_volume"]
+                                                               "forward_volatility", "forward_downside_volatility", "forward_volume",
+                                                               "forward_group_return"]
     assert r["outcome_menu"]["horizon"] == {"min": 1, "max": 20, "unit": "bars"}
     assert r["limits"]["explore"] == {"max_cells": 400, "max_text_length": 40}
     assert r["limits"]["chart"] == {"max_series": 6} and r["limits"]["test_signal"]["max_free_form_values"] == 20
