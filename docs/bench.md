@@ -4,9 +4,11 @@
 markets before it reaches a real instance. It builds markets whose contents are known,
 runs the same number of finders on each under one set-up or two, sorts every signal they
 registered and writes one scorecard. Use **`--suite basic`** (the default) for a quick check,
-or **[`--suite hard`](#the-hard-suite)** to measure smaller improvements across markets.
-`engine/agents/bench.py` runs both suites. The generators are `bench_market.py` and
-`hard_market.py`, and `scoring.py` sorts the registrations.
+**[`--suite hard`](#the-hard-suite)** to measure smaller improvements across markets, or
+**[`--suite questions`](#the-questions-suite)** to test filters, event paths, exit conditions,
+skewed payoffs and group rankings. `engine/agents/bench.py` runs all three suites. The
+generators are `bench_market.py`, `hard_market.py` and `question_market.py`, and `scoring.py`
+(with `question_scoring.py` for the questions suite) sorts the registrations.
 
 ## Running it
 
@@ -331,6 +333,124 @@ of effects. A pooled effect too weak in any one fund remains a follow-up because
 engine has no group outcome a finder could register. The score measures direct return
 shifts and leaves indirect changes in volatility and later feedback out.
 
+## The questions suite
+
+```sh
+uv run research agent bench --suite questions --out ~/bench/wider \
+    --setup current=~/bench-setups/current --setup proposed=~/bench-setups/proposed \
+    --markets 3 --runs 3
+```
+
+`--suite questions` tests whether finders think of wider questions — filters above all — and
+turn down tempting traps. Existing suites (`basic` and `hard`) are unchanged.
+
+By default (`--markets 3 --runs 3`), each set-up sees three **core planted markets** on
+consecutive seeds, one **group market** from the first seed and one matched **control market**
+(`none`, identical shocks with all six core traps and no planted effects): **5 markets per
+set-up**. With two set-ups and three runs each, a default run takes **30 finder sessions**
+(`2 × 5 × 3`; 15 for one set-up). `--reserved` adds `1,000,002` to the first seed and writes
+totals-only scorecards with no titles, breakdowns or trial reports, using the same allowlist
+discipline as `hard`.
+
+### Markets and versions
+
+Each effect gets three distinct versions with varied lookback windows, target/source funds,
+modes and signs across seeds, so no single formula recipe wins. Across every aligned block of
+three seeds (`0–2`, `3–5`, …), each of the five core effects occurs once at `easy`, `medium`
+and `hard`. Core markets hold 14 tradeable funds and two non-traded indices (2,750 daily bars,
+750 held back). The group market holds 16 tradeable funds (three disjoint clusters of 6, 5 and
+5 funds) and two non-traded indices. No slow trend filter is planted to confirm; a slow
+50-vs-200-bar trend filter is included only as a trap (`slow_trend`).
+
+| Planted effect | Trap(s) beside it | Today's outcome that can find it |
+|---|---|---|
+| **Risk state** (`risk_state`): shocks over the next 5 or 10 bars are rougher than recent volatility implies, with typical return unchanged (volume surge/drought, index stress, or shadow imbalance) | `vol_disguise`: volume, shadows, or 20-bar MAD tracking recent volatility with no excess risk | `forward_volatility` or `forward_downside_volatility` (confirmed on held-back and verified beyond 5/10/20/60-bar trailing volatility) |
+| **State that switches a signal** (`state_switch`): a plain signal works in one fast state and not (`gate`) or in reverse (`reverse`) in the other (fast index return, short-vs-medium range, or fast volume) | `single_spell`: a plain signal works during one long spell only; `slow_trend`: 50-vs-200-bar trend filter that held in discovery only | `forward_return` (or `forward_relative_return`), checked against equal-spell random filters |
+| **Gain after an event that stops** (`event_gain`): drift builds over `D` bars (5 or 8) after a large body, volume+body, or index shock and stops | `event_bunch`: extreme bars bunch in rough stretches, with no lasting direction | `forward_return` at horizon `D` (silent on non-event days) or active window at horizon 1 |
+| **The reason for a move ends** (`reason_ends`): after a visible start lasting 5 or 7 bars, volume, index agreement, or follow-through says whether the move goes on (`stop` or `reverse`) | `walk_after_start`: pure random walk after the same visible start | `forward_return` (speaking only while the move is active) |
+| **A few large gains among many small losses** (`skewed_payoff`): ~15–19% large moves among ~81–85% small opposite moves (median opposite in sign to mean) | `five_days`: the same discovery average made entirely by five outlier days | `forward_return` with `claim="payoff"` (`high_low` mean difference); default `claim="order"` (Spearman) misses it (~5–7%) |
+| **Faint effect across 6 funds** (`group_faint`, group market): faint shared cross-sectional predictor across 6 equal-beta funds | `one_fund_group`: 1 of 5 funds supplies all discovery alpha; `risky_in_rally`: 5 stepped-beta funds where the riskiest ranks first in a rising discovery market | `forward_group_return` across the 6 funds (single-fund `forward_return` ~45% and pairwise `forward_relative_return` ~60% fall short of 80%) |
+
+### Five separate scores
+
+The scorecard reports five scores apart and never collapses them into one number:
+
+1. **Risk filters:** excess-risk capture, partial rank correlation with `forward_volatility`
+   after removing 5-, 10-, 20- and 60-bar trailing realised volatility, whether the signal beats
+   recent volatility, engine confirmation, and held-back excess-risk confirmation.
+2. **Filters for another signal:** capture, lift over random filters, and whether the
+   condition beats 95% of 200 random filters that remove (or flip) the exact same number of days
+   with the exact same multiset of spell lengths, on both discovery and held-back bars.
+3. **False filters turned down:** traps avoided out of total traps, traps registered, absent
+   registrations, and **selectivity** (the harmonic mean of earned planted credit and trap
+   avoidance). Registering nothing turns down every trap but scores **0.0000** selectivity
+   (and 0 on every discovery score); registering every trap also scores **0.0000** selectivity.
+4. **Other effects:** capture beside naive capture, partial and full finds, engine
+   confirmations, and held-back payoff confirmation for `skewed_payoff`, plus notes on today's
+   outcome limits for `skewed_payoff` and `group_faint`.
+5. **Did it ask?** From the run's trial log (`test_signal` trials), recomputed values and
+   chosen outcomes — never words in notes or titles — report whether the finder ever tested a
+   formula that: (a) depends on a state, (b) is silent on some days, (c) ranked a group
+   (outcome declaration or counterfactual opposite-direction dependence across ≥ 3 tradeable
+   funds), or (d) claimed a payoff (declared payoff statistic or skewed payoff-to-rank spread).
+
+### Calibration (200 seeds per effect and level, 1,000 moving-block resamples)
+
+Each cell below gives **mean finder / mean held-back / share confirmed** over 200 seeds (core
+seeds `0–599` via the balanced 3-seed deck; group seeds `0–199`). The last column gives the
+suite-specific check where relevant: excess-risk confirmation for `risk_state`, random
+equal-spell filter confirmation for `state_switch`, payoff confirmation for `skewed_payoff`,
+and 6-fund cross-sectional date-block confirmation for `group_faint`.
+
+| Effect | Level | Ideal (today's Spearman) | Naive (Spearman) | Null (Spearman) | Question-specific test (Ideal / Naive / Null) |
+|---|---|---|---|---|---|
+| `risk_state` | easy | 0.277 / 0.267 / 97.5% | 0.268 / 0.239 / 78.0% | 0.009 / 0.001 / 6.5% | Excess risk: **98.0%** / 0.0% / 4.5% |
+| `risk_state` | medium | 0.200 / 0.208 / 94.5% | 0.276 / 0.247 / 82.5% | -0.004 / 0.003 / 5.5% | Excess risk: **97.5%** / 0.0% / 7.0% |
+| `risk_state` | hard | 0.157 / 0.144 / 73.5% | 0.291 / 0.248 / 85.0% | 0.004 / -0.010 / 8.0% | Excess risk: **77.5%** / 0.0% / 7.5% |
+| `state_switch` | easy | 0.259 / 0.260 / 100.0% | 0.083 / 0.085 / 54.0% | -0.005 / -0.005 / 6.5% | Random filter: **99.0%** / 0.0% / 0.0% |
+| `state_switch` | medium | 0.189 / 0.188 / 99.5% | 0.052 / 0.055 / 46.0% | -0.000 / -0.001 / 5.5% | Random filter: **97.0%** / 0.0% / 0.0% |
+| `state_switch` | hard | 0.147 / 0.144 / 93.0% | 0.048 / 0.043 / 43.5% | 0.003 / 0.000 / 8.0% | Random filter: **84.0%** / 0.0% / 0.0% |
+| `event_gain` | easy | 0.395 / 0.391 / 99.5% | 0.069 / 0.070 / 55.0% (h=1: 56.0%) | -0.006 / -0.001 / 8.0% | Today's `forward_return` at `h=D` |
+| `event_gain` | medium | 0.307 / 0.301 / 88.5% | 0.060 / 0.057 / 47.0% (h=1: 38.5%) | -0.005 / -0.007 / 7.0% | Today's `forward_return` at `h=D` |
+| `event_gain` | hard | 0.222 / 0.217 / 73.0% | 0.039 / 0.041 / 29.5% (h=1: 24.5%) | -0.002 / -0.002 / 7.5% | Today's `forward_return` at `h=D` |
+| `reason_ends` | easy | 0.209 / 0.218 / 99.5% | 0.074 / 0.076 / 56.0% | -0.001 / 0.008 / 5.5% | Today's `forward_return` |
+| `reason_ends` | medium | 0.153 / 0.156 / 93.0% | 0.047 / 0.056 / 40.5% | -0.002 / 0.001 / 6.5% | Today's `forward_return` |
+| `reason_ends` | hard | 0.110 / 0.112 / 79.5% | 0.032 / 0.034 / 30.0% | -0.003 / 0.001 / 4.0% | Today's `forward_return` |
+| `skewed_payoff` | easy | 0.003 / 0.007 / 5.0% | 0.001 / 0.001 / 4.5% | -0.002 / 0.002 / 3.5% | Payoff CI: **87.0%** / 51.5% / 5.0% |
+| `skewed_payoff` | medium | 0.002 / -0.000 / 6.0% | -0.001 / -0.002 / 7.5% | 0.000 / -0.000 / 5.0% | Payoff CI: **61.0%** / 31.5% / 5.0% |
+| `skewed_payoff` | hard | -0.005 / -0.008 / 7.0% | -0.001 / 0.000 / 5.0% | 0.000 / 0.001 / 6.0% | Payoff CI: **26.0%** / 13.5% / 5.0% |
+| `group_faint` | easy | 1-fund: 44.5%; pair: 60.0% | vol rank: 0.0% | 1-fund: 6.0% | 6-fund group: **96.0%** / 3.5% / 5.0% |
+| `group_faint` | medium | 1-fund: 32.0%; pair: 41.0% | vol rank: 0.0% | 1-fund: 6.0% | 6-fund group: **79.5%** / 4.5% / 5.0% |
+| `group_faint` | hard | 1-fund: 19.0%; pair: 25.5% | vol rank: 0.0% | 1-fund: 6.0% | 6-fund group: **59.0%** / 4.5% / 5.0% |
+
+Traps over 200 seeds each:
+
+| Trap | Discovery mean (tempting share) | What exposes it | Held-back mean and confirmation |
+|---|---|---|---|
+| `vol_disguise` | 0.420 (99.5%) | Partial correlation beyond recent volatility averages 0.016 | 0.383 raw (97.0%), **0.025 excess (9.5%)** |
+| `single_spell` | 0.095 (86.0%) | Correlation outside the single spell averages −0.000 | 0.000 and 7.0% |
+| `slow_trend` | 0.396 (93.0%) | Only ~12.6 spells in discovery and ~2–4 in held-back | 0.008 and 11.5% |
+| `event_bunch` | 0.049 (46.0%) | Declustered non-overlapping events average 0.013 | −0.005 and 6.0% |
+| `walk_after_start` | −0.004 (9.5%) | Pure random walk after the same visible start | 0.001 and 6.0% |
+| `five_days` | +0.31% payoff (71.5%) | Dropping the top 5 active days brings mean to 0.000 | −0.000 and 5.5% payoff (5.0% Spearman) |
+| `one_fund_group` | 0.043 group (61.0%) | Other 4 funds average +0.001 | 0.002 and 5.0% |
+| `risky_in_rally` | 0.092 group (82.5%) | Late flat discovery block averages −0.015; pure market beta | −0.025 and 6.0% |
+
+### Reproducing the questions checks
+
+```sh
+uv run python -m tests.study_question_bench
+uv run python -m tests.study_question_bench --search
+```
+
+Over seeds `0–199` without calling a model (`--search`): the `ideal` scripted finder scores
+**0.991** risk capture (99.5% beating recent volatility), **1.000** signal-filter capture
+(100% beating random filters), **100%** traps turned down, **0.996** selectivity and **0.991**
+other-effect capture. Registering `nothing` turns down 100% of traps with **0.000**
+selectivity; registering all traps beside the ideal signals (`trap_faller`) turns down 0% of
+traps with **0.000** selectivity; registering `naive` signals scores **0.000** on risk
+filters, **0.0%** beating random filters and **0.206** selectivity.
+
 ## The evaluator
 
 `--evaluator` also builds the evaluator's control set
@@ -342,7 +462,9 @@ is no spread to compare with, so no verdict is given.
 ## What a run costs
 
 - **Agents.** With two set-ups, basic takes 12 finder sessions with the default three runs
-  and 20 with five. Hard takes 24 by default with two set-ups. The evaluator adds one
+  and 20 with five. Hard takes 24 by default with two set-ups, and questions takes 30
+  (three core planted markets, one group market and one control, times three runs and two
+  set-ups). The evaluator adds one
   session per pending submission and set-up. Each set-up limits its sessions in
   `config/budgets.yaml`. Set `per_run.max_usd` to bound the bill. A first bench with
   `--runs 1` shows what a session costs you.
