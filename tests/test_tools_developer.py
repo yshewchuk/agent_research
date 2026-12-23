@@ -16,6 +16,7 @@ from engine.agents import agent_tool_names
 from engine.agents.launcher import check_init
 from engine.agents.toolserver import TOOL_SPECS, ToolSession
 from engine.config import ConfigError, Instance
+from engine.gates import claim_of
 from engine.instance import init_instance
 from engine.ledger import Ledger
 from engine.runs import end_run, open_run, start_run
@@ -27,7 +28,7 @@ from engine.storage import open_storage
 from engine.tools import ROLE_TOOLS, ToolError
 from engine.tools.common import json_safe
 from engine.tools.signals import values_of
-from engine.tools.strategies import account, cash_returns
+from engine.tools.strategies import account, cash_returns, code_checksum
 from tests.agentkit import make_instance
 from tests.stores import set_config
 
@@ -170,7 +171,7 @@ def test_an_instance_made_before_these_settings_is_told_what_to_add(tmp_path):
 def test_each_role_is_offered_its_own_tools_and_refused_the_others(inst):
     rid = new_run(inst)
     assert ROLE_TOOLS["developer"] == ("list_universe", "search_ledger", "explore", "chart", "check_constraints",
-                                       "run_research_backtest", "submit_strategy", "decline")
+                                       "run_research_backtest", "submit_strategy", "decline", "request_tool")
     session = ToolSession(inst, rid)
     assert session.tool_names == ROLE_TOOLS["developer"] and set(session.tool_names) <= set(TOOL_SPECS)
     with pytest.raises(ToolError, match="test_signal is not a tool of the developer"):
@@ -192,7 +193,7 @@ def test_the_launcher_gate_refuses_a_developer_session_with_any_other_tool(tmp_p
         problems = check_init(dict(good, tools=good["tools"] + [extra]), "developer", tmp_path)
         assert len(problems) == 1 and f"unexpected tool(s): {extra}" in problems[0]
     problems = check_init(dict(good, tools=good["tools"][:-1]), "developer", tmp_path)
-    assert len(problems) == 1 and "missing tool(s): mcp__research__decline" in problems[0]
+    assert len(problems) == 1 and "missing tool(s): mcp__research__request_tool" in problems[0]
 
 
 # ---------- explore and chart read registered signals ----------
@@ -354,6 +355,43 @@ def test_submit_needs_a_backtest_of_this_exact_code_and_no_undeclared_numbers(in
     assert spec["trials"]["run"]["trials"] == ledger.run_totals(rid)["trials"]
     assert (ledger.path / "strategies" / sid / "code.py").read_text() == TREND
     assert ledger.read_code(spec["code_sha256"]) == TREND and len(spec["checksum"]) == 64
+    end_run(inst, rid)
+
+
+def test_the_claim_is_stated_before_submission_and_a_strategy_makes_only_one(inst):
+    code, ledger = TREND.replace("0.8", "0.6"), Ledger(inst.ledger_dir)
+    form = {"title": "Trend, for its falls", "description": "steps aside below the mean", "rationale": "falls cluster"}
+    rid = new_run(inst)
+    unknown = tools.run_research_backtest(inst, rid, {"code": code, "claim": "both"})
+    assert unknown["status"] == "rejected" and "return, lower_risk" in json.dumps(unknown["rejection"])
+    calmer = tools.run_research_backtest(inst, rid, {"code": code, "claim": "lower_risk"})
+    assert calmer["result"]["outlook"]["claim"] == "lower_risk"
+    # the backtest behind a submission is one that made the same claim
+    other = tools.submit_strategy(inst, rid, dict(form, code=code))
+    assert other["rejection"]["problems"] == [{"missing": "backtest"}]
+    done = tools.submit_strategy(inst, rid, dict(form, code=code, claim="lower_risk"))
+    assert done["status"] == "ok" and done["result"]["claim"] == "lower_risk", done
+    sid = done["result"]["strategy_id"]
+    spec = ledger.read_strategy(sid)
+    assert spec["claim"] == "lower_risk"
+    # the checksum, which the holdout is spent on, is the same whatever is claimed
+    assert spec["checksum"] == code_checksum(code, spec["params"], spec["signals"])
+
+    before = ledger.strategies()
+    for again in (code, code + "# as before\n"):             # the same trades, however the code is written
+        assert tools.run_research_backtest(inst, rid, {"code": again})["result"]["outlook"]["claim"] == "return"
+        refused = tools.submit_strategy(inst, rid, dict(form, code=again))
+        assert refused["rejection"]["check"] == "claim" and sid in refused["rejection"]["message"]
+    assert ledger.strategies() == before
+    same = tools.submit_strategy(inst, rid, dict(form, code=code, claim="lower_risk"))
+    assert same["result"]["strategy_id"] == sid and "already_submitted" in same["result"]
+    # a submission that states no claim makes the return claim, and says so
+    plain = TREND.replace("0.8", "0.55")
+    assert tools.run_research_backtest(inst, rid, {"code": plain})["status"] == "ok"
+    stated = tools.submit_strategy(inst, rid, dict(form, code=plain))
+    assert stated["result"]["claim"] == claim_of(ledger.read_strategy(stated["result"]["strategy_id"])) == "return"
+    item = tools.search_ledger(inst, rid, {"id": sid})["result"]["item"]
+    assert item["claim"] == "lower_risk"
     end_run(inst, rid)
 
 

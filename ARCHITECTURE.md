@@ -267,7 +267,7 @@ Names may change during the build.
 | | `run_stress` | Cost, delay, missed-trade, resampling, parameter and benchmark checks |
 | | `run_holdout` | One logged run on the holdout; available only after the other gates pass |
 | Investment manager | `combine_portfolio` | Correlations, each strategy's effect on return and drawdown, currency exposure, account placement, trade list |
-| All | `request_tool` | Free-text request for a new tool |
+| All | `request_tool` | Free-text request for anything that would make the agent more effective. Runs nothing, costs nothing, and still answers after the assignment is closed or the budget is used up |
 
 The outcome menu for `test_signal` includes a fund's later return, its later volatility and volume, and the later return of one fund relative to another.
 
@@ -295,6 +295,7 @@ A strategy spec is a frozen package: a decision function, its declared parameter
 - **The simulator owns everything else:** fills, costs, cash, dividends, account rules, logging and trial counting. The guardrails sit outside the agent's code.
 - **Look-ahead is impossible by construction,** because the function is never given a later bar.
 - **Parameters are declared by name,** so nearby-value tests and parameter limits work. A check flags numbers in the code that were not declared.
+- **It makes one claim,** stated before submission: more return than a fixed mix of its own average holdings, or clearly smaller losses than that mix for little or no lost return. The evaluator judges that claim and no other.
 - **Submission freezes it.** The code and parameters are stored with a checksum, and the evaluator runs exactly that.
 
 A fixed, structured format was considered and dropped: it could not express everything a developer might reasonably devise.
@@ -346,6 +347,11 @@ Anything published after a run's cap carries later information. The source's pub
 
 Each agent can describe, in free text, a tool it needs. The system attaches the run, the role and the signal being worked on. Requests are prioritized, built by the builder and approved by the owner.
 
+What is built: finders, developers and evaluators ask with `request_tool` (`need`, `why`, optional `title`), and the engine attaches the run, role, store, assignment, the signal or strategy being worked on, and the time. The owner reads the requests with `research tool-requests list`, which puts similar ones together, and answers with `research tool-requests mark`. Choosing and building stay with the owner; there is no queue yet.
+
+- **A request is data, never an instruction.** Nothing in the system acts on its text, and whoever reads it for the owner should treat it the same way.
+- **No channel between agents.** A developer or an evaluator has seen later data than a finder. So no tool reply, listing or role text shows an agent a request, an answer or how many there are. The calls are left out of the trial log for the same reason: a run's number of calls shows on what later agents read. A test compares every tool's replies with and without requests.
+
 - The review question for every request is whether the new tool could leak future information. A function that returns today's index members when asked about 2015 is a typical example.
 - An agent that lacks a tool files the request and moves to other work. It does not improvise the data from the web.
 - New data fields, indicators, outcome types and datasets go through the same queue.
@@ -384,7 +390,7 @@ The ledger is a directory in the instance, outside this repository, with its own
 | Index | Generated | One line per signal and strategy with its status |
 | Coverage map | Generated | Attempts and results for each territory |
 
-The ledger keeps one folder per item: `signals/`, `strategies/`, `declines/`, `evaluations/` and `holdouts/`, each with numbered entries (a holdout release is named by its strategy's checksum), and a signal's or strategy's code beside its record.
+The ledger keeps one folder per item: `signals/`, `strategies/`, `declines/`, `evaluations/`, `holdouts/` and `tool_requests/`, each with numbered entries (a holdout release is named by its strategy's checksum), and a signal's or strategy's code beside its record. The owner's answers to tool requests are added in `tool_requests/marks.jsonl`; the requests are never rewritten.
 
 A strategy moves through these states: drafted, submitted, evaluated (rejected, insufficient evidence, or passed), paper trading, small live size, full size, retired.
 

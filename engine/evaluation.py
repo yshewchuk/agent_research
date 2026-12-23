@@ -59,8 +59,10 @@ import yaml
 from . import confirmation
 from .cache import Cache
 from .config import ConfigError, Instance
-from .gates import (FUNDS_CHECK, GATES, NO_TESTS_LEFT, HoldoutRejected, Subject, evaluate, render, resolve_settings)
+from .gates import (CLAIMS, FUNDS_CHECK, GATES, NO_TESTS_LEFT, HoldoutRejected, Subject, claim_of, evaluate, render,
+                    resolve_settings)
 from .gates.calibration import run_calibration
+from .gates.claims import DESCRIBED, figure_lines
 from .groups import by_fund, table
 from .ingest.market_days import MANIFEST_KEY as MARKET_DAYS_KEY
 from .ledger import Ledger, LedgerError
@@ -278,6 +280,8 @@ def checked_spec(ledger: Ledger, strategy_id: str) -> tuple[dict, str]:
         if frozen != current:
             problems.append(f"{name} differs from the version committed when the strategy was frozen"
                             if frozen is not None else f"{name} was never committed to the ledger")
+    if claim_of(spec) not in CLAIMS:
+        problems.append(f"the claim {spec['claim']!r} is not one this engine knows")
     if problems:
         raise EvaluationError(f"{strategy_id} fails its integrity check and was not evaluated: " + "; ".join(problems))
     return spec, code
@@ -513,7 +517,8 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
             "seen_through": spec["seen_through"], "signals": spec["signals"], "started": started, "finished": _now(),
             "verdict": "rejected", "failure_category": confirmation.UNCONFIRMED_SIGNAL,
             "failure": {"gate": "signal_confirmation", "checks": ["confirmed"]}, "unconfirmed": unconfirmed,
-            "holdout_requested": False, "holdout_released": False, "release": None, "report": {"gates": []},
+            "claim": claim_of(spec), "holdout_requested": False, "holdout_released": False,
+            "release": None, "report": {"gates": []},
             "measured_with": frozen,
         }
         if review is not None:
@@ -527,7 +532,8 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
                 "strategy_id": strategy_id, "checksum": checksum, "title": spec["title"], "store": spec["store"],
                 "seen_through": spec["seen_through"], "signals": spec["signals"], "review": review,
                 "run": review["run"], "started": started, "finished": _now(), "verdict": "rejected",
-                "failure_category": "code_review", "holdout_requested": False, "holdout_released": False,
+                "failure_category": "code_review", "claim": claim_of(spec),
+                "holdout_requested": False, "holdout_released": False,
                 "release": None, "report": {"gates": []},
             }, None)
         if review["finding"] != "clean":
@@ -577,7 +583,8 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
             "failure": {"gate": "measured_period",
                         "checks": ["signals_have_values" if missing else "funds_have_prices"]},
             "without_value": missing or funds, "measured_from": None,
-            "holdout_requested": False, "holdout_released": False, "release": None, "report": {"gates": []},
+            "claim": claim_of(spec), "holdout_requested": False, "holdout_released": False,
+            "release": None, "report": {"gates": []},
             "measured_with": frozen,
         }
         if review is not None:
@@ -600,7 +607,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     reported = {"total_return": total_return, "orders": full_period.get("orders"), "final_equity": final_equity}
     subject = Subject(make_source=sources, declared=dict(spec["params"]), code=code, reported=reported,
                       trials=trials["total"], prior_holdout_runs=prior, allowed_funds=allowed,
-                      signals_from=signals_from(dev_signals, stand_ins))
+                      signals_from=signals_from(dev_signals, stand_ins), claim=claim_of(spec))
 
     state: dict = {"released": None, "holdout": None, "label": None}
 
@@ -611,7 +618,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
         state["released"] = ledger.record_holdout_release({
             "checksum": checksum, "strategy_id": strategy_id, "signals": list(spec["signals"]),
             "store": store, "seen_through": seen_through, "holdout_last_day": last_day,
-            "holdout_bars": holdout_bars, "prior_holdout_runs": prior})
+            "holdout_bars": holdout_bars, "prior_holdout_runs": prior, "claim": claim_of(spec)})
         # From here on the holdout counts as used, whatever happens.
         full = _load(inst, storage, store, last_day, symbols=list(dev.market.symbols))
         state["holdout"] = {"store_index_sha256": full.index_sha256, "bars_loaded": len(full.market)}
@@ -633,7 +640,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     record = {
         "strategy_id": strategy_id, "checksum": checksum, "title": spec.get("title"), "store": store,
         "store_kind": spec.get("store_kind"), "seen_through": seen_through, "signals": spec["signals"],
-        "stand_ins": stand_ins, "params": spec["params"], "holdout_requested": release,
+        "stand_ins": stand_ins, "params": spec["params"], "claim": claim_of(spec), "holdout_requested": release,
         "holdout": {"last_day": last_day, "bars": holdout_bars},
         "subject": {"trials": trials, "prior_holdout_runs": prior, "reported": reported},
         "funds": {"rule": allowed is not None, "allowed": None if allowed is None else sorted(allowed)},
@@ -664,7 +671,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     report = evaluation.as_dict()
     first = evaluation.measured_from
     record.update(verdict=evaluation.verdict, failure_category=_failure_category(evaluation.failure),
-                  failure=evaluation.failure, report=report, thresholds=evaluation.settings,
+                  failure=evaluation.failure, report=report, figures=evaluation.figures, thresholds=evaluation.settings,
                   holdout_released=evaluation.holdout_released, release=state["released"],
                   measured_from={**described(development.market, first, dev_signals, stand_ins, funds),
                                  "development_bars": n_dev, "reported": _reported_start(spec)},
@@ -713,6 +720,7 @@ def report_text(record: dict, evaluation=None) -> str:
         *review_lines,
         f"Store: {record['store']}, seen through {record['seen_through']}; signals: "
         f"{', '.join(record['signals']) or 'none'}; parameters: {json.dumps(record['params'], sort_keys=True)}",
+        f"Claim: {DESCRIBED[claim_of(record)]}",
         *_measured_lines(record),
         f"Holdout: {record['holdout']['bars']} bars to {record['holdout']['last_day']}"
         f"{'' if record['holdout_requested'] else ' (not requested: --no-holdout)'}",
@@ -730,8 +738,16 @@ def report_text(record: dict, evaluation=None) -> str:
         lines += [f"Verdict: error after the holdout was released: {record.get('error')}",
                   "The holdout counts as used."]
     else:
+        lines += _figures_lines(record)
         lines.append(render(evaluation if evaluation is not None else record["report"]))
     return "\n".join(lines) + "\n"
+
+
+def _figures_lines(record: dict) -> list[str]:
+    """Both claims' figures side by side, for each period the evaluation reached."""
+    names = {"development": "On development bars", "holdout": "In the holdout"}
+    return [line for period, found in (record.get("figures") or {}).items()
+            for line in (f"{names[period]}, beside the fixed mix:", *figure_lines(found), "")]
 
 
 def _measured_lines(record: dict) -> list[str]:

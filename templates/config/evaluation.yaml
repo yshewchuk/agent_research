@@ -50,3 +50,15 @@ holdout:
   # runs, the holdout is not run for another member, and the verdict is insufficient evidence
   # (no tests left). 3 when absent.
   max_tests_per_family: 3
+
+# A strategy submitted with the claim `lower_risk` (clearly smaller losses for little or no lost
+# return) is judged by these against its fixed mix, on development bars and again in the
+# strategy test. A strategy with the claim `return`, the default, does not use them.
+lower_risk:
+  min_reduction: 0.10              # downside swings at least this much smaller than the fixed mix's
+  min_t: 2.0                       # development t-statistic of the smaller swings; the test's bar uses alpha_holdout
+  return_weight: 2                 # return counts this many times as much as risk: with swings at S of the mix's, a share
+                                   # 1 - S^(1/2) of its yearly return may be given up (11% of it at S = 0.8), also at twice the costs
+  max_behind_holding_less: 0.0     # and at most this far below holding less of the mix at the same volatility
+  min_block_bars: 63               # resampling block: calm and wild stretches last for months
+  reduction_share: 0.65            # share of the development reduction assumed to carry into the holdout

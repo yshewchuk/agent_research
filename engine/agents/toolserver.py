@@ -9,7 +9,7 @@ another run, role, store or instance: the inputs have no such field, and the eng
 fields it does not know.
 
 Every call goes to `engine.tools.call_tool`, which runs the tool and writes the call to the
-run's trial log. The reply is that call's one JSON document as text, with two changes:
+run's trial log (a `request_tool` call to the ledger's tool requests instead). The reply is that call's one JSON document as text, with two changes:
 
 - anything that would tell the agent where it is has been removed: the chart's file path (the
   picture is attached as an image instead), the engine's own failure messages, and any
@@ -21,7 +21,7 @@ The budget is enforced here and not left to the agent. `per_run.max_tool_calls` 
 comes from the ledger, so restarting the server does not reset anything. Once either is used
 up, the tools that spend trials (explore, chart, test_signal, check_constraints,
 run_research_backtest) are rejected with check `budget`; the tools that close a run or only
-read still answer. A rejected call is written to
+read still answer, and so does request_tool, which uses up neither. A rejected call is written to
 the trial log like any other.
 
 Standard output carries the protocol and nothing else. Everything the server has to say for
@@ -49,6 +49,7 @@ from mcp.server.stdio import stdio_server
 
 from .. import __version__
 from ..config import Instance
+from ..gates.claims import CLAIMS as STRATEGY_CLAIMS
 from ..intraday import TRACK
 from ..ledger import Ledger
 from ..outcomes import (CLAIMS, GROUP_KIND, INTRADAY_MAX_HORIZON, MAX_GROUP, MIN_GROUP, OUTCOME_KINDS,
@@ -56,6 +57,7 @@ from ..outcomes import (CLAIMS, GROUP_KIND, INTRADAY_MAX_HORIZON, MAX_GROUP, MIN
 from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
 from ..tools import MAX_FREE_FORM, call_tool
 from ..tools.common import json_safe, submitted_code
+from ..tools.records import MAX_REQUEST_LENGTH, MAX_REQUESTS
 from ..tools.redaction import Scrubber
 from ..tools.review import CATEGORIES
 from ..tools.strategies import MAX_IDEA_LENGTH, MAX_IDEAS
@@ -362,6 +364,9 @@ _IDEAS = (f"`ideas` is optional: a list of at most {MAX_IDEAS} short texts, each
           "signal finder should test, such as a signal that may predict a fund its card does not name. They are "
           "kept for the people who set the next assignments, and no tool shows them again.")
 
+_CLAIM = {"type": "string", "enum": list(STRATEGY_CLAIMS),
+          "description": "What the strategy is for: `return` (the default) or `lower_risk`."}
+
 TOOL_SPECS.update({
     "check_constraints": {
         "description": (
@@ -392,13 +397,21 @@ TOOL_SPECS.update({
             f"{_MEASURED} The benchmarks start on that day too, and the walk-forward windows are counted from "
             "it; when too few bars are left for the first training window the backtest is refused with check "
             "`walk_forward`.\n\n"
+            "`claim` says what the strategy is for: `return`, more return than the fixed mix (the default), or "
+            "`lower_risk`, clearly smaller losses than that mix for little or no lost return. Choose it from the "
+            "idea before you see results; both are worth having.\n\n"
             "The reply ends with `outlook`: how the evaluator will measure the full-period result with the declared "
             "values, worked out by its own code from this run's data alone (it reads nothing later and counts no "
-            "trial). `edge`: the daily return over the fixed mix at the strategy's own average weights, per year, "
+            "trial). `figures`: what the strategy earns and what it loses beside the fixed mix, whatever "
+            "the claim. `edge`: the daily return over the fixed mix at the strategy's own average weights, per year, "
             "its yearly volatility, its t-statistic, the block length and the holding period. `screen`: the fixed "
-            "level the t-statistic must reach, and whether it does; no trial count enters it. `evidence`: the "
+            "level the t-statistic must reach, and whether it does; no trial count enters it; for `lower_risk`, "
+            "each rule of that claim: swings on falling days smaller by a set share and clearly so, no more yearly "
+            "return given up than that is worth, "
+            "the worst fall, and doing better than holding less of the mix. `evidence`: the "
             "length in bars of the holdout (the unseen data the evaluator will use), the bar there, the share of "
-            "resampled holdouts in which part of the edge (`edge_share`, half by default) reaches it, the share "
+            "resampled holdouts in which part of the edge (`edge_share`, half by default) reaches it, or in "
+            "which part of the smaller losses (`reduction_share`) passes every rule of that claim, the share "
             "required, the position changes expected there against the minimum, and roughly the length that would "
             "be enough. `family_tests`: the holdout tests already used by strategies that share a signal with this "
             "one, the most a family gets, how many are left, and the holdout bar for the next test. "
@@ -414,6 +427,7 @@ TOOL_SPECS.update({
             "code": {"type": "string", "description": _STRATEGY_CODE},
             "grid": {"type": "object", "description": "Optional: declared parameter name -> list of values to try.",
                      "additionalProperties": {"type": "array", "items": {"type": "number"}, "minItems": 1}},
+            "claim": _CLAIM,
         }, ("code",)),
     },
     "submit_strategy": {
@@ -422,7 +436,9 @@ TOOL_SPECS.update({
             "declared parameters, the signals it reads, the development results and the trials behind it.\n\n"
             "Send `code`, exactly as it was run by a successful run_research_backtest of this run, `title` (one "
             "line), `description` (what it does) and `rationale` (why it should work, and why the walk-forward "
-            "and nearby results support it). It is refused, naming what is missing, if the code fails the "
+            "and nearby results support it), and `claim` if it is `lower_risk`, the same as in that backtest. The "
+            "claim is frozen too: a strategy makes one claim and gets one test. "
+            "It is refused, naming what is missing, if the code fails the "
             "static check, has not had a successful backtest in this run, or holds numbers not declared in "
             "PARAMS; and, naming the signal or the fund, if it reads an unconfirmed signal or holds a fund its "
             "signals' cards do not name. " + _IDEAS + " Costs no trials."),
@@ -431,6 +447,7 @@ TOOL_SPECS.update({
             "title": _text("One short line.", 120),
             "description": _text("What the strategy does.", 2000),
             "rationale": _text("Why it should work.", 4000),
+            "claim": _CLAIM,
             "ideas": {"type": "array", "maxItems": MAX_IDEAS,
                       "items": _text("One relationship for a finder to test.", MAX_IDEA_LENGTH)},
         }, ("code", "title", "description", "rationale")),
@@ -462,7 +479,7 @@ TOOL_SPECS.update({
         "schema": _object({}),
     },
     "read_submission": {
-        "description": "Read the frozen code, parameters, description, rationale, trial counts and the code "
+        "description": "Read the frozen code, parameters, description, rationale, claim, trial counts and the code "
                        "and claims of every signal it uses. No backtest results are included.",
         "schema": _object({"strategy_id": _STRATEGY_ID}, ("strategy_id",)),
     },
@@ -485,7 +502,8 @@ TOOL_SPECS.update({
     "evaluate": {
         "description": "After review_code, call once per strategy. A rejection stops here. A clean finding runs "
                        "the fixed gates. Only the owner's settings can allow the one-time holdout. Returns the "
-                       "verdict, failure category and the report of the gates reached. Counts zero trials.",
+                       "verdict, failure category, the claim judged, what the strategy earns and loses beside its fixed "
+                       "mix (`figures`) and the report of the gates reached. Counts zero trials.",
         "schema": _object({"strategy_id": _STRATEGY_ID}, ("strategy_id",)),
     },
     "nothing_to_evaluate": {
@@ -493,6 +511,26 @@ TOOL_SPECS.update({
         "schema": _object({}),
     },
 })
+
+# every role is told the same, on every store
+TOOL_SPECS["request_tool"] = {
+    "description": (
+        "Ask for something these tools do not give you and that would make you more effective: a measurement, a data "
+        "field, a view, a way to express a rule, a clearer reply. The owner of the system reads every request and "
+        "decides what gets built.\n\n"
+        "Send `need`: what you want, as exactly as you can, with what would go in and what would come back. Send "
+        "`why`: what it would let you find or do that you cannot now. `title` is optional, one short line. Ask for one "
+        f"thing per call; a session can record {MAX_REQUESTS}, and one past that is refused.\n\n"
+        "It runs nothing, costs no trials and uses up no tool calls, and it still answers when the budget is used up "
+        "and after the assignment is closed. The reply is the same every time: the request is recorded, and what you "
+        "asked for will not appear in this session, so carry on with what you have. A request is not a result and does "
+        "not close an assignment."),
+    "schema": _object({
+        "need": _text("What you want, and how it would work.", MAX_REQUEST_LENGTH),
+        "why": _text("What it would let you find or do.", MAX_REQUEST_LENGTH),
+        "title": _text("Optional: one short line.", 120),
+    }, ("need", "why")),
+}
 
 # where a role is told something different about a tool it shares with another role
 ROLE_DESCRIPTIONS: dict[tuple[str, str], str] = {
@@ -637,6 +675,10 @@ def tool_definitions(role: str, store: str | None = None) -> list[types.Tool]:
             if name in ("check_constraints", "run_research_backtest"):
                 schema = deepcopy(schema)
                 schema["properties"]["code"]["description"] = _SCHEDULE
+                schema["properties"].pop("claim", None)      # measured on daily bars only so far
+            elif name == "submit_strategy":
+                schema = deepcopy(schema)
+                del schema["properties"]["claim"]
             elif name == "decline":
                 description += " If no confirmed signals were available, send an empty signal_ids list."
                 schema = deepcopy(schema)

@@ -279,6 +279,8 @@ class Simulation:
     sessions_with_holdings: pd.DatetimeIndex | None = None
     flat_breaches: list[FlatBreach] = field(default_factory=list)
     total_cost: float | None = None
+    # daily bars: after each bar's close, the whole shares ordered for the next open
+    orders: list[dict[str, int]] = field(default_factory=list)
 
 
 class RuleBreach(ValueError):
@@ -781,13 +783,17 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
              missed_seed: int | None = None,
              schedule: Schedule | str | Sequence[str] | None = None,
              placement_bars: int | None = None,
-             flat: bool | None = None, enforce_flat: bool = False) -> Simulation:
+             flat: bool | None = None, enforce_flat: bool = False,
+             placed: Mapping[int, Mapping[str, int]] | None = None) -> Simulation:
     """Trade bars [start, stop) from cash. Bar numbers always refer to the original market.
 
     On daily markets (`inputs.market.clock is None`):
       `schedule`, `placement_bars` and `flat` must be omitted (None). With `fill_delay=d`, a
       decision made at one close is turned into orders at the close d bars later, from the
-      holdings, equity and closes of that bar, and fills at the next open.
+      holdings, equity and closes of that bar, and fills at the next open. `placed` gives, for
+      some bars, the share orders that were placed at that close in an account already running
+      (`Simulation.orders` of the earlier run): they stand, whatever the decision would order now,
+      except that a sale is never of more shares than are held.
 
     On five-minute markets (`inputs.market.clock is not None`):
       `schedule` is required (`Schedule`, 'every', or a list of slots such as ['open+6', 'close-4']).
@@ -822,6 +828,8 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
             raise ValueError("five-minute simulations require a schedule")
         if fill_delay != 0:
             raise ValueError("use placement_bars instead of fill_delay on five-minute simulations")
+        if placed is not None:
+            raise ValueError("placed applies only to daily simulations")
         delay = DEFAULT_PLACEMENT_BARS if placement_bars is None else placement_bars
         if type(delay) is not int or delay < 0:
             raise ValueError("placement_bars must be a non-negative integer")
@@ -845,6 +853,7 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
     last = dict.fromkeys(funds, Decimal(0))
     orders = {}
     fills, unfilled = [], []
+    ordered = []
     positions, weights, balances, equities = [], [], [], []
     income, interest = [], []
     rates = inputs.cash_returns[start:stop].copy()
@@ -896,8 +905,12 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
             pending.append(targets)
             targets = pending.popleft() if len(pending) > fill_delay else None
         orders = _orders(bar, targets, closes, shares, equity)
+        if placed is not None and bar in placed:
+            orders = {fund: max(quantity, -shares[fund]) for fund, quantity in placed[bar].items()}
+        ordered.append(dict(orders))
 
     days = market.index(stop, start)
     return Simulation(start, pd.DataFrame(positions, index=days), pd.DataFrame(weights, index=days),
                       pd.Series(balances, index=days), pd.Series(equities, index=days), fills, unfilled,
-                      pd.Series(income, index=days), pd.Series(interest, index=days), pd.Series(rates, index=days))
+                      pd.Series(income, index=days), pd.Series(interest, index=days), pd.Series(rates, index=days),
+                      orders=ordered)

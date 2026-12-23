@@ -50,7 +50,7 @@ short role avoids giving a finder both daily and five-minute rules. The long sea
 on both tracks. The methods vary how to start the search and leave what to look for open.
 `upgrade-instance --apply` copies missing texts.
 
-The tool server selects descriptions from the run's store. The seven tools, budget accounting,
+The tool server selects descriptions from the run's store. The tools, budget accounting,
 startup checks, record and cleanup follow the daily path. Tables are limited to 400 cells,
 charts return a picture and short series descriptions, and signal values stay in the engine.
 Registration and later ledger queries reveal no confirmation result. The owner's handoff

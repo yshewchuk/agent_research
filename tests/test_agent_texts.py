@@ -89,6 +89,24 @@ def test_the_evaluator_text_covers_evidence_and_fixed_gates():
     assert "nothing_to_evaluate" in (TEMPLATES / "assignments" / "evaluator_open.md").read_text()
 
 
+COUNTS = {"finder": "eight", "developer": "nine", "evaluator": "seven"}     # the five-minute texts give no count
+
+
+@pytest.mark.parametrize("name", ["finder", "finder_intraday", "developer", "developer_intraday", "evaluator"])
+def test_every_role_is_invited_to_ask_for_better_tools(name):
+    def invitation_of(role):
+        return (TEMPLATES / "roles" / f"{role}.md").read_text().split("## Asking for better tools\n")[1].split("## ")[0]
+
+    text, invitation = (TEMPLATES / "roles" / f"{name}.md").read_text(), invitation_of(name)
+    assert invitation == invitation_of("finder")
+    for phrase in ("`request_tool`", "Be specific", "be ambitious", "in your last minutes", "carry on with what you have",
+                   "A request is not a result and does not close the assignment"):
+        assert phrase in invitation, phrase
+    if name in COUNTS:
+        assert f"{COUNTS[name]} tools" in text
+        assert {"seven": 7, "eight": 8, "nine": 9}[COUNTS[name]] == len(agent_tool_names(name))
+
+
 def test_the_example_strategy_in_the_role_text_passes_every_check():
     from engine.sim.declared import read_declarations, undeclared_numbers
     from engine.staticcheck import check_code

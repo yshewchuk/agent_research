@@ -7,6 +7,7 @@ import re
 
 from .config import Instance
 from .evaluation import combined_trials
+from .gates.claims import claim_of
 from .ledger import Ledger, LedgerError, _check_id, _run_of_trial, read_ledger
 from .owner import MISSING, Page, display, quote_lines
 from .tools.strategies import code_checksum
@@ -178,6 +179,7 @@ class Trace(Page):
             self.complete = False
             return 0
         self.show_run(spec.get("run"))
+        self.field("Claim", claim_of(spec))
         self.field("Parameters", spec.get("params"))
         self.field("Signals", spec.get("signals"))
         sha = spec.get("code_sha256")
@@ -192,7 +194,8 @@ class Trace(Page):
         self.check(f"Strategy checksum {display(checksum)}", matches)
         if ev:
             self.check("Evaluation names this frozen strategy", ev.get("checksum") == checksum
-                       and all(ev[k] == spec.get(k) for k in ("params", "signals", "store", "seen_through") if k in ev))
+                       and all(ev[k] == spec.get(k) for k in ("params", "signals", "store", "seen_through") if k in ev)
+                       and claim_of(ev) == claim_of(spec))
         return self.trials(spec)
 
     def signal(self, sid):

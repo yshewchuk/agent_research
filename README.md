@@ -126,8 +126,12 @@ from the day it became known. Run `uv run research ingest cboe`, repeat `build-c
 | `research tool NAME --run RUN [--json TEXT \| --input FILE]` | Call one of the run's tools. Prints one JSON document. |
 | `research agent run --role finder\|developer\|evaluator --store S --assignment FILE [--signal ID] [--strategy ID] [--variant NAME] [--model M] [--max-turns N]` | Run one agent for one new run, with that run's tools and nothing else. Writes a transcript and a summary. |
 | `research handoff --run RUN_ID` or `research handoff --latest [--role ROLE]` | Show what an open or closed run produced and write the page under `reports/handoffs/`. |
+| `research tool-requests list [--open]` | Show [what agents asked for](ARCHITECTURE.md#tool-requests) through `request_tool`: open requests first, those that ask for much the same together, each with its role, store, run and text. |
+| `research tool-requests mark ID... --as planned\|built\|declined\|open --note TEXT` | Record your answer beside one or several requests. The request itself is never changed, and no agent is told. |
 | `research recheck-signals --store STORE [--signal ID] [--record]` | Judge signals registered under an earlier confirmation rule by the [rule in force](docs/measurements.md#re-checking-earlier-signals). Prints what would change. `--record` adds the outcome beside each card, and it then decides which signals a strategy may read. |
 | `research trace --evaluation EV_ID [--number PATH]` or `research trace --strategy STRATEGY_ID` | Check the links in the ledger and write the page under `reports/traces/`. A strategy uses its latest evaluation if it has one. |
+| `research paper update` | Record what each passed strategy would have held and traded, session by session, since its rules were fixed. Downloads nothing ([docs/paper-trading.md](docs/paper-trading.md)). |
+| `research paper show` | The page for the next open: trades, holdings, the result so far and what needs attention. Written to `reports/paper/latest.md`. |
 | `research agent intraday-market --market planted\|noise\|developer --out DIR [--seed S]` | Create a throwaway five-minute instance with private answers. The developer market includes two confirmed cards. Starts no agent. |
 | `research agent control --role evaluator --out DIR [--seed S]` | Build 20 synthetic submissions and private answers without starting an agent. |
 | `research agent trial [--role R] --store S --out DIR [--seed-ledger DIR] [--runs N] [--variants a,b,c] [--each-strategy] [--allow-holdout] [--answers FILE] [--parallel K] [--no-keep]` | Give each agent its own throwaway instance and write a combined report. |
@@ -232,7 +236,7 @@ where `request.json` for `test_signal` looks like this (use the symbols `list_un
 }
 ```
 
-Each tool prints one JSON document: `tool`, `run`, `trial_id`, `status` (`ok`, `rejected` or `error`), `trials` (how many trials the call counted), then `result`, `rejection` or `error`, and `run_totals`. The exit status is 0 for `ok` and 1 otherwise.
+Each tool prints one JSON document: `tool`, `run`, `trial_id`, `status` (`ok`, `rejected` or `error`), `trials` (how many trials the call counted), then `result`, `rejection` or `error`, and `run_totals`. A `request_tool` document has no `trial_id`: those calls are kept with the tool requests and not in the trial log. The exit status is 0 for `ok` and 1 otherwise.
 
 A call that fails or is rejected after its code has run on the data counts one trial: an error message or a look-ahead rejection can carry information out just as a result can. A call refused before any code runs (bad input, the static check) counts none. [docs/measurements.md](docs/measurements.md) has the full table.
 
@@ -245,6 +249,7 @@ A call that fails or is rejected after its code has run on the data counts one t
 | `register_signal` | `trial_id` of a passing `test_signal` call of the same run, `title`, `predicts`, `reason`, optional `sources`, `notes` | The new signal card's id. Measurements are copied from the trial by the engine. The look-ahead test is repeated with more cut-offs first, and a failure rejects the registration. A signal too close to a registered one is marked a duplicate. If some registered signals could not be recomputed for that comparison, the reply lists them in `not_compared_with` and the card's status is `registered_unchecked`, not `registered`. |
 | `search_ledger` | optional `query` | Titles, outcomes and statuses of all past signals and nothing-found reports in the same store. Measurements only for work seen through a date no later than the run's cap. A finder is never shown whether a signal was confirmed, nor strategies and declines made on data after its cap. |
 | `report_nothing_found` | `summary`, `reasons`, `tried` | Records the report and closes the assignment. |
+| `request_tool` | `need`, `why`, optional `title` | Records what the agent asks for, for `research tool-requests`. The same reply every time. Every role has it, and it answers after the assignment is closed or the budget is used up. |
 
 The outcome kinds are `forward_return`, `forward_relative_return`, `forward_volatility`, `forward_downside_volatility`, `forward_volume` and `forward_group_return` (which ranks a group of funds each day, see [docs/measurements.md](docs/measurements.md#groups-of-funds)), each for a horizon of 1 to 20 daily bars by default. A return outcome of one fund or one pair may carry a [claim](docs/measurements.md#the-fuller-reply), `order` (the default) or `payoff`: which statistic the held-back bars must confirm. On five-minute bars choose a [window](docs/measurements.md#five-minute-bars) of 1 to 78 bars, to the close or overnight. Volume has no overnight window. A five-minute return runs between two prices an order placed by hand can get. For returns the reply also gives the size of the move beside the cost of a round trip (`config/costs.yaml`). The same functions are available in Python as `engine.tools.call_tool(instance, run_id, name, input)`.
 
@@ -258,7 +263,7 @@ uv run research evaluate --strategy str-0001                # and the holdout, o
 uv run research calibrate-evaluator --store disguised --n 200
 ```
 
-The thresholds and `holdout_last_day` come from `config/evaluation.yaml`. Gate 4 is a screen at a fixed development t-statistic (`screen.min_t`, 2.0) that no trial count enters; the evidence check's floor is `evidence.threshold` (0.20); and a family of strategies sharing a signal gets at most `holdout.max_tests_per_family` (3) holdout runs, after which a member's verdict is insufficient evidence (`no_tests_left`). Each of these takes the template's value when absent; an older file's `trials.alpha` is ignored, and its own `evidence.threshold` stays in force until the owner changes it. The holdout release is committed to the ledger before any holdout bar is loaded, and a strategy whose holdout was released cannot be evaluated again. Each evaluation is recorded as `evaluations/ev-NNNN.json` in the ledger with a text report under `reports/evaluations/`; `search_ledger` shows a developer only the verdicts and failure categories. [docs/evaluation.md](docs/evaluation.md) has the details.
+The thresholds and `holdout_last_day` come from `config/evaluation.yaml`. Gate 4 is a screen at a fixed development t-statistic (`screen.min_t`, 2.0) that no trial count enters; the evidence check's floor is `evidence.threshold` (0.20); and a family of strategies sharing a signal gets at most `holdout.max_tests_per_family` (3) holdout runs, after which a member's verdict is insufficient evidence (`no_tests_left`). Each of these takes the template's value when absent; an older file's `trials.alpha` is ignored, and its own `evidence.threshold` stays in force until the owner changes it. A strategy submitted with the claim `lower_risk`, clearly smaller losses for little or no lost return, is judged by the settings under `lower_risk` instead of the edge ([the rule and how often it passes](docs/evaluation.md#the-lower-risk-claim)). The holdout release is committed to the ledger before any holdout bar is loaded, and a strategy whose holdout was released cannot be evaluated again. Each evaluation is recorded as `evaluations/ev-NNNN.json` in the ledger with a text report under `reports/evaluations/`; `search_ledger` shows a developer only the verdicts and failure categories. [docs/evaluation.md](docs/evaluation.md) has the details.
 
 ## Running an agent
 
@@ -283,7 +288,7 @@ uv run research agent run --role finder --store disguised --assignment finder_op
 This starts a run (as `research run start` does), starts a headless Claude Code process for it, and ends the run when the process stops, whatever the reason.
 
 - **What the agent is told.** For this daily run the system prompt is `roles/finder.md`. Its first message is the assignment (`--assignment`: a file, or a name in `assignments/`), followed by an optional method paragraph (`--variant a` appends `assignments/finder_method_a.md`). The run's record in the ledger holds the exact text.
-- **What it has.** The tool server offers the finder's seven tools, the developer's eight or the [evaluator's six](docs/evaluation.md#code-review). Claude Code is started with every built-in tool switched off, no user settings, no memory and no `CLAUDE.md` files, in a new, empty working directory under `work_dir` (default `/var/tmp/agent-work/<random>`), with an environment that holds only `PATH`, `HOME`, `LANG` and two switches.
+- **What it has.** The tool server offers the finder's eight tools, the developer's nine or the [evaluator's seven](docs/evaluation.md#code-review). Claude Code is started with every built-in tool switched off, no user settings, no memory and no `CLAUDE.md` files, in a new, empty working directory under `work_dir` (default `/var/tmp/agent-work/<random>`), with an environment that holds only `PATH`, `HOME`, `LANG` and two switches.
 - **The gate.** The first thing a session reports is what it was given. The launcher requires exactly the role's tools, exactly the one tool server and connected, the prepared working directory and the permission mode it asked for. Anything else, and it kills the process at once, ends the run and fails with a message naming what was unexpected.
 - **Limits.** `per_run.max_turns` (or `--max-turns`), `per_run.max_minutes` of wall-clock time, `per_run.max_usd` if set, and the tool-call and trial budget enforced by the tool server.
 - **What is kept**, in `reports/runs/<run>/`: `transcript.jsonl` (every event of the session; picture data is replaced by its length and checksum), `agent_summary.json` (model, method, checksums of the role and assignment texts, how it ended, turns, cost, token usage, tool calls by tool and status, trials, signals registered, whether nothing-found was reported, for a developer the backtests, the strategies submitted with their headline development results and the declines, wall time and the agent's final report) and the charts.
@@ -307,7 +312,7 @@ uv run research handoff --latest --role finder
 
 The role is `roles/finder_intraday.md`. As on daily bars, an explicit assignment can be any
 file. The optional variants `a`, `b` and `c` append `assignments/finder_intraday_method_<letter>.md`.
-The seven tools have the usual trial costs. The owner's handoff gives the discovery, signal-test
+The tools have the usual trial costs. The owner's handoff gives the discovery, signal-test
 and strategy-test dates and each registration's confirmation. Only the owner and developers see that result.
 
 ### A developer on five-minute bars
@@ -335,10 +340,10 @@ session windows, the benchmark and the stress results. Evaluation on this track 
 
 `research tool-server --run RUN --instance DIR` is a local [MCP](https://modelcontextprotocol.io) server on stdin and stdout. The launcher starts it; you do not need to. It is fixed to one run when it starts, reads the role from the run's record, and offers that role's tools and nothing else. No tool input can name another run, role, store or instance.
 
-- Each call goes to the same `call_tool` as `research tool`, so it is checked and written to the trial log in the same way. The reply is the tool's JSON document; `chart` also returns the picture itself.
+- Each call goes to the same `call_tool` as `research tool`, so it is checked and written to the trial log (a `request_tool` call: to the tool requests) in the same way. The reply is the tool's JSON document; `chart` also returns the picture itself.
 - Replies never say where the agent is: the chart's file path, the engine's own failure messages and every path of the instance, the repository and the runner are taken out.
 - Each tool has an input schema and a description written for the agent. The schema states the engine's limits on text fields; a test keeps the two equal. When a model's call arrives with two text fields run together, which happens with long texts, the reply carries a `hint` that says so.
-- **Budget.** `per_run.max_tool_calls` and `per_run.max_trials` are enforced here, counted from the run's trial log, so restarting the server resets nothing. Every reply says how many calls and trials are left. Once either is used up, the tools that spend trials (`explore`, `chart`, `test_signal`, `check_constraints`, `run_research_backtest`) are rejected with check `budget`; the tools that only read, record or close still answer. One call that counts several trials (a backtest with a grid) may take the count past the limit. A rejected call is logged like any other.
+- **Budget.** `per_run.max_tool_calls` and `per_run.max_trials` are enforced here, counted from the run's trial log, so restarting the server resets nothing. Every reply says how many calls and trials are left. Once either is used up, the tools that spend trials (`explore`, `chart`, `test_signal`, `check_constraints`, `run_research_backtest`) are rejected with check `budget`; the tools that only read, record or close still answer, and `request_tool` uses up neither. One call that counts several trials (a backtest with a grid) may take the count past the limit. A rejected call is logged like any other.
 
 ### A trial: several independent agents
 
@@ -425,6 +430,11 @@ Use one instance and store throughout. Set `RESEARCH_INSTANCE` and the shell var
 7. Follow the verdict back to the code and trials and investigate any link marked `BROKEN` (exit 1).
    ```sh
    uv run research trace --evaluation EV_ID
+   ```
+8. Read what the agents asked for, and note what you decide.
+   ```sh
+   uv run research tool-requests list --open
+   uv run research tool-requests mark REQUEST_ID --as planned --note "..."
    ```
 
 Use `handoff --run RUN_ID` to select a particular run. To follow one number, add `--number report.gates.screen.checks.edge_t.numbers.t` to the trace command for an evaluation that reached the screen. Gate and check names can also be given as zero-based positions, as in `report.gates.3.checks.0.numbers.t`. A missing path prints the available paths.

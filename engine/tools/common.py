@@ -18,6 +18,9 @@ MAX_NAME = 40              # how much of an unknown field's name is quoted back
 # tools that stop working once the run's assignment has been closed
 ENDED_BY_CLOSING = ("explore", "chart", "test_signal", "register_signal", "report_nothing_found",
                     "check_constraints", "run_research_backtest", "submit_strategy", "decline")
+# kept in the ledger by the tool itself and left out of the trial log (engine/ledger.py says why),
+# so these calls use up no budget and change no other tool's reply
+NOT_IN_THE_TRIAL_LOG = ("request_tool",)
 
 
 class ToolError(Exception):
@@ -203,7 +206,8 @@ def trials_counted(status: str, trials: int, code_ran: bool) -> int:
 def call(inst, run_id: str, name: str, args, tools: dict[str, Callable[[RunContext, dict], Reply]],
          role_tools: dict[str, tuple[str, ...]] | None = None) -> dict:
     """Run one tool for a run, write the call to the trial log, and return the tool's one JSON
-    document. Every call is logged, whatever its fate, and `trials_counted` says what it counts.
+    document. Every call is logged, whatever its fate, and `trials_counted` says what it counts
+    (NOT_IN_THE_TRIAL_LOG names the exception, whose documents have no `trial_id`).
     A tool that is not one of the run's role's tools is refused before anything is logged."""
     if name not in tools:
         raise ToolError(f"unknown tool {name!r}; the tools are: {', '.join(tools)}")
@@ -249,10 +253,12 @@ def call(inst, run_id: str, name: str, args, tools: dict[str, Callable[[RunConte
         # which series the submitted code names, however the call ended after that was known
         entry.setdefault("series", ctx.cache["series_named"])
     code = reply.code if reply.code is not None else submitted_code(args)
-    logged = ctx.ledger.append_trial(run_id, json_safe(entry), code,
-                                     json_safe(reply.output) if reply.output is not None else None)
-
-    doc = {"tool": name, "run": run_id, "trial_id": logged["id"], "status": reply.status, "trials": counted}
+    doc = {"tool": name, "run": run_id}
+    if name not in NOT_IN_THE_TRIAL_LOG:
+        logged = ctx.ledger.append_trial(run_id, json_safe(entry), code,
+                                         json_safe(reply.output) if reply.output is not None else None)
+        doc["trial_id"] = logged["id"]
+    doc.update(status=reply.status, trials=counted)
     if reply.status == "ok":
         doc["result"] = json_safe(reply.result)
     elif reply.status == "rejected":
