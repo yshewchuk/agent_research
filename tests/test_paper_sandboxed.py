@@ -20,6 +20,7 @@ from engine.sessions import closes, sessions_between
 from engine.storage import open_storage
 from engine.tools import ROLE_TOOLS, TOOL_NAMES, call_tool
 from tests import test_full_run
+from tests.paperkit import World
 from tests.test_full_run import chain, market_instance
 
 SUPPORT = lockdown.support()
@@ -149,16 +150,16 @@ def replies(inst) -> dict[str, list]:
     fields = {**fields, "title": "Another", "code": fields["code"].replace("0.7", "0.6")}
     call("check_constraints", code=fields["code"])
     call("run_research_backtest", code=fields["code"])
-    call("submit_strategy", **fields)
+    submitted = call("submit_strategy", **fields)["result"]["strategy_id"]
     start("developer")
     call("decline", signal_ids=["sig-0001"], reasons="none", tried="little")
     start("evaluator")
     call("list_universe")
     call("list_submissions")
-    call("read_submission", strategy_id="str-0002")
-    call("review_code", strategy_id="str-0002", finding="clean", evidence=[
+    call("read_submission", strategy_id=submitted)
+    call("review_code", strategy_id=submitted, finding="clean", evidence=[
         {"source": "strategy", "quote": fields["code"].splitlines()[-1], "why": "Trades the stated sign."}])
-    call("evaluate", strategy_id="str-0002")
+    call("evaluate", strategy_id=submitted)
     start("evaluator")
     call("nothing_to_evaluate")
     text = json.dumps(out, sort_keys=True).replace(str(inst.path), "INSTANCE")
@@ -175,9 +176,17 @@ def test_no_agent_tool_shows_any_of_it(passed, traded, tmp_path):
     # one folder name for both: an evaluator's replies have the instance's own name taken out
     without = Instance(shutil.copytree(inst.path, tmp_path / "without" / "instance"))
     with_paper, end = traded
+    # Both ledgers get the same extra submission. Only one owner follows it.
+    with pytest.MonkeyPatch.context() as patch:
+        for copy in (without, with_paper):
+            sid = World(copy.path, patch).untested()
+    paper.follow(with_paper, sid, "owner observation only")
     paper_page.build(with_paper, clock=lambda: end).publish(with_paper, "paper", "latest")
     assert list((with_paper.ledger_dir / "paper").rglob("*.json"))
+    decision = with_paper.ledger_dir / "paper" / "forward" / sid / "0001" / "follow.json"
+    original = decision.read_bytes()
     before, after = replies(without), replies(with_paper)
+    assert decision.read_bytes() == original
     assert set(before) == set(TOOL_NAMES) == {t for tools in ROLE_TOOLS.values() for t in tools}
     for tool in TOOL_NAMES:
         assert before[tool] == after[tool], tool
@@ -186,6 +195,6 @@ def test_no_agent_tool_shows_any_of_it(passed, traded, tmp_path):
 
 
 def test_it_is_not_a_tool():
-    assert not [t for t in TOOL_NAMES if "paper" in t]
+    assert not [t for t in TOOL_NAMES if "paper" in t or "follow" in t]
     with pytest.raises(SystemExit):
         cli.build_parser().parse_args(["tool", "paper", "--run", "x"])
