@@ -1,13 +1,14 @@
 """The strategy evaluator's gates, as fixed code over the simulator. See docs/evaluation.md."""
-from .core import (FUNDS_CHECK, GATES, INSUFFICIENT, NO_TESTS_LEFT, NOT_RELEASED, PASSED, REJECTED, Evaluation, HoldoutAlreadyReleased,
+from .core import (FUNDS_CHECK, GATES, INSUFFICIENT, NO_TESTS_LEFT, NOT_RELEASED, PASSED, REJECTED, RISK_CHECK, TOO_FEW_DECLINES, Evaluation, HoldoutAlreadyReleased,
                    HoldoutRejected, SourceFactory, Subject, cut_inputs, evaluate, in_process_factory, release_once,
                    scale_costs)
-from .claims import CLAIMS, LOWER_RISK, RETURN, claim_of
+from .claims import CLAIMS, FALLING, LOWER_RISK, RETURN, STEADY, claim_of
+from .jobs import CannotJudge
 from .outlook import development_edge, evidence, expected_result, family_tests, holdout_bar, outlook, screen
 from .report import render
-from .settings import default_settings, resolve_settings
+from .settings import default_settings, in_store, resolve_settings
 
-__all__ = ["CLAIMS", "LOWER_RISK", "RETURN", "claim_of",
+__all__ = ["CLAIMS", "FALLING", "LOWER_RISK", "RETURN", "STEADY", "CannotJudge", "claim_of", "in_store", "RISK_CHECK", "TOO_FEW_DECLINES",
            "FUNDS_CHECK", "GATES", "INSUFFICIENT", "NO_TESTS_LEFT", "NOT_RELEASED", "PASSED", "REJECTED", "Evaluation", "HoldoutAlreadyReleased",
            "HoldoutRejected", "SourceFactory", "Subject", "cut_inputs", "default_settings", "development_edge",
            "evaluate", "evidence", "expected_result", "family_tests", "holdout_bar", "in_process_factory", "outlook", "release_once",

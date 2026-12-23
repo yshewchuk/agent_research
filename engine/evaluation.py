@@ -60,10 +60,11 @@ import yaml
 from . import confirmation
 from .cache import Cache
 from .config import ConfigError, Instance
-from .gates import (CLAIMS, FUNDS_CHECK, GATES, NO_TESTS_LEFT, HoldoutRejected, Subject, claim_of, evaluate, render,
-                    resolve_settings)
+from .gates import (CLAIMS, FUNDS_CHECK, GATES, NO_TESTS_LEFT, RISK_CHECK, TOO_FEW_DECLINES, CannotJudge, HoldoutRejected,
+                    Subject, claim_of, evaluate, in_store, render, resolve_settings)
 from .gates.calibration import run_calibration
 from .gates.claims import DESCRIBED, figure_lines
+from .gates.risk import checked, lines as risk_lines
 from .groups import by_fund, table
 from .ingest.market_days import MANIFEST_KEY as MARKET_DAYS_KEY
 from .ledger import Ledger, LedgerError
@@ -88,6 +89,8 @@ from .workingcopy import DEFAULT_DATASETS, SERIES_DATASET, STORE_ROOTS, build_wo
 EVALUATION_FILE = "evaluation.yaml"
 SIGNAL_CHANGED = "signal_used_later_data"      # the failure category of a signal that read later data
 NO_TESTS = "no_tests_left"                     # insufficient evidence: the strategy's family used its tests
+FEW_DECLINES = "too_few_declines"              # insufficient evidence: the market fell too seldom to judge the claim
+OVER_DECLARED = "over_declared_risk"           # the strategy passed the maximum risk it declared
 ERROR = "error"                                # the verdict recorded when an evaluation fails after its release
 
 
@@ -283,6 +286,10 @@ def checked_spec(ledger: Ledger, strategy_id: str) -> tuple[dict, str]:
                             if frozen is not None else f"{name} was never committed to the ledger")
     if claim_of(spec) not in CLAIMS:
         problems.append(f"the claim {spec['claim']!r} is not one this engine knows")
+    try:
+        checked(spec.get("max_risk"))
+    except ValueError as e:
+        problems.append(str(e))
     if problems:
         raise EvaluationError(f"{strategy_id} fails its integrity check and was not evaluated: " + "; ".join(problems))
     return spec, code
@@ -451,6 +458,10 @@ def _failure_category(failure: dict | None) -> str | None:
         return OUTSIDE_FUNDS
     if failure["gate"] == "holdout" and NO_TESTS_LEFT in failure["checks"]:
         return NO_TESTS
+    if RISK_CHECK in failure["checks"]:
+        return OVER_DECLARED
+    if TOO_FEW_DECLINES in failure["checks"]:
+        return FEW_DECLINES
     return failure["gate"]
 
 
@@ -634,7 +645,8 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     reported = {"total_return": total_return, "orders": full_period.get("orders"), "final_equity": final_equity}
     subject = Subject(make_source=sources, declared=dict(spec["params"]), code=code, reported=reported,
                       trials=trials["total"], prior_holdout_runs=prior, allowed_funds=allowed,
-                      signals_from=signals_from(dev_signals, stand_ins), claim=claim_of(spec))
+                      signals_from=signals_from(dev_signals, stand_ins), claim=claim_of(spec),
+                      max_risk=spec.get("max_risk"))
 
     state: dict = {"released": None, "holdout": None, "label": None}
 
@@ -688,6 +700,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
         "holdout": {"last_day": last_day, "bars": holdout_bars},
         "subject": {"trials": trials, "prior_holdout_runs": prior, "reported": reported},
         "funds": {"rule": allowed is not None, "allowed": None if allowed is None else sorted(allowed)},
+        "max_risk": spec.get("max_risk"),
         "simulator_same_as_submission": spec.get("simulator") == sim, "measured_with": frozen,
         "started": started,
     }
@@ -697,10 +710,13 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
         record["reviews"] = _earlier_reviews(ledger, strategy_id)
     try:
         evaluation = evaluate(subject, development, release_holdout=release_holdout if release else None,
-                              settings=settings, constraints=local["constraints"],
+                              settings=in_store(settings, names_in_store(inst, store, dev.market.symbols)),
+                              constraints=local["constraints"],
                               starting_cash=local["starting_cash"], holdout_bars=holdout_bars,
                               benchmark_fund=local["benchmark_fund"])
     except Exception as exc:
+        if isinstance(exc, CannotJudge) and state["released"] is None:
+            raise EvaluationError(f"the claim {claim_of(spec)} of {strategy_id} cannot be judged: {exc}") from None
         if state["released"] is not None:
             # the holdout is spent: what happened is recorded, then the error goes on
             record.update(verdict=ERROR, failure_category=ERROR, failure=None, report=None, thresholds=settings,
@@ -716,6 +732,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     first = evaluation.measured_from
     record.update(verdict=evaluation.verdict, failure_category=_failure_category(evaluation.failure),
                   failure=evaluation.failure, report=report, figures=evaluation.figures, thresholds=evaluation.settings,
+                  maximum_risk=_risk_days(evaluation.maximum_risk, development.market.label, state["label"]),
                   holdout_released=evaluation.holdout_released, release=state["released"],
                   measured_from={**described(development.market, first, dev_signals, stand_ins, funds),
                                  "development_bars": n_dev, "reported": _reported_start(spec)},
@@ -726,6 +743,12 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
         # the holdout run's own first bar: the holdout's first, or later by the same rule
         record["holdout"]["measured_from"] = {"day": state["label"](holdout_first), "bar": holdout_first}
     return _write(inst, ledger, record, evaluation)
+
+
+def _risk_days(found: dict, development, full) -> dict:
+    """Maximum risk for each period, with the day of the highest as the store labels it."""
+    return {period: {**risk, "highest_day": (full if period == "holdout" else development)(risk["highest_bar"])}
+            for period, risk in found.items()}
 
 
 def _write(inst: Instance, ledger: Ledger, record: dict, evaluation) -> dict:
@@ -790,10 +813,12 @@ def report_text(record: dict, evaluation=None) -> str:
 
 
 def _figures_lines(record: dict) -> list[str]:
-    """Both claims' figures side by side, for each period the evaluation reached."""
+    """Every claim's figures side by side and the maximum risk, for each period the evaluation reached."""
     names = {"development": "On development bars", "holdout": "In the holdout"}
     return [line for period, found in (record.get("figures") or {}).items()
-            for line in (f"{names[period]}, beside the fixed mix:", *figure_lines(found), "")]
+            for line in (f"{names[period]}, beside the fixed mix:", *figure_lines(found),
+                         *(risk_lines(record["maximum_risk"][period], record.get("max_risk"))
+                           if period in (record.get("maximum_risk") or {}) else ()), "")]
 
 
 def _measured_lines(record: dict) -> list[str]:
