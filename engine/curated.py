@@ -369,14 +369,33 @@ def _bars_span(index: dict) -> tuple[date, date] | None:
     return (date.fromisoformat(min(e["date_min"] for e in files)), date.fromisoformat(max(e["date_max"] for e in files)))
 
 
+PRICES = ("bars_daily", "splits", "dividends")
+
+
+def adjusted_closes(storage: Storage, index: dict, root: str) -> pd.DataFrame | None:
+    """The funds' closes with splits and dividends carried, a row per day and a column per fund,
+    or None in a store without daily bars."""
+    from .sandbox.market import build_market
+
+    bars, splits, dividends = (read_dataset(storage, ds, root, index) for ds in PRICES)
+    if not len(bars):
+        return None
+    market = build_market(bars, splits, dividends)
+    return pd.DataFrame({s: market.column(s, "close") for s in market.symbols},
+                        index=sorted(bars["date"].unique()))
+
+
 def build_series(storage: Storage, index: dict, root: str, full: bool, events: bool, current) -> int | None:
     """Build `series_daily` and the catalogue from every source the raw zone holds, and the event
     series when `events` is on (they span the store's daily bars). Returns the number of files
     written, or None when nothing changed. A store with no series has no such dataset at all."""
-    from .ingest import cboe, events as event_series, orats
+    from .ingest import cboe, events as event_series, orats, orats_check
 
     span = _bars_span(index) if events else None
     inputs = [f"cboe:{x}" for x in cboe.inputs(storage)] + [f"orats:{x}" for x in orats.inputs(storage)]
+    if orats.inputs(storage):                     # its readings are checked against the funds' prices
+        prices = sorted({f"{e['dataset']}:{e['inputs_sha256']}" for e in index["files"] if e["dataset"] in PRICES})
+        inputs.append(f"orats_check:{orats_check.VERSION}:{','.join(prices)}")
     if span:
         inputs.append(f"events:{span[0]}:{span[1]}:{event_series.fingerprint()}")
     had = any(e["dataset"] == "series_daily" for e in index["files"]) or "series" in index
@@ -393,7 +412,7 @@ def build_series(storage: Storage, index: dict, root: str, full: bool, events: b
     if not full and set(current("series_daily").values()) == {fp} and "series" in index:
         return None
     frames, catalogue = [], {}
-    for frame, entries, _ in (cboe.curated(storage), orats.curated(storage)):
+    for frame, entries, _ in (cboe.curated(storage), orats.curated(storage, adjusted_closes(storage, index, root))):
         if frame is not None and len(frame):
             frames.append(frame)
         catalogue.update(entries)

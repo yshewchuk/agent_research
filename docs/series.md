@@ -121,6 +121,10 @@ Three series for each fund, from ORATS's [Data API](https://orats.com/docs/histo
 
 Volatilities are fractions: 0.105 is 10.5 percent a year. ORATS takes its picture of the market about a quarter of an hour before the close, so a value is known the same day, after the close. If a row says it was updated on a later day in New York, that later day is its known date. ORATS does not say when each day was first published or whether early history was recalculated, so the catalogue records no publication day and says why.
 
+**Errors are left out.** ORATS's history holds a few impossible days: a fund's volatility many times its usual level for one day on which nothing happened. When the curated zone is built, a day's three values are left out if the fund's 30-day volatility is far from its last ten readings, the other funds do not share the move, and the fund's own price that day does not explain it (`engine/ingest/orats_check.py`). Only what was known on the day is used, because leaving a value out for being gone the next day would tell a signal what came next. The day then holds NaN, like any day on which nothing new became known, and its prices are untouched. No made-up number is put in its place. A handful of readings before a long gap, as when a fund changed its ticker, are left out too. The raw files keep everything, and `research check-data` lists the days left out.
+
+The check needs at least three other funds with a reading that day. A fund with thinly traded options loses many days (one in ten is a sign not to offer it): name the series you want in `config/universe.yaml` instead of the whole source.
+
 **Read the terms before downloading.** The clauses that matter, from ORATS's [Terms & Conditions](https://orats.com/terms-conditions), last updated November 18, 2026:
 
 - **Storage.** No clause deals with storing data on your own machine or in your own cloud storage. Clause 6.2 grants a "non-transferable, non-exclusive, revocable limited license to use the Service and Materials for its own internal business purposes only, during the term of, in strict accordance with, this Agreement". "Materials" includes data (clause 1.1).

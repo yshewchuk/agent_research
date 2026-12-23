@@ -1,0 +1,146 @@
+"""Readings of implied volatility that are errors (engine/ingest/orats_check.py): which are left
+out, which stay, and that nothing later than the day decides. All data is made up."""
+import json
+from datetime import date, timedelta
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from engine import series as series_rules
+from engine.cache import Cache
+from engine.curated import build_curated, load_index, read_dataset
+from engine.ingest import orats, orats_check
+from engine.quality import Report, check_series
+from engine.util import weekdays
+from tests.helpers import populate
+from tests.test_series_ingest import TODAY, FakeSource, answer, orats_client, summary
+
+FUNDS = ["AAA", "BBB", "CCC", "DDD", "EEE"]
+N = 300
+
+
+def history(seed=0):
+    """Volatility levels that wander together and apart, and closes that move a little each day."""
+    rng = np.random.default_rng(seed)
+    days = list(weekdays(date(2015, 1, 1), date(2017, 1, 1)))[:N]
+    common = np.cumsum(rng.normal(0, 0.03, N))
+    levels = {f: 0.2 * np.exp(0.5 * common + rng.normal(0, 0.05, N)) for f in FUNDS}
+    closes = {f: 50 * np.exp(np.cumsum(rng.normal(0, 0.01, N))) for f in FUNDS}
+    return pd.DataFrame(levels, index=days), pd.DataFrame(closes, index=days)
+
+
+def left_out(levels, closes, fund="AAA"):
+    wrong = orats_check.errors(levels, closes)
+    return [levels.index.get_loc(d) for d in wrong.index[wrong[fund]]]
+
+
+def test_ordinary_days_are_never_left_out():
+    for seed in range(20):
+        assert not orats_check.errors(*history(seed)).to_numpy().any()
+
+
+@pytest.mark.parametrize("factor", [40, 3, 1 / 5])
+def test_a_reading_nothing_explains_is_left_out_on_that_day_only(factor):
+    levels, closes = history()
+    levels.iloc[200, 0] *= factor
+    wrong = orats_check.errors(levels, closes)
+    assert left_out(levels, closes) == [200] and wrong.to_numpy().sum() == 1
+    assert left_out(levels, None) == [200]                    # a store without prices
+
+
+def test_a_panic_stays_whether_the_funds_share_it_or_the_price_explains_it():
+    levels, closes = history()
+    shared = levels.copy()
+    shared.iloc[200:204] *= 3
+    assert not orats_check.errors(shared, closes).to_numpy().any()
+    alone = levels.copy()
+    alone.iloc[200, 0] *= 2.5
+    assert left_out(alone, closes) == [200]
+    fell = closes.copy()
+    fell.iloc[200:, 0] *= 0.93                                # its own price fell by 7% that day
+    assert left_out(alone, fell) == []
+    absurd = levels.copy()
+    absurd.iloc[200, 0] *= 40                                 # no such fall explains this
+    assert left_out(absurd, fell) == [200]
+    calm = shared.copy()
+    calm.iloc[200, 0] = levels.iloc[200, 0] * 1.8             # it rose with the others, only less
+    assert left_out(calm, closes) == []
+
+
+def test_a_lasting_change_of_level_is_accepted_after_a_few_days():
+    levels, closes = history()
+    levels.iloc[200:, 0] *= 3
+    days = left_out(levels, closes)
+    assert days and days[0] == 200 and days[-1] <= 200 + orats_check.WINDOW // 2
+
+
+def test_no_later_reading_or_price_decides_anything():
+    levels, closes = history(3)
+    levels.iloc[150, 0] *= 6
+    levels.iloc[200:, 1] *= 2.4
+    levels.iloc[260, 2] /= 4
+    whole = orats_check.errors(levels, closes)
+    assert whole.to_numpy().any()
+    rng = np.random.default_rng(1)
+    for cut in (100, 150, 151, 200, 203, 259, 260, 261):
+        pd.testing.assert_frame_equal(orats_check.errors(levels[:cut + 1], closes[:cut + 1]), whole[:cut + 1])
+        later, prices = levels.copy(), closes.copy()
+        later.iloc[cut + 1:] *= np.exp(rng.normal(0, 1, later.iloc[cut + 1:].shape))
+        prices.iloc[cut + 1:] *= np.exp(rng.normal(0, 0.2, prices.iloc[cut + 1:].shape))
+        pd.testing.assert_frame_equal(orats_check.errors(later, prices)[:cut + 1], whole[:cut + 1])
+
+
+def test_nothing_is_judged_without_three_other_funds():
+    levels, closes = history()
+    levels.iloc[200, 0] *= 40
+    assert left_out(levels[FUNDS[:4]], closes) == [200]
+    assert left_out(levels[FUNDS[:3]], closes) == []
+
+
+def test_a_few_readings_before_a_long_gap_are_no_history():
+    first = date(2008, 4, 4)
+    later = [date(2011, 3, 23) + timedelta(days=i) for i in range(100)]
+    stray = [first, first + timedelta(days=55), date(2010, 11, 22)]
+    assert orats_check.strays(stray + later) == stray
+    assert orats_check.strays(later) == []
+    long = [first + timedelta(days=i) for i in range(orats_check.STRAY_READINGS)]
+    assert orats_check.strays(long + later) == []              # enough of a history to keep
+
+
+def test_the_curated_series_miss_the_day_and_the_agent_is_not_told_which(research_instance, tmp_path):
+    storage, cache = populate(research_instance, tmp_path / "lake"), Cache(research_instance)
+    span = list(weekdays(date(2020, 1, 1), date(2021, 12, 31)))
+    bad = span[300]
+    build_curated(storage)
+    bars = storage_state(storage)
+    rows = {f: answer(*(summary(d, ticker=f, iv30=7.3 if (f, d) == ("AAA", bad) else 0.2) for d in span)) for f in FUNDS}
+    orats.ingest_orats(orats_client(FakeSource(rows)), storage, cache, FUNDS, span[-1], today=TODAY)
+    build_curated(storage)
+    table, index = read_dataset(storage, "series_daily"), load_index(storage)
+    for measure in orats.MEASURES:
+        assert set(span) - set(table[table["ticker"] == f"AAA.{measure}"]["date"]) == {bad}
+        assert set(table[table["ticker"] == f"BBB.{measure}"]["date"]) == set(span)
+    assert table[table["ticker"] == "AAA.IV30"]["value"].max() == 0.2
+    entry = index["series"]["AAA.IV30"]
+    assert entry["left_out"] == [bad.isoformat()] and "left_out" not in index["series"]["BBB.IV30"]
+    assert "left_out" not in series_rules.shown("AAA.IV30", entry) and bad.isoformat() not in str(series_rules.shown("AAA.IV30", entry))
+    assert {k: v for k, v in storage_state(storage).items() if "series" not in k} == bars     # no price file changed
+    raw = json_rows(storage, "AAA")
+    assert max(r["iv30d"] for r in raw) == 7.3                                                 # the raw file keeps it
+    report = Report()
+    check_series(report, table, index["series"])
+    assert any(line.startswith("AAA.IV30: 1 days") for line in report.findings["series_left_out"])
+    before = storage.get("curated/index.json")
+    assert "series_daily" not in build_curated(storage)
+    build_curated(storage, full=True)
+    assert storage.get("curated/index.json") == before
+
+
+def storage_state(storage) -> dict:
+    return {e["key"]: storage.get(e["key"]) for e in load_index(storage)["files"]}
+
+
+def json_rows(storage, fund) -> list[dict]:
+    key = json.loads(storage.get(orats.MANIFEST_KEY))["funds"][fund]["files"][-1]["key"]
+    return orats.raw_document(storage, key)["data"]
