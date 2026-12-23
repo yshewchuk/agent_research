@@ -19,6 +19,7 @@ An adjusted price of a bar is carried over from the previous bar's close: `(pric
 | `forward_return` | `open[t+1+h] / open[t+1] - 1` | trailing return `close[t] / close[t-h] - 1` |
 | `forward_relative_return` | `forward_return` of `symbol` minus `forward_return` of `symbol_b` | the same difference of trailing returns |
 | `forward_volatility` | sample standard deviation of the daily log returns `ln(close[i] / close[i-1])` for *i* = *t+1* .. *t+h*, times √252. For *h* = 1: the absolute value of the one return, times √252 | the same standard deviation over the last 20 returns, *i* = *t-19* .. *t* |
+| `forward_downside_volatility` | square root of the mean of `min(r[i], 0)²` over the same returns *r*, times √252: rises count as zero. A window in which no day falls has the value 0. For *h* = 1: the size of the fall times √252, or 0 | that of `forward_volatility` |
 | `forward_volume` | mean split-adjusted volume over *t+1* .. *t+h* | mean volume over the last 20 bars, *t-19* .. *t* |
 
 No outcome holds a quantity that is already known at bar *t*: each is made only of what happens after it. An outcome that divided by a trailing average, for example, could be predicted from that average by arithmetic alone, and any signal built from trailing data would appear to work on pure noise. What is known at *t* belongs in the baseline instead. Volume and volatility persist, so their baselines are strong, and the partial rank correlation after removing the baseline is what shows whether a signal adds anything. A test (`tests/test_outcomes.py`) holds every outcome in the menu to this on data whose bars are independent draws.
@@ -56,6 +57,43 @@ Every correlation is a Spearman rank correlation: the values are replaced by the
 | `registered.could_not_recompute` | Registered signals whose stored code no longer runs on this store, so the new signal was not compared with them. |
 | `coverage.first_usable_bar` | Day label of the first usable bar. |
 | `coverage.signal_missing`, `coverage.signal_non_finite`, `coverage.outcome_missing` | Signal values that are NaN, signal values that are infinite, and bars with no outcome. |
+
+## The fuller reply
+
+A rank correlation does not show the shape of what followed. `test_signal` therefore adds five fields beside the ones above (`engine/payoff.py`), for every signal. Nothing in them is chosen by the finder, so they count no trials. The reply rounds them to four significant figures; the record keeps full precision.
+
+**High and low.** `high` is the highest fifth of signal values that holds any bar and `low` the lowest, by the fifths of `quintiles`. Tied values share a fifth, so for a signal with two values the two sides are always the two values, however rare one of them is. The sides follow from the signal's ranks on the bars measured; there is no threshold to choose. A signal with one value has no sides, and the fields are `null`.
+
+| Field | Definition |
+|---|---|
+| `claim` | `order` or `payoff`: see below. |
+| `high_low.high`, `high_low.low` | The outcome on each side: `bars`, `separate_windows` (outcome windows that do not overlap), `mean`, `median`, `spread` (sample standard deviation), the mean of the lowest and of the highest 5% of outcomes (at least one), and `mean_without_best_5_percent_of_days`: the mean once the days with the highest outcomes are left out. How far it lies below `mean` is how much of the result those few days supply; it lies below it for any outcome, so read one side against the other. |
+| `high_low.mean_difference` | `high.mean` minus `low.mean`. |
+| `high_low.mean_difference_range_90` | Studentised moving-block bootstrap, symmetric about the difference *D*. The bars from the first to the last on either side are cut into blocks of *L* = max(10, 2*h*) consecutive bars, bars on neither side adding nothing. Each resample draws ceil(*N* / *L*) blocks as for the rank correlation and gives a difference *D\** and its standard error *s\** (from the sums per block of each value's deviation from its side's mean). With *q* the 90th percentile of \|*D\** − *D*\| / *s\** and *s* the standard error on the data itself, the range is *D* ± *q s*. A resample in which one side has no bar counts as infinitely far. So a side that rests on a single short spell, and sometimes on two, gets no range (`null`), as does a stretch shorter than 2 *L*. |
+| `delay` | Return outcomes. The rank correlation and the mean difference with the entry 0, 1, 2 and 5 bars later, over the `bars` for which all four exist (so the row for 0 can differ a little from the figures above). The horizon stays the same. |
+| `path` | Return outcomes. For each bar, the worst drop and the best gain from the entry price within the window, exit included: from the lows and highs of the bars held, or for a pair from the difference of the two returns at each close. A missing bar adds nothing. `high` and `low` give the averages and, as `_implied`, what volatility known at the time implies: the least-squares line of the drop (or gain) on the trailing volatility known at the bar (20 bars; on five-minute bars the `forward_volatility` baseline of the same window; both funds' for a pair; missing closes carried forward), fitted on the usable bars. `beyond_volatility` is high minus low of what the line leaves, with a 90% range as above. This describes the way to the outcome and is not itself an outcome. A signal that forecasts volatility better than trailing volatility does leaves something in both the drop and the gain. |
+| `smallest_effect` | From numbers of windows alone: a rank correlation of 2.49 / √(*n* − 1) and a mean difference of 2.49 × spread × √(1/*n*high + 1/*n*low), with *n* the separate windows in all and on each side and the spread that of all the outcomes on the finder's bars. An effect that large is confirmed about four times in five, or more often when neighbouring values of the signal are unrelated. `held_back_bars` does the same for the number of bars held back, taking the signal to be as frequent there as on the finder's bars; nothing of those bars is read. |
+
+**The claim.** A return outcome may carry `"claim": "order"`, the default, or `"claim": "payoff"`. Order says that higher values come before higher (or lower) outcomes and is judged by `rank_correlation`. Payoff says that the mean outcome differs between high and low and is judged by `high_low.mean_difference`. The claim is part of the outcome: `outcome_key` ends in `{"claim":"payoff"}` for a payoff and is as it always was for the default. It is stored on the trial and on the card, registration copies it from the trial, and a test under the other claim is another call and another trial. **A signal is registered under one claim only.** Each claim is another chance to be confirmed: one signal with nothing behind it, registered under both, would be confirmed under at least one of them 6% to 12% of the time. `register_signal` therefore compares a signal with every signal registered for the same target (kind, symbols, horizon and window) under the other claim, duplicates and other runs' signals included. If its rank correlation with one of them exceeds `duplicate_threshold` in absolute value, the registration is rejected with check `claim` before anything is measured on the held-back bars, and again as the card is written, in case both were being registered at once. The message names the earlier signal and does not say how it did. The rule stops near-copies and not every relative of a signal: a version of it that falls below the threshold is another signal, as it is for duplicates. Cards already in a ledger stay as they are. Comparisons with registered signals of "the same outcome" leave the claim out.
+
+**How often chance confirms a payoff claim.** Measured by the rule under [Confirmation](#confirmation), with 1,512 made-up bars for the finder and 504 held back, 2,000 markets for each combination of signal, return distribution and horizon (1, 5 and 20):
+
+| Signal | Normal | Student-t, 3 degrees | Fat tails and clustered volatility |
+|---|---|---|---|
+| new value every bar | 3.5% to 5.2% | 4.1% to 5.6% | 2.6% to 4.7% |
+| slow (autocorrelation 0.95) | 4.9% to 6.8% | 4.6% to 6.1% | 3.4% to 4.6% |
+| fires on 5% of days, scattered | 4.0% to 5.3% | 3.6% to 4.7% | 2.9% to 4.3% |
+| fires on 5% of days, in spells of five | 3.1% to 5.8% | 3.8% to 4.8% | 3.1% to 4.9% |
+| has a value one day in 21 | under 1% | under 1% | under 1% |
+| fires on 10% of days, outcomes mostly small losses and a few large gains | 3.6% to 5.9% | 4.3% to 5.0% | 3.5% to 3.9% |
+| the volatility of the next day, with noise | | | 3.5% to 5.8% |
+| the same, only its highest 5% | | | 2.8% to 4.6% |
+
+The highest figures are for slow signals at a horizon of 5. A signal with a value on few days is hardly ever confirmed: a fifth of 24 values is too little to tell.
+
+What it can confirm is modest too. Where a signal fires on 10% of days and the outcome then gains four daily volatilities 15% of the time and loses 0.3 the rest, the payoff claim was confirmed in 16%, 40%, 70% and 87% of 1,000 markets (500 for the last) with 252, 504, 1,008 and 1,512 bars held back. The order claim was confirmed in 14% to 28%, but for the wrong side: most of those outcomes are small losses. It was confirmed for the right side in under 1%.
+
+A plain percentile range, as the rank correlation has, confirmed up to 13% on the held-back bars in such markets, and blocks of *h* bars up to 8% at a horizon of 20; hence the studentised range and the longer blocks.
 
 ## The look-ahead test
 
@@ -111,6 +149,7 @@ In a store that holds bars back from finders (`finder_unseen_bars` above 0), eve
 | Status | When |
 |---|---|
 | `confirmed` | The `unseen` block has measurements, and its `rank_correlation_range_90` lies wholly on the same side of zero as the `rank_correlation` on the finder's bars (strictly: a range that touches zero is not wholly on one side). |
+| | A signal whose outcome claims a **payoff** is judged by the same three rules on `high_low.mean_difference` and its range in place of the rank correlation and its range, and on nothing else. |
 | `unconfirmed`, reason `range includes zero` | The range on the held-back bars includes zero. |
 | `unconfirmed`, reason `opposite sign` | The range lies wholly on the other side of zero. |
 | `unconfirmed`, reason `measurement unavailable` | The block is `{"unavailable": ...}`, the held-back bars were too few for a range, the finder's rank correlation is null or zero, or (where bars are held back) the card was registered in a run that held nothing back and has no `unseen` block. |
@@ -135,12 +174,13 @@ A finder run on the five-minute track (`research run start --store intraday`, `e
 | `forward_return` | `open[t+1+h] / open[t+1] - 1` | `close[L] / open[t+1] - 1`; none at *L* itself | `open[L+1] / close[L] - 1` |
 | `forward_relative_return` | the same for `symbol` minus the same for `symbol_b` | the same | the same |
 | `forward_volatility` | √(`r[t+1]`² + … + `r[t+h]`²), not annualised | √(`r[t+1]`² + … + `r[L]`²) | \|ln(`open[L+1] / close[L]`)\| |
+| `forward_downside_volatility` | that of `forward_volatility` with `min(r, 0)` in place of `r`; 0 when no bar falls | the same | \|`min(ln(open[L+1] / close[L]), 0)`\| |
 | `forward_volume` | mean volume of *t+1* .. *t+h* | mean volume of *t+1* .. *L* | none: no regular volume trades overnight |
 
 - Positions count scheduled bars, so "*h* bars later" means the same for every fund. A `bars` window that reaches the close carries on at the next session's first bar, over a weekend or a holiday if need be, because positions may be held overnight. The overnight return includes a dividend going ex that morning.
 - A window has no outcome when its entry or exit price is missing (for the returns) or any return or volume inside it is missing (for volatility and volume), or when it runs past the last bar of the data (the finder's cap, or the end of the signal-test block when the signal is measured there), has no outcome.
 - `close[L]` is the last five-minute bar's close: the last trade before the closing auction. It usually differs by a few cents from the official close in the daily bars, which a market-on-close order would get. The five-minute close is used so that the outcome, the signal and the bars a strategy will trade on come from one series and one supplier, and because the official close is published only after the session; the official close's auction print sits in the 16:00 bar with after-hours trades and cannot be separated from them.
-- **Baseline** for every kind: the same outcome at the same time of day (the same `bars_since_open`), averaged over the previous 20 sessions that have that slot, using only windows that had ended by bar *t*, and only when at least 10 of them have an outcome. An effect that is the same every day at that time, such as the volume of the opening bars, is in the baseline, and the partial rank correlation shows what a signal adds beyond it.
+- **Baseline** for every kind (for `forward_downside_volatility`, of `forward_volatility` over the same window): the same outcome at the same time of day (the same `bars_since_open`), averaged over the previous 20 sessions that have that slot, using only windows that had ended by bar *t*, and only when at least 10 of them have an outcome. An effect that is the same every day at that time, such as the volume of the opening bars, is in the baseline, and the partial rank correlation shows what a signal adds beyond it.
 - To forecast at one time of day only, return NaN at every other bar: only bars where the signal and the outcome are both finite are measured.
 
 **Measurements.** The 78 bars of a session move together, so whole sessions are the unit wherever independence matters:
@@ -151,6 +191,8 @@ A finder run on the five-minute track (`research run start --store intraday`, `e
 | `independent_observations` | An upper bound: the number of outcome windows that share no session, taken in time order (the first usable bar, then the first usable bar in a session after the last session its window reads, and so on). Never counted from bars. |
 | `rank_correlation_range_90` (and the baseline's) | The moving-block bootstrap above, over the usable sessions in time order instead of bars: *L* = max(10, the longest outcome window in sessions) sessions, ceil(*S* / *L*) block starts from 0 .. *S* − *L* for *S* usable sessions, the first *S* sessions kept, and every usable bar of a drawn session brought along (twice if it is drawn twice). The bars drawn are ranked again for each resample. Not given with fewer than 2 *L* usable sessions. `bootstrap.block_unit` is `sessions`. |
 | `stability.periods` | By calendar year, with each year's `usable_sessions`; a year with fewer than 10 usable sessions gets no value. |
+
+The fuller reply uses sessions in the same way: the range of `mean_difference` resamples blocks of whole sessions, *L* = max(10, twice the longest outcome window in sessions), separate windows share no session, and the best 5% of days are whole sessions by their summed outcome. A delay counts five-minute bars. A `to_close` outcome entered later keeps its exit, and an `overnight` outcome has one entry and so no `delay`. On 420 made-up markets with a one-year signal-test block and nothing to find, 2.4% to 4.8% of payoff claims were confirmed for each of nine combinations of signal and window.
 
 The other fields (baseline, partial correlation, quintiles, turnover, comparison with registered signals, coverage) are computed over bars as described above.
 
@@ -172,6 +214,7 @@ A call that does not succeed counts one trial if the code submitted in it ran on
 | The engine refused the code's output (`BadOutput`) | `error` | 1 |
 | The code hit the time, processor, memory or output limit, or the process crashed | `error` | 1 |
 | The look-ahead test failed, in `test_signal` or in `register_signal` | `rejected`, check `look_ahead` | 1 |
+| The signal is already registered for the same target under the other claim | `rejected`, check `claim` | 1 |
 | The signal's values changed on the longer history at registration | `rejected`, check `read_later_data` | 1 |
 | The free-form result held more than 20 values | `rejected`, check `free_form` | 1 |
 | The input was malformed, or named an unknown symbol, outcome or trial | `rejected`, check `input` or `trial` | 0 |

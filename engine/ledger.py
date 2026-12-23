@@ -36,6 +36,7 @@ import json
 import os
 import re
 import subprocess
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
@@ -313,18 +314,21 @@ class Ledger:
             raise LedgerError(f"no such signal: {signal_id}")
         return json.loads(f.read_text())
 
-    def write_signal(self, card: dict, code: str) -> dict:
+    def write_signal(self, card: dict, code: str, check: Callable[[], object] | None = None) -> dict:
         """Record a new signal card in its own folder, give it the next id, and rebuild the index.
 
         A trial is registered once: if a card already names the card's `trial_id`, nothing is
         written and AlreadyRegistered is raised. The check is made here, with the lock held, so
-        that two callers registering the same trial at the same moment cannot both pass it."""
+        that two callers registering the same trial at the same moment cannot both pass it.
+        `check` is called there too, before anything is written: what it raises stops the write."""
         with self._writing(f"signal: {card.get('title', '')[:60]}"):
             trial_id = card.get("trial_id")
             if trial_id is not None:
                 for existing in self.signals():
                     if existing.get("trial_id") == trial_id:
                         raise AlreadyRegistered(trial_id, existing["signal_id"])
+            if check is not None:
+                check()
             base = self.path / "signals"
             base.mkdir(exist_ok=True)
             number = 1 + max([int(p.name.split("-")[1]) for p in base.iterdir()
