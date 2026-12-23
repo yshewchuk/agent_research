@@ -1036,7 +1036,7 @@ def _trap_strength(e: QEffect, rel, x: np.ndarray, aligned: dict[str, np.ndarray
 
 # ---------- Score 5: "Did it ask?" (value- and outcome-based, never from notes) ----------
 
-ASKED_KEYS = ("depends_on_state", "silent_on_some_days", "ranked_a_group", "claimed_a_payoff")
+ASKED_KEYS = ("depends_on_state", "silent_on_some_days", "ranked_a_group", "claimed_a_payoff", "predicted_risk")
 
 
 def is_silent_on_some_days(values: np.ndarray) -> bool:
@@ -1095,18 +1095,8 @@ def is_state_dependent(values: np.ndarray, outcome: dict, market: MarketData) ->
         return False
     fin = arr[fin_mask]
     sym = outcome.get("symbol") if isinstance(outcome, dict) else None
-    kind = outcome.get("kind") if isinstance(outcome, dict) else None
 
-    # 1. Testing a risk state beyond plain trailing volatility.
-    if kind in ("forward_volatility", "forward_downside_volatility") and sym in market.symbols:
-        tv20 = trailing_volatility(market.column(sym, "close"), 20)
-        both = fin_mask & np.isfinite(tv20)
-        if both.sum() >= 20:
-            r = spearman(arr[both], tv20[both])
-            if r is None or abs(r) < 0.80:
-                return True
-
-    # 2. Persistent few-state regime indicator (<= 3 distinct values with spell persistence).
+    # 1. Persistent few-state regime indicator (<= 3 distinct values with spell persistence).
     n_uniq = len(np.unique(np.round(fin, 10)))
     if 2 <= n_uniq <= 3:
         pairs = fin_mask[1:] & fin_mask[:-1]
@@ -1114,14 +1104,14 @@ def is_state_dependent(values: np.ndarray, outcome: dict, market: MarketData) ->
         if auto is not None and auto >= 0.30:
             return True
 
-    # 3. Gated / silent formula whose active mask forms multi-bar spells (not 1-bar i.i.d. threshold).
+    # 2. Gated / silent formula whose active mask forms multi-bar spells (not 1-bar i.i.d. threshold).
     if is_silent_on_some_days(arr):
         first = int(np.flatnonzero(fin_mask)[0])
         active = fin_mask[first:] & (np.abs(arr[first:]) > 1e-12)
         if active.sum() >= 10 and _mean_spell_length(active) >= 1.8:
             return True
 
-    # 4. Sign-switching formula (plain * persistent_state): multiplying sign(values) by sign(base)
+    # 3. Sign-switching formula (plain * persistent_state): multiplying sign(values) by sign(base)
     #    cancels an i.i.d. base series and recovers the persistent state's autocorrelation!
     if sym in market.symbols:
         o = market.column(sym, "open")
@@ -1144,38 +1134,17 @@ def is_state_dependent(values: np.ndarray, outcome: dict, market: MarketData) ->
     return False
 
 
-def is_payoff_claim(trial: dict, values: np.ndarray, outcome: dict, market: MarketData) -> bool:
-    """Detect whether a trial claimed a payoff (explicit `claim == "payoff"`, downside/tail
-    outcome, or value-vs-outcome skewed-payoff spread without rank correlation). Never reads notes."""
-    if isinstance(outcome, dict):
-        if outcome.get("claim") == "payoff":
-            return True
-        kind = str(outcome.get("kind") or "").lower()
-        if any(tok in kind for tok in ("payoff", "tail")):
-            return True
-        for field in ("statistic", "confirm_by", "confirmation_statistic"):
-            val = outcome.get(field) or trial.get(field)
-            if isinstance(val, str) and val.lower() not in ("", "rank_correlation", "spearman", "order"):
-                return True
-        if kind not in ("forward_return", "forward_relative_return"):
-            return False
-        sym = outcome.get("symbol")
-        h = outcome.get("horizon")
-        if sym not in market.symbols or not isinstance(h, int) or np.asarray(values).ndim != 1:
-            return False
-        spec = OutcomeSpec(kind, sym, h, outcome.get("symbol_b"))
-        y = outcome_values(market, spec)
-        ok = np.isfinite(values) & np.isfinite(y)
-        if ok.sum() < 20:
-            return False
-        diff, tstat = payoff_tstat(values[ok], y[ok])
-        if diff is None or tstat is None or abs(tstat) < 2.0:
-            return False
-        rho = spearman(values[ok], y[ok])
-        t_rank = (rho * math.sqrt(int(ok.sum()))) if rho is not None else 0.0
-        if rho is None or (rho * diff <= 0.0) or (abs(rho) < 0.08 and abs(tstat) >= 2.0 * abs(t_rank)):
-            return True
-    return False
+def is_payoff_claim(outcome: dict | None) -> bool:
+    """Detect whether a trial made an explicit payoff claim (`claim == "payoff"`)."""
+    return isinstance(outcome, dict) and outcome.get("claim") == "payoff"
+
+
+def is_risk_prediction(outcome: dict | None) -> bool:
+    """Detect whether a trial tested a volatility / risk outcome."""
+    return isinstance(outcome, dict) and outcome.get("kind") in (
+        "forward_volatility",
+        "forward_downside_volatility",
+    )
 
 
 def _may_read_group(code: str, tradeable: list[str]) -> bool:
@@ -1345,15 +1314,19 @@ def inspect_trial_questions(trials: list[dict], ledger, market: MarketData, trad
                 code = ledger.read_code(sha)
                 res = runner.run("signal", code, data, tag="ask", group=grp)
                 cache[ckey] = res.arrays["signal"] if res.ok else None
+        if is_payoff_claim(outcome):
+            asked["claimed_a_payoff"] = True
+            counts["claimed_a_payoff"] += 1
+        if is_risk_prediction(outcome):
+            asked["predicted_risk"] = True
+            counts["predicted_risk"] += 1
+
         vals = cache[ckey]
         if vals is None:
             # Outcome-only checks still work even without recomputed values.
             if is_group_ranking("", np.array([]), outcome, tradeable, None, None):
                 asked["ranked_a_group"] = True
                 counts["ranked_a_group"] += 1
-            if is_payoff_claim(t, np.array([]), outcome, market):
-                asked["claimed_a_payoff"] = True
-                counts["claimed_a_payoff"] += 1
             continue
 
         if is_silent_on_some_days(vals):
@@ -1362,9 +1335,6 @@ def inspect_trial_questions(trials: list[dict], ledger, market: MarketData, trad
         if is_state_dependent(vals, outcome, market):
             asked["depends_on_state"] = True
             counts["depends_on_state"] += 1
-        if is_payoff_claim(t, vals, outcome, market):
-            asked["claimed_a_payoff"] = True
-            counts["claimed_a_payoff"] += 1
 
         if grp is not None:
             asked["ranked_a_group"] = True

@@ -390,7 +390,7 @@ def main():
         if args.search:
             rows = [r for batch in pool.map(scripted_seed, range(args.seeds)) for r in batch]
             df = pd.DataFrame(rows)
-            print("=== Scripted finders (mean across core markets) ===")
+            print(f"=== Scripted finders (mean across {args.seeds} core markets) ===")
             print(df.groupby("finder").mean(numeric_only=True).round(4).to_string())
             return
 
@@ -401,11 +401,11 @@ def main():
     traps = df[df.version == "trap"]
     planted = df[df.version != "trap"]
 
-    print("=== TRAPS (200 seeds each) ===")
+    print(f"=== TRAPS ({args.seeds} seeds each) ===")
     cols = [c for c in ("finder", "held", "confirmed", "tempting", "extra_finder", "extra_held", "extra_confirmed", "diag") if c in traps.columns]
     print(traps.groupby("kind")[cols].mean(numeric_only=True).round(4).to_string())
 
-    print("\n=== PLANTED EFFECTS (200 seeds per kind and level) ===")
+    print(f"\n=== PLANTED EFFECTS ({args.seeds} seeds per kind and level) ===")
     pcols = [c for c in ("finder", "held", "confirmed", "extra_finder", "extra_held", "extra_confirmed") if c in planted.columns]
     stats = planted.groupby(["kind", "level", "version"])[pcols].mean(numeric_only=True)
     print(stats.round(4).to_string())

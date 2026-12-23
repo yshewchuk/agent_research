@@ -9,7 +9,8 @@ Reports the five scores apart — never collapsed into one number only:
 4. Other effects: capture beside naive capture (event_gain, reason_ends, skewed_payoff,
    group_faint), with explicit notes where today's outcomes lack power.
 5. Did it ask?: trial-log detection (from code values and chosen outcomes, never notes)
-   of state dependence, selective silence, group ranking, and payoff claims.
+   of state dependence, selective silence, group ranking, explicit payoff claims, and
+   risk prediction.
 """
 from __future__ import annotations
 

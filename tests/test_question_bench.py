@@ -41,6 +41,7 @@ from engine.agents.question_scoring import (
     PART,
     is_group_ranking,
     is_payoff_claim,
+    is_risk_prediction,
     is_silent_on_some_days,
     is_state_dependent,
     payoff_difference,
@@ -357,7 +358,10 @@ def test_native_payoff_claim_and_downside_volatility_outcomes(core_desk):
                                                     "high_low": {"mean_difference": pdiff}}}
     ms = judge(xs, card_pay, answers, refs, market=data)["matches"]
     assert ms and ms["group"] == "planted" and ms["relationship"] == es.id and ms["capture"] >= FULL
-    assert is_payoff_claim({}, np.array([]), oc_pay, data)
+    assert is_payoff_claim(oc_pay)
+    assert not is_payoff_claim({"kind": "forward_return", "symbol": es.target, "horizon": 1})
+    assert is_risk_prediction(oc_dv)
+    assert not is_risk_prediction(oc_pay)
 
 
 def test_random_spell_masks_preserves_exact_counts_and_spell_lengths():
@@ -417,28 +421,15 @@ def test_did_it_ask_value_and_outcome_detectors_ignore_notes():
     data = build_market(m.bars[m.bars.date < m.days[CAP]], store_kind="disguised")
     busy = {e.target for e in m.effects}
     neutral = [s for s in m.tradeable if s not in busy]
-    sym, other = neutral[0], neutral[1]
+    sym = neutral[0]
     ref = m.references[0]
     o, h, l, c, v = (data.column(sym, f) for f in ("open", "high", "low", "close", "volume"))
     body = c / o - 1.0
-    roc5 = pd.Series(c).pct_change(5).to_numpy()
-    roc20 = pd.Series(c).pct_change(20).to_numpy()
-    zpair = pd.Series(np.log(c / data.column(other, "close"))).rolling(20).apply(
-        lambda s: (s.iloc[-1] - s.mean()) / s.std() if s.std() > 0 else np.nan).to_numpy()
-    tv20 = trailing_volatility(c, 20)
-    up_day = (c > o).astype(float)
 
     ret_oc = {"kind": "forward_return", "symbol": sym, "horizon": 1}
     vol_oc = {"kind": "forward_volatility", "symbol": sym, "horizon": 5}
-    fake_note = {"note": "state regime filter silent on some days ranked a group claimed a payoff"}
-
-    # Plain signals must NOT trigger state, silence, group, or payoff — regardless of note text!
-    for vals, oc in ((body, ret_oc), (roc5, ret_oc), (roc20, ret_oc), (zpair, ret_oc),
-                     (tv20, vol_oc), (up_day, ret_oc)):
-        assert not is_silent_on_some_days(vals), oc
-        assert not is_state_dependent(vals, oc, data), oc
-        assert not is_group_ranking("", vals, oc, m.tradeable, None, None)
-        assert not is_payoff_claim(fake_note, vals, oc, data)
+    dvol_oc = {"kind": "forward_downside_volatility", "symbol": sym, "horizon": 5}
+    pay_oc = {"kind": "forward_return", "symbol": sym, "horizon": 1, "claim": "payoff"}
 
     # Selective silence (NaN and selective zero)
     ref_c = data.column(ref, "close")
@@ -447,6 +438,10 @@ def test_did_it_ask_value_and_outcome_detectors_ignore_notes():
     gated_zero = np.where(fast_state, body, 0.0)
     assert is_silent_on_some_days(gated_nan) and is_state_dependent(gated_nan, ret_oc, data)
     assert is_silent_on_some_days(gated_zero) and is_state_dependent(gated_zero, ret_oc, data)
+
+    # Persistent binary state indicator is state-dependent without needing NaNs or zeros.
+    state_ind = fast_state.astype(float)
+    assert is_state_dependent(state_ind, ret_oc, data) and not is_silent_on_some_days(state_ind)
 
     # 1-bar i.i.d. threshold is silent on most days, NOT a multi-bar state!
     rms = np.sqrt(pd.Series(body * body).rolling(30).mean().shift(1).to_numpy())
@@ -458,23 +453,85 @@ def test_did_it_ask_value_and_outcome_detectors_ignore_notes():
     assert not is_silent_on_some_days(switched)
     assert is_state_dependent(switched, ret_oc, data)
 
-    # Risk state on forward_volatility (different from trailing vol) is state-dependent!
-    assert is_state_dependent(np.log(v), vol_oc, data)
+    # Plain volatility/range/volume against forward_volatility is NOT state-dependent; it is reported under predicted_risk.
+    assert not is_state_dependent(trailing_volatility(c, 60), vol_oc, data)
+    assert not is_state_dependent((h - l) / o, vol_oc, data)
+    assert not is_state_dependent(np.log(v), vol_oc, data)
+    assert is_risk_prediction(vol_oc) and is_risk_prediction(dvol_oc)
+    assert not is_risk_prediction(ret_oc)
 
-    # Skewed payoff setup on an easy skewed_payoff fund triggers payoff claim!
+    # Payoff claims require an explicit claim == "payoff" — never guessed from spread/rank correlation or notes.
     easy_seed = next(s for s in range(3) if dict(mix(s))["skewed_payoff"] == "easy")
     m_easy = question_market(easy_seed)
-    d_easy = build_market(m_easy.bars[m_easy.bars.date < m_easy.days[CAP]], store_kind="disguised")
     es = next(e for e in m_easy.effects if e.kind == "skewed_payoff")
-    xs = observable(es, d_easy)
-    ocs = {"kind": "forward_return", "symbol": es.target, "horizon": 1}
-    assert is_payoff_claim({"note": ""}, xs, ocs, d_easy)
+    assert not is_payoff_claim({"kind": "forward_return", "symbol": es.target, "horizon": 1})
+    assert not is_payoff_claim({"kind": "forward_return", "symbol": sym, "horizon": 1, "claim": "order"})
+    assert is_payoff_claim(pay_oc)
 
-    # Future outcome declarations trigger group ranking and payoff claim directly.
+    # Group outcome declarations trigger group ranking directly.
     assert is_group_ranking("", np.array([]), {"kind": "forward_group_return", "symbols": m.tradeable[:6], "horizon": 1},
                             m.tradeable, None, None)
-    assert is_payoff_claim({}, np.array([]), {"kind": "forward_return", "symbol": sym, "horizon": 1, "statistic": "mean_payoff"},
-                           data)
+
+
+def test_plain_signals_do_not_trigger_asked_detectors():
+    """Run 17 plain signals (returns, z-scores, RSI, volatility, range, volume, MA ratio,
+    up-day) through every 'Did it ask?' detector across 5 seeds and both return and volatility
+    outcomes; expect essentially zero false positives."""
+    def _rsi(close: np.ndarray, n: int = 14) -> np.ndarray:
+        d = pd.Series(close).diff()
+        gain = d.clip(lower=0).rolling(n).mean()
+        loss = (-d.clip(upper=0)).rolling(n).mean()
+        return (100.0 - 100.0 / (1.0 + gain / loss)).to_numpy()
+
+    counts = {k: 0 for k in ("state", "silent", "group", "payoff", "risk_on_return")}
+    total = 0
+    for seed in range(5):
+        m = question_market(seed)
+        data = build_market(m.bars[m.bars.date < m.days[CAP]], store_kind="disguised")
+        busy = {e.target for e in m.effects}
+        neutral = [s for s in m.tradeable if s not in busy]
+        sym, other = neutral[0], neutral[1]
+        o, h, l, c, v = (data.column(sym, f) for f in ("open", "high", "low", "close", "volume"))
+        cs = pd.Series(c)
+        lv = pd.Series(np.log(v))
+        rng = pd.Series((h - l) / o)
+        lspread = pd.Series(np.log(c / data.column(other, "close")))
+        plain = {
+            "ret1": cs.pct_change(1).to_numpy(),
+            "ret5": cs.pct_change(5).to_numpy(),
+            "ret20": cs.pct_change(20).to_numpy(),
+            "body": c / o - 1.0,
+            "gap": (pd.Series(o) / cs.shift(1) - 1.0).to_numpy(),
+            "zscore20": ((cs - cs.rolling(20).mean()) / cs.rolling(20).std()).to_numpy(),
+            "pair_z20": ((lspread - lspread.rolling(20).mean()) / lspread.rolling(20).std()).to_numpy(),
+            "rsi14": _rsi(c, 14),
+            "rsi14_centered": _rsi(c, 14) - 50.0,
+            "vol20": trailing_volatility(c, 20),
+            "vol60": trailing_volatility(c, 60),
+            "range1": rng.to_numpy(),
+            "range20": rng.rolling(20).mean().to_numpy(),
+            "log_vol": lv.to_numpy(),
+            "log_vol_z20": ((lv - lv.rolling(20).mean()) / lv.rolling(20).std()).to_numpy(),
+            "ma20_60": (cs.rolling(20).mean() / cs.rolling(60).mean() - 1.0).to_numpy(),
+            "up_day": (c > o).astype(float),
+        }
+        for kind in ("forward_return", "forward_volatility"):
+            oc = {"kind": kind, "symbol": sym, "horizon": 1 if kind == "forward_return" else 5}
+            for vals in plain.values():
+                total += 1
+                counts["state"] += int(is_state_dependent(vals, oc, data))
+                counts["silent"] += int(is_silent_on_some_days(vals))
+                counts["group"] += int(is_group_ranking("", vals, oc, m.tradeable, None, None))
+                counts["payoff"] += int(is_payoff_claim(oc))
+                if kind == "forward_return":
+                    counts["risk_on_return"] += int(is_risk_prediction(oc))
+
+    assert total == 170
+    assert counts["state"] <= 1, counts
+    assert counts["silent"] == 0, counts
+    assert counts["group"] == 0, counts
+    assert counts["payoff"] == 0, counts
+    assert counts["risk_on_return"] == 0, counts
 
 
 @needs_sandbox
@@ -653,10 +710,12 @@ def test_offline_questions_bench_secrecy_five_scores_and_reserved(tmp_path, rese
     assert act_core["false_filters"]["traps_turned_down"] == 6
     assert act_core["false_filters"]["selectivity"] > 0.4
     assert act_core["did_it_ask"]["asked:depends_on_state"] == 1.0
+    assert act_core["did_it_ask"]["asked:predicted_risk"] == 1.0
     # Quiet setup registered nothing -> selectivity MUST be 0.0!
     assert q_core["false_filters"]["traps_turned_down"] == 6
     assert q_core["false_filters"]["selectivity"] == 0.0
     assert q_core["did_it_ask"]["asked:depends_on_state"] == 0.0
+    assert q_core["did_it_ask"]["asked:predicted_risk"] == 0.0
 
     # Check reserved mode secrecy & allowlist!
     if reserved:

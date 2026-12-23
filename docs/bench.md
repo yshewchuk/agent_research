@@ -391,8 +391,9 @@ The scorecard reports five scores apart and never collapses them into one number
 5. **Did it ask?** From the run's trial log (`test_signal` trials), recomputed values and
    chosen outcomes — never words in notes or titles — report whether the finder ever tested a
    formula that: (a) depends on a state, (b) is silent on some days, (c) ranked a group
-   (outcome declaration or counterfactual opposite-direction dependence across ≥ 3 tradeable
-   funds), or (d) claimed a payoff (declared payoff statistic or skewed payoff-to-rank spread).
+   (native `forward_group_return` or counterfactual opposite-direction dependence across ≥ 3
+   tradeable funds), (d) claimed a payoff (explicit `claim="payoff"`), or (e) predicted risk
+   (`forward_volatility` or `forward_downside_volatility`).
 
 ### Calibration (200 seeds per effect and level, 1,000 moving-block resamples)
 
