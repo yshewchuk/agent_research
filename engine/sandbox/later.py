@@ -17,11 +17,15 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from . import yardstick
 from .fills import DEFAULT_PLACEMENT_BARS, shortest_hold, window
 
 KINDS = ("forward_return", "forward_relative_return", "forward_volatility", "forward_downside_volatility",
          "forward_volume")
 GROUP_KIND = "forward_group_return"      # ranks funds against each other day by day; test_signal alone measures it
+MIN_GROUP = 5
+MAX_GROUP = 30
+GROUP_VOLATILITY_BARS = yardstick.GROUP_VOLATILITY_BARS
 RETURNS = ("forward_return", "forward_relative_return")
 WINDOWS = ("bars", "to_close", "overnight")
 PERIODS_PER_YEAR = 252
@@ -118,6 +122,35 @@ def parse(doc: dict, symbols: list[str], intraday: bool, placement_bars: int = D
     return list(dict.fromkeys(out))
 
 
+def parse_group(doc: dict, symbols: list[str], intraday: bool) -> tuple[tuple[str, ...], int]:
+    """Validate a `forward_group_return` outcome for `study.baseline`: (sorted symbols, horizon)."""
+    if intraday:
+        raise ValueError(f"{GROUP_KIND} is measured on daily bars only; on five-minute bars choose an outcome of one "
+                         "fund or one pair")
+    problems = []
+    horizon, funds = doc.get("horizon"), doc.get("symbols")
+    if isinstance(horizon, bool) or not isinstance(horizon, (int, np.integer)) or horizon < 1:
+        problems.append("horizon must be a whole number of bars, 1 or more")
+    if not isinstance(funds, (list, tuple)) or not all(isinstance(s, str) for s in funds):
+        problems.append(f"{GROUP_KIND} needs symbols: a list of {MIN_GROUP} to {MAX_GROUP} funds to rank")
+    else:
+        unknown = sorted({s[:40] for s in funds if s not in symbols})
+        if unknown:
+            problems.append(f"symbols names funds that are not in data.symbols: {', '.join(unknown[:10])}")
+        if len(set(funds)) != len(funds):
+            problems.append("symbols names a fund more than once")
+        if not MIN_GROUP <= len(funds) <= MAX_GROUP:
+            problems.append(f"symbols must name {MIN_GROUP} to {MAX_GROUP} funds; it names {len(funds)}")
+    if doc.get("claim", "order") != "order":
+        problems.append(f"claim must be order, or left out, for {GROUP_KIND}")
+    other = sorted(str(k)[:40] for k in set(doc) - {"kind", "symbols", "horizon", "claim"})
+    if other:
+        problems.append(f"{GROUP_KIND} does not take field(s): {', '.join(other[:10])}")
+    if problems:
+        raise ValueError("; ".join(problems[:2]))
+    return tuple(sorted(funds)), int(horizon)
+
+
 def names(outcomes: list[Outcome]) -> list[str]:
     """A short name for each: the fund, and whatever else differs between them."""
     kinds, spans, entries = {o.kind for o in outcomes}, {o.span for o in outcomes}, {o.entry for o in outcomes}
@@ -140,7 +173,8 @@ def _daily_return(o: np.ndarray, h: int) -> np.ndarray:
 
 def _log_returns(c: np.ndarray) -> np.ndarray:
     r = np.full(len(c), np.nan)
-    r[1:] = np.log(c[1:] / c[:-1])
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r[1:] = np.log(c[1:] / c[:-1])
     return r
 
 
@@ -198,17 +232,99 @@ def _five_minute(read, to_close: np.ndarray, o: Outcome, symbol: str, placement_
     return np.sqrt(_sum_over(r * r, t + 1, stop))
 
 
-def values(market, bars: int, o: Outcome) -> np.ndarray:
+def _five_minute_ends(to_close: np.ndarray, o: Outcome, placement_bars: int) -> np.ndarray:
+    """The last bar each five-minute outcome reads (its exit), by position: what must have ended
+    before the outcome is known."""
+    t = np.arange(len(to_close))
+    last = t + to_close
+    if o.kind in RETURNS:
+        leave = window(o.window, to_close, o.horizon, 0 if o.entry == "next_open" else placement_bars)[1]
+        return np.where(leave < 0, t, leave)
+    if o.window == "bars":
+        return t + o.horizon
+    if o.window == "to_close":
+        return last
+    return last + 1
+
+
+def values(market, bars: int, o: Outcome, close: np.ndarray | None = None,
+           placement_bars: int | None = None) -> np.ndarray:
     """The outcome of each of the market's first `bars` bars, NaN where it has none."""
+    pb = market.placement_bars if placement_bars is None else placement_bars
+
     def read(symbol, field):
+        if close is not None and field == "close" and symbol == o.symbol:
+            return np.asarray(close[:bars], dtype=np.float64)
         return market.column(symbol, field)[:bars]
 
     with np.errstate(divide="ignore", invalid="ignore"):
         if market.clock is None:
             return _daily(read, o)
         to_close = market.clock["to_close"][:bars]
-        out = _five_minute(read, to_close, o, o.symbol, market.placement_bars)
-        return out if o.symbol_b is None else out - _five_minute(read, to_close, o, o.symbol_b, market.placement_bars)
+        out = _five_minute(read, to_close, o, o.symbol, pb)
+        return out if o.symbol_b is None else out - _five_minute(read, to_close, o, o.symbol_b, pb)
+
+
+def baseline(market, bars: int, o: Outcome, close: np.ndarray | None = None,
+             placement_bars: int | None = None) -> np.ndarray:
+    """The engine's baseline predictor for each of the market's first `bars` bars, known at that
+    bar's close. One implementation, shared by `study.baseline`, `test_signal` and registration
+    (`engine/outcomes.py`)."""
+    pb = market.placement_bars if placement_bars is None else placement_bars
+
+    def read(symbol: str, field: str) -> np.ndarray:
+        if close is not None and field == "close" and symbol == o.symbol:
+            return np.asarray(close[:bars], dtype=np.float64)
+        return market.column(symbol, field)[:bars]
+
+    if market.clock is None:
+        h = o.horizon
+        if o.kind == "forward_return":
+            return yardstick.trailing_return(read(o.symbol, "close"), h)
+        if o.kind == "forward_relative_return":
+            return yardstick.trailing_return(read(o.symbol, "close"), h) - yardstick.trailing_return(
+                read(o.symbol_b, "close"), h)
+        ends = np.arange(bars) + h
+        target = values(market, bars, o, close=close, placement_bars=pb)
+        if o.kind == "forward_volume":
+            return yardstick.daily_volume(read(o.symbol, "volume"), target, ends)
+        size = _log_returns(read(o.symbol, "close"))
+        if o.kind == "forward_downside_volatility":
+            return yardstick.daily_volatility(size, target * np.sqrt(2.0), ends) / np.sqrt(2.0)
+        if o.kind == "forward_volatility":
+            return yardstick.daily_volatility(size, target, ends)
+        raise ValueError(f"unknown outcome kind {o.kind!r}")
+
+    since_open = market.clock["since_open"][:bars]
+    to_close = market.clock["to_close"][:bars]
+    if o.kind in RETURNS:
+        y = values(market, bars, o, close=close, placement_bars=pb)
+        return yardstick.same_slot_baseline(y, _five_minute_ends(to_close, o, pb), since_open)
+    down = o.kind == "forward_downside_volatility"
+    whole = Outcome("forward_volatility", o.symbol, o.horizon, None, o.window, o.entry) if down else o
+    level = values(market, bars, whole, close=close, placement_bars=pb)
+    ends = _five_minute_ends(to_close, whole, pb)
+    last_sessions = yardstick.same_slot_baseline(level, ends, since_open)
+    if o.kind == "forward_volume":
+        size = read(o.symbol, "volume")
+    elif o.kind in ("forward_volatility", "forward_downside_volatility"):
+        size = _log_returns(read(o.symbol, "close"))
+    else:
+        raise ValueError(f"unknown outcome kind {o.kind!r}")
+    if not down:
+        return yardstick.five_minute(np.abs(size), level, level, ends, since_open, last_sessions)
+    target = values(market, bars, o, close=close, placement_bars=pb) * np.sqrt(2.0)
+    return yardstick.five_minute(np.abs(size), target, level, ends, since_open, last_sessions) / np.sqrt(2.0)
+
+
+def group_baselines(market, bars: int, symbols: tuple[str, ...] | list[str], horizon: int) -> dict[str, np.ndarray]:
+    """The engine's baseline rankings for `forward_group_return`, one column per fund in `symbols`:
+    trailing return over `horizon`, and trailing 120-bar realised volatility."""
+    closes = [market.column(s, "close")[:bars] for s in symbols]
+    return {
+        "trailing_return": np.column_stack([yardstick.trailing_return(c, horizon) for c in closes]),
+        "trailing_volatility": np.column_stack([yardstick.trailing_volatility(c, GROUP_VOLATILITY_BARS) for c in closes]),
+    }
 
 
 # ---------- rank correlation (the arithmetic of engine/measure.py) ----------

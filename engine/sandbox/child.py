@@ -124,6 +124,7 @@ def _warm_up() -> None:
     frame.corr(), frame.corr(method="spearman"), frame.describe(), str(frame)
     pd.qcut(s, 4, labels=False), pd.concat([s, s], axis=1)
     np.linalg.lstsq(frame.to_numpy(), s.to_numpy(), rcond=None)
+    np.linalg.solve(np.eye(2), np.ones((2, 1)))
     np.random.default_rng(0).normal(size=3)
     # what code on five-minute bars reaches for: a time index, its parts, grouping by session
     t = pd.Series(np.arange(12.0), index=pd.date_range("2000-01-03 09:35", periods=12, freq="5min"))

@@ -130,7 +130,7 @@ def test_setup_builds_the_runtime_creates_the_user_and_says_what_it_did(tmp_path
     # the sandbox-side package, and only that, is copied from the engine
     package = site / "research_sandbox"
     assert sorted(p.name for p in package.iterdir()) == ["__init__.py", "child.py", "fills.py", "later.py", "lockdown.py", "market.py",
-                                                         "strategy.py", "study.py", "ta.py", "tables.py"]
+                                                         "strategy.py", "study.py", "ta.py", "tables.py", "yardstick.py"]
     for f in package.iterdir():
         assert f.read_text() == (REPO_ROOT / "engine" / "sandbox" / f.name).read_text()
         assert "from .." not in f.read_text() and "import engine" not in f.read_text()    # it stands alone

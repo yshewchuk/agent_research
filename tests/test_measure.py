@@ -5,7 +5,8 @@ import numpy as np
 import pytest
 
 from engine import measure
-from engine.measure import bootstrap_range, measure_signal, partial_spearman, quintile, rank, spearman
+from engine.measure import (bootstrap_range, measure_signal, partial_bootstrap_range, partial_spearman, quintile,
+                            rank, session_bootstrap_range, spearman)
 from tests import handcalc
 from tests.synth import day_labels
 
@@ -204,6 +205,34 @@ def test_degenerate_inputs_give_nulls_not_errors():
     with pytest.raises(ValueError):
         measure_signal(np.ones(3), np.ones(4), np.ones(3), [1, 2, 3], False, 1)
     assert measure.BOOTSTRAP_SAMPLES == 1000 and measure.MIN_PERIOD_BARS == 10
+
+
+def test_partial_bootstrap_range_matches_hand_calculation_and_handles_degenerate_controls():
+    rng = np.random.default_rng(17)
+    b = np.round(rng.normal(size=50), 1)                  # ties, to check average ranks
+    x = 0.7 * b + rng.normal(size=50)
+    y = 0.7 * b + 0.5 * x + rng.normal(size=50)
+    got = partial_bootstrap_range(x, y, b, block=10, seed=42, samples=120)
+    want = handcalc.partial_bootstrap(x.tolist(), y.tolist(), b.tolist(), 10, 42, 120)
+    assert got == pytest.approx(want, rel=1e-10) and got[0] < partial_spearman(x, y, [b]) < got[1]
+    assert partial_bootstrap_range(x[:19], y[:19], b[:19], block=10) is None
+    assert partial_bootstrap_range(b, y, b, block=10, seed=42, samples=30) is None        # nothing left after b
+    # a constant control removes nothing, so the partial range equals the plain range
+    flat = np.ones_like(b)
+    assert partial_bootstrap_range(x, y, flat, block=10, seed=42, samples=60) == pytest.approx(
+        bootstrap_range(x, y, block=10, seed=42, samples=60), abs=1e-12)
+    # on sessions, every observation its own session matches the daily range; grouped sessions match by hand
+    sessions = np.repeat(np.arange(25), 2)
+    got_s = partial_bootstrap_range(x, y, b, block=5, seed=11, samples=50, sessions=sessions)
+    starts = np.random.default_rng(11).integers(0, 25 - 5 + 1, size=(50, 5))
+    drawn = []
+    for row in starts:
+        picked = (row[:, None] + np.arange(5)).ravel()[:25]
+        idx = np.concatenate([np.flatnonzero(sessions == s) for s in picked])
+        drawn.append(partial_spearman(x[idx], y[idx], [b[idx]]))
+    assert got_s == pytest.approx(list(np.quantile(drawn, [0.05, 0.95])), abs=1e-12)
+    assert partial_bootstrap_range(x, y, flat, block=5, seed=11, samples=50, sessions=sessions) == pytest.approx(
+        session_bootstrap_range(x, y, sessions, block=5, seed=11, samples=50), abs=1e-12)
 
 
 def test_abs_difference_measures_strength_whatever_the_signs():

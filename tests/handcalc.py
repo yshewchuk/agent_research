@@ -72,6 +72,41 @@ def partial(r_xy: float, r_xz: float, r_yz: float) -> float:
     return (r_xy - r_xz * r_yz) / math.sqrt((1 - r_xz ** 2) * (1 - r_yz ** 2))
 
 
+def partial_rank_correlation(a: list[float], b: list[float], c: list[float]):
+    """Partial rank correlation of a and b given c, matching engine.measure.partial_spearman."""
+    if len(a) < 4:
+        return None
+    r_xy, r_xz, r_yz = rank_correlation(a, b), rank_correlation(a, c), rank_correlation(b, c)
+    if r_xy is None:
+        return None
+    if r_xz is None or r_yz is None:
+        return r_xy
+    if 1 - r_xz ** 2 < 1e-12 or 1 - r_yz ** 2 < 1e-12:
+        return None
+    return max(-1.0, min(1.0, partial(r_xy, r_xz, r_yz)))
+
+
+def partial_bootstrap(a: list[float], b: list[float], c: list[float], block: int, seed: int, samples: int):
+    n = len(a)
+    if n < 2 * block or n < 4 or samples < 1:
+        return None
+    blocks = math.ceil(n / block)
+    starts = np.random.default_rng(seed).integers(0, n - block + 1, size=(samples, blocks))
+    found = []
+    for row in starts:
+        idx: list[int] = []
+        for s in row:
+            idx.extend(range(int(s), int(s) + block))
+        idx = idx[:n]
+        r = partial_rank_correlation([a[i] for i in idx], [b[i] for i in idx], [c[i] for i in idx])
+        if r is not None:
+            found.append(r)
+    if not found:
+        return None
+    found.sort()
+    return [percentile(found, 0.05), percentile(found, 0.95)]
+
+
 def quintiles(values: list[float]) -> list[int]:
     n = len(values)
     return [min(4, math.floor(5 * (r - 1) / n)) for r in ranks(values)]
@@ -90,6 +125,7 @@ def expected_measurements(signal, outcome, baseline, labels, calendar: bool, hor
     common = [i for i in usable if finite(baseline[i])]
     xs, ys, bs = [signal[i] for i in common], [outcome[i] for i in common], [baseline[i] for i in common]
     r_by, r_xy, r_xb = rank_correlation(bs, ys), rank_correlation(xs, ys), rank_correlation(xs, bs)
+    p_rho = partial_rank_correlation(xs, ys, bs)
 
     q = quintiles(x)
     means, counts = [], []
@@ -108,9 +144,13 @@ def expected_measurements(signal, outcome, baseline, labels, calendar: bool, hor
     rows = []
     for p in dict.fromkeys(period):
         inside = [i for i in usable if period[i] == p]
+        inside_c = [i for i in common if period[i] == p]
         r = rank_correlation([signal[i] for i in inside], [outcome[i] for i in inside]) if len(inside) >= 10 else None
-        rows.append({"period": p, "usable_bars": len(inside), "rank_correlation": r})
+        pr = (partial_rank_correlation([signal[i] for i in inside_c], [outcome[i] for i in inside_c],
+                                       [baseline[i] for i in inside_c]) if len(inside_c) >= 10 else None)
+        rows.append({"period": p, "usable_bars": len(inside), "rank_correlation": r, "partial_rank_correlation": pr})
     measured = [r["rank_correlation"] for r in rows if r["rank_correlation"] is not None]
+    partial_measured = [r["partial_rank_correlation"] for r in rows if r["partial_rank_correlation"] is not None]
 
     return {
         "bars": n,
@@ -126,7 +166,8 @@ def expected_measurements(signal, outcome, baseline, labels, calendar: bool, hor
             "signal_rank_correlation": r_xy,
             "difference": r_xy - r_by,
             "abs_difference": abs(r_xy) - abs(r_by),
-            "partial_rank_correlation": partial(r_xy, r_xb, r_by),
+            "partial_rank_correlation": p_rho,
+            "partial_rank_correlation_range_90": partial_bootstrap(xs, ys, bs, block, seed, samples),
         },
         "quintiles": {"mean_outcome": means, "counts": counts, "top_minus_bottom": means[4] - means[0]},
         "turnover": {"rank_autocorrelation_lag1": auto, "turnover": 1 - auto, "quintile_change_share": changed},
@@ -135,6 +176,9 @@ def expected_measurements(signal, outcome, baseline, labels, calendar: bool, hor
             "periods": rows,
             "periods_measured": len(measured),
             "periods_same_sign": sum(1 for r in measured if (r > 0) == (rho > 0) and r != 0),
+            "partial_periods_measured": len(partial_measured),
+            "partial_periods_same_sign": sum(1 for r in partial_measured
+                                             if p_rho is not None and p_rho != 0 and (r > 0) == (p_rho > 0) and r != 0),
         },
         "registered": {"compared": 0, "most_similar": None, "rank_correlations": [], "same_outcome_signals": [],
                        "partial_rank_correlation": None},
