@@ -8,6 +8,8 @@ from pathlib import Path
 
 import yaml
 
+from .ledger import GIT_FOREGROUND
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 # From a checkout the templates sit beside the package; an installed wheel carries a copy inside it.
 TEMPLATES = REPO_ROOT / "templates" if (REPO_ROOT / "templates").is_dir() else Path(__file__).resolve().parent / "_templates"
@@ -53,7 +55,7 @@ def init_instance(path: str | Path, kind: str = "research") -> Path:
         if kind == "calibration":
             (target / "secrets").mkdir()
             os.chmod(target / "secrets", 0o700)
-        subprocess.run(["git", "init", "-q", str(target / "ledger")], check=True)
+        subprocess.run(["git", *GIT_FOREGROUND, "init", "-q", str(target / "ledger")], check=True)
         return target
     except BaseException:
         # leave nothing half-made behind, so a corrected retry is not refused as "non-empty"

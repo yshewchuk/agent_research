@@ -272,9 +272,6 @@ Found while trying a change to the role texts on made-up markets (a market with 
 
 - **How much money each strategy gets.** Maximum risk and the return for each unit of it are recorded for every evaluation. Nothing uses them yet.
 - **Counting the test's declines before it is spent.** A strategy with the claim `falling_markets` can use up its test and still get insufficient evidence, because nothing after the development cap is read before the release. The owner could state the count as a setting.
-- **Paper trading of a passed strategy whose claim is not `return`.** `engine/paper.py` reads the comparison's weights from the test's
-  first check, where only `return` puts them. For the other claims it should take the development weights, as it already does for
-  a followed strategy with the claim `lower_risk`. The page's expected range also reads the edge, not the claim.
 - **Judging strategies together.** Each claim is judged alone. Whether a strategy improves the set already held is not measured.
 
 ### A strategy's edge is measured from when its pieces exist (decided 2026-12-22)

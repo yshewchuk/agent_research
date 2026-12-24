@@ -33,6 +33,13 @@ def test_a_missing_folder_is_refused_and_a_plain_folder_becomes_a_repository(tmp
     assert ledger.runs() == [] and ledger.trials("run-a") == [] and ledger.signals() == [] and ledger.index() == []
 
 
+def test_maintenance_stays_in_the_foreground_even_for_an_existing_ledger(ledger):
+    for setting in ("maintenance.autoDetach", "gc.autoDetach"):
+        git(ledger, "config", setting, "true")
+        assert Ledger(ledger.path)._git("config", "--get", setting).strip() == "false"
+        assert git(ledger, "config", "--get", setting).strip() == "true"
+
+
 def test_concurrent_releases_must_use_a_current_shared_signal_count(ledger):
     for _ in range(3):
         ledger.write_signal({}, "# signal")

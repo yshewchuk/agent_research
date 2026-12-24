@@ -511,6 +511,7 @@ def test_misplaced_unknown_key_relocated_once_and_then_idempotent(tmp_path, caps
     ("data.yaml", "cache_limit_mb: .inf\n", "cache_limit_mb"),
     ("runner.yaml", "limits:\n  decision_seconds: 999\n", "decision_seconds"),
     ("budgets.yaml", "per_run:\n  max_trials: 0\n", "max_trials"),
+    ("budgets.yaml", "efforts:\n  signal_finder: huge\n", "effort must be one of"),
     ("agents.yaml", "work_dir: relative/path\n", "work_dir"),
     ("storage.yaml", "backend: s3\n", "storage.s3.bucket"),
     ("storage.yaml", "backend: s3\ns3:\n  bucket: b\n  lake_folder: /\n  region: us-east-1\n", "storage.s3.lake_folder"),
