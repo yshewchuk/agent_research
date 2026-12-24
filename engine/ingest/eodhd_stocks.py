@@ -34,18 +34,18 @@ def stock_id(code: str) -> int:
 
 
 def _members(files) -> dict:
-    by_code = defaultdict(dict)
-    seen = set()
+    """The latest sample file for each year wins, so re-choosing a year updates membership."""
+    by_year = {}
     for _, batch in files:
         for year, groups in batch.items():
-            if year in seen:
-                continue
-            seen.add(year)
-            for label in ("most_traded", "smaller"):
-                for code in groups[label]:
-                    if int(year) in by_code[code]:
-                        raise ValueError(f"duplicate EODHD member in {year}")
-                    by_code[code][int(year)] = label
+            by_year[year] = groups
+    by_code = defaultdict(dict)
+    for year, groups in by_year.items():
+        for label in ("most_traded", "smaller"):
+            for code in groups[label]:
+                if int(year) in by_code[code]:
+                    raise ValueError(f"duplicate EODHD member in {year}")
+                by_code[code][int(year)] = label
     return by_code
 
 

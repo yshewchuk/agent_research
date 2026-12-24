@@ -440,3 +440,20 @@ def test_split_volume_basis_adjusted_unadjusted_mixed_and_undecided_cashout(lake
     assert (ph.iloc[10:].traded_value == 2000.0).all()
     assert stock_table.VERSION >= 4
     assert_full_matches(lake)
+
+
+def test_rechosen_sample_file_updates_year_membership(lake):
+    put(lake, "eod/2022-02-01", {
+        "OLD_TOP": prices(("2022-01-03", 10, 10, 10, 100)),
+        "NEW_TOP": prices(("2022-01-03", 20, 20, 20, 100)),
+    })
+    put(lake, "sample/members-2022-02-01", {"2022": {"most_traded": ["OLD_TOP"], "smaller": []}})
+    build_curated(lake)
+    before = table(lake).set_index("stock_id")
+    assert before.loc[stock_id("OLD_TOP"), "is_member"] and not before.loc[stock_id("NEW_TOP"), "is_member"]
+    # A newer members file re-chooses 2022 without deleting the earlier raw file.
+    put(lake, "sample/members-2022-02-02", {"2022": {"most_traded": ["NEW_TOP"], "smaller": []}})
+    assert build_curated(lake)[DATASET] == 1
+    after = table(lake).set_index("stock_id")
+    assert not after.loc[stock_id("OLD_TOP"), "is_member"] and after.loc[stock_id("NEW_TOP"), "is_member"]
+    assert_full_matches(lake)

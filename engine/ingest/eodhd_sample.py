@@ -49,6 +49,7 @@ import re
 import statistics
 import zlib
 from datetime import date, timedelta
+from pathlib import Path
 from typing import Iterable, Protocol
 
 from ..cache import Cache
@@ -61,6 +62,7 @@ from .eodhd import (MAX_FAILURES, RECENT_DAYS, DailyLimitReached, EodhdClient, E
 from .eodhd_volume import (SplitDecision, decide_csv, is_decidable, safe_divisor, upper_divisor)
 
 DEFAULTS = {"first_year": 2008, "most_traded": 1000, "smaller": 500, "smaller_min_daily_value": 1_000_000}
+SAMPLE_VERSION = 2           # raise when the selection rule changes so earlier years are chosen again
 BULK_CALLS = 100
 MIN_BULK_ROWS = 100          # fewer rows than this on a real session is a broken answer
 CODES_A_FILE = 200
@@ -526,6 +528,8 @@ class _Sample:
         self.not_ready: list[int] = []
         self.refused: dict[str, str] = {}
         self.new_years: list[str] = []
+        self.rechosen_years: list[str] = []
+        self.changed_years: list[str] = []
         self.volume_check_calls = 0
         self._decisions_cache: dict[tuple[str, str], list[SplitDecision]] = {}
         self._confirmed_ever: set[str] = set()
@@ -563,12 +567,12 @@ class _Sample:
             raise EodhdError(f"{len(failures)} requests for {kind} failed, the last with: {list(failures.values())[-1]}")
         return same_day
 
-    def fetch_splits(self, codes: Iterable[str], since: str) -> None:
+    def fetch_splits(self, codes: Iterable[str], since: str, *, retry_missing: bool = True) -> None:
         """The split list of each code, unless one fetched on or after `since` is held. One that
-        EODHD did not have is asked for again on a later day."""
+        EODHD did not have is asked for again on a later day when `retry_missing` is true."""
         latest, today = self.raw.latest("splits"), self.client.today().isoformat()
         pending = [c for c in sorted(codes) if c not in latest or fetched_on(latest[c]) < since
-                   or (c in self.raw.files[latest[c]]["missing"] and fetched_on(latest[c]) < today)]
+                   or (retry_missing and c in self.raw.files[latest[c]]["missing"] and fetched_on(latest[c]) < today)]
         for i in range(0, len(pending), CODES_A_FILE):
             while not self.fetch_batch("splits", pending[i: i + CODES_A_FILE], self.client.today()):
                 pass
@@ -790,7 +794,7 @@ class _Sample:
         bars, sessions, as_of, unlisted = self.december(year, stocks, old)
         if not bars:
             raise YearRefused(f"EODHD holds no trading for December {year - 1}: set eodhd.sample.first_year later")
-        self.fetch_splits(bars, as_of)
+        self.fetch_splits(bars, as_of, retry_missing=str(year) not in self.members)
         latest = self.raw.latest("splits")       # a list older than the volume could lack a split
         current = [code for code in bars if code in latest and fetched_on(latest[code]) >= as_of]
         splits = {code: split_ratios(text) for code, text in self.raw.texts("splits", current) if text is not None}
@@ -909,15 +913,54 @@ class _Sample:
 
         values = v_min
         companies = one_code_a_company(values, bars, stocks)
-        self.members[str(year)] = choose(companies, self.settings)
-        self.new_years.append(str(year))
-        self.raw.manifest.data["sample"][str(year)] = {
+        chosen = choose(companies, self.settings)
+        sy = str(year)
+        prior = self.members.get(sy)
+        self.members[sy] = chosen
+        if prior is None:
+            self.new_years.append(sy)
+        else:
+            self.rechosen_years.append(sy)
+            if chosen != prior:
+                self.changed_years.append(sy)
+        top_30 = [
+            {
+                "code": code,
+                "name": stocks[code].get("Name") or "",
+                "median_traded_value": round(companies[code], 2),
+                "volume_basis": basis[code],
+                "confirmed": bool(confirmed[code]),
+            }
+            for code in chosen["most_traded"][:30]
+        ]
+        self.raw.manifest.data["sample"][sy] = {
+            "version": SAMPLE_VERSION,
             **self.settings, "stocks": len(bars), "days": sessions, "left_out": left_out,
             "placeholder_days": placeholder_days, "second_codes": len(values) - len(companies),
-            "unlisted_codes": unlisted, "confirmed": sum(confirmed.values()), "unchecked": unchecked_count}
+            "unlisted_codes": unlisted, "confirmed": sum(confirmed.values()), "unchecked": unchecked_count,
+            "top_30": top_30}
 
-    def choose_years(self) -> None:
-        years = [y for y in range(self.settings["first_year"], self.client.today().year + 1) if str(y) not in self.members]
+    def _years_to_choose(self, rechoose: bool | Iterable[int]) -> list[int]:
+        all_years = list(range(self.settings["first_year"], self.client.today().year + 1))
+        requested: set[int] = set()
+        if rechoose is True:
+            requested = set(all_years)
+        elif rechoose:
+            requested = set(rechoose)
+            bad = sorted(y for y in requested if y < self.settings["first_year"] or y > self.client.today().year)
+            if bad:
+                raise ValueError(f"cannot re-choose year(s) outside {self.settings['first_year']}.."
+                                 f"{self.client.today().year}: {', '.join(map(str, bad))}")
+        sample_meta = self.raw.manifest.data.get("sample") or {}
+        return [
+            y for y in all_years
+            if str(y) not in self.members
+            or y in requested
+            or sample_meta.get(str(y), {}).get("version", 1) < SAMPLE_VERSION
+        ]
+
+    def choose_years(self, rechoose: bool | Iterable[int] = False) -> None:
+        years = self._years_to_choose(rechoose)
         for year in years:
             try:
                 if not self.fetch_december(year):
@@ -940,7 +983,7 @@ class _Sample:
         old, latest = {}, self.raw.latest("eod")
         for code, text in self.raw.texts("eod", reused):
             old |= _bars((r for r in rows(text or "") if r["date"].startswith(months)), fetched_on(latest[code]), code)
-        if later_chosen and any(not any(self.market_days.day(d.isoformat()) for d in self._december_sessions(y))
+        if later_chosen and any(not any(self.market_days.day(d.isoformat()) for d in reversed(self._december_sessions(y)))
                                 for y in years):
             self._seed_later_market_checks(later_chosen, stocks, old)
         try:
@@ -951,7 +994,9 @@ class _Sample:
                     self.refused[str(year)] = str(e)
         finally:
             self.new_years.sort()
-            if self.new_years:
+            self.rechosen_years.sort()
+            self.changed_years.sort()
+            if self.new_years or self.changed_years:
                 self.raw.write(f"sample/members-{self.client.today()}", ".json.gz", canonical_json(self.members))
 
     def fetch_members(self, refetch_before: str) -> list[str]:
@@ -962,18 +1007,88 @@ class _Sample:
         return [c for c in codes if c not in latest or c in self.raw.files[latest[c]]["missing"]]
 
 
+def format_report(manifest_data: dict, members: dict[str, dict], summary: dict) -> str:
+    """Human-checkable Markdown report covering every chosen year."""
+    years = sorted(members)
+    lines = ["# EODHD Yearly Stock Sample Report", ""]
+    span = f"{years[0]} to {years[-1]}" if years else "none"
+    lines.append(f"- Years chosen: {len(years)} ({span})")
+    lines.append(f"- Newly chosen in this run: {', '.join(summary['new_years']) or 'none'}")
+    if summary.get("rechosen_years"):
+        changed = ", ".join(summary["changed_years"]) or "none"
+        lines.append(f"- Re-chosen in this run: {', '.join(summary['rechosen_years'])} (changed: {changed})")
+    lines.append(f"- EODHD calls used in this run: {summary['calls']:,} "
+                 f"(volume-basis history checks: {summary.get('volume_check_calls', 0):,})")
+    if summary.get("refused"):
+        lines.append(f"- Refused years: {', '.join(sorted(summary['refused']))}")
+    if summary.get("not_ready"):
+        lines.append(f"- Not ready yet: {', '.join(map(str, sorted(summary['not_ready'])))}")
+    lines.append("")
+
+    sample_meta = manifest_data.get("sample") or {}
+    for year in years:
+        meta = sample_meta.get(year) or {}
+        groups = members[year]
+        most_n = len(groups.get("most_traded") or ())
+        small_n = len(groups.get("smaller") or ())
+        lines.append(f"## {year}")
+        lines.append("")
+        lines.append(
+            f"- December {int(year) - 1} sessions: {meta.get('days', '?')} | "
+            f"Common stocks seen: {meta.get('stocks', '?')} | "
+            f"Members: {most_n + small_n} ({most_n} most traded, {small_n} smaller)"
+        )
+        lines.append(
+            f"- Confirmed by second source: {meta.get('confirmed', 0)} | "
+            f"Could not be checked: {meta.get('unchecked', 0)}"
+        )
+        left_out = meta.get("left_out") or {}
+        if left_out:
+            lines.append("- Left out:")
+            for reason, codes in sorted(left_out.items()):
+                lines.append(f"  - {reason}: {len(codes)}")
+        else:
+            lines.append("- Left out: none")
+        lines.append("")
+        top = meta.get("top_30") or []
+        if top:
+            lines.append("### 30 most traded")
+            lines.append("")
+            lines.append("| # | Code | Name | Median traded value | Volume basis | Confirmed |")
+            lines.append("|---:|---|---|---:|---|---|")
+            for idx, item in enumerate(top, 1):
+                name = str(item.get("name") or "").replace("|", "/")
+                val = float(item.get("median_traded_value", 0.0))
+                basis = item.get("volume_basis") or ""
+                conf = "yes" if item.get("confirmed") else "no"
+                lines.append(f"| {idx} | {item['code']} | {name} | ${val:,.0f} | {basis} | {conf} |")
+            lines.append("")
+    return "\n".join(lines)
+
+
+def write_report(reports_dir: Path, manifest_data: dict, members: dict[str, dict], summary: dict) -> Path:
+    """Write the Markdown report into `<instance>/reports/eodhd_sample.md`."""
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    path = reports_dir / "eodhd_sample.md"
+    path.write_text(format_report(manifest_data, members, summary), encoding="utf-8")
+    return path
+
+
 def ingest_eodhd_sample(client: EodhdClient, storage: Storage, cache: Cache, settings: dict,
                         refetch_before: date | None = None,
-                        market_days: MarketDays | None = None) -> dict:
+                        market_days: MarketDays | None = None,
+                        rechoose: bool | Iterable[int] = False,
+                        reports_dir: Path | None = None) -> dict:
     """Resumable: a run that is interrupted, or stops at the day's limit, goes on where it was.
-    `refetch_before` downloads again what the members' files fetched before that day hold."""
+    `refetch_before` downloads again what the members' files fetched before that day hold.
+    `rechoose` chooses already-chosen years again from stored files without re-downloading them."""
     if refetch_before and refetch_before > client.today():
         raise ValueError("the day to download again from cannot be in the future")
     raw = RawZone(storage, cache, client.today)
     work = _Sample(client, raw, settings, market_days=market_days)
     stopped, no_history = None, []
     try:
-        work.choose_years()
+        work.choose_years(rechoose=rechoose)
         no_history = work.fetch_members(refetch_before.isoformat() if refetch_before else "")
     except DailyLimitReached as e:
         stopped = str(e)
@@ -981,7 +1096,15 @@ def ingest_eodhd_sample(client: EodhdClient, storage: Storage, cache: Cache, set
         raw.manifest.data["refused_years"] = work.refused
         raw.save()
     sizes = {y: sum(map(len, groups.values())) for y, groups in work.members.items()}
-    return {"downloaded_files": raw.downloaded, "calls": client.calls, "stopped": stopped, "years": sizes,
-            "new_years": work.new_years, "not_ready": work.not_ready, "no_history": no_history, "failed": work.failed,
-            "refused": work.refused, "volume_check_calls": work.volume_check_calls,
-            "left_out": {y: raw.manifest.data["sample"][y]["left_out"] for y in work.new_years}}
+    touched = sorted(set(work.new_years) | set(work.rechosen_years))
+    summary = {
+        "downloaded_files": raw.downloaded, "calls": client.calls, "stopped": stopped, "years": sizes,
+        "new_years": work.new_years, "rechosen_years": work.rechosen_years, "changed_years": work.changed_years,
+        "not_ready": work.not_ready, "no_history": no_history, "failed": work.failed,
+        "refused": work.refused, "volume_check_calls": work.volume_check_calls,
+        "left_out": {y: raw.manifest.data["sample"][y]["left_out"] for y in touched},
+        "report_path": None,
+    }
+    if reports_dir is not None:
+        summary["report_path"] = str(write_report(reports_dir, raw.manifest.data, work.members, summary))
+    return summary

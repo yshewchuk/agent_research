@@ -140,8 +140,10 @@ def lake(research_instance, tmp_path):
     return LocalStorage(tmp_path / "lake"), Cache(research_instance)
 
 
-def sample(fake, lake, settings=SETTINGS, refetch_before=None, market_days=None, **more):
-    return ingest_eodhd_sample(client_of(fake, **more), *lake, settings, refetch_before, market_days=market_days)
+def sample(fake, lake, settings=SETTINGS, refetch_before=None, market_days=None,
+           rechoose=False, reports_dir=None, **more):
+    return ingest_eodhd_sample(client_of(fake, **more), *lake, settings, refetch_before,
+                               market_days=market_days, rechoose=rechoose, reports_dir=reports_dir)
 
 
 def intraday(fake, lake, tickers, start, end):
@@ -583,6 +585,82 @@ def test_without_market_days_everything_is_marked_unchecked_and_expensive_stocks
     assert eodhd_sample.match_market_days(bars, [], ref_wrong_vol)[0] is False
 
 
+def test_rechoosing_from_stored_files_costs_zero_calls_reports_changes_and_writes_report(lake, research_instance):
+    d1 = date(2021, 5, 3)
+    stocks = {
+        "BIG": stock(90, price=50.0, name="Big Corp"),
+        "MID": stock(40, price=20.0, name="Mid Corp"),
+        "FOREIGN": stock(500, price=4500.0, name="Old US Name Inc", delisted=True),
+        "REV": stock(60, price=10.0, name="Reverse Split Co", splits={d1: 0.1}, unadjusted_splits={d1}),
+    }
+    fake = FakeEodhd(stocks)
+    # First run WITHOUT market_days: FOREIGN tops 2021 and 2022.
+    first = sample(fake, lake, {**SETTINGS, "most_traded": 3, "smaller": 1}, reports_dir=research_instance.reports_dir)
+    assert members(lake)["2021"]["most_traded"][0] == "FOREIGN"
+    assert first["rechosen_years"] == [] and first["changed_years"] == []
+    report_file = research_instance.reports_dir / "eodhd_sample.md"
+    assert first["report_path"] == str(report_file) and report_file.is_file()
+
+    # Re-choosing on a LATER day with the same lake files costs ZERO calls and reports no changes.
+    fake.today = date(2022, 3, 10)
+    fake.requests.clear()
+    same = sample(fake, lake, {**SETTINGS, "most_traded": 3, "smaller": 1},
+                  rechoose=True, reports_dir=research_instance.reports_dir)
+    assert same["calls"] == 0 and fake.requests == []
+    assert same["rechosen_years"] == ["2021", "2022"] and same["changed_years"] == []
+
+    # Now add raw/market_days for 2021 only (leaving 2022 unchecked) and re-choose from stored files:
+    # 2021 changes (FOREIGN dropped!), 2022 stays unchanged; still ZERO calls for stored files!
+    put_market_days(lake[0], fake, 2021, {"BIG": "BIG", "MID": "MID", "REV": "REV"})
+    fake.requests.clear()
+    changed = sample(fake, lake, {**SETTINGS, "most_traded": 3, "smaller": 1},
+                     rechoose=True, reports_dir=research_instance.reports_dir)
+    assert changed["rechosen_years"] == ["2021", "2022"]
+    assert changed["changed_years"] == ["2021"]
+    assert members(lake)["2021"]["most_traded"] == ["BIG", "REV", "MID"]
+    assert fake.count("eod-bulk-last-day") == 0 and fake.count("exchange-symbol-list") == 0
+    assert fake.count("splits/") == 0
+
+    # Check every required element in the human-checkable report written to the instance.
+    text = report_file.read_text(encoding="utf-8")
+    assert "## 2021" in text and "## 2022" in text
+    assert "Re-chosen in this run: 2021, 2022 (changed: 2021)" in text
+    assert "Big Corp" in text and "Reverse Split Co" in text
+    assert "| 1 | BIG | Big Corp |" in text and "| unadjusted | yes |" in text
+    assert f"{eodhd_sample.NOT_IN_MARKET_DAYS}: 1" in text
+    assert "Could not be checked: 0" in text                           # 2021 fully checked
+    assert "Could not be checked: 4" in text                           # 2022 unchecked
+
+
+def test_earlier_version_year_like_2022_is_automatically_chosen_again(lake):
+    stocks = {
+        "BIG": stock(90, price=50.0, name="Big Corp"),
+        "MID": stock(40, price=20.0, name="Mid Corp"),
+        "FOREIGN": stock(500, price=4500.0, name="Old US Name Inc", delisted=True),
+    }
+    fake = FakeEodhd(stocks)
+    # Populate the raw lake with a v1-style 2022 sample (no "version" key in manifest, wrong top stock!).
+    sample(fake, lake, {**SETTINGS, "first_year": 2022, "most_traded": 2, "smaller": 0})
+    assert members(lake)["2022"]["most_traded"] == ["FOREIGN", "BIG"]
+    raw_manifest = json.loads(lake[0].get(eodhd.MANIFEST_KEY))
+    raw_manifest["sample"]["2022"].pop("version", None)                # simulate pre-fix run's manifest
+    lake[0].put(eodhd.MANIFEST_KEY, json.dumps(raw_manifest).encode())
+    put_market_days(lake[0], fake, 2022, {"BIG": "BIG", "MID": "MID"})
+
+    # A plain run (rechoose=False) MUST automatically re-choose 2022 and fix its members!
+    fake.today = date(2022, 3, 2)
+    fake.requests.clear()
+    fixed = sample(fake, lake, {**SETTINGS, "first_year": 2022, "most_traded": 2, "smaller": 0})
+    assert fixed["rechosen_years"] == ["2022"] and fixed["changed_years"] == ["2022"]
+    assert members(lake)["2022"]["most_traded"] == ["BIG", "MID"]
+    assert manifest(lake)["sample"]["2022"]["version"] == eodhd_sample.SAMPLE_VERSION
+    # Only the newly added member MID needed a history fetch (bulk, symbols, splits all reused).
+    assert fake.count("eod-bulk-last-day") == 0 and fake.count("exchange-symbol-list") == 0
+    # A subsequent plain run does not re-choose 2022 again.
+    fake.requests.clear()
+    assert sample(fake, lake, {**SETTINGS, "first_year": 2022, "most_traded": 2, "smaller": 0})["calls"] == 0
+
+
 def test_a_new_year_keeps_old_members_and_asks_for_split_lists_as_new_as_its_volume(lake):
     fake = FakeEodhd(market(), today=date(2021, 3, 1))
     sample(fake, lake)
@@ -829,6 +907,12 @@ def test_the_commands_report_and_a_stopped_run_exits_1(research_instance, monkey
     out = capsys.readouterr().out
     assert "chosen for 2 years, 2 of them now" in out and "2021: left out of the ranking, no usable split list: 1 (NOLIST)" in out and "NOLIST" in out
     assert re.search(r"44\d\d EODHD calls used", out)
+    report_path = research_instance.reports_dir / "eodhd_sample.md"
+    assert f"Report: {report_path}" in out and report_path.is_file()
+    # CLI --rechoose runs from stored files with zero calls and reports what changed.
+    assert cli.main(["ingest", "eodhd-sample", "--rechoose", *where]) == 0
+    re_out = capsys.readouterr().out
+    assert "Re-chosen: 2021, 2022; changed: none." in re_out and "0 EODHD calls used" in re_out
     assert cli.main(["ingest", "eodhd-intraday", "--ticker", "SPY", "--to", "2022-02-20", *where]) == 1
     assert "Run the same command again after midnight UTC" in capsys.readouterr().out
 
