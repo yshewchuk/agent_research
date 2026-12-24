@@ -576,8 +576,8 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
     first_market = next(iter(markets))
     efforts = {s.name: effort_for(sources[s.name][first_market], role, s.effort or effort) for s in setups}
     card = {
-        "bench": {"efforts": efforts, "seed": seed, "runs": runs, "bars": bars, "held_back": held_back, "started": started,
-                  "finished": None, "stopped": None, "out": str(out), "engine_commit": commit, "engine_modified": modified,
+        "bench": {"seed": seed, "runs": runs, "bars": bars, "held_back": held_back, "efforts": efforts,
+                  "started": started, "finished": None, "stopped": None, "out": str(out), "engine_commit": commit, "engine_modified": modified,
                   "match_threshold": MATCH_THRESHOLD, "spread_rule": SPREAD_RULE},
         "setups": [{"name": s.name, "from": s.describe(), "brought": brought[s.name],
                     "assignment": s.assignment or assignment or default_assignment,
@@ -638,7 +638,8 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                     manifest = run_trial(sources[s.name][name], trial, STORE, s.assignment or assignment, "finder",
                                          methods[s.name] or None, runs, market["answers"], parallel,
                                          s.model or model, s.max_turns or max_turns, keep=keep, totals_only=reserved,
-                                         effort=s.effort or effort, say=lambda text, where=f"{s.name}/{name}": say(f"{where}: {text}"))
+                                         effort=s.effort or effort,
+                                         say=lambda text, where=f"{s.name}/{name}": say(f"{where}: {text}"))
                     cell = finder_cell(manifest, [r["id"] for r in market["planted"]])
                     if hard:
                         add_scores(cell, market["planted"])

@@ -349,7 +349,8 @@ def test_a_setups_effort_goes_before_the_commands_and_the_scorecard_names_it(tmp
     setups = [Setup("own", None, effort="high"), Setup("silent", None)]
     card = run_bench(tmp_path / "one", setups, model=MODEL, effort="low", say=lambda text: None, **SMALL)
     assert asked == ["high", "high", "low", "low"]
-    assert [s["effort"] for s in card["setups"]] == ["high", "low"] and card["bench"]["efforts"] == {"own": "high", "silent": "low"}
+    assert [s["effort"] for s in card["setups"]] == ["high", "low"]
+    assert card["bench"]["efforts"] == {"own": "high", "silent": "low"}
     text = (tmp_path / "one" / "scorecard.txt").read_text()
     assert "effort high" in text and "effort low" in text
     for s in card["setups"]:
