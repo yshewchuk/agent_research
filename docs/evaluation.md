@@ -135,6 +135,35 @@ The developer's outlook and gates 5 and 6 use this count both to raise the bar f
 later test and to decide when no tests remain. The release records the family members
 known at the time so a later registration cannot change the trace of that decision.
 
+### Similar submissions
+
+The owner can check work from concurrent runs together, including copies missed at registration.
+
+```sh
+uv run research strategies similar
+uv run research signals similar --since 2026-01-01
+```
+
+Add `--store STORE` to limit either command to one store. The date includes the entire UTC
+day of registration. Each run is rebuilt through its own cap, with its own settings. The
+submitted code runs in the sandbox. Only shared development dates within a store are compared.
+These commands print the results and discard their working copies. They never open a strategy
+test, write a record or change a family.
+
+* **Strategies** link above 90% holdings overlap. For each fund and day, take the smaller
+  and the larger of the two closing weights. Divide the sum of the smaller weights by the sum
+  of the larger ones. Time both spent in cash adds nothing. Five-minute strategies use mean
+  weights within each session. The strongest rationale shown is the one with the highest
+  recorded development screen t-statistic (edge t on five-minute bars).
+* **Signals** link above the current `duplicate_threshold` in absolute Spearman correlation
+  on shared finite values. Signals ranking groups use mean daily rank correlation across
+  shared funds. The reason shown comes from the signal with the highest absolute rank
+  correlation with its outcome on the finder's own bars.
+
+Links can form chains. Each group names its closest pair. The report also lists singletons,
+failed replays and the tests left in each recorded signal family involved. Even if the report
+finds a new match, the counts still use the links on the cards and count each release once.
+
 ### Where the holdout is cut
 
 As at signal registration, the evaluator draws a fresh random cut in each band from

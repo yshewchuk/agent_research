@@ -473,6 +473,27 @@ class Ledger:
         signals = set(spec.get("signals") or [])
         if not signals:
             return signals, 0
+        links, releases = self._family_links(signals)
+        family = self._connected(links, signals)
+        used = sum(1 for r in releases if r["checksum"] != spec["checksum"]
+                   and family.intersection(r.get("signals") or []))
+        return family, used
+
+    def signal_families(self, signals: set[str]) -> list[tuple[list[str], int]]:
+        """Members and tests used for each distinct family, including every recorded release."""
+        if not signals:
+            return []
+        links, releases = self._family_links(signals)
+        seen, result = set(), []
+        for sid in sorted(signals):
+            if sid not in seen:
+                family = self._connected(links, {sid})
+                seen.update(family)
+                used = sum(1 for r in releases if family.intersection(r.get("signals") or []))
+                result.append((sorted(family), used))
+        return result
+
+    def _family_links(self, signals: set[str]) -> tuple[dict, list[dict]]:
         cards = self.signals()
         links = {card["signal_id"]: set() for card in cards}
         releases = self.holdout_releases()
@@ -501,15 +522,16 @@ class Ledger:
                     require_card(other)
                     links[sid].add(other)
                     links[other].add(sid)
+        return links, releases
 
+    @staticmethod
+    def _connected(links: dict, signals: set[str]) -> set[str]:
         pending = list(signals)
         while pending:
             new = links[pending.pop()] - signals
             pending.extend(new)
             signals.update(new)
-        used = sum(1 for r in releases if r["checksum"] != spec["checksum"]
-                   and signals.intersection(r.get("signals") or []))
-        return signals, used
+        return signals
 
     def record_holdout_release(self, release: dict) -> dict:
         """Record that the holdout of the strategy with `release["checksum"]` is being released,
