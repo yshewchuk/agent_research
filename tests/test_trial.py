@@ -1,13 +1,15 @@
 """The trial helper, with the stub standing in for `claude`: each run gets its own throwaway
 instance with an empty ledger. The stub's calls run no submitted code, so no sandbox is needed."""
 import json
+import shutil
 import stat
+from pathlib import Path
 
 import pytest
 import yaml
 
 from engine.agents import AgentError
-from engine.agents.trial import make_trial_instance, run_trial
+from engine.agents.trial import _snapshot, make_trial_instance, run_trial
 from engine.cli import main
 from engine.config import ConfigError, Instance
 from engine.instance import REPO_ROOT
@@ -65,6 +67,47 @@ def test_a_throwaway_instance_cannot_be_made_inside_the_repository(source):
     assert not (REPO_ROOT / "instance-copy").exists()
 
 
+def test_maintenance_lock_can_disappear_during_a_trial_copy(source, tmp_path, monkeypatch):
+    ledger = Ledger(source.ledger_dir)
+    ledger.write_run({"id": "seed"})
+    lock = ledger.path / ".git" / "objects" / "maintenance.lock"
+    lock.touch()
+    copyfile = shutil.copyfile
+
+    def finish_maintenance(src, dst, **kwargs):
+        if Path(src) == lock or Path(src).name == "seed.json":
+            lock.unlink(missing_ok=True)
+        return copyfile(src, dst, **kwargs)
+
+    monkeypatch.setattr(shutil, "copyfile", finish_maintenance)
+    with _snapshot(source) as snapshot:
+        assert not lock.exists()
+        assert not snapshot._git("status", "--porcelain")
+        (snapshot.path / "untracked").symlink_to("runs/seed.json")
+        copy = Ledger(make_trial_instance(source, tmp_path / "copy", snapshot).ledger_dir)
+    assert not (copy.path / ".git" / "objects" / lock.name).exists()
+    assert copy._git("rev-parse", "HEAD") == ledger._git("rev-parse", "HEAD")
+    assert (copy.path / "untracked").is_symlink() and not copy._git("remote")
+    assert copy._git("status", "--porcelain").strip() == "?? untracked"
+    copy.write_run({"id": "next"})
+    assert copy.commit_count() == 2 and ledger.commit_count() == 1
+
+
+def test_other_copy_errors_still_fail_the_trial(source, tmp_path, monkeypatch):
+    file = source.ledger_dir / "maintenance.lock"  # an ordinary file outside .git
+    file.touch()
+    copyfile = shutil.copyfile
+
+    def disappear(src, dst, **kwargs):
+        if Path(src) == file:
+            file.unlink()
+        return copyfile(src, dst, **kwargs)
+
+    monkeypatch.setattr(shutil, "copyfile", disappear)
+    with pytest.raises(shutil.Error, match="maintenance.lock"):
+        make_trial_instance(source, tmp_path / "copy", source)
+
+
 def test_a_trial_gives_each_run_its_own_ledger_and_writes_a_combined_report(source, tmp_path):
     answers = tmp_path / "answers.yaml"
     answers.write_text("store: disguised\nexpect_nothing: true\n")
@@ -76,6 +119,7 @@ def test_a_trial_gives_each_run_its_own_ledger_and_writes_a_combined_report(sour
     runs = manifest["runs"]
     assert [r["label"] for r in runs] == ["01-a", "02-b", "03-a"] and [r["variant"] for r in runs] == ["a", "b", "a"]
     assert all(r["ended"] == "finished" and r["instance_kept"] for r in runs)
+    assert manifest["effort"] == "medium" and "effort: medium" in (out / "report.txt").read_text()
     assert manifest["model"] == MODEL and manifest["parallel"] == 2 and manifest["store"] == "disguised"
     instances = [Instance(r["instance"]) for r in runs]
     assert len({i.path for i in instances}) == 3
@@ -199,7 +243,6 @@ def test_a_trial_refuses_a_seed_that_is_not_an_instance_with_a_ledger(source, tm
     with pytest.raises(ConfigError, match="is not an instance"):
         run_trial(source, tmp_path / "out", "disguised", seed_ledger=tmp_path / "empty")
     other = make_instance(tmp_path / "other")
-    import shutil
     shutil.rmtree(other.ledger_dir / ".git")
     with pytest.raises(AgentError, match="holds no ledger"):
         run_trial(source, tmp_path / "out", "disguised", seed_ledger=other.path)

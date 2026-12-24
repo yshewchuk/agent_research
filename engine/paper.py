@@ -41,7 +41,7 @@ import numpy as np
 from .config import Instance
 from .curated import _bars_span
 from .evaluation import EvaluationError, _account, _load, _remove_jobs, _signal_values, checked_spec, signal_codes
-from .gates import LOWER_RISK, claim_of
+from .gates import RETURN, claim_of
 from .gates.edge import fair_benchmark
 from .groups import table
 from .ledger import Ledger, _dump, read_ledger
@@ -99,7 +99,6 @@ class Account:
     record: Record
     start: date
     period: Period | None = None
-    promoted: bool = False
 
     @property
     def folder(self) -> str:
@@ -525,9 +524,9 @@ class _Update:
                 through = parse_date(record.days[-1]["day"]) if known else None
                 return Outcome(sid, why or f"nothing to add, recorded through {through}", fault,
                                through=through, waiting=through != self.completed)
-            # A lower-risk holdout reports weights fitted on the test itself. A promoted
-            # account must not import those weights into its comparison.
-            if item.period or (item.promoted and claim_of(spec) == LOWER_RISK):
+            # Only the return test carries the development mix into its first check.
+            # The other tests fit a fresh mix on the test itself.
+            if item.period or claim_of(spec) != RETURN:
                 weights = development_weights(evaluation)
             else:
                 holdout = next(g for g in evaluation["report"]["gates"] if g["name"] == "holdout")
@@ -711,7 +710,7 @@ def accounts(ledger: Ledger) -> tuple[list[Account | Outcome], list[Account | Ou
                 start = max(start, next_session(max(local_day(evaluation["recorded"]), last_followed[sid])))
             if record.account:
                 start = parse_date(record.account["start"])
-            approved.append(Account(spec, evaluation, record, start, promoted=sid in last_followed))
+            approved.append(Account(spec, evaluation, record, start))
         except Exception:  # one damaged account
             approved.append(Outcome(sid, "its paper record cannot be read", True))
     return approved, forward

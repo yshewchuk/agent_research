@@ -557,6 +557,11 @@ def test_compare_scorecards_accepts_different_engine_commits(tmp_path, capsys, r
 
     text = format_comparison(res)
     assert "1111aaaa" in text and "2222bbbb" in text and "Verdict: better" in text
+    assert text.count("effort not recorded") == 2                 # scorecards from before it was recorded
+    card = json.loads(fb.read_text())
+    card["bench"]["efforts"] = {"v2": "high"}
+    (tmp_path / "with-effort.json").write_text(json.dumps(card))
+    assert "effort high" in format_comparison(compare_scorecards(fa, tmp_path / "with-effort.json"))
 
     # CLI works in text and --json modes
     assert main(["agent", "compare", str(fa), str(fb)]) == 0

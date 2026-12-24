@@ -113,6 +113,7 @@ def test_a_session_leaves_a_transcript_and_a_summary_and_no_working_copy(inst, w
     # the run is ended and its record holds exactly what the agent was told
     record = Ledger(inst.ledger_dir).read_run(run_id)
     assert record["status"] == "closed" and record["totals"]["calls"] == 3
+    assert record["model"] == summary["model"] and record["effort"] == summary["effort"] == "medium"
     assert record["assignment"]["text"] == assignment.strip() + "\n\n" + method.strip() + "\n"
     assert record["assignment"]["sha256"] == summary["assignment"]["prompt_sha256"]
     assert nothing_left(inst, work)
@@ -127,7 +128,7 @@ def test_a_session_leaves_a_transcript_and_a_summary_and_no_working_copy(inst, w
     argv = seen["argv"]
     assert argv[0] == "-p" and argv[1] == record["assignment"]["text"]
     for flag, value in (("--tools", ""), ("--allowedTools", "mcp__research__*"), ("--permission-mode", "dontAsk"),
-                        ("--setting-sources", "project"), ("--model", MODEL), ("--max-turns", "7"),
+                        ("--setting-sources", "project"), ("--model", MODEL), ("--effort", "medium"), ("--max-turns", "7"),
                         ("--output-format", "stream-json")):
         assert argv[argv.index(flag) + 1] == value
     for flag in ("--strict-mcp-config", "--verbose", "--no-session-persistence"):
@@ -361,6 +362,37 @@ def test_no_model_set_is_refused_with_where_to_set_it(inst, work, tmp_path):
                  "--assignment", "finder_open.md"]) == 2
     summary = run_agent(inst, "finder", "disguised", "finder_open.md", model="another-model", say=lambda text: None)
     assert summary["ended"] == "finished" and summary["model"] == "another-model"
+
+
+def test_effort_comes_from_the_command_then_the_instance_then_the_default(inst, work, tmp_path, capsys):
+    stub = use_stub(inst, tmp_path / "stub", SESSION, work)
+    budgets = inst.load_config("budgets")
+
+    def configure(**efforts):
+        (inst.config_dir / "budgets.yaml").write_text(json.dumps(dict(budgets, **efforts)))
+
+    def used(**more):
+        summary = run_agent(inst, "finder", "disguised", "finder_open.md", say=lambda text: None, **more)
+        argv = agent_stub.observed(stub)[-1]["argv"]
+        assert argv[argv.index("--effort") + 1] == summary["effort"]
+        return summary["effort"]
+
+    del budgets["efforts"]                                      # an instance made before the setting
+    configure()
+    assert used() == "medium"
+    configure(efforts={"signal_finder": "high", "strategy_developer": "low"})
+    assert used() == "high" and used(effort="xhigh") == "xhigh"
+
+    configure(efforts={"signal_finder": "huge"})
+    with pytest.raises(AgentError, match=r"efforts.signal_finder: effort must be one of: low, .*'huge'"):
+        run_agent(inst, "finder", "disguised", "finder_open.md")
+    with pytest.raises(AgentError, match="--effort: effort must be one of"):
+        run_agent(inst, "finder", "disguised", "finder_open.md", effort="huge")
+    with pytest.raises(SystemExit):
+        main(["agent", "run", "--instance", str(inst.path), "--role", "finder", "--store", "disguised",
+              "--assignment", "finder_open.md", "--effort", "huge"])
+    assert "invalid choice: 'huge'" in capsys.readouterr().err
+    assert len(Ledger(inst.ledger_dir).runs()) == 3
 
 
 def test_a_work_dir_inside_the_instance_or_the_repository_is_refused(inst, tmp_path):

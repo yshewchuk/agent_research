@@ -15,6 +15,8 @@ from . import AgentError
 PLACEHOLDER = "REPLACE_WITH"
 MODEL_KEYS = {"finder": "signal_finder", "developer": "strategy_developer", "evaluator": "strategy_evaluator"}
 AUTH_MODES = ("login", "api_key")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")     # what `claude --effort` takes
+DEFAULT_EFFORT = "medium"
 DEFAULT_WORK_DIR = "/var/tmp/agent-work"
 
 
@@ -80,6 +82,28 @@ def model_for(inst: Instance, role: str, override: str | None = None) -> str:
         raise AgentError(f"no model is set for the {role}: set models.{key} in "
                          f"{inst.config_dir / 'budgets.yaml'} or pass --model")
     return value
+
+
+def check_effort(value, where: str) -> str:
+    if value not in EFFORTS:
+        raise AgentError(f"{where}: effort must be one of: {', '.join(EFFORTS)}, not {value!r}")
+    return value
+
+
+def effort_for(inst: Instance, role: str, override: str | None = None) -> str:
+    """The effort level of an agent of this role: `override`, or `efforts.<key>` in
+    config/budgets.yaml, or medium where the instance says nothing."""
+    if override:
+        return check_effort(override, "--effort")
+    where = f"{inst.config_dir / 'budgets.yaml'}"
+    efforts = _mapping(inst, "budgets").get("efforts") or {}
+    if not isinstance(efforts, dict):
+        raise ConfigError(f"{where}: efforts must hold a mapping")
+    key = MODEL_KEYS[role]
+    value = efforts.get(key)
+    if value is None or value == "":
+        return DEFAULT_EFFORT
+    return check_effort(value, f"{where} efforts.{key}")
 
 
 @dataclass(frozen=True)
