@@ -56,7 +56,7 @@ from ..outcomes import (CLAIMS, ENTRIES, GROUP_KIND, INTRADAY_MAX_HORIZON, MAX_G
                         OUTCOME_KINDS, WINDOWS)
 from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
 from ..sandbox.study import MAX_PERIODS, MAX_TRIED
-from ..tools import MAX_FREE_FORM, call_tool
+from ..tools import MAX_FREE_FORM, call_tool, stock_groups, tools_for
 from ..tools.common import MAX_CODE_BYTES, json_safe, submitted_code
 from ..tools.exploring import MAX_SIGNALS_READ
 from ..tools.records import MAX_REQUEST_LENGTH, MAX_REQUESTS
@@ -70,7 +70,7 @@ from .settings import Budget, load_budget
 log = logging.getLogger("research.toolserver")
 
 # refused once the budget is used up
-SPENDING_TOOLS = ("explore", "chart", "test_signal", "check_constraints", "run_research_backtest", "evaluate")
+SPENDING_TOOLS = ("stock_group", "explore", "chart", "test_signal", "check_constraints", "run_research_backtest", "evaluate")
 ENGINE_FAILURES = ("EngineError", "RunnerError")          # error types whose text is the engine's, not the code's
 MAX_PARALLEL_CALLS = 4
 
@@ -705,9 +705,12 @@ DEVELOPER_INTRADAY = {
 }
 
 
-def tool_definitions(role: str, store: str | None = None) -> list[types.Tool]:
+def tool_definitions(role: str, store: str | None = None, record: dict | None = None) -> list[types.Tool]:
     definitions = []
-    for name in ROLE_TOOLS[role]:
+    for name in tools_for(role, record):
+        if name == "stock_group":
+            definitions.append(types.Tool(name=name, description=stock_groups.DESCRIPTION, input_schema=stock_groups.SCHEMA))
+            continue
         description = ROLE_DESCRIPTIONS.get((role, name), TOOL_SPECS[name]["description"])
         schema = TOOL_SPECS[name]["schema"]
         if store == TRACK and role == "developer":
@@ -794,7 +797,7 @@ class ToolSession:
         if self.role not in ROLE_TOOLS:
             raise AgentError(f"no tools are defined for role {self.role!r}")
         self.record = record
-        self.tool_names = ROLE_TOOLS[self.role]
+        self.tool_names = tools_for(self.role, record)
         self.budget: Budget = load_budget(inst)
         self.scrubber = Scrubber(inst)
         self._lock = threading.Lock()
@@ -914,7 +917,7 @@ class ToolSession:
 # ---------- serving ----------
 
 def build_server(session: ToolSession) -> Server:
-    tools = tool_definitions(session.role, session.record["store"])
+    tools = tool_definitions(session.role, session.record["store"], session.record)
     limiter = anyio.CapacityLimiter(MAX_PARALLEL_CALLS)
 
     async def on_list_tools(ctx, params) -> types.ListToolsResult:
