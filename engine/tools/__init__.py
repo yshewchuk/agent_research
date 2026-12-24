@@ -13,6 +13,7 @@ The same call is available as `research tool NAME --run RUN --json TEXT`.
 """
 from __future__ import annotations
 
+from ..ledger import Ledger
 from . import review
 from .common import MAX_FREE_FORM, Rejected, Reply, ToolError, call
 from .exploring import chart as _chart
@@ -22,6 +23,7 @@ from .records import request_tool as _request_tool
 from .records import search_ledger as _search_ledger
 from .signals import register_signal as _register_signal
 from .signals import test_signal as _test_signal
+from .stock_groups import stock_group as _stock_group
 from .strategies import check_constraints as _check_constraints
 from .strategies import decline as _decline
 from .strategies import run_research_backtest as _run_research_backtest
@@ -60,9 +62,22 @@ ROLE_TOOLS: dict[str, tuple[str, ...]] = {
 }
 
 
+def tools_for(role: str, record: dict | None = None) -> tuple[str, ...]:
+    names = ROLE_TOOLS[role]
+    if role == "finder" and record and record.get("stock_groups") and record["store"] == "curated":
+        return (*names, "stock_group")
+    return names
+
+
 def call_tool(inst, run_id: str, name: str, args: dict | None = None) -> dict:
     """Run tool `name` for run `run_id` with the input `args`; returns the tool's JSON document."""
-    return call(inst, run_id, name, {} if args is None else args, TOOLS, ROLE_TOOLS)
+    tools, roles = TOOLS, ROLE_TOOLS
+    if name == "stock_group":
+        record = Ledger(inst.ledger_dir).read_run(run_id)
+        if name in tools_for(record["role"], record):
+            tools = dict(TOOLS, stock_group=_stock_group)
+            roles = dict(ROLE_TOOLS, finder=tools_for("finder", record))
+    return call(inst, run_id, name, {} if args is None else args, tools, roles)
 
 
 def list_universe(inst, run_id: str, args: dict | None = None) -> dict:
