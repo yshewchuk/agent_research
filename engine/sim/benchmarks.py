@@ -13,6 +13,8 @@ from .accounting import Inputs, RuleBreach, Simulation, simulate
 from .decisions import DecisionSource, InProcessSource, Strategy
 from .stats import stats
 
+VOLATILITY_INTERVAL = 5
+
 
 def buy_and_hold(fund: str) -> Strategy:
     def decide(data, state, params):
@@ -47,15 +49,23 @@ def moving_average(fund: str) -> Strategy:
     return decide
 
 
-def volatility_target(fund: str, start: int = 0) -> Strategy:
+def volatility_at(data, fund: str) -> float:
+    return ta.realized_vol(data.series(fund, bars=21), 20).iloc[-1]
+
+
+def volatility_weight(vol: float, target: float) -> float:
+    return 1.0 if vol <= target else target / vol
+
+
+def volatility_target(fund: str, start: int = 0, target: float = 0.10) -> Strategy:
     """Bars are counted from `start`, the run's first bar, so that it decides on that bar."""
     def decide(data, state, params):
-        if (len(data.days) - 1 - start) % 5:
+        if (len(data.days) - 1 - start) % VOLATILITY_INTERVAL:
             return None
-        vol = ta.realized_vol(data.series(fund, bars=21), 20).iloc[-1]
+        vol = volatility_at(data, fund)
         if not math.isfinite(vol):
             return None
-        return {fund: 1.0 if vol <= 0.10 else 0.10 / vol}
+        return {fund: volatility_weight(vol, target)}
 
     return decide
 

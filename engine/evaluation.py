@@ -64,6 +64,7 @@ from .gates import (CLAIMS, FUNDS_CHECK, GATES, NO_TESTS_LEFT, RISK_CHECK, TOO_F
                     Subject, claim_of, evaluate, in_store, render, resolve_settings)
 from .gates.calibration import run_calibration
 from .gates.claims import DESCRIBED, figure_lines
+from .gates.plain_rule import plain_lines
 from .gates.risk import checked, lines as risk_lines
 from .groups import by_fund, table
 from .ingest.market_days import MANIFEST_KEY as MARKET_DAYS_KEY
@@ -729,6 +730,8 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
         sources.close()
         _remove_jobs(runner, tag)
     report = evaluation.as_dict()
+    if evaluation.plain_rule:
+        record["plain_rule"] = evaluation.plain_rule
     first = evaluation.measured_from
     record.update(verdict=evaluation.verdict, failure_category=_failure_category(evaluation.failure),
                   failure=evaluation.failure, report=report, figures=evaluation.figures, thresholds=evaluation.settings,
@@ -808,6 +811,7 @@ def report_text(record: dict, evaluation=None) -> str:
                   "The holdout counts as used."]
     else:
         lines += _figures_lines(record)
+        lines += plain_lines(record.get("plain_rule", {}))
         lines.append(render(evaluation if evaluation is not None else record["report"]))
     return "\n".join(lines) + "\n"
 
