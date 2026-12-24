@@ -38,23 +38,34 @@ Stopping leaves the record as it stands. Starting again opens a fresh account an
 
 ## Each day
 
-Run this after 20:00 New York time, or the next morning before the open:
+Run `research daily` after 20:00 New York time. Try again before the next open if a source was late.
 
 ```sh
-uv run research ingest funds --refresh-reference
-uv run research ingest cboe          # and `ingest orats`, if a strategy reads those series
-uv run research ingest treasury      # if a strategy reads the Treasury's rates
-uv run research build-curated
-uv run research paper update
-uv run research paper show
+uv run research daily --dry-run   # preview the session and sources without downloading or writing
+uv run research daily
 ```
 
-- `paper update` downloads nothing. It prints the day the data ends on, and these steps when a session is missing.
-- `ingest` asks for bars up to yesterday in UTC, which is the last session from 20:00 New York on. Do not ask for a day before the vendor has it: Massive's downloads go on from the last day asked for, so a day that came back empty is not asked for again.
-- On the session after a day only the bond market was closed (Columbus Day, Veterans Day), the Treasury's rates have no new value. For a strategy that reads them, that session is recorded one session later.
-- `--refresh-reference` matters with Massive: without it, splits and dividends are fetched only once. Yahoo sends them with the bars.
-- `paper update` ends with exit code 1 when a strategy failed or was reported, and 0 otherwise.
-- Nothing is scheduled. If you miss some days, the next update records them, marked as written late.
+The exchange calendar sets the last session to request. From the open until 20:00, even on a short day, the command says it is too early, exits 1 and changes nothing. Before the open, on weekends and on holidays it catches up through the preceding session. Missed sessions are recorded with the actual time of writing. A retry adds only missing records. A second daily update on the same instance exits if the first is still running.
+
+The command uses `funds_source` in `config/data.yaml`, refreshing splits and dividends with Massive. It gets the whole-market days for the evaluator and, when the `intraday` section is present, the five-minute bars. Both come from Massive even with Yahoo funds.
+
+In `config/universe.yaml`, list `cboe` for the configured indices and `treasury` for both Treasury curves. You can also list individual series, such as `VIX`, `UST.10Y` or `TIPS.5Y`. Names listed alongside a source are included too. ORATS requires `series.orats.download: true`. Scheduled events are built with the curated data when `series.events` is true. See [series](series.md).
+
+Treasury rates are known on the next stock session. On Columbus Day and Veterans Day the stock market can open while the bond market stays closed. The last published rates then count as current through the previous bond trading day. An account that reads those rates may have to wait one extra session to record the day after the holiday.
+
+Each download can finish even if another fails. The command builds and checks the curated data, then runs `paper update` and writes the `paper show` page. A failed fund download, build or check, including a hard data error, prevents recording. For late bars and series, the usual paper rules below decide how far each account can go. The separate `paper update` command still downloads nothing.
+
+The summary goes to the screen and `reports/daily/latest.md`. Exit 0 means all updates are current. A dry run only previews the plan, so it exits 1 and leaves the previous report in place. Look in `reports/data_quality_curated.md` for warnings and `reports/paper/latest.md` for individual accounts.
+
+### Weekday cron example
+
+This example runs at 20:30 and 08:00 New York time. Replace the two absolute paths with the existing environment's command and the instance directory. Keep the entry on one line, including the backslashes before the percent signs.
+
+```cron
+* * * * * case "$(TZ=America/New_York date +\%u-\%H\%M)" in [1-5]-2030|[1-5]-0800) /path/to/checkout/.venv/bin/research daily --instance /path/to/instance ;; esac
+```
+
+Cron checks every minute in the server's time zone. Only the shell's `date` command decides the weekday and time, both in New York, so a UTC date change or a change to daylight saving time needs no edit. Nothing is installed or scheduled by `research daily`.
 
 When the data does not include the last completed session, or the next open has passed, the page lists no trades and says why.
 

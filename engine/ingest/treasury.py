@@ -170,20 +170,42 @@ def parse_rates(body: bytes, curve: str, year: int) -> dict[date, dict[str, floa
     return out
 
 
+def rate_day(session: date) -> date:
+    """Latest rates due for an evening update on a stock exchange session.
+
+    The two regular extra bond holidays are Columbus Day and Veterans Day. A Sunday
+    Veterans Day closes Monday, a Saturday one leaves Friday open (SIFMA holiday schedule).
+    """
+    monday = session.weekday() == 0
+    columbus = session.month == 10 and monday and 8 <= session.day <= 14
+    veterans = session.month == 11 and (session.day == 11 or (monday and session.day == 12))
+    if columbus or veterans:
+        return sessions_between(session - timedelta(days=7), session - timedelta(days=1))[-1]
+    return session
+
+
 def ingest_treasury(client: TreasuryClient, storage: Storage, cache: Cache, refresh: bool = False,
-                    today: date | None = None) -> dict:
+                    today: date | None = None, *, curves: tuple[str, ...] | None = None,
+                    through: date | None = None) -> dict:
     """Resumable and idempotent. A year is downloaded at most once a day, until it has been checked
     after the January that follows it; `refresh` downloads every year again. A file whose bytes are
-    already stored is not stored again. In the first week of January the new year may have no file yet."""
+    already stored is not stored again. In the first week of January the new year may have no file yet.
+    A daily run asks for selected curves through a specific publication day. Retry a short
+    final year even on the same UTC day, without forcing a refresh of the whole history."""
     today = today or datetime.now(timezone.utc).date()
+    last_year = (through or today).year
+    selected = tuple(CURVES) if curves is None else curves
     manifest = Manifest(storage, MANIFEST_KEY, {"source": SOURCE, "curves": {}})
     summary = {"downloaded_files": 0, "unchanged": 0, "up_to_date": 0}
     error: Exception | None = None
     try:
-        for curve, year in ((c, y) for c, info in CURVES.items() for y in range(info["first_year"], today.year + 1)):
+        for curve, year in ((c, y) for c in selected for y in range(CURVES[c]["first_year"], last_year + 1)):
             slot = manifest.data["curves"].setdefault(curve, {}).setdefault(str(year), {"files": []})
             settled = min(today, date(year + 1, 2, 1)).isoformat()
-            if not refresh and slot.get("checked_on", "") >= settled:
+            current = slot.get("checked_on", "") >= settled
+            if through and year == last_year:
+                current = any(f["to"] >= through.isoformat() for f in slot["files"])
+            if not refresh and current:
                 summary["up_to_date"] += 1
                 continue
             try:

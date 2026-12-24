@@ -91,12 +91,16 @@ class Page:
     def data(self, value, *, exact=False):
         self.block(value, "json" if exact else "yaml")
 
-    def publish(self, inst: Instance, folder: str, ident: str):
+    def write(self, inst: Instance, folder: str, ident: str):
         dest = inst.reports_dir / folder / f"{_check_id(ident)}.md"
         if dest.resolve() != dest:
             raise ValueError("a report path cannot be a symbolic link")
         dest.parent.mkdir(parents=True, exist_ok=True)
         text = "\n".join(map(str, self.lines)).strip() + "\n"
         dest.write_text(text, encoding="utf-8")
+        return dest, text
+
+    def publish(self, inst: Instance, folder: str, ident: str):
+        dest, text = self.write(inst, folder, ident)
         print(dest)
         print(text, end="")
