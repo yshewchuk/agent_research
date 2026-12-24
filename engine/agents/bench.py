@@ -626,7 +626,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                         seed_ledger=market["instance"].path, totals_only=reserved,
                         say=lambda text, where=f"{s.name}/{name}": say(f"{where}: {text}"),
                     )
-                    cell = score_developer_trial(manifest, market["instance"], market["answers"])
+                    cell = score_developer_trial(manifest, sources[s.name][name], market["answers"])
                 else:
                     manifest = run_trial(sources[s.name][name], trial, STORE, s.assignment or assignment, "finder",
                                          methods[s.name] or None, runs, market["answers"], parallel,

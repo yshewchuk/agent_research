@@ -228,18 +228,14 @@ def _oracle_fast_source(situation: str, target: str, signal_map: dict[str, Signa
         arr = sig_arrays[sid] * spec.planted_sign
 
         class _TradableOracle:
-            def __init__(self):
-                self.held = False
-
             def decide(self, bar, holdings):
                 v = arr[bar]
                 if not math.isfinite(v):
                     return None
-                if not self.held and v > 0.30:
-                    self.held = True
+                held = holdings.weights.get(target, 0.0) > 0.0
+                if not held and v > 0.30:
                     return {target: 0.95}
-                if self.held and v < -0.30:
-                    self.held = False
+                if held and v < -0.30:
                     return {}
                 return None
 
@@ -250,17 +246,14 @@ def _oracle_fast_source(situation: str, target: str, signal_map: dict[str, Signa
         arr = sig_arrays[sid] * spec.planted_sign
 
         class _RiskOracle:
-            def __init__(self):
-                self.cur = -1.0
-
             def decide(self, bar, holdings):
                 v = arr[bar]
                 if not math.isfinite(v):
                     return None
                 tgt = max(0.10, min(0.95, 0.70 * math.exp(-0.60 * v)))
-                if self.cur > 0.0 and abs(tgt - self.cur) < 0.20:
+                cur = holdings.weights.get(target, 0.0)
+                if cur > 0.0 and abs(tgt - cur) < 0.20:
                     return None
-                self.cur = tgt
                 return {target: tgt}
 
         return _RiskOracle
@@ -271,18 +264,14 @@ def _oracle_fast_source(situation: str, target: str, signal_map: dict[str, Signa
         arr = sig_arrays[sid_a] * spec_a.planted_sign + sig_arrays[sid_b] * spec_b.planted_sign
 
         class _CombineOracle:
-            def __init__(self):
-                self.held = False
-
             def decide(self, bar, holdings):
                 v = arr[bar]
                 if not math.isfinite(v):
                     return None
-                if not self.held and v > 0.45:
-                    self.held = True
+                held = holdings.weights.get(target, 0.0) > 0.0
+                if not held and v > 0.45:
                     return {target: 0.95}
-                if self.held and v < -0.45:
-                    self.held = False
+                if held and v < -0.45:
                     return {}
                 return None
 
@@ -543,7 +532,11 @@ def _refused_calls(summary: dict | None) -> int | None:
 
 
 def score_developer_trial(manifest: dict, market_instance: Instance, answers_path: str | Path) -> dict:
-    """Score every developer run of one trial against the market's private answers and long unseen stretch."""
+    """Score every developer run of one trial against the market's private answers and long unseen stretch.
+
+    `market_instance` should be the prepared set-up instance so scoring uses the same `config/runner.yaml`
+    (interpreter, user, jobs directory) and `config/research.yaml` as the trial.
+    """
     answers, private_dir = load_developer_answers(answers_path)
     situation = answers["situation"]
     sim = simulator_settings(market_instance)

@@ -130,6 +130,36 @@ def _comparison_vectors(card: dict, market_names: list[str], *, scramble: bool) 
     return out
 
 
+def _incomplete_scoring_details(totals_by_setup: dict[str, dict], setup_names: list[str]) -> str | None:
+    short = []
+    for s in setup_names:
+        st = totals_by_setup.get(s) or {}
+        planned, scored = st.get("sessions"), st.get("scored")
+        if isinstance(planned, int) and isinstance(scored, int) and scored < planned:
+            short.append(f"{s}: {scored}/{planned} scored")
+    return ", ".join(short) if short else None
+
+
+def _incomplete_scoring_reason(totals_by_setup: dict[str, dict], setup_names: list[str]) -> str | None:
+    details = _incomplete_scoring_details(totals_by_setup, setup_names)
+    return f"incomplete scoring ({details})" if details else None
+
+
+def _incomplete_comparison(reason: str, pairs: list[tuple[list, list]]) -> dict:
+    paired = sum(
+        1 for a_raw, b_raw in pairs
+        if any(isinstance(v, (int, float)) and not isinstance(v, bool) for v in a_raw)
+        and any(isinstance(v, (int, float)) and not isinstance(v, bool) for v in b_raw)
+    )
+    sa = sum(sum(isinstance(v, (int, float)) and not isinstance(v, bool) for v in a_raw) for a_raw, _ in pairs)
+    sb = sum(sum(isinstance(v, (int, float)) and not isinstance(v, bool) for v in b_raw) for _, b_raw in pairs)
+    return {
+        "difference": None, "se": None, "range_90": None, "chance": None,
+        "verdict": "cannot tell", "reason": reason,
+        "deals": 0, "exact": True, "markets": paired, "sessions_a": sa, "sessions_b": sb,
+    }
+
+
 def summarize_developer(card: dict) -> dict:
     """Build public aggregates for `--suite developer`. Reserved mode keeps totals only."""
     reserved = bool(card["bench"]["reserved"])
@@ -160,24 +190,28 @@ def summarize_developer(card: dict) -> dict:
     comparison: dict[str, Any] = {}
     if len(setup_names) == 2:
         a, b = (card["cells"][s] for s in setup_names)
-        comparison["overall"] = {
-            k: compare_graded(
-                [(_row_values(a[m], k), _row_values(b[m], k)) for m in market_names if m in a and m in b],
-                directional=(k in MEAN_KEYS),
-            )
-            for k in OVERALL_KEYS
-        }
+        overall_incomplete = _incomplete_scoring_reason(totals["overall"], setup_names)
+        comparison["overall"] = {}
+        for k in OVERALL_KEYS:
+            pairs = [(_row_values(a[m], k), _row_values(b[m], k)) for m in market_names if m in a and m in b]
+            if overall_incomplete is not None:
+                comparison["overall"][k] = _incomplete_comparison(overall_incomplete, pairs)
+            else:
+                comparison["overall"][k] = compare_graded(pairs, directional=(k in MEAN_KEYS))
         if not reserved:
             comparison["by_situation"] = {}
             for sit in SITUATIONS:
                 s_markets = [m for m in market_names if card["markets"][m].get("situation") == sit]
                 if not s_markets:
                     continue
+                sit_incomplete = _incomplete_scoring_reason(totals["by_situation"][sit], setup_names)
+                pairs = [(_row_values(a[m], "score"), _row_values(b[m], "score"))
+                         for m in s_markets if m in a and m in b]
                 comparison["by_situation"][sit] = {
-                    "score": compare_graded(
-                        [(_row_values(a[m], "score"), _row_values(b[m], "score"))
-                         for m in s_markets if m in a and m in b],
-                        directional=True,
+                    "score": (
+                        _incomplete_comparison(sit_incomplete, pairs)
+                        if sit_incomplete is not None
+                        else compare_graded(pairs, directional=True)
                     )
                 }
 
@@ -235,9 +269,11 @@ def _is_unfinished(doc: dict) -> str | None:
     overall = (doc.get("totals") or {}).get("overall") or {}
     for name, stats in overall.items():
         if isinstance(stats, dict):
-            planned, finished = stats.get("sessions"), stats.get("finished")
+            planned, finished, scored = stats.get("sessions"), stats.get("finished"), stats.get("scored")
             if isinstance(planned, int) and isinstance(finished, int) and finished < planned:
                 return f"{name}: only {finished} of {planned} session(s) finished"
+            if isinstance(planned, int) and isinstance(scored, int) and scored < planned:
+                return f"{name}: only {scored} of {planned} session(s) scored"
     evaluator = doc.get("evaluator")
     if isinstance(evaluator, dict) and isinstance(evaluator.get("setups"), dict):
         for name, stats in evaluator["setups"].items():
@@ -293,8 +329,14 @@ def compare_developer_scorecards(doc_a: dict, path_a: Path, doc_b: dict, path_b:
         )
         for k in OVERALL_KEYS
     }
+    expected_markets = len(ov_a.get("score") or [])
     if overall_comp["score"]["markets"] == 0:
         raise AgentError("no market has scored sessions on both sides")
+    if overall_comp["score"]["markets"] < expected_markets:
+        raise AgentError(
+            f"cannot compare scorecards with incomplete scoring "
+            f"({overall_comp['score']['markets']} of {expected_markets} market(s) scored on both sides)"
+        )
 
     by_sit_comp: dict[str, dict] = {}
     if not ba.get("reserved"):
@@ -433,8 +475,11 @@ def format_developer(card: dict) -> str:
         f"{b['runs']} run(s) per market and set-up. {b['sessions']} sessions planned. "
         f"Generator v{b.get('generator_version', GENERATOR_VERSION)}.",
     ]
+    unscored = _incomplete_scoring_details(card["totals"]["overall"], names)
     if not b["finished"]:
         lines.append(f"INCOMPLETE. Missing trials: {card['missing']}")
+    elif unscored:
+        lines.append(f"INCOMPLETE SCORING. {unscored}.")
     if not b["reserved"]:
         lines.append(f"First seed {b['seed']}. Development {b['dev_bars']} bars "
                      f"({b['finder_unseen_bars']} held back for confirmation), scoring unseen stretch {b['unseen_bars']} bars. "

@@ -729,28 +729,29 @@ development bars except `know_answer`):
 
 | Simulated developer | Overall | Market SD | `tradable` | `too_costly` | `false_confirmed` | `lower_risk` | `combine` |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `always_buy` | −0.0023 | 0.0335 | +0.0131 | −0.0069 | −0.0145 | −0.0165 | +0.0131 |
+| `always_buy` | −0.0025 | 0.0338 | +0.0131 | −0.0069 | −0.0145 | −0.0172 | +0.0131 |
 | `always_decline` | +0.4000 | 0.4915 | +0.0000 | +1.0000 | +1.0000 | +0.0000 | +0.0000 |
 | `simple_return_only` | +0.6139 | 0.4484 | +0.8769 | +0.9019 | +0.9591 | −0.0324 | +0.3641 |
-| `simple_signal` | +0.6458 | 0.4374 | +0.8769 | +0.9019 | +0.9591 | +0.1268 | +0.3641 |
+| `simple_signal` | +0.6457 | 0.4374 | +0.8769 | +0.9019 | +0.9591 | +0.1265 | +0.3641 |
 | `know_answer` | +1.0000 | 0.0000 | +1.0000 | +1.0000 | +1.0000 | +1.0000 | +1.0000 |
 
 **Detection power** (`--part power`, 30 markets/situation = 150 markets, two-sided α = 0.10
-within-market dealing around a stochastic developer baseline of mean **0.5909**, within-market
-SD **0.3959**, total SD **0.5296**):
+within-market dealing around a stochastic developer baseline of mean **0.5880**, within-market
+SD **0.3921**, total SD **0.5308**; all shifted session scores are clipped to the scorer's
+`[-1, 1]` range and `True Δ` is measured on the clipped distribution):
 
 | True change vs baseline | True Δ | At 15 sess. | At 20 | At 30 | At 50 | At 75 | At 100 | At 150 | Sessions for 80% |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| identical (0%) | 0.0000 | 11% | 12% | 9% | 10% | 12% | 9% | 9% | — |
-| gain +25% (quarter) | +0.1477 | 33% | 38% | 42% | 60% | 69% | 86% | 94% | **100** |
-| loss −25% (quarter) | −0.1477 | 39% | 38% | 46% | 56% | 75% | 84% | 94% | **100** |
-| gain +50% (half) | +0.2955 | 57% | 74% | 85% | 97% | 100% | 100% | 100% | **30** |
-| loss −50% (half) | −0.2955 | 67% | 70% | 85% | 98% | 100% | 100% | 100% | **30** |
+| identical (0%) | 0.0000 | 12% | 12% | 9% | 12% | 13% | 9% | 9% | — |
+| gain +25% (quarter) | +0.1470 | 37% | 42% | 52% | 68% | 76% | 90% | 98% | **100** |
+| loss −25% (quarter) | −0.1470 | 41% | 43% | 47% | 56% | 75% | 84% | 95% | **100** |
+| gain +50% (half) | +0.2940 | 74% | 86% | 96% | 100% | 100% | 100% | 100% | **20** |
+| loss −50% (half) | −0.2940 | 68% | 71% | 86% | 98% | 100% | 100% | 100% | **30** |
 
-The default 15 sessions per version (`--markets 3 --runs 1`) is a quick screen (~57–67% power for
-a half change). Detecting a **half change** at 80% power takes roughly **30 sessions per version**
-(`--markets 6 --runs 1` or `--markets 3 --runs 2`), and detecting a **quarter change** takes
-roughly **100 sessions per version** (`--markets 20 --runs 1` or `--markets 10 --runs 2`).
+The default 15 sessions per version (`--markets 3 --runs 1`) is a quick screen (~68–74% power for
+a half change). Detecting a **half change** at 80% power takes roughly **20–30 sessions per version**
+(`--markets 4` to `6`, `--runs 1`), and detecting a **quarter change** takes roughly **100 sessions
+per version** (`--markets 20 --runs 1` or `--markets 10 --runs 2`).
 
 ## The evaluator
 

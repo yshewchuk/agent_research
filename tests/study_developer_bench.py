@@ -73,18 +73,16 @@ class _ConstWeightSource:
 class _ThresholdSource:
     def __init__(self, sig: np.ndarray, target: str, sign: float, thresh: float = 0.0, weight: float = 0.90):
         self.sig, self.target, self.sign, self.thresh, self.weight = sig, target, sign, thresh, weight
-        self.held = False
 
     def decide(self, bar, holdings):
         v = self.sig[bar]
         if not math.isfinite(v):
             return None
+        held = holdings.weights.get(self.target, 0.0) > 0.0
         want = (self.sign * v) > self.thresh
-        if want and not self.held:
-            self.held = True
+        if want and not held:
             return {self.target: self.weight}
-        if not want and self.held:
-            self.held = False
+        if not want and held:
             return {}
         return None
 
@@ -93,18 +91,16 @@ class _BandSource:
     def __init__(self, sig: np.ndarray, target: str, sign: float, enter: float = 0.30, exit_: float = -0.30, weight: float = 0.95):
         self.sig, self.target, self.sign = sig, target, sign
         self.enter, self.exit_, self.weight = enter, exit_, weight
-        self.held = False
 
     def decide(self, bar, holdings):
         v = self.sig[bar]
         if not math.isfinite(v):
             return None
+        held = holdings.weights.get(self.target, 0.0) > 0.0
         score = self.sign * v
-        if not self.held and score > self.enter:
-            self.held = True
+        if not held and score > self.enter:
             return {self.target: self.weight}
-        if self.held and score < self.exit_:
-            self.held = False
+        if held and score < self.exit_:
             return {}
         return None
 
@@ -133,16 +129,15 @@ class _SmoothRiskSource:
                  scale: float = 0.60, band: float = 0.20, min_w: float = 0.10, max_w: float = 0.95):
         self.sig, self.target, self.sign = sig, target, sign
         self.base, self.scale, self.band, self.min_w, self.max_w = base, scale, band, min_w, max_w
-        self.cur = -1.0
 
     def decide(self, bar, holdings):
         v = self.sig[bar]
         if not math.isfinite(v):
             return None
         tgt = max(self.min_w, min(self.max_w, self.base * math.exp(-self.scale * self.sign * v)))
-        if self.cur > 0.0 and abs(tgt - self.cur) < self.band:
+        cur = holdings.weights.get(self.target, 0.0)
+        if cur > 0.0 and abs(tgt - cur) < self.band:
             return None
-        self.cur = tgt
         return {self.target: tgt}
 
 
@@ -503,9 +498,30 @@ def _power_pool_job(job: tuple[str, int, tuple[float, ...], int]) -> tuple[str, 
     return sit, seed, out
 
 
+def _solve_bounded_shift(vals: np.ndarray, target_delta: float) -> tuple[float, float]:
+    """Find additive shift `s` such that `mean(clip(vals + s, -1, 1)) - mean(vals)` equals `target_delta`
+    (or the achievable boundary inside `[-1, 1]`), returning `(shift, achieved_delta)`.
+    """
+    base = float(np.mean(vals))
+    if abs(target_delta) < 1e-12:
+        return 0.0, 0.0
+    lo, hi = -2.0, 2.0
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        delta = float(np.mean(np.clip(vals + mid, -1.0, 1.0)) - base)
+        if delta < target_delta:
+            lo = mid
+        else:
+            hi = mid
+    shift = 0.5 * (lo + hi)
+    achieved = float(np.mean(np.clip(vals + shift, -1.0, 1.0)) - base)
+    return shift, achieved
+
+
 def run_power(seeds: int = 40, workers: int = 4) -> dict:
     """Estimate sessions per version needed to detect +25% / -25% and +50% / -50% changes
-    via within-market dealing (`compare_graded`, two-sided alpha=0.10).
+    via within-market dealing (`compare_graded`, two-sided alpha=0.10), with all shifted scores
+    strictly bounded to the scorer's `[-1, 1]` range.
     """
     t0 = time.perf_counter()
     skills = (1.00,)
@@ -518,32 +534,34 @@ def run_power(seeds: int = 40, workers: int = 4) -> dict:
     for sit, _seed, d in pool_rows:
         by_sit[sit].append(d)
 
-    base_mean = float(np.mean([v for sit in SITUATIONS for d in by_sit[sit] for v in d[1.00]]))
+    all_base = np.array([v for sit in SITUATIONS for d in by_sit[sit] for v in d[1.00]], dtype=np.float64)
+    base_mean = float(np.mean(all_base))
     within_var = np.mean([np.var(d[1.00], ddof=1) for sit in SITUATIONS for d in by_sit[sit]])
     within_sd = float(math.sqrt(within_var))
-    total_sd = float(np.std([v for sit in SITUATIONS for d in by_sit[sit] for v in d[1.00]], ddof=1))
+    total_sd = float(np.std(all_base, ddof=1))
 
     print(f"=== Power analysis ({seeds} markets/situation = {seeds * 5} markets, {time.perf_counter() - t0:.1f}s) ===")
     print(f"  Baseline: mean = {base_mean:.4f}, within-market SD = {within_sd:.4f}, total SD = {total_sd:.4f}")
+    print("  All shifted session scores are clipped to the scorer's [-1, 1] range; True Δ is measured after clipping.")
 
     layouts = [(1, 1), (2, 1), (3, 1), (4, 1), (6, 1), (10, 1), (15, 1), (20, 1), (30, 1), (40, 1)]
     rng = np.random.default_rng(2026)
 
     cases = [
-        ("identical (0%)", "shift", 0.0),
-        ("gain +25% (quarter)", "shift", +0.25 * base_mean),
-        ("loss -25% (quarter)", "shift", -0.25 * base_mean),
-        ("gain +50% (half)", "shift", +0.50 * base_mean),
-        ("loss -50% (half)", "shift", -0.50 * base_mean),
+        ("identical (0%)", 0.0),
+        ("gain +25% (quarter)", +0.25 * base_mean),
+        ("loss -25% (quarter)", -0.25 * base_mean),
+        ("gain +50% (half)", +0.50 * base_mean),
+        ("loss -50% (half)", -0.50 * base_mean),
     ]
 
     print("\n  Detection power at two-sided alpha=0.10 (sessions per version = 5 * markets_per_sit * runs):")
     hdr = f"  {'Case':24s} | {'True Δ':>7s} | " + " | ".join(f"{5*m*r:3d}s" for m, r in layouts) + " | 80% power"
     print(hdr)
     table = {}
-    for label, mode, param in cases:
-        n_exp = 400 if mode == "shift" and param == 0.0 else 250
-        true_d = param if mode == "shift" else (means[param] - base_mean)
+    for label, target_delta in cases:
+        n_exp = 400 if abs(target_delta) < 1e-12 else 250
+        shift, true_d = _solve_bounded_shift(all_base, target_delta)
         rates = []
         first_80 = None
         for m_per_sit, r_per_mkt in layouts:
@@ -555,15 +573,11 @@ def run_power(seeds: int = 40, workers: int = 4) -> dict:
                     picks = rng.integers(0, len(by_sit[sit]), size=m_per_sit)
                     for p in picks:
                         pool_a = by_sit[sit][int(p)][1.00]
-                        if mode == "shift":
-                            # Draw disjoint indices for A and B from the 4 reps of this market
-                            perm = rng.permutation(len(pool_a))
-                            a_vals = [pool_a[int(perm[i])] for i in range(r_per_mkt)]
-                            b_vals = [pool_a[int(perm[r_per_mkt + i])] + param for i in range(r_per_mkt)]
-                        else:
-                            pool_b = by_sit[sit][int(p)][param]
-                            a_vals = rng.choice(pool_a, size=r_per_mkt, replace=False).tolist()
-                            b_vals = rng.choice(pool_b, size=r_per_mkt, replace=False).tolist()
+                        # Draw disjoint indices for A and B from the 4 reps of this market
+                        perm = rng.permutation(len(pool_a))
+                        a_vals = [pool_a[int(perm[i])] for i in range(r_per_mkt)]
+                        b_vals = [float(np.clip(pool_a[int(perm[r_per_mkt + i])] + shift, -1.0, 1.0))
+                                  for i in range(r_per_mkt)]
                         pairs.append((a_vals, b_vals))
                 verdict = compare_graded(pairs, deals=4000)["verdict"]
                 if abs(true_d) < 1e-12:
@@ -578,7 +592,12 @@ def run_power(seeds: int = 40, workers: int = 4) -> dict:
             rates.append(rate)
             if first_80 is None and abs(true_d) > 1e-12 and rate >= 0.80:
                 first_80 = 5 * m_per_sit * r_per_mkt
-        table[label] = {"true_delta": true_d, "rates": dict(zip([5 * m * r for m, r in layouts], rates)), "sessions_80": first_80}
+        table[label] = {
+            "true_delta": true_d,
+            "shift": shift,
+            "rates": dict(zip([5 * m * r for m, r in layouts], rates)),
+            "sessions_80": first_80,
+        }
         s80 = "-" if abs(true_d) < 1e-12 else (str(first_80) if first_80 is not None else ">200")
         print(f"  {label:24s} | {true_d:+7.4f} | " + " | ".join(f"{100*v:3.0f}%" for v in rates) + f" | {s80}")
     return {"base_mean": base_mean, "within_sd": within_sd, "total_sd": total_sd, "table": table}

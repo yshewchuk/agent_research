@@ -45,8 +45,12 @@ from engine.agents.developer_scoring import (
     ANSWERS_FILE,
     FULL_BARS_FILE,
     LOSS_SCALE,
+    _eval_signal_in_process,
+    _oracle_fast_source,
     claim_measure,
+    compute_oracle_benchmarks,
     developer_visible_view,
+    full_sim_inputs,
     indistinguishability_check,
     load_developer_answers,
     score_from_measure,
@@ -56,11 +60,13 @@ from engine.agents.graded_scorecard import compare_scorecards, format_comparison
 from engine.cli import main
 from engine.gates.claims import LOWER_RISK, RETURN, STEADY
 from engine.gates.core import resolve_settings
+from engine.sim.accounting import simulate
+from engine.sim.decisions import InProcessSource
 from engine.sim.declared import read_declarations, undeclared_numbers
 from engine.staticcheck import check_code
 from tests import agent_stub
 from tests.agentkit import MODEL
-from tests.study_developer_bench import build_env, run_simulated_developer
+from tests.study_developer_bench import _solve_bounded_shift, build_env, run_simulated_developer
 from tests.test_bench import needs_sandbox, setup_folder
 
 
@@ -572,6 +578,189 @@ def test_developer_reserved_totals_only_and_interruption(tmp_path, monkeypatch):
     assert "INCOMPLETE" in (out / "scorecard.txt").read_text()
     for f in out.glob("scorecard.*"):
         assert secret_msg not in f.read_text()
+    assert not (out / "scorecard.txt").read_text().strip() == ""
     with pytest.raises(AgentError, match="unfinished"):
         compare_scorecards(out, out)
+
+
+# ---------- review-fix regressions: runner config, fast oracle parity, incomplete scoring, bounded power ----------
+
+def test_fast_oracle_matches_published_oracle_strategy_identically():
+    """The fast oracle used by `compute_oracle_benchmarks` must produce the exact same equity curve
+    and trades as executing the published `oracle_strategy` code through `InProcessSource`."""
+    from engine.agents.developer_market import MAX_ORDERS_PER_WEEK, STARTING_CASH
+    from engine.gates import cut_inputs
+
+    window = 600  # >2 years of trading: exercises fills, price drift, and band rebalances quickly
+    for sit in ("tradable", "lower_risk", "combine"):
+        m = developer_market(0, sit)
+        smap = {f"sig-{i + 1:04d}": spec for i, spec in enumerate(m.signals)}
+        spec = oracle_strategy(sit, m.target, smap)
+        assert spec is not None
+        full_in = full_sim_inputs(m.bars, m.splits, m.dividends, m.tradeable, m.references)
+        win_in = cut_inputs(full_in, window)
+        sig_arrays = {sid: _eval_signal_in_process(smap[sid].code, win_in.market) for sid in spec["signals"]}
+
+        make_fast = _oracle_fast_source(sit, m.target, smap, sig_arrays)
+        fast_sim = simulate(win_in, make_fast(), starting_cash=STARTING_CASH, max_orders_per_week=MAX_ORDERS_PER_WEEK)
+
+        pub_src = InProcessSource(win_in.market, spec["code"], sig_arrays, spec["params"])
+        pub_sim = simulate(win_in, pub_src, starting_cash=STARTING_CASH, max_orders_per_week=MAX_ORDERS_PER_WEEK)
+
+        assert len(fast_sim.fills) >= 5, (sit, len(fast_sim.fills))
+        assert fast_sim.fills == pub_sim.fills, sit
+        assert np.allclose(fast_sim.equity, pub_sim.equity, rtol=0.0, atol=1e-9), sit
+
+
+def test_developer_scoring_receives_setup_runner_config(tmp_path, monkeypatch):
+    """`bench.run_bench(..., suite='developer')` must pass the prepared set-up instance (with its
+    overlaid `config/runner.yaml`) to `score_developer_trial`, not the raw market instance."""
+    plan = market_plan(0, 1)
+    custom_setup = setup_folder(tmp_path, "custom_rt", {"mode": "tools", "calls": []}, {})
+    runner_cfg = yaml.safe_load((custom_setup / "config" / "runner.yaml").read_text()) if (custom_setup / "config" / "runner.yaml").is_file() else {}
+    runner_cfg.update(runtime_dir="/opt/custom-dev-runtime", user="custom-runner-user")
+    (custom_setup / "config").mkdir(exist_ok=True)
+    (custom_setup / "config" / "runner.yaml").write_text(yaml.safe_dump(runner_cfg))
+
+    seen_runner_cfgs = []
+
+    def fake_build(out_dir, seed, *args, developer_markets=0, **kwargs):
+        from engine.config import Instance
+        from engine.instance import init_instance
+        built = {}
+        for name, sit, key in market_plan(seed, developer_markets):
+            inst = Instance(init_instance(out_dir / "markets" / name, "calibration"))
+            built[name] = {
+                "instance": inst, "answers": out_dir / "private" / name / ANSWERS_FILE,
+                "plain": None, "planted": [], "situation": sit, "sub_variant": sit,
+                "seed": key, "target": "AAAAAA", "native_claim": LOWER_RISK if sit == "lower_risk" else RETURN,
+            }
+        return built
+
+    def fake_trial(source, target, store, *args, **kwargs):
+        return {"runs": [{"label": "01", "run": "r-1", "ended": "finished", "instance": "none",
+                          "summary": {"trials": 2, "turns": 2, "cost_usd": 0.10}}]}
+
+    def spy_score(manifest, m_inst, apath):
+        seen_runner_cfgs.append((m_inst.path, m_inst.load_config("runner")))
+        sit = dict((n, s) for n, s, _ in plan)[m_inst.path.name]
+        return {
+            "situation": sit, "sub_variant": sit, "started": 1, "finished": 1, "scored": 1,
+            "runs": [{"label": "01", "run": "r-1", "ended": "finished", "scored": True, "situation": sit,
+                      "action": "declined", "score": 1.0 if sit in DECLINE_SITUATIONS else 0.0,
+                      "claims": [], "gates_passed": None, "trials": 2, "refused_calls": 0,
+                      "turns": 2, "cost_usd": 0.10, "strategies": [], "declines": [{"decline_id": "dec-0001"}]}],
+        }
+
+    monkeypatch.setattr(bench, "build_markets", fake_build)
+    monkeypatch.setattr(bench, "run_trial", fake_trial)
+    monkeypatch.setattr(bench, "score_developer_trial", spy_score)
+
+    out = tmp_path / "out"
+    bench.run_bench(out, [bench.read_setup(str(custom_setup))], suite="developer",
+                    markets=1, runs=1, say=lambda _: None)
+    assert len(seen_runner_cfgs) == 5
+    for inst_path, cfg in seen_runner_cfgs:
+        assert "setups" in inst_path.parts and "custom_rt" in inst_path.parts
+        assert cfg.get("runtime_dir") == "/opt/custom-dev-runtime"
+        assert cfg.get("user") == "custom-runner-user"
+
+
+def test_incomplete_scoring_rejected_in_standalone_and_within_card_comparison(tmp_path):
+    """Unscored sessions must be refused in standalone `compare_scorecards` and must never emit a
+    misleading paired difference that disagrees with headline means in within-card comparisons."""
+    full_path = _fake_dev_card(tmp_path / "full", [[1.0], [0.0], [0.0], [0.0], [-1.0]], setup="a")
+
+    # Build a second finished card whose 5th market finished but failed to score (scored=0, score=None)
+    plan = market_plan(0, 1)
+    unscored_name, unscored_sit, _ = plan[-1]
+    full_doc = json.loads(full_path.read_text())
+
+    def _make_card_with_unscored(setup_a_scores, setup_b_scores=None):
+        dig = seeds_digest(plan, reserved=False)
+        markets = {
+            name: {"situation": sit, "sub_variant": sit, "seed": key,
+                   "native_claim": LOWER_RISK if sit == "lower_risk" else RETURN}
+            for name, sit, key in plan
+        }
+        cells = {}
+        setups_meta = []
+        for sname, sscores in ([("a", setup_a_scores)] + ([("b", setup_b_scores)] if setup_b_scores is not None else [])):
+            setups_meta.append({"name": sname, "from": "templates", "model": "test", "assignment": "developer_open.md"})
+            cells[sname] = {}
+            for (mname, sit, _key), sc in zip(plan, sscores):
+                is_scored = sc is not None
+                cells[sname][mname] = {
+                    "situation": sit, "started": 1, "finished": 1, "scored": int(is_scored),
+                    "runs": [{
+                        "label": "01", "run": f"r-{mname}-1", "ended": "finished", "scored": is_scored,
+                        "situation": sit, "action": "submitted" if is_scored else None, "score": sc,
+                        "claims": [RETURN] if is_scored else [], "gates_passed": True if is_scored else None,
+                        "trials": 5, "refused_calls": 0, "turns": 4, "cost_usd": 0.50,
+                        "strategies": [], "declines": [],
+                        **({} if is_scored else {"scoring_problem": "sandbox failed"}),
+                    }],
+                }
+        return summarize_developer({
+            "bench": {
+                "suite": "developer", "generator_version": GENERATOR_VERSION, "reserved": False,
+                "runs": 1, "markets": 1, "total_markets": 5,
+                "dev_bars": DEV_BARS, "finder_unseen_bars": FINDER_UNSEEN_BARS,
+                "holdout_bars": HOLDOUT_BARS, "unseen_bars": UNSEEN_BARS,
+                "sessions": 5 * len(cells), "seed": 0, "seeds_sha256": dig,
+                "finished": "2026-12-23T12:00:00Z", "stopped": None,
+                "engine_commit": "aaaa1111", "engine_modified": False,
+            },
+            "setups": setups_meta, "differ_in": None if len(cells) == 1 else [],
+            "markets": markets, "cells": cells, "evaluator": None, "missing": [],
+        })
+
+    # 1. Standalone comparison refuses a card where finished==5 but scored==4
+    partial_doc = _make_card_with_unscored([1.0, 0.0, 0.0, 0.0, None])
+    partial_path = tmp_path / "partial" / "scorecard.json"
+    partial_path.parent.mkdir()
+    partial_path.write_text(json.dumps(partial_doc))
+    with pytest.raises(AgentError, match="only 4 of 5 session\\(s\\) scored"):
+        compare_scorecards(full_path, partial_path)
+
+    # Even if `totals.overall.scored` were forged to 5, missing scores in `comparison_data` are refused
+    forged = copy.deepcopy(partial_doc)
+    forged["totals"]["overall"]["a"]["scored"] = 5
+    forged_path = tmp_path / "forged" / "scorecard.json"
+    forged_path.parent.mkdir()
+    forged_path.write_text(json.dumps(forged))
+    with pytest.raises(AgentError, match="incomplete scoring"):
+        compare_scorecards(full_path, forged_path)
+
+    # 2. Within-card two-setup comparison withholds paired difference and reports INCOMPLETE SCORING
+    two_partial = _make_card_with_unscored([1.0, 0.0, 0.0, 0.0, -1.0], [1.0, 0.0, 0.0, 0.0, None])
+    ov_score = two_partial["comparison"]["overall"]["score"]
+    assert ov_score["difference"] is None
+    assert ov_score["verdict"] == "cannot tell"
+    assert "incomplete scoring" in ov_score["reason"] and "b: 4/5 scored" in ov_score["reason"]
+    sit_comp = two_partial["comparison"]["by_situation"][unscored_sit]["score"]
+    assert sit_comp["difference"] is None and "incomplete scoring" in sit_comp["reason"]
+    txt = format_developer(two_partial)
+    assert "INCOMPLETE SCORING. b: 4/5 scored." in txt
+    assert "Headline (b vs a): cannot tell (incomplete scoring (b: 4/5 scored))" in txt
+
+    # 3. Fully scored two-setup card keeps exact paired difference and no INCOMPLETE SCORING banner
+    two_full = _make_card_with_unscored([0.2, 0.2, 0.2, 0.2, 0.2], [0.7, 0.7, 0.7, 0.7, 0.7])
+    assert two_full["comparison"]["overall"]["score"]["difference"] == pytest.approx(0.5)
+    assert "INCOMPLETE SCORING" not in format_developer(two_full)
+    assert full_doc["totals"]["overall"]["a"]["scored"] == 5
+
+
+def test_power_bounded_shift_respects_scorer_bounds():
+    """Shifted power-study scores must stay inside [-1, 1] and achieve the reported True Δ."""
+    # 40% clean declines at ceiling 1.0, 60% actionable sessions around 0.35 -> mean 0.61
+    vals = np.array([1.0] * 40 + [0.35] * 60, dtype=np.float64)
+    base_mean = float(np.mean(vals))
+    for frac in (-0.50, -0.25, 0.0, 0.25, 0.50):
+        target = frac * base_mean
+        shift, achieved = _solve_bounded_shift(vals, target)
+        shifted = np.clip(vals + shift, -1.0, 1.0)
+        assert float(shifted.min()) >= -1.0 and float(shifted.max()) <= 1.0
+        assert float(np.mean(shifted) - base_mean) == pytest.approx(achieved, abs=1e-10)
+        assert achieved == pytest.approx(target, abs=1e-6)
 
