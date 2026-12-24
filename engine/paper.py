@@ -213,7 +213,7 @@ def refresh_steps(inst: Instance, index: dict) -> list[str]:
     massive = (inst.data_settings.get("funds_source") or "massive") == "massive"
     sources = {e.get("source") for e in catalogue(index).values()}
     return ["research ingest funds" + (" --refresh-reference" if massive else ""),
-            *(f"research ingest {s}" for s in ("cboe", "orats") if s in sources), "research build-curated"]
+            *(f"research ingest {s}" for s in ("cboe", "orats", "treasury") if s in sources), "research build-curated"]
 
 
 # ---------- values, and whether two of them are the same ----------

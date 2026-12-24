@@ -45,9 +45,13 @@ uv run research daily --dry-run   # preview the session and sources without down
 uv run research daily
 ```
 
-The exchange calendar sets the last session to request. From the open until 20:00, even on a short day, the command says it is too early and changes nothing. Before the open, on weekends and on holidays it catches up through the preceding session. Missed sessions are recorded with the actual time of writing. A retry adds only missing records. A second daily update on the same instance exits if the first is still running.
+The exchange calendar sets the last session to request. From the open until 20:00, even on a short day, the command says it is too early, exits 1 and changes nothing. Before the open, on weekends and on holidays it catches up through the preceding session. Missed sessions are recorded with the actual time of writing. A retry adds only missing records. A second daily update on the same instance exits if the first is still running.
 
-The command uses `funds_source` in `config/data.yaml`, refreshing splits and dividends with Massive. It gets the whole-market days for the evaluator and, when the `intraday` section is present, the five-minute bars. Both come from Massive even with Yahoo funds. Listing `cboe` in `config/universe.yaml` selects the configured indices, or list individual indices such as `VIX`. ORATS requires `series.orats.download: true`. Scheduled events are built with the curated data when `series.events` is true. See [series](series.md).
+The command uses `funds_source` in `config/data.yaml`, refreshing splits and dividends with Massive. It gets the whole-market days for the evaluator and, when the `intraday` section is present, the five-minute bars. Both come from Massive even with Yahoo funds.
+
+In `config/universe.yaml`, list `cboe` for the configured indices and `treasury` for both Treasury curves. You can also list individual series, such as `VIX`, `UST.10Y` or `TIPS.5Y`. Names listed alongside a source are included too. ORATS requires `series.orats.download: true`. Scheduled events are built with the curated data when `series.events` is true. See [series](series.md).
+
+Treasury rates are known on the next stock session. On Columbus Day and Veterans Day the stock market can open while the bond market stays closed. The last published rates then count as current through the previous bond trading day. An account that reads those rates may have to wait one extra session to record the day after the holiday.
 
 Each download can finish even if another fails. The command builds and checks the curated data, then runs `paper update` and writes the `paper show` page. A failed fund download, build or check, including a hard data error, prevents recording. For late bars and series, the usual paper rules below decide how far each account can go. The separate `paper update` command still downloads nothing.
 
