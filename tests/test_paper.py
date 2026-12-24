@@ -85,6 +85,31 @@ def test_day_by_day_equals_all_at_once(tmp_path, monkeypatch):
     assert len({len(d["fills"]) for d in daily.record(names[0]).days}) > 1      # it really trades
 
 
+def test_old_paper_accounts_keep_dividends_in_cash_on_replay(world, monkeypatch):
+    sessions = days_from(30)
+    frame = bars(sessions[-1])
+    events = {"dividends": [("CCC", sessions[5], 2.0)]}
+    older = world.strategy(HOLD)
+    opened = paper._Update.opened
+
+    def legacy(*args):
+        account = opened(*args)
+        del account["reinvest_dividends"]
+        return account
+
+    with monkeypatch.context() as patch:
+        patch.setattr(paper._Update, "opened", legacy)
+        world.evening(sessions[24], frame, **events)
+    before = world.record(older).days
+    newer = world.strategy(CASH)
+    world.evening(sessions[-1], frame, **events)
+    old, new = world.record(older), world.record(newer)
+    assert old.days[:25] == before and new.account["reinvest_dividends"]
+    assert old.days[25]["comparisons"]["buy_and_hold"]["adjustment"] == 0
+    values = [[d["comparisons"]["buy_and_hold"]["equity"] for d in r.days] for r in (old, new)]
+    assert values[0][:22] == values[1][:22] and values[0][22:] != values[1][22:]
+
+
 def test_no_look_ahead(tmp_path, monkeypatch):
     sessions = days_from(30)
     cut = sessions[17]

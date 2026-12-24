@@ -492,7 +492,8 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     source = make_source(declared)
     try:
         full = simulate(inputs, source, start=start, **options)        # kept for the outlook
-        report = compare_with_benchmarks(inputs, full, benchmark_fund=local["benchmark_fund"], **options)
+        # Keep the developer's original buy-and-hold figures until the changed reply is benchmarked.
+        report = compare_with_benchmarks(inputs, full, benchmark_fund=local["benchmark_fund"], reinvest=False, **options)
     except RuleBreach as exc:
         _funds_refused(funds, record)
         raise Rejected("constraints", "the strategy breaks an account rule with its declared parameters: "

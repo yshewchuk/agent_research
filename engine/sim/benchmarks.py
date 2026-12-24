@@ -16,9 +16,11 @@ from .stats import stats
 VOLATILITY_INTERVAL = 5
 
 
-def buy_and_hold(fund: str) -> Strategy:
+def buy_and_hold(fund: str, start: int = 0, *, reinvest: bool = True) -> Strategy:
+    """Buy as soon as possible. Every 21 closes invest the cash that has accumulated,
+    including dividends. As at entry, the account buys only whole shares it can afford."""
     def decide(data, state, params):
-        if not state.shares[fund]:
+        if not state.shares[fund] or (reinvest and (len(data.days) - 1 - start) % 21 == 0):
             return {fund: 1.0}
         return None
 
@@ -83,7 +85,7 @@ def benchmark_report(inputs: Inputs, source: DecisionSource, *, benchmark_fund: 
 
 
 def compare_with_benchmarks(inputs: Inputs, strategy: Simulation, *, benchmark_fund: str, starting_cash: float,
-                            max_orders_per_week: int | None = None) -> dict:
+                            max_orders_per_week: int | None = None, reinvest: bool = True) -> dict:
     """benchmark_report for a strategy that has already run on `inputs`, with the same starting
     cash and weekly limit. Every comparison starts from cash on the strategy's own first bar."""
     if benchmark_fund not in inputs.tradeable:
@@ -95,7 +97,7 @@ def compare_with_benchmarks(inputs: Inputs, strategy: Simulation, *, benchmark_f
                         max_orders_per_week=max_orders_per_week)
 
     comparisons = {
-        "buy_and_hold": buy_and_hold(benchmark_fund),
+        "buy_and_hold": buy_and_hold(benchmark_fund, start, reinvest=reinvest),
         "fixed_mix": fixed_mix(strategy.weights.mean().to_dict(), start),
         "moving_average": moving_average(benchmark_fund),
         "volatility_target": volatility_target(benchmark_fund, start),

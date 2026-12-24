@@ -941,7 +941,8 @@ judges by cannot drift apart:
 On the wiring side, `trials_behind` still combines the run's trials with `signal_trials`
 through `combined_trials`, for the report and the trace; nothing decides on it.
 `tests/test_evaluator_outlook.py` pins five full `evaluate` reports; they must come out the
-same. They were computed again when the screen replaced the trial adjustment, after a check
+same. Only buy-and-hold statistics were updated for dividend reinvestment. The reports were
+computed again when the screen replaced the trial adjustment, after a check
 that every other number matched the reports pinned before.
 
 ## Verdicts and the report

@@ -9,7 +9,8 @@ became 0.20 and families got a limit on tests: compared with the earlier reports
 evidence check's rule and the passes that follow from the new thresholds differed. Every
 number, check and verdict must still come out the same, so that no change elsewhere can alter
 a verdict or a random stream unnoticed. They are computed with half the edge carried into the
-holdout (`edge_share` 0.5), the template's value when they were pinned.
+holdout (`edge_share` 0.5), the template's value when they were pinned. Only the buy-and-hold
+statistics were updated when that comparison began reinvesting dividends.
 """
 import json
 import math

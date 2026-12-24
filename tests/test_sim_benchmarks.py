@@ -2,9 +2,10 @@ import numpy as np
 import pytest
 
 from engine.sim.accounting import RuleBreach, build_inputs, simulate
-from engine.sim.benchmarks import benchmark_report, buy_and_hold, fixed_mix, moving_average, volatility_target
+from engine.sim.benchmarks import (benchmark_report, buy_and_hold, compare_with_benchmarks, fixed_mix,
+                                   moving_average, volatility_target)
 from engine.sim.decisions import InProcessSource
-from tests.synth import bars_frame, day_labels, splits_frame
+from tests.synth import bars_frame, day_labels, dividends_frame, splits_frame
 
 
 def run(inputs, strategy):
@@ -47,6 +48,22 @@ def test_strategy_breach_still_stops_the_report():
     source = InProcessSource(inputs.market, buy_and_hold("A"))
     with pytest.raises(RuleBreach, match="bar 1: max_orders_per_week"):
         benchmark_report(inputs, source, benchmark_fund="A", starting_cash=100, max_orders_per_week=0)
+
+
+def test_buy_and_hold_reinvests_dividends_in_whole_shares_after_costs():
+    bars = bars_frame({"A": [10] * 26 + [12]})
+    dividend = dividends_frame([("A", day_labels(27, True)[10], 1.0)])
+    inputs = build_inputs(bars, dividends=dividend, costs={"commission_per_order": 1})
+    result = simulate(inputs, InProcessSource(inputs.market, buy_and_hold("A", 3)), starting_cash=101, start=3)
+    # Ten shares leave no cash. Their $10 dividend cannot cover a share plus commission.
+    assert len(result.fills) == 1 and result.cash.iloc[-1] == 10
+    result = simulate(inputs, InProcessSource(inputs.market, buy_and_hold("A", 3)), starting_cash=112, start=3)
+    # $1 remains at entry. The $11 dividend buys one more share, leaving $1 after commission.
+    assert [(f.bar, f.shares, f.cost) for f in result.fills] == [(4, 11, 1), (25, 1, 1)]
+    assert result.cash.iloc[-1] == 1 and result.equity.iloc[-1] == 145
+    old = compare_with_benchmarks(inputs, result, benchmark_fund="A", starting_cash=112, reinvest=False)
+    assert old["buy_and_hold"]["orders"] == 1
+    assert old["buy_and_hold"]["total_return"] == pytest.approx(144 / 112 - 1)
 
 
 def test_fixed_mix_rebalances_every_21_closes():
