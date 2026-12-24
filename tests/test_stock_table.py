@@ -186,6 +186,29 @@ def test_suspicions_need_more_than_price_and_never_create_a_correction(lake):
     assert bad.flag_reason == "bad_price" and pd.isna(bad.intraday_return)
 
 
+def test_adjusted_price_scales_do_not_cross_undated_file_boundaries(lake):
+    put(lake, "eod/a", {"A": prices(("2021-01-04", 100, 100, 50, 200))})
+    put(lake, "eod/b", {"A": prices(("2021-01-05", 50, 50, 12.5, 200))})
+    put(lake, "splits/a", {"A": splits(("2021-01-05", "2/1"))})
+    build_curated(lake)
+    after = table(lake).iloc[1]
+    assert not after.return_flagged
+    assert after.close_return == after.overnight_return == 0
+
+
+def test_infinite_prices_cannot_produce_a_total_loss(lake):
+    put(lake, "eod/a", {"A": prices(("2021-01-04", 50, np.inf, 50, 100),
+                                   ("2021-01-05", 50, 50, 50, 100),
+                                   ("2021-01-06", np.inf, 51, 51, 100))})
+    build_curated(lake)
+    t = table(lake)
+    assert t.flag_reason[1:].tolist() == ["bad_price", "bad_price"]
+    assert pd.isna(t.traded_value[0])
+    assert pd.isna(t.close_return[1]) and pd.isna(t.overnight_return[1])
+    assert pd.isna(t.intraday_return[2]) and pd.isna(t.overnight_return[2])
+    assert t.intraday_return[1] == 0 and t.close_return[2] == pytest.approx(.02)
+
+
 def test_later_split_and_restatement_leave_every_earlier_column_alone(lake):
     put(lake, "eod/a", {"A": prices(("2021-01-04", 50, 50, 50, 100), ("2021-01-05", 25, 24, 24, 200))})
     build_curated(lake)
@@ -242,11 +265,12 @@ def test_multiple_actions_in_gap_and_dividends_stay_in_price_returns(lake):
 
 
 def test_incremental_new_days_new_year_then_replaced_split_list(lake):
-    put(lake, "eod/one", {"A": prices(("2020-12-31", 100, 100, 50, 200))})
+    first = ("2020-12-31", 100, 100, 50, 200)
+    put(lake, "eod/one", {"A": prices(first)})
     put(lake, "splits/one", {"A": splits(("2021-01-04", "3/1"))})
     build_curated(lake)
     assert build_curated(lake)[DATASET] == 0
-    put(lake, "eod/two", {"A": prices(("2021-01-04", 50, 51, 51, 200))})
+    put(lake, "eod/one", {"A": prices(first, ("2021-01-04", 50, 51, 51, 200))})
     assert build_curated(lake)[DATASET] == 1
     assert table(lake).iloc[-1].flag_reason == "split_mismatch"
     assert_full_matches(lake)
@@ -259,7 +283,7 @@ def test_incremental_new_days_new_year_then_replaced_split_list(lake):
     assert t.volume.tolist() == [100, 200]
     assert t.close_return[1] == pytest.approx(.02) and not t.return_flagged[1]
     assert_full_matches(lake)
-    lake.delete("raw/eodhd/eod/two.json.gz")
+    put(lake, "eod/one", {"A": prices(first)})
     build_curated(lake)
     assert len(table(lake)) == 1
     assert not lake.exists(f"curated/{DATASET}/year=2021/part.parquet")

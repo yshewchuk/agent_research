@@ -25,7 +25,7 @@ from .storage import Storage
 from .util import canonical_json, sha256_hex
 
 DATASET = "stocks_daily"
-VERSION = 1
+VERSION = 2
 PARTS = [None, "most_traded", "smaller"]
 REASONS = [None, "no_previous", "gap", "off_calendar", "bad_price", "suspected_split", "split_mismatch", "bad_split"]
 
@@ -111,7 +111,8 @@ def _previous(values):
 def _divide(a, b):
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
         ratio = a / b
-    return np.where((a > 0) & (b > 0) & np.isfinite(ratio), ratio, np.nan)
+    valid = (a > 0) & (b > 0) & np.isfinite(a) & np.isfinite(b) & np.isfinite(ratio)
+    return np.where(valid, ratio, np.nan)
 
 
 # Candidate sizes only for the warning. They are never used as adjustments.
@@ -170,7 +171,9 @@ def _stock(stock: Stock):
     rows["date"] = days
     for name in ("open", "high", "low", "close", "volume"):
         rows[name] = getattr(stock, name)
-    rows["traded_value"] = np.where(rows["close"] > 0, rows["close"] * rows["volume"], np.nan)
+    with np.errstate(invalid="ignore", over="ignore"):
+        value = rows["close"] * rows["volume"]
+    rows["traded_value"] = np.where((rows["close"] > 0) & np.isfinite(value), value, np.nan)
     rows["sessions_since"] = _gaps(days, years)
     check = stock.split_check if stock.split_check is not None else np.nan
     _returns(rows, _events(days, stock.splits), check)

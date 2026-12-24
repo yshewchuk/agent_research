@@ -90,7 +90,7 @@ def _check(bars):
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
         scale = bars["Adjusted_close"] / bars["Close"]
         ratio = scale[1:] / scale[:-1]
-    same = bars["vintage"][1:] == bars["vintage"][:-1]
+    same = bars["price_file"][1:] == bars["price_file"][:-1]
     check[1:] = np.where(same & np.isfinite(ratio) & (ratio > 0), ratio, np.nan)
     return check
 
@@ -111,7 +111,7 @@ def _history(code, files, snapshots, membership, spool) -> Stock | None:
     first = files[0][0]
     if first != date.min and snapshots and first < min(snapshots):
         snapshots = {first: {}, **snapshots}
-    for stamp, offset, size in files:
+    for file_id, (stamp, offset, size) in enumerate(files):
         spool.seek(offset)
         bars = _prices(spool.read(size))
         days = bars["Date"]
@@ -120,7 +120,7 @@ def _history(code, files, snapshots, membership, spool) -> Stock | None:
         for name, values in bars.items():
             columns[name].append(values)
         columns["as_traded"].append(_volume(days, bars["Volume"], snapshots.get(stamp, {}), stamp))
-        columns["vintage"].append(np.full(len(days), stamp.toordinal(), dtype=np.int32))
+        columns["price_file"].append(np.full(len(days), file_id, dtype=np.int32))
     if not columns:
         return None
     # _volume applies to the source's own ordering. Sort and deduplicate the dates here.

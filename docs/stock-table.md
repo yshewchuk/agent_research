@@ -31,7 +31,7 @@ The provider reports volume on a later share basis. Divide it by the product of 
 
 - `no_previous` leaves the two returns needing a previous price empty. `bad_price` leaves the calculations missing that need an invalid price.
 - `gap` keeps the measured change over multiple sessions. `off_calendar` means the interval cannot be counted. A more specific error takes precedence.
-- `bad_split` marks an unusable ratio. `split_mismatch` marks a listed factor that disagrees by more than 15% with the change in adjusted close divided by close between the two observations. That comparison is made only within one price snapshot, so a common later rescaling cancels.
+- `bad_split` marks an unusable ratio. `split_mismatch` marks a listed factor that disagrees by more than 15% with the change in adjusted close divided by close between the two observations. That comparison is made only within one price file, so a common later rescaling cancels.
 - `suspected_split` marks an unlisted overnight step near a common split ratio or its reciprocal. The open must be within 5% of the implied price, with reported share volume moving the other way by a factor over 1.2 and within 0.65 to 1.55 times the expected share ratio. If the adjusted price scale also shows the split within 5%, the volume may already be rebased. In that case the price tolerance is 10% and reported volume must be between half and twice the previous reading.
 
 All three split warnings leave the close-to-close and overnight returns null. A valid intraday return survives. The warning is fallible. Genuine news can move price and volume together like a split, and a noisy or unusual split can go undetected.
