@@ -1,4 +1,4 @@
-"""Shared rule for deciding whether EODHD's reported volume was adjusted for each later split.
+"""Shared rule for deciding whether EODHD's reported volume, and close, were adjusted for each later split.
 
 Used by both the yearly sample chooser (`eodhd_sample.py`) and the daily stock table reader
 (`eodhd_stocks.py`) so both interpret EODHD's split bookkeeping the same way.
@@ -26,6 +26,13 @@ leaves the split `undecided`. Ranking always uses the safe side for `undecided` 
 basis never moves a stock up; the stock table marks `traded_value` missing before any undecided
 large split.
 
+EODHD's close is documented as traded, but some series (mostly tiny companies with extreme reverse
+splits) come with it adjusted already, which makes it far too high. Across a large split an as-traded
+close jumps by `1 / r` and an adjusted one stays level, so the price basis is read from the median of
+the `PRICE_WINDOW` nearest bars on each side: few bars, because what a stock does in the weeks after
+a split must not count. Where the close is not as traded, or this cannot be decided, the volume
+verdict has no footing either: the sample leaves the stock out and the table has no traded value.
+
 Later days are read solely to repair EODHD's volume bookkeeping, never to judge the stock. Only
 each split's bookkeeping verdict reaches earlier bars or the sample choice.
 """
@@ -42,6 +49,8 @@ import numpy as np
 WINDOW = 30                  # traded bars on each side of a split
 SHORT_WINDOW = 5             # stricter threshold when either side has fewer bars than this
 MIN_DECIDABLE_RATIO = 3.0    # smaller splits cannot be separated reliably from volume noise
+PRICE_WINDOW = 5             # traded bars on each side that show whether the close jumps at a split
+PRICE_BAND = 0.1             # around half of the split's size, where the price basis is left undecided
 PLACEHOLDER = 999999.9999    # EODHD's sentinel close when it has no price
 
 
@@ -52,6 +61,7 @@ class SplitDecision:
     ratio: float
     verdict: str             # "adjusted", "unadjusted", "undecided", "small", "bad"
     divisor: float           # divide pre-split reported volume by this; NaN for "bad"
+    price: str = "as_traded"  # whether the close before it is "as_traded", "adjusted" or "undecided"
 
     @property
     def iso_days(self) -> tuple[str, ...]:
@@ -115,13 +125,24 @@ def _decide_ratio(ratio: float, x: float, y: float, n_min: int) -> tuple[str, fl
     return verdict, safe_divisor(ratio)
 
 
+def _price_basis(ratio: float, before: np.ndarray, after: np.ndarray) -> str:
+    """Whether the log closes jump by the split's ratio, as prices as traded do."""
+    if not len(before) or not len(after):
+        return "undecided"
+    jump = float(np.median(after[:PRICE_WINDOW]) - np.median(before[-PRICE_WINDOW:]))
+    share = -jump / math.log(ratio)         # 1 as traded, 0 when adjusted
+    if abs(share - 0.5) <= PRICE_BAND:
+        return "undecided"
+    return "as_traded" if share > 0.5 else "adjusted"
+
+
 def decide_splits(
     days: np.ndarray,
     close: np.ndarray,
     volume: np.ndarray,
     splits: Iterable[tuple[date | str | np.datetime64, float]],
 ) -> list[SplitDecision]:
-    """Decide each split's volume basis from one snapshot's history (`days`, `close`, `volume`)."""
+    """Decide each split's volume and price basis from one snapshot's history (`days`, `close`, `volume`)."""
     events = _combine_by_day(splits)
     if not events:
         return []
@@ -159,6 +180,7 @@ def decide_splits(
             groups.append(([day], ratio, pos))
 
     log_v = np.log(v_vol) if len(v_vol) else v_vol
+    log_c = np.log(v_close) if len(v_vol) else v_vol
     log_d = np.log(v_close * v_vol) if len(v_vol) else v_vol
     decisions: list[SplitDecision] = []
     n_bars = len(v_days)
@@ -178,12 +200,13 @@ def decide_splits(
         hi = min(next_pos, pos + WINDOW)
         n_before, n_after = pos - lo, hi - pos
         if n_before == 0 or n_after == 0:
-            decisions.append(SplitDecision(day_tuple, ratio, "undecided", safe_divisor(ratio)))
+            decisions.append(SplitDecision(day_tuple, ratio, "undecided", safe_divisor(ratio), "undecided"))
             continue
         x = float(np.median(log_v[pos:hi]) - np.median(log_v[lo:pos]))
         y = float(np.median(log_d[pos:hi]) - np.median(log_d[lo:pos]))
         verdict, divisor = _decide_ratio(ratio, x, y, min(n_before, n_after))
-        decisions.append(SplitDecision(day_tuple, ratio, verdict, divisor))
+        price = _price_basis(ratio, log_c[lo:pos], log_c[pos:hi])
+        decisions.append(SplitDecision(day_tuple, ratio, verdict, divisor, price))
     return decisions
 
 
@@ -194,17 +217,38 @@ def adjust_volume(
     splits: Iterable[tuple[date | str | np.datetime64, float]],
 ) -> tuple[np.ndarray, np.ndarray]:
     """Recover as-traded share volume from one snapshot, and flag rows strictly before any
-    undecided large split (whose `traded_value` must be marked missing in the stock table)."""
+    large split whose volume or price basis is not known to be as traded (whose `traded_value` must be marked missing in the stock table)."""
     d_arr = np.asarray(days, dtype="datetime64[D]")
     volume = np.asarray(reported, dtype=np.float64).copy()
     uncertain = np.zeros(len(volume), dtype=bool)
     for dec in decide_splits(d_arr, close, volume, splits):
         before = d_arr < dec.days[-1]
         volume[before] /= dec.divisor
-        if dec.verdict == "undecided":
+        if dec.verdict == "undecided" or dec.price != "as_traded":
             uncertain[before & (volume != 0)] = True
     volume = np.where(np.isfinite(volume) & (volume >= 0), volume, np.nan)
     return volume, uncertain
+
+
+def read_bars(csv_text: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(days, closes, volumes) of the usable traded bars in one EODHD daily-history CSV, by day."""
+    lines = csv.reader(csv_text.splitlines())
+    header = [name.strip().lower() for name in next(lines, [])]
+    bars = {}
+    if {"date", "close", "volume"} <= set(header):
+        i_day, i_close, i_vol = header.index("date"), header.index("close"), header.index("volume")
+        for line in lines:
+            if len(line) != len(header):
+                continue
+            try:
+                c, v = float(line[i_close]), float(line[i_vol])
+            except ValueError:
+                continue
+            if 0 < c < math.inf and abs(c - PLACEHOLDER) > 0.001 and 0 < v < math.inf:
+                bars.setdefault(line[i_day], (c, v))
+    days = sorted(bars)
+    values = np.array([bars[d] for d in days], dtype=np.float64).reshape(-1, 2)
+    return np.array(days, dtype="datetime64[D]"), values[:, 0], values[:, 1]
 
 
 def decide_csv(
@@ -214,27 +258,4 @@ def decide_csv(
 ) -> list[SplitDecision]:
     """Decide every split on or before `fetched` using one EODHD daily-history CSV."""
     active = [(str(d), float(r)) for d, r in splits if not fetched or str(d) <= fetched]
-    if not active:
-        return []
-    lines = csv.reader(csv_text.splitlines())
-    header = [name.strip().lower() for name in next(lines, [])]
-    try:
-        i_day, i_close, i_vol = header.index("date"), header.index("close"), header.index("volume")
-    except ValueError:
-        return decide_splits(np.array([], dtype="datetime64[D]"), np.array([]), np.array([]), active)
-    days, closes, volumes = [], [], []
-    need = max(i_day, i_close, i_vol)
-    for line in lines:
-        if len(line) <= need:
-            continue
-        try:
-            c, v = float(line[i_close]), float(line[i_vol])
-        except ValueError:
-            continue
-        if 0 < c < math.inf and abs(c - PLACEHOLDER) > 0.001 and 0 < v < math.inf:
-            days.append(line[i_day])
-            closes.append(c)
-            volumes.append(v)
-    return decide_splits(np.array(days, dtype="datetime64[D]"), np.array(closes, dtype=np.float64),
-                         np.array(volumes, dtype=np.float64), active)
-
+    return decide_splits(*read_bars(csv_text), active) if active else []

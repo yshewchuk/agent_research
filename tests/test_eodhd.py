@@ -2,21 +2,25 @@
 import gzip
 import http.client
 import json
+import math
+import random
 import re
 import threading
 import urllib.parse
 from datetime import date, datetime, timedelta, timezone
 
+import numpy as np
 import pytest
 
 from engine import cli
 from engine.cache import Cache
 from engine.config import ConfigError
-from engine.ingest import eodhd, eodhd_sample
+from engine.ingest import eodhd, eodhd_foreign, eodhd_sample, eodhd_volume
 from engine.ingest.eodhd import EodhdAuthError, EodhdClient, EodhdError
 from engine.ingest.eodhd_intraday import ingest_eodhd_intraday
 from engine.ingest.eodhd_sample import choose, ingest_eodhd_sample, one_code_a_company, sample_settings
 from engine.ingest.massive import HttpResponse, TransportError
+from engine.sessions import sessions_between
 from engine.storage import LocalStorage
 from engine.util import weekdays
 
@@ -30,7 +34,8 @@ def stock(value_m, price=10.0, first=date(2020, 1, 2), last=date(2022, 6, 30), *
     """A stock trading `value_m` million a day as traded."""
     return {"price": price, "shares": value_m * 1e6 / price, "first": first, "last": last, "splits": {},
             "unadjusted_splits": set(), "closes": {}, "kind": "Common Stock", "name": None, "isin": None,
-            "delisted": False, "in_bulk": True, "exchange": "NYSE", **more}
+            "delisted": False, "in_bulk": True, "exchange": "NYSE",
+            "new_york": True, "volumes": {}, **more}
 
 
 class FakeEodhd:
@@ -41,6 +46,7 @@ class FakeEodhd:
         self.requests: list[str] = []          # path and query, without the key
         self.fail: dict[str, list] = {}        # part of a request: answers to give first
         self.bars_from: dict[str, date] = {}   # first day of one-minute bars
+        self.abroad: dict[str, dict[str, dict]] = {}       # {exchange: its stocks}
 
     def count(self, needle):
         return sum(needle in r for r in self.requests)
@@ -71,11 +77,15 @@ class FakeEodhd:
                     raise found
                 return found
         kind, name = path.split("/")
+        if kind == "exchanges-list":
+            return self.answer(json.dumps([{"Code": c, "Country": "USA" if c == "US" else "Elsewhere"}
+                                           for c in ("US", "FOREX", *self.abroad)]))
         if kind == "exchange-symbol-list":
+            stocks = self.stocks if name == "US" else self.abroad[name]
             return self.answer(json.dumps([
                 {"Code": c, "Name": s["name"] or f"Company {c}", "Type": s["kind"], "Isin": s["isin"],
                  "Exchange": s["exchange"]}
-                for c, s in self.stocks.items() if s["delisted"] == (q.get("delisted") == "1")]))
+                for c, s in stocks.items() if s["delisted"] == (q.get("delisted") == "1")]))
         if kind == "eod-bulk-last-day":
             day = date.fromisoformat(q["date"])
             while day == HOLIDAY or day.weekday() > 4:
@@ -83,10 +93,10 @@ class FakeEodhd:
             return self.answer("Code,Ex,Date,Open,High,Low,Close,Adjusted_close,Volume\n" + "".join(
                 f"{c},US,{self.row(s, day)}\n" for c, s in self.stocks.items()
                 if s["in_bulk"] and s["first"] <= day <= s["last"]))
-        code = name.removesuffix(".US")
+        code, _, exchange = name.rpartition(".")
         if kind == "intraday":
             return self.intraday(code, int(q["from"]), int(q["to"]))
-        s = self.stocks.get(code)
+        s = (self.stocks if exchange == "US" else self.abroad[exchange]).get(code)
         if s is None or (kind == "splits" and s["splits"] is None):
             return HttpResponse(404, b"Ticker Not Found.")
         if kind == "splits":
@@ -97,7 +107,8 @@ class FakeEodhd:
         if not s["in_bulk"] and s["first"] > s["last"]:
             return self.answer("Value\n")
         return self.answer("Date,Open,High,Low,Close,Adjusted_close,Volume\n" + "".join(
-            self.row(s, d) + "\n" for d in weekdays(s["first"], s["last"]) if d != HOLIDAY))
+            self.row(s, d) + "\n" for d in (sessions_between if s["new_york"] else weekdays)(s["first"], s["last"])
+            if d != HOLIDAY))
 
     @staticmethod
     def answer(text):
@@ -114,6 +125,7 @@ class FakeEodhd:
             if day < when <= self.today and when not in s["unadjusted_splits"]:
                 shares *= ratio
         close = s["closes"].get(day, s["price"] / cum)
+        shares = s["volumes"].get(day, shares)
         return f"{day},{close},{close},{close},{close},1,{shares}"
 
     def intraday(self, code, low, high):
@@ -196,7 +208,8 @@ def test_the_raw_layout_and_the_calls_of_a_first_and_a_later_run(lake):
     assert fake.count("date=2020-12-25") == 0 and fake.count("date=2021-12-24") == 0
     histories = len({c for y in members(lake).values() for g in y.values() for c in g})
     assert fake.count("eod/") == histories
-    assert s["calls"] == fake.used == december_days * 100 + 2 + 5 + histories
+    assert fake.count("exchanges-list") == 1
+    assert s["calls"] == fake.used == december_days * 100 + 2 + 5 + histories + 1
     keys = lake[0].list("raw/eodhd")
     assert {"raw/eodhd/symbols/active-2022-03-01.json.gz", "raw/eodhd/symbols/delisted-2022-03-01.json.gz",
             "raw/eodhd/sample/members-2022-03-01.json.gz", "raw/eodhd/eod/2022-03-01.json.gz",
@@ -420,8 +433,8 @@ def test_split_volume_basis_handles_adjusted_unadjusted_mixed_and_cashout(lake):
     assert fake.count("eod/SMALL_SPLIT.US") == 0
     assert fake.count("eod/FWD_ADJ.US") == 0
     assert fake.count("eod/BIG.US") == 0 and fake.count("eod/SECOND.US") == 0
-    # Only the 6 stocks whose place depended on resolving a large split were fetched in volume check.
-    assert s["volume_check_calls"] == fake.count("eod/") == 6
+    # Only the 6 stocks whose place depended on resolving a large split were fetched.
+    assert fake.count("eod/") == 6 and s["volume_check_calls"] == 3
 
 
 def test_later_days_only_repair_volume_bookkeeping_and_never_affect_choice_otherwise(lake):
@@ -445,7 +458,6 @@ def test_later_days_only_repair_volume_bookkeeping_and_never_affect_choice_other
 def put_market_days(storage, fake, year, mapping, *, start_day=1):
     """Write `raw/market_days` files for December of `year - 1` with as-traded close & volume.
     `mapping`: {eodhd_code: ticker_on_day or callable(day) -> ticker_on_day} for exchange-listed stocks."""
-    from engine.sessions import sessions_between
     from engine.util import gzip_bytes
 
     for d in sessions_between(date(year - 1, 12, start_day), date(year - 1, 12, 31)):
@@ -515,35 +527,185 @@ def test_market_days_filters_foreign_series_keeps_renames_expensive_and_otc_fail
     assert manifest(lake)["sample"]["2021"]["unchecked"] == 0
 
 
-def test_foreign_series_propagates_to_earlier_years_without_dropping_failed_otc_or_expensive_stocks(lake):
-    # Years 2016 (Dec 2015: no market_days) and 2017 (Dec 2016: market_days starts Dec 22, 6 sessions!).
-    d_split = date(2016, 6, 1)
-    otc_crash_2016 = {date(2016, 12, day): 0.30 for day in range(1, 32) if date(2016, 12, day).weekday() < 5}
-    stocks = {
-        "BIG": stock(90, price=50.0, first=date(2015, 1, 2), last=date(2017, 6, 30)),
-        "EXPENSIVE": stock(80, price=250_000.0, first=date(2015, 1, 2), last=date(2017, 6, 30)),
-        # Genuine NYSE stock in Dec 2015 ($20, 70M/day) that failed and crashed to OTC ($0.30) by Dec 2016!
-        "FELL_TO_OTC": stock(70, price=20.0, first=date(2015, 1, 2), last=date(2017, 6, 30),
-                             closes=otc_crash_2016, delisted=True, exchange="PINK"),
-        # Continuous foreign series under a US ticker: 5000 in Dec 2015 and 2500 after 2/1 split in Dec 2016.
-        "FOREIGN": stock(500, price=5000.0, first=date(2015, 1, 2), last=date(2017, 6, 30),
-                         splits={d_split: 2.0}, delisted=True),
-        # Reused ticker: genuine US stock at $20 in Dec 2015, switched to unrelated 5000 foreign series in Dec 2016.
-        "SWITCHED": stock(60, price=20.0, first=date(2015, 1, 2), last=date(2017, 6, 30),
-                          closes={date(2016, 12, d): 5000.0 for d in range(1, 32) if date(2016, 12, d).weekday() < 5}),
+# ---------- series of other exchanges ----------
+
+def wobble(first, last, price, value_m, seed, holidays=False):
+    """{"closes", "volumes"} of a made-up stock that moves every day."""
+    rng = random.Random(seed)
+    days = weekdays(first, last) if holidays else sessions_between(first, last)
+    closes, volumes = {}, {}
+    for d in days:
+        price *= math.exp(rng.gauss(0, 0.02))
+        closes[d] = round(price, 4)
+        volumes[d] = round(value_m * 1e6 / price * math.exp(rng.gauss(0, 0.5)))
+    return {"closes": closes, "volumes": volumes}
+
+
+def foreign_market():
+    """Two US companies, and codes that other exchanges have too."""
+    span = (date(2020, 1, 2), date(2022, 2, 28))
+    vn = wobble(*span, 4500, 900, 1, holidays=True)
+    de = wobble(*span, 60, 700, 2, holidays=True)
+    us = wobble(*span, 40, 60, 3)
+    alone = wobble(*span, 30, 400, 7, holidays=True)
+    later = [d for d in vn["volumes"] if d.year == 2021 and d.month < 7]
+    fake = FakeEodhd({
+        "BIG": stock(90), "MID": stock(50),
+        # Vietnam's series; the two agree in the first half of 2021 alone, their volumes apart by a few shares.
+        "SOME": stock(1, new_york=False, closes=vn["closes"],
+                      volumes={d: v + 3 if d in later else v * (2 + d.day % 5) for d, v in vn["volumes"].items()}),
+        # Germany's, with prices and volumes on another split basis.
+        "BASIS": stock(1, new_york=False, closes={d: round(c * 20, 4) for d, c in de["closes"].items()},
+                       volumes={d: v / 20 for d, v in de["volumes"].items()}),
+        "ABROAD": stock(1, **us),
+        "NAME": stock(1, delisted=True, **wobble(*span, 25, 55, 4)),
+        "COPIED": stock(1, **wobble(*span, 70, 65, 5)),
+        "ALONE": stock(1, new_york=False, **alone),
+        "TINY": stock(0.5),
+    })
+    fake.abroad = {
+        "VN": {"SOME": stock(1, **vn), "NAME": stock(1, **wobble(*span, 900, 30, 6, holidays=True))},
+        "DE": {"BASIS": stock(1, delisted=True, **de), "TINY": stock(0.3, price=7.0),
+               # The company's own shares, in another currency and with another volume.
+               "ABROAD": stock(1, closes={d: round(c * 0.9, 4) for d, c in us["closes"].items()},
+                               volumes={d: round(v / 50 * (1 + d.day % 7)) for d, v in us["volumes"].items()}),
+               "COPIED": fake.stocks["COPIED"]},
     }
-    fake = FakeEodhd(stocks, today=date(2017, 3, 1))
-    # Whole-market days only exist from 2016-12-22 onward (mirroring the real lake!).
-    put_market_days(lake[0], fake, 2017, {"BIG": "BIG", "EXPENSIVE": "EXPENSIVE"}, start_day=22)
-    s = sample(fake, lake, {**SETTINGS, "first_year": 2016, "most_traded": 4, "smaller": 1})
-    # In 2017 (checked): only BIG and EXPENSIVE match market_days; FOREIGN, FELL_TO_OTC, SWITCHED fail.
-    assert members(lake)["2017"]["most_traded"] == ["BIG", "EXPENSIVE"]
-    assert set(s["left_out"]["2017"][eodhd_sample.NOT_IN_MARKET_DAYS]) == {"FELL_TO_OTC", "FOREIGN", "SWITCHED"}
-    # In 2016 (unchecked): FOREIGN is left out as the same continuous foreign series!
-    # FELL_TO_OTC (crashed to $0.30 OTC), SWITCHED (250x jump), and EXPENSIVE (confirmed in 2017) are ALL KEPT!
-    assert members(lake)["2016"]["most_traded"] == ["BIG", "EXPENSIVE", "FELL_TO_OTC", "SWITCHED"]
-    assert s["left_out"]["2016"] == {eodhd_sample.FOREIGN_SERIES: ["FOREIGN"]}
-    assert manifest(lake)["sample"]["2016"]["unchecked"] == 4
+    # An exchange trades on its own days. COPIED is the US series under a German code instead.
+    for listed in fake.abroad.values():
+        for code, s in listed.items():
+            listed[code] = {**s, "new_york": code == "COPIED", "last": span[1]}
+    return fake
+
+
+ALL_IN = {**SETTINGS, "most_traded": 9, "smaller": 0}
+
+
+def test_series_of_other_exchanges_are_left_out_and_companies_listed_abroad_stay(lake, tmp_path):
+    fake = foreign_market()
+    s = sample(fake, lake, ALL_IN, reports_dir=tmp_path)
+    for year in ("2021", "2022"):         # SOME is out in 2021 too, though its December shows no match
+        noted = manifest(lake)["sample"][year]
+        assert set(members(lake)[year]["most_traded"]) == {"BIG", "MID", "ABROAD", "NAME", "COPIED", "ALONE", "TINY"}
+        assert noted["foreign"] == {"SOME": "SOME.VN", "BASIS": "BASIS.DE"}
+        assert sorted(s["left_out"][year][eodhd_sample.FOREIGN_SERIES]) == ["BASIS", "SOME"]
+        assert noted["look_foreign"] == ["ALONE"] and noted["checks"] == {"cleared": 6, "neither": 1}
+    text = (tmp_path / "eodhd_sample.md").read_text()
+    assert "Of the 7 most traded: 0 confirmed by the second source, 6 cleared by comparison" in text and "1 by neither" in text
+    assert "match no other exchange: ALONE" in text
+    # A list of exchanges, two symbol lists of each, and one history for each code that both have.
+    assert s["foreign_calls"] == 1 + 4 + 6 and f"other exchanges: {s['foreign_calls']}" in text
+    assert fake.count("FOREX") == 0 and max(fake.requests.count(r) for r in fake.requests) == 1
+    assert sample(fake, lake, ALL_IN, rechoose=True)["calls"] == 0
+
+
+def test_a_comparison_stopped_by_the_days_limit_goes_on_without_repeated_calls(lake, monkeypatch):
+    monkeypatch.setattr(eodhd_sample, "CODES_A_FILE", 2)
+    fake = foreign_market()
+    fake.limit = 4400 + 2 + 9 + 9 + 1 + 4 + 3         # within the histories of other exchanges
+    first = sample(fake, lake, ALL_IN)
+    assert first["stopped"] and fake.count(".VN") + fake.count(".DE") == 3 and not lake[0].list("raw/eodhd/sample")
+    fake.today, fake.limit = date(2022, 3, 2), 100_000
+    done = sample(fake, lake, ALL_IN)
+    assert not done["stopped"] and done["calls"] == 3 and set(members(lake)) == {"2021", "2022"}
+    assert max(fake.requests.count(r) for r in fake.requests) == 1
+
+
+def test_what_an_exchange_does_not_send_is_reported_and_never_guessed(lake, monkeypatch):
+    fake = foreign_market()
+    fake.fail["exchange-symbol-list/VN"] = [HttpResponse(403, b"")] * 2
+    fake.fail["eod/ABROAD.DE"] = [HttpResponse(422, b"")]
+    s = sample(fake, lake, ALL_IN)
+    assert s["lists_unread"] == ["VN active", "VN delisted"]
+    assert s["left_out"]["2021"][eodhd_sample.NOT_COMPARED] == ["ABROAD"] and "SOME" in members(lake)["2021"]["most_traded"]
+    monkeypatch.setattr(eodhd_sample, "MAX_FOREIGN", 3)
+    with pytest.raises(EodhdError, match="MAX_FOREIGN"):
+        sample(foreign_market(), (LocalStorage(lake[0].root / "bounded"), lake[1]), ALL_IN)
+
+
+def series(first, last, seed, *, price=50.0, holidays=False):
+    w = wobble(first, last, price, 20, seed, holidays)
+    days = sorted(w["closes"])
+    return (np.array(days, dtype="datetime64[D]"), np.array([w["closes"][d] for d in days]),
+            np.array([float(w["volumes"][d]) for d in days]))
+
+
+def join(*parts):
+    return tuple(np.concatenate(columns) for columns in zip(*parts))
+
+
+def test_a_match_holds_for_its_unbroken_run_only():
+    theirs = series(date(2015, 1, 1), date(2018, 12, 31), 1, price=4000, holidays=True)
+    recent = tuple(column[theirs[0] >= np.datetime64("2017-01-02")] for column in theirs)
+    company = series(date(2015, 1, 1), date(2016, 12, 30), 2, price=20)
+    after_a_jump = eodhd_foreign.compare(join(company, recent), [], {"X.VN": theirs}, [])
+    assert [r.foreign for r in eodhd_foreign.in_month(after_a_jump, 2015, 12)] == [None]
+    assert "X.VN" in [r.foreign for r in eodhd_foreign.in_month(after_a_jump, 2017, 12)]
+    company = series(date(2015, 1, 1), date(2016, 10, 3), 2, price=4000)
+    assert [r.foreign for r in eodhd_foreign.compare(join(company, recent), [], {"X.VN": theirs}, [])] == [None, "X.VN"]
+    # A listed split is no break, whether the close is as traded or adjusted already.
+    for close in (theirs[1], np.where(theirs[0] < np.datetime64("2016-06-01"), theirs[1] / 40, theirs[1])):
+        assert len(eodhd_foreign.split_runs((theirs[0], close, theirs[2]), [("2016-06-01", 1 / 40)])) == 1
+
+
+def test_a_few_equal_days_or_too_few_common_ones_prove_nothing():
+    us, other = series(date(2015, 1, 1), date(2020, 12, 31), 1), series(date(2015, 1, 1), date(2020, 12, 31), 2)
+    assert eodhd_foreign.agrees(us, other) is False
+    for i in range(0, len(us[0]), 60):                                    # 26 days over six years
+        other[1][i], other[2][i] = us[1][i], us[2][i]
+    assert eodhd_foreign.agrees(us, other) is False
+    assert eodhd_foreign.agrees(us, tuple(c[:11] for c in us)) is None
+    penny = (us[0], np.full(len(us[0]), 0.001), np.full(len(us[0]), 50_000.0))
+    assert eodhd_foreign.agrees(penny, penny) is None                     # too coarse to tell two stocks apart
+    lots = (us[0], us[1], np.full(len(us[0]), 300.0))
+    assert eodhd_foreign.agrees(lots, lots) is None                       # nor are a few round lots
+    # Too few common days: the stock stays, and is not called cleared.
+    late = series(date(2020, 12, 28), date(2021, 12, 31), 3)
+    assert [(r.foreign, r.compared) for r in eodhd_foreign.compare(us, [], {"X.VN": late, "X.DE": None}, [])] == [(None, False)]
+
+
+# ---------- prices on another split basis, and two codes of one company ----------
+
+def test_a_close_adjusted_for_a_large_reverse_split_is_left_out(lake):
+    split = date(2021, 6, 1)
+    adjusted = {d: 500.0 for d in weekdays(date(2020, 1, 2), date(2021, 5, 31))}
+    fake = FakeEodhd({
+        "BIG": stock(90), "MID": stock(50),
+        # One for 1,000: 0.50 as traded. ADJUSTED sends 500 before the split as well as after it.
+        "ADJUSTED": stock(40, price=0.5, splits={split: 0.001}, closes=adjusted, unadjusted_splits={split}),
+        "TRADED": stock(60, price=0.5, splits={split: 0.001}, unadjusted_splits={split}),
+        "STOPS": stock(70, price=0.5, splits={split: 0.001}, last=date(2021, 5, 28), unadjusted_splits={split},
+                       delisted=True),
+    })
+    s = sample(fake, lake, {**SETTINGS, "most_traded": 3, "smaller": 0})
+    assert members(lake)["2021"]["most_traded"] == ["BIG", "TRADED", "MID"]
+    assert s["left_out"]["2021"] == {eodhd_sample.PRICE_ADJUSTED: ["ADJUSTED"], eodhd_sample.PRICE_UNDECIDED: ["STOPS"]}
+
+
+@pytest.mark.parametrize("ratio,after,basis", [
+    (0.01, 95.0, "as_traded"), (0.01, 40.0, "as_traded"), (0.01, 1.1, "adjusted"), (0.01, 10.0, "undecided"),
+    (10.0, 0.1, "as_traded"), (10.0, 0.9, "adjusted")])
+def test_the_price_basis_is_read_from_the_jump_at_the_split(ratio, after, basis):
+    days = np.arange("2021-01-04", "2021-01-24", dtype="datetime64[D]")
+    close = np.r_[np.full(10, 1.0), np.full(10, after)]
+    [found] = eodhd_volume.decide_splits(days, close, np.full(20, 1e5), [("2021-01-14", ratio)])
+    assert found.price == basis
+
+
+def test_two_codes_of_one_company_with_slightly_different_volumes_count_once():
+    def bars(closes, volumes):
+        return [(f"2020-12-{i + 1:02d}", c, v, "2022-03-01") for i, (c, v) in enumerate(zip(closes, volumes))]
+
+    closes = [100.0 + i for i in range(20)]
+    volumes = [1e6 + 1000 * i for i in range(20)]
+    found = {"NEW": bars(closes, volumes),
+             "OLD": bars([*closes[:19], 90.0], [v + 37 for v in volumes]),      # one close differs
+             "PRICE": bars(closes, [v * 1.5 for v in volumes]),                 # the same closes, other volumes
+             "HALF": bars([*closes[:10], *[c + 1 for c in closes[10:]]], volumes)}
+    listed = {c: {"Name": f"Company {c}", "Isin": None, "active": c != "OLD"} for c in found}
+    values = {c: sum(b[1] * b[2] for b in found[c]) for c in found}
+    kept = one_code_a_company(values, found, listed)
+    assert len(kept) == 3 and {"PRICE", "HALF"} < set(kept)
 
 
 def test_without_market_days_everything_is_marked_unchecked_and_expensive_stocks_stay(lake):
@@ -626,7 +788,7 @@ def test_rechoosing_from_stored_files_costs_zero_calls_reports_changes_and_write
     assert "## 2021" in text and "## 2022" in text
     assert "Re-chosen in this run: 2021, 2022 (changed: 2021)" in text
     assert "Big Corp" in text and "Reverse Split Co" in text
-    assert "| 1 | BIG | Big Corp |" in text and "| unadjusted | yes |" in text
+    assert "| 1 | BIG | Big Corp |" in text and "| unadjusted | confirmed |" in text
     assert f"{eodhd_sample.NOT_IN_MARKET_DAYS}: 1" in text
     assert "Could not be checked: 0" in text                           # 2021 fully checked
     assert "Could not be checked: 4" in text                           # 2022 unchecked
@@ -723,13 +885,13 @@ def paired_splits(lake):
 def test_a_split_between_the_list_and_the_history_is_in_both_after_a_resume(lake):
     stocks = market()
     stocks["BIG"]["splits"] = {date(2022, 3, 2): 3.0}
-    fake = FakeEodhd(stocks, limit=4407)                # enough for every split list and no history
+    fake = FakeEodhd(stocks, limit=4406)                # enough for the split lists of 2022 and no history
     assert sample(fake, lake)["stopped"] and not lake[0].list("raw/eodhd/eod")
     fake.today = date(2022, 3, 2)
     second = sample(fake, lake)
     histories = paired_splits(lake)
     assert "2022-03-02,3.0" in histories["BIG", "2022-03-02"]
-    assert second["calls"] == 2 * len(histories)        # the lists again, and the histories
+    assert second["calls"] == 2 * len(histories) + 1    # the lists again, the histories, and the exchanges
     assert sample(fake, lake)["calls"] == 0
 
 

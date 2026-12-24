@@ -13,7 +13,7 @@ There is one row for each observed stock and day, including dates outside its sa
 | `stock_id` | Stable unsigned 64-bit ID from the first eight bytes of SHA-256 of the full UTF-8 provider code. The build checks for collisions. A reused code and its predecessor ending in `_old` are distinct. |
 | `date`, `known_date` | Trading date, usable after that day's close. |
 | `open`, `high`, `low`, `close` | Prices as traded. |
-| `volume`, `traded_value` | Shares on that day's basis, and close times those shares. Traded value is missing when the price scale is suspect, when a large later split's volume basis cannot be decided, or when the close or volume is unusable. |
+| `volume`, `traded_value` | Shares on that day's basis, and close times those shares. Traded value is missing when the price scale is suspect, when a large later split's volume or price basis is not known, or when the close or volume is unusable. |
 | `close_return` | Close divided by the previous observed close on the current share basis, minus one. |
 | `overnight_return` | Open divided by that same previous close, minus one. |
 | `intraday_return` | Close divided by open, minus one. |
@@ -32,7 +32,8 @@ EODHD adjusts pre-split reported volume for most later splits, but leaves some s
 - Splits with factor under `3` (such as 2-for-1 or 3-for-2) cannot be reliably told apart from normal month-to-month volume variation. They always use the **safe side** — whichever basis gives the smaller pre-split volume (`adjusted` for forward splits `r > 1`, `unadjusted` for reverse splits `r < 1`) — and leave `traded_value` populated.
 - For each split (or gap group of splits with no traded bars between them) with factor at least `3`, the reader compares up to 30 traded bars strictly before the split against up to 30 traded bars on or after it (stopping at neighbouring splits, so later splits cancel out). If EODHD adjusted volume, reported share volume stays level and reported traded value jumps by `1 / r`; if EODHD left volume as traded, reported share volume jumps by `r` and reported traded value stays level.
 - Choosing the risky (larger-volume) basis requires both share volume and traded value to agree strongly. When they disagree, sit in the ambiguous middle, or lack bars on either side (for instance a 1-for-12,500 cash-out with no post-split trading), the split is `undecided`: `volume` keeps the safe side, and `traded_value` is marked missing on every non-zero-volume bar strictly before that split.
-- **Bookkeeping only, not lookahead:** reading up to 30 bars on or after a split date repairs the provider's volume rescaling and nothing else. It never judges the stock, and no price, return, volume or flag from later days reaches an earlier row (or the sample choice).
+- Prices are documented as traded, but some series come with the close adjusted already, mostly tiny companies with extreme reverse splits. Across a split with factor at least `3`, the median close of the five nearest traded bars on each side must move by the split's ratio. When it stays level, lies near the middle, or one side has no bars, `traded_value` is missing before the split. The prices themselves are left as received.
+- **Bookkeeping only, not lookahead:** reading up to 30 bars on or after a split date repairs or rejects the provider's split bookkeeping and nothing else. It never judges the stock, and no price, return, volume or flag from later days reaches an earlier row (or the sample choice).
 
 Rounding of reported shares cannot be undone. A missing or incorrect event can leave share counts and traded value wrong before it. The builder does not infer a replacement factor from prices.
 

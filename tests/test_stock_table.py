@@ -438,7 +438,26 @@ def test_split_volume_basis_adjusted_unadjusted_mixed_and_undecided_cashout(lake
     ph = t[t.stock_id == stock_id("PHANTOM")]
     assert (ph.iloc[:10].volume == 1000.0).all() and ph.iloc[:10].traded_value.isna().all()
     assert (ph.iloc[10:].traded_value == 2000.0).all()
-    assert stock_table.VERSION >= 4
+    assert stock_table.VERSION >= 5
+    assert_full_matches(lake)
+
+
+def test_traded_value_is_missing_where_the_close_is_adjusted_for_a_large_split_already(lake):
+    from engine.sessions import sessions_between
+    days = [str(d) for d in sessions_between(date(2021, 1, 4), date(2021, 2, 26))]
+    split = days[20]
+
+    def history(before):
+        return prices(*[(d, c, c, 50.0, 1000.0) for d in days for c in [before if d < split else 50.0]])
+
+    put(lake, "eod/2021-06-01", {"ADJUSTED": history(50.0), "TRADED": history(0.05)})
+    put(lake, "splits/2021-06-01", {c: splits((split, "1/1000")) for c in ("ADJUSTED", "TRADED")})
+    build_curated(lake)
+    t = table(lake)
+    adjusted, traded = (t[t.stock_id == stock_id(c)] for c in ("ADJUSTED", "TRADED"))
+    assert adjusted.traded_value[:20].isna().all() and (adjusted.volume[:20] > 0).all()
+    assert (adjusted.traded_value[20:] == 50_000.0).all()
+    assert traded.traded_value.notna().all()
     assert_full_matches(lake)
 
 

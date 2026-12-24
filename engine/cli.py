@@ -542,7 +542,11 @@ def cmd_ingest_eodhd_sample(args) -> int:
         changed = ", ".join(s["changed_years"]) if s["changed_years"] else "none"
         print(f"Re-chosen: {', '.join(s['rechosen_years'])}; changed: {changed}.")
     if s["volume_check_calls"]:
-        print(f"Volume-basis history checks: {s['volume_check_calls']} EODHD calls.")
+        print(f"Split-basis history checks: {s['volume_check_calls']} EODHD calls.")
+    if s["foreign_calls"]:
+        print(f"Comparison with other exchanges: {s['foreign_calls']} EODHD calls.")
+    if s["lists_unread"]:
+        print(f"Symbol lists of other exchanges that could not be read: {_codes(s['lists_unread'])}")
     if s["report_path"]:
         print(f"Report: {s['report_path']}")
     for year, reasons in s["left_out"].items():

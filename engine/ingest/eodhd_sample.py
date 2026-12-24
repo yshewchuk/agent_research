@@ -13,10 +13,15 @@ few wrong prices cannot buy a place. A year is chosen once.
     4  the split list of every other common stock that traded in those Decembers     1 call each
     5  the history of any stock whose place in the sample depends on whether
        EODHD adjusted its volume for a large later split                             1 call each
-    6  the history of every remaining member                                         1 call each
+    6  the history of every member no second source confirms                         1 call each
+    7  EODHD's list of exchanges, and the symbol lists of the others                 1 call each
+    8  for the stocks of step 6, the history of every stock with the same code
+       on another exchange                                                           1 call each
+    9  the history of every remaining member                                         1 call each
 
-A history (steps 3, 5 and 6) is stored only with a split list fetched on the same UTC day, so a code
-whose list is of an earlier day costs 1 call more: none for steps 5 and 6 when a run ends in one day.
+Steps 5 to 8 are repeated while stocks are left out and others take their places. A history of the US
+list (steps 3, 5, 6 and 9) is stored only with a split list fetched on the same UTC day, so a code
+whose list is of an earlier day costs 1 call more: none for these steps when a run ends in one day.
 
 Prices come as traded, while EODHD adjusts pre-split volume for most later splits and leaves others
 as traded. Both this chooser and the market table (`eodhd_stocks.py`) decide each stock and split
@@ -32,14 +37,17 @@ reason in the manifest:
       jump in one direction only is kept: it can be a company that failed.
     - where the lake holds whole-market days (`raw/market_days`, exchange-listed stocks only,
       volume as traded), a stock whose close and volume (on any split basis) do not match a
-      consistent ticker there on most overlapping days; and in earlier unchecked years, a code that
-      failed that check later when continuous prices show the same foreign series. Today's exchange
-      and delisted status are never used to leave a stock out.
+      consistent ticker there on most overlapping days
+    - elsewhere, a stock whose series is that of another exchange (`eodhd_foreign.py`), or could not
+      be compared because a download failed. One that merely looks foreign is kept and reported.
+      Neither today's exchange, nor delisted status, nor how a stock did later leaves a stock out.
+    - a stock whose close before a large later split is not as traded, or cannot be shown to be
 Raw files keep the prices as received.
 """
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
+from collections import Counter
 import gzip
 import hashlib
 import itertools
@@ -59,16 +67,21 @@ from ..storage import Storage
 from ..util import canonical_json
 from .eodhd import (MAX_FAILURES, RECENT_DAYS, DailyLimitReached, EodhdClient, EodhdError, RawZone, check_csv,
                     fetched_on, rows, run_all)
-from .eodhd_volume import (SplitDecision, decide_csv, is_decidable, safe_divisor, upper_divisor)
+from .eodhd_foreign import OLD_CODE, Run, compare, in_month, namesakes, stock_exchanges
+from .eodhd_volume import (SplitDecision, decide_csv, is_decidable, read_bars, safe_divisor, upper_divisor)
 
 DEFAULTS = {"first_year": 2008, "most_traded": 1000, "smaller": 500, "smaller_min_daily_value": 1_000_000}
-SAMPLE_VERSION = 2           # raise when the selection rule changes so earlier years are chosen again
+SAMPLE_VERSION = 3           # raise when the selection rule changes so earlier years are chosen again
 BULK_CALLS = 100
 MIN_BULK_ROWS = 100          # fewer rows than this on a real session is a broken answer
 CODES_A_FILE = 200
-OLD_CODE = re.compile(r"_old\d*$", re.IGNORECASE)
 SHARE_CLASS = re.compile(r"\b(class|cl|series|adr|ads)\b.*")
-MIN_SAME_DAYS = 5            # identical days that show two codes to be one company
+MIN_SAME_DAYS = 5            # days two codes must share before their bars can show one company
+SAME_SHARE = 0.9             # of the days, on which the closes must be equal and the volumes close
+SAME_VOLUME = 1.05
+MAX_FOREIGN = 25_000         # histories of other exchanges a lake may hold, each paid with one call
+MAX_LISTS_UNREAD = 5         # symbol lists of other exchanges that may be missing
+CHECKED_TOP = 50             # the most traded, whose checks the report counts
 
 PLACEHOLDER = 999999.9999    # the close EODHD sends when it has none
 JUMP = 10.0                  # between neighbouring days, a price this many times higher or lower
@@ -76,7 +89,10 @@ NO_SPLITS = "no usable split list"
 PLACEHOLDERS = "placeholder prices on most days"
 FLIPS = "price jumps back and forth"
 NOT_IN_MARKET_DAYS = "not matched in market days"
-FOREIGN_SERIES = "same series as a code not in market days later"
+FOREIGN_SERIES = "series of another exchange"
+NOT_COMPARED = "not compared with the same code on other exchanges, a download failed"
+PRICE_ADJUSTED = "price not as traded before a large split"
+PRICE_UNDECIDED = "price basis before a large split undecided"
 
 CLOSE_REL_TOL = 0.005        # 0.5% relative tolerance matching close against second source
 CLOSE_ABS_TOL = 0.01         # or 1 cent for low-priced stocks
@@ -405,6 +421,34 @@ def _history_basis_label(bars: Bars, splits: list[tuple[str, float]],
     return "mixed"
 
 
+def _price_fault(bars: Bars, splits: list[tuple[str, float]], decisions: list[SplitDecision] | None) -> str | None:
+    """Why the closes cannot be ranked: before a large later split they are not as traded, or that is
+    not known."""
+    price = {d: dec.price for dec in decisions or () for d in dec.iso_days}
+    found = {price.get(d, "undecided") for d, r in _relevant_splits(bars, splits) if is_decidable(r)}
+    return PRICE_ADJUSTED if "adjusted" in found else PRICE_UNDECIDED if "undecided" in found else None
+
+
+def _same_bars(bars: dict[str, Bars]) -> list[tuple[str, str]]:
+    """Pairs of codes with equal closes on nearly all days and volumes close to each other: a renamed
+    company can be sent under both codes with volumes that differ a little."""
+    by_code = {c: {day: (close, volume) for day, close, volume, _ in b} for c, b in bars.items()
+               if len(b) >= MIN_SAME_DAYS}
+    by_close: dict[tuple[str, float], list[str]] = {}
+    for code in sorted(by_code):
+        for day, (close, _) in by_code[code].items():
+            by_close.setdefault((day, close), []).append(code)
+    equal = Counter(pair for codes in by_close.values() for pair in itertools.combinations(codes, 2))
+    pairs = []
+    for (a, b), n in equal.items():
+        days = max(len(by_code[a]), len(by_code[b]))
+        if n >= SAME_SHARE * days:
+            volumes = [(by_code[a][d][1], by_code[b][d][1]) for d in by_code[a].keys() & by_code[b].keys()]
+            if sum(max(v, w) <= SAME_VOLUME * min(v, w) for v, w in volumes) >= SAME_SHARE * days:
+                pairs.append((a, b))
+    return pairs
+
+
 def _company_groups(codes: Iterable[str], bars: dict[str, Bars], listed: dict[str, dict]) -> list[list[str]]:
     """Group codes belonging to one company by issuer ISIN, share-class-stripped name, or matching bars."""
     ordered = sorted(codes)
@@ -420,25 +464,30 @@ def _company_groups(codes: Iterable[str], bars: dict[str, Bars], listed: dict[st
         isin = listed[code].get("Isin") or ""
         name = re.sub(r"[^a-z0-9]", "", SHARE_CLASS.sub("", (listed[code].get("Name") or "").lower()))
         marks = [("isin", isin[:8] if isin.startswith("US") else isin) if isin else None,
-                 ("name", name) if name else None,
-                 ("bars", *(bar[:3] for bar in bars[code])) if len(bars[code]) >= MIN_SAME_DAYS else None]
+                 ("name", name) if name else None]
         for mark in filter(None, marks):
             parent[root(code)] = root(first.setdefault(mark, code))
+    for a, b in _same_bars({c: bars[c] for c in ordered}):
+        parent[root(b)] = root(a)
     groups: dict[str, list[str]] = {}
     for code in ordered:
         groups.setdefault(root(code), []).append(code)
     return list(groups.values())
 
 
-def one_code_a_company(values: dict[str, float], bars: dict[str, Bars], listed: dict[str, dict]) -> dict[str, float]:
-    """Keep the most traded code of each company. Codes belong to one company when they share the
-    issuer part of a US ISIN (or a whole foreign one), the name without its share class, or every
-    bar of the month: a renamed or failed company can be listed under two tickers."""
+def _best_codes(groups: list[list[str]], values: dict[str, float], listed: dict[str, dict]) -> dict[str, float]:
     kept: dict[str, float] = {}
-    for group in _company_groups(values, bars, listed):
+    for group in groups:
         best = min(group, key=lambda c: (-values[c], not listed[c]["active"], bool(OLD_CODE.search(c)), c))
         kept[best] = values[best]
     return kept
+
+
+def one_code_a_company(values: dict[str, float], bars: dict[str, Bars], listed: dict[str, dict]) -> dict[str, float]:
+    """Keep the most traded code of each company. Codes belong to one company when they share the
+    issuer part of a US ISIN (or a whole foreign one), the name without its share class, or nearly
+    every bar of the month: a renamed or failed company can be listed under two tickers."""
+    return _best_codes(_company_groups(values, bars, listed), values, listed)
 
 
 def _codes_needing_history(v_min: dict[str, float], v_max: dict[str, float], unsettled: set[str],
@@ -523,8 +572,9 @@ class _Sample:
                  market_days: MarketDays | None = None):
         self.client, self.raw, self.settings = client, raw, settings
         self.market_days: MarketDays = market_days if market_days is not None else LakeMarketDays(raw.storage)
-        self.failed: dict[str, dict[str, str]] = {"eod": {}, "splits": {}}
+        self.failed: dict[str, dict[str, str]] = {"eod": {}, "splits": {}, "foreign_eod": {}}
         self.known: set[str] = set()       # every code in the symbol lists, whatever its type
+        self.since = ""                    # lists fetched on or after this day are recent enough
         self.not_ready: list[int] = []
         self.refused: dict[str, str] = {}
         self.new_years: list[str] = []
@@ -532,29 +582,32 @@ class _Sample:
         self.changed_years: list[str] = []
         self.volume_check_calls = 0
         self._decisions_cache: dict[tuple[str, str], list[SplitDecision]] = {}
-        self._confirmed_ever: set[str] = set()
-        self._failed_close: dict[int, dict[str, float]] = {}
-        self._dec_close: dict[int, dict[str, float]] = {}
+        self.foreign_calls = 0
+        self.lists_unread: list[str] = []
+        self._elsewhere: dict[str, set[str]] | None = None      # {exchange: the US codes it lists too}
+        self._runs: dict[str, list[Run]] = {}
         saved = raw.keys("sample/members-")
         self.members: dict[str, dict] = json.loads(raw.read(saved[-1])) if saved else {}
 
     # downloads
     def fetch_batch(self, kind: str, codes: list[str], day: date) -> bool:
         """Fetch the history (`eod`) or split list of each code into one file named for `day`; False,
-        with nothing stored, when the day ended meanwhile. Codes that keep failing are noted and left."""
+        with nothing stored, when the day ended meanwhile. Codes that keep failing are noted and left.
+        `foreign_eod` takes codes with their exchange, and is stored on any day: it needs no split list."""
         def one(code: str) -> str | None:
             what = f"{kind} of {code}"
-            body = self.client.get(f"{kind}/{code}.US", what, 1, fmt="csv")
-            if kind == "eod" and body is not None and body.split() == [b"Value"]:
+            path = f"eod/{code}" if kind == "foreign_eod" else f"{kind}/{code}.US"
+            body = self.client.get(path, what, 1, fmt="csv")
+            if kind != "splits" and body is not None and body.split() == [b"Value"]:
                 return None          # EODHD's answer for a stock it has no prices of
             text = None if body is None else check_csv(body, "date", what)
             # A stock without splits has an empty list; a history without a day is no history.
-            return None if text is None or (kind == "eod" and not next(rows(text), None)) else text
+            return None if text is None or (kind != "splits" and not next(rows(text), None)) else text
 
         failures = self.failed[kind]
         texts, failed, stopped = run_all(one, [c for c in codes if c not in failures])
         failures |= {code: str(e) for code, e in failed.items()}
-        same_day = self.client.today() == day
+        same_day = kind == "foreign_eod" or self.client.today() == day
         # When EODHD no longer has what an earlier file holds, that file stays the latest.
         latest = self.raw.latest(kind)
         texts = {c: t for c, t in texts.items()
@@ -634,24 +687,74 @@ class _Sample:
             raise YearRefused(str(next(iter(failed.values()))))
         return all(done.values())
 
-    def symbols(self, which: str, since: str = "") -> list[dict]:
-        existing = self.raw.keys(f"symbols/{which}-")
-        if existing and since and fetched_on(existing[-1]) >= since:
-            return json.loads(self.raw.read(existing[-1]))
-        stem = f"symbols/{which}-{self.client.today()}"
-        keys = self.raw.keys(stem)
-        if not keys:
-            what = f"the list of {which} symbols"
-            params = {"delisted": 1} if which == "delisted" else {}
-            body = self.client.get("exchange-symbol-list/US", what, 1, fmt="json", **params)
+    def _list(self, stem: str, path: str, what: str, since: str, *, empty: bool = False, **params) -> list[dict]:
+        """One of EODHD's lists, unless one fetched on or after `since` is held."""
+        held = self.raw.keys(f"{stem}-")
+        if not held or fetched_on(held[-1]) < (since or self.client.today().isoformat()):
+            body = self.client.get(path, what, 1, fmt="json", **params)
+            if empty and (body is None or not body.strip()):
+                body = b"[]"
             try:
                 found = json.loads(body or b"")
             except ValueError:
                 found = None
-            if not isinstance(found, list) or not found or not all(isinstance(s, dict) and s.get("Code") for s in found):
+            if not isinstance(found, list) or not (found or empty) or not all(isinstance(s, dict) and s.get("Code") for s in found):
                 raise EodhdError(f"EODHD's answer for {what} is not a list of symbols")
-            keys = [self.raw.write(stem, ".json.gz", body)]
-        return json.loads(self.raw.read(keys[-1]))
+            held = [self.raw.write(f"{stem}-{self.client.today()}", ".json.gz", body)]
+        return json.loads(self.raw.read(held[-1]))
+
+    def symbols(self, which: str, since: str = "") -> list[dict]:
+        return self._list(f"symbols/{which}", "exchange-symbol-list/US", f"the list of {which} symbols", since,
+                          **({"delisted": 1} if which == "delisted" else {}))
+
+    def elsewhere(self) -> dict[str, set[str]]:
+        """{exchange: its codes}, active and delisted, of every stock exchange outside the US. A list
+        that EODHD does not send is noted, and asked for again by the next run that chooses a year."""
+        if self._elsewhere is None:
+            before = self.client.calls
+            exchanges = stock_exchanges(self._list("symbols/exchanges", "exchanges-list/", "the list of exchanges", self.since))
+            unread: dict[str, str] = {}
+
+            def one(item: tuple[str, str]) -> set[str]:
+                exchange, which = item
+                try:
+                    found = self._list(f"foreign_symbols/{exchange}-{which}", f"exchange-symbol-list/{exchange}",
+                                       f"the {which} symbols of {exchange}", self.since, empty=True,
+                                       **({"delisted": 1} if which == "delisted" else {}))
+                except DailyLimitReached:
+                    raise
+                except EodhdError as e:      # also an exchange outside the plan
+                    unread[f"{exchange} {which}"] = str(e)
+                    return set()
+                return {s["Code"] for s in found}
+
+            done, _, stopped = run_all(one, [(e, which) for e in exchanges for which in ("active", "delisted")])
+            self.foreign_calls += self.client.calls - before
+            if stopped:
+                raise stopped
+            self.lists_unread = sorted(unread)
+            if len(unread) > MAX_LISTS_UNREAD:
+                raise EodhdError(f"{len(unread)} symbol lists of other exchanges could not be read, for example: "
+                                 f"{next(iter(unread.values()))}")
+            self._elsewhere = {}
+            for (exchange, _), codes in done.items():
+                self._elsewhere.setdefault(exchange, set()).update(codes)
+        return self._elsewhere
+
+    def fetch_foreign(self, series: Iterable[str]) -> None:
+        """The history of each `CODE.EXCHANGE` that is not held. Each is asked for once: old prices of
+        another exchange do not go out of date."""
+        held = self.raw.latest("foreign_eod")
+        pending = [name for name in sorted(series) if name not in held]
+        if pending and len(held) + len(pending) > MAX_FOREIGN:
+            raise EodhdError(f"comparing with other exchanges would take {len(held) + len(pending)} histories, "
+                             f"more than MAX_FOREIGN ({MAX_FOREIGN})")
+        before = self.client.calls
+        try:
+            for i in range(0, len(pending), CODES_A_FILE):
+                self.fetch_batch("foreign_eod", pending[i: i + CODES_A_FILE], self.client.today())
+        finally:
+            self.foreign_calls += self.client.calls - before
 
     # choosing
     def december(self, year: int, stocks: dict[str, dict], old: dict[str, Bars]) -> tuple[dict[str, Bars], int, str, int]:
@@ -728,67 +831,27 @@ class _Sample:
                 ref[ds] = _index_day(found)
         return ref
 
-    def _is_same_foreign_series(self, code: str, year: int, splits_code: list[tuple[str, float]]) -> bool:
-        """Whether an unchecked earlier-year code is the same continuous foreign series that failed
-        `market_days` in a later year (without ever confirming, and without crashing to OTC pennies)."""
-        if code in self._confirmed_ever:
-            return False
-        failed_later = [y for y, codes in self._failed_close.items() if y > year and code in codes]
-        if not failed_later:
-            return False
-        y_late = min(failed_later)
-        span = [y for y in sorted(self._dec_close) if year <= y <= y_late]
-        if not span or span[0] != year or span[-1] != y_late:
-            return False
-        if any(code not in self._dec_close[y] for y in span):
-            return False
-        for y_a, y_b in zip(span, span[1:]):
-            p_a, p_b = self._dec_close[y_a][code], self._dec_close[y_b][code]
-            factor = math.prod(r for d, r in splits_code if f"{y_a - 1}-12-15" < d <= f"{y_b - 1}-12-15")
-            if not (0.1 <= p_b / (p_a / factor) <= 10.0):
-                return False
-        p_early = self._dec_close[year][code]
-        p_late = self._dec_close[y_late][code]
-        total_factor = math.prod(r for d, r in splits_code if f"{year - 1}-12-15" < d <= f"{y_late - 1}-12-15")
-        p_early_adj = p_early / total_factor
-        # Failed US companies move to OTC after collapsing to penny prices; keep those.
-        if p_late < 5.0:
-            return False
-        if p_late < 100.0 and p_late / p_early_adj < 0.25:
-            return False
-        return True
-
-    def _seed_later_market_checks(self, later_years: list[int], stocks: dict[str, dict], old: dict[str, Bars]) -> None:
-        """Populate later-year market-days outcomes from stored lake files (zero API calls) when
-        choosing earlier unchecked years while later years are already chosen."""
-        latest_splits = self.raw.latest("splits")
-        for year in sorted(later_years, reverse=True):
-            bars, sessions, as_of, _ = self.december(year, stocks, old)
-            if not bars:
-                continue
-            closes = {}
-            real_by_code = {}
-            for code, code_bars in bars.items():
-                real = [b for b in code_bars if abs(b[1] - PLACEHOLDER) > 0.001]
-                if real:
-                    closes[code] = statistics.median(b[1] for b in real)
-                    real_by_code[code] = real
-            self._dec_close[year] = closes
-            ref = self._reference_for(year)
-            if not ref:
-                continue
-            current = [c for c in real_by_code if c in latest_splits and fetched_on(latest_splits[c]) >= as_of]
-            splits = {c: split_ratios(t) for c, t in self.raw.texts("splits", current) if t is not None}
-            for code, real in real_by_code.items():
-                if splits.get(code) is None:
-                    continue
-                res = match_market_days(real, splits[code], ref)
-                if res is None:
-                    continue
-                if res[0]:
-                    self._confirmed_ever.add(code)
-                else:
-                    self._failed_close.setdefault(year, {})[code] = closes[code]
+    def compare_elsewhere(self, codes: list[str], splits: dict[str, list[tuple[str, float]]]) -> None:
+        """Fill `_runs` for the codes: their whole histories against every series with the same code on
+        another exchange. A code without a history gets no run."""
+        codes = [c for c in codes if c not in self._runs]
+        if not codes:
+            return
+        self.fetch_histories(codes)
+        listed = self.elsewhere()
+        ours = {code: read_bars(text or "") for code, text in self.raw.texts("eod", codes)}
+        for code in codes:
+            self._runs[code] = []
+        traded = [c for c in codes if c in ours and len(ours[c][0])]
+        for i in range(0, len(traded), CODES_A_FILE):        # the histories of all of them are too much at once
+            theirs = {code: namesakes(code, listed) for code in traded[i: i + CODES_A_FILE]}
+            names = {name for found in theirs.values() for name in found}
+            self.fetch_foreign(names)
+            others = {name: read_bars(text) if text is not None else None
+                      for name, text in self.raw.texts("foreign_eod", names)}
+            for code, wanted in theirs.items():
+                self._runs[code] = compare(ours[code], splits[code], {n: others[n] for n in wanted if n in others},
+                                           [n for n in wanted if n not in others])
 
     def choose_year(self, year: int, stocks: dict[str, dict], old: dict[str, Bars]) -> None:
         bars, sessions, as_of, unlisted = self.december(year, stocks, old)
@@ -801,11 +864,8 @@ class _Sample:
         left_out: dict[str, list[str]] = {}
         placeholder_days: dict[str, int] = {}
         candidates: dict[str, tuple[Bars, int]] = {}
-        year_closes: dict[str, float] = {}
         for code in sorted(bars):
             real = [bar for bar in bars[code] if abs(bar[1] - PLACEHOLDER) > 0.001]
-            if real:
-                year_closes[code] = statistics.median(bar[1] for bar in real)
             if dropped := len(bars[code]) - len(real):
                 placeholder_days[code] = dropped
             if splits.get(code) is None:
@@ -816,7 +876,6 @@ class _Sample:
                 left_out.setdefault(FLIPS, []).append(code)
             else:
                 candidates[code] = (real, sessions - dropped)
-        self._dec_close[year] = year_closes
         lacking = left_out.get(NO_SPLITS, [])
         if len(lacking) > max(10, len(bars) // 100):
             raise YearRefused(f"{len(lacking)} of {len(bars)} stocks trading in December {year - 1} have no usable split "
@@ -834,17 +893,13 @@ class _Sample:
             if res is not None:
                 matched, m_label, split_divs, settled_all = res
                 if matched:
-                    self._confirmed_ever.add(code)
                     confirmed[code] = True
                     ref_divs[code] = split_divs
                     if settled_all:
                         ref_settled[code] = m_label
                     kept_candidates[code] = (real, eff_sessions)
                 else:
-                    self._failed_close.setdefault(year, {})[code] = year_closes[code]
                     left_out.setdefault(NOT_IN_MARKET_DAYS, []).append(code)
-            elif self._is_same_foreign_series(code, year, splits[code]):
-                left_out.setdefault(FOREIGN_SERIES, []).append(code)
             else:
                 confirmed[code] = False
                 unchecked_count += 1
@@ -880,40 +935,68 @@ class _Sample:
                 basis[code] = "safe (undecided)"
                 unsettled.add(code)
 
-        if ready_codes:
-            decs = self._load_decisions(ready_codes, splits)
-            for code in ready_codes:
-                real, eff_sessions = candidates[code]
-                d = decs.get(code)
-                v_min[code] = v_max[code] = daily_value(real, splits[code], eff_sessions, decisions=d,
-                                                        split_divs=ref_divs.get(code))
-                basis[code] = _history_basis_label(real, splits[code], d)
+        def leave_out(code: str, reason: str) -> None:
+            left_out.setdefault(reason, []).append(code)
+            for held in (candidates, confirmed, v_min, v_max):
+                held.pop(code, None)
 
-        groups = _company_groups(candidates, bars, stocks)
-        attempted: set[str] = set()
-        while unsettled:
-            needed = [c for c in _codes_needing_history(v_min, v_max, unsettled, groups, self.settings)
-                      if c not in attempted]
-            if not needed:
-                break
-            attempted.update(needed)
-            before_calls = self.client.calls
-            try:
-                self.fetch_histories(needed, as_of)
-            finally:
-                self.volume_check_calls += self.client.calls - before_calls
-            decs = self._load_decisions(needed, splits)
-            for code in needed:
-                real, eff_sessions = candidates[code]
-                d = decs.get(code)
-                v_min[code] = v_max[code] = daily_value(real, splits[code], eff_sessions, decisions=d,
-                                                        split_divs=ref_divs.get(code))
-                basis[code] = _history_basis_label(real, splits[code], d)
+        def settle(codes: list[str]) -> None:
+            """Decide the volume basis from the stored histories, and leave out who fails on price.
+            The second source has confirmed the close of the others."""
+            decs = self._load_decisions(codes, splits)
+            for code in codes:
                 unsettled.discard(code)
+                real, eff_sessions = candidates[code]
+                d = decs.get(code)
+                if not confirmed[code] and (fault := _price_fault(real, splits[code], d)):
+                    leave_out(code, fault)
+                    continue
+                v_min[code] = v_max[code] = daily_value(real, splits[code], eff_sessions, decisions=d,
+                                                        split_divs=ref_divs.get(code))
+                basis[code] = _history_basis_label(real, splits[code], d)
 
-        values = v_min
-        companies = one_code_a_company(values, bars, stocks)
-        chosen = choose(companies, self.settings)
+        settle(ready_codes)
+        all_groups = _company_groups(candidates, {c: real for c, (real, _) in candidates.items()}, stocks)
+        cleared: dict[str, bool] = {}            # compared with other exchanges, and whether that cleared it
+        look_foreign: set[str] = set()
+        foreign: dict[str, str] = {}
+        while True:
+            groups = [g for group in all_groups if (g := [c for c in group if c in candidates])]
+            companies = _best_codes(groups, v_min, stocks)
+            chosen = choose(companies, self.settings)
+            picked = [c for group in chosen.values() for c in group if not confirmed[c]]
+            # A pick with a large split needs its history too: its price may be on the wrong basis.
+            needed = sorted({*_codes_needing_history(v_min, v_max, unsettled, groups, self.settings),
+                             *unsettled.intersection(picked)})
+            if needed:
+                before_calls = self.client.calls
+                try:
+                    self.fetch_histories(needed, as_of)
+                finally:
+                    self.volume_check_calls += self.client.calls - before_calls
+                settle(needed)
+                continue
+            pending = [c for c in picked if c not in cleared]
+            if not pending:
+                break
+            self.compare_elsewhere(pending, splits)
+            histories = self.raw.latest("eod")
+            for code in pending:
+                runs = in_month(self._runs[code], year - 1, 12)
+                if found := next((r.foreign for r in runs if r.foreign), None):
+                    foreign[code] = found
+                    leave_out(code, FOREIGN_SERIES)
+                elif any(r.failed for r in runs) or code not in histories:
+                    leave_out(code, NOT_COMPARED)
+                else:
+                    if any(r.looks_foreign for r in runs):
+                        look_foreign.add(code)
+                    cleared[code] = bool(runs) and all(r.compared and not r.looks_foreign for r in runs)
+
+        def check_of(code: str) -> str:
+            return "confirmed" if confirmed[code] else "cleared" if cleared[code] else "neither"
+
+        members = {c for group in chosen.values() for c in group}
         sy = str(year)
         prior = self.members.get(sy)
         self.members[sy] = chosen
@@ -929,16 +1012,17 @@ class _Sample:
                 "name": stocks[code].get("Name") or "",
                 "median_traded_value": round(companies[code], 2),
                 "volume_basis": basis[code],
-                "confirmed": bool(confirmed[code]),
+                "check": check_of(code),
             }
             for code in chosen["most_traded"][:30]
         ]
         self.raw.manifest.data["sample"][sy] = {
             "version": SAMPLE_VERSION,
             **self.settings, "stocks": len(bars), "days": sessions, "left_out": left_out,
-            "placeholder_days": placeholder_days, "second_codes": len(values) - len(companies),
+            "placeholder_days": placeholder_days, "second_codes": len(candidates) - len(companies),
             "unlisted_codes": unlisted, "confirmed": sum(confirmed.values()), "unchecked": unchecked_count,
-            "top_30": top_30}
+            "foreign": foreign, "look_foreign": sorted(look_foreign & members),
+            "checks": Counter(map(check_of, chosen["most_traded"][:CHECKED_TOP])), "top_30": top_30}
 
     def _years_to_choose(self, rechoose: bool | Iterable[int]) -> list[int]:
         all_years = list(range(self.settings["first_year"], self.client.today().year + 1))
@@ -971,21 +1055,17 @@ class _Sample:
         if not years:
             return
         since = max((fetched_on(k) for y in years for k in self._december_keys(y).values()), default="")
+        self.since = since
         lists = {which: self.symbols(which, since) for which in ("delisted", "active")}
         self.known = {s["Code"] for found in lists.values() for s in found}
         stocks = {s["Code"]: {**s, "active": which == "active"} for which, found in lists.items() for s in found
                   if s.get("Type") == "Common Stock"}
         reused = [code for code, s in stocks.items() if OLD_CODE.search(code) and not s["active"]]
         self.fetch_histories(reused)
-        later_chosen = [int(y) for y in self.members if int(y) not in years and int(y) > min(years)]
-        all_needed_years = sorted(set(years) | set(later_chosen))
-        months = tuple(f"{y - 1}-12-" for y in all_needed_years)
+        months = tuple(f"{y - 1}-12-" for y in years)
         old, latest = {}, self.raw.latest("eod")
         for code, text in self.raw.texts("eod", reused):
             old |= _bars((r for r in rows(text or "") if r["date"].startswith(months)), fetched_on(latest[code]), code)
-        if later_chosen and any(not any(self.market_days.day(d.isoformat()) for d in reversed(self._december_sessions(y)))
-                                for y in years):
-            self._seed_later_market_checks(later_chosen, stocks, old)
         try:
             for year in sorted(years, reverse=True):
                 try:
@@ -1018,7 +1098,10 @@ def format_report(manifest_data: dict, members: dict[str, dict], summary: dict) 
         changed = ", ".join(summary["changed_years"]) or "none"
         lines.append(f"- Re-chosen in this run: {', '.join(summary['rechosen_years'])} (changed: {changed})")
     lines.append(f"- EODHD calls used in this run: {summary['calls']:,} "
-                 f"(volume-basis history checks: {summary.get('volume_check_calls', 0):,})")
+                 f"(split-basis history checks: {summary.get('volume_check_calls', 0):,}, "
+                 f"other exchanges: {summary.get('foreign_calls', 0):,})")
+    if summary.get("lists_unread"):
+        lines.append(f"- Symbol lists of other exchanges that could not be read: {', '.join(summary['lists_unread'])}")
     if summary.get("refused"):
         lines.append(f"- Refused years: {', '.join(sorted(summary['refused']))}")
     if summary.get("not_ready"):
@@ -1042,6 +1125,12 @@ def format_report(manifest_data: dict, members: dict[str, dict], summary: dict) 
             f"- Confirmed by second source: {meta.get('confirmed', 0)} | "
             f"Could not be checked: {meta.get('unchecked', 0)}"
         )
+        if checks := meta.get("checks"):
+            confirmed, cleared, neither = (checks.get(k, 0) for k in ("confirmed", "cleared", "neither"))
+            lines.append(f"- Of the {confirmed + cleared + neither} most traded: {confirmed} confirmed by the second source, "
+                         f"{cleared} cleared by comparison with other exchanges, {neither} by neither")
+        if look := meta.get("look_foreign"):
+            lines.append(f"- Members that trade on days New York was closed but match no other exchange: {', '.join(look)}")
         left_out = meta.get("left_out") or {}
         if left_out:
             lines.append("- Left out:")
@@ -1054,14 +1143,13 @@ def format_report(manifest_data: dict, members: dict[str, dict], summary: dict) 
         if top:
             lines.append("### 30 most traded")
             lines.append("")
-            lines.append("| # | Code | Name | Median traded value | Volume basis | Confirmed |")
+            lines.append("| # | Code | Name | Median traded value | Volume basis | Check |")
             lines.append("|---:|---|---|---:|---|---|")
             for idx, item in enumerate(top, 1):
                 name = str(item.get("name") or "").replace("|", "/")
                 val = float(item.get("median_traded_value", 0.0))
                 basis = item.get("volume_basis") or ""
-                conf = "yes" if item.get("confirmed") else "no"
-                lines.append(f"| {idx} | {item['code']} | {name} | ${val:,.0f} | {basis} | {conf} |")
+                lines.append(f"| {idx} | {item['code']} | {name} | ${val:,.0f} | {basis} | {item.get('check', '')} |")
             lines.append("")
     return "\n".join(lines)
 
@@ -1102,6 +1190,7 @@ def ingest_eodhd_sample(client: EodhdClient, storage: Storage, cache: Cache, set
         "new_years": work.new_years, "rechosen_years": work.rechosen_years, "changed_years": work.changed_years,
         "not_ready": work.not_ready, "no_history": no_history, "failed": work.failed,
         "refused": work.refused, "volume_check_calls": work.volume_check_calls,
+        "foreign_calls": work.foreign_calls, "lists_unread": work.lists_unread,
         "left_out": {y: raw.manifest.data["sample"][y]["left_out"] for y in touched},
         "report_path": None,
     }
