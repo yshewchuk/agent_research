@@ -19,6 +19,7 @@ import pyarrow.csv as arrow_csv
 from ..stock_table import Split, Stock
 from ..storage import Storage
 from ..util import sha256_hex
+from .eodhd_volume import adjust_volume
 
 SOURCE = "eodhd"
 PREFIX = f"raw/{SOURCE}"
@@ -75,13 +76,11 @@ def _changes(snapshots):
         previous = current
 
 
-def _volume(days, reported, factors, fetched):
-    """Undo only splits strictly after the bar. Split-day volume is already on the new basis."""
-    volume = reported.copy()
-    for day, factor in sorted(factors.items(), reverse=True):
-        if fetched == date.min or day <= fetched:
-            volume[days < np.datetime64(day)] /= factor
-    return np.where(np.isfinite(volume) & (volume >= 0), volume, np.nan)
+def _volume(days, close, reported, factors, fetched):
+    """Recover as-traded share volume using the shared split-basis rule (eodhd_volume.py),
+    and mark rows before any undecided large split so traded_value is set missing."""
+    active = [(day, factor) for day, factor in factors.items() if fetched == date.min or day <= fetched]
+    return adjust_volume(days, close, reported, active)
 
 
 def _check(bars):
@@ -126,16 +125,19 @@ def _history(code, files, snapshots, membership, spool) -> Stock | None:
             continue
         for name, values in bars.items():
             columns[name].append(values)
-        columns["as_traded"].append(_volume(days, bars["Volume"], snapshots.get(stamp, {}), stamp))
+        volume, uncertain = _volume(days, bars["Close"], bars["Volume"], snapshots.get(stamp, {}), stamp)
+        columns["as_traded"].append(volume)
+        columns["uncertain"].append(uncertain)
         columns["price_file"].append(np.full(len(days), file_id, dtype=np.int32))
     if not columns:
         return None
     # _volume applies to the source's own ordering. Sort and deduplicate the dates here.
     days, first = np.unique(np.concatenate(columns["Date"]), return_index=True)
     bars = {k: np.concatenate(chunks)[first] for k, chunks in columns.items()}
+    uncertain = bars["uncertain"] if bars["uncertain"].any() else None
     return Stock(stock_id(code), days, bars["Open"], bars["High"], bars["Low"], bars["Close"],
                  bars["as_traded"], splits=tuple(_changes(snapshots)), split_check=_check(bars),
-                 membership=membership)
+                 membership=membership, uncertain_volume=uncertain)
 
 
 def inputs(storage: Storage) -> dict[str, str]:

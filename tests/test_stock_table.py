@@ -383,3 +383,60 @@ def test_incremental_new_days_new_year_then_replaced_split_list(lake):
     assert not lake.exists(f"curated/{DATASET}/year=2021/part.parquet")
     assert set(e["dataset"] for e in load_index(lake)["files"]) == {DATASET}
     assert_full_matches(lake)
+
+
+def test_split_volume_basis_adjusted_unadjusted_mixed_and_undecided_cashout(lake):
+    # 10 bars before 2021-02-01, 10 bars between 2021-02-01 and 2021-04-01, 10 bars after 2021-04-01.
+    from engine.sessions import sessions_between
+    days = [str(d) for d in sessions_between(date(2021, 1, 4), date(2021, 5, 10))]
+    s1, s2 = days[10], days[20]
+
+    def history(ratios, unadjusted):
+        rows = []
+        for d in days:
+            cum = 1.0
+            for sd, r in ratios.items():
+                if sd <= d:
+                    cum *= r
+            c = 100.0 / cum
+            v = 1000.0 * cum
+            for sd, r in ratios.items():
+                if d < sd and sd not in unadjusted:
+                    v *= r
+            rows.append((d, c, c, c * cum, v))
+        return prices(*rows)
+
+    put(lake, "eod/2021-06-01", {
+        "REV_ADJ": history({s1: 0.1}, set()),
+        "REV_UNADJ": history({s1: 0.1}, {s1}),
+        "FWD_ADJ": history({s1: 5.0}, set()),
+        "FWD_UNADJ": history({s1: 5.0}, {s1}),
+        "MIXED": history({s1: 5.0, s2: 0.1}, {s2}),
+        # 1-for-12,500 cash-out with no post-split trading -> undecided -> traded_value missing before split!
+        "CASHOUT": prices(*[(d, 2.0, 2.0, 2.0, 1000.0) for d in days[:10]]),
+        # Phantom 1-for-12,500 split where neither price nor volume changed -> undecided -> traded_value missing before split!
+        "PHANTOM": prices(*[(d, 2.0, 2.0, 2.0, 1000.0) for d in days[:20]]),
+    })
+    put(lake, "splits/2021-06-01", {
+        "REV_ADJ": splits((s1, "1/10")),
+        "REV_UNADJ": splits((s1, "1/10")),
+        "FWD_ADJ": splits((s1, "5/1")),
+        "FWD_UNADJ": splits((s1, "5/1")),
+        "MIXED": splits((s1, "5/1"), (s2, "1/10")),
+        "CASHOUT": splits((s1, "1/12500")),
+        "PHANTOM": splits((s1, "1/12500")),
+    })
+    build_curated(lake)
+    t = table(lake)
+    for code in ("REV_ADJ", "REV_UNADJ", "FWD_ADJ", "FWD_UNADJ", "MIXED"):
+        sub = t[t.stock_id == stock_id(code)]
+        np.testing.assert_allclose(sub.traded_value, 100_000.0)
+    # Cash-out with no bars after split: safe volume (not *12500), traded_value missing.
+    co = t[t.stock_id == stock_id("CASHOUT")]
+    assert (co.volume == 1000.0).all() and co.traded_value.isna().all()
+    # Phantom split: before split traded_value is missing; on/after split traded_value is present.
+    ph = t[t.stock_id == stock_id("PHANTOM")]
+    assert (ph.iloc[:10].volume == 1000.0).all() and ph.iloc[:10].traded_value.isna().all()
+    assert (ph.iloc[10:].traded_value == 2000.0).all()
+    assert stock_table.VERSION >= 4
+    assert_full_matches(lake)

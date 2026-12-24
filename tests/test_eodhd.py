@@ -29,7 +29,8 @@ DEFAULT_MIN_BULK_ROWS = eodhd_sample.MIN_BULK_ROWS
 def stock(value_m, price=10.0, first=date(2020, 1, 2), last=date(2022, 6, 30), **more):
     """A stock trading `value_m` million a day as traded."""
     return {"price": price, "shares": value_m * 1e6 / price, "first": first, "last": last, "splits": {},
-            "closes": {}, "kind": "Common Stock", "name": None, "isin": None, "delisted": False, "in_bulk": True, **more}
+            "unadjusted_splits": set(), "closes": {}, "kind": "Common Stock", "name": None, "isin": None,
+            "delisted": False, "in_bulk": True, "exchange": "NYSE", **more}
 
 
 class FakeEodhd:
@@ -72,7 +73,8 @@ class FakeEodhd:
         kind, name = path.split("/")
         if kind == "exchange-symbol-list":
             return self.answer(json.dumps([
-                {"Code": c, "Name": s["name"] or f"Company {c}", "Type": s["kind"], "Isin": s["isin"], "Exchange": "NYSE"}
+                {"Code": c, "Name": s["name"] or f"Company {c}", "Type": s["kind"], "Isin": s["isin"],
+                 "Exchange": s["exchange"]}
                 for c, s in self.stocks.items() if s["delisted"] == (q.get("delisted") == "1")]))
         if kind == "eod-bulk-last-day":
             day = date.fromisoformat(q["date"])
@@ -88,7 +90,10 @@ class FakeEodhd:
         if s is None or (kind == "splits" and s["splits"] is None):
             return HttpResponse(404, b"Ticker Not Found.")
         if kind == "splits":
-            return self.answer("Date,Stock Splits\n" + "".join(f"{d},{r:.6f}/1.000000\n" for d, r in s["splits"].items() if d <= self.today))
+            def fmt_ratio(r):
+                return f"{r:.6f}/1.000000" if r >= 1 else f"1.000000/{1 / r:.6f}"
+            return self.answer("Date,Stock Splits\n" + "".join(
+                f"{d},{fmt_ratio(r)}\n" for d, r in s["splits"].items() if d <= self.today))
         if not s["in_bulk"] and s["first"] > s["last"]:
             return self.answer("Value\n")
         return self.answer("Date,Open,High,Low,Close,Adjusted_close,Volume\n" + "".join(
@@ -99,12 +104,16 @@ class FakeEodhd:
         return HttpResponse(200, text.encode())
 
     def row(self, s, day):
-        """Price as traded; volume adjusted for every later split EODHD knows of."""
-        shares = s["shares"] * (1 + day.day / 1000)
+        """Price as traded; volume adjusted for later splits unless listed in `unadjusted_splits`."""
+        cum = 1.0
         for when, ratio in (s["splits"] or {}).items():
-            if day < when <= self.today:
+            if when <= day:
+                cum *= ratio
+        shares = s["shares"] * cum * (1 + day.day / 1000)
+        for when, ratio in (s["splits"] or {}).items():
+            if day < when <= self.today and when not in s["unadjusted_splits"]:
                 shares *= ratio
-        close = s["closes"].get(day, s["price"])
+        close = s["closes"].get(day, s["price"] / cum)
         return f"{day},{close},{close},{close},{close},1,{shares}"
 
     def intraday(self, code, low, high):
@@ -369,6 +378,68 @@ def test_volume_is_put_back_by_the_day_each_bar_was_fetched():
     assert eodhd_sample.daily_value(bars, split, 5) == 0.0                # traded on fewer than half of the days
 
 
+def test_split_volume_basis_handles_adjusted_unadjusted_mixed_and_cashout(lake):
+    d1, d2 = date(2021, 4, 1), date(2021, 9, 1)
+    stocks = {
+        "BIG": stock(90),
+        "SECOND": stock(80),
+        # Reverse 1-for-10 UNADJUSTED (true value 10M; naive undoing would inflate to 100M and take #1!)
+        "REV_UNADJ": stock(10, splits={d1: 0.1}, unadjusted_splits={d1}),
+        # Reverse 1-for-10 ADJUSTED (true value 110M; safe side is 11M, history proves adjusted -> #1!)
+        "REV_ADJ": stock(110, splits={d1: 0.1}),
+        # Forward 10-for-1 UNADJUSTED (true value 100M; safe side is 10M, history proves unadjusted -> #2!)
+        "FWD_UNADJ": stock(100, splits={d1: 10.0}, unadjusted_splits={d1}),
+        # Forward 10-for-1 ADJUSTED (true value 5M; stays out of top)
+        "FWD_ADJ": stock(5, splits={d1: 10.0}),
+        # Mixed: forward 5-for-1 ADJUSTED then reverse 1-for-10 UNADJUSTED (true value 95M -> beats BIG=90M!)
+        "MIXED": stock(95, splits={d1: 5.0, d2: 0.1}, unadjusted_splits={d2}),
+        # 1-for-12,500 cash-out with NO post-split trading (true value 0.02M; naive undoing -> 250M #1!)
+        "CASHOUT_STOP": stock(0.02, last=date(2021, 3, 31), splits={d1: 1 / 12500},
+                              unadjusted_splits={d1}, delisted=True),
+        # 1-for-12,500 cash-out with unadjusted post-split trading (true value 0.02M; naive undoing -> 250M #1!)
+        "CASHOUT_UNADJ": stock(0.02, splits={d1: 1 / 12500}, unadjusted_splits={d1}),
+        # Small 2-for-1 split: below 3x limit -> never fetched just to check volume basis!
+        "SMALL_SPLIT": stock(4, splits={d1: 2.0}, unadjusted_splits={d1}),
+        # Tiny reverse-split stock whose upper bound is still < smaller_min_daily_value -> NEVER fetched!
+        "TINY_REV": stock(0.05, splits={d1: 0.1}, unadjusted_splits={d1}),
+        # Mid-cap reverse-split stock definitely in `others` (v_min=2M > 1M, v_max=20M < T_lo=80M) -> NOT fetched in step 5!
+        "MID_REV": stock(2, splits={d1: 0.1}, unadjusted_splits={d1}),
+    }
+    fake = FakeEodhd(stocks)
+    settings = {**SETTINGS, "first_year": 2021, "most_traded": 3, "smaller": 0}
+    s = sample(fake, lake, settings)
+    assert members(lake)["2021"]["most_traded"] == ["REV_ADJ", "FWD_UNADJ", "MIXED"]
+    # Neither cash-out nor unadjusted reverse split reached the top!
+    for bad in ("CASHOUT_STOP", "CASHOUT_UNADJ", "REV_UNADJ"):
+        assert bad not in members(lake)["2021"]["most_traded"]
+    # Stocks whose place could not depend on the split were never fetched at all.
+    assert fake.count("eod/TINY_REV.US") == 0
+    assert fake.count("eod/MID_REV.US") == 0
+    assert fake.count("eod/SMALL_SPLIT.US") == 0
+    assert fake.count("eod/FWD_ADJ.US") == 0
+    assert fake.count("eod/BIG.US") == 0 and fake.count("eod/SECOND.US") == 0
+    # Only the 6 stocks whose place depended on resolving a large split were fetched in volume check.
+    assert s["volume_check_calls"] == fake.count("eod/") == 6
+
+
+def test_later_days_only_repair_volume_bookkeeping_and_never_affect_choice_otherwise(lake):
+    d1 = date(2021, 5, 3)
+    # Two identical stocks in Dec 2020 (both adjusted 10-for-1 on d1), except one surges 50x in Nov 2021.
+    def make(boom):
+        later = {date(2021, 11, day): 50.0 for day in range(1, 30) if date(2021, 11, day).weekday() < 5} if boom else {}
+        return {
+            "BIG": stock(90),
+            "SECOND": stock(80),
+            "FAILS": stock(0.5, last=date(2021, 3, 1), delisted=True),
+            "WATCH": stock(20, splits={d1: 10.0}, closes=later),
+        }
+    lake_a = (LocalStorage(lake[0].root / "a"), lake[1])
+    lake_b = (LocalStorage(lake[0].root / "b"), lake[1])
+    sample(FakeEodhd(make(False)), lake_a, {**SETTINGS, "most_traded": 2, "smaller": 1})
+    sample(FakeEodhd(make(True)), lake_b, {**SETTINGS, "most_traded": 2, "smaller": 1})
+    assert members(lake_a)["2021"] == members(lake_b)["2021"]
+
+
 def test_a_new_year_keeps_old_members_and_asks_for_split_lists_as_new_as_its_volume(lake):
     fake = FakeEodhd(market(), today=date(2021, 3, 1))
     sample(fake, lake)
@@ -402,7 +473,7 @@ def test_refetching_replaces_what_is_older_and_never_hides_a_history_that_is_gon
     sample(fake, lake, refetch_before=date(2022, 5, 1))
     assert len(fake.requests) > n
     held = [load(lake, k) for k in lake[0].list("raw/eodhd/eod")]
-    assert "FAILS" in held[0] and "FAILS" not in held[1] and "BIG" in held[1]
+    assert any("FAILS" in h for h in held[:-1]) and "FAILS" not in held[-1] and "BIG" in held[-1]
     with pytest.raises(ValueError, match="future"):
         sample(fake, lake, refetch_before=date(2022, 5, 3))
 

@@ -13,7 +13,7 @@ There is one row for each observed stock and day, including dates outside its sa
 | `stock_id` | Stable unsigned 64-bit ID from the first eight bytes of SHA-256 of the full UTF-8 provider code. The build checks for collisions. A reused code and its predecessor ending in `_old` are distinct. |
 | `date`, `known_date` | Trading date, usable after that day's close. |
 | `open`, `high`, `low`, `close` | Prices as traded. |
-| `volume`, `traded_value` | Shares on that day's basis, and close times those shares. Traded value is missing when the price scale is suspect or the close or volume is unusable. |
+| `volume`, `traded_value` | Shares on that day's basis, and close times those shares. Traded value is missing when the price scale is suspect, when a large later split's volume basis cannot be decided, or when the close or volume is unusable. |
 | `close_return` | Close divided by the previous observed close on the current share basis, minus one. |
 | `overnight_return` | Open divided by that same previous close, minus one. |
 | `intraday_return` | Close divided by open, minus one. |
@@ -27,7 +27,14 @@ Returns are fractions. **Dividends are not removed.** A cash distribution can re
 
 For a split written as `4/1`, four new shares replace one old share. For each pair of rows, multiply all such factors in the interval **after** the previous date **through** the current date, even on dates with no bar. Divide the previous close by that product. Both endpoints of the intraday return already use the same units.
 
-The provider reports volume on a later share basis. Divide it by the product of the factors **strictly after** each row in that price snapshot. This reverses the vendor's rescaling, including reverse splits. Rounding of reported shares cannot be undone. A missing or incorrect event can leave share counts and traded value wrong before it. The builder does not infer a replacement factor from prices.
+EODHD adjusts pre-split reported volume for most later splits, but leaves some splits already on the as-traded basis. Both the sample chooser (`engine/ingest/eodhd_sample.py`) and this table reader use one shared rule (`engine/ingest/eodhd_volume.py`) per stock and split:
+
+- Splits with factor under `3` (such as 2-for-1 or 3-for-2) cannot be reliably told apart from normal month-to-month volume variation. They always use the **safe side** — whichever basis gives the smaller pre-split volume (`adjusted` for forward splits `r > 1`, `unadjusted` for reverse splits `r < 1`) — and leave `traded_value` populated.
+- For each split (or gap group of splits with no traded bars between them) with factor at least `3`, the reader compares up to 30 traded bars strictly before the split against up to 30 traded bars on or after it (stopping at neighbouring splits, so later splits cancel out). If EODHD adjusted volume, reported share volume stays level and reported traded value jumps by `1 / r`; if EODHD left volume as traded, reported share volume jumps by `r` and reported traded value stays level.
+- Choosing the risky (larger-volume) basis requires both share volume and traded value to agree strongly. When they disagree, sit in the ambiguous middle, or lack bars on either side (for instance a 1-for-12,500 cash-out with no post-split trading), the split is `undecided`: `volume` keeps the safe side, and `traded_value` is marked missing on every non-zero-volume bar strictly before that split.
+- **Bookkeeping only, not lookahead:** reading up to 30 bars on or after a split date repairs the provider's volume rescaling and nothing else. It never judges the stock, and no price, return, volume or flag from later days reaches an earlier row (or the sample choice).
+
+Rounding of reported shares cannot be undone. A missing or incorrect event can leave share counts and traded value wrong before it. The builder does not infer a replacement factor from prices.
 
 - `no_previous` leaves the two returns needing a previous price empty. `bad_price` leaves the calculations missing that need an invalid price.
 - `zero_volume` keeps the reported prices but leaves all returns empty. With a valid close, traded value is zero. The next row gets `previous_zero_volume` and can have an intraday return, but no return based on the untraded close.
