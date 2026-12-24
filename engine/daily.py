@@ -1,0 +1,229 @@
+"""The owner's daily update. Only fixed labels, counts and dates go into the cron output.
+A vendor exception can contain a credential, and a paper outcome can quote submitted code.
+"""
+from __future__ import annotations
+
+import fcntl
+import os
+from datetime import date, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from . import cli, paper, paper_page, series
+from .cache import Cache
+from .config import ConfigError, Instance, resolve_instance
+from .ingest import cboe, intraday, market_days, orats, yahoo
+from .ingest.funds import ingest_funds
+from .ingest.manifest import Manifest
+from .owner import Page
+from .runs import _trading_days, matches_calendar
+from .sessions import EXCHANGE_TZ, last_completed, opens, schedule, sessions_between
+from .storage import open_storage
+from .util import parse_date
+
+
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}" + ("" if number == 1 else "s")
+
+
+class Daily:
+    def __init__(self, inst: Instance, end: date, today: date):
+        self.inst, self.end, self.today = inst, end, today
+        self.page = Page(f"Daily update for {end}")
+        self.page.blank()
+        self.attention = []
+
+    def step(self, name, action):
+        """Keep the other sources going. Never include an exception's text in a report."""
+        try:
+            return action()
+        except ConfigError:
+            self.attention.append(f"{name} configuration or credentials")
+        except Exception:
+            self.attention.append(f"{name} failed")
+        return None
+
+    def coverage(self, name: str, dates: list[date | None], downloaded: int):
+        """Give the last day reached by *all* the items, never the requested end."""
+        through = min(dates) if dates and all(dates) else None
+        span = f"through {through}" if through else "incomplete"
+        self.page.field(name, f"{_count(downloaded, 'new file')}, {span}")
+        if through is None or through < self.end:
+            self.attention.append(f"{name} behind")
+
+    def funds(self):
+        first = parse_date(self.inst.data_settings["history_start"])
+        tickers = cli._tickers(self.inst, None)
+        if cli.funds_source(self.inst) == "yahoo":
+            result = yahoo.ingest_yahoo_funds(cli.make_yahoo_client(self.inst), self.storage, self.cache,
+                                              tickers, first, self.end, today=self.today, retry_short=True)
+        else:
+            # At 20:00 New York it is already the next UTC day. A morning retry, even
+            # across a weekend, can keep the reference snapshot taken that evening.
+            result = ingest_funds(cli.make_client(self.inst), self.storage, self.cache, tickers, first, self.end,
+                                  refresh_reference=True, today=self.today, reference_since=self.end + timedelta(days=1))
+        return result["downloaded_files"]
+
+    def market(self):
+        first = cli.market_days_start(self.inst)
+        result = market_days.ingest_market_days(cli.make_client(self.inst), self.storage, self.cache, first, self.end,
+                                                today=self.today, sessions_only=True, retry_empty=True)
+        calendar = _trading_days(self.storage)
+        days = set(calendar)
+        through = None
+        for day in sessions_between(first, self.end):
+            if day not in days:
+                break
+            through = day
+        self.coverage("Market days", [through], result["downloaded"])
+        return calendar
+
+    def minutes(self):
+        first = parse_date(cli._intraday_settings(self.inst).get("history_start", "2017-01-01"))
+        tickers = cli._tickers(self.inst, None)
+        result = intraday.ingest_intraday(cli.make_client(self.inst), self.storage, self.cache, tickers, first, self.end)
+        slots = Manifest(self.storage, intraday.MANIFEST_KEY, {}).data["bars_5m"]
+        dates = [parse_date(slots[t]["covered_to"]) if slots[t]["covered_to"] else None for t in tickers]
+        self.coverage("Five-minute bars", dates, result["downloaded_files"])
+        if result["gaps"]:
+            self.attention.append(f"five-minute gaps for {_count(len(result['gaps']), 'fund')}")
+
+    def histories(self, source, names, label):
+        """Both series clients return whole histories. Retry only the ones still short,
+        even if they have already been checked on this UTC day."""
+        def latest():
+            manifest = Manifest(self.storage, source.MANIFEST_KEY, {}).data
+            return {name: parse_date(f["to"]) for name, f in source.latest_files(manifest)}
+
+        dates = latest()
+        pending = [n for n in names if dates.get(n, date.min) < self.end]
+        downloaded = 0
+        if pending:
+            if source is cboe:
+                result = cboe.ingest_cboe(cli.make_cboe_client(self.inst), self.storage, self.cache, pending,
+                                          today=self.today, refresh=True)
+            else:
+                result = orats.ingest_orats(cli.make_orats_client(self.inst), self.storage, self.cache, pending,
+                                            self.end, today=self.today, refresh=True)
+            downloaded = result["downloaded_files"]
+            dates = latest()
+        self.coverage(label, [dates.get(n) for n in names], downloaded)
+
+    def optional_sources(self):
+        """The same plan for a preview and a download. Check each source independently."""
+        if "intraday" in self.inst.data_settings:
+            yield "Five-minute bars", self.minutes
+        asked = self.step("Cboe", lambda: series.wanted(self.inst)) or []
+        indices = [n for n in asked if n in cboe.INDICES]
+        if "cboe" in asked:
+            indices = self.step("Cboe", lambda: cli.cboe_indices(self.inst))
+        if indices:
+            yield "Cboe", lambda: self.histories(cboe, indices, "Cboe")
+        settings = self.step("ORATS", lambda: series.series_settings(self.inst))
+        if settings and settings["orats"].get("download") is True:
+            yield "ORATS", lambda: self.histories(orats, cli._tickers(self.inst, None), "ORATS")
+
+    def record(self, clock):
+        outcomes = paper.update(self.inst, storage=self.storage, clock=clock)
+        added = sum(o.added for o in outcomes)
+        days = [o.through for o in outcomes if o.through]
+        incomplete = sum(o.failed or o.waiting for o in outcomes)
+        status = f"{_count(added, 'session')} added" if added or incomplete else "nothing to add"
+        if days:
+            status += f", through {min(days)}"
+        self.page.field("Paper", status)
+        if incomplete:
+            self.attention.append(f"{_count(incomplete, 'paper account')} incomplete (see reports/paper/latest.md)")
+
+    def show(self, clock):
+        page = paper_page.build(self.inst, storage=self.storage, clock=clock)
+        page.write(self.inst, "paper", "latest")
+
+    def run(self, clock):
+        self.storage = open_storage(self.inst)
+        self.cache = Cache(self.inst)
+        fund_files = self.step("Funds", self.funds)
+        calendar = self.step("Market days", self.market)
+        for name, download in self.optional_sources():
+            self.step(name, download)
+
+        built = self.step("Curated build", lambda: cli.build_store(self.inst, self.storage))
+        checked = None
+        if built is not None:
+            checked = self.step("Data check", lambda: cli.check_data(self.inst, self.storage, "curated"))
+        if checked is None:
+            if fund_files is not None:
+                self.page.field("Funds", _count(fund_files, "new file"))
+            self.attention.append("paper update skipped")
+            return
+        report, _, daily = checked
+        if fund_files is not None:
+            tickers = self.inst.all_tickers
+            bars = daily[daily.ticker.isin(tickers) & (daily.date <= self.end)]
+            last = bars.groupby("ticker").date.max().to_dict()
+            self.coverage("Funds", [last.get(t) for t in tickers], fund_files)
+            if calendar and not matches_calendar(calendar, sorted(set(bars.date)), self.end):
+                self.attention.append("fund dates differ from the market calendar")
+        self.page.field("Curated", f"{_count(sum(built.values()), 'file')} rebuilt, "
+                                   f"{_count(report.hard_errors, 'hard error')}")
+        if report.hard_errors:
+            self.attention.append("see reports/data_quality_curated.md")
+        # A failed fund request can leave splits or dividends missing. For individual late
+        # bars and series, paper.update itself decides how far each account can advance.
+        if fund_files is None or report.hard_errors:
+            self.attention.append("paper update skipped")
+            return
+        self.step("Paper update", lambda: self.record(clock))
+        self.step("Paper page", lambda: self.show(clock))
+
+    def finish(self):
+        if self.attention:
+            self.page.field("Needs attention", ", ".join(self.attention))
+        else:
+            self.page.field("Current through", str(self.end))
+        try:
+            _, text = self.page.write(self.inst, "daily", "latest")
+        except Exception:
+            print("\n".join(self.page.lines))
+            print("Could not write reports/daily/latest.md.")
+            return 1
+        print(text, end="")
+        return int(bool(self.attention))
+
+
+def run(inst: Instance, *, dry_run=False, clock=paper.now) -> int:
+    at = clock().astimezone(ZoneInfo(EXCHANGE_TZ))
+    today = at.date()
+    if today in schedule(today.year) and opens(today) <= at and at.hour < 20:
+        print(f"Too early for {today}. Run after 20:00 New York or before the next open. Nothing changed.")
+        return 1
+    end = last_completed(at)
+    update = Daily(inst, end, at.astimezone(timezone.utc).date())
+    if dry_run:
+        sources = [f"funds ({cli.funds_source(inst)})", "market days"]
+        sources.extend(name for name, _ in update.optional_sources())
+        print(f"Dry run through {end}. Would update {', '.join(sources)}, build curated data, "
+              "check data, update paper accounts and write the paper page. Freshness unchecked.")
+        if update.attention:
+            print(", ".join(update.attention))
+        return 1
+
+    # Lock the instance directory itself. No lock file to create, remove or leave behind.
+    lock = os.open(inst.path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("A daily update is already running for this instance. Nothing changed.")
+            return 1
+        update.step("Daily update", lambda: update.run(clock))
+        return update.finish()
+    finally:
+        os.close(lock)
+
+
+def cmd_daily(args) -> int:
+    try:
+        return run(resolve_instance(args.instance), dry_run=args.dry_run, clock=paper.now)
+    except Exception:
+        print("Could not start the daily update. Check the instance and its configuration.")
+        return 1

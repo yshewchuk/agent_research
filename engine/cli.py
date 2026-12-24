@@ -108,6 +108,8 @@ def _add_instance(p: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from .daily import cmd_daily
+
     ap = argparse.ArgumentParser(prog="research", description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = ap.add_subparsers(dest="command", required=True)
 
@@ -125,6 +127,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--take-new-defaults", action="store_true",
                    help="with --apply, update settings that still hold a recorded old template default")
     p.set_defaults(func=cmd_upgrade_instance)
+
+    p = sub.add_parser("daily", help="bring data and paper trading up to date")
+    _add_instance(p)
+    p.add_argument("--dry-run", action="store_true", help="show the plan without downloading or writing anything")
+    p.set_defaults(func=cmd_daily)
 
     p = sub.add_parser("ingest", help="download vendor data into the raw zone")
     isub = p.add_subparsers(dest="what", required=True)
@@ -441,12 +448,17 @@ def cmd_ingest_market(args) -> int:
     return 0
 
 
-def cmd_ingest_cboe(args) -> int:
-    inst = resolve_instance(args.instance)
-    names = args.index or series_settings(inst)["cboe"].get("indices") or list(cboe.DEFAULT_INDICES)
+def cboe_indices(inst: Instance, requested=None) -> list[str]:
+    names = requested or series_settings(inst)["cboe"].get("indices") or list(cboe.DEFAULT_INDICES)
     if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
         raise ConfigError("config/data.yaml: series.cboe.indices must be a list of index names, e.g. [VIX, VVIX]")
-    s = cboe.ingest_cboe(make_cboe_client(inst), open_storage(inst), Cache(inst), list(dict.fromkeys(names)),
+    return list(dict.fromkeys(names))
+
+
+def cmd_ingest_cboe(args) -> int:
+    inst = resolve_instance(args.instance)
+    names = cboe_indices(inst, args.index)
+    s = cboe.ingest_cboe(make_cboe_client(inst), open_storage(inst), Cache(inst), names,
                          refresh=args.refresh)
     print(f"Cboe indices: {len(names)} asked for; {s['downloaded_files']} raw files downloaded, "
           f"{s['unchanged']} unchanged, {s['up_to_date']} already checked today.")
@@ -468,12 +480,17 @@ def cmd_ingest_orats(args) -> int:
     return 0
 
 
+def build_store(inst, storage, full=False):
+    extended = _intraday_settings(inst).get("extended_hours", False)
+    return build_curated(storage, full=full, funds_source=funds_source(inst),
+                         extended_hours=extended, events=series_settings(inst)["events"])
+
+
 def cmd_build_curated(args) -> int:
     inst = resolve_instance(args.instance)
-    extended = _intraday_settings(inst).get("extended_hours", False)
-    report = build_curated(open_storage(inst), full=args.full, funds_source=funds_source(inst),
-                           extended_hours=extended, events=series_settings(inst)["events"])
-    idx = load_index(open_storage(inst))
+    storage = open_storage(inst)
+    report = build_store(inst, storage, args.full)
+    idx = load_index(storage)
     print(f"Curated zone built: {len(idx['files'])} files in the index. Rebuilt: {report}")
     return 0
 
@@ -501,12 +518,10 @@ def cmd_build_calibration(args) -> int:
     return 0
 
 
-def cmd_check_data(args) -> int:
-    inst = resolve_instance(args.instance)
-    storage = open_storage(inst)
-    root = STORE_ROOTS[args.store]
+def check_data(inst, storage, store):
+    root = STORE_ROOTS[store]
     idx = load_index(storage, root)
-    dn = args.store != "curated"
+    dn = store != "curated"
     q = inst.data_settings.get("quality") or {}
     daily = read_dataset(storage, "bars_daily", root, idx, dn)
     r = run_checks(daily, read_dataset(storage, "splits", root, idx, dn),
@@ -517,7 +532,13 @@ def cmd_check_data(args) -> int:
     if series_catalogue(idx) or any(e["dataset"] == "series_daily" for e in idx["files"]):
         check_series(r, read_dataset(storage, "series_daily", root, idx, dn), series_catalogue(idx),
                      int(q.get("series_max_gap_days", 7)))
-    path = write_report(r, inst.reports_dir, args.store, int(q.get("max_listed_items", 25)))
+    path = write_report(r, inst.reports_dir, store, int(q.get("max_listed_items", 25)))
+    return r, path, daily
+
+
+def cmd_check_data(args) -> int:
+    inst = resolve_instance(args.instance)
+    r, path, _ = check_data(inst, open_storage(inst), args.store)
     print(f"Report: {path}")
     for k, items in r.findings.items():
         print(f"  {k}: {len(items)}")

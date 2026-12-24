@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 
 from ..cache import Cache
+from ..sessions import sessions_between
 from ..storage import Storage
 from ..util import gzip_bytes, sha256_hex, weekdays
 from .manifest import Manifest
@@ -55,22 +56,27 @@ def ingest_market_days(
     today: date | None = None,
     workers: int = 5,
     chunk: int = 50,
+    *,
+    sessions_only: bool = False,
 ) -> dict:
+    """For the daily update, ask only for exchange sessions. An empty answer on a known
+    session is still pending, even when catching up after several days away."""
     today = today or date.today()
     manifest = Manifest(storage, MANIFEST_KEY, {"days": {}})
     _recover_missing(storage, manifest, start, end)
     days = manifest.data["days"]
+    dates = sessions_between(start, end) if sessions_only else list(weekdays(start, end))
     pending = [
-        d for d in weekdays(start, end)
+        d for d in dates
         if d.isoformat() not in days or (retry_empty and days[d.isoformat()]["status"] == "empty")
     ]
     summary = {"downloaded": 0, "holidays": 0, "pending_recent": 0, "already_done": 0}
-    summary["already_done"] = sum(1 for d in weekdays(start, end)) - len(pending)
+    summary["already_done"] = len(dates) - len(pending)
 
     def one(d: date) -> tuple[str, dict | None]:
         body, rows = _fetch_day(client, d)
         if rows == 0:
-            if today - d <= timedelta(days=RECENT_DAYS):
+            if sessions_only or today - d <= timedelta(days=RECENT_DAYS):
                 return d.isoformat(), None  # too recent to call a holiday
             return d.isoformat(), {"status": "empty"}
         key = day_key(d)

@@ -31,7 +31,7 @@ import math
 import os
 import secrets
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from itertools import zip_longest
 from numbers import Real
@@ -87,6 +87,9 @@ class Outcome:
     text: str
     failed: bool = False
     forward: bool = False
+    added: int = 0
+    through: date | None = None
+    waiting: bool = False
 
 
 @dataclass(frozen=True)
@@ -500,7 +503,7 @@ class _Update:
         if [d["day"] for d in record.days] != [market.label(b) for b in range(first, min(first + known, len(market)))]:
             raise EvaluationError("the store does not hold every session already recorded, so the account cannot go on")
         if first == len(market):
-            return Outcome(sid, f"starts on {start}; the store's data ends on {market.label(first - 1)}")
+            return Outcome(sid, f"starts on {start}; the store's data ends on {market.label(first - 1)}", waiting=True)
 
         codes = signal_codes(self.ledger, spec)
         code = self.ledger.read_strategy_code(sid)
@@ -510,7 +513,7 @@ class _Update:
         count = max(count, known)
         if item.period and not count:
             self.save(item, None, [], [why])
-            return Outcome(sid, why, fault)
+            return Outcome(sid, why, fault, waiting=True)
         tag = f"paper-{sid}-{secrets.token_hex(4)}"
         try:
             signals = _signal_values(self.runner, codes, data.data, tag, groups)
@@ -518,7 +521,9 @@ class _Update:
             troubles = [why] if why else []
             if known == count and prints[-1:] == [d["fingerprint"] for d in record.days[-1:]]:
                 self.save(item, None, [], troubles)
-                return Outcome(sid, why or f"nothing to add, recorded through {record.days[-1]['day']}", fault)
+                through = parse_date(record.days[-1]["day"]) if known else None
+                return Outcome(sid, why or f"nothing to add, recorded through {through}", fault,
+                               through=through, waiting=through != self.completed)
             # A lower-risk holdout reports weights fitted on the test itself. A promoted
             # account must not import those weights into its comparison.
             if item.period or (item.promoted and claim_of(spec) == LOWER_RISK):
@@ -557,7 +562,9 @@ class _Update:
         self.save(item, None if record.account else account, new, troubles, notes)
         said = [f"{len(new)} session{'s' if len(new) != 1 else ''} added, through {new[-1]['day']}"] if new else []
         said += [f"{len(found)} value{'s' if len(found) != 1 else ''} revised under recorded sessions"] if found else []
-        return Outcome(sid, "; ".join(said + troubles) or f"nothing to add, recorded through {today[-1]['day']}", fault)
+        through = parse_date(today[-1]["day"])
+        return Outcome(sid, "; ".join(said + troubles) or f"nothing to add, recorded through {through}", fault,
+                       added=len(new), through=through, waiting=through != self.completed)
 
     def save(self, item: Account, account: dict | None, new: list[dict], troubles: list[str], notes: list[dict] = ()) -> None:
         """Create the files of one update in one commit, or none of them. A trouble already noted since
@@ -732,7 +739,7 @@ def update(inst: Instance, *, storage: Storage | None = None, runner: Runner | N
                 continue
             try:
                 result = up.advance(item)
-                out.append(Outcome(sid, result.text, result.failed, bool(item.period)))
+                out.append(replace(result, forward=bool(item.period)))
             except Exception as e:  # whatever stops this strategy must not stop the next
                 # A signal or strategy exception can echo arbitrary history. Keep it out of the
                 # forward record, console and page, including on a failure before the first day.

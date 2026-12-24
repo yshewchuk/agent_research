@@ -135,9 +135,12 @@ def ingest_funds(
     refresh_reference: bool = False,
     today: date | None = None,
     workers: int = 5,
+    *,
+    reference_since: date | None = None,
 ) -> dict:
     """Resumable and idempotent. Bars are fetched from the day after the last covered date;
     splits and dividends once per ticker (again, as a new dated file, with refresh_reference).
+    With reference_since, a snapshot from that date or later suffices for the refresh.
     Raw files are never rewritten."""
     for t in tickers:
         check_ticker(t)
@@ -180,6 +183,8 @@ def ingest_funds(
             have = manifest.data[kind].get(ticker, {}).get("files", [])
             snap = f"raw/funds/{kind}/{ticker}/{today.isoformat()}.json.gz"
             if have and (not refresh_reference or any(f["key"] == snap for f in have)):
+                continue
+            if reference_since and any(f.get("fetched_on", "") >= str(reference_since) for f in have):
                 continue
             found = recover_pages(storage, snap)
             if found:
