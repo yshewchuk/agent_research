@@ -497,8 +497,12 @@ def compare_scorecards(first: str | Path, second: str | Path, *,
         from .developer_scorecard import compare_developer_scorecards
         return compare_developer_scorecards(doc_a, path_a, doc_b, path_b,
                                             setup_a=setup_a, setup_b=setup_b, deals=deals, alpha=alpha)
+    if suite_a == "sources":
+        from .sources_scorecard import compare_sources_scorecards
+        return compare_sources_scorecards(doc_a, path_a, doc_b, path_b,
+                                          setup_a=setup_a, setup_b=setup_b, deals=deals, alpha=alpha)
     if suite_a != "graded":
-        raise AgentError(f"scorecard comparison requires --suite graded or --suite developer scorecards, not {suite_a!r}")
+        raise AgentError(f"scorecard comparison requires --suite graded, --suite sources or --suite developer scorecards, not {suite_a!r}")
 
     for label, doc in (("first", doc_a), ("second", doc_b)):
         why = _is_unfinished(doc)
@@ -617,6 +621,9 @@ def format_comparison(result: dict) -> str:
     if result.get("suite") == "developer":
         from .developer_scorecard import format_developer_comparison
         return format_developer_comparison(result)
+    if result.get("suite") == "sources":
+        from .sources_scorecard import format_sources_comparison
+        return format_sources_comparison(result)
     from .bench import _table
 
     a, b, m = result["first"], result["second"], result["main"]

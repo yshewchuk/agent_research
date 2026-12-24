@@ -88,12 +88,12 @@ def add_parsers(sub, add_instance) -> None:
                         "folder will do, and `templates` means the templates as they are. Give it once, or twice to "
                         "compare (default: templates)")
     b.add_argument("--runs", type=int, default=None, metavar="N",
-                   help="agent runs for each set-up on each market (default 1 for developer, 2 for graded, 3 otherwise)")
-    b.add_argument("--suite", choices=("basic", "hard", "questions", "graded", "developer"), default="basic",
+                   help="agent runs for each set-up on each market (default 1 for developer, 2 for graded, 4 for sources, 3 otherwise)")
+    b.add_argument("--suite", choices=("basic", "hard", "questions", "graded", "sources", "developer"), default="basic",
                    help="daily benchmark suite (default basic)")
     b.add_argument("--markets", type=int, metavar="N", help="planted markets on consecutive seeds (or markets per situation "
-                   "for developer; defaults: 5 graded, 3 hard/questions/developer, 1 basic)")
-    b.add_argument("--reserved", action="store_true", help="final hard, questions, graded or developer check on separate seeds, totals only")
+                   "for developer; defaults: 5 graded/sources, 3 hard/questions/developer, 1 basic)")
+    b.add_argument("--reserved", action="store_true", help="final hard, questions, graded, sources or developer check on separate seeds, totals only")
     b.add_argument("--seed", type=int, default=0, help="first market seed, or offset with --reserved (default 0)")
     b.add_argument("--assignment", metavar="FILE", help="the agent's assignment, unless the set-up's bench.yaml names one (default: finder_open.md or developer_open.md)")
     b.add_argument("--variants", metavar="LIST", help="method paragraphs to use, one per run in turn, e.g. a,b,c")
@@ -109,10 +109,10 @@ def add_parsers(sub, add_instance) -> None:
                    help="keep each run's throwaway instance (default); --no-keep keeps only its records")
     b.set_defaults(func=cmd_agent_bench)
 
-    cmp_p = asub.add_parser("compare", help="compare two finished graded or developer bench scorecards on the same seeds",
-                            description="Compares two finished `--suite graded` or `--suite developer` scorecards built "
-                                        "on the same seeds and generator version (even from different engine commits) by "
-                                        "dealing sessions between versions within each market.")
+    cmp_p = asub.add_parser("compare", help="compare two finished graded, sources or developer bench scorecards on the same seeds",
+                            description="Compares two finished `--suite graded`, `--suite sources` or `--suite developer` "
+                                        "scorecards built on the same seeds and generator version (even from different "
+                                        "engine commits) by dealing sessions between versions within each market.")
     cmp_p.add_argument("first", metavar="FIRST", help="baseline scorecard.json or bench output directory")
     cmp_p.add_argument("second", metavar="SECOND", help="candidate scorecard.json or bench output directory")
     cmp_p.add_argument("--setup-a", metavar="NAME", help="set-up name in the first scorecard (needed if it holds two)")
@@ -258,7 +258,7 @@ def cmd_agent_bench(args) -> int:
     reviewed = list((card["evaluator"] or {}).get("setups", {}).values())
     if args.suite == "developer":
         done = all(c["finished"] == c["sessions"] for c in card["totals"]["overall"].values())
-    elif args.suite in ("hard", "questions", "graded"):
+    elif args.suite in ("hard", "questions", "graded", "sources"):
         done = all(c["finished"] == c["sessions"] for group in card["totals"].values() for c in group.values())
     else:
         done = all(c["finished"] == len(c["runs"]) for cells in card["cells"].values() for c in cells.values())

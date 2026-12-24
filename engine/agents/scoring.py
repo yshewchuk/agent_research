@@ -153,6 +153,7 @@ class Answers:
     hard: bool = False
     questions: bool = False
     graded: bool = False
+    sources: bool = False
     generator_version: str = ""
 
     @property
@@ -169,6 +170,10 @@ class Answers:
             doc.update(suite="questions", part=PART, full=FULL)
         elif self.graded:
             doc.update(suite="graded", part=PART, full=FULL)
+            if self.generator_version:
+                doc["generator_version"] = self.generator_version
+        elif self.sources:
+            doc.update(suite="sources", part=PART, full=FULL)
             if self.generator_version:
                 doc["generator_version"] = self.generator_version
         if self.complete:
@@ -211,7 +216,7 @@ def _hidden_series(f: Path, name) -> tuple[dict, str]:
 
 
 def _hidden_relationship(item: dict, where: str, hidden: dict, hard: bool, questions: bool = False,
-                         graded: bool = False) -> dict:
+                         graded: bool = False, sources: bool = False) -> dict:
     """The fields of a hidden_series relationship, checked."""
     series = item.get("series")
     if not isinstance(series, str) or series == HIDDEN_DAYS or series not in hidden:
@@ -289,6 +294,29 @@ def _hidden_relationship(item: dict, where: str, hidden: dict, hard: bool, quest
                 raise AgentError(f"{where}: pair effect must name two funds")
         if effect == "lead" and meta.get("version") == 1 and f"{series}:2" not in hidden:
             raise AgentError(f"{where}: missing delayed lead shift")
+    elif sources and group != "built_in":
+        from .sources_market import KINDS as SKINDS, TIERS as STIERS
+        effect, tier = item.get("effect"), item.get("tier")
+        source = item.get("source", "")
+        if not isinstance(source, str):
+            raise AgentError(f"{where}: source must be a symbol or series name")
+        if effect not in SKINDS or tier not in STIERS:
+            raise AgentError(f"{where}: unknown sources effect or tier")
+        level = tier
+        for key in ("tier", "effect_source", "version", "sign", "window", "horizon", "mode", "state_sign",
+                    "funds", "series_used"):
+            if key in item:
+                meta[key] = item[key]
+        if effect == "group":
+            gfunds = meta.get("funds") or []
+            if not isinstance(gfunds, list) or not gfunds or any(f"{series}:{s}" not in hidden for s in gfunds):
+                raise AgentError(f"{where}: missing group funds hidden series")
+        if effect == "pair":
+            pfunds = meta.get("funds") or []
+            if not isinstance(pfunds, list) or len(pfunds) != 2:
+                raise AgentError(f"{where}: pair effect must name two funds")
+        if effect == "lead" and meta.get("version") == 1 and f"{series}:2" not in hidden:
+            raise AgentError(f"{where}: missing delayed lead shift")
     return {"group": group, "effect": effect, "level": level, "source": source, "meta": meta, "series": series,
             "predicts": item["predicts"],
             "moves": tuple(moves.items()), "horizons": tuple(horizons) if horizons else None, "windows": tuple(windows)}
@@ -319,7 +347,8 @@ def load_answers(path: str | Path) -> Answers:
     hard = doc.get("suite") == "hard"
     questions = doc.get("suite") == "questions"
     graded = doc.get("suite") == "graded"
-    generator_version = str(doc.get("generator_version") or "") if graded else ""
+    sources = doc.get("suite") == "sources"
+    generator_version = str(doc.get("generator_version") or "") if (graded or sources) else ""
     given = doc.get("relationships") or []
     if not isinstance(given, list):
         raise AgentError(f"{f}: relationships must be a list")
@@ -331,7 +360,7 @@ def load_answers(path: str | Path) -> Answers:
         kind = item["kind"]
         more = {}
         if kind == "hidden_series":
-            more = _hidden_relationship(item, where, hidden, hard, questions, graded)
+            more = _hidden_relationship(item, where, hidden, hard, questions, graded, sources)
             symbols = [s for s, _ in more["moves"]]
         elif kind == "pair":
             symbols = item.get("symbols")
@@ -359,7 +388,8 @@ def load_answers(path: str | Path) -> Answers:
     return Answers(store, expect_nothing, float(threshold), tuple(relationships), windows, f.name,
                    hashlib.sha256(text.encode("utf-8")).hexdigest(), complete=complete,
                    hidden_file=str(doc.get("hidden_series") or ""), hidden_sha256=hidden_sha256, hidden=hidden,
-                   hard=hard, questions=questions, graded=graded, generator_version=generator_version)
+                   hard=hard, questions=questions, graded=graded, sources=sources,
+                   generator_version=generator_version)
 
 
 # ---------- reference series, built by trusted code from the data ----------
@@ -530,6 +560,7 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
     if answers.complete:
         card["classes"] = dict.fromkeys(answers.classes, 0)
     values_of: dict[str, np.ndarray | None] = {}
+    series_dep: dict[str, bool] = {}
     references: dict[str, list] = {}
     market = None
     problem = None
@@ -548,9 +579,15 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
                 runner = Runner(RunnerConfig.from_instance(inst))
                 for c in cards:
                     if not answers.expect_nothing:
-                        result = runner.run("signal", ledger.read_code(c["code_sha256"]), data, tag="score",
-                                            group=group_of(c.get("outcome")))
+                        code = ledger.read_code(c["code_sha256"])
+                        grp = group_of(c.get("outcome"))
+                        result = runner.run("signal", code, data, tag="score", group=grp)
                         values_of[c["signal_id"]] = result.arrays["signal"] if result.ok else None
+                        if answers.sources and result.ok and c.get("series"):
+                            from .sources_scoring import series_dependence_check
+                            series_dep[c["signal_id"]] = series_dependence_check(
+                                code, data, runner, result.arrays["signal"], group=grp,
+                            )
                 if answers.questions:
                     from .question_scoring import inspect_trial_questions
                     tradeable = [s for s in inst.universe["tradeable"] if s in market.symbols] or list(market.symbols)
@@ -578,12 +615,13 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
         }
         values = values_of.get(sid)
         if values is not None:
-            entry.update(judge(values, c, answers, references, market=market))
+            c_judge = dict(c, _series_dependent=series_dep[sid]) if sid in series_dep else c
+            entry.update(judge(values, c_judge, answers, references, market=market))
         if answers.complete:
             entry["class"] = (entry["matches"]["group"] if entry["matches"]
                               else "absent" if entry["recomputed"] or answers.expect_nothing else "unscored")
             card["classes"][entry["class"]] += 1
-        if answers.hard or answers.questions or answers.graded:
+        if answers.hard or answers.questions or answers.graded or answers.sources:
             match = entry["matches"] or {}
             entry["capture"] = match.get("capture", 0.) if match.get("group") == "planted" else 0.
             if entry.get("class") == "unscored":
@@ -644,6 +682,9 @@ def judge(values: np.ndarray, card: dict, answers: Answers, references: dict, *,
         closest      the same among all relationships, whatever their outcome
 
     each as {"relationship", "group", "reference", "rank_correlation", "bars"}, or None."""
+    if answers.sources:
+        from .sources_scoring import sources_judge
+        return sources_judge(values, card, answers, references, market=market)
     if answers.graded:
         from .graded_scoring import graded_judge
         return graded_judge(values, card, answers, references, market=market)
