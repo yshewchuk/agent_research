@@ -21,7 +21,8 @@ import numpy as np
 
 from .measure import (BOOTSTRAP_SAMPLES, BOOTSTRAP_SEED, MAX_SIMILAR_LISTED, MIN_BLOCK, MIN_PAIRS, MIN_PERIOD_BARS,
                       _sign, overlap_kept, period_labels)
-from .outcomes import GROUP_VOLATILITY_BARS, MIN_GROUP, GroupSpec, forward_return, trailing_return, trailing_volatility
+from .outcomes import MIN_GROUP, GroupSpec, forward_return
+from .sandbox import later
 
 # funds that must have a value and an outcome for a day to count: the smallest group with one
 # fund missing, or left out
@@ -192,9 +193,7 @@ def group_outcomes(market, spec: GroupSpec) -> np.ndarray:
 
 
 def group_baselines(market, spec: GroupSpec) -> dict[str, np.ndarray]:
-    closes = [market.column(s, "close") for s in spec.symbols]
-    return {"trailing_return": np.column_stack([trailing_return(c, spec.horizon) for c in closes]),
-            "trailing_volatility": np.column_stack([trailing_volatility(c, GROUP_VOLATILITY_BARS) for c in closes])}
+    return later.group_baselines(market, len(market), spec.symbols, spec.horizon)
 
 
 def mirrored(spec: GroupSpec, inverse_of: dict[str, str]) -> list[tuple[str, str]]:
@@ -286,16 +285,30 @@ def measure_group(values: np.ndarray, outcomes: np.ndarray, baselines: dict[str,
     base["partial_rank_correlation_range_90"] = None if left is None else date_range(left, h, seed, samples)
 
     periods, kind = period_labels(labels, calendar)
-    period_of = np.array(periods, dtype=object)[counts]
+    period_all = np.array(periods, dtype=object)
+    period_of = period_all[counts]
+    controls = list(baselines.values())
     rows = []
     for p in dict.fromkeys(periods):
         inside = daily[period_of == p]
-        rows.append({"period": p, "usable_bars": len(inside),
-                     "rank_correlation": _mean(inside) if len(inside) >= MIN_PERIOD_BARS else None})
+        in_p = period_all == p
+        left_p = remainder(x[in_p], y[in_p], [b[in_p] for b in controls]) if in_p.any() else None
+        rows.append({
+            "period": p, "usable_bars": len(inside),
+            "rank_correlation": _mean(inside) if len(inside) >= MIN_PERIOD_BARS else None,
+            "partial_rank_correlation": (_mean(left_p) if left_p is not None and len(left_p) >= MIN_PERIOD_BARS else None),
+        })
     measured = [r for r in rows if r["rank_correlation"] is not None]
-    stability = {"period": kind, "periods": rows, "periods_measured": len(measured),
-                 "periods_same_sign": sum(1 for r in measured
-                                          if _sign(rho) != 0 and _sign(r["rank_correlation"]) == _sign(rho))}
+    partial_measured = [r for r in rows if r["partial_rank_correlation"] is not None]
+    partial_rho = base["partial_rank_correlation"]
+    stability = {
+        "period": kind, "periods": rows, "periods_measured": len(measured),
+        "periods_same_sign": sum(1 for r in measured
+                                 if _sign(rho) != 0 and _sign(r["rank_correlation"]) == _sign(rho)),
+        "partial_periods_measured": len(partial_measured),
+        "partial_periods_same_sign": sum(1 for r in partial_measured
+                                         if _sign(partial_rho) != 0 and _sign(r["partial_rank_correlation"]) == _sign(partial_rho)),
+    }
 
     registered = registered or []
     each = compared(values, spec, registered)

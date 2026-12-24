@@ -360,7 +360,7 @@ def test_measure_counts_sessions_and_years_on_five_minute_bars():
     assert out["rank_correlation_range_90"] is None             # three sessions are fewer than two blocks of ten
     assert out["bootstrap"] == {"samples": 20, "block_length": 10, "block_unit": "sessions"}
     assert out["stability"]["periods"] == [{"period": "2019", "usable_bars": len(m) - 2, "usable_sessions": 3,
-                                            "rank_correlation": None}]
+                                            "rank_correlation": None, "partial_rank_correlation": None}]
     assert out["quintiles"]["counts"] and out["turnover"]["rank_autocorrelation_lag1"] is not None
 
 

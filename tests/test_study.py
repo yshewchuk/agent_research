@@ -449,7 +449,7 @@ def test_the_static_check_knows_the_library_from_a_name_of_the_codes_own():
 
 def test_every_function_is_described_by_the_call_it_takes():
     names = [call.split("(")[0] for call in study.CATALOGUE]
-    assert names == study.__all__ == ["outcome", "screen", "levels", "states", "path", "lags", "nearby"]
+    assert names == study.__all__ == ["outcome", "baseline", "screen", "levels", "states", "path", "lags", "nearby"]
     for name, call in zip(names, study.CATALOGUE):
         assert call == f"{name}{inspect.signature(getattr(study, name))}".replace("'", '"')
 

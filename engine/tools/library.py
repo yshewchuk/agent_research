@@ -14,7 +14,8 @@ TA_ABOUT = ("ta.NAME(...): values known at each bar, from that bar and earlier o
             "frame of funds. `state` is True or False per bar, such as s > 0. n is a number of bars. A function with "
             "several results gives a DataFrame with the columns named")
 STUDY_ABOUT = ("study.NAME(...), in explore and chart only: how values relate to what came after them. Each but outcome "
-               "returns a small table to return from explore. values: a Series, a frame, or a dict of names to either")
+               "and baseline returns a small table to return from explore. values: a Series, a frame, or a dict of names "
+               "to either")
 STUDY_READING = (f"tried is how many comparisons the call made. luck: with nothing there, all of them stay below their luck "
                  f"in about 95 of 100 histories. note marks few cases (under {study.FEW_CASES} separate windows), few "
                  f"spells or events (under {study.FEW_SPELLS}) and few swings (a value too slow for this history to "
@@ -34,9 +35,9 @@ def study_section(interval: str = "1d", menu: bool = True) -> dict:
     example = '{"kind": "forward_return", "symbol": "...", ' + ('"window": "to_close"}' if interval == "5m" else
                                                                '"horizon": 5}')
     outcome = (f"outcome: an object such as {example}" + (", as test_signal takes it" if menu else "")
-               + (f" (any kind but {GROUP_KIND})" if menu and interval != "5m" else "")
+               + (f" (any kind but {GROUP_KIND}, which only baseline takes)" if menu and interval != "5m" else "")
                + "; kind, symbol, horizon and window may be lists (symbol: data.symbols is every fund). Or a Series, frame "
-               "or dict of your own")
+               "or dict of your own (except for baseline, which takes an outcome object from the menu)")
     out = {"about": STUDY_ABOUT, "outcome": outcome, "reading": STUDY_READING, "functions": dict(study.CATALOGUE)}
     if not menu:
         out["kinds"] = {k: OUTCOME_NOTES[k] for k in OUTCOME_KINDS if k in later.KINDS}

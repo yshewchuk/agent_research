@@ -70,9 +70,11 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from . import yardstick
-from .sandbox import fills
+from .sandbox import fills, later
 from .sandbox.market import MarketData
+from .sandbox.yardstick import (BASELINE_VOLATILITY_BARS, BASELINE_VOLUME_BARS, GROUP_VOLATILITY_BARS,
+                                SAME_SLOT_MINIMUM, SAME_SLOT_SESSIONS, same_slot_baseline, trailing_return,
+                                trailing_volatility, trailing_volume)
 
 OUTCOME_KINDS = ("forward_return", "forward_relative_return", "forward_volatility", "forward_downside_volatility",
                  "forward_volume")
@@ -94,13 +96,8 @@ GROUP_KIND = "forward_group_return"
 # the time and three 64%. See docs/measurements.md ("Groups of funds").
 MIN_GROUP = 5
 MAX_GROUP = 30
-# A long window, unlike the one-fund baseline's 20 bars: it says which fund is the riskier one
-# well enough that a ranking by risk, however it is computed, adds nothing to it.
-GROUP_VOLATILITY_BARS = 120
 DEFAULT_MAX_HORIZON = 20
 PERIODS_PER_YEAR = 252
-BASELINE_VOLATILITY_BARS = 20
-BASELINE_VOLUME_BARS = 20
 
 OUTCOME_NOTES = {
     "forward_return": "return of `symbol` from the open of the next bar to the open `horizon` bars after that",
@@ -135,8 +132,6 @@ FIRST_BASELINE_NAMES = {**BASELINE_NAMES, "forward_volatility": "trailing 20-bar
 
 WINDOWS = ("bars", "to_close", "overnight")
 INTRADAY_MAX_HORIZON = 78          # bars: one full regular session
-SAME_SLOT_SESSIONS = 20            # the baseline: the same outcome at the same time of day, this many sessions back
-SAME_SLOT_MINIMUM = 10             # ... of which at least this many must have one
 WINDOW_NOTES = {
     "bars": "the next `horizon` bars; the window runs on across the close into the next session (and over a weekend) "
             "when it reaches it",
@@ -535,14 +530,6 @@ def _log_returns(close: np.ndarray) -> np.ndarray:
     return r
 
 
-def _trailing_mean(x: np.ndarray, size: int) -> np.ndarray:
-    """mean(x[t-size+1] .. x[t]) at t; NaN until the window is full."""
-    out = np.full(len(x), np.nan)
-    if len(x) >= size:
-        out[size - 1:] = _windows(x, size).mean(axis=1)
-    return out
-
-
 def _forward_mean(x: np.ndarray, h: int) -> np.ndarray:
     """mean(x[t+1] .. x[t+h]) at t; NaN where the window passes the end."""
     out = np.full(len(x), np.nan)
@@ -585,27 +572,6 @@ def forward_volume(volume: np.ndarray, h: int) -> np.ndarray:
     return _forward_mean(volume, h)
 
 
-def trailing_return(close: np.ndarray, h: int) -> np.ndarray:
-    out = np.full(len(close), np.nan)
-    if len(close) > h:
-        with np.errstate(divide="ignore", invalid="ignore"):
-            out[h:] = close[h:] / close[:-h] - 1.0
-    return out
-
-
-def trailing_volatility(close: np.ndarray, bars: int = BASELINE_VOLATILITY_BARS) -> np.ndarray:
-    r = _log_returns(close)
-    out = np.full(len(close), np.nan)
-    if len(close) > bars:
-        out[bars:] = _windows(r[1:], bars).std(axis=1, ddof=1)   # row i holds r[i+1] .. r[i+bars], so t = i + bars
-    return out * np.sqrt(PERIODS_PER_YEAR)
-
-
-def trailing_volume(volume: np.ndarray, bars: int = BASELINE_VOLUME_BARS) -> np.ndarray:
-    """mean(v[t-bars+1] .. v[t]) at t."""
-    return _trailing_mean(volume, bars)
-
-
 # ---------- on a market ----------
 
 def outcome_values(market: MarketData, spec: OutcomeSpec) -> np.ndarray:
@@ -630,8 +596,11 @@ def outcome_values(market: MarketData, spec: OutcomeSpec) -> np.ndarray:
 def baseline_values(market: MarketData, spec: OutcomeSpec, close: np.ndarray | None = None) -> np.ndarray:
     """The baseline predictor for an outcome, one value per bar, known at that bar's close.
     `close` (five-minute bars, one fund) stands in for the fund's closes."""
-    if spec.definition != FIRST_DEFINITION and spec.kind not in RETURN_KINDS:
-        return _recent_past(market, spec, close)
+    if spec.definition != FIRST_DEFINITION:
+        return later.baseline(
+            market, len(market),
+            later.Outcome(spec.kind, spec.symbol, spec.horizon, spec.symbol_b, spec.window, spec.entry),
+            close=close, placement_bars=spec.placement_bars)
     if market.clock is not None:
         if spec.kind == "forward_downside_volatility":
             spec = replace(spec, kind="forward_volatility")
@@ -648,32 +617,6 @@ def baseline_values(market: MarketData, spec: OutcomeSpec, close: np.ndarray | N
     if spec.kind == "forward_volume":
         return trailing_volume(market.column(spec.symbol, "volume"))
     raise ValueError(f"unknown outcome kind {spec.kind!r}")
-
-
-def _recent_past(market: MarketData, spec: OutcomeSpec, close: np.ndarray | None = None) -> np.ndarray:
-    """The yardstick of volatility and volume (engine/yardstick.py). For downside volatility it is
-    made of moves both ways, which say more about the falls to come than past falls do, with the
-    weights that forecast the falls best. A normal market's falls are 1/sqrt(2) of its volatility."""
-    down = spec.kind == "forward_downside_volatility"
-    whole = replace(spec, kind="forward_volatility") if down else spec
-    if spec.kind == "forward_volume":
-        size = market.column(spec.symbol, "volume")
-    else:
-        size = _log_returns(market.column(spec.symbol, "close") if close is None else close)
-    if market.clock is None:
-        ends = np.arange(len(market)) + spec.horizon
-        target = outcome_values(market, spec)
-        if spec.kind == "forward_volume":
-            return yardstick.daily_volume(size, target, ends)
-        return (yardstick.daily_volatility(size, target * np.sqrt(2.0), ends) / np.sqrt(2.0) if down
-                else yardstick.daily_volatility(size, target, ends))
-    since_open = market.clock["since_open"]
-    level, ends = intraday_values(market, whole, close)
-    last_sessions = same_slot_baseline(level, ends, since_open)
-    if not down:
-        return yardstick.five_minute(np.abs(size), level, level, ends, since_open, last_sessions)
-    target = intraday_values(market, spec, close)[0] * np.sqrt(2.0)
-    return yardstick.five_minute(np.abs(size), target, level, ends, since_open, last_sessions) / np.sqrt(2.0)
 
 
 # ---------- five-minute bars ----------
@@ -792,28 +735,6 @@ def intraday_values(market: MarketData, spec: OutcomeSpec,
     if spec.kind == "forward_relative_return":
         values = values - _intraday_one(market, spec, spec.symbol_b)
     return values, outcome_ends(market, spec)
-
-
-def same_slot_baseline(values: np.ndarray, ends: np.ndarray, since_open: np.ndarray,
-                       sessions: int = SAME_SLOT_SESSIONS, minimum: int = SAME_SLOT_MINIMUM) -> np.ndarray:
-    """At bar t: the mean of the outcome at the same slot (bars since the open) of the previous
-    `sessions` sessions that have that slot, using only those whose window had ended by bar t
-    (a long window from yesterday may still be open), and only when at least `minimum` of them
-    have an outcome. Nothing of bar t's own window is in it."""
-    out = np.full(len(values), np.nan)
-    for slot in np.unique(since_open):
-        idx = np.flatnonzero(since_open == slot)
-        if len(idx) < 2:
-            continue
-        pad = np.full(sessions, np.nan)
-        y = _windows(np.concatenate((pad, values[idx])), sessions)[:len(idx)]       # row j: entries j-20 .. j-1
-        e = _windows(np.concatenate((np.full(sessions, np.iinfo(np.int64).max), ends[idx])), sessions)[:len(idx)]
-        ok = np.isfinite(y) & (e <= idx[:, None])
-        count = ok.sum(axis=1)
-        total = np.where(ok, y, 0.0).sum(axis=1)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            out[idx] = np.where(count >= minimum, total / count, np.nan)
-    return out
 
 
 def session_spans(market: MarketData, spec: OutcomeSpec) -> tuple[np.ndarray, np.ndarray]:
