@@ -347,6 +347,10 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
                     "register_signal). A call refused before any code runs counts 0 trials. " + FREE_REFUSAL
                     + " Every call is logged.",
     }
+    if ctx.record.get("stock_groups"):
+        from .stock_groups import interface
+        result["stock_group"] = interface(ctx)
+        result["counting"] += " stock_group counts one trial each time the code runs."
     return Reply(result=result)
 
 

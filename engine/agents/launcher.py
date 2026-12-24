@@ -117,11 +117,11 @@ def agent_command(executable: str, prompt: str, mcp_file: Path, role_file: Path,
     return cmd
 
 
-def check_init(event: dict, role: str, work_dir: Path) -> list[str]:
+def check_init(event: dict, role: str, work_dir: Path, record: dict | None = None) -> list[str]:
     """The gate. What is wrong with what the session says it was given; empty when it is
     exactly what this run should have."""
     problems = []
-    expected = set(agent_tool_names(role))
+    expected = set(agent_tool_names(role, record))
     tools = event.get("tools")
     if not isinstance(tools, list) or not all(isinstance(t, str) for t in tools):
         problems.append("the session did not list its tools")
@@ -489,7 +489,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
                 transcript.flush()
                 kind, subtype = event.get("type"), event.get("subtype")
                 if kind == "system" and subtype == "init":
-                    problems = check_init(event, role, work)
+                    problems = check_init(event, role, work, record)
                     if problems:
                         _kill_group(proc)
                         ended, detail, stopped = "gate_failure", "; ".join(problems), True

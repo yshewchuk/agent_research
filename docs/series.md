@@ -42,6 +42,27 @@ Write the name out in full. A job is given only the series its code names, so th
 
 **On five-minute bars** a daily value is there from the session after the one in which it became known, and holds for every bar of that session. A count of days to an event is therefore the one of the session before: `OPEX.TO` reads 1 on expiry day.
 
+## Stock groups
+
+Set `stock_groups: true` in `config/research.yaml` to offer `stock_group` to daily finders with a [stock table](stock-table.md) at their cap. Leave it out to keep the tool off. `stock_group_minimum` defaults to 20 and must be at least two. Both settings are fixed at run start. Update any separately installed sandbox with `research setup-runner` before use.
+
+Send `combine` and `code` together. The code contains two single-return functions. For example, with `combine` set to `mean`, the following illustrates the syntax.
+
+```python
+def select(s): return s.low + 17 > s.high / 3
+def value(s): return s.open * 7 - s.close / 11
+```
+
+Each expression acts on days by stocks. The engine admits only the operations listed by `list_universe`. History follows the same stock across years on the run's bar calendar. Only observations in their own year's sample and known at that close enter. A missing observation never counts, even when the code fills a gap. All three returns on a flagged row are missing before either function runs. The summary counts such rows once across the whole visible sample and masks small positive totals.
+
+Choose `mean`, `median`, `share_positive` (fraction strictly above zero), `std` (population standard deviation) or `weighted_mean`. For the last, return a pair of arrays from `value(s)`, values first and weights second. Only selected finite values with finite positive weights count. Both the contributor count and, for weights, the effective count (sum of weights)² / sum of squared weights must meet the minimum. The engine repeats both functions on shuffled and shortened histories before combining.
+
+Each call that runs counts one trial. The reply gives a summary and a reference ID for this run. Put the literal ID in `data.ref("ID")` in `test_signal` or use `{"series": [{"ref": "ID"}]}` in `chart`. The signal card keeps the functions, combination and minimum. Confirmation, developer backtests, evaluation and paper updates recompute those definitions from the table through their own last day, even if new definitions have since been switched off. A strategy declares the registered signal in `SIGNALS` and reads `state.signal("sig-0001").iloc[-1]` after the close.
+
+For today's value, refresh the EODHD sample with `research ingest eodhd-sample --refetch-before YYYY-MM-DD` using today's download date, complete the download, then run `research build-curated` and `research paper update` with the funds current too. The daily command does not fetch that sample. Paper tracking waits if stock observations end before the newest fund bar. A partial download can still have rows for that day. Verify completeness before recording.
+
+Run `uv run python -m tests.study_stock_groups` on Linux to time two complete calls on ten synthetic years.
+
 ## Histories of unequal length
 
 Each series enters with its own first day, and nothing is cut to the shortest. A signal's usable bars begin where the youngest series it reads begins, and its measurements say so (`usable_bars`, `coverage.first_usable_bar`).
