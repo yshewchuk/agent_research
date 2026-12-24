@@ -146,7 +146,8 @@ def summarize(card):
     if reviews:
         reviews = {"setups": {s: {k: v for k, v in result.items() if k != "strategies"}
                               for s, result in reviews["setups"].items()}}
-    return dict(bench={k: card["bench"][k] for k in ("suite", "reserved", "runs", "markets", "sessions", "finished")},
+    return dict(bench={k: card["bench"][k] for k in ("suite", "reserved", "runs", "markets", "sessions", "finished",
+                                              "efforts") if k in card["bench"]},
                 totals=totals, comparison=comparison, evaluator=reviews, missing=len(card["missing"]))
 
 
@@ -163,7 +164,7 @@ def format_hard(card):
     if not b["reserved"]:
         lines.append(f"First seed {b['seed']}. Engine {b['engine_commit']}.")
         for s in card["setups"]:
-            lines.append(f"  {s['name']} from {s['from']}, model {s['model']}, assignment {s['assignment']}")
+            lines.append(f"  {s['name']} from {s['from']}, model {s['model']}, effort {s.get('effort') or 'not recorded'}, assignment {s['assignment']}")
         if len(names) == 2:
             lines.append("They differ in " + (", ".join(card["differ_in"]) or "nothing the bench compares"))
     for group, cells in card["totals"].items():

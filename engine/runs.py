@@ -391,7 +391,8 @@ def _finder_settings(inst: Instance) -> dict:
     return {"costs": trading_costs(inst)}
 
 
-def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file, max_turns: int | None = None) -> dict:
+def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file, max_turns: int | None = None,
+                    model: str | None = None, effort: str | None = None) -> dict:
     """Physically cut both ends of the visible blocks before opening a run."""
     b = intraday.blocks(inst)
     frozen = measured_with(inst)
@@ -426,6 +427,10 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
         }
         if max_turns:
             record["max_turns"] = max_turns
+        if model:
+            record["model"] = model
+        if effort:
+            record["effort"] = effort
         Ledger(inst.ledger_dir).write_run(record, f"run {record['id']}: started ({role}, {intraday.TRACK})")
     except BaseException:
         Cache.remove(wc.path)
@@ -434,8 +439,10 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
 
 
 def start_run(inst: Instance, storage: Storage, role: str, store: str, assignment_file: str | Path | None = None,
-              *, strategy_id: str | None = None, max_turns: int | None = None) -> dict:
-    """`max_turns`: how many turns the launcher gives the agent, for list_universe to say."""
+              *, strategy_id: str | None = None, max_turns: int | None = None,
+              model: str | None = None, effort: str | None = None) -> dict:
+    """`max_turns`: how many turns the launcher gives the agent, for list_universe to say.
+    `model` and `effort`: what the launcher starts the agent with; a run started by hand has neither."""
     if role not in ROLES:
         raise RunError(f"role must be one of: {', '.join(ROLES)}")
     if store == intraday.TRACK:
@@ -443,7 +450,7 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
             raise RunError(intraday.EVALUATOR_REFUSAL)
         if strategy_id is not None:
             raise RunError("a strategy assignment is only for the evaluator")
-        return _start_intraday(inst, storage, role, assignment_file, max_turns)
+        return _start_intraday(inst, storage, role, assignment_file, max_turns, model, effort)
     cap, day_range = store_cap(inst, storage, store)
     frozen = measured_with(inst)             # checks config/research.yaml before anything is built
     held = frozen["settings"]["finder_unseen_bars"] if role == "finder" else 0
@@ -502,6 +509,10 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
         }
         if max_turns:
             record["max_turns"] = max_turns
+        if model:
+            record["model"] = model
+        if effort:
+            record["effort"] = effort
         if (role == "finder" and store == "curated" and frozen["settings"]["stock_groups"]
                 and stock_groups.available(load_index(storage), record["cap"])):
             record["stock_groups"] = True

@@ -121,6 +121,7 @@ class Trace(Page):
             if run.get("role") == "finder":
                 self.field("unseen_through", run.get("unseen_through"))
             self.field("Model", run.get("model"))
+            self.field("Effort", run.get("effort") or "not recorded")
 
     def code(self, path, sha):
         file = self.ledger.path / path

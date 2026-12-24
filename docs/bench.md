@@ -29,10 +29,10 @@ repository's templates:
 |---|---|
 | `roles/*.md` | role texts |
 | `assignments/*.md` | assignments and method paragraphs |
-| `config/budgets.yaml` | the run budget and the models |
+| `config/budgets.yaml` | the run budget, the models and the effort levels |
 | `config/agents.yaml` | how the agent is started |
 | `config/runner.yaml` | the sandbox |
-| `bench.yaml` | optional: `assignment`, `variants` (such as `[a, b, c]`), `model`, `max_turns`, and `research`, a mapping of settings in `config/research.yaml` to change |
+| `bench.yaml` | optional: `assignment`, `variants` (such as `[a, b, c]`), `model`, `effort`, `max_turns`, and `research`, a mapping of settings in `config/research.yaml` to change |
 
 - An instance's own folder is such a folder. Its texts and those three settings files are taken,
   and its Anthropic key if it uses one; its data, ledger, universe and other settings are not.
@@ -40,6 +40,10 @@ repository's templates:
   `--model`, and they carry the template's sandbox settings.
 - What `bench.yaml` says goes before the matching option of the command. `variants: []` means no method
   paragraphs, whatever the command says.
+- Effort is Claude Code's `--effort`: `low`, `medium`, `high`, `xhigh` or `max`. For each set-up,
+  `effort` in `bench.yaml` goes before `--effort`, which goes before `efforts.<role>` in the
+  set-up's `config/budgets.yaml`; with none of them it is `medium`. The scorecard names it for
+  each set-up, and `agent compare` for each side ("not recorded" for an older scorecard).
 - To test one change, copy the current set-up's files and change only that. The scorecard
   lists the files in which the two set-ups differ.
 - With no `--setup` the bench runs the templates alone.
