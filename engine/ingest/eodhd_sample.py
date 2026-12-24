@@ -3,7 +3,8 @@ history and split list of every stock that was ever in it.
 
 The members of a year are chosen from trading in the December before it and nothing later: the
 most traded by value, and a draw by a hash of the code from the other stocks trading over a set
-value a day. A year is chosen once.
+value a day. Both go by the median day of that December, counting a day without trading as 0, so a
+few wrong prices cannot buy a place. A year is chosen once.
 
     1  every December weekday of the years still to choose, whole market             100 calls each
     2  the two symbol lists                                                          1 call each
@@ -16,8 +17,14 @@ A history (steps 3 and 5) is stored only with a split list fetched on the same U
 whose list is of an earlier day costs 1 call more: none for step 5 when a run ends in one day.
 
 Prices come as traded, but volume is adjusted for every later split, so without step 4 a stock
-that later split many times would rank too high. A stock whose split list is missing is left
-out of the ranking and reported; when that is more than a few, no member is chosen.
+that later split many times would rank too high. Left out of the ranking, and listed with the
+reason in the manifest:
+    - a stock without a usable split list; when that is more than a few, the year is refused, and
+      the next run on a later day asks for them again
+    - a stock with EODHD's placeholder price on most days (on fewer days, only those are dropped)
+    - a stock whose price jumps by a large factor both up and down with no split to explain it. A
+      jump in one direction only is kept: it can be a company that failed.
+Raw files keep the prices as received.
 """
 from __future__ import annotations
 
@@ -25,6 +32,7 @@ import hashlib
 import json
 import math
 import re
+import statistics
 from datetime import date, timedelta
 from typing import Iterable
 
@@ -42,7 +50,17 @@ OLD_CODE = re.compile(r"_old\d*$", re.IGNORECASE)
 SHARE_CLASS = re.compile(r"\b(class|cl|series|adr|ads)\b.*")
 MIN_SAME_DAYS = 5            # identical days that show two codes to be one company
 
-Bars = list[tuple[str, float, float]]     # (day, close as traded, volume)
+PLACEHOLDER = 999999.9999    # the close EODHD sends when it has none
+JUMP = 10.0                  # between neighbouring days, a price this many times higher or lower
+NO_SPLITS = "no usable split list"
+PLACEHOLDERS = "placeholder prices on most days"
+FLIPS = "price jumps back and forth"
+
+Bars = list[tuple[str, float, float, str]]     # (day, close as traded, volume, day the bar was fetched)
+
+
+class YearRefused(EodhdError):
+    """One year cannot be chosen; the others can."""
 
 
 def sample_settings(given: dict | None) -> dict:
@@ -70,10 +88,26 @@ def split_ratios(text: str) -> list[tuple[str, float]] | None:
     return out
 
 
-def traded_value(bars: Bars, splits: list[tuple[str, float]], as_of: str) -> float:
-    """Value traded over the bars, with volume put back as traded. `as_of` is the day the bars
-    were fetched: they cannot be adjusted for a split after it."""
-    return sum(close * volume / math.prod(r for d, r in splits if day < d <= as_of) for day, close, volume in bars)
+def _both_ways(closes: list[float]) -> bool:
+    """Whether the price jumps by a large factor both up and down."""
+    steps = [b / a for a, b in zip(closes, closes[1:])]
+    return any(s >= JUMP for s in steps) and any(s <= 1 / JUMP for s in steps)
+
+
+def flips(bars: Bars, splits: list[tuple[str, float]]) -> bool:
+    """Whether the closes switch between price scales. They must do so as traded and also with splits
+    undone: a split beside a real fall is one jump each way as traded, and a split listed on the
+    wrong day is one jump each way once undone."""
+    undone = [close * math.prod(r for d, r in splits if d <= day) for day, close, _, _ in bars]
+    return _both_ways([bar[1] for bar in bars]) and _both_ways(undone)
+
+
+def daily_value(bars: Bars, splits: list[tuple[str, float]], sessions: int) -> float:
+    """The median day's traded value, with volume put back as traded: a bar's volume is adjusted
+    for the splits after its day, up to the day it was fetched."""
+    values = [close * volume / math.prod(r for d, r in splits if day < d <= fetched)
+              for day, close, volume, fetched in bars]
+    return statistics.median(values + [0.0] * (sessions - len(values)))
 
 
 def one_code_a_company(values: dict[str, float], bars: dict[str, Bars], listed: dict[str, dict]) -> dict[str, float]:
@@ -93,7 +127,7 @@ def one_code_a_company(values: dict[str, float], bars: dict[str, Bars], listed: 
         name = re.sub(r"[^a-z0-9]", "", SHARE_CLASS.sub("", (listed[code].get("Name") or "").lower()))
         marks = [("isin", isin[:8] if isin.startswith("US") else isin) if isin else None,
                  ("name", name) if name else None,
-                 ("bars", *bars[code]) if len(bars[code]) >= MIN_SAME_DAYS else None]
+                 ("bars", *(bar[:3] for bar in bars[code])) if len(bars[code]) >= MIN_SAME_DAYS else None]
         for mark in filter(None, marks):
             parent[root(code)] = root(first.setdefault(mark, code))
     kept: dict[str, str] = {}
@@ -102,16 +136,16 @@ def one_code_a_company(values: dict[str, float], bars: dict[str, Bars], listed: 
     return {code: values[code] for code in kept.values()}
 
 
-def choose(values: dict[str, float], sessions: int, settings: dict) -> dict[str, list[str]]:
-    """One year's members, from {code: value traded in the December}."""
-    ranked = sorted(values, key=lambda c: (-values[c], c))
+def choose(values: dict[str, float], settings: dict) -> dict[str, list[str]]:
+    """One year's members, from {code: median daily value traded in the December}."""
+    ranked = sorted((c for c in values if values[c] > 0), key=lambda c: (-values[c], c))
     most = ranked[: settings["most_traded"]]
-    others = [c for c in ranked[len(most):] if values[c] / sessions > settings["smaller_min_daily_value"]]
+    others = [c for c in ranked[len(most):] if values[c] > settings["smaller_min_daily_value"]]
     drawn = sorted(others, key=lambda c: hashlib.sha256(c.encode()).hexdigest())
     return {"most_traded": most, "smaller": drawn[: settings["smaller"]]}
 
 
-def _bars(text_rows, code: str | None = None) -> dict[str, Bars]:
+def _bars(text_rows, fetched: str, code: str | None = None) -> dict[str, Bars]:
     """{code: bars with a price and volume}, from rows of one code or of the whole market."""
     out: dict[str, Bars] = {}
     for row in text_rows:
@@ -120,7 +154,7 @@ def _bars(text_rows, code: str | None = None) -> dict[str, Bars]:
         except ValueError:
             continue
         if 0 < close < math.inf and 0 < volume < math.inf:
-            out.setdefault(code or row["code"], []).append((row["date"], close, volume))
+            out.setdefault(code or row["code"], []).append((row["date"], close, volume, fetched))
     return out
 
 
@@ -130,6 +164,7 @@ class _Sample:
         self.failed: dict[str, dict[str, str]] = {"eod": {}, "splits": {}}
         self.known: set[str] = set()       # every code in the symbol lists, whatever its type
         self.not_ready: list[int] = []
+        self.refused: dict[str, str] = {}
         self.new_years: list[str] = []
         saved = raw.keys("sample/members-")
         self.members: dict[str, dict] = json.loads(raw.read(saved[-1])) if saved else {}
@@ -141,6 +176,8 @@ class _Sample:
         def one(code: str) -> str | None:
             what = f"{kind} of {code}"
             body = self.client.get(f"{kind}/{code}.US", what, 1, fmt="csv")
+            if kind == "eod" and body is not None and body.split() == [b"Value"]:
+                return None          # EODHD's answer for a stock it has no prices of
             text = None if body is None else check_csv(body, "date", what)
             # A stock without splits has an empty list; a history without a day is no history.
             return None if text is None or (kind == "eod" and not next(rows(text), None)) else text
@@ -162,9 +199,11 @@ class _Sample:
         return same_day
 
     def fetch_splits(self, codes: Iterable[str], since: str) -> None:
-        """The split list of each code, unless one fetched on or after `since` is held."""
-        latest = self.raw.latest("splits")
-        pending = [c for c in sorted(codes) if c not in latest or fetched_on(latest[c]) < since]
+        """The split list of each code, unless one fetched on or after `since` is held. One that
+        EODHD did not have is asked for again on a later day."""
+        latest, today = self.raw.latest("splits"), self.client.today().isoformat()
+        pending = [c for c in sorted(codes) if c not in latest or fetched_on(latest[c]) < since
+                   or (c in self.raw.files[latest[c]]["missing"] and fetched_on(latest[c]) < today)]
         for i in range(0, len(pending), CODES_A_FILE):
             while not self.fetch_batch("splits", pending[i: i + CODES_A_FILE], self.client.today()):
                 pass
@@ -207,9 +246,10 @@ class _Sample:
             return True
 
         done, failed, stopped = run_all(one, days)
-        for error in [stopped, *failed.values()]:
-            if error:
-                raise error
+        if stopped:
+            raise stopped
+        if failed:
+            raise YearRefused(str(next(iter(failed.values()))))
         return all(done.values())
 
     def symbols(self, which: str) -> list[dict]:
@@ -236,7 +276,7 @@ class _Sample:
         unlisted = set()
         for key in keys:
             day = key.rsplit("/", 1)[-1][:10]
-            for code, found in _bars(r for r in rows(self.raw.read(key)) if r["date"] == day).items():
+            for code, found in _bars((r for r in rows(self.raw.read(key)) if r["date"] == day), fetched_on(key)).items():
                 if code in stocks:
                     bars.setdefault(code, []).extend(found[:1])
                 elif code not in self.known:
@@ -250,27 +290,46 @@ class _Sample:
     def choose_year(self, year: int, stocks: dict[str, dict], old: dict[str, Bars]) -> None:
         bars, sessions, as_of, unlisted = self.december(year, stocks, old)
         if not bars:
-            raise EodhdError(f"EODHD holds no trading for December {year - 1}: set eodhd.sample.first_year later")
+            raise YearRefused(f"EODHD holds no trading for December {year - 1}: set eodhd.sample.first_year later")
         self.fetch_splits(bars, as_of)
         latest = self.raw.latest("splits")       # a list older than the volume could lack a split
         current = [code for code in bars if code in latest and fetched_on(latest[code]) >= as_of]
         splits = {code: split_ratios(text) for code, text in self.raw.texts("splits", current) if text is not None}
-        unranked = sorted(code for code in bars if splits.get(code) is None)
-        if len(unranked) > max(10, len(bars) // 100):
-            raise EodhdError(f"{len(unranked)} of {len(bars)} stocks trading in December {year - 1} have no usable split "
-                             f"list, for example {', '.join(unranked[:5])}: no member was chosen for {year}")
-        values = {code: traded_value(b, splits[code], as_of) for code, b in bars.items() if code not in unranked}
+        left_out: dict[str, list[str]] = {}
+        placeholder_days, values = {}, {}
+        for code in sorted(bars):
+            real = [bar for bar in bars[code] if abs(bar[1] - PLACEHOLDER) > 0.001]
+            if dropped := len(bars[code]) - len(real):
+                placeholder_days[code] = dropped
+            if splits.get(code) is None:
+                left_out.setdefault(NO_SPLITS, []).append(code)
+            elif dropped * 2 > sessions or not real:
+                left_out.setdefault(PLACEHOLDERS, []).append(code)
+            elif flips(real, splits[code]):
+                left_out.setdefault(FLIPS, []).append(code)
+            else:
+                values[code] = daily_value(real, splits[code], sessions - dropped)
+        lacking = left_out.get(NO_SPLITS, [])
+        if len(lacking) > max(10, len(bars) // 100):
+            raise YearRefused(f"{len(lacking)} of {len(bars)} stocks trading in December {year - 1} have no usable split "
+                              f"list, for example {', '.join(lacking[:5])}")
         companies = one_code_a_company(values, bars, stocks)
-        self.members[str(year)] = choose(companies, sessions, self.settings)
+        self.members[str(year)] = choose(companies, self.settings)
         self.new_years.append(str(year))
         self.raw.manifest.data["sample"][str(year)] = {
-            **self.settings, "stocks": len(bars), "days": sessions, "unranked": unranked,
-            "second_codes": len(values) - len(companies), "unlisted_codes": unlisted}
+            **self.settings, "stocks": len(bars), "days": sessions, "left_out": left_out,
+            "placeholder_days": placeholder_days, "second_codes": len(values) - len(companies),
+            "unlisted_codes": unlisted}
 
     def choose_years(self) -> None:
         years = [y for y in range(self.settings["first_year"], self.client.today().year + 1) if str(y) not in self.members]
-        self.not_ready = [y for y in years if not self.fetch_december(y)]
-        years = [y for y in years if y not in self.not_ready]
+        for year in years:
+            try:
+                if not self.fetch_december(year):
+                    self.not_ready.append(year)
+            except YearRefused as e:
+                self.refused[str(year)] = str(e)
+        years = [y for y in years if y not in self.not_ready and str(y) not in self.refused]
         if not years:
             return
         lists = {which: self.symbols(which) for which in ("delisted", "active")}
@@ -280,12 +339,15 @@ class _Sample:
         reused = [code for code, s in stocks.items() if OLD_CODE.search(code) and not s["active"]]
         self.fetch_histories(reused)
         months = tuple(f"{y - 1}-12-" for y in years)
-        old = {}
+        old, latest = {}, self.raw.latest("eod")
         for code, text in self.raw.texts("eod", reused):
-            old |= _bars((r for r in rows(text or "") if r["date"].startswith(months)), code)
+            old |= _bars((r for r in rows(text or "") if r["date"].startswith(months)), fetched_on(latest[code]), code)
         try:
             for year in years:
-                self.choose_year(year, stocks, old)
+                try:
+                    self.choose_year(year, stocks, old)
+                except YearRefused as e:
+                    self.refused[str(year)] = str(e)
         finally:
             if self.new_years:
                 self.raw.write(f"sample/members-{self.client.today()}", ".json.gz", canonical_json(self.members))
@@ -313,9 +375,10 @@ def ingest_eodhd_sample(client: EodhdClient, storage: Storage, cache: Cache, set
     except DailyLimitReached as e:
         stopped = str(e)
     finally:
+        raw.manifest.data["refused_years"] = work.refused
         raw.save()
     sizes = {y: sum(map(len, groups.values())) for y, groups in work.members.items()}
     return {"downloaded_files": raw.downloaded, "calls": client.calls, "stopped": stopped, "years": sizes,
             "new_years": work.new_years, "not_ready": work.not_ready, "no_history": no_history, "failed": work.failed,
-            "unranked": {y: raw.manifest.data["sample"][y]["unranked"] for y in work.new_years
-                         if raw.manifest.data["sample"][y]["unranked"]}}
+            "refused": work.refused,
+            "left_out": {y: raw.manifest.data["sample"][y]["left_out"] for y in work.new_years}}

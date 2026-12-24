@@ -28,7 +28,7 @@ SETTINGS = {"first_year": 2021, "most_traded": 2, "smaller": 1, "smaller_min_dai
 def stock(value_m, price=10.0, first=date(2020, 1, 2), last=date(2022, 6, 30), **more):
     """A stock trading `value_m` million a day as traded."""
     return {"price": price, "shares": value_m * 1e6 / price, "first": first, "last": last, "splits": {},
-            "kind": "Common Stock", "name": None, "isin": None, "delisted": False, "in_bulk": True, **more}
+            "closes": {}, "kind": "Common Stock", "name": None, "isin": None, "delisted": False, "in_bulk": True, **more}
 
 
 class FakeEodhd:
@@ -88,6 +88,8 @@ class FakeEodhd:
             return HttpResponse(404, b"Ticker Not Found.")
         if kind == "splits":
             return self.answer("Date,Stock Splits\n" + "".join(f"{d},{r:.6f}/1.000000\n" for d, r in s["splits"].items() if d <= self.today))
+        if not s["in_bulk"] and s["first"] > s["last"]:
+            return self.answer("Value\n")
         return self.answer("Date,Open,High,Low,Close,Adjusted_close,Volume\n" + "".join(
             self.row(s, d) + "\n" for d in weekdays(s["first"], s["last"]) if d != HOLIDAY))
 
@@ -101,7 +103,8 @@ class FakeEodhd:
         for when, ratio in (s["splits"] or {}).items():
             if day < when <= self.today:
                 shares *= ratio
-        return f"{day},{s['price']},{s['price']},{s['price']},{s['price']},1,{shares}"
+        close = s["closes"].get(day, s["price"])
+        return f"{day},{close},{close},{close},{close},1,{shares}"
 
     def intraday(self, code, low, high):
         assert 0 < high - low < 120 * 86400
@@ -162,7 +165,7 @@ def test_members_are_chosen_from_volume_as_traded_and_failed_companies_stay(lake
     assert chosen["2021"]["most_traded"] == ["BIG", "FAILS"]           # WINNER would lead on volume as sent
     assert chosen["2021"]["smaller"][0] in ("WINNER", "MID")           # TINY trades too little, FUND is no stock
     assert chosen["2022"]["most_traded"] == ["BIG", "MID"] and chosen["2022"]["smaller"] == ["WINNER"]
-    assert s["years"] == {"2021": 3, "2022": 3} and not s["stopped"] and not s["unranked"]
+    assert s["years"] == {"2021": 3, "2022": 3} and not s["stopped"] and s["left_out"] == {"2021": {}, "2022": {}}
     codes = {c for k in lake[0].list("raw/eodhd/eod") for c, text in load(lake, k).items() if text.startswith("Date,Open")}
     assert {"BIG", "FAILS", "WINNER"} <= codes and "FUND" not in codes
 
@@ -204,14 +207,14 @@ def test_a_company_whose_ticker_was_reused_is_added_before_ranking(lake):
 
 
 def test_a_company_under_two_tickers_counts_once():
-    bars = {c: [(f"2020-12-{d:02d}", 10.0, v * d) for d in range(1, 9)] for c, v in
+    bars = {c: [(f"2020-12-{d:02d}", 10.0, v * d, "2022-03-01") for d in range(1, 9)] for c, v in
             {"NEW": 1, "OLDQ": 1, "GOOA": 3, "GOOB": 2, "XA": 5, "XB": 4, "S1": 7, "S2": 8}.items()}
     listed = {c: {"Name": n, "Isin": i, "active": a} for c, n, i, a in [
         ("NEW", "Renamed Inc", None, True), ("OLDQ", "Former Inc", None, False),               # the same bars
         ("GOOA", "Letters Inc Class A", "US02079K3059", True), ("GOOB", "Letters C", "US02079K1079", True),
         ("XA", "Twice Corp", None, False), ("XB", "TWICE Corp.", "CA0000000001", False),
         ("S1", "One", "KY0000000001", True), ("S2", "Two", "KY0000000002", True)]}
-    values = {c: sum(p * v for _, p, v in b) for c, b in bars.items()}
+    values = {c: sum(bar[1] * bar[2] for bar in b) for c, b in bars.items()}
     assert set(one_code_a_company(values, bars, listed)) == {"NEW", "GOOA", "XA", "S1", "S2"}
 
 
@@ -220,17 +223,96 @@ def test_a_stock_without_a_split_list_is_not_ranked_and_is_reported(lake):
     fake = FakeEodhd(stocks)
     fake.fail["splits/ERRORS"] = [HttpResponse(500, b"")] * 99
     s = sample(fake, lake)
-    assert s["unranked"] == {"2021": ["ERRORS", "NOLIST"], "2022": ["ERRORS", "NOLIST"]}
+    assert s["left_out"] == {y: {"no usable split list": ["ERRORS", "NOLIST"]} for y in ("2021", "2022")}
     assert "HTTP 500" in s["failed"]["splits"]["ERRORS"] and fake.count("splits/ERRORS") == 6
     assert members(lake)["2021"]["most_traded"] == ["BIG", "FAILS"]
-    assert manifest(lake)["sample"]["2021"]["unranked"] == ["ERRORS", "NOLIST"]
+    assert manifest(lake)["sample"]["2021"]["left_out"] == s["left_out"]["2021"]
 
 
-def test_no_member_is_chosen_when_many_split_lists_are_missing(lake):
-    fake = FakeEodhd({**market(), **{f"N{i}": stock(1, splits=None) for i in range(11)}})
-    with pytest.raises(EodhdError, match="11 of 16 stocks .* no member was chosen"):
-        sample(fake, lake)
-    assert not lake[0].list("raw/eodhd/sample")
+def test_a_year_lacking_many_split_lists_is_refused_alone_and_tried_again_the_next_day(lake):
+    lacking = {f"N{i}": stock(1, first=date(2021, 6, 1), splits=None) for i in range(11)}
+    fake = FakeEodhd({**market(), **lacking})
+    s = sample(fake, lake)
+    assert "11 of 15 stocks trading in December 2021" in s["refused"]["2022"]
+    assert manifest(lake)["refused_years"] == s["refused"]
+    assert list(members(lake)) == ["2021"] and fake.count("eod/BIG.US") == 1     # the histories are still fetched
+    for name in lacking:
+        fake.stocks[name]["splits"] = {}
+    assert sample(fake, lake)["calls"] == 0                                      # not twice in a day
+    fake.today += timedelta(days=1)
+    asked = fake.count("splits/BIG")
+    again = sample(fake, lake)
+    assert not again["refused"] and set(members(lake)) == {"2021", "2022"} and fake.count("splits/BIG") == asked
+
+
+def test_a_refused_year_does_not_stop_the_years_after_it(lake):
+    fake = FakeEodhd({**market(), **{f"N{i}": stock(1, last=date(2021, 6, 1), splits=None) for i in range(11)}})
+    assert list(sample(fake, lake)["refused"]) == ["2021"] and list(members(lake)) == ["2022"]
+
+
+def test_a_market_day_that_fails_refuses_its_year_only(lake):
+    fake = FakeEodhd(market())
+    fake.fail["date=2020-12-01"] = [HttpResponse(422, b"")]
+    s = sample(fake, lake)
+    assert "422" in s["refused"]["2021"] and list(members(lake)) == ["2022"]
+    assert not sample(fake, lake)["refused"] and set(members(lake)) == {"2021", "2022"}
+
+
+def test_the_answer_for_a_stock_without_prices_is_no_history_and_other_headers_are_errors(lake):
+    empty = stock(1, first=date(2021, 1, 2), last=date(2021, 1, 1), delisted=True, in_bulk=False)
+    fake = FakeEodhd({**market(), "EMPTY_old": empty})
+    s = sample(fake, lake)
+    assert not s["failed"]["eod"] and fake.count("eod/EMPTY_old") == 1
+    assert "EMPTY_old" in [c for k, f in manifest(lake)["files"].items() if "/eod/" in k for c in f["missing"]]
+    assert sample(fake, lake)["calls"] == 0
+    for body in (b"Value\n12.5\n", b"Message\n", b"value\n"):
+        fake.fail["eod/BIG"] = [HttpResponse(200, body)]
+        work = eodhd_sample._Sample(client_of(fake), eodhd.RawZone(*lake, lambda: fake.today), SETTINGS)
+        work.fetch_batch("eod", ["BIG"], fake.today)
+        assert "not the CSV file expected" in work.failed["eod"]["BIG"]
+
+
+def december(price_of):
+    """{day: close} over December 2020; None keeps the usual price."""
+    days = [d for d in weekdays(date(2020, 12, 1), date(2020, 12, 31)) if d != HOLIDAY]
+    return {d: price_of(i) for i, d in enumerate(days) if price_of(i) is not None}
+
+
+def test_wrong_prices_buy_no_place_and_what_was_left_out_is_in_the_manifest(lake):
+    fake = FakeEodhd({
+        **market(),
+        "HOLE": stock(1.5, closes=december(lambda i: 999999.9999 if i == 3 else None)),
+        "HOLES": stock(1.5, closes=december(lambda i: 999999.9999 if i > 5 else None)),
+        "FLIP": stock(1.5, closes=december(lambda i: 4000.0 if i in (4, 5, 11) else None)),
+        "CRASH": stock(95, closes=december(lambda i: 0.5 if i >= 14 else None)),              # a 95% fall that stays
+        "JUMP": stock(2, closes=december(lambda i: 5000.0 if i >= 18 else None)),
+    })
+    s = sample(fake, lake, {**SETTINGS, "smaller": 9})
+    assert members(lake)["2021"]["most_traded"] == ["CRASH", "BIG"]
+    assert set(members(lake)["2021"]["smaller"]) == {"FAILS", "WINNER", "MID", "HOLE", "JUMP"}
+    assert s["left_out"]["2021"] == {"placeholder prices on most days": ["HOLES"], "price jumps back and forth": ["FLIP"]}
+    noted = manifest(lake)["sample"]["2021"]
+    assert noted["left_out"] == s["left_out"]["2021"] and noted["placeholder_days"] == {"HOLE": 1, "HOLES": 16}
+    raw = gzip.decompress(lake[0].get("raw/eodhd/bulk/2020-12-04_2022-03-01.csv.gz"))
+    assert b"HOLE,US,2020-12-04,999999.9999" in raw
+
+
+def test_a_split_explains_a_jump():
+    def bars(*closes):
+        return [(f"2020-12-{i + 1:02d}", c, 100.0, "2022-03-01") for i, c in enumerate(closes)]
+
+    joined = [("2020-12-03", 1 / 50)]                                     # fifty old shares into one, on the third
+    assert not eodhd_sample.flips(bars(1, 1, 50, 50, 2, 2), joined)       # and a real fall after it
+    assert not eodhd_sample.flips(bars(1, 50, 50, 50), joined)            # listed a day late
+    assert eodhd_sample.flips(bars(1, 50, 1, 1), [])
+    assert not eodhd_sample.flips(bars(20, 20, 1, 1), []) and not eodhd_sample.flips(bars(10, 40, 10, 40), [])
+
+
+def test_volume_is_put_back_by_the_day_each_bar_was_fetched():
+    split = [("2022-03-02", 2.0)]
+    bars = [("2020-12-01", 1.0, 100.0, "2022-03-01"), ("2020-12-02", 1.0, 200.0, "2022-03-03")]
+    assert eodhd_sample.daily_value(bars, split, 2) == 100.0
+    assert eodhd_sample.daily_value(bars, split, 5) == 0.0                # traded on fewer than half of the days
 
 
 def test_a_new_year_keeps_old_members_and_asks_for_split_lists_as_new_as_its_volume(lake):
@@ -273,11 +355,11 @@ def test_refetching_replaces_what_is_older_and_never_hides_a_history_that_is_gon
 
 def test_the_draw_is_by_a_hash_of_the_code_and_takes_no_stock_under_the_minimum():
     values = {f"S{i}": 1e6 * i for i in range(1, 40)}
-    chosen = choose(values, 2, {**SETTINGS, "most_traded": 5, "smaller": 10})
+    chosen = choose(values, {**SETTINGS, "most_traded": 5, "smaller": 10})
     assert chosen["most_traded"] == ["S39", "S38", "S37", "S36", "S35"]
-    assert len(chosen["smaller"]) == 10 and all(int(c[1:]) > 2 for c in chosen["smaller"])
+    assert len(chosen["smaller"]) == 10 and all(int(c[1:]) > 1 for c in chosen["smaller"])
     del values[chosen["smaller"][0]]
-    fewer = choose(values, 2, {**SETTINGS, "most_traded": 5, "smaller": 9})
+    fewer = choose(values, {**SETTINGS, "most_traded": 5, "smaller": 9})
     assert fewer["smaller"] == chosen["smaller"][1:]     # one stock leaving moves no other
 
 
@@ -411,13 +493,21 @@ def test_minute_bars_resume_after_the_limit_and_keep_what_other_requests_got(lak
     assert intraday(fake, lake, *args)["stopped"]
     fake.today += timedelta(days=1)
     fake.fail["intraday/OLD"] = [HttpResponse(422, b"")]        # one of the two pieces left
-    with pytest.raises(EodhdError, match="422"):
-        intraday(fake, lake, *args)
+    assert "422" in intraday(fake, lake, *args)["failed_ranges"][0]
     fake.limit = 1000
     s = intraday(fake, lake, *args)
     assert s["calls"] == 5 and len(lake[0].list("raw/eodhd/intraday_1m")) == 4
     with pytest.raises(ValueError, match="3 days ago"):
         intraday(fake, lake, ["OLD"], date(2020, 1, 1), fake.today)
+
+
+def test_a_failed_piece_does_not_hide_the_limit_and_an_unanswered_one_is_not_called_empty(lake):
+    fake = FakeEodhd(limit=12)
+    fake.fail["intraday/"] = [HttpResponse(422, b"")]
+    s = intraday(fake, lake, ["NONE"], date(2020, 1, 1), date(2021, 2, 28))
+    assert s["stopped"] and "422" in s["failed_ranges"][0] and s["no_bars"] == []
+    fake.limit = 1000
+    assert intraday(fake, lake, ["NONE"], date(2020, 1, 1), date(2021, 2, 28))["no_bars"] == ["NONE"]
 
 
 # ---------- the key ----------
@@ -469,7 +559,7 @@ def test_the_commands_report_and_a_stopped_run_exits_1(research_instance, monkey
     where = ["--instance", str(research_instance.path)]
     assert cli.main(["ingest", "eodhd-sample", *where]) == 0
     out = capsys.readouterr().out
-    assert "chosen for 2 years, 2 of them now" in out and "2021: left out of the ranking" in out and "NOLIST" in out
+    assert "chosen for 2 years, 2 of them now" in out and "2021: left out of the ranking, no usable split list: 1 (NOLIST)" in out and "NOLIST" in out
     assert re.search(r"46\d\d EODHD calls used", out)
     assert cli.main(["ingest", "eodhd-intraday", "--ticker", "SPY", "--to", "2022-02-20", *where]) == 1
     assert "Run the same command again after midnight UTC" in capsys.readouterr().out

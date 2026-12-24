@@ -509,7 +509,7 @@ def _eodhd_result(s: dict) -> int:
     print(f"{s['calls']} EODHD calls used, {s['downloaded_files']} raw files downloaded.")
     if s["stopped"]:
         print(f"Not finished: {s['stopped']}. Run the same command again after midnight UTC to go on.")
-    return 1 if s["stopped"] else 0
+    return 1 if s["stopped"] or s.get("refused") or s.get("failed_ranges") else 0
 
 
 def _codes(codes: list[str]) -> str:
@@ -522,8 +522,11 @@ def cmd_ingest_eodhd_sample(args) -> int:
     s = ingest_eodhd_sample(client, open_storage(inst), Cache(inst), sample_settings(settings.get("sample")),
                             parse_date(args.refetch_before) if args.refetch_before else None)
     print(f"EODHD sample: members chosen for {len(s['years'])} years, {len(s['new_years'])} of them now.")
-    for year, codes in s["unranked"].items():
-        print(f"{year}: left out of the ranking for want of a usable split list: {_codes(codes)}")
+    for year, reasons in s["left_out"].items():
+        for reason, codes in reasons.items():
+            print(f"{year}: left out of the ranking, {reason}: {_codes(codes)}")
+    for year, reason in s["refused"].items():
+        print(f"{year}: no member chosen, {reason}. The next run tries again.")
     for year in s["not_ready"]:
         print(f"{year}: not chosen yet, the last days of December {year - 1} may not be published")
     for kind, codes in s["failed"].items():
@@ -546,6 +549,8 @@ def cmd_ingest_eodhd_intraday(args) -> int:
     print(f"EODHD one-minute bars: {len(set(tickers))} tickers from {start} to {end}.")
     if s["no_bars"]:
         print(f"No bars for: {_codes(s['no_bars'])}")
+    for error in s["failed_ranges"]:
+        print(f"Failed, and asked for again by the next run: {error}")
     return _eodhd_result(s)
 
 

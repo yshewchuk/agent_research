@@ -46,7 +46,7 @@ def _fetch(client: EodhdClient, ticker: str, first: date, last: date) -> bytes |
 
 def ingest_eodhd_intraday(client: EodhdClient, storage: Storage, cache: Cache, tickers: list[str], start: date,
                           end: date) -> dict:
-    """Each range is asked for once, also when it turns out empty."""
+    """Each range is asked for once, also when it turns out empty; one that failed is asked for by the next run."""
     tickers = sorted({check_ticker(t) for t in tickers})
     if end > client.today() - RECENT_DAYS * DAY:
         raise ValueError(f"choose a last day at least {RECENT_DAYS} days ago: later bars may not be published yet")
@@ -64,15 +64,15 @@ def ingest_eodhd_intraday(client: EodhdClient, storage: Storage, cache: Cache, t
     pieces = []
     for ticker in tickers:
         names = [k.rsplit("/", 1)[-1].split(".")[0].split("_")[:2] for k in raw.keys(f"intraday_1m/{ticker}/")]
-        done = [(date.fromisoformat(a), date.fromisoformat(b)) for a, b in names + empty.get(ticker, [])]
-        pieces += [(ticker, first, last) for first, last in _missing(start, end, done)]
+        held = [(date.fromisoformat(a), date.fromisoformat(b)) for a, b in names + empty.get(ticker, [])]
+        pieces += [(ticker, first, last) for first, last in _missing(start, end, held)]
     try:
-        _, failed, stopped = run_all(one, pieces)
+        done, failed, stopped = run_all(one, pieces)
     finally:
         raw.save()
-    error = stopped if stopped and not isinstance(stopped, DailyLimitReached) else next(iter(failed.values()), None)
-    if error:
-        raise error
-    asked = {t for t, _, _ in pieces}
+    if stopped and not isinstance(stopped, DailyLimitReached):
+        raise stopped
+    asked, unanswered = {p[0] for p in pieces}, {p[0] for p in pieces if p not in done}
     return {"downloaded_files": raw.downloaded, "calls": client.calls, "stopped": str(stopped) if stopped else None,
-            "no_bars": [t for t in tickers if t in asked and not raw.keys(f"intraday_1m/{t}/")]}
+            "failed_ranges": [str(e) for e in failed.values()],
+            "no_bars": [t for t in tickers if t in asked - unanswered and not raw.keys(f"intraday_1m/{t}/")]}
