@@ -4,10 +4,11 @@ A series is one number per day that is not a fund's bar: a volatility index, a f
 
 ## Turning series on
 
-1. In `config/data.yaml`, the section `series` says what is downloaded and built. `events: true` builds the scheduled events with the curated zone. Cboe's files need no credentials. The ORATS download is off until you turn it on (see [ORATS](#orats)).
+1. In `config/data.yaml`, the section `series` says what is downloaded and built. `events: true` builds the scheduled events with the curated zone. The files of Cboe and the US Treasury need no credentials. The ORATS download is off until you turn it on (see [ORATS](#orats)).
 2. Download, build and check:
    ```sh
    uv run research ingest cboe
+   uv run research ingest treasury
    uv run research build-curated
    uv run research check-data
    ```
@@ -89,6 +90,33 @@ They hold no series. `research build-calibration` copies bars, splits and divide
 The dates of publication come from the "Launch Date" column of Cboe's [methodology documents](https://www.cboe.com/indices/governance/). Where Cboe gives a month or a year, its last day is used. Values before that day were calculated afterwards, by the method in force at the launch, and nobody saw them at the time. They keep the same known date and can be used: `list_universe` and a signal's card say which they are, under `calculated_afterwards`. An effect found only there may owe something to that.
 
 Two things to know. The first months of `VVIX` have gaps of weeks, which the data check lists. And Cboe consulted in 2026 on a new method for `SKEW`, under which values before 2013-01-22 would no longer be published; a later download may differ from an earlier one.
+
+### US Treasury rates
+
+`research ingest treasury` downloads the Treasury's public files of [daily rates](https://home.treasury.gov/policy-issues/financing-the-government/interest-rate-statistics), one a year for each of two curves, in percent. Only the published rates are series. A spread, a slope or a change is for the code that reads them to work out.
+
+| Series | First day | Gaps and notes |
+|---|---|---|
+| `UST.3M`, `UST.6M`, `UST.1Y`, `UST.2Y`, `UST.3Y`, `UST.5Y`, `UST.7Y`, `UST.10Y` | 1990-01-02 | |
+| `UST.30Y` | 1990-01-02 | not published from 2002-02-18 to 2006-02-08 |
+| `UST.20Y` | 1993-10-01 | |
+| `UST.1M` | 2001-07-31 | |
+| `UST.2M` | 2018-10-16 | |
+| `UST.4M` | 2022-10-19 | |
+| `UST.1.5M` | 2025-02-18 | |
+| `TIPS.5Y`, `TIPS.7Y`, `TIPS.10Y` | 2003-01-02 | real yields; publication began on 2004-01-02, with one year of history |
+| `TIPS.20Y` | 2004-07-27 | real yields |
+| `TIPS.30Y` | 2010-02-22 | real yields |
+
+**Known the next session.** The Treasury says: "[Yield curve rates](https://home.treasury.gov/policy-issues/financing-the-government/interest-rate-statistics/treasury-yield-curve-methodology) are usually available at Treasury's interest rate website by 6:00 PM Eastern Time each trading day, but may be delayed due to system problems or other issues." That is after the funds close, so a day's rates sit on the stock exchange's next session. On five-minute bars they are there one session later still, as for every daily value. A longer delay on some past day cannot be seen in the files.
+
+**Holidays.** The bond market is closed on some days the exchange is open, such as Columbus Day: there is no rate for that day, and nothing new on the bar after it. Rates of a day the exchange is closed are read on its next session; if that session also brings the rates of the day before, the later day's stay.
+
+**Gaps stay gaps.** Columns are read by their header, and a blank cell is a missing row. A header the engine does not know, a page that is not a table of rates and a year without rates are errors. In the first week of January the new year may have no file yet, which is not one.
+
+**Corrections and method.** On 2021-12-06 the Treasury replaced its quasi-cubic Hermite spline by a monotone convex method. It calls that a series break, says earlier rates "remain official", and gives [average differences](https://home.treasury.gov/policy-issues/financing-the-government/yield-curve-methodology-change-information-sheet) of -0.1 to 0.5 basis points for the nominal curve and -2.7 to -0.6 for the real one. Its pages say nothing about corrected values. A day keeps the rates of the first downloaded file that holds it, as first released; a changed file is stored beside the older one. History downloaded for the first time is as the Treasury shows it on that day.
+
+A year is asked for again until it has been checked once after the January that follows it. `--refresh` asks for every year.
 
 ### Scheduled events
 
