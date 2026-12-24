@@ -101,12 +101,12 @@ submit strategies. The evaluator stays closed on this track pending calibration.
 
 ### Optional series: data beyond bars
 
-Runs can also read daily series that are never held: Cboe's volatility indices, trading days to
-and from scheduled events, and per-fund implied volatility from ORATS. Each value is visible only
-from the day it became known. Run `uv run research ingest cboe`, repeat `build-curated` and
-`check-data`, and list what runs may read under `series` in `config/universe.yaml`, for example
-`[cboe, events]`. The ORATS download stays off until you have read its terms and turned it on. See
-[docs/series.md](docs/series.md).
+Runs can also read daily series that are never held: Cboe's volatility indices, US Treasury
+rates, trading days to and from scheduled events, and per-fund implied volatility from ORATS.
+Each value is visible only from the day it became known. Run `uv run research ingest cboe`,
+repeat `build-curated` and `check-data`, and list what runs may read under `series` in
+`config/universe.yaml`, for example `[cboe, events]`. The ORATS download stays off until you have
+read its terms and turned it on. See [docs/series.md](docs/series.md).
 
 ## Commands
 
@@ -118,6 +118,7 @@ from the day it became known. Run `uv run research ingest cboe`, repeat `build-c
 | `research ingest intraday [--to DATE]` | Unadjusted five-minute bars for each fund, in resumable monthly ranges. |
 | `research ingest market-days [--from DATE] [--to DATE] [--retry-empty]` | Whole-market daily bars for every weekday; holidays are recorded. |
 | `research ingest cboe [--index NAME] [--refresh]` | Cboe's volatility indices, the whole public history file of each. No credentials. |
+| `research ingest treasury [--refresh]` | Daily US Treasury rates, nominal and real, one public file a year; later only the years that can have changed. No credentials. |
 | `research ingest orats [--ticker T] [--to DATE] [--refresh]` | Per-fund implied volatility from ORATS, one request for each fund. Refuses until `series.orats.download` is true in `config/data.yaml`. |
 | `research ingest eodhd-sample [--refetch-before DATE]` | A yearly sample of US stocks from EODHD, failed companies included, with each member's daily history and split list. Raw zone only. Stops before the day's call limit; run it again the next day to go on. |
 | `research ingest eodhd-intraday [--ticker T] [--to DATE]` | One-minute bars from EODHD for each fund, in ranges of up to 120 days. Raw zone only. Run one EODHD command at a time. |

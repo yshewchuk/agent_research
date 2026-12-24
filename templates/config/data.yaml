@@ -45,6 +45,8 @@ series:
   orats:                      # `research ingest orats`: one request for each fund's history (ORATS_API_KEY in .env)
     download: false           # read ORATS's terms first (docs/series.md), then set this to true
     base_url: "https://api.orats.io/datav2"
+  treasury:                   # `research ingest treasury`: the US Treasury's public daily rates, no credentials
+    base_url: "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv"
 quality:
   intraday_price_tolerance: 0.01    # absolute difference from each daily price
   intraday_volume_tolerance: 0.01   # as a fraction of daily volume
