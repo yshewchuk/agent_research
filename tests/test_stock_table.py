@@ -3,6 +3,7 @@ from datetime import date
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pytest
 
 from engine.curated import build_curated, load_index, read_dataset
@@ -49,6 +50,99 @@ def test_old_instance_without_eodhd(lake):
     before = lake.get("curated/index.json")
     assert DATASET not in build_curated(lake, full=True)
     assert lake.get("curated/index.json") == before and table(lake).empty
+
+
+def test_empty_value_answer_does_not_hide_other_histories(lake):
+    put(lake, "eod/2022-01-05", {"EMPTY": "Value\n", "A": prices(("2022-01-04", 10, 11, 11, 70))})
+    put(lake, "eod/2022-01-05_0002", {"A": "Value\n"})
+    build_curated(lake)
+    assert table(lake).stock_id.tolist() == [stock_id("A")]
+
+
+@pytest.mark.parametrize("text", ["Unknown\n", "Value\n123\n"])
+def test_unknown_price_format_still_fails(lake, text):
+    put(lake, "eod/one", {"A": text})
+    with pytest.raises(pa.ArrowKeyError, match="Date"):
+        build_curated(lake)
+
+
+@pytest.mark.parametrize("volume", [500, 0, ""])
+def test_placeholder_close_makes_all_prices_missing_even_with_volume(lake, volume):
+    put(lake, "eod/a", {"A": prices(("2021-01-04", 100, 100, 100, 100),
+                                    ("2021-01-05", 101, 999999.9999, 101, volume),
+                                    ("2021-01-06", 100, 102, 102, 100))})
+    build_curated(lake)
+    t = table(lake)
+    assert len(t) == 3 and t.flag_reason[1] == "bad_price"
+    assert t.loc[1, ["open", "high", "low", "close", "traded_value", "intraday_return"]].isna().all()
+    assert t.loc[1:, ["close_return", "overnight_return"]].isna().all().all()
+    assert t.intraday_return[2] == pytest.approx(.02)
+    if volume != "":
+        assert t.volume[1] == volume
+
+
+@pytest.mark.parametrize("levels", [[10000], [.01, .011, .012], [10000, 10200, 9900]])
+def test_wrong_scale_through_return_to_original_level_without_lookahead(lake, levels):
+    days = ["2020-12-31", "2021-01-04", "2021-01-05", "2021-01-06", "2021-01-07", "2021-01-08"]
+    bars = [(d, x, x, x, 100) for d, x in zip(days, [100, *levels, 101, 102])]
+    put(lake, "eod/one", {"A": prices(*bars[:-2])})
+    build_curated(lake)
+    before = table(lake)
+    put(lake, "eod/one", {"A": prices(*bars)})
+    build_curated(lake)
+    t = table(lake)
+    pd.testing.assert_frame_equal(before, t.iloc[:-2], check_exact=True)
+    affected = t.iloc[1:-1]
+    assert (affected.flag_reason == "price_scale").all()
+    assert affected[["close_return", "overnight_return", "intraday_return", "traded_value"]].isna().all().all()
+    assert not t.return_flagged.iloc[-1] and t.close_return.iloc[-1] == pytest.approx(102 / 101 - 1)
+    assert t.traded_value.iloc[-1] == 10200
+    assert_full_matches(lake)
+
+
+@pytest.mark.parametrize("level", [5, 2000])
+def test_genuine_large_move_that_stays_is_counted(lake, level):
+    put(lake, "eod/a", {"A": prices(("2021-01-04", 100, 100, 100, 100),
+                                    ("2021-01-05", level, level, level, 200),
+                                    ("2021-01-06", level, level, level, 100))})
+    build_curated(lake)
+    t = table(lake)
+    assert not t.return_flagged[1:].any()
+    np.testing.assert_allclose(t.close_return[1:], [level / 100 - 1, 0])
+    assert t.traded_value[1] == level * 200
+
+
+def test_large_listed_split_is_checked_on_the_new_share_basis(lake):
+    put(lake, "eod/a", {"A": prices(("2021-01-04", 100, 100, 1, 10000),
+                                    ("2021-01-05", 1, 1, 1, 10000))})
+    put(lake, "splits/a", {"A": splits(("2021-01-05", "100/1"))})
+    build_curated(lake)
+    t = table(lake)
+    assert t.close_return[1] == 0 and not t.return_flagged[1]
+    assert t.traded_value[1] == 10000
+
+
+def test_persistent_extreme_move_is_accepted_after_five_observations(lake):
+    days = ["2021-01-04", "2021-01-05", "2021-01-06", "2021-01-07", "2021-01-08", "2021-01-11", "2021-01-12"]
+    levels = [100, 10000, 10000, 10000, 10000, 10000, 10100]
+    put(lake, "eod/a", {"A": prices(*[(d, x, x, x, 100) for d, x in zip(days, levels)])})
+    build_curated(lake)
+    t = table(lake)
+    assert (t.flag_reason[1:6] == "price_scale").all()
+    assert not t.return_flagged[6] and t.close_return[6] == pytest.approx(.01)
+    assert t.traded_value[6] == 1010000
+
+
+def test_zero_volume_does_not_supply_a_traded_close(lake):
+    put(lake, "eod/a", {"A": prices(("2021-01-04", 100, 100, 100, 100),
+                                    ("2021-01-05", 101, 102, 102, 0),
+                                    ("2021-01-06", 103, 104, 104, 100))})
+    build_curated(lake)
+    t = table(lake)
+    assert t.flag_reason[1:].tolist() == ["zero_volume", "previous_zero_volume"]
+    assert t.traded_value[1] == 0 and pd.isna(t.intraday_return[1])
+    assert t.loc[1:, ["close_return", "overnight_return"]].isna().all().all()
+    assert t.intraday_return[2] == pytest.approx(104 / 103 - 1)
 
 
 def test_second_source_with_as_traded_shares_writes_identical_parquet(lake, tmp_path):
@@ -141,7 +235,7 @@ def test_own_year_membership_last_bar_and_ticker_reuse(lake):
     last = frame[frame.stock_id == stock_id("Z_old")].iloc[-1]
     assert last.close_return == -0.5 and not last.return_flagged and last.sample_part == "most_traded"
     first = frame[frame.stock_id == stock_id("Z")].iloc[0]
-    assert np.isnan(first.close_return) and first.flag_reason == "no_previous" and first.volume == 0
+    assert np.isnan(first.close_return) and first.flag_reason == "zero_volume" and first.volume == 0
     x = frame[frame.stock_id == stock_id("X")]
     assert x.is_member.tolist() == [False, True]
     assert pd.isna(x.sample_part.iloc[0]) and x.sample_part.iloc[1] == "smaller"

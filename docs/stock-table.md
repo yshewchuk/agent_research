@@ -13,7 +13,7 @@ There is one row for each observed stock and day, including dates outside its sa
 | `stock_id` | Stable unsigned 64-bit ID from the first eight bytes of SHA-256 of the full UTF-8 provider code. The build checks for collisions. A reused code and its predecessor ending in `_old` are distinct. |
 | `date`, `known_date` | Trading date, usable after that day's close. |
 | `open`, `high`, `low`, `close` | Prices as traded. |
-| `volume`, `traded_value` | Shares on that day's basis, and close times those shares. |
+| `volume`, `traded_value` | Shares on that day's basis, and close times those shares. Traded value is missing when the price scale is suspect or the close or volume is unusable. |
 | `close_return` | Close divided by the previous observed close on the current share basis, minus one. |
 | `overnight_return` | Open divided by that same previous close, minus one. |
 | `intraday_return` | Close divided by open, minus one. |
@@ -30,15 +30,26 @@ For a split written as `4/1`, four new shares replace one old share. For each pa
 The provider reports volume on a later share basis. Divide it by the product of the factors **strictly after** each row in that price snapshot. This reverses the vendor's rescaling, including reverse splits. Rounding of reported shares cannot be undone. A missing or incorrect event can leave share counts and traded value wrong before it. The builder does not infer a replacement factor from prices.
 
 - `no_previous` leaves the two returns needing a previous price empty. `bad_price` leaves the calculations missing that need an invalid price.
+- `zero_volume` keeps the reported prices but leaves all returns empty. With a valid close, traded value is zero. The next row gets `previous_zero_volume` and can have an intraday return, but no return based on the untraded close.
 - `gap` keeps the measured change over multiple sessions. `off_calendar` means the interval cannot be counted. A more specific error takes precedence.
 - `bad_split` marks an unusable ratio. `split_mismatch` marks a listed factor that disagrees by more than 15% with the change in adjusted close divided by close between the two observations. That comparison is made only within one price file, so a common later rescaling cancels.
 - `suspected_split` marks an unlisted overnight step near a common split ratio or its reciprocal. The open must be within 5% of the implied price, with reported share volume moving the other way by a factor over 1.2 and within 0.65 to 1.55 times the expected share ratio. If the adjusted price scale also shows the split within 5%, the volume may already be rebased. In that case the price tolerance is 10% and reported volume must be between half and twice the previous reading.
 
 All three split warnings leave the close-to-close and overnight returns null. A valid intraday return survives. The warning is fallible. Genuine news can move price and volume together like a split, and a noisy or unusual split can go undetected.
 
+### Price scale changes
+
+After applying known splits, a price ratio above 25 or below 1/25 in any of the three return intervals triggers `price_scale`. This threshold allows a 95% fall or a twentyfold rise. Genuine moves beyond it are lost. A suspected unlisted split cannot explain away a scale warning.
+
+The warning starts on the day of the move. At each subsequent close, the builder compares the price with the pre-move close on the current share basis. It flags up to five observations in total, ending with the first close back within a factor of two of the old level. The move back is unreliable too. If the level persists, normal comparisons resume after the fifth observation. Without a usable prior close, an extreme intraday change flags just that bar. A later recovery never revises an earlier row. Changes below the threshold or long stretches of bad prices can go undetected.
+
+All three returns and `traded_value` are missing on these rows, including the return to the old level. This keeps a suspect price out of traded-value rankings. The observed prices and volume remain available for inspection.
+
 ## Snapshots and rebuilds
 
 Under `raw/eodhd/`, the reader uses `sample/members-<date>.json.gz` by year and the per-code CSVs in `eod/` and `splits/`. It ignores the current symbol directory. The last ISO date in a key is its UTC download day. Within a day, a later numbered batch for a code supersedes an earlier one. The reader reverses volume adjustments using only that day's split list and only events effective by the download day. With a missing or null list it retains the reported shares, which can still be adjusted.
+
+Older EODHD downloads can contain exactly `Value\n` for a missing price history. The reader treats it like null. An unexpected header still fails the build. A close of `999999.9999` is a provider placeholder. The reader clears all prices on that row, including the adjusted price used in split checks, while retaining the day and volume. The next close cannot be compared with the placeholder.
 
 Across days, the first observation of each bar or year's membership wins. Each new split list is a complete replacement for its code. The reader records when each new ratio, correction or retraction was first seen. The builder uses the last version available by the closing observation of the interval containing the event. A late report cannot revise a return or warning for an interval that already ended.
 

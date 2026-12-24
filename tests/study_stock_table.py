@@ -31,6 +31,23 @@ def errors():
     flagged = stock_table._suspected(price, rng.lognormal(0, .8, n), np.ones(n))
     print(f"Genuine moves flagged: {flagged.sum()}/{n}")
 
+    # A more extreme stress test. Each new price lasts six bars and the next
+    # trial starts after six bars at the original price. Score only the move in.
+    size = np.exp(rng.uniform(np.log(1.5), np.log(50), n))
+    price = np.where(np.arange(n) < n // 2, 1 / size, size)
+    rows = np.zeros((n, 12), dtype=stock_table.ROW)
+    rows["sessions_since"] = 1
+    rows["close"] = 100
+    rows["close"][:, 1:7] = 100 * price[:, None]
+    rows["open"] = rows["close"]
+    rows["volume"] = 100
+    rows["volume"][:, 1] *= rng.lognormal(0, .8, n)
+    stock_table._returns(rows.ravel(), np.ones(rows.size), np.ones(rows.size))
+    move = rows[:, 1]
+    for reason in ("price_scale", "suspected_split"):
+        print(f"Persistent moves flagged as {reason}: {(move['reason'] == stock_table.REASONS.index(reason)).sum()}/{n}")
+    print(f"Persistent moves lost overall: {np.isnan(move['close_return']).sum()}/{n}")
+
 
 def make_sample(storage, count=5000):
     rng = np.random.default_rng(2718)

@@ -100,7 +100,14 @@ def _prices(data: bytes):
                                convert_options=arrow_csv.ConvertOptions(column_types=TYPES, include_columns=FIELDS))
     if table["Date"].null_count:
         raise ValueError("EODHD bar without a date")
-    return {k: table[k].to_numpy() for k in FIELDS}
+    bars = {k: table[k].to_numpy() for k in FIELDS}
+    # This sentinel occurs even on rows with reported volume. Keep the date
+    # and shares but do not use any of the bar's prices or adjustment scale.
+    placeholder = bars["Close"] == 999999.9999
+    if placeholder.any():
+        for field in ("Open", "High", "Low", "Close", "Adjusted_close"):
+            bars[field] = np.where(placeholder, np.nan, bars[field])
+    return bars
 
 
 def _history(code, files, snapshots, membership, spool) -> Stock | None:
@@ -172,7 +179,8 @@ def read(storage: Storage, inputs: dict[str, str]) -> Iterator[Stock]:
         files = defaultdict(list)
         for stamp, batch in _batches(storage, inputs, "eod"):
             for code, text in batch.items():
-                if text and text.strip() not in ("", "[]"):
+                # Older downloads stored the provider's header-only no-history reply.
+                if text and text != "Value\n" and text.strip() not in ("", "[]"):
                     # Numbered files on one UTC day are a single snapshot. The
                     # later complete history for the same code supersedes the first.
                     if stamp != date.min and files[code] and files[code][-1][0] == stamp:

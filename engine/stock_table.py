@@ -25,9 +25,12 @@ from .storage import Storage
 from .util import canonical_json, sha256_hex
 
 DATASET = "stocks_daily"
-VERSION = 2
+VERSION = 3
 PARTS = [None, "most_traded", "smaller"]
-REASONS = [None, "no_previous", "gap", "off_calendar", "bad_price", "suspected_split", "split_mismatch", "bad_split"]
+REASONS = [None, "no_previous", "gap", "off_calendar", "bad_price", "suspected_split", "split_mismatch", "bad_split",
+           "zero_volume", "previous_zero_volume", "price_scale"]
+MAX_MOVE = 25
+SCALE_WATCH = 5
 
 # Compact records only for the temporary transpose from stock histories to years.
 # Keep prices and traded value at double precision. Returns are fractions.
@@ -134,8 +137,35 @@ def _suspected(price, volume, implied):
     return (near & reciprocal) | confirmed
 
 
+def _price_scale(close, prev, factors, overnight, daily, intraday):
+    """Flag a scale break at once. No later close can clear an earlier flag.
+
+    For a short run at the new level, keep the original close as a reference
+    in current shares. The move back is unreliable too. After five observations
+    accept a persistent new level as the basis for subsequent comparisons.
+    """
+    suspect = np.zeros(len(close), dtype=bool)
+    for ratio in (overnight, daily, intraday):
+        suspect |= (ratio > MAX_MOVE) | (ratio < 1 / MAX_MOVE)
+    flagged = np.zeros(len(close), dtype=bool)
+    for start in np.flatnonzero(suspect):
+        if flagged[start]:
+            continue
+        reference = prev[start]
+        for i in range(start, min(start + SCALE_WATCH, len(close))):
+            flagged[i] = True
+            if not (np.isfinite(reference) and reference > 0 and factors[i] > 0):
+                break
+            reference /= factors[i]
+            if reference / 2 <= close[i] <= reference * 2:
+                break
+    return flagged
+
+
 def _returns(rows, factors, implied):
-    close, opening = rows["close"], rows["open"]
+    idle = rows["volume"] == 0
+    close = np.where(idle, np.nan, rows["close"])
+    opening = np.where(idle, np.nan, rows["open"])
     prev = _previous(close)
     overnight = _divide(opening, prev)
     volume_change = _divide(rows["volume"], _previous(rows["volume"]))
@@ -153,10 +183,20 @@ def _returns(rows, factors, implied):
     reason[mismatch] = REASONS.index("split_mismatch")
     reason[invalid] = REASONS.index("bad_split")
     reason[0] = REASONS.index("no_previous")
-    trusted = np.where(missing | mismatch | invalid, np.nan, factors)
-    rows["close_return"] = _divide(close, prev) * trusted - 1
-    rows["overnight_return"] = overnight * trusted - 1
-    rows["intraday_return"] = intraday - 1
+    reason[np.r_[False, idle[:-1]]] = REASONS.index("previous_zero_volume")
+    reason[idle] = REASONS.index("zero_volume")
+    reason[~np.isfinite(rows["close"]) | (rows["close"] <= 0)] = REASONS.index("bad_price")
+    trusted = np.where(mismatch | invalid, np.nan, factors)
+    daily = _divide(close, prev) * trusted
+    overnight *= trusted
+    # An unlisted split is only a suspicion. Do not let it hide an extreme
+    # change of scale from the traded-value check.
+    scale = _price_scale(close, prev, trusted, overnight, daily, intraday)
+    reason[scale] = REASONS.index("price_scale")
+    rows["traded_value"][scale] = np.nan
+    rows["close_return"] = np.where(scale | missing, np.nan, daily - 1)
+    rows["overnight_return"] = np.where(scale | missing, np.nan, overnight - 1)
+    rows["intraday_return"] = np.where(scale, np.nan, intraday - 1)
 
 
 def _stock(stock: Stock):
