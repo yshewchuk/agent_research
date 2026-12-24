@@ -1,7 +1,7 @@
 """The launcher: one agent for one run, as a headless Claude Code process that has the run's
 tools and nothing else.
 
-    research agent run --role finder --store STORE --assignment FILE [--variant a|b|c] [--model M] [--max-turns N]
+    research agent run --role finder --store STORE --assignment FILE [--variant a|b|c] [--model M] [--effort E] [--max-turns N]
 
 What confines the agent:
 
@@ -57,7 +57,7 @@ from ..runs import ROLES, end_run, start_run
 from ..storage import open_storage
 from . import SERVER_NAME, AgentError, agent_tool_names, text_prefix
 from .settings import (AgentsConfig, Budget, check_outside, instance_text, load_agents_config, load_budget,
-                       model_for)
+                       effort_for, model_for)
 
 ALLOWED_EXTRA_TOOLS = ("EndConversation",)     # Claude Code may add it and it cannot be switched off
 ENDINGS = ("finished", "turn_limit", "time_limit", "budget", "gate_failure", "error")
@@ -99,8 +99,8 @@ def mcp_configuration(inst: Instance, run_id: str, env: dict[str, str]) -> dict:
     }}}
 
 
-def agent_command(executable: str, prompt: str, mcp_file: Path, role_file: Path, model: str, max_turns: int,
-                  max_usd: float | None) -> list[str]:
+def agent_command(executable: str, prompt: str, mcp_file: Path, role_file: Path, model: str, effort: str,
+                  max_turns: int, max_usd: float | None) -> list[str]:
     cmd = [executable, "-p", prompt,
            "--tools", "",
            "--mcp-config", str(mcp_file), "--strict-mcp-config",
@@ -109,6 +109,7 @@ def agent_command(executable: str, prompt: str, mcp_file: Path, role_file: Path,
            "--system-prompt-file", str(role_file),
            "--setting-sources", "project",
            "--model", model,
+           "--effort", effort,
            "--max-turns", str(int(max_turns)),
            "--output-format", "stream-json", "--verbose",
            "--no-session-persistence"]
@@ -367,7 +368,8 @@ def fill_signal(inst: Instance, role: str, store: str, text: str, signal_id: str
 
 def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, variant: str | None = None,
               model: str | None = None, max_turns: int | None = None, cancel: threading.Event | None = None,
-              say=None, *, strategy_id: str | None = None, signal_id: str | None = None) -> dict:
+              say=None, *, effort: str | None = None, strategy_id: str | None = None,
+              signal_id: str | None = None) -> dict:
     """Run one agent for one new run and return its summary (also written beside the
     transcript). Raises AgentError when the run could not be set up at all. A session that
     started and then failed, the gate included, is reported in the summary's `ended`."""
@@ -379,6 +381,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
     assignment_text = fill_signal(inst, role, store, assignment_text, signal_id)
     budget, config = load_budget(inst), load_agents_config(inst)
     model = model_for(inst, role, model)
+    effort = effort_for(inst, role, effort)
     turns = int(max_turns) if max_turns else budget.max_turns
     if turns < 1:
         raise AgentError("--max-turns must be at least 1")
@@ -417,7 +420,8 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         role_file.write_text(role_text, encoding="utf-8")
         prompt_file = private / (assignment_source.stem + (f"+{variant}" if variant else "") + assignment_source.suffix)
         prompt_file.write_text(prompt, encoding="utf-8")
-        record = start_run(inst, open_storage(inst), role, store, prompt_file, strategy_id=strategy_id, max_turns=turns)
+        record = start_run(inst, open_storage(inst), role, store, prompt_file, strategy_id=strategy_id, max_turns=turns,
+                           model=model, effort=effort)
         run_id = record["id"]
         out_dir = inst.reports_dir / "runs" / run_id
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -426,8 +430,8 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         mcp_file.write_text(json.dumps(mcp_configuration(inst, run_id, env)))
         for f in (role_file, prompt_file, mcp_file):
             os.chmod(f, 0o600)
-        cmd = agent_command(executable, prompt, mcp_file, role_file, model, turns, budget.max_usd)
-        say(f"{run_id}: starting the {role} on the {store} store with {model}")
+        cmd = agent_command(executable, prompt, mcp_file, role_file, model, effort, turns, budget.max_usd)
+        say(f"{run_id}: starting the {role} on the {store} store with {model} at {effort} effort")
 
         with open(private / "stderr.log", "wb") as errors, \
                 open(os.open(out_dir / TRANSCRIPT_FILE, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w",
@@ -520,7 +524,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         if proc is not None:
             _kill_group(proc)
         summary = _finish(inst, run_id, out_dir, private, work, session, {
-            "run": run_id, "role": role, "store": store, "model": model, "variant": variant,
+            "run": run_id, "role": role, "store": store, "model": model, "effort": effort, "variant": variant,
             "assignment": {"file": assignment_source.name, "sha256": _sha256(assignment_text),
                            "method_file": method_source.name if method_source else None,
                            "prompt_sha256": _sha256(prompt)},

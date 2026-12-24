@@ -45,7 +45,7 @@ from . import STORES, AgentError, text_prefix
 from .launcher import resolve_assignment, run_agent
 from .review_scoring import combine_reviews, load_review_answers, score_reviews
 from .scoring import check_output_dir, combine, format_scorecard, load_answers, score_run, write_scorecard
-from .settings import check_outside, instance_text, load_agents_config, model_for
+from .settings import check_outside, effort_for, instance_text, load_agents_config, model_for
 
 COPY_MARK = "trial_copy_of"
 MANIFEST, REPORT = "trial.json", "report.txt"
@@ -156,7 +156,7 @@ def _developer_lines(s: dict) -> list[str]:
 def format_report(manifest: dict, scorecard: dict | None) -> str:
     lines = ["Agent trial", "",
              f"Store: {manifest['store']}; role: {manifest['role']}; assignment: {manifest['assignment']}; "
-             f"model: {manifest['model']}",
+             f"model: {manifest['model']}; effort: {manifest.get('effort') or 'not recorded'}",
              f"Started {manifest['started']}, finished {manifest['finished']}"]
     if manifest.get("seed_ledger"):
         lines.append(f"Each instance started with a copy of the ledger of {manifest['seed_ledger']}")
@@ -210,7 +210,7 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
               parallel: int | None = None, model: str | None = None, max_turns: int | None = None,
               instances_dir: str | Path | None = None, keep: bool = True, say=print,
               seed_ledger: str | Path | None = None, *, each_strategy: bool = False,
-              allow_holdout: bool = False, totals_only: bool = False) -> dict:
+              allow_holdout: bool = False, totals_only: bool = False, effort: str | None = None) -> dict:
     """Run a trial and return its manifest. Everything is written under `out`."""
     if role not in ROLES:
         raise AgentError(f"role must be one of: {', '.join(ROLES)}")
@@ -246,6 +246,7 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
         if answers is not None and answers.store != store:
             raise AgentError(f"the answers file is for the {answers.store} store, not the {store} store")
     chosen_model = model_for(source, role, model)
+    chosen_effort = effort_for(source, role, effort)
     assignment_file, assignment_text = resolve_assignment(source, assignment)
     if evaluator and each_strategy != ("{strategy_id}" in assignment_text):
         raise AgentError("use {strategy_id} in the assignment exactly when using --each-strategy")
@@ -284,7 +285,7 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
                 entries[-1]["submissions"] = [ids[i - 1]] if each_strategy else ids
             say(f"run {entries[-1]['label']}: instance {inst.path}")
 
-    manifest = {"store": store, "role": role, "assignment": assignment_file.name, "model": chosen_model,
+    manifest = {"store": store, "role": role, "assignment": assignment_file.name, "model": chosen_model, "effort": chosen_effort,
                 "max_turns": max_turns, "parallel": workers, "source": str(source.path), "started": now_utc(),
                 "finished": None, "answers": answers.as_dict() if answers else None,
                 "seed_ledger": str(seed.path) if seed else None, "runs": entries}
@@ -298,7 +299,7 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
             return
         try:
             summary = run_agent(Instance(entry["instance"]), role, store, assignment_file, entry["variant"],
-                                chosen_model, max_turns, cancel=cancel,
+                                chosen_model, max_turns, cancel=cancel, effort=chosen_effort,
                                 strategy_id=entry["submissions"][0] if each_strategy else None,
                                 say=lambda text, label=entry["label"]: say(f"run {label}: {text}"))
         except Exception as e:  # noqa: BLE001 - one run's failure must not take the others down
