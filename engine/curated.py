@@ -4,7 +4,7 @@ Layout (relative to the lake folder):
     curated/<dataset>/<partition>/part.parquet
     curated/index.json
 
-Partition grain: bars_daily, splits, dividends and series_daily by year; market_daily and bars_5m
+Partition grain: bars_daily, splits, dividends, stocks_daily and series_daily by year; market_daily and bars_5m
 by month. Builds are deterministic: no timestamps, fixed row order, fixed Parquet settings.
 
 `series_daily` holds the series that are read and never held (engine/series.py): one row per
@@ -24,7 +24,8 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from .ingest import yahoo
+from . import stock_table
+from .ingest import eodhd_stocks, yahoo
 from .ingest.funds import MANIFEST_KEY as FUNDS_MANIFEST
 from .ingest.intraday import MANIFEST_KEY as INTRADAY_MANIFEST, revision_order as intraday_revision_order
 from .ingest.market_days import MANIFEST_KEY as MARKET_MANIFEST
@@ -41,6 +42,8 @@ BAR_FIELDS = [("open", "o"), ("high", "h"), ("low", "l"), ("close", "c"), ("volu
 
 
 def schema_for(dataset: str, day_numbers: bool = False) -> pa.Schema:
+    if dataset == stock_table.DATASET:
+        return stock_table.SCHEMA
     d = pa.int64() if day_numbers else pa.date32()
     bars = [("date", d), ("known_date", d), ("open", pa.float64()), ("high", pa.float64()), ("low", pa.float64()),
             ("close", pa.float64()), ("volume", pa.float64()), ("vwap", pa.float64()), ("trades", pa.int64())]
@@ -62,6 +65,7 @@ def schema_for(dataset: str, day_numbers: bool = False) -> pa.Schema:
 
 
 SORT_KEYS = {
+    stock_table.DATASET: ["date", "stock_id"],
     "bars_daily": ["ticker", "date"],
     "bars_5m": ["ticker", "date", "bar_start"],
     "market_daily": ["ticker", "date"],
@@ -378,6 +382,11 @@ def build_curated(storage: Storage, full: bool = False, root: str = CURATED_ROOT
     built = build_series(storage, index, root, full, events, current)
     if built is not None:
         report["series_daily"] = built
+    inputs = eodhd_stocks.inputs(storage)
+    built = stock_table.build(storage, index, root, full, source=eodhd_stocks.SOURCE,
+                              inputs=inputs, stocks=eodhd_stocks.read(storage, inputs))
+    if built is not None:
+        report[stock_table.DATASET] = built
     save_index(storage, index, root)
     return report
 
