@@ -89,6 +89,16 @@ def test_the_evaluation_reports_are_the_same_as_before_the_shared_function():
     assert list(pinned) == list(CASES)
     for name, case in CASES.items():
         report = json.loads(json.dumps(case()))
+        # Leave the pinned reports untouched. Remove only the new cost figures, then
+        # compare every old field including the cost checks, verdict and holdout.
+        costs = report["gates"][2]["checks"][0]
+        assert costs["name"] == "costs"
+        numbers = costs["numbers"]
+        edges = numbers.pop("annual_edge_at_cost_multiple")
+        assert list(edges) == ["0", "1", "2"]
+        assert [edges["1"], edges["2"]] == [row["annual_edge"] for row in numbers["runs"][:2]]
+        numbers.pop("breaks_even_at_cost_multiple")
+        assert numbers.pop("break_even_note")
         differences = _same(pinned[name], report, name)
         assert not differences, "\n".join(differences[:20])
     verdicts = {name: report["verdict"] for name, report in pinned.items()}

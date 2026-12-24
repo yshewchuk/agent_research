@@ -21,7 +21,7 @@ Counting: check_constraints counts 1 trial once the code has run. run_research_b
 one trial per distinct parameter setting it was asked to try (the declared values alone, or
 each point of the grid), and at least 1, whether it then succeeds, is rejected or fails, once
 the code has run; its trial-log entry also records the simulations run and the grid points
-tried. The nearby-parameter runs are reported but not counted as trials. A call refused before
+tried. Nearby parameters and the cost search add no trials. A call refused before
 any code runs counts 0. submit_strategy and
 decline run nothing and count 0.
 
@@ -45,6 +45,7 @@ import numpy as np
 
 from .. import confirmation
 from ..gates.claims import CLAIMS, RETURN, claim_of
+from ..gates.costs import break_even_cost
 from ..gates.risk import checked as checked_risk
 from ..ledger import AssignmentClosed, LedgerError
 from ..runs import RunContext
@@ -456,7 +457,8 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     same day; walk-forward results (per test block: its days, the parameters chosen on the
     training window before it, their training Sharpe ratio and the test statistics; and the
     tests chained), its windows counted from that day; the nearby-parameter table; the
-    undeclared numbers in the code; the counts of simulations and grid points; and the outlook:
+    undeclared numbers in the code; the counts of simulations and grid points; the cost
+    multiple at which the return edge disappears; and the outlook:
     how the evaluator will measure the full-period run at its screen and evidence check, and the
     family's tests left (engine/tools/outlook.py), which runs no code and counts no trial.
     """
@@ -547,10 +549,23 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     result["trials_counted"] = trials
     from .outlook import backtest_outlook       # here: engine.evaluation imports this module
     clock = time.perf_counter()
-    result["outlook"] = backtest_outlook(ctx, full, inputs, local, code=code, declared=declared, ids=ids,
+    outlook, settings = backtest_outlook(ctx, full, inputs, local, code=code, declared=declared, ids=ids,
                                          claim=claim, max_risk=max_risk)
+    # Finish the funds record first. A breach in an extra run only makes that edge unavailable.
     record.update(simulations=simulations, grid_points_tried=wf.grid_points_tried, undeclared_numbers=len(undeclared),
-                  outlook_seconds=round(time.perf_counter() - clock, 3), backtest=result, funds=_funds_record(funds))
+                  outlook_seconds=round(time.perf_counter() - clock, 3), funds=_funds_record(funds))
+    clock = time.perf_counter()
+    record["break_even_simulations"] = 0
+
+    def cost_source():
+        record["break_even_simulations"] += 1
+        return make_source(declared)
+
+    result.update(break_even_cost(inputs, cost_source, claim=claim, start=start, starting_cash=local["starting_cash"],
+                                  settings=settings, base_edge=outlook.get("edge", {}).get("annual_edge")))
+    record["break_even_seconds"] = round(time.perf_counter() - clock, 3)
+    result["outlook"] = outlook
+    record["backtest"] = result
     return Reply(result=result, trials=trials, record=record)
 
 

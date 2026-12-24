@@ -22,7 +22,7 @@ from numbers import Integral
 import numpy as np
 
 from engine.sandbox.market import MarketData
-from engine.sim.accounting import Cost, Inputs, RuleBreach, Simulation, simulate
+from engine.sim.accounting import Inputs, RuleBreach, Simulation, simulate
 from engine.sim.benchmarks import benchmark_report
 from engine.sim.constraints import check_constraints
 from engine.sim.decisions import DecisionSource, InProcessSource, Params
@@ -31,6 +31,7 @@ from engine.sim.funds import FundRecord
 from engine.sim.measured import funds_from, may_hold
 from engine.sim.stats import stats
 from .claims import CLAIMS, FALLING, RETURN, Comparison, compare
+from .costs import break_even_cost, scale_costs
 from .edge import Edge, average_weights, daily_returns, edge_of, fair_benchmark, resampled_outcomes
 from .jobs import ASKED, Judge
 from .outlook import development_edge, evidence, family_tests, holdout_bar, position_changes, screen
@@ -147,12 +148,6 @@ def cut_inputs(inputs: Inputs, stop: int) -> Inputs:
                         {k: v[:stop].copy() for k, v in m.arrays.items()}, m.store_kind)
     splits = {bar: dict(events) for bar, events in inputs.splits.items() if bar < stop}
     return Inputs(market, inputs.tradeable, splits, dict(inputs.costs), inputs.cash_returns[:stop].copy())
-
-
-def scale_costs(inputs: Inputs, multiple: float) -> Inputs:
-    """Spread and slippage times the multiple. Commissions are unchanged."""
-    costs = {fund: Cost(c.rate * multiple, c.per_order, c.per_share) for fund, c in inputs.costs.items()}
-    return dataclasses.replace(inputs, costs=costs)
 
 
 def _extends(full: Inputs, development: Inputs) -> bool:
@@ -701,6 +696,14 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
     gates = []
 
     def finish(verdict, failure=None, released=False):
+        # Only after the verdict, so the extra development runs cannot affect a gate,
+        # the order of the simulations it uses or whether the holdout is released.
+        for gate in gates:
+            if gate["name"] == "stress":
+                costs = next(c["numbers"] for c in gate["checks"] if c["name"] == "costs")
+                costs.update(break_even_cost(development, r.source, claim=subject.claim, start=r.start,
+                                             starting_cash=starting_cash, settings=s, base_edge=r.edge.annual_mean,
+                                             runs=costs["runs"]))
         return Evaluation(verdict, failure, _plain(gates), shown, released, r.start, subject.claim, _plain(r.figures),
                           _plain(r.risks))
 

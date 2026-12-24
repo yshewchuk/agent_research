@@ -80,23 +80,23 @@ def _reason(exc: Exception, ctx: RunContext, otherwise: str) -> str:
 
 
 def backtest_outlook(ctx: RunContext, run: Simulation, inputs: Inputs, local: dict, *, code: str, declared: dict,
-                     ids: list[str], claim: str = RETURN, max_risk: float | None = None) -> dict:
-    """The outlook for the backtest's full-period run `run` on `inputs`. Never raises."""
+                     ids: list[str], claim: str = RETURN, max_risk: float | None = None) -> tuple[dict, dict | None]:
+    """The outlook and, for the separate cost search, the settings used to measure its edge. Never raises."""
     try:
         return _outlook(ctx, run, inputs, local, code=code, declared=declared, ids=ids, claim=claim,
                         max_risk=max_risk)
     except Exception as exc:  # noqa: BLE001 - the outlook must never make a backtest fail
-        return {"note": NOTE, "unavailable": _reason(exc, ctx, "the outlook could not be worked out")}
+        return {"note": NOTE, "unavailable": _reason(exc, ctx, "the outlook could not be worked out")}, None
 
 
-def _outlook(ctx, run, inputs, local, *, code, declared, ids, claim, max_risk) -> dict:
+def _outlook(ctx, run, inputs, local, *, code, declared, ids, claim, max_risk) -> tuple[dict, dict | None]:
     if not (ctx.inst.config_dir / EVALUATION_FILE).is_file():
         return {"note": NOTE, "unavailable": "the evaluator's settings file is missing, so its thresholds are not "
-                                             "known"}
+                                             "known"}, None
     try:
         settings, last_setting, _raw = evaluation_config(ctx.inst)
     except ConfigError as exc:
-        return {"note": NOTE, "unavailable": _reason(exc, ctx, "the evaluator's settings could not be read")}
+        return {"note": NOTE, "unavailable": _reason(exc, ctx, "the evaluator's settings could not be read")}, None
 
     settings = in_store(settings, store_names(ctx))
     dev = development_edge(run, inputs, starting_cash=local["starting_cash"], settings=settings)
@@ -135,7 +135,7 @@ def _outlook(ctx, run, inputs, local, *, code, declared, ids, claim, max_risk) -
             "edge": edge, "screen": shown4, "evidence": shown,
             "family_tests": {"used": tests["used"], "limit": tests["limit"], "left": tests["left"],
                              "holdout_bar_next_test": shown.get("holdout_bar")},
-            "expected_result": expected}
+            "expected_result": expected}, settings
 
 
 def _maximum_risk(run, inputs, settings, declared) -> dict:
