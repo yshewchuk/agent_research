@@ -77,7 +77,7 @@ def _new_york_days(days: np.ndarray) -> tuple[int, int, float]:
     between the first and the last of `days`."""
     first, last = days[0].astype(date), days[-1].astype(date)
     sessions = np.array(sessions_between(first, last), dtype="datetime64[D]")
-    span = np.arange(days[0], days[-1] + 1)
+    span = np.arange(days[0], days[-1] + np.timedelta64(1, "D"))
     closed = np.setdiff1d(span[np.is_busday(span)], sessions)
     return int(np.isin(closed, days).sum()), len(closed), float(np.isin(sessions, days).mean()) if len(sessions) else 0.0
 
