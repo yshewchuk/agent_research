@@ -332,26 +332,26 @@ def ingest_yahoo_funds(
     error: Exception | None = None
     try:
         for ticker in tickers:
-            have = funds.get(ticker, {}).get("files", [])
-            last = have[-1] if have else None
-            if (last and not refresh and last["to"] >= end.isoformat()
-                    and last["from"] <= history_start.isoformat() and last.get("fetched_on")):
-                if not retry_short or _has_bar(storage, last["key"], ticker, end):
+            try:
+                have = funds.get(ticker, {}).get("files", [])
+                last = have[-1] if have else None
+                if (last and not refresh and last["to"] >= end.isoformat()
+                        and last["from"] <= history_start.isoformat() and last.get("fetched_on")
+                        and (not retry_short or _has_bar(storage, last["key"], ticker, end))):
                     summary["up_to_date"] += 1
                     continue
-            first = min(history_start, date.fromisoformat(last["from"])) if last else history_start
-            to = max(end, date.fromisoformat(last["to"])) if last else end
-            stem = f"raw/funds/yahoo/{ticker}/{today.isoformat()}_{first.isoformat()}_{to.isoformat()}"
-            key = f"{stem}.json.gz"
-            keys = {f["key"] for f in have}
-            if key in keys and not retry_short:
-                summary["up_to_date"] += 1    # already fetched today for this span (refresh asked twice)
-                continue
-            retry = 0
-            while key in keys:
-                retry += 1
-                key = f"{stem}_retry{retry}.json.gz"
-            try:
+                first = min(history_start, date.fromisoformat(last["from"])) if last else history_start
+                to = max(end, date.fromisoformat(last["to"])) if last else end
+                stem = f"raw/funds/yahoo/{ticker}/{today.isoformat()}_{first.isoformat()}_{to.isoformat()}"
+                key = f"{stem}.json.gz"
+                keys = {f["key"] for f in have}
+                if key in keys and not retry_short:
+                    summary["up_to_date"] += 1    # already fetched today for this span (refresh asked twice)
+                    continue
+                retry = 0
+                while key in keys:
+                    retry += 1
+                    key = f"{stem}_retry{retry}.json.gz"
                 found = _recover(storage, key)
                 if found is None:
                     request = {"from": first.isoformat(), "until": until.isoformat()}

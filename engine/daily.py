@@ -11,7 +11,8 @@ from zoneinfo import ZoneInfo
 from . import cli, paper, paper_page, series
 from .cache import Cache
 from .config import ConfigError, Instance, resolve_instance
-from .ingest import cboe, intraday, market_days, orats, yahoo
+from .curated import load_index
+from .ingest import cboe, intraday, market_days, orats, treasury, yahoo
 from .ingest.funds import ingest_funds
 from .ingest.manifest import Manifest
 from .owner import Page
@@ -31,6 +32,7 @@ class Daily:
         self.page = Page(f"Daily update for {end}")
         self.page.blank()
         self.attention = []
+        self.treasury_check = None
 
     def step(self, name, action):
         """Keep the other sources going. Never include an exception's text in a report."""
@@ -42,12 +44,12 @@ class Daily:
             self.attention.append(f"{name} failed")
         return None
 
-    def coverage(self, name: str, dates: list[date | None], downloaded: int):
+    def coverage(self, name: str, dates: list[date | None], downloaded: int, due: date | None = None):
         """Give the last day reached by *all* the items, never the requested end."""
         through = min(dates) if dates and all(dates) else None
         span = f"through {through}" if through else "incomplete"
         self.page.field(name, f"{_count(downloaded, 'new file')}, {span}")
-        if through is None or through < self.end:
+        if through is None or through < (due or self.end):
             self.attention.append(f"{name} behind")
 
     def funds(self):
@@ -108,22 +110,49 @@ class Daily:
             dates = latest()
         self.coverage(label, [dates.get(n) for n in names], downloaded)
 
+    def rates(self, curves):
+        due = treasury.rate_day(self.end)
+        result = treasury.ingest_treasury(cli.make_treasury_client(self.inst), self.storage, self.cache,
+                                          today=self.today, curves=tuple(curves), through=due)
+        self.treasury_check = curves, due, result["downloaded_files"]
+
+    def check_rates(self):
+        # A curve can have blank cells. Check each explicitly requested maturity against
+        # the first-published values the build kept, before the next-session shift.
+        curves, due, downloaded = self.treasury_check
+        entries = series.catalogue(load_index(self.storage))
+        last = {n: parse_date(e["last_day"]) for n, e in entries.items() if e["source"] == treasury.SOURCE}
+        dates = []
+        for curve, names in curves.items():
+            columns = treasury.CURVES[curve]["columns"].values()
+            dates.append(max((last[n] for n in columns if n in last), default=None))
+            dates.extend(last.get(n) for n in names)
+        self.coverage("Treasury", dates, downloaded, due)
+
     def optional_sources(self):
         """The same plan for a preview and a download. Check each source independently."""
         if "intraday" in self.inst.data_settings:
             yield "Five-minute bars", self.minutes
-        asked = self.step("Cboe", lambda: series.wanted(self.inst)) or []
+        asked = self.step("Series", lambda: series.wanted(self.inst)) or []
         indices = [n for n in asked if n in cboe.INDICES]
         if "cboe" in asked:
-            indices = self.step("Cboe", lambda: cli.cboe_indices(self.inst))
+            configured = self.step("Cboe", lambda: cli.cboe_indices(self.inst)) or []
+            indices = list(dict.fromkeys(configured + indices))
         if indices:
             yield "Cboe", lambda: self.histories(cboe, indices, "Cboe")
+        curves = {}
+        for curve, info in treasury.CURVES.items():
+            names = [n for n in asked if n in info["columns"].values()]
+            if treasury.SOURCE in asked or names:
+                curves[curve] = names
+        if curves:
+            yield "Treasury", lambda: self.rates(curves)
         settings = self.step("ORATS", lambda: series.series_settings(self.inst))
         if settings and settings["orats"].get("download") is True:
             yield "ORATS", lambda: self.histories(orats, cli._tickers(self.inst, None), "ORATS")
 
     def record(self, clock):
-        outcomes = paper.update(self.inst, storage=self.storage, clock=clock)
+        outcomes = paper.update(self.inst, storage=self.storage, clock=clock, through=self.end)
         added = sum(o.added for o in outcomes)
         days = [o.through for o in outcomes if o.through]
         incomplete = sum(o.failed or o.waiting for o in outcomes)
@@ -149,6 +178,8 @@ class Daily:
         built = self.step("Curated build", lambda: cli.build_store(self.inst, self.storage))
         checked = None
         if built is not None:
+            if self.treasury_check is not None:
+                self.step("Treasury coverage", self.check_rates)
             checked = self.step("Data check", lambda: cli.check_data(self.inst, self.storage, "curated"))
         if checked is None:
             if fund_files is not None:

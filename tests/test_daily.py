@@ -1,4 +1,5 @@
 """The daily command with fake vendors, a local lake and real paper records on made-up funds."""
+import gzip
 import json
 import shutil
 import subprocess
@@ -8,8 +9,11 @@ from threading import Event
 
 import pytest
 
-from engine import cli, paper
+from engine import cli, paper, series
+from engine.cache import Cache
 from engine.curated import load_index
+from engine.daily import Daily
+from engine.ingest import treasury, yahoo
 from engine.ingest.massive import MassiveClient
 from engine.instance import TEMPLATES
 from engine.sessions import closes, sessions_between
@@ -21,6 +25,7 @@ from tests.stores import set_config
 from tests.test_intraday import Aggregates, NY, session
 from tests.test_paper_follow import follow, record
 from tests.test_series_ingest import FakeSource, answer, cboe_client, orats_client, prices, summary
+from tests.test_treasury import FakeTreasury, client as treasury_client, table
 
 
 @pytest.fixture
@@ -38,6 +43,7 @@ def world(tmp_path, monkeypatch):
     w.minutes = Aggregates()
     w.cboe = FakeSource({})
     w.orats = FakeSource({})
+    w.treasury = FakeTreasury()
     w.yahoo = FakeYahoo.from_massive(w.massive, FUNDS, SEEN, START)
     w.at(START)
     w.minutes.rows = {t: {str(START): session(START)} for t in FUNDS}
@@ -53,6 +59,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "make_yahoo_client", lambda inst: w.yahoo)
     monkeypatch.setattr(cli, "make_cboe_client", lambda inst: cboe_client(w.cboe))
     monkeypatch.setattr(cli, "make_orats_client", lambda inst: orats_client(w.orats))
+    monkeypatch.setattr(cli, "make_treasury_client", lambda inst: treasury_client(w.treasury))
     monkeypatch.setattr(paper, "runner_for", lambda inst: w.runner)
     monkeypatch.setattr(paper, "now", lambda: w.now)
     monkeypatch.setenv("RESEARCH_INSTANCE", str(w.inst.path))
@@ -117,7 +124,80 @@ def test_summer_cutoff_and_optional_sources(world):
     assert daily() == 1 and not world.massive.requests
     world.now += timedelta(minutes=1)
     assert daily() == 0 and str(day) in world.latest.read_text()
-    assert not world.minutes.requests and not world.cboe.urls and not world.orats.urls
+    assert not world.minutes.requests and not world.cboe.urls and not world.orats.urls and not world.treasury.asked
+
+
+def test_every_downloadable_series_source_has_a_daily_step(world):
+    sources = series.series_settings(world.inst)
+    sources["orats"]["download"] = True
+    set_config(world.inst, "data", series=sources)
+    set_config(world.inst, "universe", series=list(sources))
+    steps = dict(Daily(world.inst, START, START).optional_sources())
+    # Events are computed by the curated build. Every other source needs a download.
+    assert {name.lower() for name in steps if name != "Five-minute bars"} == set(sources) - {"events"}
+    assert all(callable(step) for step in steps.values())
+
+
+def test_mixed_cboe_selection_checks_extra_indices_once(world):
+    set_config(world.inst, "universe", series=["VVIX", "cboe", "VIX"])
+    world.cboe.answers.update(VIX=prices((START, 20)), VVIX=prices((HOLDOUT, 90)))
+    assert daily() == 1 and "Cboe behind" in world.latest.read_text()
+    assert len(world.cboe.urls) == 2
+    world.cboe.answers["VVIX"] = prices((START, 91))
+    assert daily() == 0 and len(world.cboe.urls) == 3
+    assert "VVIX" in world.cboe.urls[-1]
+
+
+def test_treasury_retries_only_the_late_curve_on_the_same_utc_day(world, capsys):
+    set_config(world.inst, "universe", series=["treasury", "UST.10Y"])
+    assert daily("--dry-run") == 1 and "Treasury" in capsys.readouterr().out
+    assert not world.treasury.asked
+    world.treasury.answers["nominal", 2026] = table("Date,10 Yr", "02/02/2026,3")
+    world.treasury.answers["real", 2026] = table("Date,5 YR", "01/30/2026,1")
+    assert daily() == 1 and "Treasury behind" in world.latest.read_text()
+    assert "through 2026-01-30" in world.latest.read_text()
+    world.treasury.asked.clear()
+    world.treasury.answers["real", 2026] = table("Date,5 YR", "02/02/2026,2", "01/30/2026,1")
+    world.now = datetime(2026, 2, 3, 8, tzinfo=NY)
+    assert daily() == 0 and world.treasury.asked == [("real", 2026)]
+    assert daily() == 0 and world.treasury.asked == [("real", 2026)]
+    assert {"UST.10Y", "TIPS.5Y"} <= load_index(open_storage(world.inst))["series"].keys()
+
+
+def test_treasury_explicit_maturity_missing_from_a_current_curve(world):
+    set_config(world.inst, "universe", series=["treasury", "UST.10Y"])
+    world.treasury.answers["nominal", 2026] = table("Date,5 Yr,10 Yr", "02/02/2026,3,", "01/30/2026,2,4")
+    world.treasury.answers["real", 2026] = table("Date,5 YR", "02/02/2026,1")
+    assert daily() == 1 and "Treasury behind" in world.latest.read_text()
+    assert "through 2026-01-30" in world.latest.read_text()
+
+
+@pytest.mark.parametrize("day, due", [(date(2026, 10, 12), date(2026, 10, 9)),
+                                     (date(2026, 11, 11), date(2026, 11, 10)),
+                                     (date(2026, 12, 31), date(2026, 12, 31))])
+def test_named_treasury_rate_on_bond_holidays_and_at_year_end(world, day, due):
+    set_config(world.inst, "universe", series=["TIPS.5Y"])
+    (world.inst.config_dir / "data.yaml").write_text(f'history_start: "{day}"\n')
+    world.at(day)
+    world.treasury.answers["real", day.year] = table("Date,5 YR", f"{due:%m/%d/%Y},1")
+    assert daily() == 0
+    assert "Treasury" in world.latest.read_text() and f"through {due}" in world.latest.read_text()
+    assert set(world.treasury.asked) == {("real", y) for y in range(treasury.CURVES["real"]["first_year"], 2027)}
+
+
+def test_pre_open_run_keeps_its_session_but_writes_the_actual_time(world, monkeypatch):
+    world.strategy(HOLD)
+    world.now = datetime(2026, 2, 3, 8, tzinfo=NY)
+    build = cli.build_store
+
+    def slow_build(*args):
+        world.now = datetime(2026, 2, 3, 17, tzinfo=NY)
+        return build(*args)
+
+    monkeypatch.setattr(cli, "build_store", slow_build)
+    assert daily() == 0 and "Current through**  2026-02-02" in world.latest.read_text()
+    day, = world.record().days
+    assert day["day"] == str(START) and day["written"] == "2026-02-03T22:00:00Z" and not day["in_time"]
 
 
 def test_holiday_and_early_close(world, capsys):
@@ -209,6 +289,18 @@ def test_late_yahoo_bar_retried_the_same_utc_day(world):
     world.now = datetime(2026, 2, 3, 8, tzinfo=NY)
     assert daily() == 0 and world.record().days[0]["in_time"]
     assert daily() == 0 and len(world.record().days) == 1
+
+
+def test_unreadable_yahoo_chart_does_not_stop_later_funds(world):
+    storage = open_storage(world.inst)
+    args = world.yahoo, storage, Cache(world.inst)
+    yahoo.ingest_yahoo_funds(*args, ["AAA", "BBB"], SEEN, START, today=START)
+    key, = storage.list("raw/funds/yahoo/AAA/")
+    storage.put(key, b"broken chart")
+    with pytest.raises(gzip.BadGzipFile):
+        yahoo.ingest_yahoo_funds(*args, list(FUNDS), SEEN, START, today=START, retry_short=True)
+    slots = json.loads(storage.get(yahoo.MANIFEST_KEY))["funds"]
+    assert set(slots) == set(FUNDS) and all(len(v["files"]) == 1 for v in slots.values())
 
 
 def test_partial_market_and_five_minute_answers_are_retried(world, monkeypatch):

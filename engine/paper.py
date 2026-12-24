@@ -715,8 +715,9 @@ def accounts(ledger: Ledger) -> tuple[list[Account | Outcome], list[Account | Ou
 
 
 def update(inst: Instance, *, storage: Storage | None = None, runner: Runner | None = None,
-           clock: Callable[[], datetime] = now) -> list[Outcome]:
-    """Bring each account up to the last completed session. A failure stops only its own strategy."""
+           clock: Callable[[], datetime] = now, through: date | None = None) -> list[Outcome]:
+    """Record up to the last completed session or the earlier one selected by a daily run.
+    Always use the actual write time to decide whether a record was in time."""
     ledger = Ledger(inst.ledger_dir)
     out = []
     with _one_at_a_time(ledger):
@@ -727,8 +728,9 @@ def update(inst: Instance, *, storage: Storage | None = None, runner: Runner | N
             approved, forward = accounts(snapshot)
         if not approved and not forward:
             return []
+        completed = last_completed(clock())
         up = _Update(inst, storage or open_storage(inst), ledger, runner or runner_for(inst), clock,
-                     last_completed(clock()))
+                     min(completed, through) if through else completed)
         for item in [*approved, *forward]:
             if isinstance(item, Outcome):
                 out.append(item)
