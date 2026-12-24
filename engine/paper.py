@@ -40,7 +40,8 @@ import numpy as np
 
 from .config import Instance
 from .curated import _bars_span
-from .evaluation import EvaluationError, _account, _load, _remove_jobs, _signal_values, checked_spec, signal_codes
+from .evaluation import (EvaluationError, _account, _load, _remove_jobs, _signal_values, checked_spec, signal_codes,
+                         signal_data)
 from .gates import RETURN, claim_of
 from .gates.edge import fair_benchmark
 from .groups import table
@@ -510,12 +511,16 @@ class _Update:
         reads = sorted({name for text in codes.values() for name in series_named(text, data.data.series_names)})
         count, why, fault = _recordable(data.market, start, first, reads)
         count = max(count, known)
-        if item.period and not count:
+        tag = f"paper-{sid}-{secrets.token_hex(4)}"
+        prepared, last_stock = signal_data(self.ledger, codes, data, self.storage, self.runner, tag)
+        if last_stock is not None and count > known and last_stock < market.keys[first + count - 1]:
+            count = max(known, int(np.searchsorted(market.keys, last_stock, side="right")) - first)
+            why = f"waiting for daily stock observations after {_day(last_stock)}"
+        if (item.period or last_stock is not None) and not count:
             self.save(item, None, [], [why])
             return Outcome(sid, why, fault, waiting=True)
-        tag = f"paper-{sid}-{secrets.token_hex(4)}"
         try:
-            signals = _signal_values(self.runner, codes, data.data, tag, groups)
+            signals = _signal_values(self.runner, codes, prepared, tag, groups)
             prints = _fingerprints(market, signals, first, first + count)
             troubles = [why] if why else []
             if known == count and prints[-1:] == [d["fingerprint"] for d in record.days[-1:]]:

@@ -33,10 +33,13 @@ from ..outcomes import (FIRST_DEFINITION, RETURN_KINDS, GroupSpec, baseline_name
 from ..payoff import displayed, fuller_reply, group_delay
 from ..runner import RunnerError, series_named
 from ..runs import RunContext, UnseenUnavailable
+from ..series import SAME_DAY
 from ..sim.accounting import load_costs
 from ..sim.funds import inverse_in_store
 from ..sizes import move_and_cost, without_costs
+from ..stock_groups import GroupError
 from .common import MAX_FREE_FORM, Inputs, Rejected, Reply, json_safe, no_later, static_check
+from .stock_groups import definitions
 from .universe import store_names
 
 MAX_SOURCES = 20
@@ -75,6 +78,15 @@ def _cache(ctx: RunContext, signal_id: str, values: np.ndarray | None) -> None:
             np.save(fh, np.asarray(values, dtype=np.float64), allow_pickle=False)
 
 
+def _recompute(ctx, card, group):
+    try:
+        data = ctx.signal_data(card)
+    except GroupError:
+        return None
+    run = ctx.runner.run("signal", ctx.ledger.read_code(card["code_sha256"]), data, tag=ctx.run_id, group=group)
+    return run.arrays["signal"] if run.ok else None
+
+
 def registered_values(ctx: RunContext, wanted: Callable[[dict], bool] | None = None,
                       ranked: bool = False) -> tuple[list[dict], list[str]]:
     """Registered signals of the run's store with their values on the run's own capped data:
@@ -104,9 +116,7 @@ def registered_values(ctx: RunContext, wanted: Callable[[dict], bool] | None = N
         if values is None and not (ctx.registered_dir / f"{sid}.failed").exists():
             # stored code of an earlier, registered signal: not code submitted in this call, so it
             # goes to the runner directly and does not mark the call as having run code
-            run = ctx.runner.run("signal", ctx.ledger.read_code(card["code_sha256"]), ctx.data, tag=ctx.run_id,
-                                 group=group)
-            values = run.arrays["signal"] if run.ok else None
+            values = _recompute(ctx, card, group)
             _cache(ctx, sid, values)
         if values is None:
             failed.append(sid)
@@ -205,9 +215,7 @@ def values_of(ctx: RunContext, ids: list[str]) -> dict:
         group = group_of(card.get("outcome"))
         values = _cached(ctx, sid, values_shape(bars, group))
         if values is None and not (ctx.registered_dir / f"{sid}.failed").exists():
-            run = ctx.runner.run("signal", ctx.ledger.read_code(card["code_sha256"]), ctx.data, tag=ctx.run_id,
-                                 group=group)
-            values = run.arrays["signal"] if run.ok else None
+            values = _recompute(ctx, card, group)
             _cache(ctx, sid, values)
         if values is None:
             problems.append(f"{sid} could not be recomputed on this data")
@@ -324,12 +332,16 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
     inp.check(outcome=outcome)
     static_check(ctx, code, outcome=outcome)
 
-    read = ctx.cache["series_named"] = series_named(code, ctx.series_names)
-    test = run_lookahead_test(ctx.submitted, code, ctx.data, tag=ctx.run_id,
+    frozen = definitions(ctx, code=code)
+    data = ctx.signal_data({"stock_groups": frozen})
+    read = ctx.cache["series_named"] = series_named(code, data.series_names)
+    test = run_lookahead_test(ctx.submitted, code, data, tag=ctx.run_id,
                               edges=test_bands(ctx.settings["lookahead_bands"]), group=group_of(outcome))
     record = {"outcome_key": spec.key(), "measured_by": measured_by(spec, ctx.interval), "lookahead": test.record(), "note": note}
     if read:
         record["series"] = read
+    if frozen:
+        record["stock_groups"] = frozen
     if test.error:
         return Reply(status="error", error=test.error, outcome=outcome, record=record)
     if not test.passed:
@@ -427,7 +439,7 @@ def measure_unseen(ctx: RunContext, code: str, trial: dict, values: np.ndarray) 
 
     outcome = trial["outcome"]
     try:
-        data = ctx.unseen_data()
+        data = ctx.signal_data(trial, ctx.unseen_data())
     except UnseenUnavailable as e:
         return unavailable(str(e))
     except Exception as e:  # noqa: BLE001 - recorded, and the signal registered without it
@@ -555,9 +567,10 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     # a second, denser look-ahead test before anything is written: more cut-offs than test_signal
     # uses, from a fresh hidden seed. Its full run also gives the values to compare with.
     code = ctx.ledger.read_code(trial["code_sha256"])
-    read = ctx.cache["series_named"] = series_named(code, ctx.series_names)
+    data = ctx.signal_data(trial)
+    read = ctx.cache["series_named"] = series_named(code, data.series_names)
     group = group_of(trial["outcome"])
-    test = run_lookahead_test(ctx.submitted, code, ctx.data, tag=ctx.run_id, group=group,
+    test = run_lookahead_test(ctx.submitted, code, data, tag=ctx.run_id, group=group,
                               edges=registration_bands(ctx.settings["lookahead_bands_at_registration"]))
     record = {"registered_from": trial_id, "lookahead": test.record()}
     if test.error:
@@ -607,6 +620,12 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     if read:
         # what the signal read besides bars, with the facts that date it
         offered = {e["name"]: e for e in ctx.series.get("offered") or []}
+        if frozen := trial.get("stock_groups"):
+            fields["stock_groups"] = frozen
+            for name in frozen:
+                have = np.flatnonzero(np.isfinite(data.market().reference[name]))
+                offered[name] = {"name": name, "source": "stock_group", "known": SAME_DAY,
+                                 "first_day": data.market().label(int(have[0])) if len(have) else None}
         fields["series"] = [offered[name] for name in read]
         record["series"] = read
     if unseen is not None:

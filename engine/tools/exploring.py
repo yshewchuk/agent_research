@@ -22,6 +22,7 @@ from ..sandbox.tables import CUT
 from ..sim.declared import SIGNAL_ID
 from .common import Inputs, Rejected, Reply, static_check
 from .signals import values_of
+from .stock_groups import definitions
 
 MAX_SIGNALS_READ = 10
 # a signal's id as code writes it; one that ranks a group is read as "sig-0001:AAA", a fund at a
@@ -91,7 +92,11 @@ def _named_pairs(ctx: RunContext, pairs) -> list[tuple[str, np.ndarray]]:
     if not isinstance(pairs, list) or not 1 <= len(pairs) <= MAX_SERIES:
         raise Rejected("input", f"series must be a list of 1 to {MAX_SERIES} objects such as "
                                 '{"symbol": "...", "field": "close"}')
-    market, out = ctx.market, []
+    refs = [p["ref"] for p in pairs if isinstance(p, dict) and isinstance(p.get("ref"), str)]
+    frozen = definitions(ctx, names=refs) if refs else {}
+    market, out = ctx.signal_data({"stock_groups": frozen}).market(), []
+    if frozen:
+        ctx.cache["series_named"] = refs
     for p in pairs:
         if isinstance(p, dict) and set(p) == {"ref"}:
             # one of the run's series, as code would read it with data.ref(name)
