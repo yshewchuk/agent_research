@@ -43,6 +43,7 @@ Run this after 20:00 New York time, or the next morning before the open:
 ```sh
 uv run research ingest funds --refresh-reference
 uv run research ingest cboe          # and `ingest orats`, if a strategy reads those series
+uv run research ingest treasury      # if a strategy reads the Treasury's rates
 uv run research build-curated
 uv run research paper update
 uv run research paper show
@@ -50,6 +51,7 @@ uv run research paper show
 
 - `paper update` downloads nothing. It prints the day the data ends on, and these steps when a session is missing.
 - `ingest` asks for bars up to yesterday in UTC, which is the last session from 20:00 New York on. Do not ask for a day before the vendor has it: Massive's downloads go on from the last day asked for, so a day that came back empty is not asked for again.
+- On the session after a day only the bond market was closed (Columbus Day, Veterans Day), the Treasury's rates have no new value. For a strategy that reads them, that session is recorded one session later.
 - `--refresh-reference` matters with Massive: without it, splits and dividends are fetched only once. Yahoo sends them with the bars.
 - `paper update` ends with exit code 1 when a strategy failed or was reported, and 0 otherwise.
 - Nothing is scheduled. If you miss some days, the next update records them, marked as written late.
