@@ -16,7 +16,7 @@ import argparse
 import math
 import time
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -44,7 +44,7 @@ from engine.agents.sources_scoring import price_controls, sources_judge
 from engine.confirmation import CONFIRMED, confirmation
 from engine.groups import daily_correlations, date_range
 from engine.heldback import judge as heldback_judge, stretch as heldback_stretch
-from engine.measure import partial_spearman, spearman
+from engine.measure import partial_spearman, rank, spearman
 from engine.outcomes import GroupSpec, OutcomeSpec, baseline_values, outcome_values, trailing_volatility
 from engine.runner import JobData
 
@@ -64,13 +64,26 @@ def _build_markets(m: SourcesMarket, *, include_series: bool = True):
     return full, finder
 
 
+def _excess_stretch(market, values: np.ndarray, spec: OutcomeSpec, start: int):
+    """The stretch with what the outcome's yardstick leaves of the signal's and the outcome's
+    ranks in place of both, as in `partial_spearman`."""
+    base = baseline_values(market, spec)
+    y = outcome_values(market, spec)
+    st = heldback_stretch(market, np.where(np.isfinite(base), values, np.nan), spec, start)
+    use = np.isfinite(values) & np.isfinite(y) & np.isfinite(base) & (np.arange(len(y)) >= start)
+    design = np.column_stack([np.ones(use.sum()), rank(base[use])])
+    rx, ry = (r - design @ np.linalg.lstsq(design, r, rcond=None)[0] for r in (rank(st.values), rank(st.outcomes)))
+    return replace(st, values=rx, outcomes=ry)
+
+
 def _confirm_single(values: np.ndarray, finder_data, full_data, spec: OutcomeSpec,
-                    early: float | None, late: float | None) -> bool:
+                    early: float | None, late: float | None, *, excess: bool = False) -> bool:
+    """Whether rule 2 confirms the signal: on its rank correlation, as the engine does, or with
+    `excess` on its rank correlation beyond the outcome's yardstick (volatility and volume)."""
     if early is None or late is None:
         return False
-    f_st = heldback_stretch(finder_data, values[:CAP], spec, 0)
-    h_st = heldback_stretch(full_data, values, spec, CAP)
-    judged = heldback_judge(spec, f_st, h_st, late)
+    st = _excess_stretch if excess else heldback_stretch
+    judged = heldback_judge(spec, st(finder_data, values[:CAP], spec, 0), st(full_data, values, spec, CAP), late)
     dec = confirmation({"measurements": {"rank_correlation": early}, "unseen": {"judged": judged}})
     return dec["status"] == CONFIRMED
 
@@ -90,8 +103,8 @@ def _calibrate_seed(seed: int) -> tuple[list[dict], dict]:
     # Series realism metrics on the empty market.
     iv_rv_corrs = []
     for sym in empty.tradeable:
-        iv = full.reference[f"{sym}.IV30"]
-        rv = trailing_volatility(full.column(sym, "close"), 20)
+        iv = null.reference[f"{sym}.IV30"]
+        rv = trailing_volatility(null.column(sym, "close"), 20)
         ok = np.isfinite(iv) & np.isfinite(rv)
         if ok.sum() > 100:
             iv_rv_corrs.append(float(np.corrcoef(iv[ok], rv[ok])[0, 1]))
@@ -296,11 +309,9 @@ def _price_only_seed(seed: int) -> list[dict]:
                 late = partial_spearman(pred[hk], y[hk], [b_full[hk]])
                 early_raw = spearman(pred[seen_ok], y[seen_ok])
                 late_raw = spearman(pred[held_ok], y[held_ok])
-                # For excess vol, a price-only predictor that copies RV20 gets classified built_in;
-                # check excess confirmation beyond trailing volatility too.
-                conf = False
-                if early is not None and late is not None and early * late > 0 and abs(late) > 0.08:
-                    conf = True
+                # A price-only predictor that copies RV20 is built-in structure: rule 2 is applied
+                # to what it says beyond trailing volatility.
+                conf = _confirm_single(pred, finder_no, full_no, spec, early, late, excess=True)
             else:
                 early = spearman(pred[seen_ok], y[seen_ok])
                 late = spearman(pred[held_ok], y[held_ok])
@@ -331,6 +342,7 @@ def run_price_only(seeds: int, workers: int) -> pd.DataFrame:
         rows = [r for batch in pool.map(_price_only_seed, range(seeds)) for r in batch]
     df = pd.DataFrame(rows)
     print(f"=== Strong price-only ceiling on series effects ({seeds} markets, {time.perf_counter() - t0:.1f}s) ===")
+    print("For iv_excess_vol, `finder`, `held` and the rule-2 `confirmed` are all beyond the volatility yardstick.")
     for model in ("price_ridge_y", "price_ridge_shift"):
         sub = df[df.model == model]
         print(f"\nModel: {model} (by kind, all tiers):")

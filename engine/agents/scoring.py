@@ -50,8 +50,9 @@ the registered outcome and separates short-lived traps from lasting effects.
 
 Answers that say `complete: true` list everything the market contains. A signal that matches
 nothing is then "absent from the market", not merely off a list. Each signal's entry gets a
-`class` (planted, built_in, absent, or unscored when its values could not be recomputed) and
-the confirmation status from its card. The bench (engine/agents/bench.py) writes such answers.
+`class` (planted, built_in, absent, or unscored when its values could not be recomputed or its
+series check failed) and the confirmation status from its card. The bench
+(engine/agents/bench.py) writes such answers.
 """
 from __future__ import annotations
 
@@ -582,12 +583,16 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
                         code = ledger.read_code(c["code_sha256"])
                         grp = group_of(c.get("outcome"))
                         result = runner.run("signal", code, data, tag="score", group=grp)
-                        values_of[c["signal_id"]] = result.arrays["signal"] if result.ok else None
-                        if answers.sources and result.ok and c.get("series"):
+                        values = result.arrays["signal"] if result.ok else None
+                        if answers.sources and values is not None and c.get("series"):
                             from .sources_scoring import series_dependence_check
-                            series_dep[c["signal_id"]] = series_dependence_check(
-                                code, data, runner, result.arrays["signal"], group=grp,
-                            )
+                            depends = series_dependence_check(code, data, runner, values, group=grp)
+                            if depends is None:
+                                values = None
+                            else:
+                                series_dep[c["signal_id"]] = depends
+                        # stored last: a signal whose series check failed or raised stays unscored
+                        values_of[c["signal_id"]] = values
                 if answers.questions:
                     from .question_scoring import inspect_trial_questions
                     tradeable = [s for s in inst.universe["tradeable"] if s in market.symbols] or list(market.symbols)

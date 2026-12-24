@@ -705,13 +705,16 @@ identical on the paired empty market). Each planted market holds **10 independen
   component), and `iv_excess_vol` (independent IV component predicting excess 5-bar volatility).
 - **5 price-only effects** (1 per tier, reused directly from `graded`): `own_price`, `lead`,
   `pair`, `group` and `part_time`.
-- All other series (unused maturities including `RATE.2M`, and all `vol` series on unplanted
-  funds) add nothing beyond prices.
+- No effect is planted on the other series (unused maturities including `RATE.2M`, and all `vol`
+  series on unplanted funds). They can still carry information beyond prices: unused maturities
+  share the level, slope and curvature factors with the planted rates. The study below measured
+  how often formulas on such series confirm on empty markets: at about the chance rate.
 
 A finding earns credit for a series effect **only** if series were offered, the signal read at
 least one series and actually varied with it (verified by counterfactual constant-series
 recomputation), and its capture against the planted shift residualised on the target fund's
 price-and-volume basis reaches `PART = 0.10` with matching beyond-prices partial correlation sign.
+If the constant-series recomputation itself fails, the signal is unscored and its session is left out.
 
 The scorecard reports: (1) planted series effects found, captured and confirmed by strength tier
 and kind; (2) price effects found, captured and confirmed with and without series; (3) false
@@ -738,8 +741,11 @@ uv run python -m tests.study_sources_bench --part power
   **4.25%** overall confirmation on paired empty markets.
 - **Strong price-only ceiling (200 markets, 22-feature price/volume Ridge regression):** both a
   predictor fitted to visible outcomes and an oracle price-only Ridge fitted directly to the true
-  hidden shift earn **0.000** capture (both without series and beyond prices) and ~0.00 held-back
-  correlation across all 5 series kinds (including `strong` tier).
+  hidden shift earn **0.000** capture (both without series and beyond prices) across all 5 series
+  kinds (including `strong` tier). Their mean held-back correlation is between −0.001 and 0.011 for
+  every kind, and rule 2 confirms 5.8% and 5.7% of them, about the chance rate. On `iv_excess_vol`
+  the correlation and the rule are for what the predictor says beyond the volatility yardstick
+  (confirmed 8.0% and 5.5%).
 - **Useless series (200 empty markets):** 10 rate and IV formulas across horizons 1 and 5 confirm
   on returns at **5.15%** (and orthogonal IV/rate formulas on 5-bar volatility at **3.87%**),
   matching the ~5% chance baseline. Raw `IV30` adds ~0.016 discovery / ~0.003 held-back partial

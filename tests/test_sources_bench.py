@@ -20,7 +20,7 @@ from engine.agents import AgentError, bench
 from engine.agents.bench_market import HELD_BACK
 from engine.agents.graded_scorecard import compare_scorecards, format_comparison
 from engine.agents.graded_scoring import FULL, PART
-from engine.agents.scoring import judge, load_answers, reference_series
+from engine.agents.scoring import judge, load_answers, reference_series, score_run
 from engine.agents.sources_market import (
     BARS,
     GENERATOR_VERSION,
@@ -42,10 +42,11 @@ from engine.agents.sources_scorecard import (
     summarize_sources,
 )
 from engine.cli import main
+from engine.config import Instance
 from engine.groups import daily_correlations
 from engine.measure import partial_spearman, spearman
 from engine.outcomes import OutcomeSpec, baseline_values, outcome_values, trailing_volatility
-from engine.runner import JobData
+from engine.runner import JobData, JobResult, Runner, RunnerError
 from tests.study_sources_bench import (
     CAP,
     _build_markets,
@@ -459,6 +460,11 @@ def test_sources_scorecard_and_compare_across_commits(tmp_path, capsys, reserved
     assert "Series capture:" in text and "Price capture:" in text and "minutes per session" in text
     assert main(["agent", "compare", str(fa), str(fb)]) == 0
     assert "Sources bench comparison" in capsys.readouterr().out
+    assert text.count("effort not recorded") == 2                 # scorecards from before it was recorded
+    card = json.loads(fb.read_text())
+    card["bench"]["efforts"] = {"with_series": "high"}
+    (tmp_path / "with-effort.json").write_text(json.dumps(card))
+    assert "effort high" in format_comparison(compare_scorecards(fa, tmp_path / "with-effort.json"))
 
     # Unfinished refused
     bad = _fake_sources_card(tmp_path / "bad", [[0.1, 0.1, 0.1, 0.1]] * 5, [[0.3, 0.3, 0.3, 0.3]] * 5,
@@ -498,7 +504,6 @@ def test_sources_cli_defaults_48_sessions_and_paired_expansion(tmp_path, monkeyp
     # Confirm without_series lake holds NO series_daily, while with_series lake holds all 68 series
     from engine.curated import load_index
     from engine.storage import open_storage
-    from engine.config import Instance
 
     inst_no = Instance(out / "setups" / "without_series" / "planted")
     inst_yes = Instance(out / "setups" / "with_series" / "planted")
@@ -529,6 +534,29 @@ def test_bench_yaml_series_option_validation(tmp_path):
     d_ok.mkdir()
     (d_ok / "bench.yaml").write_text("series: [rates]\nmodel: test\n")
     assert bench.read_setup(str(d_ok)).series == ("rates",)
+
+
+@pytest.mark.parametrize("reserved", [False, True])
+def test_a_setup_keeps_its_effort_and_turns_when_it_is_split_into_without_and_with_series(tmp_path, monkeypatch, reserved):
+    folder, asked = tmp_path / "own", []
+    folder.mkdir()
+    (folder / "bench.yaml").write_text("effort: high\nmax_turns: 7\nmodel: test\n")
+    setup = bench.read_setup(str(folder))
+    assert (setup.effort, setup.max_turns, setup.series) == ("high", 7, None)
+
+    def trial(*args, **kwargs):
+        asked.append((args[10], kwargs["effort"]))
+        return {"scorecard": None, "runs": [{"label": "01", "run": None, "ended": "failed", "instance": "none", "summary": {}}]}
+
+    monkeypatch.setattr(bench, "run_trial", trial)
+    out = tmp_path / "out"
+    card = bench.run_bench(out, [setup], suite="sources", markets=1, runs=1, effort="low", reserved=reserved,
+                           say=lambda _: None)
+    assert asked == [(7, "high")] * 4
+    assert card["bench"]["efforts"] == {"own-without": "high", "own-with": "high"}
+    if not reserved:
+        assert [(s["effort"], s["max_turns"], s["series"]) for s in card["setups"]] == [("high", 7, False), ("high", 7, True)]
+        assert (out / "scorecard.txt").read_text().count("effort high") == 2
 
 
 # ---------- full offline sandbox flow: normal tools, lookahead, constant-series cheat, secrecy ----------
@@ -691,3 +719,37 @@ def test_offline_sandbox_sources_bench_tools_lookahead_and_secrecy(tmp_path, res
             nonzero = vals[vals != 0]
             if len(nonzero):
                 assert not np.isin(nonzero, nums).any()
+
+
+@needs_sandbox
+def test_a_signal_whose_series_check_failed_is_unscored(tmp_path, monkeypatch):
+    market = sources_market(0, planted=True)
+    strong = next(e for e in market.effects if e.effect_source == "series" and e.tier == "strong")
+    kind = "forward_volatility" if strong.kind == "iv_excess_vol" else "forward_return"
+    calls = register("Strong series", _series_code(strong), kind=kind, symbol=strong.target, horizon=strong.horizon)
+    folder = setup_folder(tmp_path, "own", {"mode": "tools", "calls": calls}, {}, series=True)
+    out = tmp_path / "out"
+    card = bench.run_bench(out, [bench.read_setup(str(folder))], suite="sources", markets=1, runs=1, say=lambda _: None)
+    run_id = card["cells"]["own"]["planted"]["runs"][0]["run"]
+    inst = Instance(next((out / "trials" / "own" / "planted" / "instances").iterdir()))
+    answers = load_answers(out / "private" / "planted" / "answers.yaml")
+    assert score_run(inst, run_id, answers)["signals"][0]["class"] == "planted"
+
+    run = Runner.run
+    for failure in (JobResult(ok=False, error={"type": "TimeLimit", "message": "too slow", "line": None}),
+                    RunnerError("the sandbox did not start")):
+        def failing(self, *args, failure=failure, **kwargs):
+            if kwargs.get("tag") != "score-series-dep":
+                return run(self, *args, **kwargs)
+            if isinstance(failure, Exception):
+                raise failure
+            return failure
+
+        monkeypatch.setattr(Runner, "run", failing)
+        scored = score_run(inst, run_id, answers)
+        entry = scored["signals"][0]
+        assert entry["class"] == "unscored" and entry["capture"] is None and entry["matches"] is None
+        assert scored["found"] == {} and scored["classes"]["absent"] == 0
+        row = {"scored": True, "signals": scored["signals"]}
+        add_sources_scores({"runs": [row]}, card["markets"]["planted"]["planted"])
+        assert row["scored"] is False and "score" not in row      # the session is left out, not counted as 0

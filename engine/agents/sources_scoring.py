@@ -133,9 +133,11 @@ def beyond_prices_capture(values: np.ndarray, market: MarketData, outcome: dict,
     }
 
 
-def series_dependence_check(code: str, data, runner, values: np.ndarray, group=None) -> bool:
+def series_dependence_check(code: str, data, runner, values: np.ndarray, group=None) -> bool | None:
     """Counterfactual check: replace every offered series' values with its finite median and
-    recompute. Returns True iff the signal's outputs actually depend on the series values."""
+    recompute. Returns whether the signal's outputs actually depend on the series values, or
+    None when the job failed: that says neither, whatever stopped it, so the caller must leave
+    the signal unscored."""
     if not data.series_names or len(data.series["value"]) == 0:
         return False
     vals = np.asarray(data.series["value"], dtype=np.float64).copy()
@@ -155,7 +157,7 @@ def series_dependence_check(code: str, data, runner, values: np.ndarray, group=N
     )
     res = runner.run("signal", code, const_data, tag="score-series-dep", group=group)
     if not res.ok:
-        return True          # code broke when series went constant -> depended on series variation
+        return None
     alt = res.arrays["signal"]
     if alt.shape != values.shape:
         return True

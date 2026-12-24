@@ -31,10 +31,13 @@ Each planted market holds 10 independent effects on 16 disjoint tradeable funds
   5 price-only effects (1 at each of the 5 strength tiers, reused from `graded`):
     own_price, lead, pair, group, part_time
 
-All other series in the market (unused maturities including the late starter,
-and all `vol` series on unplanted funds) add nothing beyond prices and confirm
-no more often than chance. Across every aligned 5-seed block, each of the 10
-kinds appears once at every strength tier.
+No effect is planted on the other series (unused maturities including the late
+starter, and all `vol` series on unplanted funds). They can still carry
+information beyond prices: unused maturities share the level, slope and
+curvature factors with the planted rates. What the study measured
+(`tests/study_sources_bench.py`, on empty markets) is that formulas on such
+series confirm at about the chance rate. Across every aligned 5-seed block,
+each of the 10 kinds appears once at every strength tier.
 """
 from __future__ import annotations
 
