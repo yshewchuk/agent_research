@@ -493,8 +493,12 @@ def compare_scorecards(first: str | Path, second: str | Path, *,
     suite_a, suite_b = ba.get("suite") or "basic", bb.get("suite") or "basic"
     if suite_a != suite_b:
         raise AgentError(f"cannot compare different suites: {suite_a!r} vs {suite_b!r}")
+    if suite_a == "developer":
+        from .developer_scorecard import compare_developer_scorecards
+        return compare_developer_scorecards(doc_a, path_a, doc_b, path_b,
+                                            setup_a=setup_a, setup_b=setup_b, deals=deals, alpha=alpha)
     if suite_a != "graded":
-        raise AgentError(f"scorecard comparison requires --suite graded scorecards, not {suite_a!r}")
+        raise AgentError(f"scorecard comparison requires --suite graded or --suite developer scorecards, not {suite_a!r}")
 
     for label, doc in (("first", doc_a), ("second", doc_b)):
         why = _is_unfinished(doc)
@@ -610,6 +614,9 @@ def _fmt_comp(c: dict | None) -> str:
 
 
 def format_comparison(result: dict) -> str:
+    if result.get("suite") == "developer":
+        from .developer_scorecard import format_developer_comparison
+        return format_developer_comparison(result)
     from .bench import _table
 
     a, b, m = result["first"], result["second"], result["main"]

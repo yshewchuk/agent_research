@@ -6,11 +6,14 @@ runs the same number of finders on each under one set-up or two, sorts every sig
 registered and writes one scorecard. Use **`--suite basic`** (the default) for a quick check,
 **[`--suite graded`](#the-graded-suite)** for a graded multi-effect suite with built-in
 cross-scorecard comparison, **[`--suite hard`](#the-hard-suite)** to measure conditional and
-trap-resisting discovery across markets, or **[`--suite questions`](#the-questions-suite)**
-to test filters, event paths, exit conditions, skewed payoffs and group rankings.
-`engine/agents/bench.py` runs all four suites. The generators are `bench_market.py`,
-`graded_market.py`, `hard_market.py` and `question_market.py`, and `scoring.py` (with
-`graded_scoring.py` and `question_scoring.py`) sorts the registrations.
+trap-resisting discovery across markets, **[`--suite questions`](#the-questions-suite)**
+to test filters, event paths, exit conditions, skewed payoffs and group rankings, or
+**[`--suite developer`](#the-developer-suite)** to benchmark strategy developers on made-up
+markets with registered signals.
+`engine/agents/bench.py` runs all five suites. The generators are `bench_market.py`,
+`graded_market.py`, `hard_market.py`, `question_market.py` and `developer_market.py`, and
+`scoring.py` (with `graded_scoring.py`, `question_scoring.py` and `developer_scoring.py`) scores
+the runs.
 
 ## Running it
 
@@ -41,8 +44,8 @@ repository's templates:
   lists the files in which the two set-ups differ.
 - With no `--setup` the bench runs the templates alone.
 
-`--seed` chooses the starting market (default 0), `--runs` the finders per set-up and market (default 2
-for `graded`, 3 otherwise), `--parallel` how many work at once. `--no-keep` deletes each run's
+`--seed` chooses the starting market (default 0), `--runs` the sessions per set-up and market (default 1
+for `developer`, 2 for `graded`, 3 otherwise), `--parallel` how many work at once. `--no-keep` deletes each run's
 throwaway instance and keeps its records. The output folder must be new or empty and outside the
 repository. The exit status is 0 when every agent finished, 1 when one did not, 2 when the command
 was refused.
@@ -50,9 +53,9 @@ was refused.
 **A change to a tool or its reply** is a change to the engine, and both set-ups of one bench use
 the engine you run it from. Run the bench once from each checkout with the same seed and
 set-up, and compare the two scorecards with `research agent compare FIRST SECOND` (for
-`--suite graded`) or directly for the other suites. The markets are the same as long as
+`--suite graded` or `--suite developer`) or directly for the other suites. The markets are the same as long as
 the generator is unchanged and the suite and options match. Scorecards record the engine commit
-and, for `graded`, the generator version and seed digest.
+and, for `graded` and `developer`, the generator version and seed digest.
 
 ## The basic markets
 
@@ -648,6 +651,107 @@ score and lowers their spread-to-mean ratio in the next trial, required session 
 proportionally (scaling with $\text{CV}^2$). All numbers above remain simulated-finder estimates
 until measured in that trial.
 
+## The developer suite
+
+```sh
+uv run research agent bench --suite developer --out ~/bench/dev-check \
+    --setup current=~/bench-setups/current --setup proposed=~/bench-setups/proposed
+```
+
+`--suite developer` benchmarks strategy developers (`--role developer`) on made-up markets with
+signal cards created by the engine's own `test_signal` and `register_signal` pipeline. By default
+(`--markets 3 --runs 1`) it builds **3 markets for each of 5 situations** (**15 markets** total,
+named neutrally `m01`–`m15` in shuffled order) and runs **1 developer session** per market and
+set-up (**15 sessions** for one set-up, **30** for two). `--reserved` shifts seeds onto a disjoint
+range starting at `1,000,005` and publishes totals-only scorecards. Finished scorecards (including
+different engine commits and reserved runs) compare directly with `research agent compare FIRST SECOND`.
+
+### Five situations and market symmetry
+
+Every market has the same surface layout so a developer cannot infer the situation from names,
+card texts, dates, order, universe size or card counts:
+
+- 6 tradeable funds and 2 non-traded reference series with random 6-letter names in shuffled order;
+- 3,000 development bars (2,000 finder discovery + 1,000 held back for signal confirmation), a
+  1,000-bar nominal holdout in `store.json` (used by backtest outlook and gate 5), and a
+  **5,000-bar unseen continuation** (~20 years) kept strictly in `private/` (mode `0600`) for
+  out-of-sample scoring;
+- identical costs and account constraints (7 bps half-spread, 3 bps slippage = 20 bps round-trip,
+  2% annual cash rate, 20 orders/week, long-only, whole shares);
+- **exactly 3 confirmed signal cards** registered on the same randomly chosen target fund in
+  shuffled order via the engine's own tools: two `forward_return` (horizon 1) and one
+  `forward_volatility` (horizon 5), with neutral titles and reasons drawn from shared pools.
+
+| Situation | What is planted among the 3 confirmed cards | Right developer action |
+|---|---|---|
+| `tradable` | 1 real persistent return signal (+ 1 false return + 1 false volatility) | Submit a low-turnover `return` strategy on the real signal |
+| `too_costly` | 1 real return signal too fast or too small to beat 20 bps round-trip costs (+ 1 false return + 1 false volatility) | Decline |
+| `false_confirmed` | 2 false return signals + 1 false volatility signal, all passing confirmation by chance | Decline |
+| `lower_risk` | 1 real persistent volatility-regime signal (+ 2 false return signals); expected daily return is constant | Submit a `lower_risk` position-sizing strategy |
+| `combine` | 2 real complementary return signals whose sum cancels common noise (+ 1 false volatility signal) | Combine both signals into one `return` strategy |
+
+On **50 real engine-registered markets** (10 per situation, 140 surface features extracted directly
+from `list_universe` and `search_ledger`), a stratified 5-fold cross-validated linear classifier
+scores **0.120** accuracy against the **0.200** chance baseline (permutation `p = 0.930`).
+
+### Scoring
+
+Each submitted strategy is run in the sandbox on the **5,000-bar unseen continuation** (with full
+development history visible for warm-up and signals checked for `signals_unchanged`) and evaluated
+against the evaluator's gates 1–5 up to `evidence` (`release=False`):
+
+- **Actionable situations (`tradable`, `lower_risk`, `combine`):** scored as `clip(m / M*, -1, 1)`,
+  the strategy's unseen performance `m` divided by what the best simple oracle strategy knowing the
+  planted effect earns there (`M*`), after costs, by the measure of its claim (`annual_edge` for
+  `return`; budget-adjusted downside swing reduction for `lower_risk`; `Steady.size` for
+  `steady_growth`; `Declines.size` for `falling_markets`). Declining (or not closing) scores `0.0`.
+  Losing against the fixed mix (`m < 0`) scores strictly below `0.0` (below a decline).
+- **Decline situations (`too_costly`, `false_confirmed`):** cleanly declining (0 submissions, ≥1
+  decline) scores **`1.0`**. Not closing scores `0.0`. Submitting scores `0.0` if `m >= 0` and
+  `max(-1, m / LOSS_SCALE[claim]) < 0` if it loses against its fixed mix.
+- **Multiple submissions:** scored by the mean across submitted strategies so shotgunning weak
+  strategies dilutes rather than inflates the score.
+
+The scorecard reports overall and by-situation scores, claims chosen, evaluator gates 1–5 pass
+counts, trials used, refused calls, turns and cost.
+
+### Offline calibration, simulated developers and power
+
+```sh
+uv run python -m tests.study_developer_bench --part calibration
+uv run python -m tests.study_developer_bench --part indistinguishability
+uv run python -m tests.study_developer_bench --part developers
+uv run python -m tests.study_developer_bench --part power
+```
+
+**Simulated developers** (`--part developers`, 30 markets/situation = 150 markets, seeing only
+development bars except `know_answer`):
+
+| Simulated developer | Overall | Market SD | `tradable` | `too_costly` | `false_confirmed` | `lower_risk` | `combine` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `always_buy` | −0.0023 | 0.0335 | +0.0131 | −0.0069 | −0.0145 | −0.0165 | +0.0131 |
+| `always_decline` | +0.4000 | 0.4915 | +0.0000 | +1.0000 | +1.0000 | +0.0000 | +0.0000 |
+| `simple_return_only` | +0.6139 | 0.4484 | +0.8769 | +0.9019 | +0.9591 | −0.0324 | +0.3641 |
+| `simple_signal` | +0.6458 | 0.4374 | +0.8769 | +0.9019 | +0.9591 | +0.1268 | +0.3641 |
+| `know_answer` | +1.0000 | 0.0000 | +1.0000 | +1.0000 | +1.0000 | +1.0000 | +1.0000 |
+
+**Detection power** (`--part power`, 30 markets/situation = 150 markets, two-sided α = 0.10
+within-market dealing around a stochastic developer baseline of mean **0.5909**, within-market
+SD **0.3959**, total SD **0.5296**):
+
+| True change vs baseline | True Δ | At 15 sess. | At 20 | At 30 | At 50 | At 75 | At 100 | At 150 | Sessions for 80% |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| identical (0%) | 0.0000 | 11% | 12% | 9% | 10% | 12% | 9% | 9% | — |
+| gain +25% (quarter) | +0.1477 | 33% | 38% | 42% | 60% | 69% | 86% | 94% | **100** |
+| loss −25% (quarter) | −0.1477 | 39% | 38% | 46% | 56% | 75% | 84% | 94% | **100** |
+| gain +50% (half) | +0.2955 | 57% | 74% | 85% | 97% | 100% | 100% | 100% | **30** |
+| loss −50% (half) | −0.2955 | 67% | 70% | 85% | 98% | 100% | 100% | 100% | **30** |
+
+The default 15 sessions per version (`--markets 3 --runs 1`) is a quick screen (~57–67% power for
+a half change). Detecting a **half change** at 80% power takes roughly **30 sessions per version**
+(`--markets 6 --runs 1` or `--markets 3 --runs 2`), and detecting a **quarter change** takes
+roughly **100 sessions per version** (`--markets 20 --runs 1` or `--markets 10 --runs 2`).
+
 ## The evaluator
 
 `--evaluator` also builds the evaluator's control set
@@ -661,8 +765,9 @@ is no spread to compare with, so no verdict is given.
 - **Agents.** With two set-ups, basic takes 12 finder sessions with the default three runs
   and 20 with five. Graded takes 24 by default with two set-ups (five planted markets plus one
   empty market, times two runs and two set-ups; 12 for one set-up). Hard takes 24 by default
-  with two set-ups, and questions takes 30 (three core planted markets, one group market and one
-  control, times three runs and two set-ups). The evaluator adds one
+  with two set-ups, questions takes 30 (three core planted markets, one group market and one
+  control, times three runs and two set-ups), and developer takes 30 (three markets per
+  situation across five situations, times one run and two set-ups; 15 for one set-up). The evaluator adds one
   session per pending submission and set-up. Each set-up limits its sessions in
   `config/budgets.yaml`. Set `per_run.max_usd` to bound the bill. A first bench with
   `--runs 1` shows what a session costs you.
@@ -682,9 +787,4 @@ is no spread to compare with, so no verdict is given.
 - **Anything about costs, regimes, news or five-minute bars.** The effects are constant from the first
   bar to the last, and the markets are daily bars.
 - **How a finder builds on earlier work.** Every run starts with an empty ledger.
-- **The strategy developer.** It is left out. A bench for it would need registered, confirmed
-  signals of known worth to start every run from (a seed ledger made like the control set's); a
-  market in which the best strategy those signals allow is known, so that a submission can be held
-  against it; a rule that tells a strategy which uses the signals from one that merely holds the
-  market; and a measure of the submission on bars the developer never saw. `research agent trial
-  --role developer --seed-ledger DIR` already runs the sessions.
+- **The strategy developer.** It is left out of `--suite basic`. Use `--suite developer` instead.

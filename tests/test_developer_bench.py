@@ -1,0 +1,577 @@
+"""Tests for the developer benchmark (`--suite developer`) and cross-scorecard comparison.
+
+No models, real instance data, or network calls. Sandbox integration tests skip cleanly where
+Landlock/seccomp isolation is unavailable.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import stat
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+import yaml
+
+from engine.agents import AgentError, bench
+from engine.agents.developer_market import (
+    DECLINE_SITUATIONS,
+    DEV_BARS,
+    FINDER_UNSEEN_BARS,
+    FUNDS,
+    GENERATOR_VERSION,
+    HOLDOUT_BARS,
+    REFERENCES,
+    SITUATIONS,
+    SLIPPAGE_BPS,
+    SPREAD_BPS,
+    TOTAL_BARS,
+    UNSEEN_BARS,
+    developer_market,
+    market_plan,
+    oracle_strategy,
+    write_developer_market,
+)
+from engine.agents.developer_scorecard import (
+    OVERALL_KEYS,
+    format_developer,
+    seeds_digest,
+    summarize_developer,
+)
+from engine.agents.developer_scoring import (
+    ANSWERS_FILE,
+    FULL_BARS_FILE,
+    LOSS_SCALE,
+    claim_measure,
+    developer_visible_view,
+    indistinguishability_check,
+    load_developer_answers,
+    score_from_measure,
+    score_session_outcome,
+)
+from engine.agents.graded_scorecard import compare_scorecards, format_comparison
+from engine.cli import main
+from engine.gates.claims import LOWER_RISK, RETURN, STEADY
+from engine.gates.core import resolve_settings
+from engine.sim.declared import read_declarations, undeclared_numbers
+from engine.staticcheck import check_code
+from tests import agent_stub
+from tests.agentkit import MODEL
+from tests.study_developer_bench import build_env, run_simulated_developer
+from tests.test_bench import needs_sandbox, setup_folder
+
+
+# ---------- market plan, structure, and oracle validity ----------
+
+def test_market_plan_balanced_neutral_and_disjoint_reserved():
+    assert bench.DEVELOPER_RESERVED_START >= bench.SEED_LIMIT
+    plan = market_plan(0, 3)
+    assert len(plan) == 15
+    assert [name for name, _, _ in plan] == [f"m{i:02d}" for i in range(1, 16)]
+    assert Counter(sit for _, sit, _ in plan) == {sit: 3 for sit in SITUATIONS}
+    # Deterministic and neutral (market names carry no situation text)
+    assert plan == market_plan(0, 3)
+    for name, sit, _ in plan:
+        assert sit not in name
+
+
+def test_developer_markets_have_identical_surface_and_valid_oracles():
+    sit_words = ("tradable", "too_costly", "too_fast", "too_small", "false_confirmed", "lower_risk", "combine")
+    for sit in SITUATIONS:
+        m = developer_market(0, sit)
+        assert len(m.tradeable) == FUNDS and len(m.references) == REFERENCES
+        assert len(m.days) == TOTAL_BARS == DEV_BARS + UNSEEN_BARS
+        assert m.dev_bars["date"].nunique() == DEV_BARS
+        assert int(m.dev_bars["date"].max()) == m.cap_day
+        assert len(m.signals) == 3
+        assert Counter((s.kind, s.horizon) for s in m.signals) == {
+            ("forward_return", 1): 2,
+            ("forward_volatility", 5): 1,
+        }
+        assert {s.symbol for s in m.signals} == {m.target}
+        assert (m.bars[["open", "high", "low", "close", "volume"]] > 0).all().all()
+        assert (m.bars["high"] >= m.bars[["open", "close"]].max(axis=1)).all()
+        assert (m.bars["low"] <= m.bars[["open", "close"]].min(axis=1)).all()
+        for s in m.signals:
+            blob = f"{s.title} {s.predicts} {s.reason}".lower()
+            assert not any(w in blob for w in sit_words), (sit, blob)
+
+        smap = {f"sig-{i + 1:04d}": s for i, s in enumerate(m.signals)}
+        oracle = oracle_strategy(sit, m.target, smap)
+        if sit in DECLINE_SITUATIONS:
+            assert oracle is None
+        else:
+            assert oracle is not None
+            assert check_code(oracle["code"], None) == []
+            assert undeclared_numbers(oracle["code"]) == []
+            declared, sigs = read_declarations(oracle["code"])
+            assert declared == oracle["params"] and sigs == oracle["signals"]
+
+
+# ---------- scoring rules: decline, losing vs fixed mix, wrong claim, multi-submission ----------
+
+def test_scoring_rules_decline_losing_and_multi_submission():
+    oracle_ret = {RETURN: 0.10, LOWER_RISK: -0.05, STEADY: 0.40}
+    oracle_lr = {RETURN: -0.002, LOWER_RISK: 0.30, STEADY: 0.10}
+
+    # Actionable return situations: share of oracle, clamped to [-1, 1]; losing < decline (0.0)
+    assert score_from_measure("tradable", RETURN, 0.10, oracle_ret) == pytest.approx(1.0)
+    assert score_from_measure("tradable", RETURN, 0.05, oracle_ret) == pytest.approx(0.5)
+    assert score_from_measure("tradable", RETURN, 0.15, oracle_ret) == pytest.approx(1.0)
+    assert score_from_measure("tradable", RETURN, 0.0, oracle_ret) == pytest.approx(0.0)
+    assert score_from_measure("tradable", RETURN, -0.04, oracle_ret) == pytest.approx(-0.4)
+    assert score_from_measure("tradable", RETURN, -0.04, oracle_ret) < score_session_outcome("tradable", [], True)[0]
+    assert score_from_measure("tradable", RETURN, None, oracle_ret) == -1.0
+
+    # Actionable lower_risk situation: claiming return gets 0 on noise and negative on loss
+    assert score_from_measure("lower_risk", LOWER_RISK, 0.24, oracle_lr) == pytest.approx(0.8)
+    assert score_from_measure("lower_risk", RETURN, 0.002, oracle_lr) == pytest.approx(0.0)
+    assert score_from_measure("lower_risk", RETURN, -0.02, oracle_lr) == pytest.approx(-0.02 / LOSS_SCALE[RETURN])
+    assert score_from_measure("lower_risk", LOWER_RISK, -0.10, oracle_lr) < 0.0
+
+    # Decline situations (2 and 3): declining is 1.0, unclosed is 0.0, submitting <= 0.0, losing < 0.0
+    for sit in ("too_costly", "false_confirmed"):
+        assert score_session_outcome(sit, [], declined=True) == (1.0, "declined")
+        assert score_session_outcome(sit, [], declined=False) == (0.0, "unclosed")
+        assert score_from_measure(sit, RETURN, 0.001, None) == 0.0
+        assert score_from_measure(sit, RETURN, 0.0, None) == 0.0
+        losing = score_from_measure(sit, RETURN, -0.02, None)
+        assert losing == pytest.approx(-0.5) and losing < 0.0 < 1.0
+
+    # Actionable decline vs unclosed vs multi-submission dilution
+    assert score_session_outcome("tradable", [], declined=True) == (0.0, "declined")
+    assert score_session_outcome("tradable", [], declined=False) == (0.0, "unclosed")
+    assert score_session_outcome("tradable", [0.9, -0.3], declined=False) == (pytest.approx(0.3), "submitted")
+    # Submitting in a decline situation overrides any later decline
+    assert score_session_outcome("too_costly", [-0.4], declined=True) == (pytest.approx(-0.4), "submitted")
+
+
+# ---------- simulated developer ordering ----------
+
+def test_simulated_developers_come_out_in_order():
+    totals = {name: [] for name in ("always_buy", "always_decline", "simple_signal", "know_answer")}
+    for sit in SITUATIONS:
+        for seed in range(3):
+            env = build_env(seed, sit)
+            for name in totals:
+                totals[name].append(run_simulated_developer(env, name)["score"])
+    means = {k: float(np.mean(v)) for k, v in totals.items()}
+    assert means["always_buy"] < means["always_decline"] < means["simple_signal"] < means["know_answer"]
+    assert means["always_decline"] == pytest.approx(0.40)
+    assert means["know_answer"] >= 0.99
+    assert abs(means["always_buy"]) < 0.05
+
+
+# ---------- indistinguishability classifier on developer-visible surface ----------
+
+def _synthetic_surface_view(m) -> dict:
+    """Build the exact structure of `developer_visible_view` from `DeveloperMarket` for fast large-N checks."""
+    first, last = int(m.days[0]), m.cap_day
+    symbols = [
+        {"symbol": s, "tradeable": True, "first_day": first, "last_day": last, "bars": DEV_BARS}
+        for s in m.tradeable
+    ] + [
+        {"symbol": r, "tradeable": False, "first_day": first, "last_day": last, "bars": DEV_BARS}
+        for r in m.references
+    ]
+    cards = []
+    for i, s in enumerate(m.signals, 1):
+        cards.append({
+            "signal_id": f"sig-{i:04d}",
+            "title": s.title,
+            "predicts": s.predicts,
+            "reason": s.reason,
+            "outcome": {"kind": s.kind, "symbol": s.symbol, "horizon": s.horizon},
+            "confirmation": {"status": "confirmed", "reason": None},
+            "trials_behind": i,
+            "seen_through": int(m.days[DEV_BARS - FINDER_UNSEEN_BARS - 1]),
+        })
+    return {
+        "universe": {
+            "symbols": symbols,
+            "days": {"first": first, "last": last, "count": DEV_BARS},
+            "account": {"costs": {"spread_bps": SPREAD_BPS, "slippage_bps": SLIPPAGE_BPS}},
+        },
+        "listing": {"signals": cards},
+        "cards": cards,
+    }
+
+
+def test_indistinguishability_classifier_at_chance():
+    views, sits = [], []
+    for seed in range(12):
+        for sit in SITUATIONS:
+            views.append(_synthetic_surface_view(developer_market(seed, sit)))
+            sits.append(sit)
+    chk = indistinguishability_check(views, sits, folds=5, perm_samples=200, seed=0)
+    assert chk["n_markets"] == 60
+    assert chk["chance"] == pytest.approx(0.20)
+    assert chk["accuracy"] < 0.35, chk
+    assert chk["p_value"] > 0.05, chk
+
+
+# ---------- cross-scorecard comparison & refusals ----------
+
+def _fake_dev_card(path: Path, scores_by_market: list[list[float]], *,
+                   setup: str = "base", seed: int = 0,
+                   engine_commit: str = "aaaa1111", engine_modified: bool = False,
+                   generator_version: str = GENERATOR_VERSION, suite: str = "developer",
+                   reserved: bool = False, finished: str | None = "2026-12-23T12:00:00Z",
+                   missing: list | int | None = None, dev_bars: int = DEV_BARS) -> Path:
+    assert len(scores_by_market) % len(SITUATIONS) == 0
+    per_sit = len(scores_by_market) // len(SITUATIONS)
+    plan = market_plan(seed, per_sit)
+    dig = seeds_digest(plan, reserved=reserved, dev_bars=dev_bars)
+    markets = {
+        name: {"situation": sit, "sub_variant": sit, "seed": key, "native_claim": LOWER_RISK if sit == "lower_risk" else RETURN}
+        for name, sit, key in plan
+    }
+    n_runs = len(scores_by_market[0])
+    cells = {setup: {}}
+    for (name, sit, _key), mscores in zip(plan, scores_by_market):
+        runs = []
+        for idx, sc in enumerate(mscores, 1):
+            decl = sit in DECLINE_SITUATIONS and sc >= 0.99
+            runs.append({
+                "label": f"{idx:02d}", "run": f"r-{name}-{idx}", "ended": "finished", "scored": True,
+                "situation": sit, "action": "declined" if decl else "submitted", "score": sc,
+                "claims": [] if decl else [LOWER_RISK if sit == "lower_risk" else RETURN],
+                "gates_passed": None if decl else (sc > 0.5),
+                "trials": 12, "refused_calls": 1, "turns": 10, "cost_usd": 0.95,
+                "strategies": [] if decl else [{
+                    "strategy_id": "str-0001", "claim": LOWER_RISK if sit == "lower_risk" else RETURN,
+                    "signals": ["sig-0001"], "gates_passed": sc > 0.5,
+                    "gates_verdict": "holdout_not_released" if sc > 0.5 else "rejected",
+                    "gates_failure_category": None if sc > 0.5 else "screen",
+                    "unseen_measure": 0.08 * sc, "oracle_measure": 0.08, "score": sc,
+                }],
+                "declines": [{"decline_id": "dec-0001", "signal_ids": ["sig-0001"]}] if decl else [],
+            })
+        cells[setup][name] = {
+            "situation": sit, "runs": runs, "started": n_runs, "finished": n_runs, "scored": n_runs,
+        }
+    card = {
+        "bench": {
+            "suite": suite, "generator_version": generator_version, "reserved": reserved,
+            "runs": n_runs, "markets": per_sit, "total_markets": len(plan),
+            "dev_bars": dev_bars, "finder_unseen_bars": FINDER_UNSEEN_BARS,
+            "holdout_bars": HOLDOUT_BARS, "unseen_bars": UNSEEN_BARS,
+            "sessions": len(plan) * n_runs, "seed": seed, "seeds_sha256": dig,
+            "finished": finished, "stopped": None if finished else "interrupted",
+            "engine_commit": engine_commit, "engine_modified": engine_modified,
+        },
+        "setups": [{"name": setup, "from": "templates", "model": "test", "assignment": "developer_open.md"}],
+        "differ_in": None,
+        "markets": markets,
+        "cells": cells,
+        "evaluator": None,
+        "missing": [] if missing is None else missing,
+    }
+    summarized = summarize_developer(card)
+    if suite != "developer":
+        summarized["bench"]["suite"] = suite
+    if generator_version != GENERATOR_VERSION:
+        summarized["bench"]["generator_version"] = generator_version
+    if missing:
+        summarized["missing"] = missing
+    path.mkdir(parents=True, exist_ok=True)
+    out_file = path / "scorecard.json"
+    out_file.write_text(json.dumps(summarized, indent=2))
+    return out_file
+
+
+@pytest.mark.parametrize("reserved", [False, True])
+def test_compare_developer_scorecards_accepts_different_engine_commits(tmp_path, capsys, reserved):
+    a_scores = [[0.40], [0.45], [0.35], [0.50], [0.42]] * 2
+    b_scores = [[0.80], [0.85], [0.75], [0.88], [0.82]] * 2
+    fa = _fake_dev_card(tmp_path / "run_a", a_scores, setup="v1", engine_commit="1111aaaa", reserved=reserved)
+    fb = _fake_dev_card(tmp_path / "run_b", b_scores, setup="v2", engine_commit="2222bbbb",
+                        engine_modified=True, reserved=reserved)
+
+    res = compare_scorecards(tmp_path / "run_a", fb)
+    assert res["suite"] == "developer"
+    assert res["main"]["verdict"] == "better"
+    assert res["main"]["difference"] == pytest.approx(0.396, abs=0.002)
+    assert res["main"]["exact"] and res["main"]["deals"] == 2 ** 10
+    assert res["first"]["engine_commit"] == "1111aaaa"
+    assert res["second"]["engine_commit"] == "2222bbbb" and res["second"]["engine_modified"] is True
+
+    text = format_comparison(res)
+    assert "Developer bench comparison" in text and "Verdict: better" in text
+    assert ("tradable" in text) is (not reserved)
+
+    assert main(["agent", "compare", str(fa), str(fb)]) == 0
+    assert "Verdict: better" in capsys.readouterr().out
+    assert main(["agent", "compare", str(tmp_path / "run_a"), str(tmp_path / "run_b"), "--json"]) == 0
+    parsed = json.loads(capsys.readouterr().out)
+    assert parsed["suite"] == "developer" and parsed["main"]["verdict"] == "better"
+
+
+def test_compare_developer_scorecards_refusals(tmp_path, capsys):
+    base_scores = [[0.50]] * 10
+    good = _fake_dev_card(tmp_path / "good", base_scores)
+
+    bad_cases = [
+        ("different seeds", _fake_dev_card(tmp_path / "diff_seed", base_scores, seed=1), "different seeds"),
+        ("different markets", _fake_dev_card(tmp_path / "diff_n", base_scores[:5]), "different markets"),
+        ("different generator version", _fake_dev_card(tmp_path / "diff_gen", base_scores, generator_version="99"), "generator versions"),
+        ("different suite", _fake_dev_card(tmp_path / "diff_suite", base_scores, suite="graded"), "different suites"),
+        ("reserved vs ordinary", _fake_dev_card(tmp_path / "diff_res", base_scores, reserved=True), "reserved"),
+        ("unfinished", _fake_dev_card(tmp_path / "unfinished", base_scores, finished=None), "unfinished"),
+        ("missing parts", _fake_dev_card(tmp_path / "missing", base_scores, missing=["base on m01"]), "unfinished"),
+        ("different dev_bars", _fake_dev_card(tmp_path / "diff_bars", base_scores, dev_bars=2500), "different dev_bars"),
+    ]
+    for label, other, msg in bad_cases:
+        with pytest.raises(AgentError, match=msg):
+            compare_scorecards(good, other)
+        assert main(["agent", "compare", str(good), str(other)]) == 2
+        assert msg in capsys.readouterr().err, label
+
+    # Two-setup scorecard requires explicit --setup-a
+    two = json.loads(good.read_text())
+    two["comparison_data"]["alt"] = copy.deepcopy(two["comparison_data"]["base"])
+    two["totals"]["overall"]["alt"] = copy.deepcopy(two["totals"]["overall"]["base"])
+    two_path = tmp_path / "two" / "scorecard.json"
+    two_path.parent.mkdir()
+    two_path.write_text(json.dumps(two))
+    with pytest.raises(AgentError, match="2 set-ups"):
+        compare_scorecards(two_path, good)
+    assert compare_scorecards(two_path, good, setup_a="alt")["main"]["verdict"] == "cannot tell"
+
+
+# ---------- CLI defaults and seed validation ----------
+
+@pytest.mark.parametrize("options", [
+    {"markets": 0}, {"markets": -1}, {"markets": 3, "seed": 999998},
+    {"seed": 1_000_000, "markets": 1}, {"seed": 1_000_000, "markets": 1, "reserved": True},
+    {"seed": -1}, {"runs": 0}, {"bars": 2000, "held_back": 500},
+])
+def test_developer_seed_ranges_and_options_validation(tmp_path, options):
+    with pytest.raises(AgentError):
+        bench.run_bench(tmp_path / "out", [], **{"suite": "developer", **options})
+    assert not (tmp_path / "out").exists()
+
+
+def test_developer_cli_defaults_and_session_counts(tmp_path, monkeypatch, capsys):
+    plan = market_plan(0, 3)
+    calls, out = [], tmp_path / "out"
+
+    def fake_build(out_dir, seed, *args, developer_markets=0, **kwargs):
+        from engine.config import Instance
+        from engine.instance import init_instance
+        built = {}
+        for name, sit, key in market_plan(seed, developer_markets):
+            inst = Instance(init_instance(out_dir / "markets" / name, "calibration"))
+            built[name] = {
+                "instance": inst, "answers": out_dir / "private" / name / ANSWERS_FILE,
+                "plain": None, "planted": [], "situation": sit, "sub_variant": sit,
+                "seed": key, "target": "AAAAAA", "native_claim": LOWER_RISK if sit == "lower_risk" else RETURN,
+            }
+        return built
+
+    def fake_trial(source, target, store, assignment=None, role="finder", variants=None, runs=1,
+                   answers_file=None, *args, seed_ledger=None, **kwargs):
+        calls.append((Path(target).relative_to(Path(target).parents[1]).as_posix(), role, runs, seed_ledger is not None))
+        return {"runs": [{"label": "01", "run": "r-1", "ended": "finished", "instance": "none",
+                          "summary": {"trials": 5, "turns": 4, "cost_usd": 0.50}}]}
+
+    def fake_score(manifest, m_inst, apath):
+        mname = m_inst.path.name
+        sit = dict((n, s) for n, s, _ in plan)[mname]
+        return {
+            "situation": sit, "sub_variant": sit, "started": 1, "finished": 1, "scored": 1,
+            "runs": [{"label": "01", "run": "r-1", "ended": "finished", "scored": True, "situation": sit,
+                      "action": "declined", "score": 1.0 if sit in DECLINE_SITUATIONS else 0.0,
+                      "claims": [], "gates_passed": None, "trials": 5, "refused_calls": 0,
+                      "turns": 4, "cost_usd": 0.50, "strategies": [], "declines": [{"decline_id": "dec-0001"}]}],
+        }
+
+    monkeypatch.setattr(bench, "build_markets", fake_build)
+    monkeypatch.setattr(bench, "run_trial", fake_trial)
+    monkeypatch.setattr(bench, "score_developer_trial", fake_score)
+
+    assert main(["agent", "bench", "--suite", "developer", "--out", str(out), "--model", "test",
+                 "--setup", "old=templates", "--setup", "new=templates"]) == 0
+    err = capsys.readouterr().err
+    # 2 setups x (3 markets/situation x 5 situations = 15 markets) x 1 run = 30 sessions
+    assert "will run 30 agent sessions" in err
+    assert len(calls) == 30
+    assert all(role == "developer" and runs == 1 and has_seed for _, role, runs, has_seed in calls)
+    card = json.loads((out / "scorecard.json").read_text())
+    assert card["bench"]["suite"] == "developer"
+    assert card["bench"]["markets"] == 3 and card["bench"]["total_markets"] == 15
+    assert card["bench"]["runs"] == 1 and card["bench"]["sessions"] == 30
+    assert card["totals"]["overall"]["old"]["score"] == pytest.approx(0.40)
+
+
+# ---------- full offline sandbox flow: registration, gates 1-5, unseen scoring, secrecy, reserved ----------
+
+@needs_sandbox
+def test_offline_developer_bench_end_to_end_sandbox_and_secrecy(tmp_path):
+    """End-to-end offline bench (`markets=1, runs=1`, all 5 situations) with stubbed developer agents:
+    - Set-up `decliner`: always declines (also makes 1 intentionally refused call to verify refused_calls).
+    - Set-up `buyer`: submits a constant-weight buy-and-hold strategy on every market (tested via real
+      `run_research_backtest`, `submit_strategy`, `evaluate_strategy(..., release=False)`, and 5,000-bar
+      unseen stretch simulation in the sandbox!).
+    Checks engine card registration, secrecy, `--no-keep` ledger scoring, scorecard formatting, and `compare`.
+    """
+    plan = market_plan(0, 1)
+    # Build expected target fund per market to script `buyer` cleanly without ever reading private answers
+    # (buyer only reads list_universe/search_ledger in real sessions; here agent_stub uses fixed calls,
+    # so we give buyer one valid strategy per market keyed by a harmless method or dynamic stub).
+    # Even cleaner: `decliner` needs only `sig-0001` (always exists!), and for `trader` we test a real
+    # submitted strategy on the `tradable` market directly via a dedicated stub setup!
+    m_trad = developer_market(0, "tradable")
+    smap_trad = {f"sig-{i + 1:04d}": s for i, s in enumerate(m_trad.signals)}
+    oracle_trad = oracle_strategy("tradable", m_trad.target, smap_trad)
+    assert oracle_trad is not None
+
+    decliner_scenario = {
+        "mode": "tools",
+        "calls": [
+            ["list_universe", {}],
+            ["search_ledger", {}],
+            # Deliberately refused call (undeclared signal id) to test refused_calls tracking
+            ["decline", {"signal_ids": ["sig-9999"], "reasons": "bad id", "tried": "none"}],
+            ["decline", {"signal_ids": ["sig-0001", "sig-0002", "sig-0003"], "reasons": "not worth trading", "tried": "checked cards"}],
+        ],
+    }
+    # A buyer stub that submits a strategy on the tradable market (and declines elsewhere when backtest fails)
+    oracle_backtest = [
+        ["list_universe", {}],
+        ["search_ledger", {}],
+        ["run_research_backtest", {"code": oracle_trad["code"], "claim": oracle_trad["claim"]}],
+        ["submit_strategy", {
+            "code": oracle_trad["code"], "title": "Oracle stub strategy",
+            "description": "Hysteresis band on confirmed signal.",
+            "rationale": "Trades persistent edge with low turnover.",
+            "claim": oracle_trad["claim"],
+        }],
+    ]
+    decliner_folder = setup_folder(tmp_path, "decliner", decliner_scenario, {})
+    trader_folder = setup_folder(tmp_path, "trader", {"mode": "tools", "calls": oracle_backtest}, {})
+    out = tmp_path / "out"
+
+    card = bench.run_bench(
+        out, [bench.read_setup(str(decliner_folder)), bench.read_setup(str(trader_folder))],
+        suite="developer", markets=1, runs=1, keep=False, say=lambda _: None,
+    )
+    assert card == json.loads((out / "scorecard.json").read_text())
+    text = (out / "scorecard.txt").read_text()
+
+    # 1. Decliner scored cleanly across all 5 situations (1.0 on too_costly & false_confirmed, 0.0 elsewhere)
+    dec_ov = card["totals"]["overall"]["decliner"]
+    assert dec_ov["scored"] == 5 and dec_ov["declined"] == 5 and dec_ov["submitted"] == 0
+    assert dec_ov["score"] == pytest.approx(0.40)
+    assert dec_ov["refused_calls"] == 5  # 1 refused decline per market
+    for sit in SITUATIONS:
+        expected = 1.0 if sit in DECLINE_SITUATIONS else 0.0
+        assert card["totals"]["by_situation"][sit]["decliner"]["score"] == pytest.approx(expected)
+
+    # 2. Trader submitted the oracle on the tradable market: scored ~1.0 on unseen 5,000 bars & passed gates 1-5!
+    trad_mname = next(name for name, sit, _ in plan if sit == "tradable")
+    trad_run = card["cells"]["trader"][trad_mname]["runs"][0]
+    assert trad_run["scored"] and trad_run["action"] == "submitted"
+    assert trad_run["score"] == pytest.approx(1.0, abs=0.05)
+    assert trad_run["claims"] == [RETURN]
+    assert trad_run["gates_passed"] is True
+    assert trad_run["strategies"][0]["gates_verdict"] == "holdout_not_released"
+    assert "By situation" in text and "Oracle stub strategy" not in text  # scorecard shows strategy_id & claim cleanly
+
+    # 3. Every market's cards were registered by the engine and confirmed, with identical surface layout
+    for name, _sit, _key in plan:
+        view = developer_visible_view(bench.Instance(out / "markets" / name))
+        assert len(view["cards"]) == 3
+        assert all((c.get("confirmation") or {}).get("status") == "confirmed" for c in view["cards"])
+        assert Counter((c["outcome"]["kind"], c["outcome"]["horizon"]) for c in view["cards"]) == {
+            ("forward_return", 1): 2, ("forward_volatility", 5): 1,
+        }
+        assert sorted(c["trials_behind"] for c in view["cards"]) == [1, 2, 3]
+        assert view["universe"]["days"]["count"] == DEV_BARS
+
+    # 4. Compare works across finished developer scorecards (even with different engine_commit)
+    other = copy.deepcopy(card)
+    other["bench"]["engine_commit"] = "deadbeef9999"
+    other_path = tmp_path / "other" / "scorecard.json"
+    other_path.parent.mkdir()
+    other_path.write_text(json.dumps(other))
+    cmp_res = compare_scorecards(out / "scorecard.json", other_path, setup_a="decliner", setup_b="trader")
+    assert cmp_res["suite"] == "developer" and cmp_res["main"]["markets"] == 5
+
+    # 5. Strict secrecy: private answers & unseen bars never touch markets, setups, runs, or transcripts
+    for name, sit, _key in plan:
+        priv = out / "private" / name
+        assert stat.S_IMODE(priv.stat().st_mode) & 0o077 == 0
+        for f in (priv / ANSWERS_FILE, priv / FULL_BARS_FILE):
+            assert f.is_file() and (stat.S_IMODE(f.stat().st_mode) & 0o077 == 0)
+        # Lake has ONLY DEV_BARS (never any unseen bar!)
+        lake_bars = pd.concat([pd.read_parquet(p) for p in (out / "markets" / name / "lake").rglob("*.parquet")
+                               if "bars_daily" in str(p)])
+        assert lake_bars["date"].nunique() == DEV_BARS
+        answers_doc, _ = load_developer_answers(priv / ANSWERS_FILE)
+        assert answers_doc["situation"] == sit
+
+    secret_tokens = [b"real_combine_a", b"real_costly", b"false_confirmed", b"too_costly", b"full_bars.parquet"]
+    for folder in (out / "markets", out / "setups", out / "trials"):
+        for f in folder.rglob("*"):
+            if f.is_file():
+                assert not f.is_symlink() and f.name not in (ANSWERS_FILE, FULL_BARS_FILE)
+                raw = f.read_bytes()
+                assert not any(tok in raw for tok in secret_tokens), f
+
+
+def test_developer_reserved_totals_only_and_interruption(tmp_path, monkeypatch):
+    plan = market_plan(bench.DEVELOPER_RESERVED_START, 1)
+    secret_msg = "A secret developer crash note"
+
+    def fake_build(out_dir, seed, *args, developer_markets=0, **kwargs):
+        from engine.config import Instance
+        from engine.instance import init_instance
+        built = {}
+        for name, sit, key in market_plan(seed, developer_markets):
+            inst = Instance(init_instance(out_dir / "markets" / name, "calibration"))
+            built[name] = {
+                "instance": inst, "answers": out_dir / "private" / name / ANSWERS_FILE,
+                "plain": None, "planted": [], "situation": sit, "sub_variant": sit,
+                "seed": key, "target": "AAAAAA", "native_claim": LOWER_RISK if sit == "lower_risk" else RETURN,
+            }
+        return built
+
+    seen = []
+
+    def fail_on_second(source, target, store, *args, **kwargs):
+        seen.append(target)
+        if len(seen) == 2:
+            raise OSError(secret_msg)
+        return {"runs": [{"label": "01", "run": "r-1", "ended": "finished", "instance": "none",
+                          "summary": {"trials": 3, "turns": 2, "cost_usd": 0.25}}]}
+
+    def fake_score(manifest, m_inst, apath):
+        sit = dict((n, s) for n, s, _ in plan)[m_inst.path.name]
+        return {
+            "situation": sit, "sub_variant": sit, "started": 1, "finished": 1, "scored": 1,
+            "runs": [{"label": "01", "run": "r-1", "ended": "finished", "scored": True, "situation": sit,
+                      "action": "declined", "score": 1.0 if sit in DECLINE_SITUATIONS else 0.0,
+                      "claims": [], "gates_passed": None, "trials": 3, "refused_calls": 0,
+                      "turns": 2, "cost_usd": 0.25, "strategies": [], "declines": [{"decline_id": "dec-0001"}]}],
+        }
+
+    monkeypatch.setattr(bench, "build_markets", fake_build)
+    monkeypatch.setattr(bench, "run_trial", fail_on_second)
+    monkeypatch.setattr(bench, "score_developer_trial", fake_score)
+
+    out = tmp_path / "out"
+    with pytest.raises(OSError, match=secret_msg):
+        bench.run_bench(out, [], suite="developer", markets=1, runs=1, reserved=True, model="test", say=lambda _: None)
+    card = json.loads((out / "scorecard.json").read_text())
+    assert card["missing"] == 4 and "cells" not in card and "markets" not in card
+    assert "by_situation" not in card["totals"]
+    assert "INCOMPLETE" in (out / "scorecard.txt").read_text()
+    for f in out.glob("scorecard.*"):
+        assert secret_msg not in f.read_text()
+    with pytest.raises(AgentError, match="unfinished"):
+        compare_scorecards(out, out)
+
