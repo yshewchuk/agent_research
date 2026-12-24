@@ -140,8 +140,8 @@ def lake(research_instance, tmp_path):
     return LocalStorage(tmp_path / "lake"), Cache(research_instance)
 
 
-def sample(fake, lake, settings=SETTINGS, refetch_before=None, **more):
-    return ingest_eodhd_sample(client_of(fake, **more), *lake, settings, refetch_before)
+def sample(fake, lake, settings=SETTINGS, refetch_before=None, market_days=None, **more):
+    return ingest_eodhd_sample(client_of(fake, **more), *lake, settings, refetch_before, market_days=market_days)
 
 
 def intraday(fake, lake, tickers, start, end):
@@ -438,6 +438,149 @@ def test_later_days_only_repair_volume_bookkeeping_and_never_affect_choice_other
     sample(FakeEodhd(make(False)), lake_a, {**SETTINGS, "most_traded": 2, "smaller": 1})
     sample(FakeEodhd(make(True)), lake_b, {**SETTINGS, "most_traded": 2, "smaller": 1})
     assert members(lake_a)["2021"] == members(lake_b)["2021"]
+
+
+def put_market_days(storage, fake, year, mapping, *, start_day=1):
+    """Write `raw/market_days` files for December of `year - 1` with as-traded close & volume.
+    `mapping`: {eodhd_code: ticker_on_day or callable(day) -> ticker_on_day} for exchange-listed stocks."""
+    from engine.sessions import sessions_between
+    from engine.util import gzip_bytes
+
+    for d in sessions_between(date(year - 1, 12, start_day), date(year - 1, 12, 31)):
+        rows_m = []
+        for code, ticker_fn in mapping.items():
+            s = fake.stocks[code]
+            if not (s["first"] <= d <= s["last"]):
+                continue
+            cum = 1.0
+            for when, ratio in (s["splits"] or {}).items():
+                if when <= d:
+                    cum *= ratio
+            close = s["closes"].get(d, s["price"] / cum)
+            vol = s["shares"] * cum * (1 + d.day / 1000) * 1.02       # slight vendor volume diff (2%)
+            ticker = ticker_fn(d) if callable(ticker_fn) else ticker_fn
+            rows_m.append({"T": ticker, "c": close, "v": vol})
+        key = f"raw/market_days/{d.year}/{d.isoformat()}.json.gz"
+        storage.put(key, gzip_bytes(json.dumps({"status": "OK", "results": rows_m}).encode()))
+
+
+def test_market_days_filters_foreign_series_keeps_renames_expensive_and_otc_failures_and_settles_volume(lake):
+    d1, d2 = date(2021, 5, 3), date(2021, 9, 1)
+    stocks = {
+        "BIG": stock(90, price=50.0),
+        # Renamed before December: traded as "OLDNAME" in Dec 2020, listed as "RENAMED" in EODHD today.
+        "RENAMED": stock(85, price=40.0),
+        # Renamed mid-December: "MID1" through Dec 14, "MID2" from Dec 15 onward.
+        "MIDRENAME": stock(75, price=35.0),
+        # Expensive genuine US stock (like BRK.A / NVR): must NEVER be dropped for its price.
+        "EXPENSIVE": stock(80, price=250_000.0),
+        # Failed US company that moved to OTC and delisted later: today's Exchange is OTC/PINK and delisted=True!
+        "OTC_FAIL": stock(70, price=25.0, last=date(2021, 6, 1), delisted=True, exchange="PINK"),
+        # Foreign stock under an old US ticker: huge foreign-currency price -> huge fake traded value!
+        "FOREIGN": stock(500, price=4500.0, delisted=True),
+        # Large reverse 1-for-10 UNADJUSTED split: settled directly by market_days (0 history check calls!).
+        "REV_UNADJ": stock(60, price=10.0, splits={d1: 0.1}, unadjusted_splits={d1}),
+        # Mixed splits (5/1 adjusted + 1/10 unadjusted): also settled directly by market_days!
+        "MIXED": stock(95, price=20.0, splits={d1: 5.0, d2: 0.1}, unadjusted_splits={d2}),
+    }
+    fake = FakeEodhd(stocks)
+    put_market_days(lake[0], fake, 2021, {
+        "BIG": "BIG",
+        "RENAMED": "OLDNAME",
+        "MIDRENAME": lambda d: "MID1" if d.day <= 14 else "MID2",
+        "EXPENSIVE": "EXPENSIVE",
+        "OTC_FAIL": "OTC_FAIL",
+        "REV_UNADJ": "REV_UNADJ",
+        "MIXED": "MIXED",
+    })
+    put_market_days(lake[0], fake, 2022, {
+        "BIG": "BIG",
+        "RENAMED": "RENAMED",
+        "MIDRENAME": "MID2",
+        "EXPENSIVE": "EXPENSIVE",
+        "REV_UNADJ": "REV_UNADJ",
+        "MIXED": "MIXED",
+    })
+    s = sample(fake, lake, {**SETTINGS, "most_traded": 5, "smaller": 2})
+    chosen_2021 = members(lake)["2021"]["most_traded"]
+    assert chosen_2021 == ["MIXED", "BIG", "RENAMED", "EXPENSIVE", "MIDRENAME"]
+    assert set(members(lake)["2021"]["smaller"]) == {"OTC_FAIL", "REV_UNADJ"}
+    assert "FOREIGN" not in chosen_2021 and "FOREIGN" not in members(lake)["2021"]["smaller"]
+    assert s["left_out"]["2021"] == {eodhd_sample.NOT_IN_MARKET_DAYS: ["FOREIGN"]}
+    # market_days settled REV_UNADJ and MIXED without any Step-5 volume-check history fetches!
+    assert s["volume_check_calls"] == 0
+    assert manifest(lake)["sample"]["2021"]["confirmed"] == 7
+    assert manifest(lake)["sample"]["2021"]["unchecked"] == 0
+
+
+def test_foreign_series_propagates_to_earlier_years_without_dropping_failed_otc_or_expensive_stocks(lake):
+    # Years 2016 (Dec 2015: no market_days) and 2017 (Dec 2016: market_days starts Dec 22, 6 sessions!).
+    d_split = date(2016, 6, 1)
+    otc_crash_2016 = {date(2016, 12, day): 0.30 for day in range(1, 32) if date(2016, 12, day).weekday() < 5}
+    stocks = {
+        "BIG": stock(90, price=50.0, first=date(2015, 1, 2), last=date(2017, 6, 30)),
+        "EXPENSIVE": stock(80, price=250_000.0, first=date(2015, 1, 2), last=date(2017, 6, 30)),
+        # Genuine NYSE stock in Dec 2015 ($20, 70M/day) that failed and crashed to OTC ($0.30) by Dec 2016!
+        "FELL_TO_OTC": stock(70, price=20.0, first=date(2015, 1, 2), last=date(2017, 6, 30),
+                             closes=otc_crash_2016, delisted=True, exchange="PINK"),
+        # Continuous foreign series under a US ticker: 5000 in Dec 2015 and 2500 after 2/1 split in Dec 2016.
+        "FOREIGN": stock(500, price=5000.0, first=date(2015, 1, 2), last=date(2017, 6, 30),
+                         splits={d_split: 2.0}, delisted=True),
+        # Reused ticker: genuine US stock at $20 in Dec 2015, switched to unrelated 5000 foreign series in Dec 2016.
+        "SWITCHED": stock(60, price=20.0, first=date(2015, 1, 2), last=date(2017, 6, 30),
+                          closes={date(2016, 12, d): 5000.0 for d in range(1, 32) if date(2016, 12, d).weekday() < 5}),
+    }
+    fake = FakeEodhd(stocks, today=date(2017, 3, 1))
+    # Whole-market days only exist from 2016-12-22 onward (mirroring the real lake!).
+    put_market_days(lake[0], fake, 2017, {"BIG": "BIG", "EXPENSIVE": "EXPENSIVE"}, start_day=22)
+    s = sample(fake, lake, {**SETTINGS, "first_year": 2016, "most_traded": 4, "smaller": 1})
+    # In 2017 (checked): only BIG and EXPENSIVE match market_days; FOREIGN, FELL_TO_OTC, SWITCHED fail.
+    assert members(lake)["2017"]["most_traded"] == ["BIG", "EXPENSIVE"]
+    assert set(s["left_out"]["2017"][eodhd_sample.NOT_IN_MARKET_DAYS]) == {"FELL_TO_OTC", "FOREIGN", "SWITCHED"}
+    # In 2016 (unchecked): FOREIGN is left out as the same continuous foreign series!
+    # FELL_TO_OTC (crashed to $0.30 OTC), SWITCHED (250x jump), and EXPENSIVE (confirmed in 2017) are ALL KEPT!
+    assert members(lake)["2016"]["most_traded"] == ["BIG", "EXPENSIVE", "FELL_TO_OTC", "SWITCHED"]
+    assert s["left_out"]["2016"] == {eodhd_sample.FOREIGN_SERIES: ["FOREIGN"]}
+    assert manifest(lake)["sample"]["2016"]["unchecked"] == 4
+
+
+def test_without_market_days_everything_is_marked_unchecked_and_expensive_stocks_stay(lake):
+    # Friend's lake with no raw/market_days files at all (and also test custom neutral MarketDays interface).
+    stocks = {
+        "BIG": stock(90, price=50.0),
+        "EXPENSIVE": stock(80, price=300_000.0),
+        "FOREIGN": stock(500, price=4500.0, delisted=True),
+        "MID": stock(5, price=10.0),
+    }
+    fake = FakeEodhd(stocks)
+    s = sample(fake, lake, {**SETTINGS, "most_traded": 3, "smaller": 1})
+    # Without a second source, nothing is rejected by price alone, and all 4 are marked unchecked.
+    assert set(members(lake)["2021"]["most_traded"]) == {"FOREIGN", "BIG", "EXPENSIVE"}
+    assert manifest(lake)["sample"]["2021"]["unchecked"] == 4
+    assert manifest(lake)["sample"]["2021"]["confirmed"] == 0
+
+    # With a custom neutral MarketDays implementation (no lake files needed), FOREIGN is rejected!
+    class CustomRef:
+        def day(self, ds):
+            d = date.fromisoformat(ds)
+            if d.year != 2020:
+                return None
+            return [(c, stocks[c]["price"], stocks[c]["shares"] * (1 + d.day / 1000))
+                    for c in ("BIG", "EXPENSIVE", "MID")]
+
+    lake2 = (LocalStorage(lake[0].root / "custom-ref"), lake[1])
+    fake2 = FakeEodhd(stocks)
+    s2 = sample(fake2, lake2, {**SETTINGS, "most_traded": 3, "smaller": 0}, market_days=CustomRef())
+    assert members(lake2)["2021"]["most_traded"] == ["BIG", "EXPENSIVE", "MID"]
+    assert s2["left_out"]["2021"] == {eodhd_sample.NOT_IN_MARKET_DAYS: ["FOREIGN"]}
+
+    # Random collisions across different US tickers on different days must NOT match as one stock.
+    bars = [(f"2020-12-{d:02d}", 20.0, 1000.0, "2022-03-01") for d in range(1, 11)]
+    ref_random = {f"2020-12-{d:02d}": eodhd_sample._index_day([(f"OTHER_{d}", 20.0, 1000.0)]) for d in range(1, 11)}
+    assert eodhd_sample.match_market_days(bars, [], ref_random)[0] is False
+    # Same close with totally different volume must NOT match either.
+    ref_wrong_vol = {f"2020-12-{d:02d}": eodhd_sample._index_day([("SAME", 20.0, 50_000.0)]) for d in range(1, 11)}
+    assert eodhd_sample.match_market_days(bars, [], ref_wrong_vol)[0] is False
 
 
 def test_a_new_year_keeps_old_members_and_asks_for_split_lists_as_new_as_its_volume(lake):
