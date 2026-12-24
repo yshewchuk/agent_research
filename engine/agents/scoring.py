@@ -552,7 +552,7 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
     card = {
         "run": run_id, "label": label or run_id, "instance": str(inst.path), "store": record.get("store"),
         "cap": record.get("cap"), "ended": summary.get("ended") or "unknown", "detail": summary.get("detail") or "",
-        "model": summary.get("model"), "variant": summary.get("variant"), "turns": summary.get("turns"),
+        "model": summary.get("model"), "effort": summary.get("effort"), "variant": summary.get("variant"), "turns": summary.get("turns"),
         "cost_usd": summary.get("cost_usd"), "calls": totals["calls"], "trials": totals["trials"],
         "nothing_found_reported": bool(reports), "signals": [], "found": {}, "not_on_the_list": [],
         "passed": None,
@@ -891,7 +891,7 @@ def format_scorecard(card: dict) -> str:
         if c.get("variant"):
             head += f", method {c['variant']}"
         if c.get("model"):
-            head += f", {c['model']}"
+            head += f", {c['model']}, effort {c.get('effort') or 'not recorded'}"
         head += f"; {c['calls']} tool calls, {c['trials']} trials; {len(c['signals'])} signal(s) registered; "
         head += "report_nothing_found was called" if c["nothing_found_reported"] else "report_nothing_found was not called"
         lines.append(head)

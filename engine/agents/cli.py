@@ -8,6 +8,7 @@ from pathlib import Path
 from ..config import resolve_instance
 from ..runs import ROLES
 from . import STORES, AgentError
+from .settings import EFFORTS
 
 
 def add_parsers(sub, add_instance) -> None:
@@ -29,6 +30,8 @@ def add_parsers(sub, add_instance) -> None:
                    help="the assignment text: a file, or a name in the instance's assignments/ folder")
     r.add_argument("--variant", metavar="NAME", help="append the method paragraph for this role and store")
     r.add_argument("--model", metavar="M", help="model to use (default: models.<role> in config/budgets.yaml)")
+    r.add_argument("--effort", choices=EFFORTS,
+                   help="effort level (default: efforts.<role> in config/budgets.yaml, else medium)")
     r.add_argument("--max-turns", type=int, metavar="N", help="default: per_run.max_turns in config/budgets.yaml")
     r.set_defaults(func=cmd_agent_run)
 
@@ -67,6 +70,7 @@ def add_parsers(sub, add_instance) -> None:
     t.add_argument("--answers", metavar="FILE", help="score against finder relationships or evaluator control answers")
     t.add_argument("--parallel", type=int, metavar="K", help="agents at once (default: parallel in config/agents.yaml)")
     t.add_argument("--model", metavar="M")
+    t.add_argument("--effort", choices=EFFORTS)
     t.add_argument("--max-turns", type=int, metavar="N")
     t.add_argument("--instances-dir", metavar="DIR", help="where the throwaway instances go (default: <out>/instances)")
     t.add_argument("--seed-ledger", metavar="INSTANCE_DIR",
@@ -99,6 +103,8 @@ def add_parsers(sub, add_instance) -> None:
     b.add_argument("--variants", metavar="LIST", help="method paragraphs to use, one per run in turn, e.g. a,b,c")
     b.add_argument("--model", metavar="M", help="model for every agent of a set-up whose bench.yaml names none "
                                                "(default: the set-up's config/budgets.yaml)")
+    b.add_argument("--effort", choices=EFFORTS, help="effort level for every agent of a set-up whose bench.yaml names "
+                                                    "none (default: the set-up's config/budgets.yaml, else medium)")
     b.add_argument("--max-turns", type=int, metavar="N", help="turns for every agent, unless the set-up's bench.yaml says")
     b.add_argument("--parallel", type=int, metavar="K", help="agents at once within a trial (default: config/agents.yaml)")
     b.add_argument("--evaluator", action="store_true",
@@ -134,7 +140,7 @@ def cmd_agent_run(args) -> int:
     try:
         with terminate_as_interrupt():
             summary = run_agent(inst, args.role, args.store, args.assignment, args.variant, args.model, args.max_turns,
-                                strategy_id=args.strategy, signal_id=args.signal)
+                                effort=args.effort, strategy_id=args.strategy, signal_id=args.signal)
     except KeyboardInterrupt:
         print("interrupted: the agent was stopped, its run ended and its folders removed", file=sys.stderr)
         return 130
@@ -212,7 +218,7 @@ def cmd_agent_trial(args) -> int:
             manifest = run_trial(source, args.out, args.store, args.assignment, args.role, variants, args.runs,
                                  args.answers, args.parallel, args.model, args.max_turns, args.instances_dir,
                                  args.keep, say, args.seed_ledger, each_strategy=args.each_strategy,
-                                 allow_holdout=args.allow_holdout)
+                                 allow_holdout=args.allow_holdout, effort=args.effort)
     except KeyboardInterrupt:
         print(f"interrupted: the agents were stopped and their runs ended; see {args.out}/{MANIFEST}", file=sys.stderr)
         return 130
@@ -242,7 +248,7 @@ def cmd_agent_bench(args) -> int:
             card = run_bench(args.out, [read_setup(spec) for spec in args.setup], runs=args.runs, seed=args.seed,
                              suite=args.suite, markets=args.markets, reserved=args.reserved,
                              assignment=args.assignment, variants=variants, model=args.model,
-                             max_turns=args.max_turns, parallel=args.parallel, keep=args.keep,
+                             effort=args.effort, max_turns=args.max_turns, parallel=args.parallel, keep=args.keep,
                              evaluator=args.evaluator, evaluator_control=args.evaluator_control, say=say)
     except KeyboardInterrupt:
         # the folder run_bench wrote to; its first scorecard comes before the first agent, so one does not mean any ran

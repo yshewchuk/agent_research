@@ -20,7 +20,7 @@ A set-up is a folder laid out like an instance, holding only what differs from t
     config/budgets.yaml    the run budget and the models
     config/agents.yaml     how the agent process is started
     config/runner.yaml     the sandbox
-    bench.yaml             optional: assignment, variants, model, max_turns, and research
+    bench.yaml             optional: assignment, variants, model, effort, max_turns, and research
                            settings to change, key by key
 
 An instance's own folder is such a folder: `--setup current=~/research-instance` takes its
@@ -53,7 +53,7 @@ import math
 import os
 import re
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -83,7 +83,8 @@ from .hard_scorecard import add_scores, format_hard, planted_effects, summarize
 from .launcher import resolve_assignment
 from .question_market import QuestionMarket, group_market, question_market
 from .question_scorecard import add_question_scores, format_questions, market_effects, summarize_questions
-from .settings import check_outside, inside, instance_text, load_agents_config, model_for
+from .settings import (check_effort, check_outside, effort_for, inside, instance_text, load_agents_config,
+                       model_for)
 from .sources_market import GENERATOR_VERSION as SOURCES_GENERATOR_VERSION, SourcesMarket, sources_market
 from .sources_scorecard import (add_sources_scores, format_sources, seeds_digest as sources_seeds_digest,
                                 summarize_sources)
@@ -100,7 +101,7 @@ MARKET_TITLES = {"planted": "Market with planted effects", "none": "Market with 
 ANSWERS_FILE, HIDDEN_FILE = "answers.yaml", "hidden.npz"
 SCORECARD_JSON, SCORECARD_TEXT = "scorecard.json", "scorecard.txt"
 SETUP_FILE = "bench.yaml"
-SETUP_OPTIONS = ("assignment", "variants", "model", "max_turns", "research", "series")
+SETUP_OPTIONS = ("assignment", "variants", "model", "effort", "max_turns", "research", "series")
 SETUP_CONFIG = ("budgets", "agents", "runner")     # settings files a set-up may bring
 TEMPLATES = "templates"
 DAYS_PER_PARTITION = 250
@@ -299,6 +300,7 @@ class Setup:
     model: str | None = None
     max_turns: int | None = None
     research: dict = field(default_factory=dict)      # research settings to change, key by key
+    effort: str | None = None
     series: bool | tuple[str, ...] | None = None      # for --suite sources: True (all), False (none), or names/sources
 
     def describe(self) -> str:
@@ -340,6 +342,8 @@ def read_setup(spec: str) -> Setup:
     for key in ("assignment", "model"):
         if options.get(key) is not None and not isinstance(options[key], str):
             raise AgentError(f"{name}: {key} must be text")
+    if options.get("effort") is not None:
+        check_effort(options["effort"], f"{name}: bench.yaml")
     series_opt = options.get("series")
     if series_opt is not None:
         from .. import series as series_rules
@@ -354,8 +358,9 @@ def read_setup(spec: str) -> Setup:
             raise AgentError(f"{name}: series must be true, false, or a list of series names or sources")
     else:
         series_val = None
-    return Setup(name, path, options.get("assignment"), None if variants is None else tuple(variants),
-                 options.get("model"), turns, dict(research), series_val)
+    return Setup(name, path, assignment=options.get("assignment"),
+                 variants=None if variants is None else tuple(variants), model=options.get("model"),
+                 max_turns=turns, research=dict(research), effort=options.get("effort"), series=series_val)
 
 
 def apply_setup(inst: Instance, setup: Setup) -> list[str]:
@@ -523,7 +528,7 @@ def evaluator_cell(manifest: dict) -> dict:
 
 def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, seed: int = 0, assignment: str | None = None,
               variants: list[str] | None = None, model: str | None = None, max_turns: int | None = None,
-              parallel: int | None = None, keep: bool = True, evaluator: bool = False,
+              effort: str | None = None, parallel: int | None = None, keep: bool = True, evaluator: bool = False,
               evaluator_control: str | Path | None = None, bars: int = BARS, held_back: int = HELD_BACK,
               samples: int | None = None, suite: str = "basic", markets: int | None = None, reserved: bool = False,
               say=print) -> dict:
@@ -550,16 +555,9 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
             else:
                 stem = base.name[:22]
                 n_off, n_on = f"{stem}-without", f"{stem}-with"
-            setups = [
-                Setup(n_off, base.path, base.assignment, base.variants, base.model, base.max_turns, base.research, False),
-                Setup(n_on, base.path, base.assignment, base.variants, base.model, base.max_turns, base.research, True),
-            ]
+            setups = [replace(base, name=n_off, series=False), replace(base, name=n_on, series=True)]
         else:
-            setups = [
-                Setup(s.name, s.path, s.assignment, s.variants, s.model, s.max_turns, s.research,
-                      True if s.series is None else s.series)
-                for s in setups
-            ]
+            setups = [replace(s, series=True) if s.series is None else s for s in setups]
     runs = (1 if developer else 4 if sources_suite else 2 if suite == "graded" else 3) if runs is None else runs
     if isinstance(runs, bool) or not isinstance(runs, int) or runs < 1:
         raise AgentError("--runs must be at least 1")
@@ -642,11 +640,13 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                 # everything a trial would refuse is found before the first agent starts
                 load_agents_config(source)
                 model_for(source, role, s.model or model)
+                effort_for(source, role, s.effort or effort)
                 resolve_assignment(source, s.assignment or assignment or default_assignment)
                 for v in methods[s.name]:
                     instance_text(source, "assignments", f"{role}_method_{v}.md")
                 if evaluator:
                     model_for(source, "evaluator", s.model or model)
+                    effort_for(source, "evaluator", s.effort or effort)
         sessions = len(setups) * len(markets) * runs
         if evaluator:
             from .controls import build_control
@@ -668,19 +668,20 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
 
     commit, modified = engine_commit()
     first_market = next(iter(markets))
+    efforts = {s.name: effort_for(sources[s.name][first_market], role, s.effort or effort) for s in setups}
     differ = (_differences(sources[setups[0].name][first_market], sources[setups[1].name][first_market])
               if len(setups) == 2 else None)
     if differ is not None and sources_suite and setups[0].series != setups[1].series:
         differ.append("series offered")
     card = {
-        "bench": {"seed": seed, "runs": runs, "bars": bars, "held_back": held_back, "started": started,
-                  "finished": None, "stopped": None, "out": str(out), "engine_commit": commit, "engine_modified": modified,
+        "bench": {"seed": seed, "runs": runs, "bars": bars, "held_back": held_back, "efforts": efforts,
+                  "started": started, "finished": None, "stopped": None, "out": str(out), "engine_commit": commit, "engine_modified": modified,
                   "match_threshold": MATCH_THRESHOLD, "spread_rule": SPREAD_RULE},
         "setups": [{"name": s.name, "from": s.describe(), "brought": brought[s.name],
                     "assignment": s.assignment or assignment or default_assignment,
                     "variants": methods[s.name],
                     "model": model_for(sources[s.name][first_market], role, s.model or model),
-                    "max_turns": s.max_turns or max_turns,
+                    "effort": efforts[s.name], "max_turns": s.max_turns or max_turns,
                     **({"series": list(s.series) if isinstance(s.series, tuple) else s.series} if sources_suite else {})}
                    for s in setups],
         "differ_in": differ,
@@ -735,7 +736,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                     manifest = run_trial(
                         sources[s.name][name], trial, STORE, s.assignment or assignment, "developer",
                         methods[s.name] or None, runs, None, parallel,
-                        s.model or model, s.max_turns or max_turns, keep=keep,
+                        s.model or model, s.max_turns or max_turns, keep=keep, effort=s.effort or effort,
                         seed_ledger=market["instance"].path, totals_only=reserved,
                         say=lambda text, where=f"{s.name}/{name}": say(f"{where}: {text}"),
                     )
@@ -744,6 +745,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                     manifest = run_trial(sources[s.name][name], trial, STORE, s.assignment or assignment, "finder",
                                          methods[s.name] or None, runs, market["answers"], parallel,
                                          s.model or model, s.max_turns or max_turns, keep=keep, totals_only=reserved,
+                                         effort=s.effort or effort,
                                          say=lambda text, where=f"{s.name}/{name}": say(f"{where}: {text}"))
                     cell = finder_cell(manifest, [r["id"] for r in market["planted"]])
                     if hard:
@@ -763,7 +765,8 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                 say(f"{s.name} on the evaluator's control set")
                 manifest = run_trial(sources[s.name]["evaluator"], out / "trials" / s.name / "evaluator", STORE,
                                      role="evaluator", answers_file=control.secrets_dir / ANSWERS, parallel=parallel,
-                                     model=s.model or model, max_turns=s.max_turns or max_turns, keep=keep,
+                                     model=s.model or model, effort=s.effort or effort,
+                                     max_turns=s.max_turns or max_turns, keep=keep,
                                      each_strategy=True, totals_only=reserved,
                                      say=lambda text, where=f"{s.name}/evaluator": say(f"{where}: {text}"))
                 card["evaluator"]["setups"][s.name] = evaluator_cell(manifest)
@@ -867,7 +870,7 @@ def format_bench(card: dict) -> str:
         text = f"  {s['name']}: {s['from']}"
         if s["brought"]:
             text += f" ({', '.join(s['brought'])})"
-        text += f"; model {s['model']}; assignment {s['assignment']}"
+        text += f"; model {s['model']}; effort {s.get('effort') or 'not recorded'}; assignment {s['assignment']}"
         if s["variants"]:
             text += f", methods {', '.join(s['variants'])}"
         lines.append(text)
