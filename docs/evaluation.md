@@ -573,11 +573,13 @@ inapplicable. A released test starts from cash with the same fund and target, wi
 The differences are strategy minus rule. Each 90% range runs from the 5th to the 95th percentile
 of paired circular block draws, using the claim's block length and the stress report's sample
 count and seed. Each draw keeps both accounts' returns, equity and trades together. Turnover
-is the value traded divided by mean equity. A clear improvement in yearly return or downside
-swings, with no clear worsening in either measure, worst fall or worst months, reads as better.
-The reverse reads as worse. A difference is clear when its range excludes zero. Otherwise,
-or when the measures disagree, the report says the two cannot be told apart. Costs are already in
-the returns. Order count and turnover give context. None of this affects any gate or test release.
+is the value traded in a year divided by mean equity. A clear improvement in yearly return or
+downside swings, with no clear worsening in either measure, worst fall or worst months, reads as
+better. The reverse reads as worse. A difference is clear when its range excludes zero. Otherwise,
+or when the measures disagree, the two cannot be told apart. The conclusion names the measures that
+decided it, with the size of each difference, and those that could not be told apart. The development
+part adds that the strategy was designed on those years. Costs are already in the returns. Order count
+and turnover give context. None of this affects any gate or test release.
 
 ### How often it passes
 

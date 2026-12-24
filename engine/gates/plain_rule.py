@@ -16,6 +16,10 @@ from engine.sim.stats import performance_frame
 from .claims import MONTH, ROUNDING, worst_months, yearly
 from .edge import daily_returns, max_drawdowns, resample_rows
 
+# The measures that decide the conclusion, with the words for a positive and a negative difference.
+_WORDS = {"yearly_return": ("higher", "lower"), "downside_swings": ("larger", "smaller"),
+          "worst_fall": ("larger", "smaller"), "worst_months": ("higher", "lower")}
+
 
 class _Rule:
     """Keep the same weekly volatility readings for every target tried."""
@@ -70,7 +74,8 @@ def _measures(run, year):
         return {"yearly_return": yearly(r, year),
                 "downside_swings": np.sqrt(year * np.mean(np.minimum(r, 0) ** 2, axis=1)),
                 "worst_fall": max_drawdowns(r), "worst_months": worst_months(r),
-                "orders": orders[rows].sum(axis=1), "turnover": traded[rows].sum(axis=1) / mean_equity}
+                "orders": orders[rows].sum(axis=1),
+                "yearly_turnover": traded[rows].sum(axis=1) / mean_equity * year / rows.shape[1]}
 
     return measure
 
@@ -95,6 +100,22 @@ def _differences(strategy, plain, block, settings):
             for key, value in actual.items()}
 
 
+def _listed(items, last="and"):
+    return f" {last} ".join(filter(None, [", ".join(items[:-1]), items[-1]]))
+
+
+def _sized(key, metric):
+    """A measure with the size of its difference, as in `worst fall (0.4 points smaller)`."""
+    up, down = _WORDS[key]
+    points = abs(metric["difference"]) * 100
+    size = "less than 0.1 points" if points < 0.1 else f"{points:.1f} points"
+    word, drawn = (up if value > 0 else down for value in (metric["difference"], metric["range_90"][0]))
+    # The whole range can lie on the other side of zero from the period's own difference.
+    contrary = f" over the period itself, but {drawn} in nearly all draws" if word != drawn else ""
+    what = "average return " if key == "worst_months" else ""
+    return f"{key.replace('_', ' ')} ({what}{size} {word}{contrary})"
+
+
 def _conclusion(found):
     # A clear gain in return or downside, with no clear loss on the other or either tail measure.
     def direction(key):
@@ -103,11 +124,22 @@ def _conclusion(found):
 
     main = [direction("yearly_return"), -direction("downside_swings")]
     all_four = main + [-direction("worst_fall"), direction("worst_months")]
+    ways = dict(zip(_WORDS, all_four))
+    better, worse = ([_sized(key, found[key]) for key in ways if ways[key] == way] for way in (1, -1))
+    unclear = [key.replace("_", " ") for key in ways if not ways[key]]
     if 1 in main and -1 not in all_four:
-        return "The strategy is better than the plain rule."
-    if -1 in main and 1 not in all_four:
-        return "The strategy is worse than the plain rule."
-    return "The strategy and the plain rule cannot be told apart."
+        text = f"Better on {_listed(better)}."
+    elif -1 in main and 1 not in all_four:
+        text = f"Worse on {_listed(worse)}."
+    elif better and worse:
+        text = ("Mixed, so the strategy and the plain rule cannot be told apart overall: "
+                f"better on {_listed(better)}; worse on {_listed(worse)}.")
+    elif better or worse:
+        word = "better" if better else "worse"
+        text = f"{word.capitalize()} only on {_listed(better or worse)}, not enough to call the strategy {word}."
+    else:
+        return f"The strategy and the plain rule cannot be told apart on {_listed(unclear, 'or')}."
+    return f"{text} {_listed(unclear).capitalize()} cannot be told apart." if unclear else text
 
 
 def compare_plain(run: Simulation, inputs: Inputs, block: int, settings: dict, limit: int,
@@ -165,11 +197,14 @@ def plain_lines(periods: dict) -> list[str]:
                   f"Average holding {found['average_holding']:.3%} against {found['rule_average_holding']:.3%}.",
                   f"  Strategy minus rule, with 90% ranges from {found['samples']} draws of "
                   f"{found['block_bars']}-bar blocks"]
-        for key in ("yearly_return", "downside_swings", "worst_fall", "worst_months", "orders", "turnover"):
-            label = "average of the worst 5% of months" if key == "worst_months" else key.replace("_", " ")
-            fmt = "+.0f" if key == "orders" else "+.2%"
+        for key in ("yearly_return", "downside_swings", "worst_fall", "worst_months", "orders", "yearly_turnover"):
+            label = {"worst_months": "average of the worst 5% of months",
+                     "yearly_turnover": "yearly turnover as a multiple of the account"}.get(key, key.replace("_", " "))
+            fmt = {"orders": "+.0f", "yearly_turnover": "+.2f"}.get(key, "+.2%")
             metric = found["metrics"][key]
             low, high = metric["range_90"]
             lines.append(f"  {label} {metric['difference']:{fmt}} ({low:{fmt}} to {high:{fmt}})")
         lines.append(found["conclusion"])
+        if period == "development":
+            lines.append("The strategy was designed on these years, so any advantage here is probably flattering.")
     return lines + [""]
