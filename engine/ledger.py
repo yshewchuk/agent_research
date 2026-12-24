@@ -52,6 +52,9 @@ from typing import Iterator
 
 GIT_IDENTITY = ["-c", "user.name=research-engine", "-c", "user.email=research-engine@localhost",
                 "-c", "commit.gpgsign=false"]
+# Git still packs objects at its usual thresholds, but finishes before the writer
+# releases the ledger lock. Older Git versions use gc.autoDetach for this.
+GIT_FOREGROUND = ["-c", "maintenance.autoDetach=false", "-c", "gc.autoDetach=false"]
 STATUSES = ("ok", "rejected", "error")
 OPEN_REQUEST = "open"
 REQUEST_MARKS = ("planned", "built", "declined", OPEN_REQUEST)     # open again: takes back a mistaken mark
@@ -149,7 +152,8 @@ class Ledger:
 
     def _git(self, *args: str) -> str:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        r = subprocess.run(["git", "-C", str(self.path), *GIT_IDENTITY, *args], capture_output=True, text=True, env=env)
+        r = subprocess.run(["git", "-C", str(self.path), *GIT_FOREGROUND, *GIT_IDENTITY, *args],
+                           capture_output=True, text=True, env=env)
         if r.returncode != 0:
             raise LedgerError(f"git {args[0]} failed in the ledger: {r.stderr.strip()[:300]}")
         return r.stdout

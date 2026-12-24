@@ -51,14 +51,24 @@ COPY_MARK = "trial_copy_of"
 MANIFEST, REPORT = "trial.json", "report.txt"
 
 
+def _copy_ledger(source: Path, dest: Path) -> Ledger:
+    """Copy the files as they stand, including any uncommitted changes, with independent history."""
+    with read_ledger(source) as ledger:
+        # Maintenance already running can move objects into packs and remove lock files.
+        # Let Git transfer the history instead of walking .git, even for a local clone.
+        ledger._git("clone", "-q", "--no-local", "--no-checkout", "-o", "origin", ".", str(dest.resolve()))
+        copy = Ledger(dest)
+        copy._git("remote", "remove", "origin")
+        shutil.copytree(source, dest, symlinks=True, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git"))
+        copy._git("reset", "-q")  # build the index without checking out over the copied files
+        return copy
+
+
 @contextmanager
 def _snapshot(seed: Instance):
     """Copy one complete ledger under the same lock its writers use."""
     with tempfile.TemporaryDirectory(prefix="research-seed-") as folder:
-        dest = Path(folder) / "ledger"
-        with read_ledger(seed.ledger_dir):
-            shutil.copytree(seed.ledger_dir, dest, symlinks=True)
-        yield Ledger(dest)
+        yield _copy_ledger(seed.ledger_dir, Path(folder) / "ledger")
 
 
 def make_trial_instance(source: Instance, target: Path, seed: Instance | Ledger | None = None, *,
@@ -70,7 +80,7 @@ def make_trial_instance(source: Instance, target: Path, seed: Instance | Ledger 
     if seed is not None:
         shutil.rmtree(path / "ledger")
         ledger_dir = seed.path if isinstance(seed, Ledger) else seed.ledger_dir
-        shutil.copytree(ledger_dir, path / "ledger", symlinks=True)
+        _copy_ledger(ledger_dir, path / "ledger")
     for f in sorted(source.config_dir.glob("*.yaml")):
         shutil.copyfile(f, path / "config" / f.name)
     if evaluator_holdout is not None:

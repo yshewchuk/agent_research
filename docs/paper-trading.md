@@ -13,6 +13,7 @@ The page goes to `reports/paper/latest.md` in the instance, and to the screen.
 
 - **Only strategies whose latest evaluation passed** appear in the approved accounts and next-open trade lists.
 - **Nothing is refitted.** The frozen code, parameters and signals run as they are, after the evaluator's own check of their checksums. A strategy that fails the check is reported and not run.
+- **The fair benchmark** uses the strategy's average weights in development for every claim, including after a period of forward tracking. Weights measured during the holdout stay with that test.
 - **The usual approved start** is the first session after both the day the specification was fixed (New York time) and the last day of the evaluation's holdout. The account starts in cash. Earlier bars serve as history only.
 - **The settings** (starting cash, costs, account rules, funds) are the instance's on the day the account opens, and it keeps them. The page says so if the instance's have changed since.
 - **Daily bars only.** A five-minute strategy is refused with a message.
@@ -28,7 +29,7 @@ uv run research paper follow str-0001 --reason "Check how often the signal chang
 uv run research paper unfollow str-0001 --reason "Finished observing this rule"
 ```
 
-Use `paper update` and `paper show` as usual. The **Forward tracking** section has no trades to place. It shows separate results, how many sessions were recorded in time and how long it might take to distinguish a return edge from zero. That estimate uses the development run, even before the first observation. For a lower-risk claim the page instead gives the share of resampled development histories that met the rules over the planned number of sessions. A good record cannot approve a strategy, change a verdict, release a holdout or give a family another test.
+Use `paper update` and `paper show` as usual. The **Forward tracking** section has no trades to place. It shows separate results and how many sessions were recorded in time. Even before the first observation it gives a planning estimate from development. For `return` this is how long it might take to distinguish the edge from zero. For the other claims it is the share of resampled histories that met the claim's rules. A good record cannot approve a strategy, change a verdict, release a holdout or give a family another test.
 
 The latest evaluation must have passed all five gates through evidence, with the holdout still unused. This covers `holdout_not_released` and a family with `no_tests_left`. Falling short at the evidence gate does not qualify. A release recorded for the same checksum counts even if the evaluation never finished.
 
@@ -117,7 +118,9 @@ Share of strategies that are ahead of the fair benchmark:
 
 A test that is wrong one time in twenty and finds four working strategies in five needs about 25 years at a ratio of 0.5, 6 years at 1 and a year and a half at 2.
 
-The page puts the strategy's own figures beside the result: the range its return should fall in nine times in ten, and the range of its lead over the fair benchmark if it keeps the share of its measured edge the evaluator assumes (`evidence.edge_share`), and if it has none.
+For an approved `return` strategy the page shows the range its return should fall in nine times in ten, and the range of its lead over the fair benchmark if it keeps the share of its measured edge the evaluator assumes (`evidence.edge_share`), and if it has none.
+
+For `lower_risk`, `steady_growth` and `falling_markets`, both sections describe the claim and show how often resampled development histories met its rules over the planned number of sessions. This estimate comes from the evaluation's evidence gate.
 
 What a few weeks can show is whether the machinery holds: signals that come out the same, trades that can be placed in time, few revisions, and a result that does not depend on filling at the very next open. That is why the page also shows the account with every fill one session late.
 
