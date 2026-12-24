@@ -53,7 +53,7 @@ def select(s): return s.low + 17 > s.high / 3
 def value(s): return s.open * 7 - s.close / 11
 ```
 
-Each expression acts on days by stocks. The engine admits only the operations listed by `list_universe`. History follows the same stock across years on the run's bar calendar. Only observations in their own year's sample and known at that close enter. A missing observation never counts, even when the code fills a gap. All three returns on a flagged row are missing before either function runs. The summary counts such rows once across the whole visible sample and masks small positive totals.
+Each expression acts on days by stocks. The engine admits only the operations listed by `list_universe`. History follows the same stock across years on the run's bar calendar. Only members of the day's own sample count. A member can use earlier observations from before it joined or while it was out of the sample. Each observation must have been known at its own close. Missing sessions still occupy their place in a window. A missing observation never counts, even when the code fills a gap. All three returns on a flagged row are missing before either function runs. The summary counts flagged member rows once across the visible sample and masks small positive totals.
 
 Choose `mean`, `median`, `share_positive` (fraction strictly above zero), `std` (population standard deviation) or `weighted_mean`. For the last, return a pair of arrays from `value(s)`, values first and weights second. Only selected finite values with finite positive weights count. Both the contributor count and, for weights, the effective count (sum of weights)² / sum of squared weights must meet the minimum. The engine repeats both functions on shuffled and shortened histories before combining.
 
@@ -61,7 +61,7 @@ Each call that runs counts one trial. The reply gives a summary and a reference 
 
 For today's value, refresh the EODHD sample with `research ingest eodhd-sample --refetch-before YYYY-MM-DD` using today's download date, complete the download, then run `research build-curated` and `research paper update` with the funds current too. The daily command does not fetch that sample. Paper tracking waits if stock observations end before the newest fund bar. A partial download can still have rows for that day. Verify completeness before recording.
 
-Run `uv run python -m tests.study_stock_groups` on Linux to time two complete calls on ten synthetic years.
+Run `uv run python -m tests.study_stock_groups` on Linux to time complete calls on ten synthetic years.
 
 ## Histories of unequal length
 

@@ -37,7 +37,9 @@ SCHEMA = {
 def interface(ctx):
     return {
         "columns": list(FIELDS),
-        "rows": ("s.column holds one observation per day and stock in that year's sample. Columns are shuffled. "
+        "rows": ("s.column holds observations by day and stock. Only members of that year's sample count. "
+                 "Earlier observations can supply history even before membership or during a year out. "
+                 "s.is_member gives membership on each observed day. Columns are shuffled. "
                  "Prices are as traded, volume in shares, returns in fractions. Dates are days since the Unix epoch. "
                  "sessions_since counts sessions since the previous observation. Missing numbers are NaN. "
                  "Flagged rows have all three returns missing. Empty text means no label."),

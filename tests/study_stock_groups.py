@@ -23,7 +23,7 @@ from tests.test_stock_groups import observations, write_year
 SIMPLE = """def select(s): return s.low + 17 > s.high / 3
 def value(s): return s.open * 7 - s.close / 11"""
 WEIGHTED = """def select(s): return s.volume + s.low > 17
-def value(s): return mean(s.open * 7 - s.close / 11, 30), s.high + 3"""
+def value(s): return mean(s.open * 7 - s.close / 11, {window}), s.high + 3"""
 
 
 def main(folder):
@@ -34,9 +34,11 @@ def main(folder):
     set_config(inst, "research", stock_groups=True)
     days = np.array(bars.date, "datetime64[D]")
     rng = np.random.default_rng(7)
-    for year in np.unique(days.astype("datetime64[Y]")):
-        rows = observations(days[days.astype("datetime64[Y]") == year], 1500)
-        rows["stock_id"] += 100 * int(year.astype(int))
+    for i, year in enumerate(np.unique(days.astype("datetime64[Y]"))):
+        # Rotate a quarter of the 1,500 members each year. Keep all 3,000 histories.
+        rows = observations(days[days.astype("datetime64[Y]") == year], 3000)
+        rows["stock_id"] = (np.arange(3000) + 375 * i) % 3000
+        rows["part"][:, 1500:] = 0
         rows["open"] = rng.uniform(10, 110, rows.shape)
         rows["close"] = rows["open"] * rng.uniform(.9, 1.1, rows.shape)
         rows["low"] = np.minimum(rows["open"], rows["close"])
@@ -46,15 +48,16 @@ def main(folder):
         rows["reason"][:, 0] = 2
         write_year(storage, rows.ravel())
         del rows
-    print(f"{len(bars)} days, {len(bars) * 1500} observations")
+    print(f"{len(bars)} days, {len(bars) * 1500} member rows of {len(bars) * 3000} observations")
     run = start_run(inst, storage, "finder", "curated")["id"]
-    for code, combine in [(SIMPLE, "mean"), (WEIGHTED, "weighted_mean")]:
+    for window in (0, 30, 252):
+        code, combine = (WEIGHTED.format(window=window), "weighted_mean") if window else (SIMPLE, "mean")
         start = time.monotonic()
         reply = tools.call_tool(inst, run, "stock_group", {"code": code, "combine": combine})
         elapsed = time.monotonic() - start
         assert reply["status"] == "ok", reply
         peaks = [resource.getrusage(who).ru_maxrss for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN)]
-        print(f"{combine} {elapsed:.2f} s, parent + child high water {sum(peaks)/1024:.0f} MiB")
+        print(f"{combine} (window {window}) {elapsed:.2f} s, parent + child high water {sum(peaks)/1024:.0f} MiB")
         print(json.dumps(reply["result"]))
     end_run(inst, run)
 

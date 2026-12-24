@@ -32,15 +32,19 @@ def available(index: dict, cap: str) -> bool:
     return any(e["dataset"] == DATASET and e["date_min"] <= cap and e["rows"] for e in index["files"])
 
 
-def _read(storage, entry, fields, keys):
-    raw = storage.get(entry["key"])
-    if sha256_hex(raw) != entry["sha256"]:
-        raise ValueError("the stock table changed")
-    table = pq.ParquetFile(pa.BufferReader(raw)).read(columns=sorted(fields), use_threads=False)
-    # A row published late cannot be used on its trade date. The table normally has equality.
-    keep = pc.and_(table["is_member"], pc.less_equal(table["known_date"], table["date"]))
-    keep = pc.and_(keep, pc.is_in(table["date"], pa.array(keys.astype("datetime64[D]"))))
-    return table.filter(keep).combine_chunks()
+def _read(source, fields, keys, ids=None):
+    """Current members, or earlier observations of those IDs regardless of membership.
+    Filter in batches so a year of histories outside the sample stays off the panel."""
+    dates = pa.array(keys.astype("datetime64[D]"))
+    batches = []
+    for batch in source.iter_batches(columns=sorted(fields), use_threads=False):
+        keep = batch["is_member"] if ids is None else pc.is_in(batch["stock_id"], ids)
+        # A late observation cannot be used at its trade date's close.
+        keep = pc.and_(keep, pc.less_equal(batch["known_date"], batch["date"]))
+        keep = pc.and_(keep, pc.is_in(batch["date"], dates))
+        if pc.any(keep).as_py():
+            batches.append(batch.filter(keep))
+    return pa.Table.from_batches(batches) if batches else None
 
 
 def _panel(table, keys, fields, rng):
@@ -54,6 +58,8 @@ def _panel(table, keys, fields, rng):
     present[day, column] = True
     if present.sum() != len(day):
         raise ValueError("duplicate stock observation")
+    # History may include a nonmember. Keep the membership flag as of each observation.
+    present[day, column] = table["is_member"].to_numpy()
     panel = {"is_member": present}
     flagged = table["return_flagged"].to_numpy()
     for field in fields - {"is_member"}:
@@ -86,26 +92,33 @@ class Panels:
         rng = np.random.default_rng()
         years = self.keys.astype("datetime64[D]").astype("datetime64[Y]").astype(int) + 1970
         entries = {e["partition"]: e for e in self.index["files"] if e["dataset"] == DATASET}
-        previous = None
+
+        # Keep compressed files only while a session in them is still in reach.
+        # A year without members can still supply the following year's history.
+        history = []
         for year in np.unique(years):
             start, end = map(int, np.searchsorted(years, [year, year + 1]))
+            warm = min(start, self.program.history)
+            history = [(stop, source) for stop, source in history if stop > start - warm]
             entry = entries.get(f"year={year}")
             if entry is None:
-                previous = None
                 continue
-            rows = _read(self.storage, entry, fields, self.keys[start:end])
-            if not len(rows):
-                previous = None
+            raw = self.storage.get(entry["key"])
+            if sha256_hex(raw) != entry["sha256"]:
+                raise ValueError("the stock table changed")
+            current = pq.ParquetFile(pa.BufferReader(raw))
+            history.append((end, current))
+            rows = _read(current, fields, self.keys[start:end])
+            if rows is None:
                 continue
             self.flagged += int(rows["return_flagged"].to_numpy().sum())
             self.last = int(rows["date"].to_numpy().max().astype(int))
-            warm = min(start, self.program.history)
-            if warm and previous is not None:
-                first = pa.scalar(int(self.keys[start - warm]), type=pa.date32())
-                earlier = previous.filter(pc.greater_equal(previous["date"], first))
-                rows = pa.concat_tables([earlier, rows])
-            if self.program.history:
-                previous = rows
+            if warm:
+                ids = pc.unique(rows["stock_id"])
+                for _, past in history[:-1]:
+                    earlier = _read(past, fields, self.keys[start - warm:start], ids)
+                    if earlier is not None:
+                        rows = pa.concat_tables([earlier, rows])
             panel = _panel(rows, self.keys[start - warm:end], self.program.fields, rng)
             yield start, warm, panel
 

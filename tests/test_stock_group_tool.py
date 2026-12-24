@@ -78,7 +78,8 @@ def test_config():
 def test_budget_versions_and_safe_errors(tmp_path):
     inst = instance(tmp_path / "inst")
     set_config(inst, "budgets", per_run={"max_trials": 3})
-    record = start(inst)
+    record = start_run(inst, open_storage(inst), "finder", "curated", model="test-model", effort="high")
+    assert record["model"] == "test-model" and record["effort"] == "high" and record["stock_groups"]
     rid = record["id"]
     session = ToolSession(inst, rid)
     assert "stock_group" in session.tool_names

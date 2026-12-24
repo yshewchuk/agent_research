@@ -88,12 +88,65 @@ def run(lake, d):
 def test_membership_delisting_cap_and_known_date(lake):
     # Twenty-one members until delisting, then twenty. A late row leaves only nineteen.
     np.testing.assert_allclose(run(lake, definition()), [20, 20, 21, 20.5, np.nan, 20.5])
-    # History crosses the year for the twenty continuing members.
+    # The January entrant can use its December history too.
     np.testing.assert_allclose(run(lake, definition("lag(s.close, 1)")),
-                               [np.nan, 20, 20.5, 20.5, np.nan, np.nan])
+                               [np.nan, 20, 21, 20.5, np.nan, np.nan])
     np.testing.assert_allclose(run(lake, definition("mean(s.close, 2)")),
-                               [np.nan, 20, 20.5, 20.5, np.nan, np.nan])
+                               [np.nan, 20, 21, 20.5, np.nan, np.nan])
     assert np.isnan(run(lake, definition(select="s.close > 20"))).all()
+
+
+def _three_years():
+    middle = np.arange("2021-01-01", "2022-01-01", dtype="datetime64[D]")
+    return np.r_[np.datetime64("2020-12-31"), middle[np.is_busday(middle)][:251], np.datetime64("2022-01-03")]
+
+
+def test_first_day_of_membership_and_return_after_a_year_out(tmp_path):
+    storage = LocalStorage(tmp_path / "lake")
+    days = _three_years()
+    lake = storage, days.astype(np.int64)
+    rows = observations(days, 25)
+    rows["close"][:, :20] = 10
+    rows["part"][:, 20:] = 0
+    rows["part"][0, 21] = 1                 # leaves for 2021
+    rows["part"][-1, 20:22] = 1             # one joins and one returns
+    rows["close"][:, 20:22] = [20, 30]
+    rows["reason"][1, 20] = stock_table.REASONS.index("gap")
+    rows["close_return"][1, 20] = 12345
+    for block in (rows[:1], rows[1:-1], rows[-1:]):
+        write_year(storage, block.ravel())
+
+    # Even a selector that ignores membership cannot count either stock in 2021.
+    daily = run(lake, definition(select="s.close > 0"))
+    assert daily[0] == pytest.approx(230 / 21)
+    assert (daily[1:-1] == 10).all()
+    assert daily[-1] == pytest.approx(250 / 22)
+    for op in ("mean", "min", "max", "lag"):
+        assert run(lake, definition(f"{op}(s.close, 252)"))[-1] == pytest.approx(250 / 22)
+    assert run(lake, definition("std(s.close, 252)", minimum=22))[-1] == 0
+    assert run(lake, definition("lag(s.is_member, 1)"))[-1] == pytest.approx(20 / 22)
+    assert np.isnan(run(lake, definition("lag(s.close_return, 251)", minimum=22))[-1])
+    # Only the current year's stocks get columns, even with a year of history.
+    assert [p["is_member"].shape[1] for _, _, p in panels(lake, definition("lag(s.close, 252)"))] == [21, 20, 22]
+
+
+@pytest.mark.parametrize("absent_file", [True, False])
+def test_lag_reaches_over_a_year_without_members(tmp_path, absent_file):
+    storage = LocalStorage(tmp_path / "lake")
+    days = _three_years()
+    lake = storage, days.astype(np.int64)
+    write_year(storage, observations(days[:1], 20).ravel())
+    if not absent_file:
+        empty = observations(days[1:-1], 20)
+        empty["part"] = 0
+        empty["stock_id"][0] += 100          # no observation of these stocks 251 sessions ago
+        write_year(storage, empty.ravel())
+    write_year(storage, observations(days[-1:], 20).ravel())
+    daily = run(lake, definition("lag(s.close, 252)"))
+    assert np.isnan(daily[:-1]).all() and daily[-1] == 19.5
+    assert np.isnan(run(lake, definition("lag(s.close, 251)"))[-1])
+    if not absent_file:
+        assert run(lake, definition("lag(s.close, 1)"))[-1] == 19.5
 
 
 def test_flagged_rows_and_anonymous_columns(lake):
