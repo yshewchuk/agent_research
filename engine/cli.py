@@ -268,7 +268,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("tool", help="call one of a run's tools; prints one JSON document")
     _add_instance(p)
-    p.add_argument("name", choices=list(TOOL_NAMES))
+    p.add_argument("name", choices=[*TOOL_NAMES, "stock_group"])
     p.add_argument("--run", required=True, metavar="RUN")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--json", dest="json_text", metavar="TEXT", help="the tool's input as a JSON object")
