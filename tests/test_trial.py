@@ -119,6 +119,7 @@ def test_a_trial_gives_each_run_its_own_ledger_and_writes_a_combined_report(sour
     runs = manifest["runs"]
     assert [r["label"] for r in runs] == ["01-a", "02-b", "03-a"] and [r["variant"] for r in runs] == ["a", "b", "a"]
     assert all(r["ended"] == "finished" and r["instance_kept"] for r in runs)
+    assert manifest["effort"] == "medium" and "effort: medium" in (out / "report.txt").read_text()
     assert manifest["model"] == MODEL and manifest["parallel"] == 2 and manifest["store"] == "disguised"
     instances = [Instance(r["instance"]) for r in runs]
     assert len({i.path for i in instances}) == 3
