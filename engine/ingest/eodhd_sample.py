@@ -6,7 +6,7 @@ most traded by value, and a draw by a hash of the code from the other stocks tra
 value a day. Both go by the median day of that December, counting a day without trading as 0, so a
 few wrong prices cannot buy a place. A year is chosen once.
 
-    1  every December weekday of the years still to choose, whole market             100 calls each
+    1  every December exchange session of the years still to choose, whole market    100 calls each
     2  the two symbol lists                                                          1 call each
     3  the history of every common stock whose ticker was reused (`XYZ_old`), which
        the whole-market files leave out, with its split list                         2 calls each
@@ -38,13 +38,15 @@ from typing import Iterable
 
 from ..cache import Cache
 from ..config import ConfigError
+from ..sessions import sessions_between
 from ..storage import Storage
-from ..util import canonical_json, weekdays
+from ..util import canonical_json
 from .eodhd import (MAX_FAILURES, RECENT_DAYS, DailyLimitReached, EodhdClient, EodhdError, RawZone, check_csv,
                     fetched_on, rows, run_all)
 
 DEFAULTS = {"first_year": 2008, "most_traded": 1000, "smaller": 500, "smaller_min_daily_value": 1_000_000}
 BULK_CALLS = 100
+MIN_BULK_ROWS = 100          # fewer rows than this on a real session is a broken answer
 CODES_A_FILE = 200
 OLD_CODE = re.compile(r"_old\d*$", re.IGNORECASE)
 SHARE_CLASS = re.compile(r"\b(class|cl|series|adr|ads)\b.*")
@@ -224,26 +226,39 @@ class _Sample:
                 paired = [c for c in batch if c in splits and fetched_on(splits[c]) == day.isoformat()]
                 stored = self.fetch_batch("eod", paired, day)
 
+    def _december_sessions(self, year: int) -> list[date]:
+        return sessions_between(date(year - 1, 12, 1), date(year - 1, 12, 31))
+
+    def _december_keys(self, year: int) -> dict[str, str]:
+        """{session_iso: latest bulk key} for actual XNYS sessions of December `year - 1`.
+        Files already stored for closed days are ignored."""
+        valid = {d.isoformat() for d in self._december_sessions(year)}
+        by_day: dict[str, str] = {}
+        for key in self.raw.keys(f"bulk/{year - 1}-12-"):
+            day = key.rsplit("/", 1)[-1][:10]
+            if day in valid:
+                by_day[day] = key
+        return by_day
+
     def fetch_december(self, year: int) -> bool:
-        """The whole market on each weekday of the December before `year`; False while its last
-        days may not be published yet."""
-        have = {k.rsplit("/", 1)[-1][:10] for k in self.raw.keys("bulk/")} | set(self.raw.manifest.data["closed_days"])
-        days = [d for d in weekdays(date(year - 1, 12, 1), date(year - 1, 12, 31)) if d.isoformat() not in have]
+        """The whole market on each XNYS session of the December before `year`; False while its
+        last days may not be published yet. Files already in the lake are reused."""
+        have = set(self._december_keys(year))
+        days = [d for d in self._december_sessions(year) if d.isoformat() not in have]
 
         def one(day: date) -> bool:
             what = f"the whole market on {day}"
             body = self.client.get("eod-bulk-last-day/US", what, BULK_CALLS, date=day.isoformat(), fmt="csv")
             text = check_csv(body or b"", "date", what)
-            # For a day without trading EODHD answers with the day before, and does not say so.
-            if any(row["date"] == day.isoformat() for row in rows(text)):
+            matched = sum(1 for row in rows(text) if row["date"] == day.isoformat())
+            if matched >= MIN_BULK_ROWS:
                 self.raw.write(f"bulk/{day}_{self.client.today()}", ".csv.gz", body)
                 return True
             if self.client.today() - day <= timedelta(days=RECENT_DAYS):
                 return False
-            if next(rows(text), None) is None:
+            if matched == 0:
                 raise EodhdError(f"EODHD's answer for {what} is empty")
-            self.raw.manifest.data["closed_days"].append(day.isoformat())
-            return True
+            raise EodhdError(f"EODHD's answer for {what} has only {matched} row(s)")
 
         done, failed, stopped = run_all(one, days)
         if stopped:
@@ -271,21 +286,20 @@ class _Sample:
     # choosing
     def december(self, year: int, stocks: dict[str, dict], old: dict[str, Bars]) -> tuple[dict[str, Bars], int, str, int]:
         """({code: bars}, days traded, the day the last file was fetched, codes in neither list)."""
-        keys = self.raw.keys(f"bulk/{year - 1}-12-")
+        by_day = self._december_keys(year)
         bars: dict[str, Bars] = {}
         unlisted = set()
-        for key in keys:
-            day = key.rsplit("/", 1)[-1][:10]
+        for day, key in sorted(by_day.items()):
             for code, found in _bars((r for r in rows(self.raw.read(key)) if r["date"] == day), fetched_on(key)).items():
                 if code in stocks:
                     bars.setdefault(code, []).extend(found[:1])
                 elif code not in self.known:
                     unlisted.add(code)
         for code, found in old.items():
-            found = [b for b in found if b[0].startswith(f"{year - 1}-12-")]
+            found = [b for b in found if b[0] in by_day]
             if found and code not in bars:
                 bars[code] = found
-        return bars, len(keys), max(map(fetched_on, keys), default=""), len(unlisted)
+        return bars, len(by_day), max(map(fetched_on, by_day.values()), default=""), len(unlisted)
 
     def choose_year(self, year: int, stocks: dict[str, dict], old: dict[str, Bars]) -> None:
         bars, sessions, as_of, unlisted = self.december(year, stocks, old)

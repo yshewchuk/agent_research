@@ -23,6 +23,7 @@ from engine.util import weekdays
 KEY = "made-up-key-0123"
 HOLIDAY = date(2020, 12, 25)
 SETTINGS = {"first_year": 2021, "most_traded": 2, "smaller": 1, "smaller_min_daily_value": 1_000_000}
+DEFAULT_MIN_BULK_ROWS = eodhd_sample.MIN_BULK_ROWS
 
 
 def stock(value_m, price=10.0, first=date(2020, 1, 2), last=date(2022, 6, 30), **more):
@@ -120,6 +121,11 @@ def client_of(fake, **more):
                        **{"keep_calls": 0, **more})
 
 
+@pytest.fixture(autouse=True)
+def _small_synthetic_market(monkeypatch):
+    monkeypatch.setattr(eodhd_sample, "MIN_BULK_ROWS", 3)
+
+
 @pytest.fixture
 def lake(research_instance, tmp_path):
     return LocalStorage(tmp_path / "lake"), Cache(research_instance)
@@ -173,9 +179,10 @@ def test_members_are_chosen_from_volume_as_traded_and_failed_companies_stay(lake
 def test_the_raw_layout_and_the_calls_of_a_first_and_a_later_run(lake):
     fake = FakeEodhd(market())
     s = sample(fake, lake)
-    december_days = 23 + 23
+    december_days = 22 + 22
     assert fake.count("eod-bulk-last-day") == december_days and fake.count("exchange-symbol-list") == 2
     assert fake.count("splits/") == 5                                  # every common stock that traded
+    assert fake.count("date=2020-12-25") == 0 and fake.count("date=2021-12-24") == 0
     histories = len({c for y in members(lake).values() for g in y.values() for c in g})
     assert fake.count("eod/") == histories
     assert s["calls"] == fake.used == december_days * 100 + 2 + 5 + histories
@@ -190,11 +197,58 @@ def test_the_raw_layout_and_the_calls_of_a_first_and_a_later_run(lake):
     assert again["calls"] == again["downloaded_files"] == 0 and lake[0].list("raw/eodhd") == keys
 
 
-def test_a_day_without_trading_is_recognised_by_the_date_in_its_rows(lake):
-    sample(FakeEodhd(market()), lake)
-    assert manifest(lake)["closed_days"] == ["2020-12-25"]
-    assert not [k for k in lake[0].list("raw/eodhd/bulk") if "2020-12-25_" in k]
-    assert manifest(lake)["sample"]["2021"]["days"] == 22
+def test_market_holidays_and_special_closures_are_skipped_and_stored_closed_files_ignored(lake):
+    stocks = {c: {**s, "first": date(2018, 1, 2)} for c, s in market().items()}
+    fake = FakeEodhd(stocks, today=date(2022, 3, 1))
+    # Even if EODHD would answer empty or with one row on closed days, they are never asked.
+    fake.fail["date=2020-12-25"] = [HttpResponse(200, b"")]
+    fake.fail["date=2021-12-24"] = [HttpResponse(200, b"Code,Ex,Date,Open,High,Low,Close,Adjusted_close,Volume\nSTRANGE,US,2021-12-24,10,10,10,10,1,100\n")]
+    fake.fail["date=2018-12-05"] = [HttpResponse(200, b"")]            # George H. W. Bush day of mourning
+    # A closed-day file already in the lake (one row) must not count as a session or enter bars.
+    closed_body = b"Code,Ex,Date,Open,High,Low,Close,Adjusted_close,Volume\nGHOST,US,2020-12-25,999,999,999,999,1,9999999\n"
+    raw = eodhd.RawZone(*lake, lambda: fake.today)
+    raw.write("bulk/2020-12-25_2022-02-01", ".csv.gz", closed_body)
+    raw.write("bulk/2018-12-05_2022-02-01", ".csv.gz",
+              b"Code,Ex,Date,Open,High,Low,Close,Adjusted_close,Volume\nGHOST,US,2018-12-05,999,999,999,999,1,9999999\n")
+    raw.save()
+    s = sample(fake, lake, {**SETTINGS, "first_year": 2019})
+    assert not s["refused"] and set(members(lake)) == {"2019", "2020", "2021", "2022"}
+    assert fake.count("date=2018-12-05") == 0 and fake.count("date=2020-12-25") == 0 and fake.count("date=2021-12-24") == 0
+    assert manifest(lake)["sample"]["2019"]["days"] == 19              # Dec 2018: excludes Dec 5 and Dec 25
+    assert manifest(lake)["sample"]["2021"]["days"] == 22              # closed-day file not counted
+    assert manifest(lake)["sample"]["2022"]["days"] == 22              # Dec 2021: excludes Dec 24 observed holiday
+    assert all("GHOST" not in g for y in members(lake).values() for g in y.values())
+
+
+def test_empty_or_nearly_empty_real_session_refuses_the_year_and_second_run_fetches_only_missing(lake, monkeypatch):
+    fake = FakeEodhd(market())
+    fake.fail["date=2020-12-10"] = [HttpResponse(200, b"")]
+    fake.fail["date=2021-12-10"] = [
+        HttpResponse(200, b"Code,Ex,Date,Open,High,Low,Close,Adjusted_close,Volume\nBIG,US,2021-12-10,10,10,10,10,1,100\n")]
+    first = sample(fake, lake)
+    assert "empty" in first["refused"]["2021"]
+    assert "only 1 row" in first["refused"]["2022"]
+    assert not lake[0].list("raw/eodhd/sample")
+    # Every other session is already stored in the lake; a second run asks ONLY for the 2 missing days.
+    fake.requests.clear()
+    second = sample(fake, lake)
+    assert not second["refused"] and set(members(lake)) == {"2021", "2022"}
+    bulk_asked = sorted(r for r in fake.requests if "eod-bulk-last-day" in r)
+    assert bulk_asked == ["eod-bulk-last-day/US?date=2020-12-10&fmt=csv", "eod-bulk-last-day/US?date=2021-12-10&fmt=csv"]
+    # Also verify the real default MIN_BULK_ROWS (>= 50) rejects a sparse answer (e.g. 6 rows) on a single session.
+    lake2 = (LocalStorage(lake[0].root / "default-min"), lake[1])
+    fake2 = FakeEodhd(market())
+    sample(fake2, lake2, {**SETTINGS, "first_year": 2022})              # populate Dec 2021 sessions first
+    # Remove one session file and restore default MIN_BULK_ROWS so that single session is fetched and rejected.
+    drop = [k for k in lake2[0].list("raw/eodhd/bulk") if "2021-12-10_" in k][0]
+    lake2[0].delete(drop)
+    for k in lake2[0].list("raw/eodhd/sample"):
+        lake2[0].delete(k)
+    lake2[0].delete(eodhd.MANIFEST_KEY)
+    monkeypatch.setattr(eodhd_sample, "MIN_BULK_ROWS", DEFAULT_MIN_BULK_ROWS)
+    assert DEFAULT_MIN_BULK_ROWS >= 50
+    r = sample(fake2, lake2, {**SETTINGS, "first_year": 2022})
+    assert "2022" in r["refused"] and "only 5 row" in r["refused"]["2022"]
 
 
 def test_a_company_whose_ticker_was_reused_is_added_before_ranking(lake):
@@ -377,7 +431,7 @@ def paired_splits(lake):
 def test_a_split_between_the_list_and_the_history_is_in_both_after_a_resume(lake):
     stocks = market()
     stocks["BIG"]["splits"] = {date(2022, 3, 2): 3.0}
-    fake = FakeEodhd(stocks, limit=4607)                # enough for every split list and no history
+    fake = FakeEodhd(stocks, limit=4407)                # enough for every split list and no history
     assert sample(fake, lake)["stopped"] and not lake[0].list("raw/eodhd/eod")
     fake.today = date(2022, 3, 2)
     second = sample(fake, lake)
@@ -549,7 +603,7 @@ def test_a_refused_key_stops_at_once(lake):
 # ---------- settings and commands ----------
 
 def test_the_commands_report_and_a_stopped_run_exits_1(research_instance, monkeypatch, capsys):
-    fake = FakeEodhd({**market(), "NOLIST": stock(900, splits=None)}, limit=5700)
+    fake = FakeEodhd({**market(), "NOLIST": stock(900, splits=None)}, limit=5500)
     monkeypatch.setenv("EODHD_API_KEY", KEY)
     monkeypatch.setattr(eodhd, "UrllibTransport", lambda: fake)
     monkeypatch.setattr(eodhd, "_utc_now", lambda: datetime(2022, 3, 1, tzinfo=timezone.utc))
@@ -560,7 +614,7 @@ def test_the_commands_report_and_a_stopped_run_exits_1(research_instance, monkey
     assert cli.main(["ingest", "eodhd-sample", *where]) == 0
     out = capsys.readouterr().out
     assert "chosen for 2 years, 2 of them now" in out and "2021: left out of the ranking, no usable split list: 1 (NOLIST)" in out and "NOLIST" in out
-    assert re.search(r"46\d\d EODHD calls used", out)
+    assert re.search(r"44\d\d EODHD calls used", out)
     assert cli.main(["ingest", "eodhd-intraday", "--ticker", "SPY", "--to", "2022-02-20", *where]) == 1
     assert "Run the same command again after midnight UTC" in capsys.readouterr().out
 
