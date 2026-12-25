@@ -194,9 +194,10 @@ def _returns(rows, factors, implied, switched=False):
     overnight *= trusted
     # An unlisted split is only a suspicion. Do not let it hide an extreme
     # change of scale from the traded-value check.
-    scale = _price_scale(close, prev, trusted, overnight, daily, intraday) | switched
-    reason[scale] = REASONS.index("price_scale")
+    scale = _price_scale(close, prev, trusted, overnight, daily, intraday)
     rows["traded_value"][scale] = np.nan
+    scale |= switched
+    reason[scale] = REASONS.index("price_scale")
     rows["close_return"] = np.where(scale | missing, np.nan, daily - 1)
     rows["overnight_return"] = np.where(scale | missing, np.nan, overnight - 1)
     rows["intraday_return"] = np.where(scale, np.nan, intraday - 1)

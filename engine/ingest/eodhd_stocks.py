@@ -81,9 +81,8 @@ def _basis(bars, factors, fetched):
     rows whose traded_value is not known, and those on which the prices change basis."""
     active = [(day, factor) for day, factor in factors.items() if fetched == date.min or day <= fetched]
     volume, uncertain = adjust_volume(bars["Date"], bars["Close"], bars["Volume"], active)
-    switched, adjusted = price_switches(bars["Date"], bars["Open"], bars["Close"], bars["Adjusted_close"],
-                                        bars["Volume"], active)
-    return volume, uncertain | adjusted & (volume != 0), switched
+    switched, unknown = price_switches(bars["Date"], bars["Open"], bars["Close"], bars["Volume"], active)
+    return volume, uncertain | unknown & (volume != 0), switched
 
 
 def _check(bars):
