@@ -320,6 +320,12 @@ fund, including the session of sale. Fewer than two blocks or negligible variati
 the statistic unavailable. A long continuous holding can therefore prevent an estimate.
 The evaluator has no calibrated thresholds on this track.
 
+`walk_forward.beside_fixed_mix` sets each test block, and all of them joined, beside this mix, with
+the layout of the daily one ([simulator.md](simulator.md#the-walk-forward-test-beside-the-fixed-mix)).
+Each block's mix holds the strategy's average weights by time of day in that block alone, so
+unlike the daily view it gives no credit for being in or out for a whole block. Falls are measured
+from session closes. The only claim here is `return`.
+
 The strategy runs again with immediate placement, with two extra bars and with all costs
 doubled, including commissions and opening spreads. Each run gets its own matching mix.
 The fourth comparison removes the five highest strategy returns and the corresponding

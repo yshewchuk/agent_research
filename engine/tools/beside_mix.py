@@ -41,8 +41,10 @@ BY_YEAR = {LOWER_RISK: "downside_change", FALLING: "beyond_mix"}       # and bes
 NOTE = ("Each test block beside the fixed mix over the same bars and at the same costs, from cash at the block's first bar as the "
         "strategy was. The mix holds mix_weights, the strategy's average weights over all test blocks, so being in or out "
         "for a whole block counts. annual_edge is the mean daily return over the mix, per year. The last row joins the "
-        "blocks into one account, and claim_figures measures that account as the outlook does the full period. by_year "
-        "is the full period: `edge` is the daily return over the outlook's mix added up within each year.")
+        "blocks into one account, and claim_figures measures that account as the outlook does the full period, under the same "
+        "names. by_year "
+        "is the full period: `edge` is the daily return over the outlook's mix added up within each year, and a third "
+        "column is the claim's own figure for that year.")
 
 
 @dataclass(frozen=True)

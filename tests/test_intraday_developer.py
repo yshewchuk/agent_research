@@ -22,7 +22,7 @@ from engine.sim.schedule import parse_schedule
 from engine.sim.time_of_day import session_returns, time_of_day
 from engine.sim.walkforward import session_windows, walk_forward_sessions
 from engine.storage import open_storage
-from engine.tools.intraday import _edge, _stress
+from engine.tools.intraday import _beside, _edge, _stress
 from engine.tools.strategies import cash_returns, code_checksum
 from tests.stores import set_config
 from tests.test_sim_intraday import ScriptedDecisions, make_simple_5m
@@ -110,6 +110,45 @@ def test_walk_forward_across_holiday_and_early_close_starts_each_test_flat():
     assert wf.stats["sessions"] == 4 and wf.stats["orders"] == 2
     for b in wf.blocks:
         assert b.run.shares.iloc[0].A == 0 and b.run.shares.iloc[-1].A == 100
+
+
+def test_the_blocks_beside_the_time_of_day_mix_are_measured_as_the_outlook_measures_the_full_period():
+    first, last = date(2024, 1, 2), date(2024, 3, 28)
+    n = len(session_schedule(first, last)["key"])
+    path = 100 * np.exp(np.cumsum(np.random.default_rng(0).normal(0, .001, n)))
+    data = market(first, last, [(p, p) for p in path])
+    m, schedule = data.market, parse_schedule(["open+6", "close-6"])
+    slots = schedule.resolve(m)
+
+    def make(params):           # in the fund for the middle of every second session
+        return ScriptedDecisions({int(b): {"A": 1} if i % 4 == 0 else {} for i, b in enumerate(slots)})
+
+    options = dict(starting_cash=10000, schedule=schedule, placement_bars=1)
+    full = simulate(data, make({}), **options)
+    whole = time_of_day(data, full)
+    outlook = _edge(session_returns(full), whole)
+
+    def beside(windows):
+        wf = walk_forward_sessions(data, make, {}, windows=windows, start=0, max_orders_per_week=None, **options)
+        mixes = [time_of_day(data, b.run) for b in wf.blocks]
+        return _beside(m, full, whole, wf, mixes, 10000)
+
+    # one block over the full period is the outlook's own measure of it
+    found = beside([(0, len(m), 0)])
+    one, chained = (dict(zip(found["columns"], line)) for line in found["rows"])
+    assert {**one, "first_day": "chained"} == chained and one["first_day"] == "2024-01-02"
+    assert chained["annual_edge"] == round(outlook["annual_edge"], 4) == found["claim_figures"]["annual_edge"]
+    assert found["claim_figures"]["t"] == round(outlook["t"], 2) and chained["mix_sharpe"] == round(whole.stats["sharpe"], 2)
+    assert chained["mix_worst_fall"] == round(whole.stats["max_drawdown"], 4)
+    assert chained["mix_yearly_return"] == pytest.approx(whole.stats["annualised_return"], abs=6e-5)
+    ((year, earned),) = found["by_year"]["rows"]
+    assert year == 2024 and earned / outlook["sessions"] * 252 == pytest.approx(outlook["annual_edge"], abs=1e-3)
+
+    # two blocks: each beside its own mix, and joined
+    found = beside(session_windows(m, 0, 21, 20, 1))
+    assert [line[:2] for line in found["rows"]][-1] == ["chained", outlook["sessions"] - 21]
+    assert len(found["rows"]) > 2 and sum(line[1] for line in found["rows"][:-1]) == outlook["sessions"] - 21
+    assert "sessions hold" in found["one_block"]
 
 
 def test_last_bar_edge_and_five_session_windfall_do_not_survive_stress():
@@ -271,6 +310,11 @@ def test_scripted_developer_submits_and_traces(developer, capsys):
     assert result["outlook"]["edge"]["sessions"] == result["full_period"]["sessions"]
     assert result["walk_forward"]["chained"]["sharpe"] > 2
     assert all(b["edge"]["annual_edge"] > 0 for b in result["walk_forward"]["blocks"])
+    beside = result["walk_forward"]["beside_fixed_mix"]
+    rows = [dict(zip(beside["columns"], line)) for line in beside["rows"]]
+    assert [r["annual_edge"] for r in rows[:-1]] == [round(b["edge"]["annual_edge"], 4) for b in result["walk_forward"]["blocks"]]
+    assert rows[-1]["first_day"] == "chained" and rows[-1]["sharpe"] == round(result["walk_forward"]["chained"]["sharpe"], 2)
+    assert beside["claim_figures"]["t"] > 2 and len(beside["by_year"]["rows"]) == len(result["full_period"]["by_year"])
     submitted = call(session, "submit_strategy", code=CODE, title="Pulse", description="Test", rationale="Test")
     sid = submitted["strategy_id"]
     end_run(inst, rid)

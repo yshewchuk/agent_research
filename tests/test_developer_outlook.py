@@ -217,6 +217,20 @@ def test_the_outlook_equals_what_the_evaluator_reports_for_the_strategy_submitte
     assert doc["trials"] == doc["result"]["trials_counted"] == 1
     trial = next(t for t in ledger.trials(rid) if t["tool"] == "run_research_backtest")
     assert trial["trials"] == 1 and trial["break_even_simulations"] == 3 and trial["break_even_seconds"] >= 0
+    # the walk-forward blocks beside the mix: compact, no trial and no strategy simulation of its own
+    walk = doc["result"]["walk_forward"]
+    beside, blocks = walk["beside_fixed_mix"], walk["blocks"]
+    assert trial["beside_mix_seconds"] >= 0 and trial["simulations"] == 1 + len(blocks) + len(doc["result"]["nearby_parameters"])
+    assert [line[0] for line in beside["rows"]] == [b["test_first_day"] for b in blocks] + ["chained"]
+    shown = [dict(zip(beside["columns"], line)) for line in beside["rows"]]
+    for line, own in zip(shown, [*(b["test"] for b in blocks), walk["chained"]]):
+        assert line["yearly_return"] == round(own["annualised_return"], 4) and line["sharpe"] == round(own["sharpe"], 2)
+        assert line["worst_fall"] == round(own["max_drawdown"], 4)
+    assert beside["claim_figures"]["annual_edge"] == shown[-1]["annual_edge"] and set(beside["mix_weights"]) == {"SC"}
+    assert [y for y, _edge in beside["by_year"]["rows"]] == [int(y) for y in doc["result"]["full_period"]["by_year"]]
+    assert sum(e for _y, e in beside["by_year"]["rows"]) / outlook["edge"]["returns"] * 252 == pytest.approx(
+        outlook["edge"]["annual_edge"], abs=1e-3)
+    assert len(json.dumps(beside)) < 1500 + 100 * len(blocks) + 20 * len(beside["by_year"]["rows"])
     assert set(outlook) == {"note", "claim", "figures", "maximum_risk", "edge", "screen", "evidence", "family_tests",
                             "expected_result"}
     assert outlook["claim"] == record["claim"] == "return"                                # nothing was stated
@@ -539,6 +553,7 @@ def test_without_the_evaluation_settings_the_outlook_is_unavailable_and_the_back
     assert set(outlook) == {"note", "unavailable"} and "settings file is missing" in outlook["unavailable"]
     assert doc["result"]["breaks_even_at_cost_multiple"] is None
     assert "unavailable" in doc["result"]["break_even_note"]
+    assert set(doc["result"]["walk_forward"]["beside_fixed_mix"]) == {"unavailable"}
 
 
 def test_an_error_inside_the_outlook_never_fails_the_backtest(inst, monkeypatch):
@@ -566,7 +581,8 @@ def test_search_ledger_shows_no_outlook_and_no_holdout_number(inst):
     assert cards
     for sid, card in cards.items():
         spec = ledger.read_strategy(sid)
-        assert "outlook" in spec["development"]
-        assert card["development"] == {k: v for k, v in spec["development"].items() if k != "outlook"}
+        assert "outlook" in spec["development"] and "beside_fixed_mix" in spec["development"]["walk_forward"]
+        walk = {k: v for k, v in spec["development"]["walk_forward"].items() if k != "beside_fixed_mix"}
+        assert card["development"] == {k: v for k, v in dict(spec["development"], walk_forward=walk).items() if k != "outlook"}
         text = json.dumps(card) + json.dumps(listing)
         assert "outlook" not in text and "holdout_bars" not in text and "prior_holdout_runs" not in text

@@ -294,6 +294,34 @@ in an extra run makes that edge unavailable and leaves the backtest intact. Thes
 count no trials. The trial log records `break_even_simulations` and `break_even_seconds`
 separately from the existing simulation count and outlook time.
 
+### The walk-forward test beside the fixed mix
+
+`walk_forward.beside_fixed_mix` (`engine/tools/beside_mix.py`) sets each test block, and all of
+them joined, beside a fixed mix over the same bars. The mix is held as the strategy was: from cash
+at each block's first bar, with the same costs. It holds the strategy's average weights over all
+the test blocks, so being in or out of the market for a whole block counts.
+
+- `rows`, under `columns`: for each block its first day and length, then yearly return, Sharpe
+  ratio, downside swings and worst fall, the strategy's and the mix's, and the yearly edge (the
+  mean daily return over the mix). The last row, `chained`, is the blocks joined into one account.
+- `claim_figures`: the claim's own figures for that account: the yearly edge and its t-statistic
+  for `return`, and for the other claims the figures their rules read.
+- `one_block`: how noisy one block is. It gives the block's length in independent stretches (the
+  bars behind the t-statistic) and the range chance alone gives its yearly edge nine times in ten,
+  or its change in downside swings for `lower_risk`: 1.645 standard errors of the chained figure,
+  scaled to one block's length.
+- `by_year`: the full period's edge added up within each year, so the years add up to the whole
+  and a part year is not scaled up. `lower_risk` adds each year's change in downside swings and
+  `falling_markets` its growth beyond the mix in the declines. `steady_growth` has no figure for
+  one year alone.
+
+The figures come from the functions behind the outlook. A test block covering the full period gives
+the outlook's own figures (a test checks it for every claim). The mix is the only extra
+simulation, with the plain mix for `steady_growth`. No strategy code runs and no trial is
+counted. The trial log records `beside_mix_seconds`. When the outlook is unavailable, so is this.
+`search_ledger` leaves it out of a strategy's card, as it does the outlook. Five-minute backtests
+have their own version ([intraday-simulator.md](intraday-simulator.md#comparisons-and-stress)).
+
 ### The outlook
 
 The backtest's reply ends with `outlook` (`engine/tools/outlook.py`): how the evaluator will

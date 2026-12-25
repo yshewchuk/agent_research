@@ -957,8 +957,9 @@ the strategy's signal families and the holdout's length. Their numbers are worke
 `outlook`, see `docs/simulator.md`), so what the developer is shown and what the evaluator
 judges by cannot drift apart:
 
-- `development_edge(run, inputs, *, starting_cash, settings)`: the average weights, holding
-  period, block length and edge the audit gate records and every later gate uses.
+- `development_edge(run, inputs, *, starting_cash, settings, mix=None)`: the average weights, holding
+  period, block length and edge the audit gate records and every later gate uses. Only the
+  developer's walk-forward view gives `mix`, held block by block.
 - `screen(edge, settings)`: gate 4's `t`, `level` and whether it passes.
 - `holdout_bar(prior_holdout_runs, settings)`: the holdout bar and k, used by gates 5 and 6.
 - `family_tests(prior_holdout_runs, settings)`: the family's tests `used`, the `limit` and
