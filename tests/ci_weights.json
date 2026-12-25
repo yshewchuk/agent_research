@@ -3,6 +3,7 @@
   "tests/test_evaluation_wiring.py": 274.27,
   "tests/test_intraday_outcomes.py": 267.99,
   "tests/test_lookahead.py": 214.27,
+  "tests/test_stocks_bench.py": 199.5,
   "tests/test_developer_outlook.py": 199.04,
   "tests/test_paper_sandboxed.py": 185.93,
   "tests/test_group_strategies.py": 139.15,

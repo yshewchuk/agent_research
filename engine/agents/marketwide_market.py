@@ -56,6 +56,7 @@ GENERATOR_VERSION = "1"
 INDEX_KINDS = ("index_premium", "index_term", "index_tail", "index_excess_vol")
 EVENT_KINDS = ("event_before", "event_after", "event_before_vol", "event_after_vol")
 KINDS = INDEX_KINDS + EVENT_KINDS + PRICE_KINDS
+PARTS = {"index": INDEX_KINDS, "event": EVENT_KINDS}
 
 VOL_HORIZON = 5
 PUBLISHED_OFFSET = 250
@@ -112,6 +113,11 @@ def mix(seed: int) -> list[tuple[str, str, str]]:
         r, c = rng.permutation(5), rng.permutation(5)
         out += [(source, kind, TIERS[int((r[hand] + c[j]) % 5)]) for j, kind in enumerate(kinds)]
     return out
+
+
+def part_of(name: str) -> str:
+    """The part a series of these markets belongs to, by its name."""
+    return "index" if name in (*EXPECTED, "MVOL.VOL", "MVOL.TAIL") else "event"
 
 
 # ---------- the volatility indices ----------

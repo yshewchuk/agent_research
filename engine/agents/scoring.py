@@ -77,6 +77,7 @@ from ..measure import pearson, rank, spearman
 from ..outcomes import PERIODS_PER_YEAR, OutcomeSpec, group_of, outcome_values
 from ..runner import JobData, Runner, RunnerConfig, RunnerError
 from ..runs import offered_names, with_series
+from ..stock_groups import GroupError, with_groups
 from ..storage import open_storage
 from ..workingcopy import DEFAULT_DATASETS, SERIES_DATASET, parse_cap, working_copy
 from . import STORES, AgentError
@@ -154,7 +155,8 @@ class Answers:
     hard: bool = False
     questions: bool = False
     graded: bool = False
-    sources: bool = False
+    sources: bool = False                # the sources suite, or the stocks suite, which is scored like it
+    stocks: bool = False
     generator_version: str = ""
 
     @property
@@ -174,7 +176,7 @@ class Answers:
             if self.generator_version:
                 doc["generator_version"] = self.generator_version
         elif self.sources:
-            doc.update(suite="sources", part=PART, full=FULL)
+            doc.update(suite="stocks" if self.stocks else "sources", part=PART, full=FULL)
             if self.generator_version:
                 doc["generator_version"] = self.generator_version
         if self.complete:
@@ -298,11 +300,12 @@ def _hidden_relationship(item: dict, where: str, hidden: dict, hard: bool, quest
     elif sources and group != "built_in":
         from .marketwide_market import KINDS as WKINDS
         from .sources_market import KINDS as SKINDS, TIERS as STIERS
+        from .stocks_market import STOCK_KINDS
         effect, tier = item.get("effect"), item.get("tier")
         source = item.get("source", "")
         if not isinstance(source, str):
             raise AgentError(f"{where}: source must be a symbol or series name")
-        if effect not in (*SKINDS, *WKINDS) or tier not in STIERS:
+        if effect not in (STOCK_KINDS if item.get("effect_source") == "stocks" else (*SKINDS, *WKINDS)) or tier not in STIERS:
             raise AgentError(f"{where}: unknown sources effect or tier")
         level = tier
         for key in ("tier", "effect_source", "version", "sign", "window", "horizon", "mode", "state_sign",
@@ -349,7 +352,8 @@ def load_answers(path: str | Path) -> Answers:
     hard = doc.get("suite") == "hard"
     questions = doc.get("suite") == "questions"
     graded = doc.get("suite") == "graded"
-    sources = doc.get("suite") == "sources"
+    stocks = doc.get("suite") == "stocks"
+    sources = stocks or doc.get("suite") == "sources"
     generator_version = str(doc.get("generator_version") or "") if (graded or sources) else ""
     given = doc.get("relationships") or []
     if not isinstance(given, list):
@@ -390,7 +394,7 @@ def load_answers(path: str | Path) -> Answers:
     return Answers(store, expect_nothing, float(threshold), tuple(relationships), windows, f.name,
                    hashlib.sha256(text.encode("utf-8")).hexdigest(), complete=complete,
                    hidden_file=str(doc.get("hidden_series") or ""), hidden_sha256=hidden_sha256, hidden=hidden,
-                   hard=hard, questions=questions, graded=graded, sources=sources,
+                   hard=hard, questions=questions, graded=graded, sources=sources, stocks=stocks,
                    generator_version=generator_version)
 
 
@@ -534,10 +538,29 @@ def _agent_summary(inst: Instance, run_id: str) -> dict:
         return {}
 
 
+def card_data(inst: Instance, record: dict, card: dict, data, runner: Runner, made: dict):
+    """`data` with the daily numbers over stocks that the signal or the trial in `card` read, worked out
+    again from the store's table (engine/stock_groups.py), or None when that failed. `made` keeps
+    them for the next card that reads the same."""
+    frozen = card.get("stock_groups")
+    if not frozen:
+        return data
+    key = tuple(sorted(frozen))
+    if key not in made:
+        try:
+            made[key], _ = with_groups(data, frozen, open_storage(inst), record["measured_with"]["store_index_sha256"],
+                                       runner, "score")
+        except GroupError:
+            made[key] = None
+    return made[key]
+
+
 def recompute(code: str, card: dict, data, runner: Runner, answers: Answers) -> tuple[np.ndarray | None, bool | None]:
     """A formula's values computed again by the runner, for the outcome and the series named in
     `card`, and whether they depend on those series (None where that is not asked). The values are
-    None when either job failed."""
+    None when either job failed, or when `data` is."""
+    if data is None:
+        return None, None
     group = group_of(card.get("outcome"))
     result = runner.run("signal", code, data, tag="score", group=group)
     values, depends = result.arrays["signal"] if result.ok else None, None
@@ -594,9 +617,11 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
                     references = {r.id: reference_series(market, r, answers.windows, answers.hidden)
                                   for r in answers.relationships}
                 runner = Runner(RunnerConfig.from_instance(inst))
+                made: dict = {}
                 for c in cards:
                     if not answers.expect_nothing:
-                        values, depends = recompute(ledger.read_code(c["code_sha256"]), c, data, runner, answers)
+                        values, depends = recompute(ledger.read_code(c["code_sha256"]), c,
+                                                    card_data(inst, record, c, data, runner, made), runner, answers)
                         if depends is not None:
                             series_dep[c["signal_id"]] = depends
                         # stored last: a signal whose series check failed or raised stays unscored
@@ -639,6 +664,8 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
             entry["capture"] = match.get("capture", 0.) if match.get("group") == "planted" else 0.
             if entry.get("class") == "unscored":
                 entry["capture"] = None
+        if answers.sources:
+            entry["series"] = [s["name"] for s in c.get("series") or ()]
         if entry["matches"]:
             entry["verdict"] = f"matches {entry['matches']['relationship']}"
             card["found"].setdefault(entry["matches"]["relationship"], {

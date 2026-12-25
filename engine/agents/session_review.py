@@ -40,10 +40,11 @@ from .launcher import agent_environment, run_without_tools
 from .session_digest import (BACKTEST, FALSE_SIGNAL, SHOWN_QUOTES, Call, Finished, Session, _n, _short, _span, describe_cell,
                              format_digest, make_digest, open_finished, read_sessions, write_digest)
 from .settings import effort_for, instance_text, load_agents_config, model_for
+from .stocks_market import STORE as STOCKS_STORE
 from .toolserver import tool_definitions
 
 ROLE = "session_reviewer"
-SUITES = ("basic", "hard", "questions", "graded", "sources", "developer")
+SUITES = ("basic", "hard", "questions", "graded", "sources", "marketwide", "stocks", "developer")
 FAULTS = {"tool": "a tool", "text": "a text", "checks": "the engine's checks", "score": "the benchmark's score",
           "agent": "the agent"}
 ROLE_TEXT = "role text"
@@ -146,7 +147,11 @@ def agent_texts(done: Finished) -> tuple[dict[str, str], str]:
     name = f"{done.role}.md"
     today = (TEMPLATES / "roles" / name).read_text(encoding="utf-8")
     given = instance_text(done.instance(next(iter(done.card["markets"]))), "roles", name)[1]
-    texts = {ROLE_TEXT: today, **{t.name: t.description for t in tool_definitions(done.role, STORE)}}
+    store, record = STORE, None
+    if done.suite == "stocks":              # the one suite in the real store, where `stock_group` may be offered
+        store = STOCKS_STORE
+        record = {"store": store, "stock_groups": bool(done.setup.get("stock_groups"))}
+    texts = {ROLE_TEXT: today, **{t.name: t.description for t in tool_definitions(done.role, store, record)}}
     changed = difflib.unified_diff(today.splitlines(), given.splitlines(), "today", "these sessions", lineterm="", n=0)
     return texts, "\n".join(changed)
 
