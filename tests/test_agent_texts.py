@@ -181,8 +181,10 @@ def test_the_developer_is_told_what_the_outlook_means_and_what_to_do_with_it():
                    "checks the strategy's parameters, not the signal", "passes the screen in the outlook",
                    "carry different information can be combined", "signals that say the same thing add little",
                    "act on a signal's negative predictions", "Sizing positions down when volatility is high",
-                   "Holding for about the horizon the signal predicts", "trying many and keeping the best"):
+                   "Holding for about the horizon the signal predicts", "trying many and keeping the best",
+                   "may be submitted even when the outlook says it would be parked"):
         assert phrase in text, phrase
+    assert "worth a test" not in text       # it would tell a developer to hold back a sound strategy that is parked
     for retired in ("trial-adjusted", "discount", "raises the bar"):
         assert retired not in text and retired not in (TEMPLATES / "roles" / "finder.md").read_text(), retired
     description = TOOL_SPECS["run_research_backtest"]["description"]
