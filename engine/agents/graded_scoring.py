@@ -29,6 +29,7 @@ from ..groups import daily_terms
 from ..measure import partial_spearman, rank, spearman
 from ..outcomes import GROUP_KIND, OutcomeSpec, outcome_values, trailing_volatility, trailing_volume
 from ..sandbox.market import MarketData
+from . import AgentError
 from .graded_market import GradedEffect
 
 PART, FULL = 0.10, 0.65
@@ -79,8 +80,10 @@ def _yardstick_controls(market: MarketData, symbol: str, kind: str) -> list[np.n
     if kind == "volatility":
         close = market.column(symbol, "close")
         return [trailing_volatility(close, w) for w in YARDSTICK_WINDOWS]
-    vol = market.column(symbol, "volume")
-    return [trailing_volume(vol, w) for w in YARDSTICK_WINDOWS]
+    if kind == "volume":
+        vol = market.column(symbol, "volume")
+        return [trailing_volume(vol, w) for w in YARDSTICK_WINDOWS]
+    raise AgentError(f"no trailing yardstick for an effect on {kind!r}")
 
 
 def residualize_against_yardsticks(shift: np.ndarray, controls: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
@@ -100,6 +103,13 @@ def residualize_against_yardsticks(shift: np.ndarray, controls: list[np.ndarray]
     design = np.column_stack(cols)
     coef, *_ = np.linalg.lstsq(design, s, rcond=None)
     return s - design @ coef, ok
+
+
+def ideal_order(shift: np.ndarray) -> np.ndarray | None:
+    """What an ideal signal follows when the shift holds one value on most bars, as that of a
+    scheduled event does: the shift as planted. What is left of such a shift beyond the yardsticks
+    differs a little on every bar, and its ranks would count those differences as much as the event."""
+    return shift if np.mean(shift == np.median(shift)) > 0.5 else None
 
 
 def excess_yardstick_capture(values: np.ndarray, market: MarketData, outcome: dict,
@@ -126,7 +136,7 @@ def excess_yardstick_capture(values: np.ndarray, market: MarketData, outcome: di
     if ok_c.sum() < 10:
         return {"capture": 0.0, "excess_corr": excess_corr, "bars": 0, "rank_correlation": None}
     xc = x[ok_c]
-    share = capture(xc, s_perp, measured)
+    share = capture(xc, s_perp, measured, ideal_order(shift[:end][ok_c]))
     have = np.isfinite(xc)
     rho = spearman(xc[have], s_perp[have]) if have.sum() >= 3 else None
     return {

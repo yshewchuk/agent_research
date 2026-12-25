@@ -169,7 +169,7 @@ def digest_of(out: Path, scratch: Path, setup: str | None = None):
     (lambda c: c["bench"].update(seed=bench.DEVELOPER_RESERVED_START), "reserved markets"),
     (lambda c: c["bench"].update(finished=None, stopped="KeyboardInterrupt: "), "not finished .it stopped early"),
     (lambda c: c.update(missing=["mine on the market 'm05'"]), "not finished"),
-    (lambda c: c["bench"].update(suite="hard"), "only the graded, sources, developer suites can be reviewed, not hard"),
+    (lambda c: c["bench"].update(suite="hard"), "only the graded, sources, marketwide, stocks, developer suites can be reviewed, not hard"),
     (lambda c: c["bench"].pop("suite"), "not basic"),
     (lambda c: c["setups"].append({"name": "other"}), "choose one with --setup: mine or other"),
     (lambda c: c["setups"][0].update(name="renamed"), "is gone"),

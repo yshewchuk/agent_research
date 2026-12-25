@@ -40,9 +40,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .measure import overlap_kept
 from .outcomes import RETURN_KINDS, OutcomeSpec, outcome_values, time_units
 from .payoff import MIN_BLOCK, high_and_low
+from .sandbox.later import overlap_kept
 
 RULE = 2
 STANDARD_ERRORS = 1.6449         # to each end of a 90% range

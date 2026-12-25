@@ -19,6 +19,12 @@ number of consecutive stretches of the history to show it for. An outcome is the
 `test_signal` takes (later.py), in which `symbol`, `horizon`, `kind` and `window` may be lists, or a
 Series, a DataFrame or a dict of Series of the caller's own.
 
+On daily bars `screen`, `levels` and `states` also look at several funds together, given values with a
+column per fund. With the outcome forward_group_return the funds are ranked against each other within
+each day, and a day is one observation. With pool=True one formula is measured in each fund, and the
+figures of the funds are averaged. These tables say how much evidence there is (`independent`): the
+outcome windows that do not overlap, less in a pool the more its funds move together.
+
 Luck
 ----
 Every table with comparisons in it says how many there were (`tried`) and what the strongest of
@@ -45,6 +51,12 @@ about 95 of 100 histories. It is worked out from the data at hand:
    returns. The pull is estimated from the slides that set the values against earlier outcomes and
    added to the level.
 
+A pool is slid as one: all of its funds in step, so that what they share is in the size by luck. Funds
+that move together leave the pool nearly the size of one of them, and that ratio is what `independent`
+counts them by. A figure of a group is an average over days and is not slid, since a ranking that
+seldom changes would stay what it is at every slide. Its size by luck is that of the range test_signal
+gives, from the sums of blocks of days, and it takes its place among the others in step 2.
+
 tests/test_study.py and docs/measurements.md give how often made-up markets with nothing in them pass
 the level. Where a value turns so seldom that the history holds only a few of its swings, no such
 level is exact, and the row is marked in `note`.
@@ -59,7 +71,9 @@ from __future__ import annotations
 import functools as _functools
 import hashlib as _hashlib
 import inspect as _inspect
+from collections import Counter as _Counter
 from dataclasses import dataclass as _dataclass
+from dataclasses import replace as _replace
 
 import numpy as np
 import pandas as pd
@@ -73,6 +87,7 @@ MAX_TRIED = 500               # comparisons one call may make
 MAX_PERIODS = 40              # stretches of the history in one call
 MAX_PARTS = 20                # levels of one value
 MAX_LEVELLED = 3              # values taken together by level
+MAX_COLUMNS = 2000            # columns that a call over several funds works through: see _check_work
 DRAWS = 2000
 SEED = 20240229
 LUCK_LEVEL = 0.95
@@ -150,9 +165,7 @@ class _Bars:
     def stretches(self, count, columns: list[np.ndarray]) -> list[tuple[str | None, np.ndarray]]:
         """`count` consecutive stretches of equal length (whole sessions on five-minute bars), from the
         first bar on which any column has a value to the last: [(first and last day, bars in it)]."""
-        if isinstance(count, bool) or not isinstance(count, (int, np.integer)) or not 1 <= count <= MAX_PERIODS:
-            raise ValueError(f"periods must be a whole number from 1 to {MAX_PERIODS}")
-        if count == 1:
+        if _count(count) == 1:
             return [(None, np.ones(self.count, dtype=bool))]
         known = np.flatnonzero(np.any([np.isfinite(c) for c in columns], axis=0))
         first, last = (int(self.row[known[0]]), int(self.row[known[-1]])) if len(known) else (0, self.rows - 1)
@@ -163,6 +176,12 @@ class _Bars:
             have = np.flatnonzero(inside)
             out.append((f"{self.label(have[0])} to {self.label(have[-1])}" if len(have) else "empty", inside))
         return out
+
+
+def _count(periods) -> int:
+    if isinstance(periods, bool) or not isinstance(periods, (int, np.integer)) or not 1 <= periods <= MAX_PERIODS:
+        raise ValueError(f"periods must be a whole number from 1 to {MAX_PERIODS}")
+    return int(periods)
 
 
 @_dataclass(frozen=True)
@@ -225,26 +244,162 @@ def _outcomes(bars: _Bars, given) -> list[_Column]:
                     + " (symbol may be a list), or a Series of your own")
 
 
+# ---------- several funds taken together ----------
+#
+# A group (the outcome forward_group_return) is ranked within each day, as engine/groups.py measures a
+# signal; a pool is one calculation made in each of several funds, whose results are averaged. Both
+# are given a table of values: a frame with a column per fund. Daily bars only.
+
+@_dataclass(frozen=True)
+class _Funds:
+    """One outcome of several funds."""
+    name: str
+    funds: tuple[str, ...]
+    lines: tuple[str, ...]              # what each fund's own line is called
+    after: list[np.ndarray]             # what came after each bar, one column per fund
+    horizon: int
+
+
+def _tables(given, what: str = "values") -> list[tuple[str, object]]:
+    """[(name, a frame with a column per fund)] from one frame or a dict of them; a pool may be given a
+    Series for a frame."""
+    if isinstance(given, (pd.DataFrame, pd.Series, np.ndarray)):
+        given = {"value": given}
+    if not isinstance(given, dict) or not all(isinstance(v, (pd.DataFrame, pd.Series, np.ndarray)) for v in given.values()):
+        raise TypeError(f'{what} must be a DataFrame with a column per fund, or a dict of names to such frames, such as '
+                        '{"x": x, "y": y}')
+    if not given:
+        raise ValueError(f"{what} is empty")
+    out = [(str(name)[:MAX_NAME] or "value", v) for name, v in given.items()]
+    if len({name for name, _v in out}) < len(out):
+        raise ValueError(f"two of {what} have the same name")
+    return out
+
+
+def _columns(bars: _Bars, table, funds: tuple[str, ...], what: str, ranked: bool = False) -> list[np.ndarray]:
+    """One column of values for each of `funds`. A Series is the same column for every fund of a pool."""
+    if not isinstance(table, pd.DataFrame):
+        if ranked:
+            raise TypeError(f"{what} must be a DataFrame with a column for every fund of symbols: the funds are ranked by it")
+        return [bars.column(table, what)] * len(funds)
+    missing = [f for f in funds if f not in table.columns]
+    if missing:
+        raise ValueError(f"{what} must have a column for every fund of the outcome; missing: {', '.join(missing[:10])}")
+    table = table[list(funds)]
+    if table.shape[1] == len(funds) and table.index.equals(bars.days) and all(t == np.float64 for t in table.dtypes):
+        x = table.to_numpy()                                  # the usual case, all at once
+        return list(np.where(np.isfinite(x), x, np.nan).T.copy())
+    return [bars.column(table[f], f"{what} {f}") for f in funds]
+
+
+def _groups(bars: _Bars, given) -> list[_Funds] | None:
+    """The groups asked for, or None when the outcome is of another kind. `horizon` may be a list, and
+    the outcome a list of groups."""
+    asked = list(given) if isinstance(given, (list, tuple)) else [given]
+    kinds = [_later._listed(d.get("kind")) if isinstance(d, dict) else [] for d in asked]
+    if not any(_later.GROUP_KIND in k for k in kinds):
+        return None
+    if any(k != [_later.GROUP_KIND] for k in kinds):
+        raise ValueError(f"ask for {_later.GROUP_KIND} on its own, not in a list with other outcomes")
+    wanted = list(dict.fromkeys(_later.parse_group({**d, "horizon": h}, bars.symbols, bars.intraday)
+                                for d in asked for h in _later._listed(d.get("horizon")) or [None]))
+    groups, horizons = list(dict.fromkeys(f for f, _h in wanted)), {h for _f, h in wanted}
+    _check_work(sum(len(funds) for funds, _h in wanted))
+    return [_Funds(" ".join(["group"] + ([str(groups.index(funds) + 1)] if len(groups) > 1 else [])
+                            + ([f"h{h}"] if len(horizons) > 1 else [])),
+                   funds, funds, list(_later.group_values(bars.market, bars.count, funds, h).T), h) for funds, h in wanted]
+
+
+def _pools(bars: _Bars, given) -> list[_Funds]:
+    """The outcomes of a pool: one for each kind, horizon and so on, with every fund it is asked of."""
+    asked = given if isinstance(given, (list, tuple)) else [given]
+    out = []
+    if asked and all(isinstance(d, dict) and "kind" in d for d in asked):
+        wanted = list(dict.fromkeys(o for d in asked
+                                    for o in _later.parse(d, bars.symbols, bars.intraday, bars.market.placement_bars)))
+        _check_work(len(wanted))
+        together: dict = {}
+        for o, name in zip(wanted, _later.names(wanted)):
+            together.setdefault(_replace(o, symbol="pool"), []).append((o, name[:MAX_NAME]))
+        for (pool, of), name in zip(together.items(), _later.names(list(together))):
+            out.append(_Funds(name[:MAX_NAME], tuple(o.symbol for o, _n in of), tuple(n for _o, n in of),
+                              [_later.values(bars.market, bars.count, o) for o, _n in of], pool.horizon))
+    else:
+        for name, table in _tables(given, "outcome"):
+            if not isinstance(table, pd.DataFrame):
+                raise TypeError("the outcome of a pool must be an outcome object with a list of funds as symbol, or a "
+                                "DataFrame with a column per fund")
+            funds, name = tuple(str(c) for c in table.columns), "" if name == "value" else name
+            out.append(_Funds(f"{name} pool".strip(), funds, tuple(f"{name} {f}".strip() for f in funds),
+                              [bars.column(table[c], f"outcome {c}") for c in table.columns], 1))
+    if any(len(o.funds) < 2 for o in out):
+        raise ValueError("a pool needs the outcomes of two funds or more: give symbol as a list")
+    taken = {line for o in out for line in o.lines}
+    if clash := next((o.name for o in out if o.name in taken), None):
+        raise ValueError(f"the line of the pool and that of one of its funds would both be called {clash!r}: give that column another name")
+    return out
+
+
+def _together(bars: _Bars, given, pool) -> tuple[list[_Funds] | None, list[_Funds] | None]:
+    """(groups, pools): what a call asks of several funds together; two times None when it does not."""
+    groups = _groups(bars, given)
+    if not (isinstance(pool, bool) or pool == "only"):
+        raise ValueError('pool must be True, False or "only"')
+    if not pool:
+        return groups, None
+    if groups:
+        raise ValueError(f"pool goes with outcomes of one fund each; {_later.GROUP_KIND} takes its funds together already")
+    if bars.intraday:
+        raise ValueError("pool works on daily bars only; on five-minute bars give a list of funds as symbol without it")
+    return None, _pools(bars, given)
+
+
+def _check_work(columns: int) -> None:
+    """A column is a value in one fund; a pool works through each again for every outcome, period and
+    level, while a group is ranked once. The most allowed takes a few seconds."""
+    if columns > MAX_COLUMNS:
+        raise ValueError(f"that is {columns} columns of values and funds to work through; at most {MAX_COLUMNS} are taken in "
+                         "one call. Ask for fewer values, funds, horizons or periods")
+
+
 # ---------- what luck would give ----------
 
 @_dataclass
 class _Ask:
-    """One comparison: the correlation of x and y over the bars where both have a value."""
-    x: np.ndarray
-    y: np.ndarray
+    """One comparison: the correlation of x and y over the bars where both have a value. For a pool, x
+    and y hold a column for each fund, and it is the average over all bars of all funds of the product
+    of the two, each standardised within its fund (or only less its mean there, when not `even`)."""
+    x: np.ndarray | list
+    y: np.ndarray | list
     ranks: bool = False                 # correlate their ranks
+    even: bool = True                   # give every column the same size
     luck: float = float("nan")          # what the strongest of all the comparisons reaches by luck
     swings: float = float("inf")        # how many separate slides there are
+    funds: float = float("nan")         # a pool's: how many funds that do not move together it is worth
+
+    @property
+    def pairs(self) -> list[tuple[np.ndarray, np.ndarray]]:
+        return list(zip(self.x, self.y)) if isinstance(self.x, list) else [(self.x, self.y)]
 
 
-def _standard(v: np.ndarray, ranks: bool) -> np.ndarray:
+@_dataclass
+class _Daily:
+    """One comparison that is an average over days: what each day gives, NaN where it does not count."""
+    days: np.ndarray
+    horizon: int
+    least: float = 0.0                  # its size by luck is no smaller than this
+    luck: float = float("nan")
+    swings: float = float("inf")
+
+
+def _standard(v: np.ndarray, ranks: bool, even: bool = True) -> np.ndarray:
     known = np.isfinite(v)
     out, u = np.zeros(len(v)), v[known]
     if len(u):
         u = _later.rank(u) if ranks else u
         u = u - u.mean()
         size = np.sqrt((u * u).mean())
-        out[known] = u / size if size > 0 else 0.0
+        out[known] = (u / size if even else u) if size > 0 else 0.0
     return out
 
 
@@ -266,11 +421,13 @@ def _pull(products: np.ndarray, usable: float) -> float:
     return -PULL * float(products[size - size // 2:].sum()) / (usable * size)
 
 
-def _by_luck(asks: list[_Ask], bars: _Bars) -> None:
+def _by_luck(asks: list[_Ask | _Daily], bars: _Bars) -> None:
     """Give every comparison its `luck` (see the module text)."""
-    placed = []
+    placed, averages = [], [ask for ask in asks if isinstance(ask, _Daily)]
     for ask in asks:
-        both = np.flatnonzero(np.isfinite(ask.x) & np.isfinite(ask.y))
+        if isinstance(ask, _Daily):
+            continue
+        both = np.flatnonzero(np.any([np.isfinite(x) & np.isfinite(y) for x, y in ask.pairs], axis=0))
         if len(both):
             first, last = int(bars.row[both[0]]), int(bars.row[both[-1]]) + 1
             if last - first >= MIN_SLIDES:
@@ -288,17 +445,69 @@ def _by_luck(asks: list[_Ask], bars: _Bars) -> None:
             groups.append((first, last, [ask]))
     rng = np.random.default_rng(SEED)
     best, sizes = np.zeros(DRAWS), []
-    for first, last, members in groups:
-        size, pull, swings, likeness = _slide(members, first, last, bars)
-        sizes.append((members, size, pull, swings))
+    families = [(members, *_slide(members, _quick(first, last, members), last, bars)) for first, last, members in groups]
+    averages = [ask for ask in averages if np.isfinite(ask.days).sum() >= 2 * _block(ask.horizon)]
+    if averages:
+        families.append((averages, *_over_days(averages)))
+    for members, size, pull, freedom, likeness in families:
+        sizes.append((members, size, pull, freedom))
         weight, axes = np.linalg.eigh(likeness)
         draws = rng.normal(size=(DRAWS, len(members))) @ (axes * np.sqrt(np.maximum(weight, 0.0))).T
         best = np.maximum(best, np.abs(draws).max(axis=1))
     strongest = float(np.quantile(best, LUCK_LEVEL))
-    for members, size, pull, swings in sizes:
-        level = _t_quantile(strongest, swings) * size + np.abs(pull)
-        for ask, luck, count in zip(members, level, swings):
-            ask.luck, ask.swings = float(luck) if luck > 0 else float("nan"), float(count)
+    for members, size, pull, freedom in sizes:
+        level = _t_quantile(strongest, freedom) * size + np.abs(pull)
+        for ask, luck, count in zip(members, level, freedom):
+            ask.luck = float(luck) if luck > 0 else float("nan")
+            if isinstance(ask, _Ask):
+                ask.swings = float(count)
+
+
+def _quick(first: int, last: int, asks: list[_Ask]) -> int:
+    """Where to begin sliding. A pool takes many transforms, and one of a length with a large prime factor
+    takes several times as long: a few of the first rows are left out until the length has none."""
+    if any(isinstance(ask.x, list) for ask in asks):
+        while last - first > MIN_SLIDES:
+            rest = last - first
+            for factor in (2, 3, 5, 7):
+                while rest % factor == 0:
+                    rest //= factor
+            if rest == 1:
+                break
+            first += 1
+    return first
+
+
+def _block(horizon: int) -> int:
+    return max(2 * horizon, _later.MIN_BLOCK)
+
+
+def _over_days(asks: list[_Daily]):
+    """What `_slide` returns, for averages over days: the size by luck of each, from the sums of all
+    blocks of days. It is the range test_signal gives (engine/groups.py, `date_range` and `widening`)
+    worked out without drawing: blocks as long, and the same allowance for the overlap a block cuts at
+    its ends, for the average being taken out, and, as the freedom of Student's t, for few blocks."""
+    longest = max(_block(ask.horizon) for ask in asks)
+    size, freedom, sums = np.empty(len(asks)), np.empty(len(asks)), []
+    for k, ask in enumerate(asks):
+        there, block = np.isfinite(ask.days), _block(ask.horizon)
+        count = int(there.sum())
+        off = np.zeros(len(there) + 2 * longest)              # room for the blocks that reach past the ends
+        off[longest:-longest][there] = ask.days[there] - ask.days[there].mean()
+        total = np.concatenate(([0.0], np.cumsum(off)))
+        of_blocks = total[block:] - total[:-block]
+        kept = _later.overlap_kept(ask.horizon, block) * (count - block) / count
+        size[k] = max(np.sqrt(float(of_blocks @ of_blocks) / block / kept) / count, ask.least)
+        freedom[k] = count / block - 1.0
+        sums.append(total[longest:] - total[:-longest])
+    sums = np.array(sums)
+    length = np.sqrt((sums * sums).sum(axis=1))
+    sums /= np.where(length > 0, length, 1.0)[:, None]
+    alike = sums @ sums.T
+    for k, ask in enumerate(asks):
+        if not length[k] and ask.least > 0:                    # the same every day: no blocks to compare, yet it has a size by luck
+            alike[k, k] = 1.0
+    return size, np.zeros(len(asks)), freedom, alike
 
 
 def _separate(products: np.ndarray, count: int) -> float:
@@ -314,12 +523,13 @@ def _separate(products: np.ndarray, count: int) -> float:
 class _Laid:
     """A column laid out in rows (days or sessions) for sliding."""
     waves: np.ndarray                   # the transform of its standardised values, 0 where it has none
-    there: np.ndarray                   # the transform of where it has one
+    there: np.ndarray                   # where it has one
     where: bytes                        # a digest of the same, to do each pattern once
     square: np.ndarray                  # its standardised values squared
     squares: np.ndarray                 # their sum at each place of the day
     count: np.ndarray                   # how many it has at each place of the day
     swings: float                       # how many separate values its own slowness leaves
+    even: np.ndarray                    # its standardised values
 
 
 def _slide(asks: list[_Ask], first: int, last: int, bars: _Bars):
@@ -330,21 +540,23 @@ def _slide(asks: list[_Ask], first: int, last: int, bars: _Bars):
     inside = (bars.row >= first) & (bars.row < last)
     at = bars.at[inside] - first * width
     known: dict = {}
+    left = _Counter((id(v), ask.ranks, ask.even) for ask in asks for pair in ask.pairs for v in pair)
 
-    def transform(v: np.ndarray, ranks: bool):
-        key = (id(v), ranks)
+    def transform(v: np.ndarray, ask: _Ask):
+        key = (id(v), ask.ranks, ask.even)
         if key not in known:
             laid = np.full(length, np.nan)
             laid[at] = v[inside]
-            have, even = np.isfinite(laid), _standard(laid, ranks)
+            have, even = np.isfinite(laid), _standard(laid, ask.ranks, ask.even)
             square = (even * even).astype(np.float32)
             waves = np.fft.rfft(even)
             own = np.fft.irfft(waves * np.conj(waves), length)[::width]
-            known[key] = _Laid(waves, np.fft.rfft(have.astype(np.float64)),
+            known[key] = _Laid(waves, have,
                                _hashlib.blake2b(np.packbits(have).tobytes(), digest_size=16).digest(), square,
                                square.reshape(slides, width).sum(axis=0, dtype=np.float64),
-                               have.reshape(slides, width).sum(axis=0), _separate(own, slides))
-        return known[key]
+                               have.reshape(slides, width).sum(axis=0), _separate(own, slides), even)
+        left[key] -= 1
+        return known[key] if left[key] else known.pop(key)          # a pool has too many to keep them all
 
     overlap: dict = {}
     begin = max(1, int(np.ceil(NEAR_AFTER * slides)))
@@ -352,20 +564,25 @@ def _slide(asks: list[_Ask], first: int, last: int, bars: _Bars):
     slid = np.empty((len(asks), end - begin))
     usable, pull, wild, swings = np.empty(len(asks)), np.empty(len(asks)), np.ones(len(asks)), np.empty(len(asks))
     for k, ask in enumerate(asks):
-        x, y = transform(ask.x, ask.ranks), transform(ask.y, ask.ranks)
-        if (x.where, y.where) not in overlap:
-            both = np.fft.irfft(np.conj(x.there) * y.there, length)[::width]
-            overlap[x.where, y.where] = np.maximum(both.round(), 1.0)
-        shared = overlap[x.where, y.where]
-        products = np.fft.irfft(np.conj(x.waves) * y.waves, length)
-        usable[k], pull[k], swings[k] = shared[0], _pull(products, shared[0]), x.swings
+        pairs = [(transform(x, ask), transform(y, ask)) for x, y in ask.pairs]
+        shared, products = 0.0, []
+        for x, y in pairs:
+            if (x.where, y.where) not in overlap:
+                a, b = (np.fft.rfft(there.astype(np.float64)) for there in (x.there, y.there))
+                both = np.fft.irfft(np.conj(a) * b, length)[::width]
+                overlap[x.where, y.where] = np.maximum(both.round(), 1.0)
+            shared = shared + overlap[x.where, y.where]
+            products.append(np.fft.irfft(np.conj(x.waves) * y.waves, length))
+        whole = products[0] if len(pairs) == 1 else np.sum(products, axis=0)
+        usable[k], pull[k], swings[k] = shared[0], _pull(whole, shared[0]), np.mean([x.swings for x, _y in pairs])
         # the mean product of squares where the two are, over its mean when they are slid
-        here = float(x.square @ y.square) / shared[0]
-        slid_there = float(x.squares @ y.squares) / max(float(x.count @ y.count), 1.0)
+        here, slid_there = _squares(pairs, shared[0], slides)
         if slid_there > 0:
             wild[k] = max(1.0, here / slid_there)
-        r = products[::width] / shared
+        r = whole[::width] / shared
         slid[k] = ((r - r.mean()) * np.sqrt(shared))[begin:end]
+        if isinstance(ask.x, list):
+            ask.funds = _worth([p / shared for p in products], np.sqrt(shared), slid[k], begin, end)
     size = np.sqrt((slid ** 2).mean(axis=1))
     even = slid / np.where(size > 0, size, 1.0)[:, None]
     # how many of the slides are separate: neighbours resemble each other when values or outcomes are
@@ -375,6 +592,27 @@ def _slide(asks: list[_Ask], first: int, last: int, bars: _Bars):
         f = np.fft.rfft(row, 2 * count)
         swings[k] = min(swings[k], _separate(np.fft.irfft(f * np.conj(f), 2 * count), count))
     return size * np.sqrt(wild / usable), pull, np.maximum(swings, 8.0), even @ even.T / count
+
+
+def _squares(pairs: list[tuple[_Laid, _Laid]], shared: float, slides: int) -> tuple[float, float]:
+    """The mean square of the products where the two columns are, and its mean over all slides. For a
+    pool (a row is a day) it is that of the sum over the funds of a day, which holds what they share."""
+    if len(pairs) == 1:
+        x, y = pairs[0]
+        return float(x.square @ y.square) / shared, float(x.squares @ y.squares) / max(float(x.count @ y.count), 1.0)
+    a, b = (np.column_stack([pair[i].even for pair in pairs]) for i in (0, 1))
+    slid = float(((a.T @ a) * (b.T @ b)).sum()) / slides
+    there = sum(float(x.count @ y.count) for x, y in pairs) / slides
+    return float(((a * b).sum(axis=1) ** 2).sum()) / shared, slid / max(there, 1.0)
+
+
+def _worth(parts: list[np.ndarray], scale: np.ndarray, whole: np.ndarray, begin: int, end: int) -> float:
+    """How many funds that do not move together a pool is worth: over the slides, funds that add
+    nothing to each other move the pool by the sum of what each moves it, and separate ones by the
+    root of the sum of squares. From 1, for copies of one fund, to the number of funds."""
+    each = [float(np.sqrt((((p - p.mean()) * scale)[begin:end] ** 2).mean())) for p in parts]
+    funds, size = sum(e > 0 for e in each), float(np.sqrt((whole ** 2).mean()))
+    return min(max((sum(each) / size) ** 2, 1.0), float(funds)) if size > 0 else float("nan")
 
 
 # ---------- tables ----------
@@ -394,7 +632,7 @@ def _r(v) -> float:
 def _table(rows: list[dict], index: list, advice: str) -> pd.DataFrame:
     out = pd.DataFrame(rows, index=index)
     out = out.drop(columns=[c for c in ("period", "outcome") if c in out and out[c].isna().all()])
-    for c in ("bars", "sessions", "spells"):                   # counts stay whole beside a row without one
+    for c in ("bars", "days", "sessions", "spells"):           # counts stay whole beside a row without one
         if c in out and out[c].isna().any():
             out[c] = pd.Series([None if v != v or v is None else int(v) for v in out[c]], index=out.index, dtype=object)
     _check_size(len(out), out.shape[1], advice)
@@ -433,10 +671,411 @@ def _spells(on: np.ndarray, known: np.ndarray, usable: np.ndarray) -> int:
     return len(np.unique(np.cumsum(first)[here & usable[known]]))
 
 
+def _few(independent: float, swings: float = float("inf"), spells: float | None = None) -> str | None:
+    """`_note`, from the number of separate windows."""
+    return _note({"bars": independent if np.isfinite(independent) else float("inf")}, 1, swings, spells)
+
+
 def _check_tried(count: int) -> int:
     if count > MAX_TRIED:
         raise ValueError(f"that is {count} comparisons; at most {MAX_TRIED} are made in one call")
     return count
+
+
+def _finish(rows: list[dict], index: list, tried: int, figures: tuple, advice: str) -> pd.DataFrame:
+    _check_tried(tried)
+    return _table([{**{c: row.get(c) for c in ("period", "outcome", *figures)}, "tried": tried, "note": row.get("note")}
+                   for row in rows], index, advice)
+
+
+def _condition(flag: np.ndarray, what: str = "state") -> np.ndarray:
+    if not (np.isnan(flag) | (flag == 0) | (flag == 1)).all():
+        raise ValueError(f"{what} must be a condition, True or False on every bar, such as x > 0")
+    return flag
+
+
+def _shorter(names: list[str]) -> list[str]:
+    """A row is named after its levels: long names of values are cut, never the numbers of the levels."""
+    room = (MAX_NAME + 2) // len(names) - 5
+    return names if sum(len(n) + 5 for n in names) <= MAX_NAME + 2 else [n[:room].rstrip() for n in names]
+
+
+def _level_name(shape: tuple, c: int, names: list[str]) -> str:
+    place = np.unravel_index(c, shape)
+    return f"{place[0] + 1} of {shape[0]}" if len(names) == 1 else ", ".join(f"{n} {p + 1}" for n, p in zip(names, place))
+
+
+# ---------- a group, ranked each day ----------
+
+class _Ranked:
+    """A table with a column per fund, each day's ranks worked out once."""
+
+    def __init__(self, columns: list[np.ndarray]):
+        self.x = np.column_stack(columns)
+        self.known = np.isfinite(self.x)
+        self.ranks = _later.centred_ranks(self.x, self.known)
+
+    def among(self, use: np.ndarray) -> np.ndarray:
+        """Its ranks among `use`, which are some of the funds that have a value."""
+        fewer = (use != self.known).any(axis=1)
+        if not fewer.any():
+            return self.ranks
+        out = self.ranks.copy()
+        out[fewer] = _later.centred_ranks(self.x[fewer], use[fewer])
+        return out
+
+
+def _by_day(x: _Ranked, y: _Ranked) -> tuple[np.ndarray, np.ndarray]:
+    """(the rank correlation of each day, NaN where a day does not count; the funds ranked on it): what
+    engine/groups.py averages."""
+    use = x.known & y.known
+    terms, counts = _later.terms_of(x.among(use), y.among(use), use)
+    return np.where(counts, terms.sum(axis=1), np.nan), use.sum(axis=1)
+
+
+def _average(days: np.ndarray, ranked: np.ndarray, horizon: int) -> _Daily:
+    """Its size by luck is never below that of funds put in a new random order every day, or a
+    ranking that is right every day would have none."""
+    there = np.isfinite(days)
+    least = np.sqrt((1.0 / (ranked[there] - 1.0)).mean() / there.sum()) if there.any() else 0.0
+    return _Daily(days, horizon, float(least))
+
+
+def _mean(v: np.ndarray) -> float:
+    v = v[np.isfinite(v)]
+    return float(v.mean()) if len(v) else float("nan")
+
+
+def _windows(days: np.ndarray, horizon: int) -> dict:
+    count = int(np.isfinite(days).sum())
+    return {"days": count, "independent": round(count / horizon, 1)}
+
+
+def _relate_groups(bars: _Bars, values, groups: list[_Funds], periods: int) -> list[dict]:
+    """The mean daily rank correlation of every table of values with every group outcome."""
+    tables = _tables(values)
+    tried = _check_tried(len(tables) * len(groups) * _count(periods))
+    _check_work(len(tables) * sum(len(funds) for funds in {o.funds for o in groups}))
+    after = [_Ranked(o.after) for o in groups]
+    seen, found = np.any([y.known.any(axis=1) for y in after], axis=0), []
+    for name, table in tables:
+        ranked: dict = {}
+        for o, y in zip(groups, after):
+            if o.funds not in ranked:
+                ranked = {o.funds: _Ranked(_columns(bars, table, o.funds, f"values {name}", ranked=True))}
+                seen |= ranked[o.funds].known.any(axis=1)
+            found.append((name, o, *_by_day(ranked[o.funds], y)))
+    rows, asks = [], []
+    for period, inside in bars.stretches(periods, [np.where(seen, 1.0, np.nan)]):
+        for name, o, days, many in found:
+            days = np.where(inside, days, np.nan)
+            asks.append(_average(days, many, o.horizon))
+            rows.append({"value": name, "period": period, "outcome": o.name if len(groups) > 1 else None,
+                         "rank_correlation": _mean(days), **_windows(days, o.horizon)})
+    _by_luck(asks, bars)
+    for row, ask in zip(rows, asks):
+        row.update(luck=ask.luck, tried=tried, note=_few(row["independent"]))
+    return rows
+
+
+def _level_groups(bars: _Bars, tables, hows: list, groups: list[_Funds], periods: int) -> pd.DataFrame:
+    """The outcome by level, day by day: what the funds in a level did, and that less what the group did."""
+    shape = tuple(_cut(np.empty(0), how)[1] for how in hows)
+    smallest = min(len(o.funds) for o in groups)
+    if any(k > smallest for how, k in zip(hows, shape) if not isinstance(how, (list, tuple))):
+        raise ValueError(f"a group of {smallest} funds has at most {smallest} equal parts")
+    cells, advice = int(np.prod(shape)), "Ask for fewer levels, outcomes or periods."
+    _check_size((cells + 1) * len(groups) * _count(periods), 8, advice)
+    found, seen = [], np.zeros(bars.count, dtype=bool)
+    for o in groups:
+        y = np.column_stack(o.after)
+        xs = [np.column_stack(_columns(bars, t, o.funds, f"values {name}", ranked=True)) for name, t in tables]
+        use = np.isfinite(y) & np.all([np.isfinite(x) for x in xs], axis=0)
+        many = use.sum(axis=1)
+        counts, at = (many >= _later.MIN_FUNDS) & _later.centred_ranks(y, use).any(axis=1), []
+        for x, how, k in zip(xs, hows, shape):
+            ranks = _later.centred_ranks(x, use)
+            counts &= ranks.any(axis=1)
+            level = np.zeros(use.shape, dtype=np.int64)
+            if isinstance(how, (list, tuple)):
+                level[use] = _cut(x[use], how)[0]
+            else:
+                place = (ranks + (many[:, None] + 1) / 2.0)[use]
+                level[use] = np.minimum(k - 1, np.floor(float(k) * (place - 1.0) / np.broadcast_to(many[:, None], use.shape)[use]))
+            at.append(level)
+        cell = np.ravel_multi_index(at, shape)
+        known = np.where(use, y, 0.0)
+        whole = np.where(counts, known.sum(axis=1) / np.maximum(many, 1), np.nan)
+        levels = []
+        for c in range(cells):
+            chosen = use & (cell == c)
+            of = chosen.sum(axis=1)
+            day = counts & (of > 0) & (of < many)            # a level with all of the funds is compared with nothing
+            levels.append(np.where(day, np.where(chosen, known, 0.0).sum(axis=1) / np.maximum(of, 1), np.nan))
+        seen |= np.isfinite(y).any(axis=1) | np.any([np.isfinite(x).any(axis=1) for x in xs], axis=0)
+        found.append((o, whole, levels))
+    rows, index, asks = [], [], []
+    short = _shorter([name for name, _t in tables])
+    for period, inside in bars.stretches(periods, [np.where(seen, 1.0, np.nan)]):
+        for o, whole, levels in found:
+            head = {"period": period, "outcome": o.name if len(groups) > 1 else None}
+            for c, level in enumerate([*levels, None]):
+                here = np.where(inside, whole if level is None else level, np.nan)
+                less = here - whole
+                row = {**head, **_windows(here, o.horizon), "mean": _short(_mean(here))}
+                if level is not None:
+                    row.update(difference=_short(_mean(less)), above_group=_r(_mean(np.where(np.isfinite(less), less > 0, np.nan))))
+                    if np.isfinite(less).any():
+                        asks.append((row, _Daily(less, o.horizon)))
+                rows.append(row)
+                index.append("all" if level is None else _level_name(shape, c, short))
+    _by_luck([ask for _row, ask in asks], bars)
+    for row, ask in asks:
+        row["luck"] = _short(ask.luck)
+    return _finish(rows, index, len(asks), ("days", "independent", "mean", "difference", "above_group", "luck"), advice)
+
+
+def _state_groups(bars: _Bars, state, groups: list[_Funds], value, periods: int) -> pd.DataFrame:
+    """The mean daily rank correlation on the days inside and outside a state."""
+    if value is None:
+        raise ValueError(f"with {_later.GROUP_KIND} states needs a value: a DataFrame with a column per fund, whose ranking is "
+                         "measured inside and outside the state")
+    if isinstance(state, pd.DataFrame):
+        raise ValueError(f"with {_later.GROUP_KIND} state must be one condition for each day. A condition of each fund is a "
+                         "value for levels, with the cut points [0.5]")
+    (name, table), *more = _tables(value, "value")
+    if more:
+        raise ValueError("states takes one value at a time")
+    flag = _condition(bars.column(state, "state"))
+    found = [(o, *_by_day(_Ranked(_columns(bars, table, o.funds, "value", ranked=True)), _Ranked(o.after))) for o in groups]
+    rows, index, asks, gaps = [], [], [], []
+    for period, inside in bars.stretches(periods, [flag] + [days for _o, days, _m in found]):
+        for o, days, many in found:
+            here = np.where(inside & np.isfinite(flag), days, np.nan)
+            head = {"period": period, "outcome": o.name if len(groups) > 1 else None}
+            means = []
+            for at in (1, 0):
+                part = np.where(flag == at, here, np.nan)
+                spells = _spells(flag == at, np.isfinite(flag), np.isfinite(part))
+                row = {**head, **_windows(part, o.horizon), "spells": spells, "rank_correlation": _mean(part)}
+                row["note"] = _few(row["independent"], spells=spells)
+                means.append(row["rank_correlation"])
+                rows.append(row)
+                if np.isfinite(part).any():
+                    asks.append((row, _average(part, many, o.horizon), 1.0))
+            row = {**head, "rank_correlation": means[0] - means[1]}
+            rows.append(row)
+            index += ["inside", "outside", "difference"]
+            there = np.isfinite(here)
+            share = (flag[there] == 1).mean() if there.any() else 0.0
+            if 0 < share < 1:
+                ask = _Ask(np.where(there, flag, np.nan), here)
+                asks.append((row, ask, here[there].std() / np.sqrt(share * (1 - share))))
+                gaps.append((row, ask))
+    _by_luck([ask for _row, ask, _factor in asks], bars)
+    for row, ask, factor in asks:
+        row["luck"] = _r(ask.luck * factor)
+    for row, ask in gaps:
+        row["note"] = _few(float("inf"), ask.swings)
+    return _finish(rows, index, len(asks), ("days", "independent", "spells", "rank_correlation", "luck"),
+                   "Ask for fewer outcomes or periods.")
+
+
+# ---------- a pool: one calculation in each of several funds ----------
+
+def _in_pool(funds: float, of: int, count: int, horizon: int) -> float:
+    """The separate windows behind `count` bars of a pool of `of` funds that is worth `funds` of them."""
+    return round((1.0 if of == 1 else funds / of) * count / horizon, 1) if of else float("nan")
+
+
+def _lines(o: _Funds, alone: bool) -> list[tuple[str, list[int]]]:
+    every = [(o.name, list(range(len(o.funds))))]
+    return every if alone else every + [(name, [k]) for k, name in enumerate(o.lines)]
+
+
+def _by_weight(values: list, weights: list) -> float:
+    """The average of what the funds of a line give; that of a single fund as it is."""
+    if len(values) < 2:
+        return float(values[0]) if values else float("nan")
+    return float(np.dot(weights, values) / sum(weights))
+
+
+def _within(inside: np.ndarray, columns: list[np.ndarray]) -> list[np.ndarray]:
+    """The columns in one stretch. One that stands for several funds stays one."""
+    if inside.all():
+        return columns
+    cut = {id(c): np.where(inside, c, np.nan) for c in columns}
+    return [cut[id(c)] for c in columns]
+
+
+def _placed(v: np.ndarray, use: np.ndarray, order: np.ndarray | None = None) -> np.ndarray:
+    """The ranks of v among the bars in `use` (`_later.rank`), NaN on the others. `order`: the bars from the
+    lowest v to the highest, when that is known: sorting is most of the work."""
+    order = np.argsort(v, kind="stable") if order is None else order
+    order = order[use[order]]
+    out, ordered = np.full(len(v), np.nan), v[order]
+    if len(order):
+        new = np.concatenate(([True], ordered[1:] != ordered[:-1]))
+        starts = np.flatnonzero(new)
+        out[order] = ((starts + np.append(starts[1:], len(order)) + 1) / 2.0)[np.cumsum(new) - 1]
+    return out
+
+
+def _relate_pools(bars: _Bars, values, pools: list[_Funds], periods: int, alone: bool) -> list[dict]:
+    """The rank correlation in each fund, and their average weighted by bars."""
+    tables = _tables(values)
+    count = len(tables) * _count(periods)
+    tried = _check_tried(count * sum(len(_lines(o, alone)) for o in pools))
+    _check_work(count * sum(len(o.funds) for o in pools))
+    given: dict = {}
+    for name, table in tables:
+        for o in pools:
+            if (name, o.funds) not in given:
+                given[name, o.funds] = _columns(bars, table, o.funds, f"values {name}")
+    rows, asks = [], []
+    for period, inside in bars.stretches(periods, [c for columns in [*given.values(), *(o.after for o in pools)] for c in columns]):
+        after = [_within(inside, o.after) for o in pools]
+        orders = [[np.argsort(y, kind="stable") for y in ys] for ys in after]
+        places = [[_placed(y, np.isfinite(y), order) for y, order in zip(ys, of)] for ys, of in zip(after, orders)]
+        for name, _table_ in tables:
+            here: dict = {}
+            for o, ys, order, outcomes in zip(pools, after, orders, places):
+                if o.funds not in here:
+                    here[o.funds] = _within(inside, given[name, o.funds])
+                usable = [np.isfinite(x) & np.isfinite(y) for x, y in zip(here[o.funds], ys)]
+                xs = [_placed(x, u) for x, u in zip(here[o.funds], usable)]
+                each = [_later.ranked_together(x[u], _placed(y, u, by)[u]) for x, y, u, by in zip(xs, ys, usable, order)]
+                for line, of in _lines(o, alone):
+                    of = [k for k in of if np.isfinite(each[k])] or of
+                    bar = [int(usable[k].sum()) for k in of]
+                    rows.append({"value": name, "period": period, "outcome": line, "bars": sum(bar),
+                                 "rank_correlation": _by_weight([each[k] for k in of], bar) if sum(bar) else float("nan")})
+                    asks.append((_Ask([xs[k] for k in of], [outcomes[k] for k in of]), len(of), o.horizon))
+    _by_luck([ask for ask, *_ in asks], bars)
+    for row, (ask, of, horizon) in zip(rows, asks):
+        row["independent"] = _in_pool(ask.funds, of, row["bars"], horizon)
+        row.update(luck=ask.luck, tried=tried, note=_few(row["independent"], ask.swings))
+    return rows
+
+
+def _level_pools(bars: _Bars, tables, hows: list, pools: list[_Funds], periods: int, alone: bool) -> pd.DataFrame:
+    """The outcome by level, the levels being those of each fund's own values."""
+    shape = tuple(_cut(np.empty(0), how)[1] for how in hows)
+    cells, advice = int(np.prod(shape)), 'Ask for fewer levels, outcomes or periods, or for pool="only".'
+    lines = sum(len(_lines(o, alone)) for o in pools)
+    _check_size((cells + 1) * lines * _count(periods), 8, advice)
+    _check_work(cells * _count(periods) * sum(len(o.funds) for o in pools))
+    given = [[_columns(bars, t, o.funds, f"values {name}") for name, t in tables] for o in pools]
+    rows, index, asks, blocks = [], [], [], []
+    short = _shorter([name for name, _t in tables])
+    known = [c for of in given for columns in of for c in columns] + [y for o in pools for y in o.after]
+    for period, inside in bars.stretches(periods, known):
+        for o, values in zip(pools, given):
+            ys, chosen, away = _within(inside, o.after), [], []
+            for k, y in enumerate(ys):
+                xs = [columns[k] for columns in values]
+                usable = np.isfinite(y) & np.all([np.isfinite(x) for x in xs], axis=0)
+                cell = np.full(bars.count, -1)
+                if usable.any():
+                    cell[usable] = np.ravel_multi_index([_cut(x[usable], how)[0] for x, how in zip(xs, hows)], shape)
+                chosen.append(cell)
+                away.append(y - y[usable].mean() if usable.any() else y)
+            columns = [[np.where(cell >= 0, cell == c, np.nan) for cell in chosen] for c in range(cells)]
+            for line, of in _lines(o, alone):
+                total, there = sum(int((chosen[k] >= 0).sum()) for k in of), sum(bool((chosen[k] >= 0).any()) for k in of)
+                block = []
+                for c in [*range(cells), None]:
+                    at = [chosen[k] >= 0 if c is None else chosen[k] == c for k in of]
+                    here = np.concatenate([ys[k][a] for k, a in zip(of, at)])
+                    figures, ask = _figures(here), None
+                    row = {"period": period, "outcome": line, "bars": len(here), "mean": figures["mean"],
+                           "above_zero": figures["above_zero"]}
+                    if c is not None and 0 < len(here) < total:
+                        row["difference"] = _short(np.concatenate([away[k][a] for k, a in zip(of, at)]).mean())
+                        ask = _Ask([columns[c][k] for k in of], [ys[k] for k in of], even=False)
+                        asks.append((row, ask, total / len(here)))
+                    block.append((row, ask))
+                    index.append("all" if c is None else _level_name(shape, c, short))
+                rows += [row for row, _ask in block]
+                blocks.append((block, there, o.horizon))
+    _by_luck([ask for _row, ask, _factor in asks], bars)
+    for row, ask, factor in asks:
+        row["luck"] = _short(ask.luck * factor)
+    for block, there, horizon in blocks:
+        worth = _mean(np.array([ask.funds for _row, ask in block if ask is not None]))
+        for row, ask in block:
+            row["independent"] = _in_pool(worth if ask is None else ask.funds, there, row["bars"], horizon)
+            row["note"] = _few(row["independent"], float("inf") if ask is None else ask.swings)
+    return _finish(rows, index, len(asks), ("bars", "independent", "mean", "difference", "above_zero", "luck"), advice)
+
+
+def _state_pools(bars: _Bars, state, pools: list[_Funds], value, periods: int, alone: bool) -> pd.DataFrame:
+    """The outcome, and a relationship, inside and outside each fund's own state. A difference is that
+    of the same fund; over a pool, their average, a fund counting for more the more it has of both."""
+    tables = [] if value is None else _tables(value, "value")
+    if len(tables) > 1:
+        raise ValueError("states takes one value at a time")
+    _check_work((4 if tables else 1) * _count(periods) * sum(len(o.funds) for o in pools))
+    flags = [[_condition(c) for c in _columns(bars, state, o.funds, "state")] for o in pools]
+    values = [_columns(bars, tables[0][1], o.funds, "value") if tables else None for o in pools]
+    rows, index, asks, blocks = [], [], [], []
+    known = [c for of in flags for c in of] + [y for o in pools for y in o.after]
+    for period, inside in bars.stretches(periods, known):
+        for o, flag, xs in zip(pools, flags, values):
+            ys, funds = _within(inside, o.after), range(len(o.funds))
+            use = [np.isfinite(ys[k]) & np.isfinite(flag[k]) & (np.isfinite(xs[k]) if xs else True) for k in funds]
+            parts = [[use[k] & (flag[k] == at) for k in funds] for at in (1, 0)]
+            bar = [[int(p.sum()) for p in part] for part in parts]
+            weight = [a * b / max(a + b, 1) for a, b in zip(*bar)]
+            slid = [np.where(use[k], flag[k], np.nan) for k in funds]
+            if xs:
+                related = [[_later.spearman(xs[k][part[k]], ys[k][part[k]]) for k in funds] for part in parts]
+                effects = [_influence(xs[k], ys[k], use[k]) for k in funds]
+            for line, of in _lines(o, alone):
+                head, block = {"period": period, "outcome": line}, []
+                for at, part, count in zip((1, 0), parts, bar):
+                    here = np.concatenate([ys[k][part[k]] for k in of])
+                    figures = _figures(here)
+                    row = {**head, "bars": len(here), "mean": figures["mean"], "above_zero": figures["above_zero"],
+                           "spells": sum(_spells(flag[k] == at, np.isfinite(flag[k]), part[k]) for k in of)}
+                    if xs:
+                        told = [k for k in of if np.isfinite(related[1 - at][k])]
+                        row["rank_correlation"] = _by_weight([related[1 - at][k] for k in told], [count[k] for k in told])
+                        if told:
+                            asks.append((row, "luck", _Ask([np.where(part[k], xs[k], np.nan) for k in told], [ys[k] for k in told],
+                                                           ranks=True), 1.0))
+                    block.append(row)
+                gap = dict(head)
+                rows += [*block, gap]
+                index += ["inside", "outside", "difference"]
+
+                def compare(name, luck, each, of, columns):
+                    of = [k for k in of if weight[k] > 0 and np.isfinite(each[k])]
+                    if of:
+                        gap[name] = _by_weight([each[k] for k in of], [weight[k] for k in of])
+                        ask = _Ask([slid[k] for k in of], [columns[k] for k in of], even=False)
+                        asks.append((gap, luck, ask, sum(bar[0][k] + bar[1][k] for k in of) / sum(weight[k] for k in of)))
+                        return ask
+
+                means = [ys[k][parts[0][k]].mean() - ys[k][parts[1][k]].mean() if weight[k] else float("nan") for k in funds]
+                ask = compare("mean", "mean_luck", means, of, ys)
+                if xs:
+                    compare("rank_correlation", "luck", [a - b for a, b in zip(*related)],
+                            [k for k in of if effects[k] is not None], effects)
+                blocks.append((block, gap, ask, sum(bool(use[k].any()) for k in of), o.horizon))
+    _by_luck([ask for *_, ask, _factor in asks], bars)
+    for row, name, ask, factor in asks:
+        row[name] = (_short if name == "mean_luck" else _r)(ask.luck * factor)
+    for block, gap, ask, there, horizon in blocks:
+        worth = float("nan") if ask is None else ask.funds
+        for row in block:
+            row["independent"] = _in_pool(worth, there, row["bars"], horizon)
+            row["note"] = _few(row["independent"], spells=row["spells"] * worth / there if there and np.isfinite(worth) else None)
+        gap["note"] = None if ask is None else _few(float("inf"), ask.swings)
+        gap["mean"] = _short(gap.get("mean", float("nan")))
+    return _finish(rows, index, len(asks), ("bars", "independent", "spells", "mean", "above_zero", "mean_luck",
+                                            *(("rank_correlation", "luck") if tables else ())),
+                   'Ask for fewer outcomes or periods, or for pool="only".')
 
 
 # ---------- the functions ----------
@@ -514,20 +1153,33 @@ def _show(rows: list[dict], advice: str) -> pd.DataFrame:
 
 @_offer("rank correlation of every value with every outcome, strongest first (the first `rows`). same_fund=True sets "
         "each column of a frame of funds only against outcomes of the fund it is named after")
-def screen(data, values, outcome, same_fund=False, periods=1, rows=40):
+def screen(data, values, outcome, same_fund=False, periods=1, rows=40, pool=False):
     bars = _Bars(data)
+    if isinstance(rows, bool) or not isinstance(rows, (int, np.integer)) or rows < 1:
+        raise ValueError("rows must be a whole number of 1 or more")
+    groups, pools = _together(bars, outcome, pool)
+    if groups:
+        return _strongest(_relate_groups(bars, values, groups, periods), periods, rows)
+    if pools:
+        return _strongest(_relate_pools(bars, values, pools, periods, pool == "only"), periods, rows, [o.name for o in pools])
     values, outcomes = _values(bars, values), _outcomes(bars, outcome)
     pairs = [(i, j) for i, v in enumerate(values) for j, y in enumerate(outcomes)
              if not same_fund or (v.fund is not None and v.fund == y.fund)]
     if not pairs:
         raise ValueError("same_fund needs values as a DataFrame with a column per fund, and outcomes of those funds")
-    if isinstance(rows, bool) or not isinstance(rows, (int, np.integer)) or rows < 1:
-        raise ValueError("rows must be a whole number of 1 or more")
-    found = _relate(bars, values, outcomes, pairs, periods)
+    return _strongest(_relate(bars, values, outcomes, pairs, periods), periods, rows)
+
+
+def _strongest(found: list[dict], periods: int, rows: int, pools: list[str] = ()) -> pd.DataFrame:
+    """The table of a screen. The lines of pools come first; those of single funds follow, value by
+    value in the same order and fund by fund."""
     if periods == 1:
-        found.sort(key=lambda r: -abs(r["rank_correlation"]) if np.isfinite(r["rank_correlation"]) else 1.0)
-        found = found[:min(int(rows), MAX_CELLS // 7)]
-    return _show(found, "Ask for fewer values, outcomes or periods.")
+        first = sorted((r for r in found if not pools or r["outcome"] in pools),
+                       key=lambda r: -abs(r["rank_correlation"]) if np.isfinite(r["rank_correlation"]) else 1.0)
+        place = {r["value"]: k for k, r in reversed(list(enumerate(first)))}
+        others = [r for r in found if pools and r["outcome"] not in pools]
+        found = (first + sorted(others, key=lambda r: place[r["value"]]))[:min(int(rows), MAX_CELLS // 7)]
+    return _show(found, "Ask for fewer values, outcomes or periods" + (', or for pool="only".' if pools else "."))
 
 
 def _cut(x: np.ndarray, how) -> tuple[np.ndarray, int]:
@@ -555,21 +1207,28 @@ def _figures(y: np.ndarray) -> dict:
         "number of equal parts or a list of cut points (a value on a cut is below it). With two or three values in a "
         "dict, every combination of their levels, and levels may be a dict of the same names. luck is how far a level's "
         "mean may lie from the mean of all")
-def levels(data, values, outcome, levels, periods=1):
+def levels(data, values, outcome, levels, periods=1, pool=False):
     bars = _Bars(data)
+
+    def each(names):
+        if len(names) > MAX_LEVELLED:
+            raise ValueError(f"levels takes one, two or three values; {len(names)} were given")
+        return [levels.get(name) if isinstance(levels, dict) else levels for name in names]
+
+    groups, pools = _together(bars, outcome, pool)
+    if groups or pools:
+        tables = _tables(values)
+        hows = each([name for name, _table_ in tables])
+        return _level_groups(bars, tables, hows, groups, periods) if groups else \
+            _level_pools(bars, tables, hows, pools, periods, pool == "only")
     values, outcomes = _values(bars, values), _outcomes(bars, outcome)
-    if len(values) > MAX_LEVELLED:
-        raise ValueError(f"levels takes one, two or three values; {len(values)} were given")
-    hows = [levels.get(v.name) if isinstance(levels, dict) else levels for v in values]
+    hows = each([v.name for v in values])
     stretches = bars.stretches(periods, [v.x for v in values] + [y.x for y in outcomes])
     # before anything is worked out: a large grid of a long history would not fit in memory
     cells = int(np.prod([_cut(np.empty(0), how)[1] for how in hows]))
     advice = "Ask for fewer levels, outcomes or periods."
     _check_size((cells + 1) * len(outcomes) * len(stretches), 10 if len(values) == 1 else 8, advice)
-    # a row is named after its levels: long names of values are cut, never the numbers of the levels
-    room = (MAX_NAME + 2) // len(values) - 5
-    short = [v.name if sum(len(w.name) + 5 for w in values) <= MAX_NAME + 2 else v.name[:room].rstrip()
-             for v in values]
+    short = _shorter([v.name for v in values])
     rows, index, asks = [], [], []
     for period, inside in stretches:
         for y in outcomes:
@@ -581,9 +1240,6 @@ def levels(data, values, outcome, levels, periods=1):
             whole = np.where(inside, y.x, np.nan)
             for c in range(int(np.prod(shape))):
                 chosen = cell == c
-                place = np.unravel_index(c, shape)
-                name = f"{place[0] + 1} of {shape[0]}" if len(values) == 1 else \
-                    ", ".join(f"{v} {p + 1}" for v, p in zip(short, place))
                 row = {"period": period, "outcome": y.name if len(outcomes) > 1 else None}
                 if len(values) == 1:
                     x = values[0].x[usable][chosen]
@@ -595,7 +1251,7 @@ def levels(data, values, outcome, levels, periods=1):
                 share = chosen.mean() if len(chosen) else 0.0
                 ask = _Ask(np.where(usable, at.astype(np.float64), np.nan), whole)
                 rows.append((row, y.span, ask, here.std() * np.sqrt((1 - share) / share) if share > 0 else np.nan))
-                index.append(name)
+                index.append(_level_name(shape, c, short))
                 if 0 < share < 1:
                     asks.append(ask)
             row = {"period": period, "outcome": y.name if len(outcomes) > 1 else None}
@@ -613,12 +1269,15 @@ def levels(data, values, outcome, levels, periods=1):
 @_offer("the outcome inside and outside a state (True or False per bar), the difference, and in the row luck how large "
         "that difference may be; spells counts separate stretches. With a value, also its rank_correlation with the "
         "outcome inside and outside")
-def states(data, state, outcome, value=None, periods=1):
+def states(data, state, outcome, value=None, periods=1, pool=False):
     bars = _Bars(data)
+    groups, pools = _together(bars, outcome, pool)
+    if groups:
+        return _state_groups(bars, state, groups, value, periods)
+    if pools:
+        return _state_pools(bars, state, pools, value, periods, pool == "only")
     outcomes = _outcomes(bars, outcome)
-    flag = bars.column(state, "state")
-    if not (np.isnan(flag) | (flag == 0) | (flag == 1)).all():
-        raise ValueError("state must be a condition, True or False on every bar, such as x > 0")
+    flag = _condition(bars.column(state, "state"))
     values = [] if value is None else _values(bars, value, "value")
     if len(values) > 1:
         raise ValueError("states takes one value at a time")
@@ -690,9 +1349,7 @@ MEASURES = ("return", "change", "level")
         "stretch on which `event` is True")
 def path(data, event, series, before, after, measure, periods=1):
     bars = _Bars(data)
-    flag = bars.column(event, "event")
-    if not (np.isnan(flag) | (flag == 0) | (flag == 1)).all():
-        raise ValueError("event must be a condition, True or False on every bar, such as x > 0")
+    flag = _condition(bars.column(event, "event"), "event")
     if isinstance(series, str):
         if series not in bars.symbols:
             raise ValueError("series must be a Series, or a symbol of data.symbols")

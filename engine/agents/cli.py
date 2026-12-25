@@ -92,12 +92,12 @@ def add_parsers(sub, add_instance) -> None:
                         "folder will do, and `templates` means the templates as they are. Give it once, or twice to "
                         "compare (default: templates)")
     b.add_argument("--runs", type=int, default=None, metavar="N",
-                   help="agent runs for each set-up on each market (default 1 for developer, 2 for graded, 4 for sources, 3 otherwise)")
-    b.add_argument("--suite", choices=("basic", "hard", "questions", "graded", "sources", "developer"), default="basic",
+                   help="agent runs for each set-up on each market (default 1 for developer, 2 for graded, 4 for sources, marketwide and stocks, 3 otherwise)")
+    b.add_argument("--suite", choices=("basic", "hard", "questions", "graded", "sources", "marketwide", "stocks", "developer"), default="basic",
                    help="daily benchmark suite (default basic)")
     b.add_argument("--markets", type=int, metavar="N", help="planted markets on consecutive seeds (or markets per situation "
-                   "for developer; defaults: 5 graded/sources, 3 hard/questions/developer, 1 basic)")
-    b.add_argument("--reserved", action="store_true", help="final hard, questions, graded, sources or developer check on separate seeds, totals only")
+                   "for developer; defaults: 5 graded/sources/marketwide/stocks, 3 hard/questions/developer, 1 basic)")
+    b.add_argument("--reserved", action="store_true", help="final hard, questions, graded, sources, marketwide, stocks or developer check on separate seeds, totals only")
     b.add_argument("--seed", type=int, default=0, help="first market seed, or offset with --reserved (default 0)")
     b.add_argument("--assignment", metavar="FILE", help="the agent's assignment, unless the set-up's bench.yaml names one (default: finder_open.md or developer_open.md)")
     b.add_argument("--variants", metavar="LIST", help="method paragraphs to use, one per run in turn, e.g. a,b,c")
@@ -107,6 +107,9 @@ def add_parsers(sub, add_instance) -> None:
                                                     "none (default: the set-up's config/budgets.yaml, else medium)")
     b.add_argument("--max-turns", type=int, metavar="N", help="turns for every agent, unless the set-up's bench.yaml says")
     b.add_argument("--parallel", type=int, metavar="K", help="agents at once within a trial (default: config/agents.yaml)")
+    b.add_argument("--score-parallel", type=int, metavar="K",
+                   help="developer suite: strategy replays at once while scoring, which goes on while sessions run "
+                        "(default: a third of the processors)")
     b.add_argument("--evaluator", action="store_true",
                    help="also review the evaluator's control set under each set-up (builds it first: several minutes)")
     b.add_argument("--evaluator-control", metavar="DIR",
@@ -115,8 +118,8 @@ def add_parsers(sub, add_instance) -> None:
                    help="keep each run's throwaway instance (default); --no-keep keeps only its records")
     b.set_defaults(func=cmd_agent_bench)
 
-    cmp_p = asub.add_parser("compare", help="compare two finished graded, sources or developer bench scorecards on the same seeds",
-                            description="Compares two finished `--suite graded`, `--suite sources` or `--suite developer` "
+    cmp_p = asub.add_parser("compare", help="compare two finished graded, sources, marketwide, stocks or developer bench scorecards on the same seeds",
+                            description="Compares two finished `--suite graded`, `sources`, `marketwide`, `stocks` or `developer` "
                                         "scorecards built on the same seeds and generator version (even from different "
                                         "engine commits) by dealing sessions between versions within each market.")
     cmp_p.add_argument("first", metavar="FIRST", help="baseline scorecard.json or bench output directory")
@@ -127,7 +130,7 @@ def add_parsers(sub, add_instance) -> None:
     cmp_p.set_defaults(func=cmd_agent_compare)
 
     v = asub.add_parser("review-sessions", help="say where a finished bench's sessions lost points, and propose one change",
-                        description="Follows every session of a finished graded, sources or developer bench and writes where "
+                        description="Follows every session of a finished graded, sources, marketwide, stocks or developer bench and writes where "
                                     "points were lost, then has one model session without tools name the causes and propose "
                                     "one change. It changes nothing. Written to OUT/private/review-<set-up>/.")
     v.add_argument("out", metavar="OUT", help="the finished bench's output directory")
@@ -260,8 +263,9 @@ def cmd_agent_bench(args) -> int:
             card = run_bench(args.out, [read_setup(spec) for spec in args.setup], runs=args.runs, seed=args.seed,
                              suite=args.suite, markets=args.markets, reserved=args.reserved,
                              assignment=args.assignment, variants=variants, model=args.model,
-                             effort=args.effort, max_turns=args.max_turns, parallel=args.parallel, keep=args.keep,
-                             evaluator=args.evaluator, evaluator_control=args.evaluator_control, say=say)
+                             effort=args.effort, max_turns=args.max_turns, parallel=args.parallel,
+                             score_parallel=args.score_parallel, keep=args.keep, evaluator=args.evaluator,
+                             evaluator_control=args.evaluator_control, say=say)
     except KeyboardInterrupt:
         # the folder run_bench wrote to; its first scorecard comes before the first agent, so one does not mean any ran
         scorecard = Path(args.out).expanduser().resolve() / SCORECARD_TEXT
@@ -276,7 +280,7 @@ def cmd_agent_bench(args) -> int:
     reviewed = list((card["evaluator"] or {}).get("setups", {}).values())
     if args.suite == "developer":
         done = all(c["finished"] == c["sessions"] for c in card["totals"]["overall"].values())
-    elif args.suite in ("hard", "questions", "graded", "sources"):
+    elif args.suite in ("hard", "questions", "graded", "sources", "marketwide", "stocks"):
         done = all(c["finished"] == c["sessions"] for group in card["totals"].values() for c in group.values())
     else:
         done = all(c["finished"] == len(c["runs"]) for cells in card["cells"].values() for c in cells.values())

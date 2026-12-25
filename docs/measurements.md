@@ -400,13 +400,35 @@ The other fields (baseline, partial correlation, quintiles, turnover, comparison
 
 Code for `explore` and `chart` receives `study` beside `ta`. `ta` works out values known at each bar. `study` works out how values relate to what came after them, so it reads bars after the current one: a signal or a strategy that names it is refused before it runs, and the process that runs those is not given it. It reads only the bars the run holds, which end at the cap. `list_universe` gives every call.
 
-An outcome is the object `test_signal` takes, and its figures are the same to the last digit: `engine/sandbox/later.py` and `engine/sandbox/yardstick.py` share the arithmetic of `engine/outcomes.py`, `engine/groups.py` and `engine/measure.py` inside the sandbox, and `tests/test_study.py` compares the two on every kind and window of the outcome menu. `study.baseline(data, outcome)` returns the engine's baseline predictor lined up with `data.days`, using the same implementation as registration — a Series for one outcome, a DataFrame for several, and for `forward_group_return` a dict of DataFrames (`trailing_return` and `trailing_volatility`) with one column per fund. The other functions of `study` leave out `forward_group_return` and point to `forward_return` with a list of funds. **A new kind of outcome must be added in both places**; that test fails until it is. Rank correlations are not rounded. Means and spreads are shown to four significant digits, luck and shares to four decimals.
+An outcome is the object `test_signal` takes, and its figures are the same to the last digit: `engine/sandbox/later.py` and `engine/sandbox/yardstick.py` share the arithmetic of `engine/outcomes.py`, `engine/groups.py` and `engine/measure.py` inside the sandbox, and `tests/test_study.py` compares the two on every kind and window of the outcome menu. `study.baseline(data, outcome)` returns the engine's baseline predictor lined up with `data.days`, using the same implementation as registration — a Series for one outcome, a DataFrame for several, and for `forward_group_return` a dict of DataFrames (`trailing_return` and `trailing_volatility`) with one column per fund. `screen`, `levels` and `states` take `forward_group_return` too ([below](#several-funds-in-one-call)); `path`, `lags` and `nearby` leave it out and point to `forward_return` with a list of funds. **A new kind of outcome must be added in both places**; that test fails until it is. Rank correlations are not rounded. Means and spreads are shown to four significant digits, luck and shares to four decimals.
+
+### Several funds in one call
+
+On daily bars `screen`, `levels` and `states`, whole or by `periods`, can look at several funds together. On five-minute bars they refuse and say so. Values are a frame with one column per fund, or a dict of names to such frames.
+
+**A group** is the outcome `forward_group_return` with its `symbols`. The funds are ranked within each day by the code that `test_signal` uses (`daily_terms` in `engine/sandbox/later.py`), so `rank_correlation`, `days` and `independent` equal the test's `rank_correlation`, `usable_bars` and `independent_observations`.
+
+- `screen`: the mean daily rank correlation of each frame, for one or several horizons or groups.
+- `levels`: a number of equal parts cuts each day's ranking; cut points cut the values themselves. `mean` is the average outcome of a level's funds on a day, averaged over days, and `difference` the same less the average of all the funds ranked that day. A day counts for a level when some of the funds are in it and not all. `above_group` is the share of days with a `difference` above zero.
+- `states`: one condition per day, and the ranking measured on the days inside and outside it.
+
+**A pool** (`pool=True`) is one formula measured in each of several funds, with an outcome of one fund each. The line `pool` is followed by a line for each fund, whose figures are those `test_signal` gives for that fund. `pool="only"` leaves the funds out, which also makes fewer comparisons.
+
+- `rank_correlation` of the pool is the average of the funds' own, weighted by bars. Funds are never ranked against each other, so one that always has higher values or returns than another adds nothing.
+- `levels` cuts each fund's own values into equal parts (or at the cut points). `mean` is over all bars of all funds in the level, and `difference` is taken from each fund's own average.
+- `states` takes a condition for each fund, or one for all. A difference is that between the two sides of the same fund, averaged with the weight bars inside × bars outside / bars, so it need not equal the difference of the two lines above it.
+
+**How much evidence there is** stands in `independent`: outcome windows that do not overlap. For a group that is days / *h*. For a pool it is the windows of an average fund times the number of separate funds the pool is worth, from 1 (copies of one fund) to all of them. The slides below show that number: what the funds move the pool by, added up as if they moved together, over what the pool does move, squared. On 300 made-up markets with eight funds, where the true number can be counted from how far the figures stray, it stated 2.7 for a true 2.5 when the funds shared 56% of their variance, 1.1 for 1.1 when they shared 94%, and 7.4 for 7.5 when they shared nothing (`tests/study_luck.py evidence`).
+
+**What it finds.** In made-up markets of ten funds and 2,500 days, with values that have a correlation of 0.05 with each fund's own part of its next move, the group passed its `luck` in all of 100 markets and the pool in 98; a single fund did in 6.5% of cases. At 0.03 it was 93, 66 and 2.5%.
+
+**How much one call may ask.** At most 2,000 columns, a column being a value in one fund, counted again in a pool for every outcome, period and level. The largest screen of a pool took about 4 seconds on 4,000 days on a busy machine and that of a group about 2, with 230 to 330 MB of memory. The limits on comparisons and on the size of a table are those of any call, and a call counts one trial as before.
 
 ### What `luck` means
 
-Every table that compares says how many comparisons the call made (`tried`) and what the strongest of them may reach by luck (`luck`). With nothing there, all of them should stay below their `luck` in about 95 of 100 histories. It covers one call, and not the calls made before it. The method is at the top of `engine/sandbox/study.py`: the values are slid along the history against the outcomes, which keeps how slow, how alike and how wild each is, and breaks only the tie between a bar and what followed it.
+Every table that compares says how many comparisons the call made (`tried`) and what the strongest of them may reach by luck (`luck`). With nothing there, all of them should stay below their `luck` in about 95 of 100 histories. It covers one call, and not the calls made before it. The method is at the top of `engine/sandbox/study.py`: the values are slid along the history against the outcomes, which keeps how slow, how alike and how wild each is, and breaks only the tie between a bar and what followed it. A pool is slid with all of its funds in step, which keeps what they share. For a group, `luck` comes from the same blocks of days as the test's 90% range: for a single comparison it is 1.96 / 1.645 of half that range.
 
-How often the best of one call passed on made-up markets with nothing in them (five funds that move together, fat tails, volatility that wanders over months). `tests/study_luck.py` repeats any line:
+How often the best of one call passed on made-up markets with nothing in them (five funds that move together, ten where it says so, fat tails, volatility that wanders over months). `tests/study_luck.py` repeats any line:
 
 | What was compared, with nothing there | Best of one call past its `luck` |
 |---|---|
@@ -421,9 +443,18 @@ How often the best of one call passed on made-up markets with nothing in them (f
 | Five levels of a value; three by three of two values | 4.0%; 2.2% |
 | 20 bars after an event | 2.5% |
 | A state in spells of 60 bars; of 250 bars; above the fund's own 200-bar average | 3.0%; 2.2%; 3.7% |
+| Ten funds ranked each day: 8 rankings, new every day; slow (0.99 carried over); 4 that never change | 3.0%; 4.0%; 6.3% |
+| 3 rankings by the funds' own last 5 to 20 bars, 1, 5 and 20 bars ahead | 4.3%; 5.6%; 6.3% |
+| The same, 5 ahead, with funds that hardly differ; that share nothing; four of ten starting late | 6.3%; 6.7%; 6.0% |
+| 3 rankings by their last 100 to 250 bars, 5 and 20 ahead | 5.7%; 6.0% |
+| Three levels of a ranking; one ranking in 5 periods; inside and outside a state | 4.7%; 5.0%; 3.3% |
+| A pool of ten funds, 3 values from their own last 5 to 20 bars: with a line for each fund (33); the pool alone (3) | 6.5%; 2.2% |
+| The pool alone, with funds that hardly differ; that share nothing; four starting late | 2.5%; 2.5%; 5.0% |
+| The pool alone, 3 values from their last 100 to 250 bars; 8 slow values unrelated to the market | 5.0%; 0.5% |
+| The pool alone, three levels; inside and outside each fund's own state | 3.5%; 3.0% |
 | Five-minute bars, 10 values against 3 funds (30): next 6 bars; to the close; overnight | 7.5%; 5.0%; 1.5% |
 
-About 5% is right. Below it, a real relationship needs to be a little stronger to pass. Values from a fund's own long past come out a little above it, and a raw price level twice as high: such rows are usually marked `few swings`. A plain test of a state in spells of 60 to 250 bars, one that takes every bar as separate, is fooled in 36% to 65% of such markets. Daily lines are 2,000 bars and 500 or 600 markets (give or take 1 point), outcomes five bars ahead; five-minute lines are 252 sessions and 200 markets (1.5 points).
+About 5% is right. Below it, a real relationship needs to be a little stronger to pass. Values from a fund's own long past come out a little above it, and a raw price level twice as high: such rows are usually marked `few swings`. A plain test of a state in spells of 60 to 250 bars, one that takes every bar as separate, is fooled in 36% to 65% of such markets. Daily lines are 2,000 bars and 500 or 600 markets (give or take 1 point), for several funds together 200 to 1,100 (1.5 to 0.7 points), outcomes five bars ahead unless given; five-minute lines are 252 sessions and 200 markets (1.5 points).
 
 `note` marks what no level can settle: `few cases` (under 30 windows that do not overlap; sessions on five-minute bars), `few spells` or `few events` (under 10 separate stretches) and `few swings` (the value turns so seldom that the history holds under 15 separate values of it).
 

@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-from .accounting import Inputs, RuleBreach, simulate
+from .accounting import Inputs, RuleBreach, Simulation, simulate
 from .decisions import DecisionSource
 
 
@@ -14,6 +14,7 @@ class ConstraintResult:
     bar: int | None = None
     rule: str | None = None
     detail: str | None = None
+    run: Simulation | None = field(default=None, repr=False, compare=False)      # the whole run, when permitted
 
 
 def check_constraints(inputs: Inputs, source: DecisionSource, settings: Mapping, *,
@@ -31,8 +32,8 @@ def check_constraints(inputs: Inputs, source: DecisionSource, settings: Mapping,
     if limit is None:
         raise ValueError("max_orders_per_week is required")
     try:
-        simulate(inputs, source, starting_cash=starting_cash, start=start, max_orders_per_week=limit,
-                 schedule=schedule, placement_bars=placement_bars, enforce_flat=True)
+        run = simulate(inputs, source, starting_cash=starting_cash, start=start, max_orders_per_week=limit,
+                       schedule=schedule, placement_bars=placement_bars, enforce_flat=True)
     except RuleBreach as exc:
         return ConstraintResult(False, exc.bar, exc.rule, exc.detail)
-    return ConstraintResult(True)
+    return ConstraintResult(True, run=run)

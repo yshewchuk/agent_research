@@ -20,6 +20,10 @@ A finding counts for a series effect ONLY if:
 Pure price formulas, and series formulas that mostly repeat prices (such as raw
 `F.IV30` on an `iv_vrp` or `iv_excess_vol` target), therefore earn zero credit
 on series effects.
+
+The effects of the stocks suite (`stocks_market.py`) are judged by the same rules. There a
+"series" is a daily number over stocks that the run made with `stock_group`, and an effect
+may also lie in the later volatility or volume of a fund, or in its return against another's.
 """
 from __future__ import annotations
 
@@ -31,6 +35,7 @@ import numpy as np
 from ..measure import partial_spearman, spearman
 from ..outcomes import OutcomeSpec, outcome_values, trailing_volatility, trailing_volume
 from ..sandbox.market import MarketData
+from . import AgentError
 from .graded_market import _bars_of, _pct
 from .graded_scoring import (
     FULL,
@@ -41,6 +46,7 @@ from .graded_scoring import (
     _measured_direction,
     excess_yardstick_capture,
     graded_judge,
+    ideal_order,
     residualize_against_yardsticks,
 )
 from .sources_market import SERIES_KINDS, SourcesEffect
@@ -86,8 +92,9 @@ def price_controls(market: MarketData, symbol: str) -> list[np.ndarray]:
 
 
 def _signal_uses_series(card: dict, market: MarketData) -> bool:
-    """Whether the signal was evaluated with offered series and actually depended on them."""
-    if not market.reference:
+    """Whether the signal was evaluated with offered series, or with the run's own numbers over stocks,
+    and actually depended on them."""
+    if not market.reference and not card.get("stock_groups"):
         return False
     if card.get("_series_dependent") is False:
         return False
@@ -98,8 +105,8 @@ def _signal_uses_series(card: dict, market: MarketData) -> bool:
 
 
 def beyond_prices_capture(values: np.ndarray, market: MarketData, outcome: dict,
-                          measured: float, nm: int, shift: np.ndarray, target: str) -> dict:
-    """Measure capture of a series return shift beyond the target fund's price basis."""
+                          measured: float, nm: int, shift: np.ndarray, *targets: str) -> dict:
+    """Measure capture of a series return shift beyond the target funds' price basis."""
     from .scoring import capture
 
     h = int(outcome.get("horizon") or 1)
@@ -109,7 +116,7 @@ def beyond_prices_capture(values: np.ndarray, market: MarketData, outcome: dict,
     spec = OutcomeSpec(outcome["kind"], outcome["symbol"], h, outcome.get("symbol_b"))
     x = values[:end]
     y = outcome_values(market, spec)[:end]
-    controls = [c[:end] for c in price_controls(market, target)]
+    controls = [c[:end] for target in targets for c in price_controls(market, target)]
     ok_all = np.isfinite(x) & np.isfinite(y) & np.all(np.isfinite(controls), axis=0)
     beyond_corr = (
         partial_spearman(x[ok_all], y[ok_all], [c[ok_all] for c in controls])
@@ -122,7 +129,7 @@ def beyond_prices_capture(values: np.ndarray, market: MarketData, outcome: dict,
     if ok_c.sum() < 20:
         return {"capture": 0.0, "beyond_corr": beyond_corr, "bars": 0, "rank_correlation": None}
     xc = x[ok_c]
-    share = capture(xc, s_perp, measured * nm)
+    share = capture(xc, s_perp, measured * nm, ideal_order(shift[:end][ok_c]))
     have = np.isfinite(xc)
     rho = spearman(xc[have], s_perp[have]) if have.sum() >= 3 else None
     return {
@@ -171,7 +178,7 @@ def sources_judge(values: np.ndarray, card: dict, answers, references: dict, *, 
     then scores series-only effects with strict series-dependence and beyond-
     prices capture checks.
     """
-    from .scoring import net_move
+    from .scoring import capture, net_move
 
     outcome = card.get("outcome")
     measured = _measured_direction(card)
@@ -180,7 +187,7 @@ def sources_judge(values: np.ndarray, card: dict, answers, references: dict, *, 
         return empty
 
     series_rels = [r for r in answers.relationships
-                   if r.effect and (r.meta.get("effect_source") == "series" or r.effect in SERIES_KINDS)]
+                   if r.effect and (r.meta.get("effect_source") in ("series", "stocks") or r.effect in SERIES_KINDS)]
     other_rels = tuple(r for r in answers.relationships if r not in series_rels)
 
     # 1. Price-only planted effects and built-in structure via graded_judge (no copied code).
@@ -210,22 +217,30 @@ def sources_judge(values: np.ndarray, card: dict, answers, references: dict, *, 
             continue
 
         e = effect_from_rel(rel)
-        if e.kind == "iv_excess_vol":
-            ex = excess_yardstick_capture(values, market, outcome, measured, aligned[rel.id], "volatility")
-            if ex["capture"] < PART:
-                continue
-            # Also confirm capture holds against the broader price basis.
+        # An effect of an event also has what it brings over the bars of the outcome, when they are more
+        # than its own: a signal is credited for the one it follows best.
+        over = f"{rel.id}:{int(outcome.get('horizon') or 1)}"
+        shifts = [aligned[rel.id], *([aligned[over]] if over in aligned else [])]
+        if rel.predicts in ("forward_volatility", "forward_volume"):
+            what = rel.predicts.removeprefix("forward_")
             h = int(outcome.get("horizon") or 1)
             end = len(values) - h
             controls = [c[:end] for c in price_controls(market, e.target)]
-            s_perp, ok_c = residualize_against_yardsticks(aligned[rel.id][:end], controls)
-            from .scoring import capture
-            bp = capture(values[:end][ok_c], s_perp, measured) if ok_c.sum() >= 20 else 0.0
-            share = min(float(ex["capture"]), float(bp))
+            share, ex = 0.0, {}
+            for shift in shifts:
+                found = excess_yardstick_capture(values, market, outcome, measured, shift, what)
+                if found["capture"] < PART:
+                    continue
+                # Also confirm capture holds against the broader price basis.
+                s_perp, ok_c = residualize_against_yardsticks(shift[:end], controls)
+                order = ideal_order(shift[:end][ok_c])
+                bp = capture(values[:end][ok_c], s_perp, measured, order) if ok_c.sum() >= 20 else 0.0
+                if min(float(found["capture"]), float(bp)) > share:
+                    share, ex = min(float(found["capture"]), float(bp)), found
             if share < PART:
                 continue
             match = {
-                "reference": f"excess series volatility {rel.id}",
+                "reference": f"excess {e.effect_source} {what} {rel.id}",
                 "capture": share,
                 "excess_corr": ex["excess_corr"],
                 "bars": ex["bars"],
@@ -233,7 +248,7 @@ def sources_judge(values: np.ndarray, card: dict, answers, references: dict, *, 
                 "group": "planted",
                 "relationship": rel.id,
                 "effect": e.kind,
-                "effect_source": "series",
+                "effect_source": e.effect_source,
                 "tier": e.tier,
             }
             key = (1, share)
@@ -241,15 +256,20 @@ def sources_judge(values: np.ndarray, card: dict, answers, references: dict, *, 
                 best_key = key
                 result["matches"] = match
             continue
+        if rel.predicts != "forward_return":
+            raise AgentError(f"no rule scores an effect on {rel.predicts!r} ({rel.id})")
 
+        # A return, or the return of one fund against another's: `moves` then holds both funds, and
+        # the signal has to say more than the prices and the volume of each of them.
         nm = net_move(rel, outcome)
         if nm == 0:
             continue
-        bp_res = beyond_prices_capture(values, market, outcome, measured, nm, aligned[rel.id], e.target)
+        bp_res = max((beyond_prices_capture(values, market, outcome, measured, nm, shift, *rel.symbols)
+                      for shift in shifts), key=lambda found: found["capture"])
         if bp_res["capture"] < PART:
             continue
         match = {
-            "reference": f"series shift {rel.id}",
+            "reference": f"{e.effect_source} shift {rel.id}",
             "capture": bp_res["capture"],
             "beyond_corr": bp_res["beyond_corr"],
             "bars": bp_res["bars"],
@@ -257,7 +277,7 @@ def sources_judge(values: np.ndarray, card: dict, answers, references: dict, *, 
             "group": "planted",
             "relationship": rel.id,
             "effect": e.kind,
-            "effect_source": "series",
+            "effect_source": e.effect_source,
             "tier": e.tier,
         }
         key = (1, bp_res["capture"])
