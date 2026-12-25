@@ -242,18 +242,24 @@ def _build_earlier_market(job: tuple) -> dict:
 
 def _build_earlier_markets(out: Path, plan: list, others: int, workers: int | None, say) -> dict:
     """Each market's record takes minutes of backtests and evaluations, so several are built at a time."""
-    jobs, built = [(out, *entry, others) for entry in plan], {}
-    say(f"building {len(jobs)} markets with their records, {workers or default_limit()} at a time")
-    with ProcessPoolExecutor(workers or default_limit()) as pool:
+    jobs, built, workers = [(out, *entry, others) for entry in plan], {}, workers or default_limit()
+    say(f"building {len(jobs)} markets with their records, {workers} at a time")
+
+    def keep(made) -> dict:
+        for (name, *_), market in zip(plan, made):
+            built[name] = market
+            say(f"market {name}: {earlier_market.DEV_BARS} dev bars ({earlier_market.FINDER_UNSEEN_BARS} held back), "
+                f"{earlier_market.UNSEEN_BARS} unseen scoring bars; instance {market['instance'].path}")
+        return built
+
+    if workers == 1:
+        return keep(map(_build_earlier_market, jobs))
+    with ProcessPoolExecutor(workers) as pool:
         try:
-            for (name, *_), market in zip(plan, pool.map(_build_earlier_market, jobs)):
-                built[name] = market
-                say(f"market {name}: {earlier_market.DEV_BARS} dev bars ({earlier_market.FINDER_UNSEEN_BARS} held back), "
-                    f"{earlier_market.UNSEEN_BARS} unseen scoring bars; instance {market['instance'].path}")
+            return keep(pool.map(_build_earlier_market, jobs))
         except BaseException:
             pool.shutdown(wait=False, cancel_futures=True)
             raise
-    return built
 
 
 def build_markets(out: Path, seed: int, bars: int = BARS, held_back: int = HELD_BACK, *, samples: int | None = None,

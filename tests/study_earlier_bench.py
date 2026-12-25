@@ -204,10 +204,13 @@ def figures(job: tuple[int, str]) -> tuple[str, str | None, dict[str, float]]:
     return situation, market.way, out
 
 
-def told_apart(rows: list[tuple[str, dict]], shuffles: int = 200) -> tuple[float, float]:
-    """(share told apart by a linear classifier on markets it has not seen, chance of that with shuffled labels)"""
+def told_apart(rows: list[tuple[str, dict]], shuffles: int = 200, squares: bool = False) -> tuple[float, float]:
+    """(share told apart by a linear classifier on markets it has not seen, chance of that with shuffled labels). With
+    `squares`, it also sees how far each figure is from its usual value, as the kinds of room could lie on both sides."""
     keys = sorted({k for _, f in rows for k in f})
     x = np.array([[f.get(k, 0.0) for k in keys] for _, f in rows])
+    if squares:
+        x = np.hstack([x, np.abs(x - np.median(x, axis=0))])
     y = np.array([s for s, _ in rows])
     found, _ = _ridge_cv_accuracy(x, y)
     rng = np.random.default_rng(0)
@@ -221,6 +224,8 @@ def run_look_alike(seeds: int, first: int, workers: int) -> list:
     print(f"Look-alike over {seeds} seeds a situation: {len(rows[0][2])} figures of the cards tell {found:.1%} of the markets' "
           f"situations (50% is guessing; shuffled labels reach that in {chance:.1%} of trials)")
     good = np.array([list(f.values()) for s, _, f in rows if s == GOOD])
+    far, chance = told_apart([(s, f) for s, _, f in rows], squares=True)
+    print(f"With each figure's distance from its usual value as well: {far:.1%} ({chance:.1%})")
     print("Largest differences from already_good, in standard deviations over markets:")
     for way in (None, *WAYS):
         here = np.array([list(f.values()) for s, w, f in rows if s == ROOM and way in (None, w)])
@@ -262,6 +267,9 @@ def run_cards(seeds: int, first: int, workers: int, whole: bool, keep: str | Non
         old = json.loads(kept.read_text()) if kept.is_file() else []
         rows = [tuple(r) for r in old] + rows
         kept.write_text(json.dumps(rows))
+        print(f"{len(rows)} markets in {kept}")
+        if len(rows) < 20:
+            return
     found = indistinguishability_check([v for _, v in rows], [s for s, _ in rows], features=record_features)
     print(f"Cards of {found['n_markets']} markets, {found['n_features']} texts, counts and figures: {found['accuracy']:.1%} told "
           f"apart (50% is guessing; shuffled labels reach that in {found['p_value']:.1%} of trials)")

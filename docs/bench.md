@@ -12,13 +12,14 @@ days to and since scheduled events,
 **[`--suite stocks`](#the-stocks-suite)** to test them with and without the `stock_group` tool,
 **[`--suite hard`](#the-hard-suite)** to measure conditional and
 trap-resisting discovery across markets, **[`--suite questions`](#the-questions-suite)**
-to test filters, event paths, exit conditions, skewed payoffs and group rankings, or
+to test filters, event paths, exit conditions, skewed payoffs and group rankings,
 **[`--suite developer`](#the-developer-suite)** to benchmark strategy developers on made-up
-markets with registered signals.
-`engine/agents/bench.py` runs all eight suites. The generators are `bench_market.py`,
-`graded_market.py`, `sources_market.py`, `marketwide_market.py`, `stocks_market.py`, `hard_market.py`, `question_market.py` and `developer_market.py`, and
-`scoring.py` (with `graded_scoring.py`, `sources_scoring.py` for sources, marketwide and stocks, `question_scoring.py` and `developer_scoring.py`) scores
-the runs.
+markets with registered signals, or **[`--suite earlier-work`](#the-earlier-work-suite)** to do so where
+the ledger already holds earlier strategies.
+`engine/agents/bench.py` runs all nine suites. The generators are `bench_market.py`,
+`graded_market.py`, `sources_market.py`, `marketwide_market.py`, `stocks_market.py`, `hard_market.py`, `question_market.py`,
+`developer_market.py` and `earlier_market.py`, and `scoring.py` (with `graded_scoring.py`, `sources_scoring.py` for sources,
+marketwide and stocks, `question_scoring.py`, `developer_scoring.py` and `earlier_scoring.py`) scores the runs.
 
 ## Running it
 
@@ -54,9 +55,9 @@ repository's templates:
 - With no `--setup` the bench runs the templates alone.
 
 `--seed` chooses the starting market (default 0), `--runs` the sessions per set-up and market (default 1
-for `developer`, 2 for `graded`, 4 for `sources`, `marketwide` and `stocks`, 3 otherwise), `--parallel`
+for `developer` and `earlier-work`, 2 for `graded`, 4 for `sources`, `marketwide` and `stocks`, 3 otherwise), `--parallel`
 how many work at once, `--score-parallel` how much is scored at once in the
-[developer suite](#scoring-while-sessions-run). `--no-keep` deletes each run's
+[developer suites](#scoring-while-sessions-run). `--no-keep` deletes each run's
 throwaway instance and keeps its records. The output folder must be new or empty and outside the
 repository. The exit status is 0 when every agent finished, 1 when one did not, 2 when the command
 was refused.
@@ -64,9 +65,9 @@ was refused.
 **A change to a tool or its reply** is a change to the engine, and both set-ups of one bench use
 the engine you run it from. Run the bench once from each checkout with the same seed and
 set-up, and compare the two scorecards with `research agent compare FIRST SECOND` (for
-`--suite graded`, `--suite sources` or `--suite developer`) or directly for the other suites. The markets are the same as long as
+`--suite graded`, `--suite sources`, `--suite developer` or `--suite earlier-work`) or directly for the other suites. The markets are the same as long as
 the generator is unchanged and the suite and options match. Scorecards record the engine commit
-and, for `graded`, `sources` and `developer`, the generator version and seed digest.
+and, for `graded`, `sources`, `developer` and `earlier-work`, the generator version and seed digest.
 
 ## The basic markets
 

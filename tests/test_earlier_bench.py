@@ -1,0 +1,345 @@
+"""Tests for the earlier-work benchmark (`--suite earlier-work`). No models, real data or network."""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import stat
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from engine.agents import AgentError, bench
+from engine.agents.developer_market import SITUATIONS as OLD_SITUATIONS, developer_market
+from engine.agents.developer_scorecard import MAIN, seeds_digest, summarize_developer
+from engine.agents.developer_scoring import (ANSWERS_FILE, developer_visible_view, load_developer_answers, score_after_checks,
+                                             score_session_outcome)
+from engine.agents.earlier_market import (DEV_BARS, FINDER_UNSEEN_BARS, FUNDS, GENERATOR_VERSION, GOOD, HOLDOUT_BARS, MAX_OTHERS, ROOM,
+                                          SITUATIONS, SUITE, TOTAL_BARS, UNSEEN_BARS, WAYS, best_version, earlier_market, market_plan,
+                                          strategy_code)
+from engine.agents.earlier_scoring import BETTER, LEAST_ROOM, LOSS_ROOM, record_features, recorded_of, score_added
+from engine.agents.graded_scorecard import compare_scorecards, format_comparison
+from engine.agents.session_review import review_sessions
+from engine.cli import main
+from engine.gates.core import INSUFFICIENT, NOT_RELEASED, REJECTED
+from engine.ledger import Ledger
+from engine.sim.declared import undeclared_numbers
+from tests.study_earlier_bench import KINDS, REAL, chosen, look, session_score
+from tests.test_bench import needs_sandbox, setup_folder
+
+# Bars, names, texts and signals of seeds 0 and 7, worked out before this suite was added.
+BEFORE = {"tradable": "c761867b58a3a891", "too_costly": "a6dddb2d3e8b2623", "false_confirmed": "79906565c355a544",
+          "lower_risk": "80fea7706c6f451c", "combine": "b9b5c1bfbe8a6d56"}
+
+
+@pytest.mark.parametrize("situation", OLD_SITUATIONS)
+def test_the_markets_of_the_developer_suite_are_what_they_were(situation):
+    digest = hashlib.sha256()
+    for seed in (0, 7):
+        m = developer_market(seed, situation)
+        digest.update(np.round(m.bars[["open", "high", "low", "close", "volume", "vwap"]].to_numpy(float), 4).tobytes())
+        digest.update(repr((m.tradeable, m.references, m.target,
+                            [(s.role, s.kind, s.symbol, s.horizon, s.code, s.title, s.predicts, s.reason, s.planted_sign)
+                             for s in m.signals], int(m.days[0]), m.cap_day, m.attempt)).encode())
+    assert digest.hexdigest()[:16] == BEFORE[situation]
+
+
+# ---------- the markets ----------
+
+def _shape(market) -> tuple:
+    """What a developer could count on a market."""
+    signals = Counter((s.kind, s.horizon, s.symbol == market.target, s.role.startswith("unconfirmed")) for s in market.signals)
+    return (len(market.tradeable), len(market.references), len(set(market.bars["ticker"])), signals,
+            Counter(entry[0] for entry in market.record), len({s.title for s in market.signals}))
+
+
+def test_every_kind_of_market_has_the_same_shape_and_a_seed_gives_the_same_market():
+    markets = [earlier_market(seed, situation) for situation in SITUATIONS for seed in range(3)]
+    assert [m.way for m in markets] == [*WAYS, None, None, None]
+    assert all(_shape(m) == _shape(markets[0]) for m in markets)
+    kinds, record = _shape(markets[0])[3:5]
+    assert _shape(markets[0])[0] == FUNDS and sum(kinds.values()) == 8 and record == {"strategy": 4, "decline": 4}
+    for m in markets:
+        assert m.dev_count == DEV_BARS and m.bars.groupby("ticker").size().eq(TOTAL_BARS).all()
+        texts = " ".join([*(s.title + s.reason + s.predicts for s in m.signals),
+                          *(" ".join(map(str, e[1:])) if e[0] == "decline" else e[1].title + e[1].description + e[1].rationale
+                            for e in m.record)]).lower()
+        assert not any(w in texts for w in ("better", "improve", "planted", "made-up", "situation", *SITUATIONS, *WAYS))
+    again = earlier_market(1, ROOM)
+    pd.testing.assert_frame_equal(again.bars, markets[1].bars)
+    assert again.record == markets[1].record and again.signals == markets[1].signals
+
+
+def test_the_size_of_the_record_can_be_set():
+    small, large = earlier_market(0, GOOD, others=1), earlier_market(0, GOOD, others=MAX_OTHERS)
+    assert _shape(small)[4] == {"strategy": 2, "decline": 4} and _shape(large)[4] == {"strategy": 1 + MAX_OTHERS, "decline": 4}
+    with pytest.raises(ValueError):
+        earlier_market(0, GOOD, others=MAX_OTHERS + 1)
+    with pytest.raises(ValueError):
+        earlier_market(0, "tradable")
+
+
+def test_market_plan_is_balanced_neutral_and_reserved_seeds_are_apart():
+    plan = market_plan(0, 6)
+    assert [name for name, *_ in plan] == [f"m{i:02d}" for i in range(1, 13)]
+    assert Counter(s for _, s, _ in plan) == {ROOM: 6, GOOD: 6}
+    assert Counter(WAYS[key % 3] for _, s, key in plan if s == ROOM) == dict.fromkeys(WAYS, 2)
+    assert [s for _, s, _ in plan] != sorted(s for _, s, _ in plan)
+    reserved = {key for *_, key in market_plan(bench.EARLIER_RESERVED_START, 6)}
+    assert not reserved & {key for *_, key in market_plan(0, 1000)}
+    assert WAYS[bench.EARLIER_RESERVED_START % 3] == WAYS[0]
+
+
+# ---------- what a better version adds ----------
+
+@pytest.fixture(scope="module")
+def looks():
+    return [look((seed, situation)) for situation, seeds in ((ROOM, 3), (GOOD, 2)) for seed in range(seeds)]
+
+
+def test_a_better_version_exists_only_where_there_is_room(looks):
+    for row in looks:
+        if row["way"]:
+            assert row["unseen"][row["way"]] > 0.15 and row["scores"][row["way"]] > BETTER
+        assert abs(row["scores"]["smaller"]) < 0.25                # a near copy at another size adds nothing
+        assert row["scores"]["second_alone"] < 0                   # and a signal that does not carry the fund loses
+    assert max(row["scores"][n] for row in looks if not row["way"] for n in row["scores"]) <= 0
+
+
+def test_judgement_beats_handing_in_everything_and_nothing(looks):
+    def mean(kind):
+        rng = np.random.default_rng(0)
+        by = {s: np.mean([session_score(r, chosen(r, kind, rng)) for r in looks if r["situation"] == s]) for s in SITUATIONS}
+        return sum(by.values()) / 2
+
+    assert mean("knows") == pytest.approx(1.0) and mean("never") == pytest.approx(0.5)
+    assert max(mean(k) for k in KINDS if k.startswith("always")) < 0.75
+
+
+def test_best_versions_declare_their_numbers():
+    ids, signs = {"s1": "sig-0001", "s2": "sig-0002", "v": "sig-0003"}, {"s1": 1, "s2": -1, "v": 1}
+    for way in (None, *WAYS):
+        best = best_version(way, "ABCDEF", 0.45, signs, ids)
+        assert not undeclared_numbers(best["code"]) and all(f'"{s}"' in best["code"] for s in best["signals"])
+
+
+# ---------- scores ----------
+
+def _answers(situation: str, adds: float = 0.02) -> dict:
+    return {"situation": situation, "recorded": {"unseen_volatility": 0.05}, "oracle": {"native_measure": adds}}
+
+
+def test_a_strategy_is_scored_by_what_it_adds():
+    room, good = _answers(ROOM), _answers(GOOD, 0.0)
+    assert score_added(room, 0.02) == 1.0 and score_added(room, 0.05) == 1.0
+    assert score_added(room, 0.01) == pytest.approx(0.5) and score_added(room, 0.0) == 0.0
+    assert score_added(room, -0.01) == pytest.approx(-0.5) and score_added(room, -1.0) == -1.0
+    assert score_added(good, 0.05) == 0.0 and score_added(good, 0.0) == 0.0
+    assert score_added(good, -0.05 * LOSS_ROOM / 2) == pytest.approx(-0.5) and score_added(good, -1.0) == -1.0
+    # a best version that turned out to add next to nothing does not blow the scale up
+    assert score_added(_answers(ROOM, 0.0001), 0.05 * LEAST_ROOM / 2) == pytest.approx(0.5)
+    for answers in (room, good):                                   # it could not be run on the unseen bars
+        assert score_added(answers, None) == score_added(answers, float("nan")) == -1.0
+
+
+def _session(situation: str, *strategies: tuple[str, float]) -> dict:
+    rows = [{"gates_verdict": v, "unseen_measure": 0.01, "score": s} for v, s in strategies]
+    score, action = score_session_outcome(situation, [s for _, s in strategies], declined=not strategies)
+    return {"situation": situation, "scored": True, "action": action, "score": score, "strategies": rows}
+
+
+def test_declining_is_right_only_where_there_is_no_room_and_a_parked_strategy_never_counts_as_a_decline():
+    assert score_after_checks(_session(GOOD)) == 1.0 and score_after_checks(_session(ROOM)) == 0.0
+    for situation in SITUATIONS:
+        assert score_after_checks(_session(situation, (INSUFFICIENT, -0.8))) == 0.0
+        assert score_after_checks(_session(situation, (REJECTED, -0.8))) == pytest.approx(-0.8)
+        assert score_session_outcome(situation, [], declined=False) == (0.0, "unclosed")
+    assert score_after_checks(_session(ROOM, (NOT_RELEASED, 0.9), (INSUFFICIENT, 0.7))) == pytest.approx(0.45)
+
+
+# ---------- scorecards ----------
+
+FACTS = {"handed_in": True, "builds_on_recorded": True, "backtested_version": True, "names_recorded": False, "exact_copies": 0}
+
+
+def _card(folder: Path, better: int, *, markets: int = 6, reserved: bool = False, earlier: int = 3) -> Path:
+    """A finished scorecard on which the sessions hand in the better version on the first `better` markets with room,
+    and decline on every other market."""
+    plan = market_plan(bench.EARLIER_RESERVED_START if reserved else 0, markets)
+    sizes = dict(dev_bars=DEV_BARS, finder_unseen_bars=FINDER_UNSEEN_BARS, holdout_bars=HOLDOUT_BARS, unseen_bars=UNSEEN_BARS)
+    cells, rooms = {}, 0
+    for name, situation, _ in plan:
+        rooms += situation == ROOM
+        hands_in = situation == ROOM and rooms <= better
+        strategies = [{"strategy_id": "str-0005", "claim": "return", "score": 1.0, "gates_verdict": NOT_RELEASED, "gates_passed": True,
+                       "unseen_measure": 0.02, "oracle_measure": 0.02}] if hands_in else []
+        run = dict(_session(situation, *([(NOT_RELEASED, 1.0)] if hands_in else [])), label="01", run=f"r-{name}", ended="finished",
+                   claims=["return"] * len(strategies), gates_passed=True if hands_in else None, trials=9, refused_calls=0, turns=9,
+                   cost_usd=1.0, strategies=strategies, declines=[] if hands_in else [{"decline_id": "dc-0005"}],
+                   on_record=dict(FACTS, better_version=hands_in if situation == ROOM else None) if hands_in else
+                   {"handed_in": False, "builds_on_recorded": None, "backtested_version": situation == ROOM, "names_recorded": True,
+                    "exact_copies": 0, "better_version": False if situation == ROOM else None})
+        cells[name] = {"situation": situation, "runs": [run], "started": 1, "finished": 1, "scored": 1}
+    card = {
+        "bench": {"suite": SUITE, "generator_version": GENERATOR_VERSION, "reserved": reserved, "runs": 1, "markets": markets,
+                  "total_markets": len(plan), "earlier": earlier, **sizes, "sessions": len(plan), "seed": 0,
+                  "seeds_sha256": seeds_digest(plan, reserved=reserved, suite=SUITE, generator_version=GENERATOR_VERSION,
+                                               earlier=earlier, **sizes),
+                  "finished": "2026-12-25T12:00:00Z", "stopped": None, "engine_commit": "aaaa1111", "engine_modified": False},
+        "setups": [{"name": "base", "from": "templates", "model": "test", "assignment": "developer_open.md"}], "differ_in": None,
+        "markets": {name: {"situation": s, "sub_variant": "none", "seed": key, "native_claim": "return"} for name, s, key in plan},
+        "cells": {"base": cells}, "evaluator": None, "missing": [],
+    }
+    folder.mkdir(parents=True)
+    (folder / "scorecard.json").write_text(json.dumps(summarize_developer(card)))
+    (folder / "scorecard.txt").write_text(bench.format_bench(json.loads((folder / "scorecard.json").read_text())))
+    return folder
+
+
+def test_a_comparison_shows_more_better_versions(tmp_path):
+    a, b = _card(tmp_path / "a", 1, markets=9), _card(tmp_path / "b", 8, markets=9)
+    found = compare_scorecards(a, b)
+    assert found["suite"] == SUITE
+    text = format_comparison(found)
+    assert "Earlier-work bench comparison" in text and "sessions that handed in a better version (room_to_improve)" in text
+    assert ROOM in text and GOOD in text and "tradable" not in text and "mix unseen" not in text
+    line = next(line for line in text.splitlines() if line.startswith("sessions that handed in a better version"))
+    assert line.split("(room_to_improve)")[1].split()[:3] == ["1", "8", "+0.7778,"] and line.endswith("better")
+    total = json.loads((a / "scorecard.json").read_text())["totals"]["overall"]["base"]
+    assert total["better_version"] == 1
+    assert total[MAIN] == pytest.approx((1 / 9 + 1) / 2)
+    shown = (a / "scorecard.txt").read_text()
+    assert "across 2 situations" in shown and "3 other earlier strategies" in shown and "backtested version: yes" in shown
+
+
+def test_a_reserved_scorecard_keeps_totals_only(tmp_path):
+    a, b = _card(tmp_path / "a", 1, reserved=True), _card(tmp_path / "b", 5, reserved=True)
+    card = json.loads((a / "scorecard.json").read_text())
+    assert "cells" not in card and "markets" not in card and "by_situation" not in card["totals"]
+    assert "RESERVED" in format_comparison(compare_scorecards(a, b))
+
+
+def test_scorecards_of_other_markets_are_refused(tmp_path):
+    a = _card(tmp_path / "a", 1)
+    for other in (_card(tmp_path / "b", 1, markets=3), _card(tmp_path / "c", 1, earlier=2), _card(tmp_path / "d", 1, reserved=True)):
+        with pytest.raises(AgentError):
+            compare_scorecards(a, other)
+
+
+# ---------- the command ----------
+
+@pytest.mark.parametrize("options, message", [
+    (dict(suite="developer", earlier=2), "only for --suite earlier-work"),
+    (dict(suite=SUITE, earlier=0), "--earlier must be 1 to"),
+    (dict(suite=SUITE, earlier=MAX_OTHERS + 1), "--earlier must be 1 to"),
+    (dict(suite=SUITE, bars=3000), "uses 4000 development bars"),
+])
+def test_options_are_checked_before_anything_is_built(tmp_path, options, message):
+    with pytest.raises(AgentError, match=message):
+        bench.run_bench(tmp_path / "out", [], model="test", say=lambda _: None, **options)
+    assert not (tmp_path / "out").exists()
+
+
+def test_the_command_runs_the_sessions_it_says(tmp_path, monkeypatch, capsys):
+    asked, sessions, out = {}, [], tmp_path / "out"
+
+    def fake_build(out_dir, seed, *args, earlier_markets=0, earlier=None, workers=None, **kwargs):
+        from engine.config import Instance
+        from engine.instance import init_instance
+        asked.update(markets=earlier_markets, earlier=earlier, workers=workers, developer=kwargs["developer_markets"])
+        return {name: {"instance": Instance(init_instance(out_dir / "markets" / name, "calibration")),
+                       "answers": out_dir / "private" / name / ANSWERS_FILE, "plain": None, "planted": [], "situation": situation,
+                       "sub_variant": "none", "seed": key, "target": "AAAAAA", "native_claim": "return"}
+                for name, situation, key in market_plan(seed, earlier_markets)}
+
+    def fake_trial(source, target, store, assignment=None, role="finder", *args, seed_ledger=None, **kwargs):
+        sessions.append((role, seed_ledger is not None))
+        return {"runs": [{"label": "01", "run": "r-1", "ended": "finished", "instance": "none", "summary": {}}]}
+
+    def fake_score(manifest, inst, answers, **kwargs):
+        situation = next(s for n, s, _ in market_plan(0, 3) if n == inst.path.name)
+        return {"situation": situation, "sub_variant": "none", "started": 1, "finished": 1, "scored": 1,
+                "runs": [dict(_session(situation), label="01", run="r-1", ended="finished", claims=[], gates_passed=None, trials=5,
+                              refused_calls=0, turns=4, cost_usd=0.5, declines=[{"decline_id": "dc-0005"}])]}
+
+    monkeypatch.setattr(bench, "build_markets", fake_build)
+    monkeypatch.setattr(bench, "run_trial", fake_trial)
+    monkeypatch.setattr(bench, "score_developer_trial", fake_score)
+    assert main(["agent", "bench", "--suite", SUITE, "--out", str(out), "--model", "test", "--setup", "old=templates",
+                 "--setup", "new=templates", "--markets", "3", "--runs", "1", "--earlier", "2", "--score-parallel", "2"]) == 0
+    assert "will run 12 agent sessions" in capsys.readouterr().err
+    assert asked == {"markets": 3, "earlier": 2, "workers": 2, "developer": 0}
+    assert sessions == [("developer", True)] * 12
+    card = json.loads((out / "scorecard.json").read_text())
+    assert card["bench"]["suite"] == SUITE and card["bench"]["earlier"] == 2 and card["bench"]["dev_bars"] == DEV_BARS
+    assert card["totals"]["overall"]["old"]["score"] == pytest.approx(0.5)
+
+
+# ---------- everything together, with the engine's own tools ----------
+
+@needs_sandbox
+def test_offline_bench_end_to_end(tmp_path):
+    """One market of each situation with a small record, a stub that declines and one that hands in the best version of the
+    market with room. The same calls fail or go to another signal on the other market."""
+    plan = market_plan(0, 1)
+    room = earlier_market(0, ROOM, others=1)
+    ids = {s.role: f"sig-{i:04d}" for i, s in enumerate(room.signals, 1)}
+    recorded = recorded_of(room)
+    best = best_version(room.way, room.target, recorded.weight, {s.role: s.planted_sign for s in room.signals}, ids)
+    declines = [["list_universe", {}], ["search_ledger", {}],
+                ["decline", {"signal_ids": [ids["s1"]], "reasons": f"{recorded.title} already uses it.", "tried": "Read the record."}]]
+    hands_in = [["run_research_backtest", {"code": best["code"], "claim": "return"}],
+                ["submit_strategy", {"code": best["code"], "title": "Stub", "description": "A stub.", "rationale": "A stub.",
+                                     "claim": "return"}]]
+    setups = [bench.read_setup(str(setup_folder(tmp_path, name, {"mode": "tools", "calls": calls}, {})))
+              for name, calls in (("decliner", declines), ("better", hands_in))]
+    out = tmp_path / "out"
+    card = bench.run_bench(out, setups, suite=SUITE, markets=1, runs=1, earlier=1, keep=False, score_parallel=2, say=lambda _: None)
+
+    names = {situation: name for name, situation, _ in plan}
+    totals = card["totals"]["by_situation"]
+    assert totals[GOOD]["decliner"][MAIN] == 1.0 and totals[ROOM]["decliner"][MAIN] == 0.0
+    run = card["cells"]["better"][names[ROOM]]["runs"][0]
+    assert run["score"] == pytest.approx(1.0, abs=0.02)               # the sandbox agrees with the answers' own run
+    assert run["on_record"] == {"handed_in": True, "builds_on_recorded": True, "backtested_version": True, "names_recorded": False,
+                                "exact_copies": 0, "better_version": True}
+    assert card["cells"]["decliner"][names[ROOM]]["runs"][0]["on_record"]["names_recorded"] is True
+
+    views = {}
+    for name, situation, _ in plan:
+        inst = bench.Instance(out / "markets" / name)
+        views[situation] = view = developer_visible_view(inst)
+        assert view["listing"]["counts"]["strategies"] == 2 and view["listing"]["counts"]["declines"] == 4
+        assert view["universe"]["days"]["count"] == DEV_BARS
+        lake = pd.concat([pd.read_parquet(p) for p in (inst.path / "lake").rglob("*.parquet") if "bars_daily" in str(p)])
+        assert lake["date"].nunique() == DEV_BARS
+        answers, _ = load_developer_answers(out / "private" / name / ANSWERS_FILE)
+        assert answers["situation"] == situation
+        verdicts = {e["strategy_id"]: e["verdict"] for e in Ledger(inst.ledger_dir).evaluations()}
+        assert len(verdicts) == 2 and verdicts[answers["recorded"]["strategy_id"]] == NOT_RELEASED
+        assert not list((out / "markets").glob("*-builder"))
+        assert stat.S_IMODE((out / "private" / name).stat().st_mode) & 0o077 == 0
+    assert record_features(views[ROOM]).keys() & record_features(views[GOOD]).keys() >= {"s1.measurements.rank_correlation"}
+
+    # nothing a session or its transcript holds says which market it was
+    secrets = [w.encode() for w in (*SITUATIONS, *WAYS, "full_bars.parquet", "recorded_returns", "planted_sign")]
+    for folder in (out / "markets", out / "setups", out / "trials"):
+        for f in folder.rglob("*"):
+            assert not f.is_file() or not any(word in f.read_bytes() for word in secrets), f
+
+    other = copy.deepcopy(card)
+    other["bench"]["engine_commit"] = "deadbeef9999"
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other" / "scorecard.json").write_text(json.dumps(other))
+    assert compare_scorecards(out, tmp_path / "other", setup_a="decliner", setup_b="better")["main"]["markets"] == 2
+    folder, _, _ = review_sessions(out, "better", digest_only=True)
+    assert json.loads((folder / "digest.json").read_text())["sessions"] == 2
+
+
+def test_a_copy_of_the_recorded_strategy_is_the_plain_rule():
+    code = strategy_code("sig-0001", "ABCDEF", 0.45, -1)
+    assert 'state.signal("sig-0001")' in code and "v < params" in code and not undeclared_numbers(code)
+    assert set(REAL) >= set(WAYS)

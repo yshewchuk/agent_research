@@ -244,8 +244,12 @@ def _target_moves(way: str | None, streams, common: np.ndarray, drift: float) ->
 
     # noise fills up the variance, so that volatility goes with V, by day and by night, in the same way in every market
     paid = square1 * seen ** (2 * of_seen - 2) * c[of_unseen2] / level ** 2 + square2 / c["g1"] ** 4
-    by_night = np.sqrt(np.maximum(NIGHT * VOL ** 2 - paid, (0.1 * VOL) ** 2))
-    by_day = math.sqrt((1 - NIGHT) * VOL ** 2 - (size1 ** 2 + size2 ** 2) / c["g1"] ** 4 - (TARGET_BETA * 0.0085) ** 2)
+    left = NIGHT * VOL ** 2 - paid
+    by_night = np.sqrt(np.maximum(left, (0.1 * VOL) ** 2))
+    by_day = (1 - NIGHT) * VOL ** 2 - (size1 ** 2 + size2 ** 2) / c["g1"] ** 4 - (TARGET_BETA * 0.0085) ** 2
+    # what a calm night has no room for comes off the body that follows it: half, as much of a slow payoff does not
+    # show in the volatility of a few days
+    by_day = np.sqrt(np.maximum(by_day - 0.5 * _ahead(np.maximum((0.1 * VOL) ** 2 - left, 0.0), 2), (0.1 * VOL) ** 2))
     scale = seen * unseen
     against = against1 + against2                                  # news of bar t+1 moves that bar's body
     body = _ahead(scale, 1) * (TARGET_BETA * common + by_day * noise_body - against / c["g1"] ** 2)
