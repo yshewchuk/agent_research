@@ -60,7 +60,8 @@ import numpy as np
 import yaml
 
 from ..config import ConfigError, Instance, parse_env_file
-from ..curated import save_index, write_dataset
+from ..curated import save_index, write_dataset, year_partition
+from ..ingest.market_days import MANIFEST_KEY as MARKET_DAYS_KEY
 from ..instance import TEXT_FOLDERS, init_instance
 from ..ledger import Ledger, LedgerError, now_utc
 from ..runs import RunError, check_settings, engine_commit
@@ -88,12 +89,14 @@ from .settings import (check_effort, check_outside, effort_for, inside, instance
 from .sources_market import GENERATOR_VERSION as SOURCES_GENERATOR_VERSION, SourcesMarket, sources_market
 from .sources_scorecard import (add_sources_scores, format_sources, seeds_digest as sources_seeds_digest,
                                 summarize_sources)
+from .stocks_market import GENERATOR_VERSION as STOCKS_GENERATOR_VERSION, StocksMarket, stocks_market
 from .trial import make_trial_instance, review_queue, run_trial
 
 SEED_LIMIT = 1_000_000
 RESERVED_START = 1_000_002  # Start on the first market of a balanced three-seed block.
 GRADED_RESERVED_START = 1_000_005  # Start on the first market of a balanced five-seed block.
 SOURCES_RESERVED_START = 1_000_005  # Start on the first market of a balanced five-seed block.
+STOCKS_RESERVED_START = 1_000_005  # Start on the first market of a balanced five-seed block.
 DEVELOPER_RESERVED_START = 1_000_005  # Disjoint reserved seeds for `--suite developer`.
 STORE = "disguised"
 MARKETS = {"planted": PLANTED, "none": NONE}
@@ -127,29 +130,38 @@ def _private(path: Path, data: bytes) -> None:
         fh.write(data)
 
 
+def _store_of(market) -> str:
+    """The store a market is written as: with day numbers and no table of stocks, or, for the stocks suite,
+    as the real store, the only one in which `stock_group` works."""
+    return getattr(market, "store", STORE)
+
+
 def write_market(folder: Path, market: BenchMarket | HardMarket | QuestionMarket | GradedMarket | SourcesMarket,
                  held_back: int, *, include_series: bool = True,
                  series_filter: list[str] | None = None) -> Instance:
-    """A throwaway instance whose lake holds the market as a disguised store. A finder run in it
+    """A throwaway instance whose lake holds the market as a store (`_store_of`). A finder run in it
     sees every bar but the last `held_back`, on which its signals are measured at registration.
 
     When `market` carries `series` and `catalogue` (and `include_series` is True), `series_daily`
-    and its catalogue enter the store through the normal door. Optional `extra_datasets` on a
-    market (leaving room for a later stock-table suite) write through the same path."""
+    and its catalogue enter the store through the normal door; a market's stock table is stored as
+    it was built."""
     from .. import series as series_rules
 
     inst = Instance(init_instance(folder, "calibration"))
     _update(inst, "universe", tradeable=market.tradeable, non_traded=market.references,
             benchmark_fund=market.tradeable[0], inverse_of={})
     _update(inst, "research", finder_unseen_bars=held_back)
-    storage, root = open_storage(inst), STORE_ROOTS[STORE]
-    index = {"build_version": "1", "files": [], "store": STORE}
+    store = _store_of(market)
+    storage, root, numbered = open_storage(inst), STORE_ROOTS[store], store != "curated"
+    index = {"build_version": "1", "files": [], **({"store": store} if numbered else {})}
     tables = {"bars_daily": market.bars.assign(trades=100), "splits": market.splits,
               "dividends": market.dividends.assign(currency="USD", dividend_type="CD", frequency=4)}
-    part = lambda df: "block=" + (df["known_date"] // DAYS_PER_PARTITION).astype(str).str.zfill(4)
+    part = year_partition
+    if numbered:
+        part = lambda df: "block=" + (df["known_date"] // DAYS_PER_PARTITION).astype(str).str.zfill(4)
     for name, frame in tables.items():
         write_dataset(storage, index, root, name, frame.reset_index(drop=True),
-                      part, "bench", day_numbers=True, source="bench")
+                      part, "bench", day_numbers=numbered, source="bench")
     if include_series and getattr(market, "series", None) is not None and getattr(market, "catalogue", None):
         ser_df, cat = market.series, dict(market.catalogue)
         if series_filter is not None:
@@ -160,18 +172,24 @@ def write_market(folder: Path, market: BenchMarket | HardMarket | QuestionMarket
             ser_df = ser_df[ser_df["ticker"].isin(keep)]
         if cat:
             write_dataset(storage, index, root, "series_daily", ser_df.reset_index(drop=True),
-                          part, "bench", day_numbers=True, source="bench")
+                          part, "bench", day_numbers=numbered, source="bench")
             index["series"] = cat
-    for extra_name, extra_frame in (getattr(market, "extra_datasets", None) or {}).items():
-        write_dataset(storage, index, root, extra_name, extra_frame.reset_index(drop=True),
-                      part, "bench", day_numbers=True, source="bench")
+    if table := getattr(market, "table", None):
+        for key, data in table.files.items():
+            storage.put(key, data)
+        index.update(table.index, files=index["files"] + table.index["files"])
     save_index(storage, index, root)
+    if not numbered:
+        days = [d.isoformat() for d in market.days.astype("datetime64[D]").tolist()]
+        _update(inst, "data", cap_date=days[-1])
+        storage.put(MARKET_DAYS_KEY, pretty_json({"days": {d: {"status": "ok"} for d in days}}))
+        return inst
     first, last = int(market.days[0]), int(market.days[-1])
-    storage.put(f"{root}/store.json", pretty_json({"store": STORE, "cap_day": last, "first_day": first,
+    storage.put(f"{root}/store.json", pretty_json({"store": store, "cap_day": last, "first_day": first,
                                                  "last_day": last}))
     # the store shows the names the configuration uses: the mapping only says which are tradeable
     names = {name: {"name": name} for name in (*market.tradeable, *market.references)}
-    _private(inst.secrets_dir / f"{STORE}_mapping.json", json.dumps({"funds": names}).encode())
+    _private(inst.secrets_dir / f"{store}_mapping.json", json.dumps({"funds": names}).encode())
     return inst
 
 
@@ -184,10 +202,10 @@ def write_answers(folder: Path, market: BenchMarket | HardMarket | QuestionMarke
     buffer = io.BytesIO()
     np.savez(buffer, days=market.days, **market.hidden)
     _private(folder / HIDDEN_FILE, buffer.getvalue())
-    doc = {"store": STORE, "complete": True, "match_threshold": MATCH_THRESHOLD, "hidden_series": HIDDEN_FILE}
+    doc = {"store": _store_of(market), "complete": True, "match_threshold": MATCH_THRESHOLD, "hidden_series": HIDDEN_FILE}
     info = {"seed": seed, "bars": len(market.days), "held_back": held_back}
     if isinstance(market, SourcesMarket):
-        doc.update(suite="sources", generator_version=market.generator_version,
+        doc.update(suite="stocks" if isinstance(market, StocksMarket) else "sources", generator_version=market.generator_version,
                    relationships=market.relationships(), market=info)
     elif isinstance(market, GradedMarket):
         doc.update(suite="graded", generator_version=market.generator_version,
