@@ -39,7 +39,7 @@ the `PRICE_WINDOW` nearest bars on each side: few bars, because what a stock doe
 a split must not count. Where the close is not as traded, or this cannot be decided, the volume
 verdict has no footing either: the sample leaves the stock out and the table has no traded value.
 
-A few closes also change between as traded and adjusted for a large later split on a day without any
+A few series also change between as traded and adjusted for a large later split on a day without any
 split, and change back a year or so later. `price_switches` finds those days for the stock table.
 
 Later days are read solely to repair EODHD's volume and price bookkeeping, never to judge the stock.
@@ -270,7 +270,7 @@ def adjust_volume(
 
 def _no_rush(volume: np.ndarray, bar: int, rise: bool, factor: float, undone: bool) -> bool:
     """Whether the volume of `bar` lacks the rush that comes with a real move by `factor`."""
-    before, after = volume[max(0, bar - WINDOW):bar], volume[bar + 1:bar + 1 + WINDOW]
+    before, after = volume[max(0, bar - WINDOW):bar], volume[bar + 1:bar + 1 + LONG_WINDOW]
     if len(before) < SHORT_WINDOW:
         return False
     usual = np.median(before)
@@ -318,7 +318,7 @@ def price_switches(
     shown = np.diff(log_c)
     move = shown + np.diff(shares)
     gap = move + (log_o - log_c)[1:]
-    # Bars without another large move nearby. Neither a split nor its absence on the listed day is one.
+    # Bars without another large move nearby. A listed split is none, whether the price shows it or not.
     jumps = np.r_[0, np.cumsum(np.minimum(np.abs(shown), np.abs(move)) > math.log(SWITCH_CALM))]
     bars = np.arange(len(move))
     alone = jumps[np.minimum(bars + WINDOW + 1, len(move))] - jumps[np.maximum(bars - WINDOW, 0)] <= 1
@@ -328,7 +328,7 @@ def price_switches(
     later = large_days.searchsorted(v_days, side="right")       # the first split after each bar
     near = math.log(SWITCH_NEAR)
     size = np.minimum(np.abs(move), np.abs(gap))
-    until: dict[int, np.datetime64] = {}        # for each split, the day from which prices are as traded for good
+    until: dict[int, np.datetime64] = {}        # for each split, the day from which prices and volume are sound
     last: set[tuple[int, int, bool]] = set()    # the splits that fitted the last change, and whether it was a rise
     for i in np.flatnonzero((size >= math.log(MIN_DECIDABLE_RATIO) - near) & (alone | (later[1:] > later[:-1]))):
         fits = []
@@ -343,9 +343,12 @@ def price_switches(
         if not fits:
             continue
         switched[at[i + 1]] = True
+        # Too few bars between the change and the next split would not tell the volume's basis there.
+        soon = large_days[later[i + 1]:][:1]
+        known = soon[0] if len(soon) and v_days.searchsorted(soon[0]) - (i + 1) < WINDOW else v_days[i + 1]
         last = {(a, b, bool(move[i] > 0)) for a, b, _ in fits}
         for split in {split for a, b, _ in fits for split in range(a, b)}:
-            until[split] = max(large_days[split] if into else v_days[i + 1] for a, b, into in fits if a <= split < b)
+            until[split] = max(large_days[split] if into else known for a, b, into in fits if a <= split < b)
     # The volume may change basis on the same days, so no traded value is known before the last change.
     return switched, d_arr < max(until.values()) if until else np.zeros(len(d_arr), dtype=bool)
 

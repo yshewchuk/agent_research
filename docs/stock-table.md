@@ -57,15 +57,17 @@ All three returns and `traded_value` are missing on these rows, including the re
 
 ### Changes of price basis
 
-A few series change between as traded and adjusted for a large later split on a day without any split, and often back a year or so later. With a later 1-for-15 split that day shows a false fall of 93% or a false fifteenfold rise. `price_switches` in `engine/ingest/eodhd_volume.py` finds these days, within one price file:
+A few series change between as traded and adjusted for a large later split on a day without any split, and often back a year or so later. With a later 1-for-15 split that day shows a false fall of 93% or a false fifteenfold rise. The adjusted close does not show it, because EODHD multiplies the close by the later splits either way, so both jump. `price_switches` in `engine/ingest/eodhd_volume.py` finds these days within one price file. All of this must hold:
 
-- Only splits still to come in that file's list count, each with factor at least `3`: one of them, or several in a row whose ratios multiply to at least about `3`.
-- Where the file has an adjusted close, it decides. The close must move against it by the splits' ratio within 10%, while the adjusted close itself moves by less than a factor of 2. Volume is not used, as it can be anything on a single day. In a real crash or jump the adjusted close moves too, so the return stays.
-- Without an adjusted close, the open and the close must both move by the ratio within a factor of 1.25. That day's reported volume must be within a factor of 3 of its median over up to 30 traded bars before (the square root of the ratio, if smaller). A real move of that size on ordinary volume would be lost.
+- **Size:** the open and the close both move from the previous traded close by the ratio of the stock's own later splits, within a factor of 1.25. Only splits in that file's list with a factor of at least `3` count: one of them, or several in a row.
+- **A calm stock:** no other day within 30 traded bars on either side moves by more than a factor of 1.7. A stock that jumps again and again keeps its returns.
+- **No rush of volume:** the day's reported volume is at most 3 times its median over the 30 traded bars before. The volume can change basis on the same day and grow by the split's factor too. A rise may therefore have a volume of up to 3 times that factor, if it takes back an earlier change for the same splits, or if volume then stays near the new level (median of 120 traded bars). A fall needs both, since a real crash comes with heavy volume.
 
-The row on which the basis changes gets `price_scale`, without returns or traded value. The label is shared on purpose: one of its own would tell a strategy that the stock splits later. The days between two changes are on one basis, so their returns stay. Where that is the adjusted basis, `traded_value` is missing, since the shares are as traded. If more than one later split fits, it is missing for each of them. The prices themselves are left as received.
+Prices that are still adjusted when the split comes change basis on that day: the listed split does not show in the price. There the size alone decides.
 
-A distribution of the split's size, which the adjusted close leaves out as well, looks the same and is lost. A change that also includes a later split under factor `3` does not fit the ratio and stays in.
+The row on which the basis changes gets `price_scale` and no returns. The label is shared on purpose: one of its own would tell a strategy that the stock splits later. The days between two changes are on one basis, so their returns stay. `traded_value` is missing on every row before the last change, since the volume can change basis on the same days, and up to the split itself if the prices are adjusted until then or the last change is less than 30 traded bars before it. The prices are left as received.
+
+A real move of a later split's size on ordinary volume, in an otherwise calm stock, looks the same and is lost. These changes stay in: a first fall on which the volume grows by the factor, a stretch shorter than 30 traded bars, a change in a stock that jumps a lot, one that also includes a later split under factor `3`, and one between two price files.
 
 ## Snapshots and rebuilds
 

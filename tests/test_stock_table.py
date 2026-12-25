@@ -592,7 +592,7 @@ def test_a_stock_that_jumps_again_and_again_keeps_its_returns(lake):
 
 
 def test_a_price_change_that_fits_only_a_small_or_past_split_is_not_a_change_of_basis():
-    days, volume = np.arange("2021-01-01", "2021-03-01", dtype="datetime64[D]"), np.full(59, 1e6)
+    days, volume = np.arange("2021-01-01", "2021-04-11", dtype="datetime64[D]"), np.full(100, 1e6)
 
     def found(split, ratio, late=False):
         close = np.where(days < days[30], 100.0, 10.0)
@@ -600,7 +600,8 @@ def test_a_price_change_that_fits_only_a_small_or_past_split_is_not_a_change_of_
         opening = np.where(days == days[30], traded * 9.5, traded) if late else traded
         return price_switches(days, opening, traded, volume, [(days[split], ratio)])
 
-    switched, unknown = found(40, .1)
+    switched, unknown = found(70, .1)
     assert np.flatnonzero(switched).tolist() == [30] and unknown.tolist() == (days < days[30]).tolist()
-    for other in (found(40, .5), found(10, .1), found(40, .05), found(40, 1 / 6), found(40, .1, late=True)):
+    assert found(40, .1)[1].tolist() == (days < days[40]).tolist()      # too near the split to know the volume
+    for other in (found(70, .5), found(10, .1), found(70, .05), found(70, 1 / 6), found(70, .1, late=True)):
         assert not np.any(other)
