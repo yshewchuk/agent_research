@@ -11,6 +11,7 @@ import pytest
 
 from engine.agents import bench
 from engine.agents.bench_market import HELD_BACK
+from engine.agents.graded_market import graded_market
 from engine.agents.graded_scorecard import compare_scorecards, format_comparison
 from engine.agents.graded_scoring import FULL, ideal_order
 from engine.agents.marketwide_market import (EVENT_KINDS, EVENTS, EXPECTED, INDEX_KINDS, KINDS, PARTS, _schedule,
@@ -250,6 +251,10 @@ def test_sessions_with_one_kind_each_from_the_tools_to_the_scorecard_and_the_rev
             assert not f.is_file() or not any(word in f.read_bytes() for word in secrets)
 
 
-def test_the_markets_of_the_sources_suite_do_not_know_the_new_series():
-    m = sources_market(0)
-    assert len(m.catalogue) == 68 and len(m.effects) == 10 and not set(m.catalogue) & set(marketwide_market(0).catalogue)
+def test_the_other_suites_are_as_they_were(market):
+    """No series of theirs is new, and none of the effects measured beyond a yardstick has an order of its own."""
+    m, graded = sources_market(0), graded_market(0)
+    assert len(m.catalogue) == 68 and len(m.effects) == 10 and not set(m.catalogue) & set(market.catalogue)
+    beyond = [m.hidden[e.id] for e in series_effects(m)]
+    beyond += [graded.hidden[e.id] for e in graded.effects if e.kind in ("volatility", "volume")]
+    assert len(beyond) > 5 and all(ideal_order(shift) is None for shift in beyond)
