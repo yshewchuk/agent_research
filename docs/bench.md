@@ -7,14 +7,15 @@ registered and writes one scorecard. Use **`--suite basic`** (the default) for a
 **[`--suite graded`](#the-graded-suite)** for a graded multi-effect suite with built-in
 cross-scorecard comparison, **[`--suite sources`](#the-sources-suite)** to test finders with
 and without made-up series (rates and per-fund implied volatility) beside price effects,
+**[`--suite stocks`](#the-stocks-suite)** to test them with and without the `stock_group` tool,
 **[`--suite hard`](#the-hard-suite)** to measure conditional and
 trap-resisting discovery across markets, **[`--suite questions`](#the-questions-suite)**
 to test filters, event paths, exit conditions, skewed payoffs and group rankings, or
 **[`--suite developer`](#the-developer-suite)** to benchmark strategy developers on made-up
 markets with registered signals.
-`engine/agents/bench.py` runs all six suites. The generators are `bench_market.py`,
-`graded_market.py`, `sources_market.py`, `hard_market.py`, `question_market.py` and `developer_market.py`, and
-`scoring.py` (with `graded_scoring.py`, `sources_scoring.py`, `question_scoring.py` and `developer_scoring.py`) scores
+`engine/agents/bench.py` runs all seven suites. The generators are `bench_market.py`,
+`graded_market.py`, `sources_market.py`, `stocks_market.py`, `hard_market.py`, `question_market.py` and `developer_market.py`, and
+`scoring.py` (with `graded_scoring.py`, `sources_scoring.py` for sources and stocks, `question_scoring.py` and `developer_scoring.py`) scores
 the runs.
 
 ## Running it
@@ -51,7 +52,7 @@ repository's templates:
 - With no `--setup` the bench runs the templates alone.
 
 `--seed` chooses the starting market (default 0), `--runs` the sessions per set-up and market (default 1
-for `developer`, 2 for `graded`, 4 for `sources`, 3 otherwise), `--parallel` how many work at once. `--no-keep` deletes each run's
+for `developer`, 2 for `graded`, 4 for `sources` and `stocks`, 3 otherwise), `--parallel` how many work at once. `--no-keep` deletes each run's
 throwaway instance and keeps its records. The output folder must be new or empty and outside the
 repository. The exit status is 0 when every agent finished, 1 when one did not, 2 when the command
 was refused.
@@ -720,9 +721,7 @@ The scorecard reports: (1) planted series effects found, captured and confirmed 
 and kind; (2) price effects found, captured and confirmed with and without series; (3) false
 (`absent`) registrations and confirmations on planted and empty markets; and (4) `tests`
 (`test_signal` calls), `minutes` and `cost_usd` per session, all compared by within-market
-dealing at the two-sided 10% level. The store writer (`extra_datasets`) and source-family
-scorecard split (`effect_source`) leave room for a later stock-table suite (`docs/stock-table.md`)
-without building it.
+dealing at the two-sided 10% level.
 
 ### Offline verification and detection power
 
@@ -761,6 +760,117 @@ uv run python -m tests.study_sources_bench --part power
   the time. Reaching **80% power to detect a −25% loss** takes roughly **100 planted sessions per
   side** (~208–240 total sessions including the empty market; `--markets 25 --runs 4`), scaling
   with $\text{CV}^2$ (roughly **40–60 planted sessions per side** if a stronger finder has `CV ≈ 0.5`).
+
+## The stocks suite
+
+```sh
+uv run research agent bench --suite stocks --out ~/bench/stocks-check \
+    --setup current=~/research-instance
+```
+
+This suite asks what the `stock_group` tool ([series.md](series.md#stock-groups)) adds, and what it
+costs: whether finders with it find effects that only a table of stocks can show, whether they then
+miss more of the effects in fund prices, and whether they register more signals that are not there.
+It is built like the [sources suite](#the-sources-suite) and shares its scoring and scorecard.
+
+One set-up that does not say whether finders have the tool becomes two, without it and with it, on
+the same markets: five planted markets and one empty one, four runs each, **48 sessions, 24 a side**.
+A set-up can say so itself in `bench.yaml`, which is how two versions that both have the tool are
+compared (`research: {stock_groups: true}`, also what two set-ups get that say nothing). `--reserved`
+and `research agent compare` work as in the other suites.
+
+### The markets
+
+- **Funds:** 20 tradeable funds and 2 references over 2,750 bars, the last 750 held back, with the
+  background of the sources suite.
+- **Stocks:** a made-up `stocks_daily` table, built by the engine's own builder
+  ([stock-table.md](stock-table.md)) from about 900 histories. Each year has 500 members, half
+  `most_traded` and half `smaller`; about 485 have a bar on a given day. Stocks are listed, fail, are
+  taken over, split, halt and miss days, and a few rows carry each flag. Every stock follows the
+  funds' common move and one fund's own move on the same day, plus a larger move of its own.
+- **Three effects in numbers over stocks** (`strong`, `clear` and `moderate`: rank correlations of
+  0.15, 0.11 and 0.075). One number, worked out over the stocks each day and held against its own last
+  60 days, says something about a fund's next return, its return against another fund's, or its
+  volatility or volume over five days.
+- **Five effects in fund prices**, those of the sources suite at the same five strengths, on other funds.
+- **What looks tempting and means nothing:** twelve more numbers that drift in the same way and lead
+  nothing, the average stock, which follows the funds closely the same day, and at least five funds
+  without an effect. The empty market has the same table, names and days, and no effect.
+
+The numbers differ in what they are, not only in their settings. Five markets in a row use each once:
+
+| kind | three numbers |
+|---|---|
+| `spread` | spread of the day's moves; spread of the overnight moves; share of stocks that hardly move |
+| `activity` | share of busy stocks; how much busier the smaller ones are than the most traded; the falling ones than the rising |
+| `tilt` | return of smaller against most traded; of restless against calm; of yesterday's busy ones against the quiet |
+| `shape` | share whose session undid the gap; tails below against tails above; share of the range kept |
+| `follow` | share that turned after a large move; last week's losers against its winners; beaten-down ones against the rest |
+
+`NUMBERS` in `engine/agents/stocks_market.py` holds each as the tool takes it. A test runs all fifteen
+through the tool, sandbox included, and gets the generator's own values.
+
+**The days are dates.** The tool works in the real store alone, so these markets are written as one
+(`curated`), unlike those of the other suites. A finder is told, as in any real run, that symbols are
+tickers and days are calendar dates. The days are the exchange's sessions from March 2009 to January
+2020, and the names are five letters unlikely to be tickers. Nothing says the market is made up, but a
+finder that looks for real events on those dates will not find them. This is the same on both sides.
+
+### Scoring
+
+A signal counts for a stock effect only if it read a number the run made with `stock_group`, changes
+when that number is held constant, predicts the outcome beyond the price and volume of the funds in it,
+and catches at least a tenth of the effect. For volatility and volume it must do so beyond the trailing
+yardstick. The scorecard has **stock group capture**, found and confirmed, by strength and kind, beside
+price capture and the false signals registered and confirmed. `research agent review-sessions` reads
+the suite.
+
+### What it can show
+
+Measured on made-up markets with `uv run python -m tests.study_stocks_bench --part PART`; no agent has run yet.
+
+- **Strength** (60 markets, 180 effects): the right numbers reach a rank correlation of 0.15, 0.11 and
+  0.08, whatever the outcome or the kind, for volatility and volume beyond the yardstick. The engine's
+  own rule confirms 92% of the strong, 80% of the clear and 60% of the moderate effects, and 4.4% of
+  the same signals on the empty markets.
+- **Fund prices do not tell.** A regression on 39 price and volume features of the fund and of all
+  funds together catches **0.2%** of a stock effect on the held-back bars when it is fitted to the
+  outcome, as a finder could, and **2.3%** when it is fitted to the hidden effect itself. The worst number
+  is 8% (`follow`, turning after a large move). The first is confirmed at the chance rate, 5.6%.
+- **No formula for all.** The best single number, the average size of a stock's move, catches 16% of an
+  effect on average, and a tenth or more of one effect in three. The average return and the share of
+  stocks that rose catch under 1%.
+- **The exact form is not needed.** The right number as it stands catches 92% of the effect, against its
+  last 20 or 120 days 85%, averaged over three days 47%.
+- **Numbers that mean nothing** (twenty numbers on 60 empty markets, four outcomes) are confirmed 4.2%
+  of the time.
+- **Scripted finders** (40 markets): one that knows the answers has a stock group capture of 0.98 with
+  the tool and 0 without it, and a price capture of 0.98 either way. One that tries five common ideas
+  has 0.06 with the tool.
+- **Speed.** A market takes 4 seconds to build. A `stock_group` call takes 1 to 2 seconds, up to 2.2 with
+  three sessions side by side. A `test_signal` call on such a number takes 4 seconds, against 2.6 on prices
+  alone, because the engine works the number out again. That is why the table has 500 members a year and
+  not the 1,500 or so of a real one.
+
+**Detection power** (simulated finders, 400 benchmarks a line, two-sided 10% level; the first column is the
+default of 24 sessions a side, 20 of them on planted markets, the others 44, 64 and 104 a side):
+
+| What changes, from the first set-up to the second | 24 a side | 44 | 64 | 104 |
+|---|---:|---:|---:|---:|
+| Stock group capture from 0 to 0.03 (each effect found in 5% of sessions) | 19% | 74% | 94% | 100% |
+| from 0 to 0.06 (found in 10%) | 72% | 100% | 100% | 100% |
+| from 0 to 0.09 (found in 15%) | 96% | 100% | 100% | 100% |
+| Both have the tool: capture from 0.12 to 0.18 | 29% | 52% | 68% | 88% |
+| Both have the tool: capture from 0.12 to 0.24 | 70% | 95% | 99% | 100% |
+| Price capture loses a quarter, moderate / stronger finder | 25% / 55% | 47% / 78% | 60% / 93% | 80% / 100% |
+| Price capture loses half, moderate / stronger finder | 75% / 97% | 94% / 100% | 99% / 100% | 100% / 100% |
+| False signals confirmed, from 0.10 to 0.30 a session | 24% | 53% | 72% | 93% |
+| from 0.25 to 0.50 a session | 23% | 47% | 67% | 90% |
+| from 0.25 to 0.75 a session | 66% | 94% | 98% | 100% |
+| No change, any of these measures | 2 to 11% | 4 to 12% | 6 to 10% | 5 to 12% |
+
+So the default shows whether finders can use the tool at all, and a loss of half of the price capture. It
+does not reliably show a loss of a quarter, or a few more false signals. With `--markets 25` it does.
 
 ## The developer suite
 
@@ -881,7 +991,7 @@ proposes one change for you to consider:
 uv run research agent review-sessions ~/bench/graded-check --setup templates --model MODEL
 ```
 
-It takes a finished `graded`, `sources` or `developer` benchmark, kept or `--no-keep`, and refuses
+It takes a finished `graded`, `sources`, `stocks` or `developer` benchmark, kept or `--no-keep`, and refuses
 unfinished ones, other suites and `--reserved` ones, whose markets nothing may be learned from. It
 changes no text and no setting and starts no benchmark.
 
@@ -891,7 +1001,7 @@ planted effect reached in a session, and its kind; formulas an agent tested are 
 the sandbox and judged by the scorer, about a second each. The stages are: never looked at; looked
 at in `explore` or `chart`, never tested; tested, no tested formula caught it; caught, not
 registered; registered, not confirmed; registered and confirmed; and, set apart, effects that need
-series the session was not offered. Each false signal is listed with what the agent had seen before
+series or a tool the session was not offered. Each false signal is listed with what the agent had seen before
 it registered it and how it did on the held-back bars. For developers the cell is the market's
 situation and how the session ended, with every form tried and what the outlook said of it. If the
 scorecard holds a score after the gates' checks, that is the one used. For both: use of the budget,
@@ -922,7 +1032,7 @@ any of it to a research agent.**
   and 20 with five. Graded takes 24 by default with two set-ups (five planted markets plus one
   empty market, times two runs and two set-ups; 12 for one set-up). Sources takes 48 by default
   (five planted markets plus one empty market, times four runs and two set-ups, without vs with
-  series). Hard takes 24 by default
+  series), and stocks takes 48 in the same way, without vs with `stock_group`. Hard takes 24 by default
   with two set-ups, questions takes 30 (three core planted markets, one group market and one
   control, times three runs and two set-ups), and developer takes 30 (three markets per
   situation across five situations, times one run and two set-ups; 15 for one set-up). The evaluator adds one
@@ -931,7 +1041,7 @@ any of it to a research agent.**
   `--runs 1` shows what a session costs you.
 - **Time.** Building the markets takes seconds. The control set takes several minutes. The rest is
   the sessions, `--parallel` at a time, one trial after another; one may take up to `max_minutes`.
-- **Disk.** The throwaway instances stay unless you say `--no-keep`. Delete the output folder when
+- **Disk.** Stocks writes about 70 MB for each market. The throwaway instances stay unless you say `--no-keep`. Delete the output folder when
   you are done.
 
 ## What the basic suite cannot show

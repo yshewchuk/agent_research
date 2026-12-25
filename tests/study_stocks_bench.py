@@ -66,17 +66,19 @@ def _groups(m) -> list:
     return [e for e in m.effects if e.effect_source == "stocks"]
 
 
-def _measure(x: np.ndarray, full, finder, spec: OutcomeSpec) -> dict:
-    """The rank correlation on all bars, beyond the engine's yardstick for volatility and volume, and
-    whether the engine would confirm the signal."""
-    y, base, at = outcome_values(full, spec), None, np.arange(BARS)
-    ok = np.isfinite(x) & np.isfinite(y)
-    early, late = (spearman(x[ok & part], y[ok & part]) for part in (at < CAP - spec.horizon - 1, at >= CAP))
-    if spec.kind in ("forward_volatility", "forward_volume"):
-        base = baseline_values(full, spec)
-        ok &= np.isfinite(base)
-    rho = spearman(x[ok], y[ok]) if base is None else partial_spearman(x[ok], y[ok], [base[ok]])
-    return {"rho": rho, "confirmed": _confirm_single(x, finder, full, spec, early, late)}
+def _measure(x: np.ndarray, full, finder, spec: OutcomeSpec, *, beyond: bool = False) -> dict:
+    """The rank correlation on all bars and on the held-back ones, for volatility and volume beyond the
+    engine's yardstick, and whether the engine would confirm the signal. With `beyond` it is asked to
+    confirm only what the signal says beyond that yardstick."""
+    y, at, own = outcome_values(full, spec), np.arange(BARS), spec.kind in ("forward_volatility", "forward_volume")
+    base = baseline_values(full, spec) if own else np.zeros(BARS)
+    ok = np.isfinite(x) & np.isfinite(y) & np.isfinite(base)
+    seen, held = ok & (at < CAP - spec.horizon - 1), ok & (at >= CAP)
+    plain = lambda part: spearman(x[part], y[part])
+    rho = (lambda part: partial_spearman(x[part], y[part], [base[part]])) if own else plain
+    asked = rho if beyond else plain
+    return {"rho": rho(ok), "held_back": rho(held),
+            "confirmed": _confirm_single(x, finder, full, spec, asked(seen), asked(held), excess=beyond and own)}
 
 
 def _each(fn, seeds: int, workers: int) -> pd.DataFrame:
@@ -132,7 +134,7 @@ def _prices_seed(seed: int) -> list[dict]:
         for model, aim in (("fitted to the outcome", outcome_values(full, spec)), ("fitted to the effect itself", shift)):
             guess = fit_price_only_ridge(x, aim, end)
             rows.append(dict(model=model, kind=e.kind, version=e.version, tier=e.tier,
-                             share=capture(guess[CAP:], shift[CAP:], 1.0), **_measure(guess, full, finder, spec)))
+                             share=capture(guess[CAP:], shift[CAP:], 1.0), **_measure(guess, full, finder, spec, beyond=True)))
     return rows
 
 
@@ -140,7 +142,7 @@ def run_prices(seeds: int, workers: int) -> None:
     d = _each(_prices_seed, seeds, workers)
     print(f"=== {seeds} markets: a regression on 39 price and volume features, fitted on the visible bars. `share` is the share "
           "of the effect it catches on the held-back bars ===")
-    print(d.groupby("model")[["share", "rho", "confirmed"]].mean().round(4).to_string())
+    print(d.groupby("model")[["share", "held_back", "confirmed"]].mean().round(4).to_string())
     print(d.pivot_table(index=["kind", "version"], columns="model", values="share").round(3).to_string())
 
 

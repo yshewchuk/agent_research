@@ -21,7 +21,7 @@ The last stage of a planted effect, looked up from the end:
     looked_not_tested       an explore or chart call showed later values of the effect's family
                             (returns, volatility or volume) for one of its funds
     never_looked            nothing of that
-    not_offered             before all these: it needs series this session was not offered
+    not_offered             before all these: it needs series, or the tool, this session was not offered
 
 `looked_at` reads the calls' own words, so that one stage is a rule of thumb, and the digest says so.
 
@@ -56,7 +56,7 @@ from .trial import make_trial_instance
 
 ROLE_OF = {"graded": "finder", "sources": "finder", "stocks": "finder", "developer": "developer"}
 STAGES = {
-    "not_offered": "needs series the session was not offered",
+    "not_offered": "needs series or a tool the session was not offered",
     "never_looked": "never looked at",
     "looked_not_tested": "looked at in explore or chart, never tested",
     "tested_not_caught": "tested, no tested formula caught it",
@@ -328,7 +328,7 @@ def follow_effects(done: Finished, session: Session, matches: dict) -> None:
         needs = set(rel.meta.get("series_used") or ())
         if row["found"].get(rel.id):
             stage = "registered_confirmed" if row["confirmed"].get(rel.id) else "registered_unconfirmed"
-        elif needs and not needs <= offered or rel.meta.get("effect_source") == "stocks" and not session.record.get("stock_groups"):
+        elif not needs <= offered or (rel.meta.get("effect_source") == "stocks" and not session.record.get("stock_groups")):
             stage = "not_offered"
         elif caught:
             stage = "caught_not_registered"

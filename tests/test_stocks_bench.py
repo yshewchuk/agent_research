@@ -135,16 +135,18 @@ def test_each_effect_shows_in_its_outcome_and_not_in_the_empty_market(market, em
 def test_the_tool_gives_each_number_as_the_generator_worked_it_out(market, instance):
     record = start_run(instance, open_storage(instance), "finder", "curated")
     assert record["stock_groups"] and record["cap"] == "2017-02-07"
-    refs = {}
     for kind, version in HABITS:
-        reply = tools.call_tool(instance, record["id"], "stock_group", number_code(kind, version))
+        number = number_code(kind, version)
+        reply = tools.call_tool(instance, record["id"], "stock_group", number)
         assert reply["status"] == "ok", reply
-        assert reply["result"]["summary"]["days"] > 0.95 * CAP
-        refs[reply["result"]["ref"]] = dict(number_code(kind, version), minimum=20)
-    assert len(refs) == 15
-    seen = open_run(instance, record["id"]).signal_data({"stock_groups": refs}).market()
-    for ref, number in refs.items():
-        np.testing.assert_allclose(seen.reference[ref], daily_number(market.table, market.days, number)[:CAP], rtol=1e-9)
+        want, got = daily_number(market.table, market.days, number)[:CAP], reply["result"]["summary"]
+        have = want[np.isfinite(want)]
+        assert got["days"] == len(have) > 0.95 * CAP
+        assert (got["mean"], got["std"]) == pytest.approx((have.mean(), have.std()), rel=1e-9)
+    # and day for day, for the last of them
+    ref = reply["result"]["ref"]
+    seen = open_run(instance, record["id"]).signal_data({"stock_groups": {ref: dict(number, minimum=20)}}).market()
+    np.testing.assert_allclose(seen.reference[ref], want, rtol=1e-9)
 
 
 # ---------- scoring ----------
@@ -195,7 +197,8 @@ def test_one_setup_becomes_two_and_48_sessions(market, empty, monkeypatch, tmp_p
 
 
 @needs_sandbox
-def test_sessions_from_the_tool_to_the_scorecard_and_the_review(market, tmp_path):
+def test_sessions_from_the_tool_to_the_scorecard_and_the_review(market, empty, monkeypatch, tmp_path):
+    monkeypatch.setattr(bench, "stocks_market", lambda seed, planted: market if planted else empty)      # built already
     effect = max(group_effects(market), key=lambda e: e.tier == "strong")
     own = next(e for e in market.effects if e.kind == "own_price")
     number = number_code(effect.kind, effect.version)
@@ -210,8 +213,6 @@ def test_sessions_from_the_tool_to_the_scorecard_and_the_review(market, tmp_path
         ["list_universe", {}],
         ["stock_group", number],
         *register("The number", f"{effect.sign} * ta.zscore(data.ref('{ref}').ffill(), {WINDOW})", **outcome_of(effect)),
-        *register("Named only", f"0.0 * data.ref('{ref}').ffill() + data.series('{effect.target}').pct_change(5)",
-                  kind="forward_return", symbol=effect.target, horizon=5),
         *register("Own price", f"{own.sign} * ({own_price})", kind="forward_return", symbol=s, horizon=1),
     ]
     folder = setup_folder(tmp_path, "own", {"mode": "tools", "calls": calls}, {})

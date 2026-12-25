@@ -19,7 +19,7 @@ kinds of three:
     activity   trading against each stock's own habit: the share of busy stocks, how much busier
                the smaller ones are than the most traded, and the falling ones than the rising
     tilt       one sort of stock against another: smaller against most traded, restless against
-               calm, cheap against dear
+               calm, yesterday's busy ones against the quiet
     shape      what the day looked like inside: gaps undone by the close, tails below against tails
                above, how much of the range was kept
     follow     what stocks do after their own past: turning after a large move, last week's losers
@@ -91,7 +91,8 @@ NUMBERS: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("finite(s.close_return)", "where(s.sample_part == 'smaller', s.close_return, -s.close_return)", "mean"),
         ("finite(lag(std(s.close_return, 40), 1))",
          "where(lag(std(s.close_return, 40), 1) > 0.021, s.close_return, -s.close_return)", "mean"),
-        ("lag(s.close, 1) > 0", "where(lag(s.close, 1) < 30, s.close_return, -s.close_return)", "mean"),
+        ("finite(s.close_return)",
+         "where(lag(s.volume, 1) > 0.95 * lag(mean(s.volume, 20), 2), s.close_return, -s.close_return)", "mean"),
     ),
     "shape": (
         ("abs(s.overnight_return) > 0.01", "-s.overnight_return * s.intraday_return", "share_positive"),
@@ -253,7 +254,7 @@ def _day_loop(rng: np.random.Generator, days: np.ndarray, habit: dict[tuple[str,
     price = np.exp(rng.normal(np.log(32.0), 0.7, count))        # as traded
     usual = np.exp(16.5 + 1.1 * size) / price                   # shares on a usual day
     log_busy = np.zeros(count)
-    closes, week = np.full((60, count), np.nan), np.zeros((5, count))
+    closes, volumes, week = np.full((60, count), np.nan), np.full((21, count), np.nan), np.zeros((5, count))
     before, traded = np.zeros(count), usual * price
     drift = 0.0002 + 0.5 * restless ** 2
     tape = _Tape(*(np.full((length, count), np.nan) for _ in range(5)), [], {})
@@ -271,9 +272,10 @@ def _day_loop(rng: np.random.Generator, days: np.ndarray, habit: dict[tuple[str,
         # habits of the crowd that turn on the kind of stock or on its own past
         with np.errstate(invalid="ignore"):
             beaten = price < 0.9 * np.fmax.reduce(closes, axis=0)
+            was_busy = volumes[-1] > 0.95 * volumes[:-1].mean(axis=0)
         turned = -np.sign(before) * restless
         lean = (z["tilt", 0] * np.where(smaller, 1.0, -1.0) + z["tilt", 1] * np.where(restless > 0.0175, 1.0, -1.0)
-                + z["tilt", 2] * np.where(price < 30.0, 1.0, -1.0) + z["follow", 2] * np.where(beaten, 1.0, -1.0)
+                + z["tilt", 2] * np.where(was_busy, 1.0, -1.0) + z["follow", 2] * np.where(beaten, 1.0, -1.0)
                 + z["follow", 0] * turned * (np.abs(before) > 0.02) - z["follow", 1] * np.sign(week.sum(axis=0)))
         night_own = scale * np.exp(z["spread", 1]) * np.sqrt(0.28) * shocks[0]
         night = beta * common[0, t] + 0.4 * own[0, sector, t] + night_own
@@ -309,6 +311,7 @@ def _day_loop(rng: np.random.Generator, days: np.ndarray, habit: dict[tuple[str,
         price, before = closed, move
         closes[t % 60] = closed
         week[t % 5] = move
+        volumes[:-1], volumes[-1] = volumes[1:], volume
     return tape
 
 
@@ -422,8 +425,7 @@ def stocks_market(seed: int = 0, *, planted: bool = True) -> StocksMarket:
 
     # the funds' background, as in `sources_market`
     beta = np.array([0.45] * FUNDS + [0.85] * REFERENCES)
-    pair, group = ([names.index(s) for s in e.funds] for e in sorted(
-        (e for e in specs if e.kind in ("pair", "group")), key=lambda e: e.kind == "group"))
+    pair, group = ([names.index(s) for e in specs if e.kind == kind for s in e.funds] for kind in ("pair", "group"))
     beta[[*pair, *group]] = 0.50
     body, overnight, sigma = _har_garch_returns(rng, beta, pair, group)
     log_vol, activity = _har_mem_volume(rng, size)
