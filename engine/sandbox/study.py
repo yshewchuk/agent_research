@@ -19,6 +19,12 @@ number of consecutive stretches of the history to show it for. An outcome is the
 `test_signal` takes (later.py), in which `symbol`, `horizon`, `kind` and `window` may be lists, or a
 Series, a DataFrame or a dict of Series of the caller's own.
 
+On daily bars `screen`, `levels` and `states` also look at several funds together, given values with a
+column per fund. With the outcome forward_group_return the funds are ranked against each other within
+each day, and a day is one observation. With pool=True one formula is measured in each fund, and the
+figures of the funds are averaged. These tables say how much evidence there is (`independent`): the
+outcome windows that do not overlap, less in a pool the more its funds move together.
+
 Luck
 ----
 Every table with comparisons in it says how many there were (`tried`) and what the strongest of
@@ -44,6 +50,12 @@ about 95 of 100 histories. It is worked out from the data at hand:
    any finite history, with nothing there: the best known case is a price level against later
    returns. The pull is estimated from the slides that set the values against earlier outcomes and
    added to the level.
+
+A pool is slid as one: all of its funds in step, so that what they share is in the size by luck. Funds
+that move together leave the pool nearly the size of one of them, and that ratio is what `independent`
+counts them by. A figure of a group is an average over days and is not slid, since a ranking that
+seldom changes would stay what it is at every slide. Its size by luck is that of the range test_signal
+gives, from the sums of blocks of days, and it takes its place among the others in step 2.
 
 tests/test_study.py and docs/measurements.md give how often made-up markets with nothing in them pass
 the level. Where a value turns so seldom that the history holds only a few of its swings, no such
@@ -290,7 +302,7 @@ def _groups(bars: _Bars, given) -> list[_Funds] | None:
     if any(k != [_later.GROUP_KIND] for k in kinds):
         raise ValueError(f"ask for {_later.GROUP_KIND} on its own, not in a list with other outcomes")
     wanted = list(dict.fromkeys(_later.parse_group({**d, "horizon": h}, bars.symbols, bars.intraday)
-                                for d in asked for h in _later._listed(d.get("horizon"))))
+                                for d in asked for h in _later._listed(d.get("horizon")) or [None]))
     groups, horizons = list(dict.fromkeys(f for f, _h in wanted)), {h for _f, h in wanted}
     _check_work(sum(len(funds) for funds, _h in wanted))
     return [_Funds(" ".join(["group"] + ([str(groups.index(funds) + 1)] if len(groups) > 1 else [])

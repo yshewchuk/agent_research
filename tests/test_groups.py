@@ -293,7 +293,7 @@ def test_a_scripted_finder_lists_tests_and_registers_and_never_sees_the_held_bac
 
 
 @needs_sandbox
-def test_a_group_signal_works_with_ta_and_its_values_can_be_studied_fund_by_fund(inst, finder):
+def test_a_group_signal_works_with_ta_and_its_values_can_be_studied_whole_and_fund_by_fund(inst, finder):
     frame = f'data.frame("volume", symbols=[{names(STORE[:6])}])'
     by_hand = (f"def signal(data):\n    v = {frame}\n    v = v / v.shift(1).rolling(5).mean()\n"
                "    return (v.rank(axis=1) - 1).div(v.notna().sum(axis=1) - 1, axis=0)\n")
@@ -309,11 +309,13 @@ def test_a_group_signal_works_with_ta_and_its_values_can_be_studied_fund_by_fund
                                                "outcome": GROUP})
     assert refused["status"] == "rejected" and refused["trials"] == 0 and "'study' works in explore" in json.dumps(refused)
 
-    # in explore the group outcome is explained, and what it says to give instead works
+    # in explore the whole group gives the figure of the test, and so may each fund apart
     code = f"def explore(data):\n    return study.screen(data, ta.vs_usual({frame}, 5), %s, same_fund=True)\n"
     whole = tools.explore(inst, finder, {"code": code % GROUP})
-    assert whole["status"] == "error" and "study does not compute forward_group_return" in whole["error"]["message"]
-    assert "give forward_return and a list of funds as symbol" in whole["error"]["message"]
+    assert whole["status"] == "ok", whole
+    row = dict(zip(whole["result"]["table"]["columns"], whole["result"]["table"]["rows"][0]))
+    assert row["days"] == measured[1]["usable_bars"]
+    assert row["rank_correlation"] == pytest.approx(measured[1]["rank_correlation"], abs=1e-12)    # ranked across before the test
     each = tools.explore(inst, finder, {"code": code % {"kind": "forward_return", "symbol": STORE[:6], "horizon": 1}})
     assert each["status"] == "ok" and sorted(each["result"]["table"]["index"]) == STORE[:6], each
 

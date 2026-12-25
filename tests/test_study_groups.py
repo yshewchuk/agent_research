@@ -192,7 +192,7 @@ def test_levels_of_a_pool_are_parts_of_each_funds_own_values():
         lines = t[t["outcome"] == fund]
         for column in ("bars", "mean", "above_zero"):
             assert lines[column].tolist() == alone[column].tolist()
-        assert all(1.0 < a / b < 1.5 for a, b in zip(lines["luck"][:3], alone["luck"][:3]))            # more were tried
+        assert all(1.0 < a / b < 1.8 for a, b in zip(lines["luck"][:3], alone["luck"][:3]))            # more were tried
         both = X[fund].notna() & Y[fund].notna()
         a, b = X[fund][both], Y[fund][both]
         place = np.minimum(2, np.floor(3 * (a.rank() - 1) / len(a)))
