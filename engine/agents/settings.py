@@ -13,7 +13,8 @@ from ..instance import REPO_ROOT, TEMPLATES
 from . import AgentError
 
 PLACEHOLDER = "REPLACE_WITH"
-MODEL_KEYS = {"finder": "signal_finder", "developer": "strategy_developer", "evaluator": "strategy_evaluator"}
+MODEL_KEYS = {"finder": "signal_finder", "developer": "strategy_developer", "evaluator": "strategy_evaluator",
+              "session_reviewer": "session_reviewer"}
 AUTH_MODES = ("login", "api_key")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")     # what `claude --effort` takes
 DEFAULT_EFFORT = "medium"

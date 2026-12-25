@@ -126,6 +126,18 @@ def add_parsers(sub, add_instance) -> None:
     cmp_p.add_argument("--json", action="store_true", dest="as_json", help="print the comparison as JSON")
     cmp_p.set_defaults(func=cmd_agent_compare)
 
+    v = asub.add_parser("review-sessions", help="say where a finished bench's sessions lost points, and propose one change",
+                        description="Follows every session of a finished graded, sources or developer bench and writes where "
+                                    "points were lost, then has one model session without tools name the causes and propose "
+                                    "one change. It changes nothing. Written to OUT/private/review-<set-up>/.")
+    v.add_argument("out", metavar="OUT", help="the finished bench's output directory")
+    v.add_argument("--setup", metavar="NAME", help="the set-up to review (needed if the bench holds two)")
+    v.add_argument("--requests", metavar="INSTANCE", help="also show the reviewer the tool requests in this instance's ledger, masked")
+    v.add_argument("--model", metavar="M", help="model of the reviewer (default: models.session_reviewer in the set-up's budgets.yaml)")
+    v.add_argument("--effort", choices=EFFORTS, help="effort level (default: efforts.session_reviewer there, else medium)")
+    v.add_argument("--digest-only", action="store_true", help="stop after the digest: no model is asked")
+    v.set_defaults(func=cmd_agent_review_sessions)
+
 
 def cmd_tool_server(args) -> int:
     from .toolserver import run_server
@@ -282,6 +294,23 @@ def cmd_agent_compare(args) -> int:
     else:
         print(format_comparison(result), end="")
     return 0
+
+
+def cmd_agent_review_sessions(args) -> int:
+    from .launcher import terminate_as_interrupt
+    from .session_review import review_sessions
+
+    try:
+        with terminate_as_interrupt():
+            folder, text, kept_the_rules = review_sessions(
+                args.out, args.setup, requests=args.requests, model=args.model, effort=args.effort,
+                digest_only=args.digest_only, say=lambda line: print(line, file=sys.stderr, flush=True))
+    except KeyboardInterrupt:
+        print("interrupted: the reviewer, if it had started, was stopped", file=sys.stderr)
+        return 130
+    print(text, end="")
+    print(f"\nWritten to {folder}")
+    return 0 if kept_the_rules else 1
 
 
 __all__ = ["add_parsers", "AgentError"]

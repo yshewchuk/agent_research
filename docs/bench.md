@@ -872,6 +872,50 @@ each set-up. `--evaluator-control DIR` uses one already built. The scorecard set
 scorecards side by side and lists the submissions judged differently. With one review of each there
 is no spread to compare with, so no verdict is given.
 
+## Reviewing the sessions of a finished benchmark
+
+A scorecard says how well the agents did, and not where they lost points. This says where, and
+proposes one change for you to consider:
+
+```sh
+uv run research agent review-sessions ~/bench/graded-check --setup templates --model MODEL
+```
+
+It takes a finished `graded`, `sources` or `developer` benchmark, kept or `--no-keep`, and refuses
+unfinished ones, other suites and `--reserved` ones, whose markets nothing may be learned from. It
+changes no text and no setting and starts no benchmark.
+
+**The digest** is worked out by code, without a model (`--digest-only` stops there). Every point
+lost goes to one cell, so the shares add up to the whole. For finders the cell is the last stage a
+planted effect reached in a session, and its kind; formulas an agent tested are computed again in
+the sandbox and judged by the scorer, about a second each. The stages are: never looked at; looked
+at in `explore` or `chart`, never tested; tested, no tested formula caught it; caught, not
+registered; registered, not confirmed; registered and confirmed; and, set apart, effects that need
+series the session was not offered. Each false signal is listed with what the agent had seen before
+it registered it and how it did on the held-back bars. For developers the cell is the market's
+situation and how the session ended, with every form tried and what the outlook said of it. If the
+scorecard holds a score after the gates' checks, that is the one used. For both: use of the budget,
+calls refused or failed by reason, replies cut off, and wishes from the final reports, word for word.
+
+**The review** is one session of Claude Code with no tools, no tool server and no settings of yours,
+under the same launcher as every agent. Set its model in `models.session_reviewer` of the set-up's
+`config/budgets.yaml`, or pass `--model`. It is given the digest, excerpts of up to six sessions
+(the rule stands above them), today's role text and tool descriptions of the agent under review and
+the detection power section of its suite on this page. With `--requests INSTANCE` it also gets the
+tool requests that agents of the same role made there: role, date and text only, with identifiers
+masked and sentences that hold a figure or a word for a result left out. A fund's name, or that
+something was tried, can remain.
+
+The engine fills in all counts and shares, looks up every quote, and withholds a proposal that
+changes a text that does not stand there word for word, names an indicator or a kind of planted
+effect, tells agents how the markets are made, has them count their own attempts, or makes them less
+persistent. It finds these by words, so read the proposal yourself too. A cause that rests on fewer
+than five sessions is always called unproven. Test a change on other markets (`--seed`) than those
+that gave the idea.
+
+Everything is written to `OUT/private/review-<set-up>/`. **It holds the planted answers: never give
+any of it to a research agent.**
+
 ## What a run costs
 
 - **Agents.** With two set-ups, basic takes 12 finder sessions with the default three runs

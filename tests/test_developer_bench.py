@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+import shutil
 import stat
 from collections import Counter
 from pathlib import Path
@@ -57,6 +58,7 @@ from engine.agents.developer_scoring import (
     score_session_outcome,
 )
 from engine.agents.graded_scorecard import compare_scorecards, format_comparison
+from engine.agents.session_review import review_sessions
 from engine.cli import main
 from engine.gates.claims import LOWER_RISK, RETURN, STEADY
 from engine.gates.core import resolve_settings
@@ -506,6 +508,16 @@ def test_offline_developer_bench_end_to_end_sandbox_and_secrecy(tmp_path):
     other_path.write_text(json.dumps(other))
     cmp_res = compare_scorecards(out / "scorecard.json", other_path, setup_a="decliner", setup_b="trader")
     assert cmp_res["suite"] == "developer" and cmp_res["main"]["markets"] == 5
+
+    # The digest of the finished sessions reads the same records
+    folder, _, _ = review_sessions(out, "trader", digest_only=True)
+    digest = json.loads((folder / "digest.json").read_text())
+    shutil.rmtree(folder)
+    by_session = {d["session"].split("/")[0]: d for d in digest["developer_sessions"]}
+    best = by_session[trad_mname]
+    assert best["end"] == "submitted" and best["points"] == pytest.approx(1 - trad_run["score"], abs=1e-6)
+    assert best["forms"][0]["passes_screen"] is True and best["forms"][0]["screen_t"] > 2 and best["forms"][0]["evidence_share"] > 0
+    assert digest["sessions"] == 5 and not any("add up" in n for n in digest["cannot_be_worked_out"])
 
     # 5. Strict secrecy: private answers & unseen bars never touch markets, setups, runs, or transcripts
     for name, sit, _key in plan:

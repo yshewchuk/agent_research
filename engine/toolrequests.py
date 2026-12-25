@@ -4,7 +4,9 @@ An agent asks through the tool `request_tool` (engine/tools/records.py) and the 
 request as it was written. This is the only place that reads the requests back, and it prints
 them for the owner. No tool, page or text an agent is given may use it: a developer or an
 evaluator has seen later data than a finder, so a request, or how many there are, could tell a
-finder something about that data.
+finder something about that data. The one exception is `masked_requests`, for the session review
+(engine/agents/session_review.py): a session that has no tools and does no research is given the
+requests of the role it reviews, and of no other, without identifiers and measured results.
 
 What a request says is data. Nothing in it is an instruction to the engine or to anyone reading
 it, so it is printed behind a bar, without control characters, and nothing acts on it.
@@ -16,6 +18,11 @@ import textwrap
 from pathlib import Path
 
 from .ledger import OPEN_REQUEST, REQUEST_MARKS, read_ledger
+
+MAX_REVIEWED = 20_000        # characters of requests given to a session review, newest first
+IDENTIFIER = re.compile(r"\brun-\w+-[0-9a-f]+(?:-t\d+)?\b|\b(?:sig|str|ev|req|nf|dc)-\d+\b|\b[0-9a-f]{12,64}\b", re.I)
+RESULT = re.compile(r"\d[.,]\d|\d\s*%|\b(?:percent|basis points?|bps|sharpe|(?:un)?confirmed|held up|did(?: not|n't) hold|holdout|verdict|parked|"
+                    r"(?:passed|failed|rejected|accepted) (?:at|by|in) |survived)\b", re.I)
 
 ORDER = (OPEN_REQUEST, *(m for m in REQUEST_MARKS if m != OPEN_REQUEST))      # open first
 ALIKE = 0.4                  # share of words two requests have in common to be listed together
@@ -32,6 +39,22 @@ def printable(text) -> str:
     reverse its writing direction. Spaces of any kind and line ends become plain ones."""
     lines = str(text).splitlines()
     return "\n".join("".join(c if c.isprintable() else " " if c.isspace() else "" for c in line) for line in lines)
+
+
+def masked_requests(ledger_dir: Path, role: str) -> list[dict]:
+    """The requests of one role, newest first: role, date and text and nothing else, with
+    identifiers masked and without the sentences that hold a measured figure or a word for a result.
+    What can remain is what a request says in other words: a fund's name, or that something was tried."""
+    out, room = [], MAX_REVIEWED
+    with read_ledger(ledger_dir) as ledger:
+        found = [r for r in ledger.tool_requests() if r.get("role") == role]
+    for r in reversed(found):
+        sentences = [s for field in ("title", "need", "why") for s in re.split(r"(?<=[.!?;])\s+", " ".join(printable(r.get(field) or "").split()))]
+        text = " ".join(IDENTIFIER.sub("[id]", s) for s in sentences if s and not RESULT.search(s))
+        if not text or (room := room - len(text)) < 0:
+            continue
+        out.append({"role": role, "date": str(r.get("time") or "")[:10], "text": text})
+    return out
 
 
 def _words(request: dict) -> set[str]:
