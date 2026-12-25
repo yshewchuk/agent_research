@@ -59,12 +59,11 @@ def _last_bar(text: str) -> str | None:
 
 
 def _usable(row: dict[str, str]) -> bool:
-    """Whether the table can read the row. A stock without a usable one counts as missing."""
+    """Whether the table can read the row, and it has a close. A stock without a usable one counts as missing."""
     try:
-        *prices, volume = (float(row[name.lower()]) for name in COLUMNS[3:])
+        return all(0 <= float(row[name.lower()]) < math.inf for name in COLUMNS[3:]) and float(row["close"]) > 0
     except (KeyError, ValueError):
         return False
-    return all(0 < p < math.inf for p in prices) and 0 <= volume < math.inf
 
 
 class _Update:
@@ -74,6 +73,7 @@ class _Update:
         self.today = client.exchange_day()
         self.held: dict[str, tuple[str, float]] = {}     # {code: (last day, its close)}
         self.whole: dict[str, str] = {}                  # {code: why it was fetched whole}
+        self.caught_up = 0                               # stocks fetched whole because of many missing days
         self.renamed: dict[str, str] = {}
         self.passed_over: list[date] = []
         self.through: date | None = None
@@ -252,6 +252,7 @@ class _Update:
             wanted = {c for day in days for c in self.codes(day.year)}
             behind = {c for c in wanted if self.held.get(c, ("",))[0] < str(days[-most])}
             self.sample.fetch_histories(behind, self.client.today().isoformat())
+            self.caught_up = len(behind)
             self.read_held(behind)
             self.through = self.last_day(codes) or self.through
             days = self.new_days()
@@ -313,7 +314,8 @@ def _report(update: _Update, summary: dict) -> str:
     return "\n".join([
         "# Daily stock prices", "",
         f"- Prices through {summary['through'] or 'no day yet'}, for {summary['priced']:,} of {summary['stocks']:,} stocks",
-        f"- EODHD calls used in this run: {summary['calls']:,}", "",
+        f"- EODHD calls used in this run: {summary['calls']:,}",
+        *([f"- Fetched whole after many missing sessions: {update.caught_up:,} stocks"] if update.caught_up else []), "",
         *listed("Stocks without a price on that day", [f"{c}: last price {day}" for c, day in summary["missing"].items()]),
         *listed("Waiting for their split list", sorted(update.unlisted)),
         *listed("Fetched whole in this run", [f"{c}: {why}" for c, why in sorted(update.whole.items())]),

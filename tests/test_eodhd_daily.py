@@ -182,13 +182,27 @@ def test_a_split_not_yet_in_the_stocks_own_list_waits_and_leaves_a_gap(lake, mar
     assert list(rows.index) == [MON, TUE, WED] and np.allclose(rows.close_return, 0, atol=1e-6)
 
 
+def test_a_split_of_the_day_that_begins_waits_for_its_close(lake, market):
+    market.stocks["S03"]["splits"] = {WED: 4.0}
+    lake.run(MON)
+    s = lake.run(WED, hour=8)                             # Tuesday evening's run was missed
+    assert s["through"] == TUE and s["waiting"] == ["S03"] and s["calls"] == 302
+    s = lake.run(WED)
+    assert s["priced"] == 20 and not s["waiting"]
+    rows, shares = lake.of("S03").loc[MON:], market.stocks["S03"]["shares"]
+    assert not rows.return_flagged.any() and np.allclose(rows.close_return, 0, atol=1e-6)
+    np.testing.assert_allclose(rows.volume, [shares * 1.007, shares * 1.008, shares * 1.009 * 4])
+
+
 def test_missed_days_are_caught_up_and_many_of_them_whole(lake, market, tmp_path, research_instance):
     market.stocks["S03"]["splits"] = {TUE: 4.0}
     s = lake.run(THU, hour=8)
     assert [name[:10] for name in lake.daily()] == [str(d) for d in (MON, TUE, WED)] and s["through"] == WED
     assert market.count("eod-bulk") == 3 + 4                    # the splits of the day that begins too
     same_as_one_download(lake, tmp_path, research_instance)
+    market.stocks["S04"]["splits"] = {date(2022, 3, 16): 0.2}
     s = lake.run(date(2022, 3, 21))
+    assert "many missing sessions: 20 stocks" in (lake.reports / "eodhd_daily.md").read_text()
     assert s["through"] == date(2022, 3, 21) and market.count("eod-bulk") == 0 and market.count("eod/") == 20
     same_as_one_download(lake, tmp_path / "second", research_instance)
 
