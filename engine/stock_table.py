@@ -25,7 +25,7 @@ from .storage import Storage
 from .util import canonical_json, sha256_hex
 
 DATASET = "stocks_daily"
-VERSION = 5
+VERSION = 6
 PARTS = [None, "most_traded", "smaller"]
 REASONS = [None, "no_previous", "gap", "off_calendar", "bad_price", "suspected_split", "split_mismatch", "bad_split",
            "zero_volume", "previous_zero_volume", "price_scale"]

@@ -546,7 +546,7 @@ def cmd_ingest_eodhd_sample(args) -> int:
     if s["foreign_calls"]:
         print(f"Comparison with other exchanges: {s['foreign_calls']} EODHD calls.")
     if s["lists_unread"]:
-        print(f"Symbol lists of other exchanges that could not be read: {_codes(s['lists_unread'])}")
+        print(f"What could not be read of other exchanges: {_codes(s['lists_unread'])}")
     if s["report_path"]:
         print(f"Report: {s['report_path']}")
     for year, reasons in s["left_out"].items():

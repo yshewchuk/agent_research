@@ -127,9 +127,9 @@ def volume_basis_errors():
     for r in (1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 10.0, 20.0, 100.0):
         delta = np.log(r)
         # Forward split r: safe = adjusted (x0, y0 - delta), risky = unadjusted (x0 + delta, y0)
-        safe_v = [eodhd_volume._decide_ratio(r, float(x), float(y - delta), window)[0] for x, y in zip(x0, y0)]
-        risky_v = [eodhd_volume._decide_ratio(r, float(x + delta), float(y), window)[0] for x, y in zip(x0, y0)]
-        phantom_v = [eodhd_volume._decide_ratio(r, float(x), float(y), window)[0] for x, y in zip(x0, y0)]
+        safe_v = [eodhd_volume._decide_ratio(r, float(x), float(y - delta), window) for x, y in zip(x0, y0)]
+        risky_v = [eodhd_volume._decide_ratio(r, float(x + delta), float(y), window) for x, y in zip(x0, y0)]
+        phantom_v = [eodhd_volume._decide_ratio(r, float(x), float(y), window) for x, y in zip(x0, y0)]
         up = sum(v == "unadjusted" for v in safe_v) / n_trials
         dn = sum(v == "adjusted" for v in risky_v) / n_trials
         rec_s = sum(v == "adjusted" for v in safe_v) / n_trials

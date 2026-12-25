@@ -35,6 +35,7 @@ eodhd:                        # `research ingest eodhd-sample` and `eodhd-intrad
     most_traded: 1000         # the stocks most traded by value
     smaller: 500              # drawn from the others that trade over the value below
     smaller_min_daily_value: 1000000
+    extra_exchanges: [MCX]    # answered by EODHD but missing from its list of exchanges, for finding foreign series
 # Series: data that is read and never held (docs/series.md). Which of them a run may read is
 # `series` in config/universe.yaml.
 series:
