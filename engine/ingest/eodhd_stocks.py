@@ -19,7 +19,7 @@ import pyarrow.csv as arrow_csv
 from ..stock_table import Split, Stock
 from ..storage import Storage
 from ..util import sha256_hex
-from .eodhd_volume import adjust_volume
+from .eodhd_volume import adjust_volume, price_switches
 
 SOURCE = "eodhd"
 PREFIX = f"raw/{SOURCE}"
@@ -76,11 +76,14 @@ def _changes(snapshots):
         previous = current
 
 
-def _volume(days, close, reported, factors, fetched):
-    """Recover as-traded share volume using the shared split-basis rule (eodhd_volume.py),
-    and mark rows before any undecided large split so traded_value is set missing."""
+def _basis(bars, factors, fetched):
+    """Recover as-traded share volume using the shared split-basis rule (eodhd_volume.py). Mark the
+    rows whose traded_value is not known, and those on which the prices change basis."""
     active = [(day, factor) for day, factor in factors.items() if fetched == date.min or day <= fetched]
-    return adjust_volume(days, close, reported, active)
+    volume, uncertain = adjust_volume(bars["Date"], bars["Close"], bars["Volume"], active)
+    switched, adjusted = price_switches(bars["Date"], bars["Open"], bars["Close"], bars["Adjusted_close"],
+                                        bars["Volume"], active)
+    return volume, uncertain | adjusted & (volume != 0), switched
 
 
 def _check(bars):
@@ -125,19 +128,18 @@ def _history(code, files, snapshots, membership, spool) -> Stock | None:
             continue
         for name, values in bars.items():
             columns[name].append(values)
-        volume, uncertain = _volume(days, bars["Close"], bars["Volume"], snapshots.get(stamp, {}), stamp)
-        columns["as_traded"].append(volume)
-        columns["uncertain"].append(uncertain)
+        for name, values in zip(("as_traded", "uncertain", "switched"), _basis(bars, snapshots.get(stamp, {}), stamp)):
+            columns[name].append(values)
         columns["price_file"].append(np.full(len(days), file_id, dtype=np.int32))
     if not columns:
         return None
-    # _volume applies to the source's own ordering. Sort and deduplicate the dates here.
+    # _basis applies to the source's own ordering. Sort and deduplicate the dates here.
     days, first = np.unique(np.concatenate(columns["Date"]), return_index=True)
     bars = {k: np.concatenate(chunks)[first] for k, chunks in columns.items()}
     uncertain = bars["uncertain"] if bars["uncertain"].any() else None
     return Stock(stock_id(code), days, bars["Open"], bars["High"], bars["Low"], bars["Close"],
                  bars["as_traded"], splits=tuple(_changes(snapshots)), split_check=_check(bars),
-                 membership=membership, uncertain_volume=uncertain)
+                 membership=membership, uncertain_volume=uncertain, switched=bars["switched"])
 
 
 def inputs(storage: Storage) -> dict[str, str]:
