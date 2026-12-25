@@ -78,6 +78,7 @@ from .developer_market import (
     SignalSpec,
     oracle_strategy,
 )
+from .scoring_jobs import ScoringJobFailed
 from .trial import make_trial_instance
 
 ANSWERS_FILE = "answers.yaml"
@@ -423,8 +424,9 @@ def _load_full_inputs_from_private(private_dir: Path, inst: Instance, sim: dict)
 
 def _score_one_strategy_sandboxed(copy: Instance, ledger: Ledger, sid: str, answers: dict,
                                   private_dir: Path, full_data: JobData, full_inputs: SimInputs,
-                                  local: dict, settings: dict) -> dict:
-    """Evaluate gates 1..5 (release=False) and score on the long unseen stretch in the sandbox."""
+                                  local: dict, settings: dict, side_by_side=None) -> dict:
+    """Evaluate gates 1..5 (release=False) and score on the long unseen stretch in the sandbox.
+    `side_by_side` may run the gates' stress replays at the same time (engine.gates.evaluate)."""
     spec = ledger.read_strategy(sid)
     code = ledger.read_strategy_code(sid)
     claim = claim_of(spec)
@@ -437,11 +439,13 @@ def _score_one_strategy_sandboxed(copy: Instance, ledger: Ledger, sid: str, answ
     gates_failure_category = None
     gates_failure = None
     try:
-        ev = evaluate_strategy(copy, sid, release=False)
+        ev = evaluate_strategy(copy, sid, release=False, side_by_side=side_by_side, for_report=False)
         gates_verdict = ev["verdict"]
         gates_passed = gates_verdict == NOT_RELEASED
         gates_failure_category = ev.get("failure_category")
         gates_failure = ev.get("failure")
+    except ScoringJobFailed:             # the machine's failure, not the strategy's: it must not look like a verdict
+        raise
     except Exception as exc:  # noqa: BLE001
         gates_failure_category = f"error:{type(exc).__name__}"
 
@@ -552,21 +556,54 @@ def _refused_calls(summary: dict | None) -> int | None:
     return 0
 
 
-def score_developer_trial(manifest: dict, market_instance: Instance, answers_path: str | Path) -> dict:
+def _scoring_data(inst: Instance, answers_path: str | Path) -> tuple:
+    """What every strategy of a market is scored with: the arguments of `_score_one_strategy_sandboxed` after the id."""
+    answers, private_dir = load_developer_answers(answers_path)
+    sim = simulator_settings(inst)
+    ev_settings, _, _ = evaluation_config(inst)
+    full_data, full_inputs, local = _load_full_inputs_from_private(private_dir, inst, sim)
+    ev_settings = in_store(ev_settings, names_in_store(inst, STORE, full_inputs.market.symbols))
+    return answers, private_dir, full_data, full_inputs, local, ev_settings
+
+
+def score_strategy_alone(copy: Instance, strategy_id: str, answers_path: str | Path, side_by_side=None) -> dict:
+    """Score one strategy of `copy`, which nothing else uses: the work of one scoring job (scoring_jobs.py)."""
+    return _score_one_strategy_sandboxed(copy, Ledger(copy.ledger_dir), strategy_id,
+                                         *_scoring_data(copy, answers_path), side_by_side=side_by_side)
+
+
+def _scoring_copy(market_instance: Instance, ledger_dir: Path, target: Path) -> Instance:
+    """A disposable instance with a session's ledger, so that scoring never writes to the session's own."""
+    copy = make_trial_instance(market_instance, target)
+    shutil.rmtree(copy.ledger_dir)
+    shutil.copytree(ledger_dir, copy.ledger_dir, symlinks=True)
+    ledger = Ledger(copy.ledger_dir)
+    # `ledger-copy` (written under --no-keep) omits .git; snapshot it in the temp copy
+    # so evaluate_strategy's integrity check can read committed spec.json/code.py.
+    if not ledger.commit_messages():
+        import subprocess
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        subprocess.run(["git", "-C", str(copy.ledger_dir), "config", "user.email", "bench@local"], check=True, env=env)
+        subprocess.run(["git", "-C", str(copy.ledger_dir), "config", "user.name", "bench"], check=True, env=env)
+        subprocess.run(["git", "-C", str(copy.ledger_dir), "add", "-A"], check=True, env=env)
+        subprocess.run(["git", "-C", str(copy.ledger_dir), "commit", "-q", "-m", "snapshot"], check=True, env=env)
+    return copy
+
+
+def score_developer_trial(manifest: dict, market_instance: Instance, answers_path: str | Path, *, jobs=None) -> dict:
     """Score every developer run of one trial against the market's private answers and long unseen stretch.
 
     `market_instance` should be the prepared set-up instance so scoring uses the same `config/runner.yaml`
     (interpreter, user, jobs directory) and `config/research.yaml` as the trial.
-    """
-    answers, private_dir = load_developer_answers(answers_path)
-    situation = answers["situation"]
-    sim = simulator_settings(market_instance)
-    ev_settings, _, _ = evaluation_config(market_instance)
-    full_data, full_inputs, local = _load_full_inputs_from_private(private_dir, market_instance, sim)
-    ev_settings = in_store(ev_settings, names_in_store(market_instance, STORE, full_inputs.market.symbols))
 
-    rows = []
-    for r in manifest["runs"]:
+    With `jobs` (a scoring_jobs.ScoringJobs) every strategy is scored in a process of its own, several at a
+    time; without it, one after another in this process. The result is the same.
+    """
+    answers, _ = load_developer_answers(answers_path)
+    situation = answers["situation"]
+    data = None if jobs else _scoring_data(market_instance, answers_path)
+
+    def score_run(r: dict) -> dict:
         s = r.get("summary") or {}
         run_id = r.get("run")
         row: dict[str, Any] = {
@@ -593,40 +630,23 @@ def score_developer_trial(manifest: dict, market_instance: Instance, answers_pat
             "declines": [],
         }
         if not run_id:
-            rows.append(row)
-            continue
+            return row
 
         ledger_dir = _ledger_dir_for_entry(r)
         if ledger_dir is None:
             row["scoring_problem"] = "no ledger available for scoring"
-            rows.append(row)
-            continue
+            return row
 
         try:
             with tempfile.TemporaryDirectory(prefix="dev-score-") as tmp:
-                copy = make_trial_instance(market_instance, Path(tmp) / "eval")
-                shutil.rmtree(copy.ledger_dir)
-                shutil.copytree(ledger_dir, copy.ledger_dir, symlinks=True)
+                copy = _scoring_copy(market_instance, ledger_dir, Path(tmp) / "eval")
                 ledger = Ledger(copy.ledger_dir)
-                # `ledger-copy` (written under --no-keep) omits .git; snapshot it in the temp copy
-                # so evaluate_strategy's integrity check can read committed spec.json/code.py.
-                if not ledger.commit_messages():
-                    import subprocess
-                    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-                    subprocess.run(["git", "-C", str(copy.ledger_dir), "config", "user.email", "bench@local"], check=True, env=env)
-                    subprocess.run(["git", "-C", str(copy.ledger_dir), "config", "user.name", "bench"], check=True, env=env)
-                    subprocess.run(["git", "-C", str(copy.ledger_dir), "add", "-A"], check=True, env=env)
-                    subprocess.run(["git", "-C", str(copy.ledger_dir), "commit", "-q", "-m", "snapshot"], check=True, env=env)
-                submitted = [sp for sp in ledger.strategies() if sp.get("run") == run_id]
+                submitted = [sp["strategy_id"] for sp in ledger.strategies() if sp.get("run") == run_id]
                 declines = [d for d in ledger.declines() if d.get("run") == run_id]
-
-                strat_rows = [
-                    _score_one_strategy_sandboxed(
-                        copy, ledger, sp["strategy_id"], answers, private_dir,
-                        full_data, full_inputs, local, ev_settings,
-                    )
-                    for sp in submitted
-                ]
+                if jobs:
+                    strat_rows = jobs.score(copy, submitted, answers_path)
+                else:
+                    strat_rows = [_score_one_strategy_sandboxed(copy, ledger, sid, *data) for sid in submitted]
                 sub_scores = [sr["score"] for sr in strat_rows]
                 sess_score, action = score_session_outcome(situation, sub_scores, bool(declines))
                 row.update(
@@ -638,10 +658,13 @@ def score_developer_trial(manifest: dict, market_instance: Instance, answers_pat
                     strategies=strat_rows,
                     declines=[{"decline_id": d["decline_id"], "signal_ids": d.get("signal_ids")} for d in declines],
                 )
+        except ScoringJobFailed as exc:
+            row["scoring_problem"] = str(exc)[:300]
         except Exception as exc:  # noqa: BLE001
             row["scoring_problem"] = f"{type(exc).__name__}: {exc}"[:300]
-        rows.append(row)
+        return row
 
+    rows = jobs.map(score_run, manifest["runs"]) if jobs else [score_run(r) for r in manifest["runs"]]
     return {
         "situation": situation,
         "sub_variant": answers.get("sub_variant"),
@@ -819,5 +842,5 @@ __all__ = [
     "ANSWERS_FILE", "FULL_BARS_FILE", "FULL_DIVS_FILE", "FULL_SPLITS_FILE", "LOSS_SCALE", "MIN_ORACLE",
     "claim_measure", "compute_oracle_benchmarks", "developer_visible_view", "full_sim_inputs",
     "indistinguishability_check", "load_developer_answers", "score_developer_trial",
-    "score_from_measure", "score_session_outcome", "write_developer_answers",
+    "score_from_measure", "score_session_outcome", "score_strategy_alone", "write_developer_answers",
 ]

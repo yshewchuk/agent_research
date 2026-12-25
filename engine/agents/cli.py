@@ -107,6 +107,9 @@ def add_parsers(sub, add_instance) -> None:
                                                     "none (default: the set-up's config/budgets.yaml, else medium)")
     b.add_argument("--max-turns", type=int, metavar="N", help="turns for every agent, unless the set-up's bench.yaml says")
     b.add_argument("--parallel", type=int, metavar="K", help="agents at once within a trial (default: config/agents.yaml)")
+    b.add_argument("--score-parallel", type=int, metavar="K",
+                   help="developer suite: strategy replays at once while scoring, which goes on while sessions run "
+                        "(default: a third of the processors)")
     b.add_argument("--evaluator", action="store_true",
                    help="also review the evaluator's control set under each set-up (builds it first: several minutes)")
     b.add_argument("--evaluator-control", metavar="DIR",
@@ -260,8 +263,9 @@ def cmd_agent_bench(args) -> int:
             card = run_bench(args.out, [read_setup(spec) for spec in args.setup], runs=args.runs, seed=args.seed,
                              suite=args.suite, markets=args.markets, reserved=args.reserved,
                              assignment=args.assignment, variants=variants, model=args.model,
-                             effort=args.effort, max_turns=args.max_turns, parallel=args.parallel, keep=args.keep,
-                             evaluator=args.evaluator, evaluator_control=args.evaluator_control, say=say)
+                             effort=args.effort, max_turns=args.max_turns, parallel=args.parallel,
+                             score_parallel=args.score_parallel, keep=args.keep, evaluator=args.evaluator,
+                             evaluator_control=args.evaluator_control, say=say)
     except KeyboardInterrupt:
         # the folder run_bench wrote to; its first scorecard comes before the first agent, so one does not mean any ran
         scorecard = Path(args.out).expanduser().resolve() / SCORECARD_TEXT

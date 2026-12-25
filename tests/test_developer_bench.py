@@ -531,7 +531,7 @@ def test_developer_cli_defaults_and_session_counts(tmp_path, monkeypatch, capsys
         return {"runs": [{"label": "01", "run": "r-1", "ended": "finished", "instance": "none",
                           "summary": {"trials": 5, "turns": 4, "cost_usd": 0.50}}]}
 
-    def fake_score(manifest, m_inst, apath):
+    def fake_score(manifest, m_inst, apath, **kwargs):
         mname = m_inst.path.name
         sit = dict((n, s) for n, s, _ in plan)[mname]
         return {
@@ -712,7 +712,7 @@ def test_developer_reserved_totals_only_and_interruption(tmp_path, monkeypatch):
         return {"runs": [{"label": "01", "run": "r-1", "ended": "finished", "instance": "none",
                           "summary": {"trials": 3, "turns": 2, "cost_usd": 0.25}}]}
 
-    def fake_score(manifest, m_inst, apath):
+    def fake_score(manifest, m_inst, apath, **kwargs):
         sit = dict((n, s) for n, s, _ in plan)[m_inst.path.name]
         return {
             "situation": sit, "sub_variant": sit, "started": 1, "finished": 1, "scored": 1,
@@ -798,7 +798,7 @@ def test_developer_scoring_receives_setup_runner_config(tmp_path, monkeypatch):
         return {"runs": [{"label": "01", "run": "r-1", "ended": "finished", "instance": "none",
                           "summary": {"trials": 2, "turns": 2, "cost_usd": 0.10}}]}
 
-    def spy_score(manifest, m_inst, apath):
+    def spy_score(manifest, m_inst, apath, **kwargs):
         seen_runner_cfgs.append((m_inst.path, m_inst.load_config("runner")))
         sit = dict((n, s) for n, s, _ in plan)[m_inst.path.name]
         return {
