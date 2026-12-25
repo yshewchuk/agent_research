@@ -273,6 +273,27 @@ trial-log entry records `funds`: the allowed funds, the funds the strategy gave 
 the first breach. `submit_strategy` and `decline` take an optional `ideas` list, kept for the
 owner (`ideas/<run id>.jsonl`) and returned by no tool.
 
+### Break-even costs
+
+For the daily `return` claim, `breaks_even_at_cost_multiple` estimates where the annual
+edge over the fixed mix disappears. `annual_edge_at_cost_multiple` gives the edge at 0, 1
+and 2 times the assumed spread and slippage. Commissions stay the same, even at zero.
+Each new multiple gets a fresh run at the declared parameters and a fixed mix at that
+run's own average weights, both at the new costs. Orders can change with costs.
+
+The search starts at 0, 1 and 2 and goes as far as the highest configured stress multiple
+if that is higher and the edge is still positive. It bisects the first interval showing a
+loss of edge up to four times, testing tenths. The figure is the tested end where the
+edge is zero or negative. `break_even_note` gives both ends. The search can miss a loss
+and recovery between samples.
+
+Zero means no edge even at zero spread and slippage. A null figure comes with a note
+explaining whether the edge survived the highest multiple, a run was unavailable, or
+the claim has its own screen rules and the return comparison does not apply. A breach
+in an extra run makes that edge unavailable and leaves the backtest intact. These runs
+count no trials. The trial log records `break_even_simulations` and `break_even_seconds`
+separately from the existing simulation count and outlook time.
+
 ### The outlook
 
 The backtest's reply ends with `outlook` (`engine/tools/outlook.py`): how the evaluator will
