@@ -168,8 +168,8 @@ def plain_formulas(market, market_fund: str) -> dict[str, dict[str, np.ndarray]]
     ref = lambda name: pd.Series(market.reference[name]).ffill().to_numpy()
     vix, rv = ref("MVOL.30D"), 100.0 * _trailing_rv(market.column(market_fund, "close"), 20)
     index = {"level of MVOL.30D": vix, "MVOL.30D against its 60 days": _z(vix, 60), "MVOL.30D over realised volatility": vix / rv,
-             "the same, against its 60 days": _z(vix / rv, 60), "MVOL.30D over MVOL.3M": vix / ref("MVOL.3M"),
-             "the same, against its 60 days ": _z(vix / ref("MVOL.3M"), 60), "MVOL.TAIL": ref("MVOL.TAIL"),
+             "that ratio against its 60 days": _z(vix / rv, 60), "MVOL.30D over MVOL.3M": vix / ref("MVOL.3M"),
+             "MVOL.30D over MVOL.3M against its 60 days": _z(vix / ref("MVOL.3M"), 60), "MVOL.TAIL": ref("MVOL.TAIL"),
              "MVOL.TAIL against its 60 days": _z(ref("MVOL.TAIL"), 60), "MVOL.VOL": ref("MVOL.VOL"),
              "5-bar change of MVOL.30D": pd.Series(vix).diff(5).to_numpy()}
     event = {}
