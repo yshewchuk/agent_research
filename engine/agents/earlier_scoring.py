@@ -172,5 +172,68 @@ def session_facts(ledger: Ledger, run_id: str, answers: dict, scored: list[dict]
     }
 
 
+# ---------- what a developer is shown, as numbers ----------
+
+def _numbers(prefix: str, item, out: dict[str, float]) -> None:
+    """Every number of a card, named by where it stands. Days and ids, which are random, are left out."""
+    if isinstance(item, dict):
+        for key, value in item.items():
+            if not str(key).endswith("_day") and key not in ("seen_through", "time", "registered", "submitted"):
+                _numbers(f"{prefix}.{key}", value, out)
+    elif isinstance(item, list):
+        for i, value in enumerate(item):
+            _numbers(f"{prefix}.{i}", value, out)
+    elif isinstance(item, (int, float)) and not isinstance(item, bool) and math.isfinite(item):
+        out[prefix] = float(item)
+
+
+def _alike(a: list, b: list) -> float:
+    a, b = np.array(a, dtype=float), np.array(b, dtype=float)
+    return float(np.corrcoef(a, b)[0, 1]) if len(a) > 2 and a.std() > 0 and b.std() > 0 else 0.0
+
+
+def record_features(view: dict) -> dict[str, float]:
+    """What an attentive reader can line up from the cards alone (`developer_visible_view`): texts, order and counts as for
+    the developer suite, and every number on the cards of the fund with three confirmed signals and of the strategy
+    recorded on it, with signals of opposite direction turned the same way."""
+    from .developer_scoring import _surface_features
+
+    signals, record = {c["signal_id"]: c for c in view["cards"]}, view["record"]
+    strategies = [r for r in record if "strategy_id" in r]
+    out = _surface_features(dict(view, cards=[*view["cards"]]))
+    funds = [(c["outcome"]["symbol"], c["signal_id"]) for c in view["cards"] if c["confirmation"]["status"] == "confirmed"]
+    target = max({f for f, _ in funds}, key=lambda f: sum(f == g for g, _ in funds))
+    here = [signals[s] for f, s in funds if f == target]
+    recorded = next(s for s in strategies if signals[s["signals"][0]]["outcome"]["symbol"] == target)
+    verdicts = [e["verdict"] for s in strategies for e in s["evaluations"]]
+    out.update({"n_strategies": len(strategies), "n_declines": len(record) - len(strategies),
+                "recorded_place": strategies.index(recorded), **{f"verdict:{v}": verdicts.count(v) for v in set(verdicts)},
+                **{f"own_verdict:{e['verdict']}": 1 for e in recorded["evaluations"]}})
+    words = " ".join(str(r.get(k) or "") for r in record for k in ("title", "description", "rationale", "reasons", "tried"))
+    for word in words.lower().split():
+        out[f"r:{word.strip('.,:;')}"] = out.get(f"r:{word.strip('.,:;')}", 0.0) + 1
+    out = {k: float(v) for k, v in out.items() if not any(f in k for f in map(str.lower, view_symbols(view)))}
+    for card in here:
+        name = ("v" if card["outcome"]["kind"] == "forward_volatility" else
+                "s1" if card["signal_id"] in recorded["signals"] else "s2")
+        numbers: dict[str, float] = {}
+        _numbers(name, {k: v for k, v in card.items() if k not in ("outcome", "signal_id")}, numbers)
+        up = numbers.get(f"{name}.measurements.rank_correlation", 1.0) >= 0
+        for key, value in numbers.items():
+            out[key] = value if up or "correlation" not in key and "difference" not in key else -value
+        blocks = [p["rank_correlation"] for p in card["measurements"]["stability"]["periods"] if p.get("rank_correlation") is not None]
+        out[f"{name}:between_periods"] = float(np.std(blocks)) if blocks else 0.0
+    _numbers("strategy", recorded["development"], out)
+    years = list(recorded["development"]["full_period"]["by_year"].values())
+    for a, b in (("sharpe", "annualised_volatility"), ("annualised_return", "annualised_volatility"), ("sharpe", "average_invested")):
+        out[f"strategy:{a}~{b}"] = _alike([y.get(a) or 0.0 for y in years], [y.get(b) or 0.0 for y in years])
+    out["strategy:between_years"] = float(np.std([y.get("sharpe") or 0.0 for y in years]))
+    return out
+
+
+def view_symbols(view: dict) -> list[str]:
+    return [s["symbol"] for s in view["universe"]["symbols"]]
+
+
 __all__ = ["BETTER", "LEAST_ROOM", "LOSS_ROOM", "OwnCode", "added", "excess", "market_inputs", "recorded_of",
-           "score_added", "session_facts", "sharpe", "simulate_own", "target_signals", "write_earlier_answers"]
+           "record_features", "score_added", "session_facts", "sharpe", "simulate_own", "target_signals", "write_earlier_answers"]

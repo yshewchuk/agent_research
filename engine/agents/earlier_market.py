@@ -54,7 +54,7 @@ from ..storage import open_storage
 from . import AgentError
 from .developer_market import (_RETURN_REASONS, _TITLES, _VOL_REASONS, FUNDS, HOLDOUT_BARS, STORE, DeveloperMarket,
                                SignalSpec, _ar1_two_stage, _call_ok, _candidate_formulas, _check_confirmation,
-                               _garch_two_stage, _make_names, _predicts_text, _ref_signal_code, check_all_confirmed,
+                               _garch_two_stage, _make_names, _predicts_text, _ref_signal_code, _update_config, check_all_confirmed,
                                market_instance, register_signals)
 
 SUITE = "earlier-work"
@@ -75,14 +75,14 @@ MAX_OTHERS = FUNDS - 1                             # one fund each
 UNCONFIRMED = 2                                    # signals of the record that did not confirm
 
 # ---------- the target's parts (docs/bench.md says how these were chosen) ----------
-VOL = 0.0100                                       # daily, before the volatility regimes
-SLOW_1, FAST_1, SHARE_1, PAY_1 = 0.96, 0.5, 0.42, 0.0022        # S1: persistence of its parts, the slow part's share, daily payoff
+VOL = 0.0106                                       # daily, before the volatility regimes
+SLOW_1, FAST_1, SHARE_1, PAY_1 = 0.955, 0.5, 0.42, 0.0022        # S1: persistence of its parts, the slow part's share, daily payoff
 SLOW_2, REST_2, SHARE_2, PAY_2 = 0.95, 0.6, 0.16, 0.0024        # S2: the same; the one-day part has the slow part's share
 BEND = 2.0                                         # payoffs level off: tanh(BEND x)
 RISK, RISK_SWING = 0.92, 0.55                      # V: persistence, and the spread of log volatility
 GROWS, FLAT = 1.5, -0.25                           # a payoff's power of volatility: in V where a fixed weight is right, in V where it is not
 HIDE_1, HIDE_2 = 1.15, 1.20                        # how far the price moves against a slow payoff, 1 being the first-order amount
-TARGET_BETA, NIGHT = 0.25, 0.15                    # the target's share of the common factor; of its variance between close and open
+TARGET_BETA, NIGHT = 0.20, 0.20                    # the target's share of the common factor; of its variance between close and open
 LIMIT = 2.5                                        # regimes stop at this many standard deviations
 
 # ---------- the best simple version of each room ----------
@@ -242,15 +242,14 @@ def _target_moves(way: str | None, streams, common: np.ndarray, drift: float) ->
     level = c["grows"] * c["flat"]
     mean = pay1 * seen ** of_seen * unseen ** of_unseen / level + pay2 * seen * unseen / c["g1"] ** 2 + drift
 
-    # noise fills up the variance, so that volatility goes with V in the same way in every market
-    square1 = square1 * seen ** (2 * of_seen - 2) * c[of_unseen2] / level ** 2
-    left = VOL ** 2 - (size1 ** 2 + size2 ** 2) / c["g1"] ** 4 - square1 - square2 / c["g1"] ** 4
-    own = np.sqrt(np.maximum(left - NIGHT * VOL ** 2 - (TARGET_BETA * 0.0085) ** 2, (0.1 * VOL) ** 2))
-
+    # noise fills up the variance, so that volatility goes with V, by day and by night, in the same way in every market
+    paid = square1 * seen ** (2 * of_seen - 2) * c[of_unseen2] / level ** 2 + square2 / c["g1"] ** 4
+    by_night = np.sqrt(np.maximum(NIGHT * VOL ** 2 - paid, (0.1 * VOL) ** 2))
+    by_day = math.sqrt((1 - NIGHT) * VOL ** 2 - (size1 ** 2 + size2 ** 2) / c["g1"] ** 4 - (TARGET_BETA * 0.0085) ** 2)
     scale = seen * unseen
     against = against1 + against2                                  # news of bar t+1 moves that bar's body
-    body = _ahead(scale, 1) * (TARGET_BETA * common + _ahead(own, 1) * noise_body - against / c["g1"] ** 2)
-    night = _ahead(scale * math.sqrt(NIGHT) * VOL, 2) * noise_night + _ahead(mean, 2)
+    body = _ahead(scale, 1) * (TARGET_BETA * common + by_day * noise_body - against / c["g1"] ** 2)
+    night = _ahead(scale * by_night * noise_night + mean, 2)
     return body, night, {"s1": s1, "s2": s2, "v": risk}
 
 
@@ -495,6 +494,7 @@ def write_earlier_market(folder: Path, market: EarlierMarket) -> tuple[Instance,
     while True:
         try:
             making = market_instance(builder, market, lake_bars=DEV_BARS + HOLDOUT_BARS, **settings)
+            _update_config(making, "runner", parallel_simulations=1)   # markets are built side by side instead
             signals, strategies = write_record(making, market)
             sound = recorded_verdict(making, strategies["recorded"]) == NOT_RELEASED
             if sound:
