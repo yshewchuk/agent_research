@@ -52,6 +52,15 @@ class ScoringJobFailed(Exception):
     """A scoring job failed or its process ended early. The message is what the scorecard says of the session."""
 
 
+@contextlib.contextmanager
+def _of_the_machine(doing: str):
+    """What the system refuses here (no memory, too many processes or files) says nothing of the strategy."""
+    try:
+        yield
+    except OSError as exc:
+        raise ScoringJobFailed(f"{doing} failed ({type(exc).__name__}: {exc})"[:300]) from exc
+
+
 class Places:
     """`count` places shared by every process that is given the same folder."""
 
@@ -60,13 +69,14 @@ class Places:
 
     def try_take(self) -> int | None:
         """The descriptor that holds a free place, or None. Closing it, or ending, gives the place back."""
-        for i in range(self.count):
-            fd = os.open(self.folder / f"place-{i}", os.O_CREAT | os.O_RDWR, 0o600)
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return fd
-            except BlockingIOError:
-                os.close(fd)
+        with _of_the_machine("taking a place"):
+            for i in range(self.count):
+                fd = os.open(self.folder / f"place-{i}", os.O_CREAT | os.O_RDWR, 0o600)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return fd
+                except BlockingIOError:
+                    os.close(fd)
         return None
 
     def take(self) -> int:
@@ -109,9 +119,9 @@ def forked(function: Callable, items: list, places: Places) -> list:
             while (place := places.try_take()) is None:
                 collect(POLL_SECONDS)
             try:
-                ours, theirs = fork.Pipe(duplex=False)
-                process = fork.Process(target=one, args=(theirs, item))
-                with warnings.catch_warnings():
+                with _of_the_machine("starting a replay's process"), warnings.catch_warnings():
+                    ours, theirs = fork.Pipe(duplex=False)
+                    process = fork.Process(target=one, args=(theirs, item))
                     # Python warns of a fork beside other threads. The only ones here are idle ones of pyarrow.
                     warnings.filterwarnings("ignore", message=".*use of fork", category=DeprecationWarning)
                     process.start()

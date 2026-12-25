@@ -159,6 +159,25 @@ def test_a_replay_that_dies_fails_the_job_and_gives_its_place_back(tmp_path):
     os.close(places.take())
 
 
+@pytest.mark.parametrize("call, said", [("fork", "starting a replay's process failed"), ("open", "taking a place failed")])
+def test_what_the_machine_refuses_is_no_verdict_on_the_strategy(tmp_path, monkeypatch, call, said):
+    def refused(*_args, **_kwargs):
+        raise OSError(12, "Cannot allocate memory")
+
+    places = Places(tmp_path, 1)
+    with monkeypatch.context() as broken:
+        broken.setattr(os, call, refused)
+        with pytest.raises(ScoringJobFailed, match=said):
+            forked(lambda item: item, [1], places)
+    with pytest.raises(OSError, match="its own"):                     # an error of the replay itself stays what it is
+        forked(lambda item: refused_by_its_own_code(), [1], places)
+    assert forked(lambda item: item, [1], places) == [1]              # and the place is free again
+
+
+def refused_by_its_own_code():
+    raise OSError("its own")
+
+
 # ---------- the jobs of a bench ----------
 
 @pytest.fixture
