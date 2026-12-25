@@ -54,7 +54,9 @@ repository's templates:
 - With no `--setup` the bench runs the templates alone.
 
 `--seed` chooses the starting market (default 0), `--runs` the sessions per set-up and market (default 1
-for `developer`, 2 for `graded`, 4 for `sources`, `marketwide` and `stocks`, 3 otherwise), `--parallel` how many work at once. `--no-keep` deletes each run's
+for `developer`, 2 for `graded`, 4 for `sources`, `marketwide` and `stocks`, 3 otherwise), `--parallel`
+how many work at once, `--score-parallel` how much is scored at once in the
+[developer suite](#scoring-while-sessions-run). `--no-keep` deletes each run's
 throwaway instance and keeps its records. The output folder must be new or empty and outside the
 repository. The exit status is 0 when every agent finished, 1 when one did not, 2 when the command
 was refused.
@@ -1131,6 +1133,26 @@ counted).
 scorecard from before this score existed compares with a new one as it is. A reserved one from that
 time keeps no strategies and is refused.
 
+### Scoring while sessions run
+
+When the sessions of a market end, its scoring starts in the background and the sessions of the next
+market start at once. `engine/agents/scoring_jobs.py` scores every strategy in a process of its own, on
+its own copy of the session's instance and ledger, and runs the stress replays of the gates, most of
+the work, side by side in forked processes. What only the owner's report shows (benchmarks beside the
+strategy, resampled outcomes, the plain rule, the break-even cost) is left out here.
+
+- `--score-parallel K` is the limit on both: at most K scoring processes and at most K replays at work.
+  One replay keeps about one processor busy. The default is a third of the processors, 4 of 12.
+  `--parallel` stays the limit on sessions, whose backtests use processors too.
+- With K = 2, a made-up session with two strategies took 259 and 286 seconds to score, and 519 one
+  replay after another. The two jobs together used about 0.4 GB at their peak. With K = 1 nothing is
+  gained but the overlap with the sessions.
+- The scores do not depend on K, nor on which market is scored first, and the scorecard lists the
+  markets in their usual order.
+- A scoring process that crashes, or runs out of memory, costs only its session: that session is listed
+  as not scored, with the reason. After an error in the bench itself, sessions that had ended are still
+  scored. `Ctrl-C` stops the scoring too, so a market whose scoring had not ended is listed as missing.
+
 ### Offline calibration, simulated developers and power
 
 ```sh
@@ -1272,6 +1294,7 @@ any of it to a research agent.**
   `--runs 1` shows what a session costs you.
 - **Time.** Building the markets takes seconds. The control set takes several minutes. The rest is
   the sessions, `--parallel` at a time, one trial after another; one may take up to `max_minutes`.
+  The developer suite scores its strategies meanwhile (`--score-parallel`).
 - **Disk.** Stocks writes about 70 MB for each market. The throwaway instances stay unless you say `--no-keep`. Delete the output folder when
   you are done.
 

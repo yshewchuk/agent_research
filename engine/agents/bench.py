@@ -53,6 +53,7 @@ import math
 import os
 import re
 import shutil
+import threading
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -85,6 +86,7 @@ from .launcher import resolve_assignment
 from .marketwide_market import marketwide_market
 from .question_market import QuestionMarket, group_market, question_market
 from .question_scorecard import add_question_scores, format_questions, market_effects, summarize_questions
+from .scoring_jobs import ScoringJobs
 from .settings import (check_effort, check_outside, effort_for, inside, instance_text, load_agents_config,
                        model_for)
 from .sources_market import SourcesMarket, sources_market
@@ -565,7 +567,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
               effort: str | None = None, parallel: int | None = None, keep: bool = True, evaluator: bool = False,
               evaluator_control: str | Path | None = None, bars: int = BARS, held_back: int = HELD_BACK,
               samples: int | None = None, suite: str = "basic", markets: int | None = None, reserved: bool = False,
-              say=print) -> dict:
+              score_parallel: int | None = None, say=print) -> dict:
     """Run the bench and return its scorecard, which is also written under `out`."""
     setups = list(setups) or [Setup(TEMPLATES, None)]
     if len(setups) > 2:
@@ -609,6 +611,9 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
         raise AgentError("--runs must be at least 1")
     if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
         raise AgentError("--seed must be a whole number, 0 or more")
+    if score_parallel is not None and (isinstance(score_parallel, bool) or not isinstance(score_parallel, int)
+                                       or score_parallel < 1):
+        raise AgentError("--score-parallel must be at least 1")
     hard = suite == "hard"
     questions = suite == "questions"
     graded = suite == "graded"
@@ -778,6 +783,21 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
             )
             del card["bench"]["bars"], card["bench"]["held_back"]
         del card["bench"]["spread_rule"], card["bench"]["match_threshold"]
+    # A developer market is scored in the background while the sessions of the next one run.
+    jobs = ScoringJobs(score_parallel)
+    writing = threading.Lock()
+
+    def keep_cell(setup: str, market: str, cell: dict) -> None:
+        cell["report"] = str(out / "trials" / setup / market / "report.txt")
+        with writing:
+            done = {**card["cells"][setup], market: cell}
+            card["cells"][setup] = {m: done[m] for m in markets if m in done}     # in market order, whichever was first
+            _write_scorecard(out, card)
+
+    def score_market(setup: str, market: str, manifest: dict) -> None:
+        keep_cell(setup, market, score_developer_trial(manifest, sources[setup][market], markets[market]["answers"],
+                                                       jobs=jobs))
+
     try:
         say(f"This command will run {sessions} agent sessions.")
         _write_scorecard(out, card)
@@ -793,7 +813,8 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                         seed_ledger=market["instance"].path, totals_only=reserved,
                         say=lambda text, where=f"{s.name}/{name}": say(f"{where}: {text}"),
                     )
-                    cell = score_developer_trial(manifest, sources[s.name][name], market["answers"])
+                    jobs.later(score_market, s.name, name, manifest)
+                    jobs.check()
                 else:
                     manifest = run_trial(sources[s.name][name], trial, store, s.assignment or assignment, "finder",
                                          methods[s.name] or None, runs, market["answers"], parallel,
@@ -810,9 +831,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                     elif sources_suite or stocks_suite:
                         add_sources_scores(cell, market["planted"], source_family=FAMILIES[suite].source,
                                            parts=FAMILIES[suite].parts)
-                cell["report"] = str(trial / "report.txt")
-                card["cells"][s.name][name] = cell
-                _write_scorecard(out, card)
+                    keep_cell(s.name, name, cell)
         if evaluator:
             from .controls import ANSWERS
             for s in setups:
@@ -823,19 +842,31 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                                      max_turns=s.max_turns or max_turns, keep=keep,
                                      each_strategy=True, totals_only=reserved,
                                      say=lambda text, where=f"{s.name}/evaluator": say(f"{where}: {text}"))
-                card["evaluator"]["setups"][s.name] = evaluator_cell(manifest)
-                _write_scorecard(out, card)
+                with writing:
+                    card["evaluator"]["setups"][s.name] = evaluator_cell(manifest)
+                    _write_scorecard(out, card)
+        if jobs.waiting():
+            say(f"all sessions have ended; {jobs.waiting()} market(s) are still being scored")
+        jobs.finish()
         card["bench"]["finished"] = now_utc()
         return _write_scorecard(out, card)
     except BaseException as e:           # what was paid for is kept, and the error goes on its way
-        card["bench"].update(finished=None, stopped=f"{type(e).__name__}: {e}"[:300])
+        with writing:
+            card["bench"].update(finished=None, stopped=f"{type(e).__name__}: {e}"[:300])
         try:
+            if isinstance(e, Exception):     # what has ended is still scored, but Ctrl-C stops the scoring too
+                jobs.finish(quietly=True)
+            else:
+                if jobs.waiting():
+                    say(f"the scoring of {jobs.waiting()} market(s) was stopped with it")
+                jobs.stop()
             _write_scorecard(out, card)
             say(f"the bench stopped early; the scorecard of what had finished is {out / SCORECARD_TEXT}")
         except Exception as again:  # noqa: BLE001 - it must not hide the error that stopped the bench
             say(f"the bench stopped early, and its scorecard could not be brought up to date: {again}")
         raise
     finally:
+        jobs.stop()
         for f in (out / "setups").glob("*/*/.env"):      # it may hold a set-up's API key, which nothing needs any more
             f.unlink()
 
