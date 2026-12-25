@@ -61,6 +61,7 @@ from ..sim.schedule import Schedule, ScheduleError, read_schedule
 from ..sim.stats import stats as _stats_of
 from ..sim.walkforward import nearby_parameters, walk_forward
 from ..staticcheck import check_code
+from .beside_mix import beside_mix
 from .common import Inputs, Rejected, Reply, no_later, static_check
 from .records import _confirmation
 from .signals import values_of
@@ -456,7 +457,8 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     "note"}); the full-period statistics from that day and by year; the four benchmarks from the
     same day; walk-forward results (per test block: its days, the parameters chosen on the
     training window before it, their training Sharpe ratio and the test statistics; and the
-    tests chained), its windows counted from that day; the nearby-parameter table; the
+    tests chained, and `beside_fixed_mix`, each block and the chain beside the fixed mix over the same
+    bars: engine/tools/beside_mix.py), its windows counted from that day; the nearby-parameter table; the
     undeclared numbers in the code; the counts of simulations and grid points; the cost
     multiple at which the return edge disappears; and the outlook:
     how the evaluator will measure the full-period run at its screen and evidence check, and the
@@ -550,11 +552,14 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     result["trials_counted"] = trials
     from .outlook import backtest_outlook       # here: engine.evaluation imports this module
     clock = time.perf_counter()
-    outlook, settings = backtest_outlook(ctx, full, inputs, local, code=code, declared=declared, ids=ids,
+    outlook, measures = backtest_outlook(ctx, full, inputs, local, code=code, declared=declared, ids=ids,
                                          claim=claim, max_risk=max_risk)
     # Finish the funds record first. A breach in an extra run only makes that edge unavailable.
     record.update(simulations=simulations, grid_points_tried=wf.grid_points_tried, undeclared_numbers=len(undeclared),
                   outlook_seconds=round(time.perf_counter() - clock, 3), funds=_funds_record(funds))
+    clock = time.perf_counter()
+    result["walk_forward"]["beside_fixed_mix"] = beside_mix(full, wf, inputs, local, claim, measures)
+    record["beside_mix_seconds"] = round(time.perf_counter() - clock, 3)
     clock = time.perf_counter()
     record["break_even_simulations"] = 0
 
@@ -563,7 +568,7 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
         return make_source(declared)
 
     result.update(break_even_cost(inputs, cost_source, claim=claim, start=start, starting_cash=local["starting_cash"],
-                                  settings=settings, base_edge=outlook.get("edge", {}).get("annual_edge")))
+                                  settings=None if measures is None else measures.settings, base_edge=outlook.get("edge", {}).get("annual_edge")))
     record["break_even_seconds"] = round(time.perf_counter() - clock, 3)
     result["outlook"] = outlook
     record["backtest"] = result

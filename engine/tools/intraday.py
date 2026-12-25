@@ -6,13 +6,15 @@ from dataclasses import replace
 
 import numpy as np
 
+from ..gates import claims
 from ..gates.edge import Edge, block_length
 from ..sim.accounting import RuleBreach, simulate
 from ..sim.decisions import close_source
 from ..sim.declared import undeclared_numbers
-from ..sim.stats import BARS_PER_YEAR, stats
-from ..sim.time_of_day import buy_hold, session_returns, time_of_day
-from ..sim.walkforward import nearby_parameters, neighbours, session_windows, walk_forward_sessions
+from ..sim.stats import BARS_PER_YEAR, stats, summarize, years_of
+from ..sim.time_of_day import Comparison, buy_hold, session_returns, time_of_day
+from ..sim.walkforward import chain_frames, nearby_parameters, neighbours, session_windows, walk_forward_sessions
+from .beside_mix import CHAINED, by_year, one_block, or_unavailable, row, view
 from .common import Rejected, Reply
 from .strategies import (HEADLINE, MAX_GRID_POINTS, Prepared, _breach, _distinct_points, _factory, _funds_record,
                          _funds_refused, account, execution)
@@ -66,6 +68,36 @@ def _edge(returns, comparison):
     return {"annual_edge": edge.annual_mean, "annual_edge_volatility": edge.annual_volatility,
             "t": edge.t, "sessions": len(returns), "block_sessions": block,
             "longest_holding_sessions": comparison.holding_sessions}
+
+
+BESIDE_NOTE = ("Each test block beside a cost-free time-of-day mix over the same sessions, as in the outlook. Each block's mix "
+               "holds the strategy's average weights by time of day in that block alone, so being in or out for a whole "
+               "block does not count. annual_edge is the mean session return over the mix, per year. The last row joins the "
+               "blocks into one account, and claim_figures measures it as the outlook does the full period. Falls are "
+               "from session closes. by_year is the full period: `edge` is the session return over the outlook's mix "
+               "added up within each year.")
+
+
+def _beside(market, full, comparison, wf, mixes, starting_cash) -> dict:
+    """The walk-forward blocks beside their time-of-day mixes, one at a time and joined, by the outlook's `_edge`."""
+    def paired(returns, mix, runs):
+        cash = np.concatenate([r.session_cash_returns.to_numpy(float) for r in runs])
+        return claims.Comparison(returns, mix.returns, cash, block_length(mix.holding_sessions, 10), BARS_PER_YEAR)
+
+    runs = [b.run for b in wf.blocks]
+    each = [session_returns(run) for run in runs]
+    frame = chain_frames([mix.frame for mix in mixes], starting_cash)
+    whole = Comparison(np.concatenate([mix.returns for mix in mixes]), summarize(frame),
+                       max(mix.holding_sessions for mix in mixes), frame)
+    returns = np.concatenate(each)
+    rows = [row(market.session_label(b.start), len(r), stats(b.run)["sharpe"], mix.stats["sharpe"], paired(r, mix, [b.run]))
+            for b, r, mix in zip(wf.blocks, each, mixes)]
+    rows.append(row(CHAINED, len(returns), wf.stats["sharpe"], whole.stats["sharpe"], paired(returns, whole, runs)))
+    edge = _edge(returns, whole)
+    noise = one_block(max(map(len, each)), edge["block_sessions"], len(returns), edge["annual_edge"], edge["t"],
+                      unit="sessions")
+    years = by_year(session_returns(full) - comparison.returns, years_of(full.session_equity.index))
+    return view(BESIDE_NOTE, rows, claims.RETURN, {k: edge[k] for k in ("annual_edge", "t", "block_sessions")}, noise, years)
 
 
 def _double(inputs):
@@ -151,12 +183,12 @@ def backtest(ctx, code: str, p: Prepared, grid) -> Reply:
     except RuleBreach as exc:
         held = {"breach": _breach(m, exc)}
 
-    blocks = []
-    for b in wf.blocks:
+    blocks, mixes = [], [time_of_day(inputs, b.run) for b in wf.blocks]
+    for b, mix in zip(wf.blocks, mixes):
         blocks.append({"test_first_day": m.session_label(b.start), "test_last_day": m.session_label(b.stop - 1),
                        "train_last_day": m.session_label(b.train_stop - 1), "params": b.params,
                        "train_sharpe": b.train_sharpe, "test": _headline(stats(b.run)),
-                       "edge": _edge(session_returns(b.run), time_of_day(inputs, b.run))})
+                       "edge": _edge(session_returns(b.run), mix)})
     nearby = []
     for row in near.rows:
         item = {"parameter": row["parameter"], "value": row["value"], "stats": None}
@@ -175,7 +207,9 @@ def backtest(ctx, code: str, p: Prepared, grid) -> Reply:
         "starting_cash": local["starting_cash"], "full_period": stats(full), "manual_orders": _workload(m, full),
         "benchmarks": {"buy_and_hold": held, "time_of_day": comparison.stats},
         "walk_forward": {"train_sessions": train, "test_sessions": test, "gap_sessions": gap, "grid": grid,
-                         "blocks": blocks, "chained": wf.stats},
+                         "blocks": blocks, "chained": wf.stats,
+                         "beside_fixed_mix": or_unavailable(
+                             _beside, m, full, comparison, wf, mixes, local["starting_cash"])},
         "nearby_parameters": nearby, "stress": stress, "undeclared_numbers": undeclared,
         "simulations": simulations, "grid_points": points, "grid_points_tried": wf.grid_points_tried,
         "trials_counted": points,

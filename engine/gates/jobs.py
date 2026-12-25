@@ -8,7 +8,7 @@ for the bars it is needed on. `figures` gives every claim's figures for one acco
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 import numpy as np
 
@@ -35,11 +35,13 @@ class CannotJudge(ValueError):
 
 
 class Judge:
-    """The measures of every claim for accounts on the same funds, settings and starting cash."""
+    """The measures of every claim for accounts on the same funds, settings and starting cash. `hold` gives
+    the run of a mix held at some weights; left out, it is held in one go from the account's first bar."""
 
-    def __init__(self, claim: str, settings: Mapping, benchmark_fund: str, starting_cash: float):
+    def __init__(self, claim: str, settings: Mapping, benchmark_fund: str, starting_cash: float,
+                 hold: Callable[[Mapping[str, float]], Simulation] | None = None):
         self.claim, self.settings, self.benchmark_fund = claim, settings, benchmark_fund
-        self.starting_cash = starting_cash
+        self.starting_cash, self._hold = starting_cash, hold
         self._kept: dict = {}                    # {(what, id(inputs), start): (inputs, result)}
 
     def _once(self, what: str, inputs: Inputs, start: int, make):
@@ -57,9 +59,10 @@ class Judge:
         first = fund_starts(inputs.market, list(weights))
         if len(first) < len(weights) or max(first.values()) > run.start:
             raise CannotJudge("a fund of the plain mix (steady_growth.plain_mix) has no price yet where the measurement starts")
-        return self._once("plain", inputs, run.start, lambda: daily_returns(fair_benchmark(
+        hold = self._hold or (lambda weights: fair_benchmark(
             inputs, weights, starting_cash=self.starting_cash, start=run.start,
-            every=self.settings["edge"]["fixed_mix_every_bars"])))
+            every=self.settings["edge"]["fixed_mix_every_bars"]))
+        return self._once("plain", inputs, run.start, lambda: daily_returns(hold(weights)))
 
     def _market(self, run: Simulation, inputs: Inputs) -> tuple[np.ndarray, np.ndarray]:
         """The benchmark fund's daily returns on the run's bars, and the decline each day belongs to."""

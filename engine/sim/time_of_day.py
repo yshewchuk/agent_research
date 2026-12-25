@@ -23,6 +23,7 @@ class Comparison:
     returns: np.ndarray
     stats: dict
     holding_sessions: int
+    frame: pd.DataFrame          # the mix's sessions, as `performance_frame` gives an account's
 
 
 def session_returns(run: Simulation) -> np.ndarray:
@@ -106,7 +107,7 @@ def time_of_day(inputs: Inputs, run: Simulation) -> Comparison:
     figures = summarize(frame)
     shown = ("total_return", "annualised_return", "annualised_volatility", "sharpe",
              "max_drawdown", "average_invested", "sessions")
-    return Comparison(returns, {**{k: figures[k] for k in shown}, "cost": 0.0}, holding)
+    return Comparison(returns, {**{k: figures[k] for k in shown}, "cost": 0.0}, holding, frame)
 
 
 def buy_hold(inputs, fund, start, **options):

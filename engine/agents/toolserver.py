@@ -411,7 +411,8 @@ TOOL_SPECS.update({
             "holding the strategy's average weights, so that sitting in cash is not counted as an edge; a "
             "moving-average rule; a volatility target); a walk-forward test, in which each test block uses the "
             "grid point with the best Sharpe ratio on the data before it (with a gap), and the test blocks "
-            "chained together; the full-period results when each parameter is moved a little either way; the "
+            "chained together, with each block and the chain beside the fixed mix over the same bars "
+            "(`beside_fixed_mix`); the full-period results when each parameter is moved a little either way; the "
             "numbers in the code that are not declared; and how many simulations were run. The walk-forward "
             "and nearby results say more about whether a strategy will hold up than the best full-period "
             "number does.\n\n"
@@ -692,7 +693,7 @@ DEVELOPER_INTRADAY = {
                          "order limit and the promise to finish flat. Counts one trial once code runs.",
     "run_research_backtest": _SCHEDULE + " Optionally give grid mapping parameter names to lists of values. "
         "Each walk-forward test uses the best training Sharpe and starts from cash. Returns full and yearly "
-        "results, manual order times, buy and hold, a cost-free time-of-day mix, walk-forward, neighbours and "
+        "results, manual order times, buy and hold, a cost-free time-of-day mix, walk-forward beside that mix, neighbours and "
         "stress at immediate and delayed fills, doubled costs and without the five best sessions. Outlook gives "
         "session edge and its t-statistic. Evaluation thresholds are uncalibrated. Counts one trial per distinct "
         "grid point or one without a grid, even on failure once code runs. Stress adds no trials.",
