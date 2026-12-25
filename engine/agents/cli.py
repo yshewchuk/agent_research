@@ -92,15 +92,16 @@ def add_parsers(sub, add_instance) -> None:
                         "folder will do, and `templates` means the templates as they are. Give it once, or twice to "
                         "compare (default: templates)")
     b.add_argument("--runs", type=int, default=None, metavar="N",
-                   help="agent runs for each set-up on each market (default 1 for developer and earlier-work, 2 for graded, 4 for sources, marketwide and stocks, 3 otherwise)")
+                   help="agent runs for each set-up on each market (default 1 for developer, 5 for earlier-work, 2 for graded, 4 for sources, marketwide and stocks, 3 otherwise)")
     b.add_argument("--suite", choices=("basic", "hard", "questions", "graded", "sources", "marketwide", "stocks", "developer", "earlier-work"),
                    default="basic",
                    help="daily benchmark suite (default basic)")
     b.add_argument("--markets", type=int, metavar="N", help="planted markets on consecutive seeds (or markets per situation "
-                   "for developer and earlier-work; defaults: 30 earlier-work, 5 graded/sources/marketwide/stocks, "
+                   "for developer and earlier-work; defaults: 9 earlier-work, 5 graded/sources/marketwide/stocks, "
                    "3 hard/questions/developer, 1 basic)")
     b.add_argument("--earlier", type=int, metavar="N",
-                   help="earlier-work suite: earlier strategies each ledger holds beside the recorded one, 1 to 5 (default 3)")
+                   help="earlier-work suite: earlier strategies each ledger holds beside the recorded one, 1 to 5 "
+                        "(default 2; each adds about 3 processor minutes a market)")
     b.add_argument("--reserved", action="store_true", help="final hard, questions, graded, sources, marketwide, stocks, developer or earlier-work check on separate seeds, totals only")
     b.add_argument("--seed", type=int, default=0, help="first market seed, or offset with --reserved (default 0)")
     b.add_argument("--assignment", metavar="FILE", help="the agent's assignment, unless the set-up's bench.yaml names one (default: finder_open.md or developer_open.md)")

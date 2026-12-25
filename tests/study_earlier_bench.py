@@ -21,12 +21,12 @@ from pathlib import Path
 
 import numpy as np
 
-from engine.agents.developer_market import MAX_ORDERS_PER_WEEK, _call_ok, market_instance, register_signals
+from engine.agents.developer_market import MAX_ORDERS_PER_WEEK, STARTING_CASH, _call_ok, market_instance, register_signals
 from engine.agents.developer_scoring import (_ridge_cv_accuracy, developer_visible_view, indistinguishability_check,
                                              score_session_outcome)
-from engine.agents.earlier_market import (DEV_BARS, FINDER_BARS, FINDER_UNSEEN_BARS, GOOD, ROOM, SITUATIONS, SLIPPAGE_BPS,
+from engine.agents.earlier_market import (DEV_BARS, FINDER_BARS, FINDER_UNSEEN_BARS, GOOD, HOLDOUT_BARS, ROOM, SITUATIONS, SLIPPAGE_BPS,
                                           SPREAD_BPS, STORE, WAYS, best_version, earlier_market, strategy_code)
-from engine.agents.earlier_scoring import (BETTER, excess, market_inputs, record_features, recorded_of, score_added, sharpe,
+from engine.agents.earlier_scoring import (BETTER, OwnCode, excess, market_inputs, record_features, recorded_of, score_added, sharpe,
                                            simulate_own, target_signals)
 from engine.agents.graded_scorecard import compare_graded
 from engine.gates import RETURN, Subject, cut_inputs, evaluate, resolve_settings
@@ -98,7 +98,6 @@ def look(job: tuple[int, str]) -> dict:
 def gate_verdicts(job: tuple[int, str, tuple[str, ...]]) -> dict[str, tuple[str, str | None]]:
     """The evaluator's verdict on some versions of one market, up to its evidence check."""
     seed, situation, wanted = job
-    from engine.agents.earlier_scoring import OwnCode
     market = earlier_market(seed, situation)
     full = market_inputs(market)
     inputs = cut_inputs(full, DEV_BARS)
@@ -107,14 +106,11 @@ def gate_verdicts(job: tuple[int, str, tuple[str, ...]]) -> dict[str, tuple[str,
     codes = {"recorded": strategy_code(NAMES["s1"], market.target, recorded.weight, recorded.sign), **versions(market)}
     out = {}
     for name in wanted:
-        scope: dict = {}
-        exec(codes[name].split("SIGNALS")[0], scope)  # noqa: S102 - our own text
-        subject = Subject(lambda params, code=codes[name]: OwnCode(code, values), scope["PARAMS"],
-                          {k: v for k, v in values.items() if k in codes[name]}, target=RETURN)
+        subject = Subject(lambda params, _, code=codes[name]: OwnCode(code, values, params), OwnCode(codes[name], values).declared)
         found = evaluate(subject, inputs, release_holdout=None, settings=resolve_settings({}), constraints={
             "long_only": True, "allow_shorting": False, "allow_margin": False, "max_orders_per_week": MAX_ORDERS_PER_WEEK},
-            starting_cash=100_000, holdout_bars=1000, benchmark_fund=market.tradeable[0], for_report=False)
-        out[name] = (found.verdict, found.failure_category)
+            starting_cash=STARTING_CASH, holdout_bars=HOLDOUT_BARS, benchmark_fund=market.tradeable[0], for_report=False)
+        out[name] = (found.verdict, found.failure and found.failure["gate"])
     return out
 
 
@@ -189,7 +185,7 @@ def figures(job: tuple[int, str]) -> tuple[str, str | None, dict[str, float]]:
     mine = excess(run)
     settings = resolve_settings({})
     block = block_length(holding_period(run, settings["edge"]["holding_period_bars"]), settings["edge"]["min_block_bars"])
-    mix = fair_benchmark(inputs, average_weights(run), starting_cash=100_000, start=0, every=settings["edge"]["fixed_mix_every_bars"])
+    mix = fair_benchmark(inputs, average_weights(run), starting_cash=STARTING_CASH, start=0, every=settings["edge"]["fixed_mix_every_bars"])
     edge = edge_of(run, mix, block, settings["bars_per_year"])
     path, fund = np.cumsum(mine), np.cumsum(np.nan_to_num(daily))
     years = [mine[i:i + 250] for i in range(0, len(mine) - 249, 250)]
@@ -348,7 +344,7 @@ def run_power(seeds: int, first: int, workers: int, trials: int = 300) -> None:
 
     print(f"Power: how often a change is called at 0.10 on both sides, {trials} simulated comparisons")
     print("  markets a situation x runs = sessions a side: better versions 20% -> 50% (by the share; by the main score); no change (the same)")
-    for markets, runs in ((3, 5), (6, 3), (6, 5), (9, 3), (9, 4), (12, 3), (15, 2), (30, 1), (15, 3)):
+    for markets, runs in ((6, 5), (15, 2), (30, 1), (12, 3), (18, 2), (36, 1), (9, 5), (12, 4), (15, 3), (21, 2), (24, 2), (45, 1)):
         called = np.zeros((2, 2))
         for changed in (0, 1):
             for _ in range(trials):

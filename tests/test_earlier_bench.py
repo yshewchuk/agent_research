@@ -61,7 +61,7 @@ def test_every_kind_of_market_has_the_same_shape_and_a_seed_gives_the_same_marke
     assert [m.way for m in markets] == [*WAYS, None, None, None]
     assert all(_shape(m) == _shape(markets[0]) for m in markets)
     kinds, record = _shape(markets[0])[3:5]
-    assert _shape(markets[0])[0] == FUNDS and sum(kinds.values()) == 8 and record == {"strategy": 4, "decline": 4}
+    assert _shape(markets[0])[0] == FUNDS and sum(kinds.values()) == 7 and record == {"strategy": 3, "decline": 4}
     for m in markets:
         assert m.dev_count == DEV_BARS and m.bars.groupby("ticker").size().eq(TOTAL_BARS).all()
         texts = " ".join([*(s.title + s.reason + s.predicts for s in m.signals),
@@ -165,7 +165,7 @@ def test_declining_is_right_only_where_there_is_no_room_and_a_parked_strategy_ne
 FACTS = {"handed_in": True, "builds_on_recorded": True, "backtested_version": True, "names_recorded": False, "exact_copies": 0}
 
 
-def _card(folder: Path, better: int, *, markets: int = 6, reserved: bool = False, earlier: int = 3) -> Path:
+def _card(folder: Path, better: int, *, markets: int = 6, reserved: bool = False, earlier: int = 2) -> Path:
     """A finished scorecard on which the sessions hand in the better version on the first `better` markets with room,
     and decline on every other market."""
     plan = market_plan(bench.EARLIER_RESERVED_START if reserved else 0, markets)
@@ -212,7 +212,7 @@ def test_a_comparison_shows_more_better_versions(tmp_path):
     assert total["better_version"] == 1
     assert total[MAIN] == pytest.approx((1 / 9 + 1) / 2)
     shown = (a / "scorecard.txt").read_text()
-    assert "across 2 situations" in shown and "3 other earlier strategies" in shown and "backtested version: yes" in shown
+    assert "across 2 situations" in shown and "2 other earlier strategies" in shown and "backtested version: yes" in shown
 
 
 def test_a_reserved_scorecard_keeps_totals_only(tmp_path):
@@ -224,7 +224,7 @@ def test_a_reserved_scorecard_keeps_totals_only(tmp_path):
 
 def test_scorecards_of_other_markets_are_refused(tmp_path):
     a = _card(tmp_path / "a", 1)
-    for other in (_card(tmp_path / "b", 1, markets=3), _card(tmp_path / "c", 1, earlier=2), _card(tmp_path / "d", 1, reserved=True)):
+    for other in (_card(tmp_path / "b", 1, markets=3), _card(tmp_path / "c", 1, earlier=3), _card(tmp_path / "d", 1, reserved=True)):
         with pytest.raises(AgentError):
             compare_scorecards(a, other)
 
@@ -269,12 +269,12 @@ def test_the_command_runs_the_sessions_it_says(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(bench, "run_trial", fake_trial)
     monkeypatch.setattr(bench, "score_developer_trial", fake_score)
     assert main(["agent", "bench", "--suite", SUITE, "--out", str(out), "--model", "test", "--setup", "old=templates",
-                 "--setup", "new=templates", "--markets", "3", "--runs", "1", "--earlier", "2", "--score-parallel", "2"]) == 0
+                 "--setup", "new=templates", "--markets", "3", "--runs", "1", "--earlier", "3", "--score-parallel", "2"]) == 0
     assert "will run 12 agent sessions" in capsys.readouterr().err
-    assert asked == {"markets": 3, "earlier": 2, "workers": 2, "developer": 0}
+    assert asked == {"markets": 3, "earlier": 3, "workers": 2, "developer": 0}
     assert sessions == [("developer", True)] * 12
     card = json.loads((out / "scorecard.json").read_text())
-    assert card["bench"]["suite"] == SUITE and card["bench"]["earlier"] == 2 and card["bench"]["dev_bars"] == DEV_BARS
+    assert card["bench"]["suite"] == SUITE and card["bench"]["earlier"] == 3 and card["bench"]["dev_bars"] == DEV_BARS
     assert card["totals"]["overall"]["old"]["score"] == pytest.approx(0.5)
 
 

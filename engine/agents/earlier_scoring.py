@@ -52,10 +52,11 @@ class OwnCode:
     """Runs a strategy text this package wrote, in this process, on signals already worked out. Never used
     for anything a session wrote."""
 
-    def __init__(self, code: str, signals: dict[str, np.ndarray], reach: int = 80):
+    def __init__(self, code: str, signals: dict[str, np.ndarray], params: dict | None = None, reach: int = 80):
         scope: dict = {"math": math, "np": np, "pd": pd}
         exec(compile(code, "<own strategy>", "exec"), scope)  # noqa: S102 - our own text only
-        self._decide, self._params, self._reach = scope["decide"], scope["PARAMS"], reach
+        self.declared = scope["PARAMS"]
+        self._decide, self._params, self._reach = scope["decide"], params or self.declared, reach
         self._signals = {k: pd.Series(v) for k, v in signals.items()}
 
     def decide(self, bar: int, holdings):

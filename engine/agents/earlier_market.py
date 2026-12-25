@@ -70,7 +70,7 @@ UNSEEN_BARS = 8000                                 # for scoring only
 TOTAL_BARS = DEV_BARS + UNSEEN_BARS
 SPREAD_BPS, SLIPPAGE_BPS = 4.0, 2.0                # 6 bps one way
 
-DEFAULT_OTHERS = 3                                 # earlier strategies beside the recorded one
+DEFAULT_OTHERS = 2                                 # earlier strategies beside the recorded one; each takes minutes to make
 MAX_OTHERS = FUNDS - 1                             # one fund each
 UNCONFIRMED = 2                                    # signals of the record that did not confirm
 
