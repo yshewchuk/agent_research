@@ -168,6 +168,9 @@ def test_the_noise_of_one_block_is_the_chains_standard_error_at_its_length():
     assert f"by up to {1.6449 * 0.02 * math.sqrt(10):.1%} either way" in text
     assert "hold only 1.6 independent stretches" in one_block(100, 63, 2510, 0.03, None)
     assert "either way" not in one_block(100, 63, 2510, 0.03, None)
+    # half the swings, with a log range of 0.1 around it: not 50% give or take 10 points
+    logs = one_block(2511, 10, 2510, math.log(0.5), math.log(0.5) * 1.6448536 / 0.1, figure="change in downside swings", logs=True)
+    assert "change in downside swings lies anywhere from -54.8% to -44.7% nine times in ten" in logs
     # the range describes blocks: of many made-up ones with no edge at all, nine in ten stay within it
     edge = np.random.default_rng(0).normal(0, 0.003, 252 * 400)
     blocks = edge.reshape(400, 252).mean(axis=1) * 252

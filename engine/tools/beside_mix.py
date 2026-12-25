@@ -89,15 +89,20 @@ def by_year(edge: np.ndarray, years: np.ndarray, found=None, name: str | None = 
 
 
 def one_block(bars: int, block: int, returns: int, size: float | None, t: float | None, *, unit: str = "bars",
-              figure: str = "yearly edge") -> str:
+              figure: str = "yearly edge", logs: bool = False) -> str:
     """How noisy one test block is: the chained figure's standard error (size / t, from `returns`
-    returns) at the length of one block."""
+    returns) at the length of one block. With `logs`, `size` is the log of one plus the figure, and
+    the range is given at both ends, which are not equally far from it."""
     whole = bars / block
     text = f"its {bars} {unit} hold about {whole:.0f}" if whole >= 2 else f"its {bars} {unit} hold only {whole:.1f}"
     text += f" independent stretches of {block} {unit}"
     if not size or not t or bars < 2:
         return f"One test block is a small sample: {text}."
     reach = Z90 * abs(size / t) * math.sqrt(returns / (bars - 1))
+    if logs:
+        low, high = (math.expm1(size + side * reach) for side in (-1, 1))
+        return (f"One test block is a small sample: {text}, and by chance alone its {figure} lies anywhere from {low:+.1%} "
+                f"to {high:+.1%} nine times in ten.")
     return (f"One test block is a small sample: {text}, and chance alone moves its {figure} by up to {reach:.1%} either way "
             "nine times in ten.")
 
@@ -153,6 +158,6 @@ def _beside_mix(run, walk, inputs, local, claim, measures) -> dict:
     name = BY_YEAR.get(claim)
     years = by_year(full.edge.returns, years_of(run.equity.index)[1:],
                     None if name is None else measures.judge.measure(run, full.mix, inputs, full.block), name)
-    noise = one_block(longest, block, count, size, t, figure=figure)
+    noise = one_block(longest, block, count, size, t, figure=figure, logs=figure != "yearly edge")
     return view(NOTE + (NOTE_BY_YEAR if name else ""), rows, claim, figures, noise, years,
                 mix_weights={fund: short(w) for fund, w in dev.weights.items() if w})
