@@ -33,7 +33,8 @@ files can have the volumes of a stock on another basis. Small ratios (under 3x) 
 take the safe side, which gives the smaller volume so a wrong basis never moves a stock up the
 ranking. So does a verdict by which a stock trades more shares a day than any does. Parts of shares in
 a December's volumes come before any verdict: they show that a reverse split was applied to them
-(`_divided_by`). How many stocks rank by the lower reading is in the report.
+(`_divided_by`). The whole-market files have them where a history is rounded (`_unrounded`). How many
+stocks rank by the lower reading is in the report.
 
 A company counts once, under its most traded code. Codes are one company's by issuer or name, and
 also when they carry the same closes while the price moves (`_same_closes`): a renamed company can be
@@ -87,7 +88,7 @@ from .eodhd_volume import SplitDecision, decide_splits, is_decidable, read_bars,
 
 DEFAULTS = {"first_year": 2008, "most_traded": 1000, "smaller": 500, "smaller_min_daily_value": 1_000_000,
             "extra_exchanges": ["MCX"], "leave_out": []}
-SAMPLE_VERSION = 5           # raise when the selection rule changes so earlier years are chosen again
+SAMPLE_VERSION = 6           # raise when the selection rule changes so earlier years are chosen again
 BULK_CALLS = 100
 MIN_BULK_ROWS = 100          # fewer rows than this on a real session is a broken answer
 CODES_A_FILE = 200
@@ -433,6 +434,15 @@ def _median_volume(bars: Bars) -> float:
     return statistics.median(bar[2] for bar in bars)
 
 
+def _unrounded(own: Bars, market: Bars) -> Bars:
+    """The bars of a stock's own history with their volumes as the whole-market files have them, since a
+    history can be rounded to whole shares. Only days on which the two are the same but for rounding:
+    on the others the files can be on another basis, and say nothing about the history."""
+    sent = {day: volume for day, _, volume, _ in market}
+    return [(day, close, sent[day], fetched) for day, close, volume, fetched in own
+            if abs(sent[day] - volume) <= max(0.5, 1e-5 * volume)]
+
+
 def _divided_by(bars: Bars, splits: list[tuple[str, float]]) -> dict[str, float]:
     """{day: ratio} of the large reverse splits that EODHD must have applied to these volumes. Before
     `PARTS_TRADED` trades were reported in whole shares, so parts of shares on two days or more come
@@ -440,7 +450,9 @@ def _divided_by(bars: Bars, splits: list[tuple[str, float]]) -> dict[str, float]
     whole shares, and with very many none is. A large forward split among them takes the proof away:
     such stocks have parts of shares for other reasons. This says nothing about bars other than these."""
     rel = _relevant_splits(bars, splits)
-    if bars[-1][0] >= PARTS_TRADED or len(rel) > MAX_PART_SPLITS or any(r > 1 and is_decidable(r) for _, r in rel):
+    if not rel or len(rel) > MAX_PART_SPLITS or bars[-1][0] >= PARTS_TRADED:
+        return {}
+    if any(r > 1 and is_decidable(r) for _, r in rel):
         return {}
     decimals = max(len(repr(float(bar[2])).partition(".")[2]) for bar in bars)
 
@@ -482,9 +494,10 @@ def _price_fault(bars: Bars, splits: list[tuple[str, float]], decisions: list[Sp
 
 
 def _rounding(close: float) -> float:
-    """How far above `close` another one is still the same but for rounding: less than half a cent, or
-    half of 0.0001 under a dollar."""
-    return 0.005 if close >= 1 else 0.00005
+    """How far above `close` another one is still the same but for rounding: less than half a cent or
+    0.05%, whichever is more, and half of 0.0001 under a dollar. Up to 10 dollars that is half a cent,
+    since many blank-check companies trade within a cent or two of each other there."""
+    return max(0.005, 0.0005 * close) if close >= 1 else 0.00005
 
 
 def _one_price(a: float, b: float) -> bool:
@@ -1035,7 +1048,8 @@ class _Sample:
             histories = self._load_histories(codes, splits)
             for code in codes:
                 unsettled.discard(code)
-                real, eff_sessions = candidates[code]
+                market, eff_sessions = candidates[code]
+                real = market
                 verdicts, decembers = histories.get(code, ([], []))
                 known, note = ref_divs.get(code, {}), ""
                 if not confirmed[code]:          # the second source has checked the whole-market bars of the others
@@ -1049,7 +1063,7 @@ class _Sample:
                     continue
                 value = daily_value(real, splits[code], eff_sessions, verdicts, split_divs=known)
                 label = _history_basis_label(real, splits[code], verdicts)
-                divided = _divided_by(real, splits[code])
+                divided = _divided_by(real, splits[code]) or _divided_by(_unrounded(real, market), splits[code])
                 shown = daily_value(real, splits[code], eff_sessions, verdicts, split_divs={**divided, **known})
                 if shown > 1.01 * value:         # else the verdicts say it already
                     by_parts.add(code)

@@ -36,7 +36,7 @@ def stock(value_m, price=10.0, first=date(2020, 1, 2), last=date(2022, 6, 30), *
     return {"price": price, "shares": value_m * 1e6 / price, "first": first, "last": last, "splits": {},
             "unadjusted_splits": set(), "closes": {}, "kind": "Common Stock", "name": None, "isin": None,
             "delisted": False, "in_bulk": True, "exchange": "NYSE",
-            "new_york": True, "volumes": {}, "bulk_volume": 1.0, **more}
+            "new_york": True, "volumes": {}, "bulk_volume": 1.0, "whole_history": False, **more}
 
 
 class FakeEodhd:
@@ -110,14 +110,14 @@ class FakeEodhd:
         if not s["in_bulk"] and s["first"] > s["last"]:
             return self.answer("Value\n")
         return self.answer("Date,Open,High,Low,Close,Adjusted_close,Volume\n" + "".join(
-            self.row(s, d) + "\n" for d in (sessions_between if s["new_york"] else weekdays)(s["first"], s["last"])
+            self.row(s, d, whole=s["whole_history"]) + "\n" for d in (sessions_between if s["new_york"] else weekdays)(s["first"], s["last"])
             if d != HOLIDAY))
 
     @staticmethod
     def answer(text):
         return HttpResponse(200, text.encode())
 
-    def row(self, s, day, times=1.0):
+    def row(self, s, day, times=1.0, whole=False):
         """Price as traded; volume adjusted for later splits unless listed in `unadjusted_splits`.
         `bulk_volume` is how many times that volume the whole-market files have."""
         cum = 1.0
@@ -130,6 +130,7 @@ class FakeEodhd:
                 shares *= ratio
         close = s["closes"].get(day, s["price"] / cum)
         shares = s["volumes"].get(day, shares) * times
+        shares = round(shares) if whole else shares
         return f"{day},{close},{close},{close},{close},1,{shares}"
 
     def intraday(self, code, low, high):
@@ -560,12 +561,13 @@ def test_parts_of_shares_prove_a_division_by_reverse_splits_only():
     assert shown([v / 1200 for v in whole], [late, later]) == dict([late, later])
 
 
-def test_parts_of_shares_settle_the_volume_of_their_own_december_over_the_verdict_at_the_split(lake, tmp_path):
+@pytest.mark.parametrize("whole_history", [False, True])          # with True only the market days have the parts
+def test_parts_of_shares_settle_the_volume_of_their_own_december_over_the_verdict_at_the_split(lake, tmp_path, whole_history):
     """The volumes are divided by the split up to June 2021, and not in the months before the split."""
     split = date(2022, 2, 1)
     as_traded = {d: 47_000_000 + 1000 * d.day for d in sessions_between(date(2021, 7, 1), date(2022, 1, 31))}
     fake = FakeEodhd({"BIG": stock(90), "MID": stock(60), "LOW": stock(40),
-                      "COMPANY": stock(94, price=2.0, splits={split: 1 / 150}, volumes=as_traded)})
+                      "COMPANY": stock(94, price=2.0, splits={split: 1 / 150}, volumes=as_traded, whole_history=whole_history)})
     sample(fake, lake, SETTINGS, reports_dir=tmp_path)
     noted = manifest(lake)["sample"]
     assert [members(lake)[y]["most_traded"] for y in ("2021", "2022")] == [["COMPANY", "BIG"]] * 2
@@ -574,6 +576,33 @@ def test_parts_of_shares_settle_the_volume_of_their_own_december_over_the_verdic
     assert top[0]["COMPANY"] == (95, "adjusted") and top[1]["COMPANY"] == (94, "unadjusted")
     assert [noted[y]["settled_by_parts"] for y in ("2021", "2022")] == [["COMPANY"], []]
     assert "Volume basis settled by parts of shares: 1 (COMPANY)" in (tmp_path / "eodhd_sample.md").read_text()
+
+
+def test_market_days_on_another_basis_prove_nothing_about_the_history(lake):
+    """The history of TRADED is as traded, and the one of DIVIDED is divided up to June 2021. The market days are not."""
+    split = date(2022, 2, 1)
+    sessions = sessions_between(date(2020, 1, 2), date(2022, 1, 31))
+    traded = {d: 47_000_000 + 1001 * d.day for d in sessions}
+    late = {d: v for d, v in traded.items() if d >= date(2021, 7, 1)}
+    more = {"splits": {split: 1 / 150}, "whole_history": True}
+    fake = FakeEodhd({"BIG": stock(98), "MID": stock(60), "TRADED": stock(94, price=2.0, volumes=traded, bulk_volume=1 / 150, **more),
+                      "DIVIDED": stock(140, price=3.0, volumes=late, bulk_volume=150.001, **more)})
+    sample(fake, lake)
+    noted = manifest(lake)["sample"]["2021"]
+    assert members(lake)["2021"] == {"most_traded": ["BIG", "TRADED"], "smaller": ["MID"]}
+    assert noted["settled_by_parts"] == []
+
+
+def test_only_days_with_the_historys_volume_but_for_rounding_count():
+    def bars(volumes):
+        return [(f"2020-12-{i + 1:02d}", 5.0, v, "2022-03-01") for i, v in enumerate(volumes)]
+
+    split, own = [("2021-06-01", 1 / 40)], bars([8123.0, 9456.0, 7789.0, 412_345_678.0])
+    near = eodhd_sample._unrounded(own, bars([8122.7, 9456.5, 7788.4, 412_345_000.5]))
+    assert [b[2] for b in near] == [8122.7, 9456.5, 412_345_000.5]
+    assert eodhd_sample._divided_by(near, split) == dict(split)
+    one = eodhd_sample._unrounded(own, bars([8122.7, 9460.5, 7788.4, 412_345_678.0]))
+    assert eodhd_sample._divided_by(one, split) == eodhd_sample._divided_by([], split) == {}
 
 
 def test_codes_the_owner_leaves_out_are_in_no_year_and_in_the_report(lake, tmp_path):
@@ -964,7 +993,7 @@ def test_two_codes_with_the_same_closes_count_once_and_share_classes_stay_apart(
              "PRICE": bars(closes, [v / 3 for v in volumes]),                   # the same closes, other volumes
              "STILL": bars([50.0] * 20, volumes), "STILL2": bars([50.0] * 20, [v * 1.5 for v in volumes]),
              "HALF": bars([*closes[:10], *[c + 1 for c in closes[10:]]], volumes),
-             "CLASS-B": bars([c + 0.01 * (i % 5) for i, c in enumerate(closes)], volumes)}
+             "CLASS-B": bars([c + 0.1 * (i % 5) for i, c in enumerate(closes)], volumes)}
     listed = {c: {"Name": f"Company {c}", "Isin": None, "active": c != "OLD"} for c in found}
     values = {c: sum(b[1] * b[2] for b in found[c]) for c in found}
     # A close that stands still shows nothing. OLD trades more, and NEW is the code in use.
@@ -981,6 +1010,23 @@ def test_closes_that_differ_only_by_rounding_are_the_same(days, differ):
     bars = {code: [(f"2020-12-{i + 1:02d}", c, v, "2022-03-01") for i, c in enumerate(found)]
             for code, found, v in [("ONE", closes, 1e6), ("TWO", near, 4e5)]}
     assert eodhd_sample._same_closes(bars) == {"ONE": {"TWO"}, "TWO": {"ONE"}}
+
+
+@pytest.mark.parametrize("price,apart", [
+    (143.0, [0.0] * 17 + [0.01, -0.01, 0.12, -0.13]), (143.0, [0.0] * 16 + [0.01, -0.01, 0.2]),    # a few days further apart
+    (46.0, [-0.0196 + 0.0001 * (i % 9) for i in range(22)])])                                      # every day a little
+def test_copies_a_little_more_than_half_a_cent_apart_are_the_same_at_higher_prices(price, apart):
+    closes = [round(price + 0.61 * (i % 6) - 0.23 * (i % 4), 2) for i in range(len(apart))]
+    bars = {code: [(f"2020-12-{i + 1:02d}", c, v, "2022-03-01") for i, c in enumerate(found)]
+            for code, found, v in [("ONE", closes, 1e6), ("TWO", [c + a for c, a in zip(closes, apart)], 4e5)]}
+    assert eodhd_sample._same_closes(bars) == {"ONE": {"TWO"}, "TWO": {"ONE"}}
+
+
+def test_companies_near_ten_dollars_that_move_by_a_cent_a_day_stay_apart():
+    first = [round(9.97 + 0.01 * (i % 5), 2) for i in range(22)]               # up to 10.01
+    found = {"SPAC1": first, "SPAC2": [round(c + 0.01, 2) for c in first], "SPAC3": [round(c - 0.01 * (i % 2), 2) for i, c in enumerate(first)]}
+    assert eodhd_sample._same_closes({code: [(f"2020-12-{i + 1:02d}", c, 1e6, "2022-03-01") for i, c in enumerate(closes)]
+                                      for code, closes in found.items()}) == {}
 
 
 def test_rounding_joins_no_different_penny_stocks_and_makes_no_still_price_move():
