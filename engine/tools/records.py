@@ -277,11 +277,15 @@ def _newest_first(entries: list[tuple[str, str, dict]]) -> list[tuple[str, str, 
 
 def _built_on(ctx: RunContext, entries: list[tuple[str, str, dict]]) -> dict[str, list[str]]:
     """For a developer, the strategies that read each signal, oldest first. Of a strategy seen
-    through a later date than the run's cap it is not told which signals those are."""
+    through a later date than the run's cap, or that reads a signal it is not shown, it is not
+    told which signals those are."""
     found: dict[str, list[str]] = {}
+    listed = {ident for kind, ident, _ in entries if kind == "signal"}
     for kind, ident, rec in reversed(entries):
-        if ctx.role == "developer" and kind == "strategy" and no_later(rec.get("seen_through"), ctx.cap):
-            for signal in rec.get("signals") or []:
+        signals = rec.get("signals") or []
+        if (ctx.role == "developer" and kind == "strategy" and no_later(rec.get("seen_through"), ctx.cap)
+                and listed.issuperset(signals)):
+            for signal in signals:
                 found.setdefault(signal, []).append(ident)
     return found
 
@@ -303,13 +307,15 @@ def _about(kind: str, item: dict, rec: dict, outcomes: dict[str, dict], fund: st
     return None if outcome_kind else True
 
 
-def _mentions(ctx: RunContext, kind: str, item: dict, rec: dict, query: str) -> bool:
+def _mentions(ctx: RunContext, kind: str, item: dict, rec: dict, query: str) -> bool | None:
     """Whether the query is in the title, the outcome or the ids of the signals used, or is the
-    name of something the signal's formula reads: a fund, a field or a series."""
+    name of something the signal's formula reads: a fund, a field or a series. None when it is in
+    nothing this run is shown of an item that keeps the rest hidden."""
     if query in f"{item['title']} {rec.get('outcome_key', '')} {' '.join(item.get('signals') or [])}".lower():
         return True
-    return (kind == "signal" and "hidden" not in item
-            and query in (c.lower() for c in text_constants(ctx.ledger.read_code(rec["code_sha256"]))))
+    if "hidden" in item and kind != "nothing_found":        # of a report only the title is searched
+        return None
+    return kind == "signal" and query in (c.lower() for c in text_constants(ctx.ledger.read_code(rec["code_sha256"])))
 
 
 def _kind(item: dict) -> str:

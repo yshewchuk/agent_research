@@ -423,7 +423,9 @@ def test_work_seen_later_is_listed_as_before_and_filters_tell_no_more_of_it(inst
         "sig-0002", "AAA 1", "Made-up signal 0 on AAA, with a title of about usual length", "hidden", "hidden", "hidden", "hidden",
         "registered", "hidden"]
     assert ids(ask("finder", fund="AAA"), "signals") == ["sig-0002", "sig-0001"]        # its outcome is shown
-    assert ids(ask("finder", query="BBB")) == ["sig-0001"]                              # what its formula reads is not
+    read = ask("finder", query="BBB")                                                   # what its formula reads is not
+    assert ids(read) == ["sig-0001"] and read["left_out"].startswith("1 more")
+    assert "left_out" not in ask("finder", query="BBB", group="nothing_found")          # a report's title is always shown
     # one report names the fund in its reasons; what the later one says beyond its title is not shown
     reports = ask("finder", fund="AAA", group="nothing_found")
     assert ids(reports) == ["nf-0001"] and reports["left_out"].startswith("1 more items do not say")
@@ -435,7 +437,11 @@ def test_work_seen_later_is_listed_as_before_and_filters_tell_no_more_of_it(inst
     assert ledger_rows(listed)["sig-0001"]["strategies"] == ["str-0001"]
     built = ask("developer", fund="AAA", group="strategies")
     assert ids(built) == ["str-0001"] and built["left_out"].startswith("1 more")
-    assert ids(ask("developer", query="sig-0001"), "strategies", "declines") == ["str-0001"]
+    used = ask("developer", query="sig-0001")
+    assert ids(used, "strategies", "declines") == ["str-0001"] and used["left_out"].startswith("2 more")
+    # a strategy that also reads a signal which is not listed is on no signal's row
+    made.add(made.strategy(1, signals=("sig-0001", "sig-0999")))
+    assert ledger_rows(ask("developer"))["sig-0001"]["strategies"] == ["str-0001"]
 
 
 def test_a_store_that_holds_nothing_back_has_no_confirmation(tmp_path):
