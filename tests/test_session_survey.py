@@ -137,9 +137,12 @@ def test_a_use_that_failed_by_luck_or_in_one_session_only_is_not_blamed(tmp_path
     # half of all calls fail, whatever they hold; three of them hold data.frame() and happen to fail
     wide = failed("explore", "out of memory", {"code": "def explore(data):\n    return data.frame('close')\n"})
     mixed = [plain(1), failed("explore", "out of memory", {"code": PLAIN.format("AAA", 7)})] * 5
-    alone = [by_ref(n) for n in range(5)]
-    doc, _ = surveyed(tmp_path, None, [write_bench(tmp_path / "bench", [{"calls": [*mixed, wide, wide]}, {"calls": [*mixed, wide]}, {"calls": [*mixed, *alone]}])])
-    assert doc["roles"]["finder"]["always_failing"] == []
+    lucky = write_bench(tmp_path / "lucky", [{"calls": [*mixed, wide, wide]}, {"calls": [*mixed, wide]}])
+    # one session repeats what fails twelve times, and nobody else tries it
+    alone = write_bench(tmp_path / "alone", [{"calls": [*map(plain, range(9)), *map(by_ref, range(12))]}, {"calls": [*map(plain, range(9))]}])
+    for bench in (lucky, alone):
+        doc, _ = surveyed(tmp_path / f"{bench.name}-page", None, [bench])
+        assert doc["roles"]["finder"]["always_failing"] == [], bench.name
 
 
 def test_a_field_and_a_kind_of_value_count_as_a_use_and_what_an_agent_called_its_own_does_not_show():
@@ -215,15 +218,15 @@ def test_unused_budget_and_tools_and_the_place_of_the_first_call(tmp_path):
 
 
 def test_how_sessions_end(tmp_path):
-    spent = refused("explore", "all tool calls are used up", check="budget")
+    spent = refused("chart", "all tool calls are used up", check="budget")
     finders = write_bench(tmp_path / "f", [{"calls": [SIGNAL, SIGNAL]}, {"calls": [NOTHING]}, {"calls": [plain(1)], "ended": "turn_limit"},
-                                           {"calls": [plain(1), spent, SIGNAL], "ended": "time_limit"}, {"calls": [plain(1)]}])
+                                           {"calls": [plain(1), spent, spent, SIGNAL], "ended": "time_limit"}, {"calls": [plain(1), spent]}])
     developers = write_bench(tmp_path / "d", [{"calls": [SUBMIT]}, {"calls": [DECLINE]}, {"calls": [DECLINE]},
                                               {"calls": [refused("decline", "reasons is required")], "ended": "error"}], "developer")
     doc, text = surveyed(tmp_path, None, [finders, developers])
     f, d = (doc["roles"][role]["ends"]["benchmarks"] for role in ("finder", "developer"))
     assert list(f["ends"].values()) == [2, 1, 2] and f["cut_off"] == {"turn_limit": 1, "time_limit": 1}
-    assert (f["cut_off_with_nothing"], f["used_up_calls_or_trials"], f["handed_in_each"], f["other_endings"]) == (1, 1, 1.5, {})
+    assert (f["cut_off_with_nothing"], f["used_up_calls_or_trials"], f["handed_in_each"], f["other_endings"]) == (1, 2, 1.5, {})
     assert d["ends"] == {"submitted a strategy": 1, "declined": 2, "handed in nothing and did not close": 1} and d["other_endings"] == {"error": 1}
     assert "FINDERS: 5 benchmark session(s)" in text and "DEVELOPERS: 4 benchmark session(s)" in text
     # a call refused because the budget is spent blames no use of the tool
@@ -307,7 +310,7 @@ def test_blanking_by_hand():
     assert blanked("'gold_lead'") == "[name]" and blanked("float64 of AAA/BBB at -1.5e-3") == "float[n] of [name] at [n]"
     assert blanked("line 12: the number 5021 lies inside this store's range; it's late") == "the number [n] lies inside this store's range; it's late"
     assert blanked("signal sig-0012 is not confirmed. Name another signal.") == "[left out] Name another signal."
-    assert blanked_prose("A chart of GLD and spy since 2020-01-05. The return was 3. It held up.", frozenset({"SPY"})) == "A chart of [name] since [n]."
+    assert blanked_prose("A chart of GLD and spy since 2020-01-05. The return was 3. It held up. Its confirmation was weak. No form passed the gates.", frozenset({"SPY"})) == "A chart of [name] since [n]."
     assert (shape("SG.0123456789ABCDEF0123"), shape("close"), shape("sig-0001:AAA"), shape("gold_lead"), shape("two words")) == (
         "[name].[id]", "close", "[id]:[name]", None, None)
 
