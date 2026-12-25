@@ -291,7 +291,7 @@ def uses_of(call: Call) -> set[str]:
 
 # ---------- where a call holds the name a message gives ----------
 
-IN_CODE, ELSEWHERE, NOWHERE, PARTLY = PLACES = ("written out in the code", "in another field of the call", "nowhere in the call", "some of its names in the call")
+IN_CODE, ELSEWHERE, NOWHERE, PARTLY = PLACES = ("written out in the code", "in another field of the call", "nowhere in the call", "names in different places")
 CUT_NAME = 30                                # a message may cut a long name: so many characters of it tell which it is
 
 
