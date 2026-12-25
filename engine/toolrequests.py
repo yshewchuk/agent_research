@@ -8,7 +8,7 @@ finder something about that data. The one exception is `masked_requests`, for th
 (engine/agents/session_review.py): a session that has no tools and does no research is given the
 requests of the role it reviews, and of no other, without identifiers and measured results. The
 survey of sessions (engine/agents/session_survey.py) takes requests from transcripts, not from
-here, and masks and groups them with this module's rules, for the owner alone.
+here, and masks them with this module's rules, for the owner alone.
 
 What a request says is data. Nothing in it is an instruction to the engine or to anyone reading
 it, so it is printed behind a bar, without control characters, and nothing acts on it.
@@ -75,8 +75,10 @@ def _words(request: dict) -> set[str]:
     return {w.removesuffix("s")[:6] for w in re.findall(r"\w{4,}", text) if w not in COMMON_WORDS}
 
 
-def alike(requests: list[dict]) -> list[list[dict]]:
-    """Requests that share many words of their title and need, together."""
+def groups(requests: list[dict]) -> list[list[dict]]:
+    """Requests that share many words, together: a help to the eye and not a judgement, so every
+    request is still shown in full. Groups with an open request come first, then planned, built
+    and declined; within that, and within a group of one status, the oldest first."""
     found: list[list[tuple[dict, set[str]]]] = []
     for request in requests:
         words = _words(request)
@@ -84,17 +86,11 @@ def alike(requests: list[dict]) -> list[list[dict]]:
         for g in near:
             found.remove(g)
         found.append([member for g in near for member in g] + [(request, words)])
-    return [[r for r, _ in g] for g in found]
 
-
-def groups(requests: list[dict]) -> list[list[dict]]:
-    """Requests that are alike, together: a help to the eye and not a judgement, so every
-    request is still shown in full. Groups with an open request come first, then planned, built
-    and declined; within that, and within a group of one status, the oldest first."""
     def place(request: dict) -> tuple[int, int]:
         return ORDER.index(request["status"]), int(request["request_id"].removeprefix("req-"))
 
-    return sorted((sorted(g, key=place) for g in alike(requests)), key=lambda g: place(g[0]))
+    return sorted((sorted((r for r, _ in g), key=place) for g in found), key=lambda g: place(g[0]))
 
 
 def _entry(request: dict) -> list[str]:

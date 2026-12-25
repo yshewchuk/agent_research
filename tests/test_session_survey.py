@@ -16,8 +16,9 @@ from engine.agents.bench import RESERVED_START
 from engine.agents.session_digest import Call
 from engine.agents.session_reasons import MAX_GROUPS, numbered, read_groups
 from engine.agents.session_review import BadAnswer
-from engine.agents.session_survey import (ANY_USE, bench_jobs, blanked, blanked_prose, instance_jobs, read_all, shape, survey_sessions,
-                                          uses_of)
+from engine.agents.session_survey import (ANY_USE, ELSEWHERE, GONE, IN_CODE, NOWHERE, PARTLY, bench_jobs, blanked, blanked_prose, instance_jobs,
+                                          place_of_name, read_all, shape, survey_sessions, uses_of)
+from engine.agents.session_wishes import LARGE, alike, likeness, wishes_of
 from engine.cli import main
 from engine.config import Instance
 from engine.instance import REPO_ROOT, init_instance
@@ -101,7 +102,7 @@ def write_instance(path: Path, sessions: list[dict]) -> Path:
     for n, session in enumerate(sessions):
         session = dict(session)
         day, run = session.pop("day", "2026-01-01"), f"run-{session.get('day', '2026-01-01').replace('-', '')}T0000{n:02d}Z-abcdef"
-        book.write_run({"id": run, "role": session.get("role", "finder"), "store": "curated", "started": f"{day}T10:00:00Z", "status": "ended"})
+        book.write_run({"id": run, "role": session.get("role", "finder"), "store": "curated", "started": f"{day}T10:{n:02d}:00Z", "status": "ended"})
         write_session(inst.reports_dir / "runs" / run, **session)
     return inst.path
 
@@ -131,7 +132,7 @@ def test_one_use_of_a_tool_that_always_fails_comes_first_while_its_other_uses_wo
     assert {k: first["benchmarks"][k] for k in ("calls", "failed", "sessions", "others", "others_failed")} == {
         "calls": 8, "failed": 8, "sessions": 4, "others": 24, "others_failed": 0}
     assert (first["real"]["calls"], first["real"]["failed"], first["real"]["sessions"]) == (2, 2, 2)
-    assert first["benchmarks"]["told"] == {"what": "error: KeyError", "calls": 8, "message": "series [name] was not given to this code (given: none); "
+    assert first["benchmarks"]["told"] == {"what": "error: KeyError", "calls": 8, "names": {IN_CODE: 8}, "message": "series [name] was not given to this code (given: none); "
                                            "write the name of an offered series out in full in the code, as list_universe gives it"}
     assert first["benchmarks"]["example"] == {"session": "bench/mine/planted/01", "line": 16}
     # a tool that fails whatever it is sent is said as such, and no single use of it is blamed
@@ -207,7 +208,7 @@ def test_a_repeat_is_a_failure_after_the_message_was_read(tmp_path):
     doc, text = surveyed(tmp_path, None, [write_bench(tmp_path / "bench", [
         {"calls": [late, plain(1), late, late]}, {"calls": [late, late, late], "together": True}, {"calls": [late, plain(1)]}])])
     (row,) = doc["roles"]["finder"]["failures"]
-    assert row["benchmarks"] == {"calls": 7, "share_of_the_tools_calls": 1.0, "sessions": 3, "again": 2, "again_sessions": 1,
+    assert row["benchmarks"] == {"calls": 7, "share_of_the_tools_calls": 1.0, "sessions": 3, "again": 2, "again_sessions": 1, "names": {},
                                  "example": {"session": "bench/mine/planted/01", "line": 2}}
     part = text.split("3. The same failure again")[1].split("4. What is left")[0]
     assert re.search(r"3 +1 \(33%\) +2 +chart +rejected: input\. the title is missing", part)
@@ -263,17 +264,103 @@ def test_a_call_the_session_never_got_a_reply_to_is_not_done(tmp_path):
     assert r["always_failing"] == [], "it says nothing of how the tool was used"
 
 
+def ask(title, need):
+    return ok("request_tool", {"title": title, "need": need, "why": "It would help."})
+
+
 def test_requests_in_nearly_the_same_words_are_one_and_the_two_kinds_stay_apart(tmp_path):
-    def ask(title, need):
-        return ok("request_tool", {"title": title, "need": need, "why": "It would help."})
     bench = write_bench(tmp_path / "bench", [{"calls": [ask("Longer charts", "Charts with more than 300 bars")]}, {"calls": [ask("Lagged regression", "A regression over lags")]},
                                              {"calls": [refused("request_tool", "too many", {"title": "Longer charts", "need": "Charts with more bars"})]}])
     inst = write_instance(tmp_path / "inst", [{"calls": [ask("Longer chart", "A chart with more bars of GLD"), ask("Longer charts", "Charts with more bars")]}])
     doc, text = surveyed(tmp_path, inst, [bench])
-    asked = {x["title"].rstrip("s"): x for x in doc["roles"]["finder"]["asked_for"]}
+    asked = {x["title"].rstrip("s"): x for x in doc["roles"]["finder"]["asked_for"]["groups"]}
     assert set(asked) == {"Longer chart", "Lagged regression"}
     assert asked["Longer chart"]["real"] == {"requests": 2, "sessions": 1} and asked["Longer chart"]["benchmarks"] == {"requests": 1, "sessions": 1}
     assert "real: 2 in 1 session(s), benchmarks: 1 in 1 session(s): Longer chart" in text and "GLD" not in text
+    assert "real: 2 request(s) with 2 wish(es); benchmarks: 2 request(s) with 2 wish(es); 2 group(s), of which 1 hold one wish" in text
+    assert "A group is by wording only" in text
+
+
+# what most requests say in the same words, whatever they ask for
+THE_REST = (" Input: the formula as in test_signal and an outcome with kind, symbol and horizon. Output: the rank correlation with its range and the number of "
+            "independent windows, for GLD and my_fund. It should follow the rules on later data and count as one trial.")
+DIFFERENT = [("Pooled tests for volatility", "Let test_signal take several symbols for a volatility outcome."),
+             ("Partial correlation by period", "Show the partial correlation of each sub-period."),
+             ("Luck threshold for screens", "Say what the best of many screened candidates would reach by luck."),
+             ("Page through the ledger listing", "search_ledger should give its listing in pages."),
+             ("Entry delay", "Start the outcome a day after the signal."), ("Let a strategy limit its funds", "A strategy names the funds it may hold.")]
+ALSO_POOLED = [("Volatility tests pooled over symbols", "Pool the later volatility of a list of symbols."),
+               ("Pool volatility outcomes", "I want volatility measured over all funds of a group at once.")]
+
+
+def test_requests_that_share_only_how_they_are_put_stay_apart_and_one_wish_in_different_words_is_one_group(tmp_path):
+    sessions = [{"calls": [ask(title, need + THE_REST)]} for title, need in [*DIFFERENT, *ALSO_POOLED]]
+    doc, text = surveyed(tmp_path, None, [write_bench(tmp_path / "bench", sessions)])
+    first, *others = doc["roles"]["finder"]["asked_for"]["groups"]
+    assert first["benchmarks"] == {"requests": 3, "sessions": 3} and "olatility" in first["title"] and first["most_different"] == []
+    assert sorted(x["title"] for x in others) == sorted(title for title, _ in DIFFERENT[1:])
+
+
+def test_a_wish_must_be_like_the_whole_group_and_not_like_one_of_it():
+    # each is like the next one, and the ends have nothing in common
+    names = ["gold", "copper", "silver", "oil", "wheat", "sugar", "coffee", "cotton"]
+    chain = [{"title": f"{a} {b} {c}", "need": ""} for a, b, c in zip(names, names[1:], names[2:])]
+    like = likeness(chain)
+    assert min(like[i, i + 1] for i in range(len(chain) - 1)) > 0.5 and like[0, -1] == 0
+    assert max(map(len, alike(like))) <= 3
+
+
+def test_a_request_with_several_wishes_is_split_and_a_list_of_what_one_thing_returns_is_not(tmp_path):
+    for need in ("Two additions would help: (1) pooled volatility tests; (2) pages in the ledger listing.", "1. pooled volatility tests\n2. pages in the ledger listing",
+                 "First, pooled volatility tests; and second, pages in the ledger listing.", "I need\n- pooled volatility tests\n- pages in the ledger listing."):
+        assert [re.sub(r"\W+$", "", text) for _, text in wishes_of("Two wishes", need)] == ["pooled volatility tests", "pages in the ledger listing"], need
+    assert wishes_of("", "(a) Entry delay: start the outcome later. (b) Longer charts: show more bars.") == [
+        ("Entry delay", "start the outcome later."), ("Longer charts", "show more bars.")]
+    for need in ("A table that returns for each fifth: (1) the count of days there, (2) the mean outcome with its range.", "Allow lag 1. A lag of 2. is also fine",
+                 "A chart of lag 3) and then of lag 1) alone"):
+        assert wishes_of("One", need) == [("One", need)]
+    bench = write_bench(tmp_path / "bench", [{"calls": [ask("Three things", "(1) Entry delay: start the outcome a day later. (2) Pool the volatility tests of all funds. (3) Entry delay of the outcome by a day.")]},
+                                             {"calls": [ask("Entry delay", "Start the outcome a day later."), ask("GLD 0.5", "It was confirmed.")]}])
+    doc, text = surveyed(tmp_path, None, [bench])
+    asked = doc["roles"]["finder"]["asked_for"]
+    assert asked["benchmarks"] == {"requests": 3, "wishes": 5, "blanked_whole": 1}
+    # two wishes for one thing in a request are one request for it
+    assert [(x["title"], x["wishes"], x["benchmarks"]["requests"]) for x in asked["groups"]] == [("Entry delay", 3, 2), ("Pool the volatility tests of all funds.", 1, 1)]
+    assert "1 wish(es) stand in no group: nothing was left of them" in text
+
+
+def test_a_large_group_that_may_be_mixed_shows_its_most_different_titles(tmp_path):
+    several = [("Breakdown table by sector", ""), *[("Breakdown table by weekday", "")] * LARGE, ("Breakdown table by month", "")]
+    one = [("Longer charts", "Charts with more bars.")] * LARGE
+    doc, text = surveyed(tmp_path, None, [write_bench(tmp_path / "bench", [{"calls": [ask(title, need or f"A {title}")]} for title, need in [*several, *one, *DIFFERENT]])])
+    groups = {x["title"]: x for x in doc["roles"]["finder"]["asked_for"]["groups"]}
+    assert set(groups["Breakdown table by weekday"]["most_different"]) == {"Breakdown table by sector", "Breakdown table by weekday", "Breakdown table by month"}
+    assert groups["Longer charts"]["wishes"] == LARGE and groups["Longer charts"]["most_different"] == []
+    assert text.count("may be about several things. The most different: Breakdown table by ") == 1
+
+
+# ---------- where a call holds the name a message gives ----------
+
+def test_a_name_that_was_written_out_is_told_from_one_the_code_built(tmp_path):
+    whole = [failed("explore", NOT_GIVEN.format("GOLD"), {"code": BY_REF.format("GOLD", n)}, "KeyError") for n in (5, 6)]
+    built = failed("explore", NOT_GIVEN.format("GOLD"), {"code": "def explore(data):\n    return {'x': data.ref('SG.' + 'GO' + 'LD')}\n"}, "KeyError")
+    doc, text = surveyed(tmp_path, write_instance(tmp_path / "inst", [{"calls": [built, plain(1)]}, {"calls": [built, plain(1)]}]), [write_bench(tmp_path / "bench", [{"calls": whole}, {"calls": [built]}])])
+    (row,) = doc["roles"]["finder"]["failures"]
+    assert row["real"]["names"] == {NOWHERE: 2} and row["benchmarks"]["names"] == {IN_CODE: 2, NOWHERE: 1}
+    assert "<its name: real nowhere in the call in 2; benchmarks written out in the code in 2, nowhere in the call in 1>" in text
+    assert "told in 2 of them: error: KeyError. series [name] was not given" in text and "<its name: nowhere in the call in 2>" in text and "GOLD" not in text
+
+
+@pytest.mark.parametrize("message, code, more, place", [
+    ("name 'pdx' is not defined", "x = pdx.Series()", {}, IN_CODE), ("'open' may not be used in submitted code", "open('x')", {}, IN_CODE),
+    ("'DataView' object has no attribute 'prices'", "data.prices('AAA')", {}, IN_CODE), ('"gold_lead"', "x['gold_' + 'lead']", {}, NOWHERE),
+    ("signal 'gold_lead' must be one of 'close', 'open'", "data.series('AAA', 'close')", {}, NOWHERE), ("'GLD' is unknown", "x = 1", {"outcome": {"symbols": ["GLD"]}}, ELSEWHERE),
+    ("no pair of 'GLD' and 'XLF'", "x = 'GLD'", {}, PARTLY), ("signal sig-0042 was not given", "data.signal('sig-0042')", {}, IN_CODE), ("signal sig-0042 was not given", "data.signal('sig-' + '0042')", {}, NOWHERE),
+    (f"series {'SG.' + 'A' * 37!r} was not given", f"data.ref({'SG.' + 'A' * 50!r})", {}, IN_CODE), ("series 'SG.A' was not given", "data.ref('SG.A.B')", {}, NOWHERE),
+    ("unsupported operand type(s) for +: 'int' and 'str'", "1 + 'x'", {}, None), ("out of memory", "x = 1", {}, None), ("'(' was never closed", "f(", {}, None),
+    ("name 'x1' is not known", None, {}, None), ("name 'x1' is not known  ", "# x1\ny = 1", {}, NOWHERE)])
+def test_where_a_call_holds_what_the_message_names(message, code, more, place):
+    assert place_of_name(message, {"code": code, **more}) == place
 
 
 # ---------- a real instance ----------
@@ -293,6 +380,42 @@ def test_the_same_figures_by_day_show_what_grows(tmp_path):
     assert "7. Real sessions by the day they began" in text
     doc, _ = surveyed(tmp_path / "later", inst, since="2026-01-02")
     assert doc["roles"]["finder"]["sessions"] == {"real": 3, "benchmarks": 0} and [d["day"] for d in doc["roles"]["finder"]["days"]] == ["2026-01-02", "2026-01-03"]
+
+
+def test_what_no_session_met_lately_is_dated_and_stands_apart(tmp_path):
+    def session(*calls, day="2026-01-01"):
+        return {"day": day, "calls": [plain(1), *calls, NOTHING]}
+    late, large = refused("chart", "the title is missing"), refused("chart", "the picture is too large")
+    drawn = ok("chart", {"title": "Calm"})
+    # by_ref fails in the first sessions and works later, `late` met three sessions twice, `large` stays
+    works = ok("explore", {"code": BY_REF.format("0" * 20, 5)})
+    old = [session(*[by_ref(n)] * 4, late, late) for n in range(3)]
+    new = [session(*([works] if n == 5 else []), *([drawn] if n in (2, 7) else []), *([large, large] if n == GONE - 1 else []), day="2026-01-02") for n in range(GONE)]
+    bench = write_bench(tmp_path / "bench", [session(late)])
+    doc, text = surveyed(tmp_path, write_instance(tmp_path / "inst", [*old, *new]), [bench])
+    r = doc["roles"]["finder"]
+    rows = {x["message"][:12]: x for x in r["failures"]}
+    assert [x["gone"] for x in r["failures"]] == [False, True, True] and r["failures"][0] is rows["the picture "]
+    title = rows["the title is"]
+    assert title["real"]["seen"] == {"last_seen": "2026-01-01T10:02:00Z", "sessions_since": GONE, "tried_since": 3} and title["again_gone"]
+    assert rows["the picture "]["real"]["again_seen"] == {"last_seen": f"2026-01-02T10:{GONE + 2}:00Z", "sessions_since": 0, "tried_since": 0}
+    (use,) = r["always_failing"]
+    assert use["gone"] and use["real"]["seen"] == {"last_seen": "2026-01-01T10:02:00Z", "sessions_since": GONE, "tried_since": 1}
+    # what still happens comes first, though it touched fewer sessions
+    for part, until in (("1. Fails every time", "2. Calls refused"), ("2. Calls refused", "3. The same failure"), ("3. The same failure", "4. What is left")):
+        here = text.split(part)[1].split(until)[0]
+        assert f"Probably gone: met by none of the {GONE} newest real sessions of this role" in here
+        if not part.startswith("1"):
+            assert here.index("the picture is too large") < here.index("Probably gone") < here.index("the title is missing")
+            assert re.search(rf"2026-01-01 10:02 +{GONE} +3 .*chart +rejected: input\. the title is missing", here)
+    assert "last seen 2026-01-01 10:02; 10 sessions began after that, and 1 of them used it so without failing" in text
+    assert "Sessions that met the commonest failures of part 2" in text and r["followed_by_day"][0]["message"] == "the picture is too large"
+
+    # one session fewer since, and it is not set apart; a benchmark alone has no such dates
+    doc, text = surveyed(tmp_path / "fewer", write_instance(tmp_path / "fewer-inst", [*old, *new[1:]]))
+    assert not any(x["gone"] or x["again_gone"] for x in doc["roles"]["finder"]["failures"]) and "Probably gone" not in text
+    doc, text = surveyed(tmp_path / "alone", None, [bench])
+    assert "last seen" not in text.split("2. Calls refused")[1] and "seen" not in doc["roles"]["finder"]["failures"][0]["benchmarks"]
 
 
 # what a real instance's records hold and the survey may not show
@@ -342,6 +465,10 @@ def test_nothing_of_what_was_found_reaches_the_page(tmp_path, capsys):
 def test_blanking_by_hand():
     assert blanked("'gold_lead'") == "[name]" and blanked("float64 of AAA/BBB at -1.5e-3") == "float[n] of [name] at [n]"
     assert blanked("line 12: the number 5021 lies inside this store's range; it's late") == "the number [n] lies inside this store's range; it's late"
+    # quotes round the whole message are Python's; two names in quotes at its ends are not such
+    assert blanked("'DataView' object has no attribute 'goldlead'") == "[name] object has no attribute [name]"
+    message = "no 'goldlead' here\nor \"there\""
+    assert blanked(repr(message)) == blanked(message) == "no [name] here or [name]" and repr(message).count("\\'") == 2
     assert blanked("signal sig-0012 is not confirmed. Name another signal.") == "[left out] Name another signal."
     assert blanked_prose("A chart of GLD and spy since 2020-01-05. The return was 3. It held up. Its confirmation was weak. No form passed the gates.", frozenset({"SPY"})) == "A chart of [name] since [n]."
     assert (shape("SG.0123456789ABCDEF0123"), shape("close"), shape("sig-0001:AAA"), shape("gold_lead"), shape("two words")) == (
@@ -373,14 +500,27 @@ def test_a_session_that_never_began_is_named(tmp_path):
     assert doc["sources"][0]["finder"] == 1 and doc["sources"][0]["left_out"] == 1
 
 
-@pytest.mark.parametrize("about, message", [
-    ({"reserved": True}, "reserved markets"), ({"seed": RESERVED_START}, "reserved markets"),
-    ({"finished": None, "stopped": "KeyboardInterrupt: "}, "not finished .it stopped early")])
-def test_reserved_and_unfinished_benchmarks_are_refused(tmp_path, about, message):
+STOPPED = {"finished": None, "stopped": "KeyboardInterrupt: "}
+
+
+@pytest.mark.parametrize("about", [{"reserved": True}, {"seed": RESERVED_START}, {"reserved": True, **STOPPED}])
+def test_reserved_benchmarks_are_refused(tmp_path, about):
     good, bad = write_bench(tmp_path / "good", [{"calls": [NOTHING]}]), write_bench(tmp_path / "bad", [{"calls": [NOTHING]}], **about)
-    with pytest.raises(AgentError, match=f"bad: this benchmark .*{message}"):
+    with pytest.raises(AgentError, match="bad: this benchmark ran on reserved markets"):
         survey_sessions(None, [good, bad], out=tmp_path / "page")
     assert not (tmp_path / "page").exists()
+
+
+def test_an_unfinished_benchmark_is_left_out_and_named(tmp_path):
+    good, bad = write_bench(tmp_path / "good", [{"calls": [NOTHING]}]), write_bench(tmp_path / "bad", [{"calls": [refused("chart", "the title is missing")]}], **STOPPED)
+    said = []
+    doc, text = surveyed(tmp_path, None, [bad, good], say=said.append)
+    assert doc["left_out_benchmarks"] == [{"benchmark": str(bad), "why": "this benchmark is not finished (it stopped early: KeyboardInterrupt: )"}]
+    assert f"Left out: {bad}: this benchmark is not finished" in text and any(str(bad) in s for s in said)
+    assert [s["name"] for s in doc["sources"]] == [str(good)] and doc["roles"]["finder"]["sessions"]["benchmarks"] == 1 and doc["roles"]["finder"]["failures"] == []
+    with pytest.raises(AgentError, match="nothing to survey: .*bad: this benchmark is not finished"):
+        survey_sessions(None, [bad], out=tmp_path / "other")
+    assert not (tmp_path / "other").exists()
 
 
 def test_two_benchmarks_in_folders_of_one_name_stay_two(tmp_path):

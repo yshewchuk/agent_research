@@ -12,6 +12,9 @@ the agents' way by how many sessions it touches. It is worked out by code, witho
     6. what agents asked for with request_tool
     7. for a real instance, the same by day
 
+Where a real instance is read, parts 1 to 3 say when a thing was last seen, and what none of its last
+sessions met stands apart as probably gone.
+
 With `--reasons` one model session without tools then sorts why sessions stopped (session_reasons.py).
 
 Finders and developers stand apart. Real sessions and benchmark sessions stand side by side and are
@@ -61,12 +64,13 @@ from ..ledger import now_utc, read_ledger
 from ..sandbox import study, ta
 from ..sandbox.market import FIELDS, IntradayView
 from ..sandbox.strategy import State
-from ..toolrequests import IDENTIFIER, RESULT, alike, masked, printable
+from ..toolrequests import IDENTIFIER, RESULT, masked, printable
 from . import SERVER_NAME, AgentError
 from .bench import _private, _table
 from .launcher import SUMMARY_FILE, TRANSCRIPT_FILE
 from .session_digest import CUT, Call, _short, read_card, read_transcript, refuse_unfinished, trouble, used_of
 from .session_reasons import format_reasons, ready, sort_reasons
+from .session_wishes import alike, likeness, most_alike, most_different, wishes_of
 from .settings import check_outside, inside
 from .toolserver import stock_groups, tool_definitions
 from .trial import COPY_MARK
@@ -82,7 +86,8 @@ BY_CHANCE = 0.01                             # how often chance may bring up a u
 USES_EACH = 5                                # ways of using one tool that are named
 CUT_SHORT = "no reply: the session ended before one came"
 OUT_OF_TURN = ("rejected: budget", "rejected: closed", CUT_SHORT)      # for when the call was made, not for how
-SHOWN, SHOWN_DAYS = 25, 5                    # reasons on the page, and those followed by day; survey.json has them all
+GONE = 10                                    # not met by so many real sessions in a row, the newest: probably gone
+SHOWN, SHOWN_GONE, SHOWN_DAYS = 25, 10, 5    # reasons on the page, those probably gone, and those followed by day; survey.json has them all
 MAX_MESSAGE = 200
 ANY_USE = "whatever it is sent"
 LIMITS = ("turn_limit", "time_limit", "budget")
@@ -130,12 +135,20 @@ def _blank(text: str, symbols: frozenset[str]) -> str:
     return RUN_OF.sub(r"\1", NUMBER.sub("[n]", text))
 
 
+def _plain(message: str) -> str:
+    text = " ".join(printable(message).split())
+    if text.startswith(("'", '"')):                         # a KeyError puts its whole message in quotes
+        with contextlib.suppress(SyntaxError, ValueError):  # and this only begins with a name in quotes
+            whole = ast.literal_eval(text)
+            if isinstance(whole, str) and re.search(r"['\"]", whole):
+                return " ".join(printable(whole).split())
+    return text
+
+
 def blanked(message: str, symbols: frozenset[str] = frozenset()) -> str:
     """A message of a tool as the reason it gives: one text for all that differ only in names, ids
     and numbers. A sentence that holds a word for a result is left out."""
-    text = " ".join(printable(message).split())
-    if len(text) > 2 and text[0] == text[-1] and text[0] in "'\"" and re.search(r"['\"]", text[1:-1]):
-        text = text[1:-1].replace("\\'", "'")               # a KeyError puts its whole message in quotes
+    text = _plain(message)
     text = re.sub(r"^line \d+: ", "", text.removeprefix("rejected by the static check: "))
     text = _blank(QUOTED.sub("[name]", text), symbols)
     parts = ["[left out]" if _tells_a_result(s) else s for s in re.split(r"(?<=[.!?;])\s+", text)]
@@ -276,6 +289,52 @@ def uses_of(call: Call) -> set[str]:
     return _input_uses(call.input) | (_code_uses(code) if isinstance(code, str) and code.strip() else set())
 
 
+# ---------- where a call holds the name a message gives ----------
+
+IN_CODE, ELSEWHERE, NOWHERE, PARTLY = PLACES = ("written out in the code", "in another field of the call", "nowhere in the call", "some of its names in the call")
+CUT_NAME = 30                                # a message may cut a long name: so many characters of it tell which it is
+
+
+@lru_cache(maxsize=16)
+def _written(code: str) -> frozenset[str] | None:
+    """Every whole text and every name written in the code. None when it does not parse."""
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    return frozenset(v for n in ast.walk(tree) for v in ([n.value] if isinstance(n, ast.Constant) else
+                                                         [getattr(n, f, None) for f in ("id", "attr", "arg", "name", "module")]) if isinstance(v, str))
+
+
+def _texts(value) -> set[str]:
+    """The keys and texts of a call's input."""
+    if isinstance(value, dict):
+        return set(value) | {t for v in value.values() for t in _texts(v)}
+    return {t for v in value for t in _texts(v)} if isinstance(value, list) else {value} if isinstance(value, str) else set()
+
+
+def place_of_name(message: str, given: dict) -> str | None:
+    """Where the call holds what the message names: one of PLACES. A name that stands nowhere in the call
+    was put together or met by the code while it ran, or it is what the message misses. The names are those
+    in quotes, or else the ids, tickers and names with an underscore. Words of the engine's own and Python's
+    names of types count only when there is no other. None without a name or without code."""
+    code = given.get("code")
+    if not isinstance(code, str) or (written := _written(code)) is None:
+        return None
+    text = _plain(message)
+    names = [m.group(0)[1:-1] for m in QUOTED.finditer(text) if not text[m.end():].startswith(" object")]
+    names = names or [m.group(0) for pattern in (IDENTIFIER, CAPITALS, JOINED) for m in pattern.finditer(text)]
+    names = [n for n in names if re.search(r"[^\W\d]", n) and n != "NoneType" and not isinstance(getattr(builtins, n, None), type)]
+    names = [n for n in names if n not in engine_words()] or names
+    others = _texts({k: v for k, v in given.items() if k != "code"})
+
+    def holds(texts, name: str) -> bool:
+        return name in texts or len(name) >= CUT_NAME and any(t.startswith(name) for t in texts)
+
+    places = {IN_CODE if holds(written, n) else ELSEWHERE if holds(others, n) else NOWHERE for n in names}
+    return (places.pop() if len(places) == 1 else PARTLY) if places else None
+
+
 # ---------- one session ----------
 
 @dataclass(frozen=True)
@@ -286,7 +345,7 @@ class Job:
     id: str
     folder: Path
     role: str | None
-    day: str | None = None
+    began: str | None = None                 # in UTC, as the ledger writes it
     ended: str | None = None
     symbols: frozenset[str] = frozenset()
     reasons: bool = False                    # whether what it wrote on stopping is wanted
@@ -301,6 +360,7 @@ class Made:
     asked: int
     answered: int | None
     length: int
+    places: tuple[str | None, ...] = ()      # for each reason, where the call holds the name it gives
 
     @property
     def misused(self) -> bool:
@@ -314,14 +374,18 @@ class Facts:
     source: str
     id: str
     role: str
-    day: str | None
+    began: str | None
     ended: str
     left_out: str | None = None              # why the session is not in the figures
     offered: tuple[str, ...] | None = None
     used: dict = field(default_factory=dict)
     calls: list[Made] = field(default_factory=list)
-    requests: list[dict] = field(default_factory=list)
+    requests: list[list[dict]] = field(default_factory=list)       # the wishes of each, blanked
     stopping: str = ""                       # why it stopped, in its own words and blanked, if wanted
+
+    @property
+    def day(self) -> str | None:
+        return self.began[:10] if self.began else None
 
     @property
     def end(self) -> str:
@@ -332,24 +396,29 @@ class Facts:
         return NOTHING
 
 
-def _reasons(call: Call, reply: dict, symbols: frozenset[str]) -> tuple[tuple[str, str], ...]:
+def _reasons(call: Call, reply: dict, symbols: frozenset[str]) -> dict[tuple[str, str], str | None]:
+    """Why a call was not carried out: what happened and the message blanked, and for each where the
+    call holds the name that the message gives."""
     if call.answered is None:                # nobody knows whether it was carried out, so it counts as not done
-        return ((CUT_SHORT, ""),)
+        return {(CUT_SHORT, ""): None}
     why = trouble(call, reply)
     if not reply and CUT.search(call.raw):
-        return (("no reply: not delivered whole", blanked(call.raw, symbols)),)
+        return {("no reply: not delivered whole", blanked(call.raw, symbols)): None}
     if why is None:
-        return ()
+        return {}
     what, message = why
     kind, code = what.partition(": ")[2], str(call.input.get("code") or "")
     if re.search(rf"\bclass\s+{re.escape(kind)}\b", code):
-        return (("error: one the agent's code defines", ""),)
+        return {("error: one the agent's code defines", ""): None}
     if re.search(rf"\braise\s+{re.escape(kind)}\b", code) or (kind == "AssertionError" and "assert" in code):
-        return ((what, "[written by the agent's own code]"),)
+        return {(what, "[written by the agent's own code]"): None}
     several = (reply.get("rejection") or {}).get("problems")
     each = [p.get("message") if isinstance(p, dict) else None for p in several] if isinstance(several, list) else []
     messages = each if each and all(isinstance(m, str) for m in each) else [message]
-    return tuple(dict.fromkeys((what, blanked(m, symbols)) for m in messages))
+    found: dict[tuple[str, str], str | None] = {}
+    for m in messages:
+        found.setdefault((what, blanked(m, symbols)), place_of_name(m, call.input))
+    return found
 
 
 def _offered(summary: dict, transcript: Path) -> tuple[str, ...] | None:
@@ -383,7 +452,7 @@ def _stopping(facts: Facts, calls: list[Call], report: str, symbols: frozenset[s
 
 def read_session(job: Job) -> Facts:
     """The facts of one session, or why it cannot be counted."""
-    facts = Facts(job.kind, job.source, job.id, job.role or "", job.day, job.ended or "unknown")
+    facts = Facts(job.kind, job.source, job.id, job.role or "", job.began, job.ended or "unknown")
     if job.role and job.role not in ROLES:
         return facts
     try:
@@ -411,10 +480,11 @@ def read_session(job: Job) -> Facts:
                 listed = reply["result"].get("symbols")
                 symbols |= {str(s.get("symbol")).upper() for s in listed if isinstance(s, dict)} if isinstance(listed, list) else set()
             known = frozenset(symbols)
-            facts.calls.append(Made(call.tool, _reasons(call, reply, known), tuple(sorted(uses_of(call))), call.asked,
-                                    call.answered, len(call.raw)))
+            why = _reasons(call, reply, known)
+            facts.calls.append(Made(call.tool, tuple(why), tuple(sorted(uses_of(call))), call.asked, call.answered, len(call.raw), tuple(why.values())))
             if call.tool == "request_tool" and reply.get("status") == "ok":
-                facts.requests.append({k: blanked_prose(call.input.get(k), known) for k in ("title", "need")})
+                facts.requests.append([{"title": blanked_prose(title, known), "need": blanked_prose(need, known)}
+                                       for title, need in wishes_of(*(str(call.input.get(k) or "") for k in ("title", "need")))])
         if job.reasons:
             facts.stopping = _stopping(facts, calls, str(summary.get("final_text") or closing), frozenset(symbols))
     except Exception as e:  # noqa: BLE001 - one broken record is named, and the other sessions are still read
@@ -424,12 +494,12 @@ def read_session(job: Job) -> Facts:
 
 # ---------- the sources ----------
 
-def _day_of(run_id: str, record: dict) -> str | None:
-    started = str(record.get("started") or "")[:10]
-    if re.fullmatch(r"\d{4}-\d\d-\d\d", started):
+def _began(run_id: str, record: dict) -> str | None:
+    started = str(record.get("started") or "")
+    if re.match(r"\d{4}-\d\d-\d\d", started):
         return started
-    found = re.match(r"run-(\d{4})(\d\d)(\d\d)T", run_id)
-    return "-".join(found.groups()) if found else None
+    found = re.match(r"run-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z", run_id)
+    return "{}-{}-{}T{}:{}:{}Z".format(*found.groups()) if found else None
 
 
 def instance_jobs(inst: Instance, since: str | None) -> list[Job]:
@@ -443,10 +513,24 @@ def instance_jobs(inst: Instance, since: str | None) -> list[Job]:
     symbols, jobs = frozenset(t.upper() for t in inst.all_tickers), []
     for run in sorted(records.keys() | folders):
         record = records.get(run, {})
-        day = _day_of(run, record)
-        if since is None or day is None or day >= since:
-            jobs.append(Job("real", str(inst.path), run, runs / run, record.get("role"), day, symbols=symbols))
+        began = _began(run, record)
+        if since is None or began is None or began >= since:
+            jobs.append(Job("real", str(inst.path), run, runs / run, record.get("role"), began, symbols=symbols))
     return jobs
+
+
+def unfinished(out: Path) -> str | None:
+    """Why a benchmark is left out, if it is not finished. One on reserved markets is refused, as is a
+    folder that holds none."""
+    try:
+        card = read_card(out)
+    except AgentError as e:
+        raise AgentError(f"{out}: {e}") from None
+    try:
+        refuse_unfinished(card)
+    except AgentError as e:
+        return blanked(str(e).partition(";")[0])
+    return None
 
 
 def bench_jobs(out: Path, name: str | None = None) -> list[Job]:
@@ -527,11 +611,28 @@ def _use_figures(calls: list[tuple[str, Made]], use: str) -> dict | None:
     if not mine:
         return None
     failed, others = [(s, c) for s, c in mine if c.misused], len(calls) - len(mine)
-    told = Counter((what, message) for _, c in failed for what, message in c.reasons if what not in OUT_OF_TURN).most_common(1)
+    told = Counter(why for _, c in failed for why in c.reasons if why[0] not in OUT_OF_TURN).most_common(1)
+    places = Counter(place for _, c in failed for why, place in zip(c.reasons, c.places) if told and why == told[0][0])
     return {"calls": len(mine), "failed": len(failed), "sessions": len({s for s, _ in failed}),
             "others": others, "others_failed": sum(c.misused for _, c in calls) - len(failed),
-            "told": {"what": told[0][0][0], "message": told[0][0][1], "calls": told[0][1]} if told else None,
+            "told": {"what": told[0][0][0], "message": told[0][0][1], "calls": told[0][1], "names": _names(places)} if told else None,
             "example": {"session": failed[0][0], "line": failed[0][1].asked} if failed else None}
+
+
+def _names(places: Counter) -> dict[str, int]:
+    return {place: places[place] for place in PLACES if places[place]}
+
+
+def last_seen(facts: list[Facts], met: set[str], tried) -> dict:
+    """When real sessions last met something: when the last session that did began, how many sessions
+    began after it, which all did not meet it, and in how many of these it was `tried`."""
+    last = max((f.began for f in facts if f.began and f.id in met), default=None)
+    later = [f for f in facts if last and f.began and f.began > last]
+    return {"last_seen": last, "sessions_since": len(later) if last else None, "tried_since": sum(map(tried, later)) if last else None}
+
+
+def _gone(seen: dict | None) -> bool:
+    return bool(seen) and (seen["sessions_since"] or 0) >= GONE
 
 
 def failing_uses(sessions: dict[str, list[Facts]]) -> list[dict]:
@@ -548,9 +649,15 @@ def failing_uses(sessions: dict[str, list[Facts]]) -> list[dict]:
         for kind in KINDS:
             for x in always_failing(calls[kind][tool], tuple(uses)):
                 uses.setdefault(x["use"], x["also"])
-        out += [{"tool": tool, "use": use, "also": also, **{kind: _use_figures(calls[kind][tool], use) for kind in KINDS}}
-                for use, also in uses.items()]
-    return sorted(out, key=lambda x: (-_reach(x, sessions), x["tool"], x["use"]))
+        for use, also in uses.items():
+            def used(c: Made) -> bool:
+                return c.tool == tool and (use == ANY_USE or use in c.uses)
+            row = {"tool": tool, "use": use, "also": also, **{kind: _use_figures(calls[kind][tool], use) for kind in KINDS}}
+            if row["real"]:
+                row["real"]["seen"] = last_seen(sessions["real"], {f.id for f in sessions["real"] if any(used(c) and c.misused for c in f.calls)},
+                                                lambda f: any(map(used, f.calls)))
+            out.append(dict(row, gone=_gone((row["real"] or {}).get("seen"))))
+    return sorted(out, key=lambda x: (x["gone"], -_reach(x, sessions), x["tool"], x["use"]))
 
 
 def _reach(row: dict, sessions: dict[str, list[Facts]], what: str = "sessions") -> float:
@@ -569,13 +676,14 @@ def failures(sessions: dict[str, list[Facts]]) -> list[dict]:
         for f in sessions[kind]:
             first: dict[tuple, int | None] = {}
             for c in f.calls:
-                for what, message in c.reasons:
+                for (what, message), place in zip(c.reasons, c.places):
                     key = (c.tool, what, message)
                     row = rows.setdefault(key, {"tool": c.tool, "what": what, "message": message, **dict.fromkeys(KINDS)})
-                    at = row[kind] = row[kind] or {"calls": 0, "in": set(), "again": 0, "again_in": set(),
+                    at = row[kind] = row[kind] or {"calls": 0, "in": set(), "again": 0, "again_in": set(), "places": Counter(),
                                                    "example": {"session": f.id, "line": c.asked}}
                     at["calls"] += 1
                     at["in"].add(f.id)
+                    at["places"][place] += 1
                     if key in first and first[key] is not None and c.asked > first[key]:
                         at["again"] += 1
                         at["again_in"].add(f.id)
@@ -586,8 +694,13 @@ def failures(sessions: dict[str, list[Facts]]) -> list[dict]:
             if (at := row[kind]):
                 row[kind] = {"calls": at["calls"], "share_of_the_tools_calls": round(at["calls"] / totals[kind][tool], 4),
                              "sessions": len(at["in"]), "again": at["again"], "again_sessions": len(at["again_in"]),
-                             "example": at["example"]}
-    return sorted(rows.values(), key=lambda r: (-_reach(r, sessions), -max(r[k]["calls"] if r[k] else 0 for k in KINDS), r["tool"], r["message"]))
+                             "names": _names(at["places"]), "example": at["example"]}
+                if kind == "real":
+                    def called(f: Facts) -> bool:
+                        return any(c.tool == tool for c in f.calls)
+                    row[kind] |= {"seen": last_seen(sessions[kind], at["in"], called), "again_seen": last_seen(sessions[kind], at["again_in"], called)}
+        row["gone"], row["again_gone"] = (_gone((row["real"] or {}).get(x)) for x in ("seen", "again_seen"))
+    return sorted(rows.values(), key=lambda r: (r["gone"], -_reach(r, sessions), -max(r[k]["calls"] if r[k] else 0 for k in KINDS), r["tool"], r["message"]))
 
 
 def _middle(values: list) -> float | None:
@@ -636,16 +749,25 @@ def ends(facts: list[Facts], role: str) -> dict:
             "used_up_calls_or_trials": len(spent), "other_endings": dict(Counter(f.ended for f in facts if f.ended not in (*LIMITS, "finished")))}
 
 
-def asked_for(sessions: dict[str, list[Facts]]) -> list[dict]:
-    """The tools agents asked for, those in nearly the same words together."""
-    made = [dict(r, kind=kind, session=f.id) for kind in KINDS for f in sessions[kind] for r in f.requests]
-    out = []
-    for group in alike(made):
-        shown = max(group, key=lambda r: (bool(r["title"]), len(r["need"])))
-        out.append({"title": shown["title"] or "[left out]", "need": shown["need"], **{
-            kind: {"requests": sum(r["kind"] == kind for r in group), "sessions": len({r["session"] for r in group if r["kind"] == kind})}
-            for kind in KINDS}})
-    return sorted(out, key=lambda x: (-_reach(x, sessions), x["title"]))
+def asked_for(sessions: dict[str, list[Facts]]) -> dict:
+    """The tools agents asked for: how many requests and wishes there are, and the wishes in nearly the
+    same words together (session_wishes.py)."""
+    every = [dict(w, kind=kind, session=f.id, request=(f.id, n)) for kind in KINDS for f in sessions[kind] for n, r in enumerate(f.requests) for w in r]
+    made = sorted((w for w in every if w["title"] or w["need"]), key=lambda w: (w["title"], w["need"], w["kind"], w["request"]))
+    like, out = likeness(made), []
+
+    def title(i: int) -> str:
+        return made[i]["title"] or _short(made[i]["need"], 80)
+
+    for group in alike(like):
+        first, mine = most_alike(like, group), [made[i] for i in group]
+        out.append({"title": title(first), "need": made[first]["need"] if made[first]["title"] else "", "wishes": len(group),
+                    "most_different": list(dict.fromkeys(map(title, most_different(like, group)))), **{
+                        kind: {"requests": len({w["request"] for w in mine if w["kind"] == kind}),
+                               "sessions": len({w["session"] for w in mine if w["kind"] == kind})} for kind in KINDS}})
+    return {**{kind: {"requests": sum(len(f.requests) for f in sessions[kind]), "wishes": sum(w["kind"] == kind for w in every),
+                      "blanked_whole": sum(w["kind"] == kind and not (w["title"] or w["need"]) for w in every)} for kind in KINDS},
+            "groups": sorted(out, key=lambda x: (-_reach(x, sessions), x["title"]))}
 
 
 def by_day(facts: list[Facts], role: str, reasons: list[dict]) -> list[dict]:
@@ -702,6 +824,19 @@ def _why(row: dict) -> str:
     return f"{row['what']}. {row['message']}".rstrip(" .") if row["message"] else row["what"]
 
 
+def _names_text(names: dict[str, dict]) -> str:
+    """For each kind of session, in how many calls the name of the message stands where."""
+    told = [(f"{kind} " if len(names) > 1 else "") + ", ".join(f"{place} in {n}" for place, n in at.items()) for kind, at in names.items() if at]
+    return f"  <its name: {'; '.join(told)}>" if told else ""
+
+
+def _time(seen: str | None) -> str:
+    return seen[:16].replace("T", " ") if seen else "-"
+
+
+GONE_TEXT = f"met by none of the {GONE} newest real sessions of this role. A rare one may only not have come up"
+
+
 def _use_text(x: dict, count: dict, kinds: list[str]) -> list[str]:
     lines = ["", f"  {x['tool']}, {x['use']}" + (f" (always together with: {'; '.join(x['also'])})" if x["also"] else "")]
     for kind in kinds:
@@ -711,26 +846,48 @@ def _use_text(x: dict, count: dict, kinds: list[str]) -> list[str]:
         others = f"; {at['others_failed']} of the tool's {at['others']} other calls failed" if at["others"] else ""
         lines.append(f"    {kind}: {at['failed']} of {at['calls']} calls failed, in {at['sessions']} of {count[kind]} sessions{others}")
         if at["told"]:
-            lines.append(f"      told in {at['told']['calls']} of them: {_why(at['told'])}")
+            lines.append(f"      told in {at['told']['calls']} of them: {_why(at['told'])}{_names_text({kind: at['told']['names']})}")
             lines.append(f"      for example {at['example']['session']}, line {at['example']['line']} of its transcript")
+        if (seen := at.get("seen")) and seen["last_seen"]:
+            lines.append(f"      last seen {_time(seen['last_seen'])}; {seen['sessions_since']} sessions began after that, and {seen['tried_since']} of them "
+                         "used it so without failing")
     return lines
 
 
 def _failure_table(rows: list[dict], count: dict, kinds: list[str], again: bool = False) -> list[str]:
     heads = ["sessions", "met it again", "calls after it"] if again else ["sessions", "calls", "of its calls"]
-    table = [[f"{kind}: {h}" if i == 0 else h for kind in kinds for i, h in enumerate(heads)] + ["tool", "why"]]
+    dated = ["last seen", "sessions since", "that called it"]
+    table = [[f"{kind}: {h}" if i == 0 else h for kind in kinds for i, h in enumerate([*heads, *(dated if kind == "real" else [])])] + ["tool", "why"]]
     for r in rows:
         cells = []
         for kind in kinds:
             at = r[kind]
             if at is None:
-                cells += ["0", "-", "-"]
-            elif again:
+                cells += ["0", "-", "-"] + ["-"] * (len(dated) if kind == "real" else 0)
+                continue
+            if again:
                 cells += [str(at["sessions"]), f"{at['again_sessions']} ({_share(at['again_sessions'], at['sessions'])})", str(at["again"])]
             else:
                 cells += [f"{at['sessions']} ({_share(at['sessions'], count[kind])})", str(at["calls"]), f"{at['share_of_the_tools_calls']:.0%}"]
-        table.append([*cells, r["tool"], _why(r)])
+            if kind == "real":
+                seen = at["again_seen" if again else "seen"]
+                cells += [_time(seen["last_seen"]), _f(seen["sessions_since"]), _f(seen["tried_since"])]
+        table.append([*cells, r["tool"], _why(r) + _names_text({kind: r[kind]["names"] for kind in kinds if r[kind]})])
     return _table(table)
+
+
+def _failure_lists(rows: list[dict], count: dict, kinds: list[str], again: bool = False) -> list[str]:
+    """The table, and apart from it what is probably gone."""
+    gone = "again_gone" if again else "gone"
+    here, past = [r for r in rows if not r[gone]], [r for r in rows if r[gone]]
+    lines = _failure_table(here[:SHOWN], count, kinds, again) if here else ["  none"]
+    if len(here) > SHOWN:
+        lines.append(f"  and {len(here) - SHOWN} rarer ones, in survey.json")
+    if past:
+        lines += ["", f"  Probably gone: {GONE_TEXT}", *_failure_table(past[:SHOWN_GONE], count, kinds, again)]
+    if len(past) > SHOWN_GONE:
+        lines.append(f"  and {len(past) - SHOWN_GONE} rarer ones, in survey.json")
+    return lines
 
 
 def _unused_text(r: dict, kinds: list[str]) -> list[str]:
@@ -793,27 +950,38 @@ def _role_text(role: str, r: dict) -> list[str]:
     count, kinds = r["sessions"], [k for k in KINDS if r["sessions"][k]]
     lines = ["", "", f"{role.upper()}S: " + ", ".join(f"{count[k]} {'real' if k == 'real' else 'benchmark'} session(s)" for k in kinds), "",
              "1. Fails every time, or nearly so"]
-    lines += [line for x in r["always_failing"] for line in _use_text(x, count, kinds)] or ["  nothing"]
-    lines += ["", "2. Calls refused or failed, by how many sessions they touch"]
-    lines += _failure_table(r["failures"][:SHOWN], count, kinds) if r["failures"] else ["  none"]
-    if len(r["failures"]) > SHOWN:
-        lines.append(f"  and {len(r['failures']) - SHOWN} rarer reasons, in survey.json")
+    lines += [line for x in r["always_failing"] if not x["gone"] for line in _use_text(x, count, kinds)] or ["  nothing"]
+    if any(x["gone"] for x in r["always_failing"]):
+        lines += ["", f"  Probably gone: {GONE_TEXT}"] + [line for x in r["always_failing"] if x["gone"] for line in _use_text(x, count, kinds)]
+    lines += ["", "2. Calls refused or failed, by how many sessions they touch"] + _failure_lists(r["failures"], count, kinds)
     again = [x for x in r["failures"] if any(x[k] and x[k]["again_sessions"] for k in kinds)]
     again.sort(key=lambda x: -max(x[k]["again_sessions"] / count[k] for k in kinds if x[k]))
     lines += ["", "3. The same failure again in a session that had read the message"]
-    lines += _failure_table(again[:SHOWN], count, kinds, again=True) if again else ["  none"]
+    lines += _failure_lists(again, count, kinds, again=True)
     lines += ["", "4. What is left unused"] + _unused_text(r, kinds)
     lines += ["", "5. How sessions end"] + _ends_text(r, kinds)
-    lines += ["", "6. Tools asked for, those in nearly the same words together"]
-    for x in r["asked_for"][:SHOWN]:
-        asked = ", ".join(f"{k}: {x[k]['requests']} in {x[k]['sessions']} session(s)" for k in kinds)
-        lines.append(f"  {asked}: {x['title']}" + (f". {_short(x['need'], 240)}" if x["need"] else ""))
-    if not r["asked_for"]:
-        lines.append("  none")
-    if len(r["asked_for"]) > SHOWN:
-        lines.append(f"  and {len(r['asked_for']) - SHOWN} more, in survey.json")
+    lines += ["", "6. Tools asked for"] + _asked_text(r["asked_for"], kinds)
     if r["days"]:
         lines += ["", "7. Real sessions by the day they began"] + _days_text(r)
+    return lines
+
+
+def _asked_text(asked: dict, kinds: list[str]) -> list[str]:
+    groups = asked["groups"]
+    lines = ["  " + "; ".join(f"{k}: {asked[k]['requests']} request(s) with {asked[k]['wishes']} wish(es)" for k in kinds)
+             + (f"; {len(groups)} group(s), of which {n} hold one wish" if (n := sum(x["wishes"] == 1 for x in groups)) else f"; {len(groups)} group(s)")]
+    if not groups:
+        return ["  none"]
+    lines += ["  A group is by wording only: the same wish in other words can stand in two groups, and one group can hold two wishes."]
+    if (n := sum(asked[k]["blanked_whole"] for k in kinds)):
+        lines.append(f"  {n} wish(es) stand in no group: nothing was left of them once names, numbers and results were taken out")
+    for x in groups[:SHOWN]:
+        made = ", ".join(f"{k}: {x[k]['requests']} in {x[k]['sessions']} session(s)" for k in kinds)
+        lines.append(f"  {made}: {x['title']}" + (f". {_short(x['need'], 240)}" if x["need"] else ""))
+        if x["most_different"]:
+            lines.append(f"      its {x['wishes']} wishes may be about several things. The most different: " + " | ".join(x["most_different"]))
+    if len(groups) > SHOWN:
+        lines.append(f"  and {len(groups) - SHOWN} more, in survey.json")
     return lines
 
 
@@ -821,10 +989,13 @@ def format_survey(doc: dict) -> str:
     lines = ["Survey of sessions", "",
              "How agents work, and not what they found. Names are blanked as [name], ids as [id] and numbers as [n], and a sentence that",
              "may tell a result as [left out]. Real sessions and benchmark sessions stand side by side and are never added up. Lists are",
-             "ranked by the share of sessions touched, of the kind of session where it is larger.",
+             "ranked by the share of sessions touched, of the kind of session where it is larger. A thing was last seen when the last real",
+             "session that met it began, in UTC. Where a message names something, <its name: ...> says in how many calls that name was written",
+             "out in the code. One that is nowhere in the call was made or met by the code as it ran, or is what the message misses.",
              "No research agent may be given this page.", ""]
     lines += _table([["source", "kind", "finders", "developers", "left out"]] + [
         [s["name"], s["kind"], str(s["finder"]), str(s["developer"]), str(s["left_out"])] for s in doc["sources"]])
+    lines += [f"  Left out: {x['benchmark']}: {x['why']}" for x in doc.get("left_out_benchmarks", [])]
     if doc["other_roles"]:
         lines.append("  Not surveyed: " + ", ".join(f"{n} session(s) of the role {role}" for role, n in doc["other_roles"].items()))
     for role, r in doc["roles"].items():
@@ -873,9 +1044,15 @@ def survey_sessions(instance: str | Path | None = None, benches: list[str | Path
     inst = Instance(instance) if instance is not None else None
     paths = list(dict.fromkeys(Path(b).expanduser().resolve() for b in benches))
     folder = _folder(inst, paths, out)
+    left = {p: why for p in paths if (why := unfinished(p))}
+    paths = [p for p in paths if p not in left]
+    if inst is None and not paths:
+        raise AgentError("nothing to survey: " + "; ".join(f"{p}: {why}" for p, why in left.items()))
+    for p, why in left.items():
+        say(f"left out: {p}: {why}")
     jobs, sources, shared = [], [], Counter(p.name for p in paths)
     for name, kind, found in [*([(str(inst.path), "real", instance_jobs(inst, since))] if inst else []),
-                              *((str(p), "benchmarks", _of(p, str(p) if shared[p.name] > 1 else p.name)) for p in paths)]:
+                              *((str(p), "benchmarks", bench_jobs(p, str(p) if shared[p.name] > 1 else p.name)) for p in paths)]:
         jobs += [replace(j, reasons=reasons) for j in found if role is None or j.role in (None, role)]
         sources.append({"name": name, "kind": kind})
     if reasons:                              # refuse before the reading, not after it
@@ -886,7 +1063,7 @@ def survey_sessions(instance: str | Path | None = None, benches: list[str | Path
     for s in sources:
         mine = [f for f in read if f.source == s["name"]]
         s.update({r: sum(f.role == r and not f.left_out for f in mine) for r in ROLES}, left_out=sum(bool(f.left_out) for f in mine))
-    doc = dict(survey(read, sources), since=since, role=role)
+    doc = dict(survey(read, sources), since=since, role=role, left_out_benchmarks=[{"benchmark": str(p), "why": why} for p, why in left.items()])
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(folder, 0o700)
     text = _write(folder, doc)
@@ -906,10 +1083,3 @@ def _setup_instance(out: Path) -> Instance:
     """The instance of a benchmark's first set-up, whose settings say how a session is started."""
     card = read_card(out)
     return Instance(out / "setups" / card["setups"][0]["name"] / next(iter(card["markets"])))
-
-
-def _of(out: Path, name: str) -> list[Job]:
-    try:
-        return bench_jobs(out, name)
-    except AgentError as e:
-        raise AgentError(f"{out}: {e}") from None
