@@ -22,9 +22,11 @@ from .fills import DEFAULT_PLACEMENT_BARS, shortest_hold, window
 
 KINDS = ("forward_return", "forward_relative_return", "forward_volatility", "forward_downside_volatility",
          "forward_volume")
-GROUP_KIND = "forward_group_return"      # ranks funds against each other day by day; test_signal alone measures it
+GROUP_KIND = "forward_group_return"      # ranks funds against each other day by day
 MIN_GROUP = 5
 MAX_GROUP = 30
+MIN_FUNDS = MIN_GROUP - 1        # with a value and an outcome for a day to count: one may be missing, or left out
+MIN_BLOCK = 10                   # days in a block, at least (engine/measure.py)
 GROUP_VOLATILITY_BARS = yardstick.GROUP_VOLATILITY_BARS
 RETURNS = ("forward_return", "forward_relative_return")
 WINDOWS = ("bars", "to_close", "overnight")
@@ -68,8 +70,8 @@ def parse(doc: dict, symbols: list[str], intraday: bool, placement_bars: int = D
         problems.append(f"an outcome has no field {', '.join(unknown[:5])}; its fields are {', '.join(_FIELDS)}")
     kinds, funds = _listed(doc.get("kind")), _listed(doc.get("symbol"))
     if GROUP_KIND in kinds:
-        raise ValueError(f"study does not compute {GROUP_KIND}, which test_signal measures by ranking the funds each day; "
-                         "here give forward_return and a list of funds as symbol")
+        raise ValueError(f"{GROUP_KIND} goes with study.screen, levels, states and baseline, on its own and not in a list "
+                         "with other outcomes; here give forward_return and a list of funds as symbol")
     if not kinds or any(k not in KINDS for k in kinds):
         problems.append(f"kind must be one of {', '.join(KINDS)}")
     if not funds or any(s not in symbols for s in funds):
@@ -123,7 +125,7 @@ def parse(doc: dict, symbols: list[str], intraday: bool, placement_bars: int = D
 
 
 def parse_group(doc: dict, symbols: list[str], intraday: bool) -> tuple[tuple[str, ...], int]:
-    """Validate a `forward_group_return` outcome for `study.baseline`: (sorted symbols, horizon)."""
+    """Validate a `forward_group_return` outcome: (sorted symbols, horizon)."""
     if intraday:
         raise ValueError(f"{GROUP_KIND} is measured on daily bars only; on five-minute bars choose an outcome of one "
                          "fund or one pair")
@@ -327,6 +329,53 @@ def group_baselines(market, bars: int, symbols: tuple[str, ...] | list[str], hor
     }
 
 
+def group_values(market, bars: int, symbols: tuple[str, ...] | list[str], horizon: int) -> np.ndarray:
+    """The outcome `forward_group_return`: the later return of each fund, one column per fund in `symbols`."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.column_stack([_daily_return(market.column(s, "open")[:bars], horizon) for s in symbols])
+
+
+# ---------- one day's ranking of a group (engine/groups.py measures a signal with these) ----------
+
+def centred_ranks(x: np.ndarray, use: np.ndarray) -> np.ndarray:
+    """Each row's average ranks among the entries in `use`, less their mean; 0 elsewhere. The
+    entries in `use` must be finite."""
+    rows, funds = x.shape
+    x = np.where(use, x, np.inf)                              # the others are sorted behind them
+    order = np.argsort(x, axis=1, kind="stable")
+    ordered = np.take_along_axis(x, order, axis=1)
+    new = np.ones(x.shape, dtype=bool)
+    new[:, 1:] = ordered[:, 1:] != ordered[:, :-1]
+    new = new.ravel()
+    starts = np.flatnonzero(new)
+    ends = np.append(starts[1:], new.size)
+    placed = ((starts + ends + 1) / 2.0)[np.cumsum(new) - 1].reshape(rows, funds) - funds * np.arange(rows)[:, None]
+    out = np.empty(x.shape)
+    np.put_along_axis(out, order, placed, axis=1)
+    return np.where(use, out - (use.sum(axis=1, keepdims=True) + 1) / 2.0, 0.0)
+
+
+def terms_of(a: np.ndarray, b: np.ndarray, use: np.ndarray, least: int = MIN_FUNDS) -> tuple[np.ndarray, np.ndarray]:
+    """`daily_terms` of two tables whose `centred_ranks` among `use` are a and b."""
+    size = np.sqrt((a * a).sum(axis=1) * (b * b).sum(axis=1))
+    counts = (use.sum(axis=1) >= least) & (size > 0)
+    return np.where(counts[:, None], a * b / np.where(size > 0, size, 1.0)[:, None], 0.0), counts
+
+
+def daily_terms(x: np.ndarray, y: np.ndarray, least: int = MIN_FUNDS) -> tuple[np.ndarray, np.ndarray]:
+    """(terms, counts): `counts` says which days count, and each such day's row of `terms` adds
+    up to its rank correlation, a term being what one fund contributes to it."""
+    use = np.isfinite(x) & np.isfinite(y)
+    return terms_of(centred_ranks(x, use), centred_ranks(y, use), use, least)
+
+
+def overlap_kept(window: int, block: int) -> float:
+    """How much of the variance that overlapping outcome windows cause is seen in the sums of
+    blocks, since a block cuts the overlap at its ends: exact for a signal that stays the same
+    while its outcomes overlap. Dividing a block variance by it makes up for the rest."""
+    return 1.0 - (window ** 2 - 1) / (3.0 * window * block)
+
+
 # ---------- rank correlation (the arithmetic of engine/measure.py) ----------
 
 def rank(x: np.ndarray) -> np.ndarray:
@@ -343,9 +392,13 @@ def rank(x: np.ndarray) -> np.ndarray:
 
 def spearman(x: np.ndarray, y: np.ndarray) -> float:
     """Rank correlation of two arrays without missing values; NaN where it is not defined."""
-    if len(x) < MIN_PAIRS:
+    return ranked_together(rank(x), rank(y)) if len(x) >= MIN_PAIRS else float("nan")
+
+
+def ranked_together(a: np.ndarray, b: np.ndarray) -> float:
+    """The rank correlation of two arrays whose `rank` is a and b."""
+    if len(a) < MIN_PAIRS:
         return float("nan")
-    a, b = rank(x), rank(y)
     da, db = a - a.mean(), b - b.mean()
     size = float(np.sqrt(float(da @ da) * float(db @ db)))
     if size == 0.0 or not np.isfinite(size):

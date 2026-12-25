@@ -44,7 +44,7 @@ def menu(interval):
     for kind in outcomes.outcome_menu(20, interval)["kinds"]:
         name = kind["kind"]
         if name == outcomes.GROUP_KIND:
-            continue                                   # measured day by day across funds; `study` says so
+            continue                                   # measured day by day across funds: tests/test_study_groups.py
         pair = {"symbol_b": "BBB"} if name == "forward_relative_return" else {}
         for window in kind.get("windows", [None]):
             for h in ((1, 2, 5, 20) if interval == "1d" else (2, 3, 77, 78)) if window in (None, "bars") else (None,):
@@ -336,9 +336,9 @@ def test_two_outcomes_that_would_share_a_name_are_not_merged():
     (lambda: study.screen(D, [X], RET), "values must be a Series, a DataFrame, or a dict of names to Series"),
     (lambda: study.screen(D, X, "forward_return"), '"kind": "forward_return", "symbol": "...", "horizon": 5'),
     (lambda: study.screen(D, X, {**RET, "symbol": "ZZZ"}), "symbol must be a symbol of data.symbols"),
-    (lambda: study.screen(D, X, {"kind": outcomes.GROUP_KIND, "symbols": D.symbols, "horizon": 3}),
-     "study does not compute forward_group_return, which test_signal measures by ranking the funds each day; "
-     "here give forward_return and a list of funds as symbol. A correct call"),
+    (lambda: study.outcome(D, {"kind": outcomes.GROUP_KIND, "symbols": D.symbols, "horizon": 3}),
+     "forward_group_return goes with study.screen, levels, states and baseline, on its own and not in a list with other "
+     "outcomes; here give forward_return and a list of funds as symbol. A correct call"),
     (lambda: study.screen(D, X, {**RET, "window": "to_close"}), "window is for five-minute bars"),
     (lambda: study.screen(FIVE.view(), FIVE.view().series("AAA"), {"kind": "forward_return", "symbol": "AAA"}), "horizon is needed"),
     (lambda: study.screen(D, D.series("AAA").reset_index(drop=True), RET), "must be indexed by data.days"),

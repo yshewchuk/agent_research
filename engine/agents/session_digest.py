@@ -54,7 +54,7 @@ from .launcher import SUMMARY_FILE, TRANSCRIPT_FILE
 from .scoring import card_data, judge, load_answers, recompute, reference_series, store_data
 from .trial import make_trial_instance
 
-ROLE_OF = {"graded": "finder", "sources": "finder", "stocks": "finder", "developer": "developer"}
+ROLE_OF = {"graded": "finder", "sources": "finder", "marketwide": "finder", "stocks": "finder", "developer": "developer"}
 STAGES = {
     "not_offered": "needs series or a tool the session was not offered",
     "never_looked": "never looked at",

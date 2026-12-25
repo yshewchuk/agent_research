@@ -293,7 +293,7 @@ def test_a_scripted_finder_lists_tests_and_registers_and_never_sees_the_held_bac
 
 
 @needs_sandbox
-def test_a_group_signal_works_with_ta_and_its_values_can_be_studied_fund_by_fund(inst, finder):
+def test_a_group_signal_works_with_ta_and_its_values_can_be_studied_whole_and_fund_by_fund(inst, finder):
     frame = f'data.frame("volume", symbols=[{names(STORE[:6])}])'
     by_hand = (f"def signal(data):\n    v = {frame}\n    v = v / v.shift(1).rolling(5).mean()\n"
                "    return (v.rank(axis=1) - 1).div(v.notna().sum(axis=1) - 1, axis=0)\n")
@@ -309,11 +309,13 @@ def test_a_group_signal_works_with_ta_and_its_values_can_be_studied_fund_by_fund
                                                "outcome": GROUP})
     assert refused["status"] == "rejected" and refused["trials"] == 0 and "'study' works in explore" in json.dumps(refused)
 
-    # in explore the group outcome is explained, and what it says to give instead works
-    code = f"def explore(data):\n    return study.screen(data, ta.vs_usual({frame}, 5), %s, same_fund=True)\n"
+    # in explore the whole group gives the figures of the test, and each fund may be looked at apart
+    code = with_ta.replace("def signal(data):\n    return ", "def explore(data):\n    values = ") + "    return study.screen(data, values, %s, same_fund=True)\n"
     whole = tools.explore(inst, finder, {"code": code % GROUP})
-    assert whole["status"] == "error" and "study does not compute forward_group_return" in whole["error"]["message"]
-    assert "give forward_return and a list of funds as symbol" in whole["error"]["message"]
+    assert whole["status"] == "ok" and whole["trials"] == 1, whole
+    row = dict(zip(whole["result"]["table"]["columns"], whole["result"]["table"]["rows"][0]))
+    assert row["rank_correlation"] == measured[1]["rank_correlation"] and row["days"] == measured[1]["usable_bars"]
+    assert row["independent"] == round(measured[1]["independent_observations"], 1)
     each = tools.explore(inst, finder, {"code": code % {"kind": "forward_return", "symbol": STORE[:6], "horizon": 1}})
     assert each["status"] == "ok" and sorted(each["result"]["table"]["index"]) == STORE[:6], each
 

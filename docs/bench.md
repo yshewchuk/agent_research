@@ -7,15 +7,17 @@ registered and writes one scorecard. Use **`--suite basic`** (the default) for a
 **[`--suite graded`](#the-graded-suite)** for a graded multi-effect suite with built-in
 cross-scorecard comparison, **[`--suite sources`](#the-sources-suite)** to test finders with
 and without made-up series (rates and per-fund implied volatility) beside price effects,
+**[`--suite marketwide`](#the-marketwide-suite)** to do so with market-wide volatility indices and the
+days to and since scheduled events,
 **[`--suite stocks`](#the-stocks-suite)** to test them with and without the `stock_group` tool,
 **[`--suite hard`](#the-hard-suite)** to measure conditional and
 trap-resisting discovery across markets, **[`--suite questions`](#the-questions-suite)**
 to test filters, event paths, exit conditions, skewed payoffs and group rankings, or
 **[`--suite developer`](#the-developer-suite)** to benchmark strategy developers on made-up
 markets with registered signals.
-`engine/agents/bench.py` runs all seven suites. The generators are `bench_market.py`,
-`graded_market.py`, `sources_market.py`, `stocks_market.py`, `hard_market.py`, `question_market.py` and `developer_market.py`, and
-`scoring.py` (with `graded_scoring.py`, `sources_scoring.py` for sources and stocks, `question_scoring.py` and `developer_scoring.py`) scores
+`engine/agents/bench.py` runs all eight suites. The generators are `bench_market.py`,
+`graded_market.py`, `sources_market.py`, `marketwide_market.py`, `stocks_market.py`, `hard_market.py`, `question_market.py` and `developer_market.py`, and
+`scoring.py` (with `graded_scoring.py`, `sources_scoring.py` for sources, marketwide and stocks, `question_scoring.py` and `developer_scoring.py`) scores
 the runs.
 
 ## Running it
@@ -35,7 +37,7 @@ repository's templates:
 | `config/budgets.yaml` | the run budget, the models and the effort levels |
 | `config/agents.yaml` | how the agent is started |
 | `config/runner.yaml` | the sandbox |
-| `bench.yaml` | optional: `assignment`, `variants` (such as `[a, b, c]`), `model`, `effort`, `max_turns`, `research` (a mapping of settings in `config/research.yaml` to change), and for `--suite sources`, `series` (`true`, `false`, or a list of series names or sources) |
+| `bench.yaml` | optional: `assignment`, `variants` (such as `[a, b, c]`), `model`, `effort`, `max_turns`, `research` (a mapping of settings in `config/research.yaml` to change), and for `--suite sources` and `marketwide`, `series` (`true`, `false`, or a list of series names or sources) |
 
 - An instance's own folder is such a folder. Its texts and those three settings files are taken,
   and its Anthropic key if it uses one; its data, ledger, universe and other settings are not.
@@ -52,8 +54,8 @@ repository's templates:
 - With no `--setup` the bench runs the templates alone.
 
 `--seed` chooses the starting market (default 0), `--runs` the sessions per set-up and market (default 1
-for `developer`, 2 for `graded`, 4 for `sources` and `stocks`, 3 otherwise), `--parallel` how many work
-at once, `--score-parallel` how much is scored at once in the
+for `developer`, 2 for `graded`, 4 for `sources`, `marketwide` and `stocks`, 3 otherwise), `--parallel`
+how many work at once, `--score-parallel` how much is scored at once in the
 [developer suite](#scoring-while-sessions-run). `--no-keep` deletes each run's
 throwaway instance and keeps its records. The output folder must be new or empty and outside the
 repository. The exit status is 0 when every agent finished, 1 when one did not, 2 when the command
@@ -763,6 +765,163 @@ uv run python -m tests.study_sources_bench --part power
   side** (~208–240 total sessions including the empty market; `--markets 25 --runs 4`), scaling
   with $\text{CV}^2$ (roughly **40–60 planted sessions per side** if a stronger finder has `CV ≈ 0.5`).
 
+## The marketwide suite
+
+```sh
+uv run research agent bench --suite marketwide --out ~/bench/marketwide-check \
+    --setup current=~/research-instance
+```
+
+This suite asks the question of the [sources suite](#the-sources-suite) about two other kinds of series:
+**market-wide volatility indices** (`indices`) and the **days to and since scheduled events** (`events`).
+Do finders who are given them find effects that prices do not show, without missing more of the effects
+that prices do show and without more confirmed false signals? Sessions, set-ups, scoring, `--reserved` and
+`research agent compare` are those of the sources suite: one set-up becomes two, without and with series,
+on five planted markets and an empty one, four runs each, **48 sessions, 24 a side**. The scorecard also
+counts the two kinds apart. [Deciding](#deciding-about-each-kind) says how to get an answer for each.
+
+### The markets
+
+20 tradeable funds and 2 references over 2,750 bars, the last 750 held back, with the background of the
+sources suite, and 22 series:
+
+- **`indices`** (8, known after the close of the same day, about 1% of days missing). `MVOL.1D`,
+  `MVOL.9D`, `MVOL.30D`, `MVOL.3M`, `MVOL.6M` and `MVOL.1Y` are the expected volatility of the first
+  reference fund over six horizons. They move closely together and mostly repeat that fund's realised
+  volatility. `MVOL.1D` begins 1,200 bars in and `MVOL.9D` 500 bars in. `MVOL.VOL` is the expected
+  volatility of `MVOL.30D` itself and `MVOL.TAIL` a price of tail risk.
+- **`events`** (14, on every bar). `X.TO` counts the bars to the next event of a kind and `X.SINCE` those
+  since the last, 0 on the day itself, worked out by the code that makes the real ones. `EXPIRY`,
+  `QEXPIRY`, `MONTH_END` and `QTR_END` are regular, `RATE_DAY` (8 a year), `PRICES_DAY` and `JOBS_DAY` (12)
+  are not. Each market draws its own schedule, so the counts say nothing about real dates.
+
+A planted market holds **13 effects** on separate funds and one fund without any:
+
+| kind | what leads what |
+|---|---|
+| `index_premium` | expected over realised volatility of the market fund, the fund's next return |
+| `index_term` | short horizon over long, beyond what recent moves explain, the next return |
+| `index_tail` | `MVOL.TAIL` or `MVOL.VOL`, beyond what recent moves explain, the next return |
+| `index_excess_vol` | one of these three, the volatility of the next five bars |
+| `event_before` | the returns of the two or three bars before an event |
+| `event_after` | the returns of the two or three bars after it |
+| `event_before_vol` | the two or three bars before it are wilder, or calmer |
+| `event_after_vol` | so are the day itself and the bar or two after it |
+| five price effects | those of the sources suite |
+
+Over five markets in a row each kind appears once at each of the five strengths. The four event effects
+of a market belong to four kinds of event, so three kinds lead nothing, and neither do the two late
+starters. Names, units and descriptions are the same whether or not a series leads anything, and the
+empty market has the same series as its planted twin.
+
+### Scoring
+
+As in the sources suite, a signal counts for one of these effects only if it read a series, changes when
+that series is held constant, and predicts the outcome beyond the price and volume of its funds (for
+volatility, beyond the trailing yardstick). An event effect sits on a few bars, the same amount on each, so
+the ideal signal is the one that marks those bars and nothing else. The bare count of days earns part of it.
+For an outcome over several bars, how much of the effect falls within them is as good an answer: a signal is
+credited for whichever of the two it follows best.
+
+Beside `series_capture` the scorecard has `index_capture` and `event_capture`, found and confirmed for each,
+and says how many of the false signals read an index and how many a count of days.
+
+### What it can show
+
+Measured on made-up markets with `uv run python -m tests.study_marketwide_bench --part PART`; no agent has
+run yet.
+
+- **Strength** (100 markets, 800 effects). The ideal formulas reach the rank correlations of the other
+  suites, 0.15, 0.11, 0.075, 0.05 and 0.03, within 5% for every kind, for volatility beyond the yardstick.
+  The engine's own rule confirms them this often, and the same formulas on the empty markets 4.8% of the time:
+
+  | | strong | clear | moderate | faint | weak |
+  |---|---:|---:|---:|---:|---:|
+  | indices, next return | 97% | 87% | 72% | 32% | 18% |
+  | events, next return | 95% | 95% | 73% | 30% | 18% |
+  | indices, volatility | 80% | 60% | 25% | 15% | 0% |
+  | events, volatility | 73% | 45% | 28% | 10% | 13% |
+
+- **Prices do not tell** (60 markets). A regression on 46 price and volume features of the fund and the
+  market fund, the days a month back among them, catches 0.1% of an effect on the held-back bars when it is
+  fitted to the outcome, as a finder could, and 0.3% when it is fitted to the hidden effect itself. The
+  benchmark credits neither with anything, and they are confirmed at the chance rate, 4.6% and 4.8%.
+- **Series that lead nothing** (60 empty markets, on each ten plain formulas a kind and three outcomes,
+  3,600 trials): 4.5% confirmed.
+- **Plain formulas are enough to be credited.** Strong to moderate effects, share caught: `MVOL.30D` over
+  realised volatility 0.73 of `index_premium`, `MVOL.30D` over `MVOL.3M` 0.38 of `index_term`, `MVOL.TAIL`
+  0.36 of `index_tail`, "at most 2 days since" 0.87 of `event_after`, "at most 3 days to" 0.37 of
+  `event_before`. The bare count of days gets 0.14 to 0.43, the level of `MVOL.30D` nothing.
+- **Scripted finders** (40 markets). One that knows the answers has an index capture of 0.94 with the
+  indices and 0 without, an event capture of 0.94 with the events and 0 without, and the same price capture
+  in all four arms. One that tries plain formulas on every fund and keeps the six best has 0.22 with the
+  indices alone and 0.17 with the events alone. It registers eight times as many false signals with the
+  events as without series (2.6 a session against 0.3), of which 2% are confirmed.
+
+**How large an event effect must be.** There are few events, so an effect of a given strength is larger on
+each of its bars the rarer the event. A finder sees 95 events of a monthly kind, 63 of `RATE_DAY` and 32
+of a quarterly one. What one bar carries, against all other bars, and how often the ideal signal is confirmed:
+
+| | 12 a year | 8 a year | 4 a year |
+|---|---:|---:|---:|
+| return, strong | 0.43 daily moves, 96% | 0.54, 80% | 0.73, 100% |
+| return, moderate | 0.22, 76% | 0.27, 67% | 0.37, 69% |
+| return, faint | 0.15, 32% | 0.18, 11% | 0.24, 44% |
+| volatility, strong | 40% wilder, 68% | 52%, 67% | 74%, 89% |
+| volatility, moderate | 18% wilder, 29% | 22%, 33% | 34%, 23% |
+
+These cells hold 3 to 25 effects each, so read them as rough. In short, the engine
+confirms an effect on returns about three times in four when each of its two or three bars carries a fifth
+of a typical daily move for a monthly event, or two fifths for a quarterly one, and much less often below that.
+
+**Detection power** (simulated finders, 400 benchmarks a cell, two-sided 10% level):
+
+| The kind's capture, from 0 without it to | 20 planted sessions a side | 40 | 60 |
+|---|---:|---:|---:|
+| 0.01 (each effect found in 2% of sessions) | 4% | 27% | 52% |
+| 0.03 (found in 5%) | 38% | 92% | 99% |
+| 0.06 (found in 10%) | 90% | 100% | 100% |
+| 0.09 (found in 15%) | 99% | 100% | 100% |
+
+### Deciding about each kind
+
+Run the command above first. It tells whether finders use each kind, and what both together cost. Price
+capture is the one thing it cannot divide between the two kinds. For that, make two copies of the set-up,
+one with `series: [indices]` in its `bench.yaml` and one with `series: [events]`, and run them on the same markets:
+
+```sh
+uv run research agent bench --suite marketwide --out ~/bench/marketwide-each --setup indices=DIR1 --setup events=DIR2
+uv run research agent compare ~/bench/marketwide-check ~/bench/marketwide-each --setup-a current-without --setup-b indices
+uv run research agent compare ~/bench/marketwide-check ~/bench/marketwide-each --setup-a current-without --setup-b events
+```
+
+That is **96 sessions for a verdict** on each kind and on both. The suggested rule, for each comparison
+with the arm without series:
+
+- **On** when the kind's own capture is `better`, price capture is not `worse` and its mean is down by less
+  than a quarter, and confirmed false signals are not `higher`, on planted markets or the empty one, and up
+  by at most 0.15 a session on the planted ones.
+- **Off** when price capture is `worse` or confirmed false signals are `higher`.
+- **Otherwise it stays off.** If its capture is above 0 but not yet `better`, or only a mean speaks against
+  it, run again on ten new markets (`--seed 5 --markets 10`, twice the sessions) and go by that run alone.
+
+How often the rule says on / off / neither, for a moderate finder and 0.15 confirmed false signals a session
+without the kind (400 simulated benchmarks each):
+
+| What the kind really does | 5 markets, 4 runs | 10 markets, 4 runs |
+|---|---:|---:|
+| useful (each effect found in 15% of sessions), harmless | 84 / 6 / 10% | 94 / 6 / 0% |
+| faintly useful (5%), harmless | 29 / 7 / 64% | 83 / 7 / 10% |
+| useless, harmless | 0 / 5 / 95% | 0 / 7 / 93% |
+| useful, costs a quarter of the price effects | 44 / 28 / 28% | 48 / 47 / 5% |
+| useful, costs half of them | 7 / 74 / 19% | 3 / 95 / 2% |
+| useful, three times the false signals | 23 / 42 / 35% | 12 / 77 / 11% |
+| useful, five times the false signals | 0 / 86 / 13% | 0 / 99 / 1% |
+
+So the default settles whether a kind is of use and whether it does great harm. It does not see the loss
+of a quarter of the price effects: with a moderate finder even ten markets do not, and with a stronger one ten
+markets call it off 80% of the time.
+
 ## The stocks suite
 
 ```sh
@@ -1085,7 +1244,7 @@ proposes one change for you to consider:
 uv run research agent review-sessions ~/bench/graded-check --setup templates --model MODEL
 ```
 
-It takes a finished `graded`, `sources`, `stocks` or `developer` benchmark, kept or `--no-keep`, and refuses
+It takes a finished `graded`, `sources`, `marketwide`, `stocks` or `developer` benchmark, kept or `--no-keep`, and refuses
 unfinished ones, other suites and `--reserved` ones, whose markets nothing may be learned from. It
 changes no text and no setting and starts no benchmark.
 
@@ -1126,7 +1285,7 @@ any of it to a research agent.**
   and 20 with five. Graded takes 24 by default with two set-ups (five planted markets plus one
   empty market, times two runs and two set-ups; 12 for one set-up). Sources takes 48 by default
   (five planted markets plus one empty market, times four runs and two set-ups, without vs with
-  series), and stocks takes 48 in the same way, without vs with `stock_group`. Hard takes 24 by default
+  series), marketwide takes 48 in the same way, and so does stocks, without vs with `stock_group`. Hard takes 24 by default
   with two set-ups, questions takes 30 (three core planted markets, one group market and one
   control, times three runs and two set-ups), and developer takes 30 (three markets per
   situation across five situations, times one run and two set-ups; 15 for one set-up). The evaluator adds one

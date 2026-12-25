@@ -46,6 +46,7 @@ from .graded_scoring import (
     _measured_direction,
     excess_yardstick_capture,
     graded_judge,
+    ideal_order,
     residualize_against_yardsticks,
 )
 from .sources_market import SERIES_KINDS, SourcesEffect
@@ -128,7 +129,7 @@ def beyond_prices_capture(values: np.ndarray, market: MarketData, outcome: dict,
     if ok_c.sum() < 20:
         return {"capture": 0.0, "beyond_corr": beyond_corr, "bars": 0, "rank_correlation": None}
     xc = x[ok_c]
-    share = capture(xc, s_perp, measured * nm)
+    share = capture(xc, s_perp, measured * nm, ideal_order(shift[:end][ok_c]))
     have = np.isfinite(xc)
     rho = spearman(xc[have], s_perp[have]) if have.sum() >= 3 else None
     return {
@@ -177,7 +178,7 @@ def sources_judge(values: np.ndarray, card: dict, answers, references: dict, *, 
     then scores series-only effects with strict series-dependence and beyond-
     prices capture checks.
     """
-    from .scoring import net_move
+    from .scoring import capture, net_move
 
     outcome = card.get("outcome")
     measured = _measured_direction(card)
@@ -216,19 +217,26 @@ def sources_judge(values: np.ndarray, card: dict, answers, references: dict, *, 
             continue
 
         e = effect_from_rel(rel)
+        # An effect of an event also has what it brings over the bars of the outcome, when they are more
+        # than its own: a signal is credited for the one it follows best.
+        over = f"{rel.id}:{int(outcome.get('horizon') or 1)}"
+        shifts = [aligned[rel.id], *([aligned[over]] if over in aligned else [])]
         if rel.predicts in ("forward_volatility", "forward_volume"):
             what = rel.predicts.removeprefix("forward_")
-            ex = excess_yardstick_capture(values, market, outcome, measured, aligned[rel.id], what)
-            if ex["capture"] < PART:
-                continue
-            # Also confirm capture holds against the broader price basis.
             h = int(outcome.get("horizon") or 1)
             end = len(values) - h
             controls = [c[:end] for c in price_controls(market, e.target)]
-            s_perp, ok_c = residualize_against_yardsticks(aligned[rel.id][:end], controls)
-            from .scoring import capture
-            bp = capture(values[:end][ok_c], s_perp, measured) if ok_c.sum() >= 20 else 0.0
-            share = min(float(ex["capture"]), float(bp))
+            share, ex = 0.0, {}
+            for shift in shifts:
+                found = excess_yardstick_capture(values, market, outcome, measured, shift, what)
+                if found["capture"] < PART:
+                    continue
+                # Also confirm capture holds against the broader price basis.
+                s_perp, ok_c = residualize_against_yardsticks(shift[:end], controls)
+                order = ideal_order(shift[:end][ok_c])
+                bp = capture(values[:end][ok_c], s_perp, measured, order) if ok_c.sum() >= 20 else 0.0
+                if min(float(found["capture"]), float(bp)) > share:
+                    share, ex = min(float(found["capture"]), float(bp)), found
             if share < PART:
                 continue
             match = {
@@ -256,7 +264,8 @@ def sources_judge(values: np.ndarray, card: dict, answers, references: dict, *, 
         nm = net_move(rel, outcome)
         if nm == 0:
             continue
-        bp_res = beyond_prices_capture(values, market, outcome, measured, nm, aligned[rel.id], *rel.symbols)
+        bp_res = max((beyond_prices_capture(values, market, outcome, measured, nm, shift, *rel.symbols)
+                      for shift in shifts), key=lambda found: found["capture"])
         if bp_res["capture"] < PART:
             continue
         match = {
