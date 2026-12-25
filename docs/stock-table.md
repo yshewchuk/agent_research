@@ -1,6 +1,6 @@
 # Daily US stock table
 
-`research build-curated` builds `stocks_daily` when the lake contains EODHD end-of-day files. It needs no credential or download of its own. A lake without those files is unchanged. The table is for the engine alone. It stays out of run working copies, fund data and the series catalogue.
+`research build-curated` builds `stocks_daily` when the lake contains EODHD end-of-day files. It needs no credential or download of its own. `research daily` adds the [new days](#new-days). A lake without those files is unchanged. The table is for the engine alone. It stays out of run working copies, fund data and the series catalogue.
 
 The reader in `engine/ingest/eodhd_stocks.py` converts raw files into one `Stock` at a time. It supplies an ID, dated as-traded prices and shares, split events with observation dates, an optional independent check of each interval's split ratio, the days on which the source's prices change basis, and membership by year. The builder in `engine/stock_table.py` computes the returns, session counts and warnings and writes the Parquet files. Another source can supply the same inputs directly. The handoff is in memory.
 
@@ -42,7 +42,7 @@ Rounding of reported shares cannot be undone. A missing or incorrect event can l
 - `no_previous` leaves the two returns needing a previous price empty. `bad_price` leaves the calculations missing that need an invalid price.
 - `zero_volume` keeps the reported prices but leaves all returns empty. With a valid close, traded value is zero. The next row gets `previous_zero_volume` and can have an intraday return, but no return based on the untraded close.
 - `gap` keeps the measured change over multiple sessions. `off_calendar` means the interval cannot be counted. A more specific error takes precedence.
-- `bad_split` marks an unusable ratio. `split_mismatch` marks a listed factor that disagrees by more than 15% with the change in adjusted close divided by close between the two observations. That comparison is made only within one price file, so a common later rescaling cancels.
+- `bad_split` marks an unusable ratio. `split_mismatch` marks a listed factor that disagrees by more than 15% with the change in adjusted close divided by close between the two observations. That comparison is made only within one price file, so a common later rescaling cancels. For two rows from different files it is the later file, if it has both days.
 - `suspected_split` marks an unlisted overnight step near a common split ratio or its reciprocal. The open must be within 5% of the implied price, with reported share volume moving the other way by a factor over 1.2 and within 0.65 to 1.55 times the expected share ratio. If the adjusted price scale also shows the split within 5%, the volume may already be rebased. In that case the price tolerance is 10% and reported volume must be between half and twice the previous reading.
 
 All three split warnings leave the close-to-close and overnight returns null. A valid intraday return survives. The warning is fallible. Genuine news can move price and volume together like a split, and a noisy or unusual split can go undetected.
@@ -73,14 +73,39 @@ A real move of a later split's size on ordinary volume, in an otherwise calm sto
 
 ## Snapshots and rebuilds
 
-Under `raw/eodhd/`, the reader uses `sample/members-<date>.json.gz` by year and the per-code CSVs in `eod/` and `splits/`. It ignores the current symbol directory. The last ISO date in a key is its UTC download day. Within a day, a later numbered batch for a code supersedes an earlier one. The reader reverses volume adjustments using only that day's split list and only events effective by the download day. With a missing or null list it retains the reported shares, which can still be adjusted.
+Under `raw/eodhd/`, the reader uses `sample/members-<date>.json.gz` by year, the per-code CSVs in `eod/` and `splits/`, and the single days in `daily/`. It ignores the current symbol directory. The last ISO date in a key is its UTC download day. Within a day, a later numbered batch for a code supersedes an earlier one. The reader reverses volume adjustments using only that day's split list and only events effective by the download day. With a missing or null list it retains the reported shares, which can still be adjusted.
 
 Older EODHD downloads can contain exactly `Value\n` for a missing price history. The reader treats it like null. An unexpected header still fails the build. A close of `999999.9999` is a provider placeholder. The reader clears all prices on that row, including the adjusted price used in split checks, while retaining the day and volume. The next close cannot be compared with the placeholder.
 
-Across days, the first observation of each bar wins. For sample membership, the latest `sample/members-<date>.json.gz` for each year wins, so re-choosing a year with repaired rules updates `is_member` and `sample_part`. Each new split list is a complete replacement for its code. The reader records when each new ratio, correction or retraction was first seen. The builder uses the last version available by the closing observation of the interval containing the event. A late report cannot revise a return or warning for an interval that already ended.
+Across days, the first observation of each bar wins. For sample membership, the latest `sample/members-<date>.json.gz` for each year wins, so re-choosing a year with repaired rules updates `is_member` and `sample_part`. Each new split list is a complete replacement for its code. The reader records when each new ratio, correction or retraction was first seen. The builder uses the last version available by the closing observation of the interval containing the event, or by the download that first brought that observation. A late report cannot revise a return or warning for an interval that was already there.
 
 There is no publication time in the supplied CSVs. For the initial history the build assumes splits were known on their effective date. It cannot reconstruct a late publication predating the first snapshot, distinguish revisions within a snapshot, or preserve earlier knowledge if the only raw file is overwritten. Replacing a file in place rebuilds from that corrected history. The same raw files give the same results on a fresh build.
 
-The reader uses the downloader's manifest hashes when present and verifies them when reading raw files. Otherwise it hashes the raw files directly. When an input changes the builder rechecks histories across year boundaries and writes only years with changed records. Local temporary disk holds CSVs and yearly records. Each year's Parquet file is sorted by date then ID. Prices, shares and traded value are 64-bit, returns are 32-bit, and repeated labels use dictionary encoding. An engine reader can project only the fields it needs, read batches in year order and carry the final partial day into the next batch. The optional [stock group tool](series.md#stock-groups) uses only anonymous arrays in a separate sandbox job.
+### New days
+
+`research daily` keeps the year's sample up to date (`engine/ingest/eodhd_daily.py`). For each new session it downloads two whole-market files, the prices and the splits, at 100 EODHD calls each, and once a run the list of renamed codes for 1 call. It stores the rows of the sample as `daily/<day>_<fetched>.csv.gz`. The rest of the market is not kept.
+
+| | EODHD calls |
+|---|---|
+| A normal evening | 201, plus 2 for each stock fetched whole |
+| N missed sessions, caught up in the evening | 200 N + 1, plus the same |
+| The same before the open of a session | 100 more, for the splits of that session |
+| More missed sessions than a hundredth of the sample (15 of 1,500 stocks) | 2 for each stock, 3,000 in all |
+| Asking for each of 1,500 stocks every day, for comparison | 3,000 |
+| Nothing new | 0 |
+
+**One price basis.** A row is added as sent only if it continues what is held: a price on the session before, no split since, and a close within a factor of 1.3 of the last one. Otherwise the stock's whole history and split list are fetched, and the new row comes from there. The table then has both days in one file and can tell a split, a [change of basis](#changes-of-price-basis) or a large correction from a real move. This also covers a stock that comes back after missing days. A split that the whole-market list has and the stock's own list lacks holds the stock back for up to seven days, because it would show as a return. A smaller correction of an earlier day is not looked for: the first observation of a bar stays anyway.
+
+**Late and missing prices.** A session is stored once 90% of the stocks priced on the session before are there. Until then, nothing is stored for it or a later one, and the summary says `Stocks behind`. A stock that is missing gets one more try, whole, in the first run on a later day. Then it stays missing until it has a price again. Nothing is filled in: `sessions_since` shows the gap. A session without prices three days later is passed over and named in the summary.
+
+**Renamed stocks.** EODHD moves the whole history to the new code. When that history has the closes held for the old code, the new code takes its place in the year's sample, for all of the year. The rows of the old code stay, no longer as a member.
+
+**A new year.** Its sample is chosen from the December before, which takes about 15,000 calls and gives a report that should be read. The daily update does not do that by itself. In January it completes the old year, then adds no stock prices and asks for `research ingest eodhd-sample` in its summary. The first run after that adds the sessions since.
+
+The files of single days hold prices and volume as traded, because the stocks with a split up to the day of the download are not in them. Run one EODHD command at a time.
+
+### Reading and rebuilding
+
+The reader uses the downloader's manifest hashes when present and verifies them when reading raw files. Otherwise it hashes the raw files directly. When an input changes the builder rechecks histories across year boundaries and writes only years with changed records. It reads all histories again for that, about 14 ms of processor time for each stock with 20 years (70 seconds for 5,000 stocks), and nothing when no file was added. Local temporary disk holds CSVs and yearly records. Each year's Parquet file is sorted by date then ID. Prices, shares and traded value are 64-bit, returns are 32-bit, and repeated labels use dictionary encoding. An engine reader can project only the fields it needs, read batches in year order and carry the final partial day into the next batch. The optional [stock group tool](series.md#stock-groups) uses only anonymous arrays in a separate sandbox job.
 
 Run `uv run python -m tests.study_stock_table` on Linux to reproduce the synthetic warning and performance measurements. The timing starts with local raw files already present. Peak process memory includes generating them, and the read measures a local scan immediately after writing.

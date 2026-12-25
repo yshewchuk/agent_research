@@ -346,6 +346,33 @@ def test_first_report_on_split_day_uses_new_shares_and_preserves_prior_volume(la
     assert_full_matches(lake)
 
 
+def test_single_days_between_whole_histories(lake):
+    def day(key, *rows):
+        text = "Code,Ex,Date,Open,High,Low,Close,Adjusted_close,Volume\n" + "".join(
+            f"{code},US,{d},{c},{c},{c},{c},{c},{v}\n" for code, d, c, v in rows)
+        lake.put(f"raw/eodhd/daily/{key}.csv.gz", gzip_bytes(text.encode()))
+
+    first = [("2021-01-04", 50, 50, 50, 100)]
+    put(lake, "eod/2021-01-05", {"A": prices(*first), "B": prices(*first), "C": prices(*first)})
+    put(lake, "splits/2021-01-05", {"A": None, "B": None, "C": None})
+    day("2021-01-05_2021-01-06", ("A", "2021-01-05", 51, 100), ("B", "2021-01-05", 51, 100), ("C", "2021-01-05", 99, 7), ("X", "2021-01-05", 1, 1))
+    # A split on 6 January, downloaded that evening, when it is 7 January in UTC. B's own prices do not show it.
+    whole = [("2021-01-04", 50, 50, 25, 200), ("2021-01-05", 52, 52, 26, 200), ("2021-01-06", 26, 26, 26, 210)]
+    put(lake, "eod/2021-01-07", {"A": prices(*whole), "B": prices(*[(d, o, c, c, v) for d, o, c, _, v in whole])})
+    put(lake, "splits/2021-01-07", {"A": splits(("2021-01-06", "2/1")), "B": splits(("2021-01-06", "2/1"))})
+    put(lake, "eod/2021-01-06", {"C": prices(*first, ("2021-01-05", 51, 51, 51, 100))})
+    day("2021-01-07_2021-01-08", ("A", "2021-01-07", 26, 220))
+    build_curated(lake)
+    t = table(lake).set_index("stock_id")
+    a, b, c = (t.loc[stock_id(code)] for code in "ABC")
+    assert a.close.tolist() == [50, 51, 26, 26] and a.volume.tolist() == [100, 100, 210, 220]     # the first seen stays
+    np.testing.assert_allclose(a.close_return[1:], [51 / 50 - 1, 2 * 26 / 51 - 1, 0])
+    assert not a.return_flagged[1:].any() and b.flag_reason.tolist()[2] == "split_mismatch"
+    assert c.close.tolist() == [50, 51]                    # of one UTC day, the whole history counts
+    assert stock_id("X") not in t.index
+    assert_full_matches(lake)
+
+
 def test_multiple_actions_in_gap_and_dividends_stay_in_price_returns(lake):
     put(lake, "eod/one", {"A": prices(("2021-03-01", 100, 100, 49, 200),
                                      ("2021-03-04", 50, 49, 49, 200),

@@ -58,10 +58,6 @@ def _last_bar(text: str) -> str | None:
     return f"{row['date']} {row['close']}" if row else None
 
 
-def _day(key: str) -> str:
-    return key.rsplit("/", 1)[-1][:10]
-
-
 def _usable(row: dict[str, str]) -> bool:
     """Whether the table can read the row. A stock without a usable one counts as missing."""
     try:
@@ -86,13 +82,23 @@ class _Update:
         self.unlisted: dict[str, dict[str, float]] = {
             code: due for code, due in raw.manifest.data.get("unlisted_splits", {}).items() if self._recent(due)}
         raw.manifest.data["unlisted_splits"] = self.unlisted
-        self.single: dict[str, tuple[str, float]] = {}   # what the files of single days have last
-        for key in raw.keys("daily/"):
-            if _day(key) >= str(end.year - 1):
-                self.single |= {row["code"]: (row["date"], float(row["close"])) for row in rows(raw.read(key))}
+        self.single = self._last_single_days()
 
     def codes(self, year: int) -> set[str]:
         return {c for group in self.sample.members.get(str(year), {}).values() for c in group}
+
+    def _last_single_days(self) -> dict[str, tuple[str, float]]:
+        """{code: (day, close)}, the last in the files of single days. The manifest has them, unless a run
+        was killed before it could save it."""
+        keys, noted = self.raw.keys("daily/"), self.raw.manifest.data.get("daily") or {}
+        if noted.get("files") == len(keys):
+            return {code: (bar.split(" ")[0], float(bar.split(" ")[1])) for code, bar in noted["last"].items()}
+        return {row["code"]: (row["date"], float(row["close"])) for key in keys for row in rows(self.raw.read(key))}
+
+    def save(self) -> None:
+        self.raw.manifest.data["daily"] = {"files": len(self.raw.keys("daily/")),
+                                           "last": {code: f"{day} {close}" for code, (day, close) in self.single.items()}}
+        self.raw.save()
 
     def _recent(self, splits: dict[str, float]) -> dict[str, float]:
         first = str(self.today - timedelta(days=SPLIT_WAIT))
@@ -293,9 +299,9 @@ class _Update:
         self.fetch_whole(why, splits)
         for day, found in kept.items():
             rest = {code: row for code, row in found.items() if code not in why}
-            self.single |= {code: (str(day), float(row["close"])) for code, row in rest.items()}
             lines = [",".join(row[name.lower()] for name in COLUMNS) for row in rest.values()]
             self.raw.write(f"daily/{day}_{self.client.today()}", ".csv.gz", "\n".join([",".join(COLUMNS), *lines, ""]).encode())
+            self.single |= {code: (str(day), float(row["close"])) for code, row in rest.items()}
         self.read_held({c for found in kept.values() for c in found})
         self.through = max(kept)
 
@@ -325,7 +331,7 @@ def ingest_eodhd_daily(client: EodhdClient, storage: Storage, cache: Cache, sett
     except DailyLimitReached:
         stopped = True
     finally:
-        raw.save()
+        update.save()
     through = update.through
     codes = update.codes(through.year) if through else set()
     missing = {c: update.held.get(c, ("none",))[0] for c in sorted(codes) if update.held.get(c, ("",))[0] < str(through)}

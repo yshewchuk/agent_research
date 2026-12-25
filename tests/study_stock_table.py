@@ -89,6 +89,14 @@ def measure(storage):
     start = time.perf_counter()
     curated.build_curated(storage, full=True)
     duration = time.perf_counter() - start
+    key, day = "raw/eodhd/daily/2025-01-02_2025-01-03.csv.gz", "US,2025-01-02,50,51,49,50,50,100000"
+    data = "Code,Ex,Date,Open,High,Low,Close,Adjusted_close,Volume\n" + "".join(f"S{i:05},{day}\n" for i in range(1500))
+    manifest = json.loads(storage.get("raw/eodhd/manifest.json"))
+    manifest["files"][key] = {"sha256": storage.put(key, gzip.compress(data.encode()))}
+    storage.put("raw/eodhd/manifest.json", json.dumps(manifest).encode())
+    start = time.perf_counter()
+    curated.build_curated(storage)
+    print(f"One day more: {time.perf_counter() - start:.2f} s")
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
     files = [e for e in curated.load_index(storage)["files"] if e["dataset"] == stock_table.DATASET]
     print(f"{sum(e['rows'] for e in files):,} rows, {duration:.2f} s, {rss:.0f} MiB peak RSS, "

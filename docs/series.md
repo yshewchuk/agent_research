@@ -59,7 +59,7 @@ Choose `mean`, `median`, `share_positive` (fraction strictly above zero), `std` 
 
 Each call that runs counts one trial. The reply gives a summary and a reference ID for this run. Put the literal ID in `data.ref("ID")` in `test_signal` or use `{"series": [{"ref": "ID"}]}` in `chart`. The signal card keeps the functions, combination and minimum. Confirmation, developer backtests, evaluation and paper updates recompute those definitions from the table through their own last day, even if new definitions have since been switched off. A strategy declares the registered signal in `SIGNALS` and reads `state.signal("sig-0001").iloc[-1]` after the close.
 
-For today's value, refresh the EODHD sample with `research ingest eodhd-sample --refetch-before YYYY-MM-DD` using today's download date, complete the download, then run `research build-curated` and `research paper update` with the funds current too. The daily command does not fetch that sample. Paper tracking waits if stock observations end before the newest fund bar. A partial download can still have rows for that day. Verify completeness before recording.
+`research daily` adds each day's stock prices ([new days](stock-table.md#new-days)) before it updates the paper accounts. Paper tracking waits if stock observations end before the newest fund bar. A day is added once 90% of the stocks priced the day before are there. The few that arrive the next morning can still change that day's value, which the account then notes as a revision.
 
 Run `uv run python -m tests.study_stock_groups` on Linux to time complete calls on ten synthetic years.
 
