@@ -113,7 +113,7 @@ def _session_limits(ctx: RunContext) -> dict:
 
 def _study_limits() -> dict:
     return {"comparisons_per_call": study.MAX_TRIED, "periods": study.MAX_PERIODS,
-            "equal_parts_of_a_value": study.MAX_PARTS, "values_taken_together_by_level": study.MAX_LEVELLED}
+            "columns_over_several_funds": study.MAX_COLUMNS, "equal_parts_of_a_value": study.MAX_PARTS, "values_taken_together_by_level": study.MAX_LEVELLED}
 
 
 def _per_job(ctx: RunContext) -> dict:
