@@ -78,6 +78,7 @@ WISH = re.compile(r"\b(wish|would (?:have )?(?:help|like|prefer)|could ?n[o']t|c
                   r"contradict\w*|ambiguous|refused|rejected|cut off|truncated|ran out|not (?:allowed|offered|possible)|tool)\b", re.I)
 CUT = re.compile(r"exceeds maximum allowed tokens|output (?:has been |was )?(?:truncated|saved)", re.I)
 MAX_QUOTE, QUOTES_EACH, FORMS_SHOWN = 300, 3, 5
+SHOWN_QUOTES = 50            # in the text of the digest; digest.json holds them all
 
 
 # ---------- the finished benchmark ----------
@@ -626,9 +627,9 @@ def format_digest(d: dict) -> str:
         lines.append(f"  and {len(d['refused']) - 25} rarer reasons, in digest.json")
     lines += ["", "Cut off"] + [f"  {name}: {n}" for name, n in d["cut"].items()]
     lines += ["", "Wishes and complaints, word for word"]
-    lines += [f"  {q['session']} ({q['from']}): \"{q['text']}\"" for q in d["quotes"][:50]] or ["  none"]
-    if len(d["quotes"]) > 50:
-        lines.append(f"  and {len(d['quotes']) - 50} more, in digest.json")
+    lines += [f"  {q['session']} ({q['from']}): \"{q['text']}\"" for q in d["quotes"][:SHOWN_QUOTES]] or ["  none"]
+    if len(d["quotes"]) > SHOWN_QUOTES:
+        lines.append(f"  and {len(d['quotes']) - SHOWN_QUOTES} more, in digest.json")
     lines += ["", "What cannot be worked out"] + [f"  - {x}" for x in d["cannot_be_worked_out"]]
     return "\n".join(lines) + "\n"
 

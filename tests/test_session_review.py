@@ -16,7 +16,7 @@ import yaml
 from engine.agents import AgentError, bench
 from engine.agents.graded_market import graded_market
 from engine.agents.launcher import check_init
-from engine.agents.session_digest import (STAGES, Call, Finished, Session, follow_effects, format_digest, looked_at, make_digest,
+from engine.agents.session_digest import (SHOWN_QUOTES, STAGES, Call, Finished, Session, follow_effects, format_digest, looked_at, make_digest,
                                           open_finished, read_sessions)
 from engine.agents.session_review import (BadAnswer, agent_texts, broken_rules, check_answer, make_message, power_passage,
                                           read_answer, review_sessions, to_look_at)
@@ -369,13 +369,14 @@ def test_requests_are_masked_and_only_those_of_the_role_are_taken(tmp_path):
     run = "run-20260101T000000Z-abcdef"
     for role, title, need, why in [
         ("finder", "Longer tables", "Show more than 400 cells for sig-0012 and str-0003.", f"In {run}-t0004 a table was cut. The correlation was 0.084 on GLD. "
-                   "The signal was confirmed later. I had to call twice; see ev-0002 and req-0001."),
+                   "The signal was confirmed later. The correlation was 1. The return reached -3 a year. The test passed. "
+                   "I had to call twice; see ev-0002 and req-0001. A call failed because 12 funds are too many."),
         ("developer", "Later data", "A look at the later bars.", "Useful."), ("finder", "Sharpe 1.4 held up", "It passed at 12%.", "Confirmed.")]:
         book.write_tool_request({"run": run, "role": role, "title": title, "need": need, "why": why, "working_on": "sig-0012"}, 9)
     (request,) = masked_requests(inst / "ledger", "finder")
     assert set(request) == {"role", "date", "text"} and len(request["date"]) == 10
     assert request["text"] == ("Longer tables Show more than 400 cells for [id] and [id]. In [id] a table was cut. "
-                               "I had to call twice; see [id] and [id].")
+                               "I had to call twice; see [id] and [id]. A call failed because 12 funds are too many.")
 
 
 # ---------- the message ----------
@@ -393,6 +394,14 @@ def test_the_message_holds_the_digest_the_excerpts_and_todays_texts(developer, t
     assert "Sessions for 80%" in message
     _, _, digest_b = digest_of(developer, tmp_path / "again")
     assert make_message(done, digest_b, sessions, None)[0].count("# Tool requests") == 0
+
+
+def test_a_passage_the_message_leaves_out_is_no_source_for_a_quote(developer, tmp_path):
+    done, sessions, digest = digest_of(developer, tmp_path)
+    passages = [{"session": "m09/01", "from": "its report", "text": f"Passage number {n}."} for n in range(SHOWN_QUOTES + 1)]
+    message, sources = make_message(done, dict(digest, quotes=passages), sessions, None)
+    for n, shown in ((SHOWN_QUOTES - 1, True), (SHOWN_QUOTES, False)):
+        assert (f"Passage number {n}." in message) == (f"Passage number {n}." in sources["m09/01"]) == shown
 
 
 def test_a_different_role_text_of_the_setup_is_shown_as_a_difference(developer, tmp_path):
@@ -447,6 +456,8 @@ def altered(**changes) -> dict:
     (altered(causes=[]), "needs `causes`"),
     (altered(causes=[ANSWER["causes"][0]] * 4), "more than three causes"),
     (altered(causes__0__fault="luck"), "`fault` must be one of"),
+    (altered(causes__0__fault=[]), "`fault` must be one of"),
+    (altered(causes__0__fault={}), "`fault` must be one of"),
     (altered(causes__0__quotes=[]), "needs `quotes`"),
     (altered(causes__1__unproven="maybe"), "needs `unproven`"),
     (altered(proposal__old=""), "needs `old`"),
@@ -575,7 +586,7 @@ def test_a_rule_breaking_a_quiet_and_a_malformed_answer(developer, tmp_path, cap
     (out / "private" / "review-mine").mkdir()
     (out / "private" / "review-mine" / "review.txt").write_text("an earlier review")
     reviewer(out, tmp_path / "stub", answer)
-    assert (main(["agent", "review-sessions", str(out), "--model", REVIEWER]) != 0) == (status != 0)
+    assert main(["agent", "review-sessions", str(out), "--model", REVIEWER]) == status
     shown = capsys.readouterr()
     assert said in shown.out + shown.err and "momentum" not in shown.out.split("- it names")[0]
     review = out / "private" / "review-mine" / "review.txt"

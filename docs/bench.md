@@ -903,7 +903,7 @@ under the same launcher as every agent. Set its model in `models.session_reviewe
 (the rule stands above them), today's role text and tool descriptions of the agent under review and
 the detection power section of its suite on this page. With `--requests INSTANCE` it also gets the
 tool requests that agents of the same role made there: role, date and text only, with identifiers
-masked and sentences that hold a figure or a word for a result left out. A fund's name, or that
+masked and sentences that hold a measured figure or a word for a result left out. A fund's name, or that
 something was tried, can remain.
 
 The engine fills in all counts and shares, looks up every quote, and withholds a proposal that

@@ -22,7 +22,10 @@ from .ledger import OPEN_REQUEST, REQUEST_MARKS, read_ledger
 MAX_REVIEWED = 20_000        # characters of requests given to a session review, newest first
 IDENTIFIER = re.compile(r"\brun-\w+-[0-9a-f]+(?:-t\d+)?\b|\b(?:sig|str|ev|req|nf|dc)-\d+\b|\b[0-9a-f]{12,64}\b", re.I)
 RESULT = re.compile(r"\d[.,]\d|\d\s*%|\b(?:percent|basis points?|bps|sharpe|(?:un)?confirmed|held up|did(?: not|n't) hold|holdout|verdict|parked|"
-                    r"(?:passed|failed|rejected|accepted) (?:at|by|in) |survived)\b", re.I)
+                    r"(?:passed|failed|rejected|accepted) (?:at|by|in) |survived)\b|"
+                    r"\b(?:passed|failed|rejected|accepted)\W*$|"        # and nothing more: the outcome is all it tells
+                    r"\b(?:correlations?|returns?|ratios?|scores?|gains?|loss(?:es)?|edges?|excess|drawdowns?|t-?stat\w*|t-?values?|p-?values?)\b"
+                    r"[^.!?;]{0,40}?(?:\b(?:is|was|were|of|at|to|by|reached)|=)\s*[-+$]*\d", re.I)
 
 ORDER = (OPEN_REQUEST, *(m for m in REQUEST_MARKS if m != OPEN_REQUEST))      # open first
 ALIKE = 0.4                  # share of words two requests have in common to be listed together

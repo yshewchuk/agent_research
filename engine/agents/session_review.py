@@ -37,7 +37,7 @@ from ..toolrequests import masked_requests
 from . import AgentError
 from .bench import STORE, _private
 from .launcher import agent_environment, run_without_tools
-from .session_digest import (BACKTEST, FALSE_SIGNAL, Call, Finished, Session, _n, _short, _span, describe_cell,
+from .session_digest import (BACKTEST, FALSE_SIGNAL, SHOWN_QUOTES, Call, Finished, Session, _n, _short, _span, describe_cell,
                              format_digest, make_digest, open_finished, read_sessions, write_digest)
 from .settings import effort_for, instance_text, load_agents_config, model_for
 from .toolserver import tool_definitions
@@ -157,7 +157,7 @@ def make_message(done: Finished, digest: dict, sessions: list[Session], requests
     sources = dict(texts)
     for sid, text in excerpts:
         sources[sid] = text
-    for q in digest["quotes"]:
+    for q in digest["quotes"][:SHOWN_QUOTES]:        # the rest are not in the message
         sources[q["session"]] = sources.get(q["session"], "") + "\n" + q["text"]
     for d in digest.get("developer_sessions", []):
         sources[d["session"]] = "\n".join([sources.get(d["session"], ""), *d["reasons_for_declining"]])
@@ -281,7 +281,7 @@ def read_answer(text: str) -> dict:
         if not all(isinstance(c, str) for c in _field(cause, "cells", where, list)):
             raise BadAnswer(f"{where} needs `cells`")
         _field(cause, "cause", where)
-        if cause.get("fault") not in FAULTS:
+        if not isinstance(cause.get("fault"), str) or cause["fault"] not in FAULTS:
             raise BadAnswer(f"{where}: `fault` must be one of: {', '.join(FAULTS)}")
         _field(cause, "unproven", where, bool, empty=True)
         for q in _field(cause, "quotes", where, list):
