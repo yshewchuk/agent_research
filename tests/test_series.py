@@ -34,6 +34,7 @@ from engine.runs import DEFAULT_SETTINGS, check_settings, end_run, open_run, sta
 from engine.sandbox import lockdown
 from engine.sandbox.market import place_series
 from engine.storage import open_storage
+from engine.tools.universe import _told_once
 from engine.upgrade import validate_instance_configs
 from engine.workingcopy import SERIES_DATASET
 from tests.stores import made_up_entry, set_config, write_store
@@ -279,6 +280,19 @@ def test_the_run_is_offered_the_series_that_cover_the_block_and_copies_no_other(
     assert copied["known_date"].max() == FINDER_CAP              # cut on the known day, like the bars
     assert copied["date"].max() == FINDER_CAP - 1
     assert ctx.data.series_names == ["LEAD", "TRAP", "YOUNG"] and ctx.market.symbols == ["FOL", "OTH"]
+
+
+def test_a_long_text_that_several_series_share_is_given_once():
+    long, other = "known on the next session, " * 5, "a note that only one series has, however long it is " * 3
+    entries = [{"name": "A", "known": long, "note": other, "published_from": None}, {"name": "B", "known": long},
+               {"name": "C", "known": "the same day", "note": None}, {"name": "D", "known": "the same day"}]
+    told, texts = _told_once(entries)
+    assert texts == {"text 1": long}
+    assert told == [{"name": "A", "known": "text 1", "note": other, "published_from": None},
+                    {"name": "B", "known": "text 1"}, *entries[2:]]
+    assert [{k: texts.get(v, v) for k, v in e.items()} for e in told] == entries       # nothing is lost
+    assert entries[0]["known"] == long                                                 # the run's record stays as it was
+    assert _told_once([]) == ([], {})
 
 
 @needs_sandbox

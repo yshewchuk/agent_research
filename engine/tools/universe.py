@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 
 import numpy as np
 
@@ -19,6 +20,7 @@ DISGUISE_NOTE = ("This store is disguised: symbols are made-up names, prices and
                  "constants, and days are numbers (one per trading day, no weekends or holidays) instead of "
                  "calendar dates. Nothing here can be matched to a real fund, price level or date.")
 REAL_NOTE = "This store holds real market data: symbols are tickers and days are calendar dates."
+LONG_TEXT = 60               # characters: a longer text that several series share is given once, under `texts`
 
 
 def store_names(ctx: RunContext) -> dict[str, str]:
@@ -175,13 +177,26 @@ INTRADAY_INTERFACE = {
 }
 
 
+def _told_once(entries: list[dict]) -> tuple[list[dict], dict[str, str]]:
+    """The entries, and the long texts several of them share: in `known` and `note` such a text is
+    replaced by its name in the second result. A source says the same of all its series, and Claude
+    Code cuts a reply off at about 50,000 characters."""
+    keys = ("known", "note")
+    count = Counter(e[k] for e in entries for k in keys if len(e.get(k) or "") > LONG_TEXT)
+    names = {text: f"text {i}" for i, text in enumerate((t for t, n in count.items() if n > 1), 1)}
+    told = [{k: names.get(v, v) if k in keys else v for k, v in e.items()} for e in entries]
+    return told, {name: text for text, name in names.items()}
+
+
 def series_section(ctx: RunContext) -> dict:
     """What list_universe says about series: those the run may read, each with what it is, its
     unit, its source, its first day, when its values become known and when publication began;
-    those it may not, with the reason; and how they are read. Decided when the run started."""
+    those it may not, with the reason; and how they are read. Decided when the run started.
+    A long text that several series share is given once, under `texts`, and named in each."""
     from ..series import HOW_TO_READ
     chosen = ctx.series
-    out = {"offered": chosen.get("offered") or [], "not_offered": chosen.get("not_offered") or [],
+    offered, texts = _told_once(chosen.get("offered") or [])
+    out = {"offered": offered, **({"texts": texts} if texts else {}), "not_offered": chosen.get("not_offered") or [],
            "how": HOW_TO_READ,
            "histories": "Each series has its own first day; nothing is cut to the shortest. A signal's usable bars "
                         "begin where the youngest series it reads begins. published_from, where given, is the day "

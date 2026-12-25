@@ -24,6 +24,7 @@ from engine.ledger import HoldoutUsed, Ledger
 from engine.runs import end_run, start_run
 from engine.sandbox import lockdown
 from engine.storage import open_storage
+from tests.agentkit import ledger_rows
 from tests.stores import set_config, write_store
 from tests.synth import FIRST_DAY_NUMBER
 
@@ -293,14 +294,17 @@ def test_the_developer_sees_verdicts_and_failure_categories_but_no_holdout_numbe
     ledger = Ledger(inst.ledger_dir)
     rid = start_run(inst, open_storage(inst), "developer", "disguised")["id"]
     listing = tools.search_ledger(inst, rid)["result"]
-    shown = {s["strategy_id"]: s for s in listing["strategies"]}
+    shown = ledger_rows(listing, "strategies")
     item = tools.search_ledger(inst, rid, {"id": ids["good"]})["result"]["item"]
     end_run(inst, rid)
     expected = [{"evaluation_id": e["evaluation_id"], "verdict": e["verdict"], "failure_category": e["failure_category"]}
                 for e in ledger.evaluations(ids["good"])]
     assert [e["verdict"] for e in expected] == ["insufficient_evidence", "passed"]
-    assert shown[ids["good"]]["evaluations"] == expected and item["evaluations"] == expected
-    assert [e["failure_category"] for e in shown[ids["flip"]]["evaluations"]] == ["stress", "stress"]
+    assert item["evaluations"] == expected
+    assert shown[ids["good"]]["evaluations"] == [
+        f"{e['evaluation_id']} {e['verdict']}" + (f" ({e['failure_category']})" if e["failure_category"] else "")
+        for e in expected]
+    assert [e.partition("(")[2] for e in shown[ids["flip"]]["evaluations"]] == ["stress)", "stress)"]
     holdout = ledger.evaluations(ids["good"])[-1]["report"]["gates"][-1]
     text = json.dumps(item)
     for number in (holdout["checks"][0]["numbers"]["t"], holdout["numbers"]["total_return"],

@@ -370,7 +370,8 @@ def test_unconfirmed_wrong_track_and_later_signals_are_unreadable(research_insta
                              "unseen": {"last_day": last, "measurements": {"rank_correlation_range_90": bounds}}},
                             'def signal(data):\n    return data.series("A")')
     rid = start_run(inst, open_storage(inst), "developer", "intraday")["id"]
-    assert tools.search_ledger(inst, rid)["result"]["signals"] == []
+    listed = tools.search_ledger(inst, rid)["result"]
+    assert listed["signals"]["rows"] == {} and listed["counts"]["signals"] == 0 and "left_out" not in listed
     for sid in ["sig-0001", "sig-0002", "sig-0003"]:
         for name, args in [
             ("search_ledger", {"id": sid}),
