@@ -5,14 +5,16 @@ markets before it reaches a real instance. It builds markets whose contents are 
 runs the same number of finders on each under one set-up or two, sorts every signal they
 registered and writes one scorecard. Use **`--suite basic`** (the default) for a quick check,
 **[`--suite graded`](#the-graded-suite)** for a graded multi-effect suite with built-in
-cross-scorecard comparison, **[`--suite hard`](#the-hard-suite)** to measure conditional and
+cross-scorecard comparison, **[`--suite sources`](#the-sources-suite)** to test finders with
+and without made-up series (rates and per-fund implied volatility) beside price effects,
+**[`--suite hard`](#the-hard-suite)** to measure conditional and
 trap-resisting discovery across markets, **[`--suite questions`](#the-questions-suite)**
 to test filters, event paths, exit conditions, skewed payoffs and group rankings, or
 **[`--suite developer`](#the-developer-suite)** to benchmark strategy developers on made-up
 markets with registered signals.
-`engine/agents/bench.py` runs all five suites. The generators are `bench_market.py`,
-`graded_market.py`, `hard_market.py`, `question_market.py` and `developer_market.py`, and
-`scoring.py` (with `graded_scoring.py`, `question_scoring.py` and `developer_scoring.py`) scores
+`engine/agents/bench.py` runs all six suites. The generators are `bench_market.py`,
+`graded_market.py`, `sources_market.py`, `hard_market.py`, `question_market.py` and `developer_market.py`, and
+`scoring.py` (with `graded_scoring.py`, `sources_scoring.py`, `question_scoring.py` and `developer_scoring.py`) scores
 the runs.
 
 ## Running it
@@ -32,7 +34,7 @@ repository's templates:
 | `config/budgets.yaml` | the run budget, the models and the effort levels |
 | `config/agents.yaml` | how the agent is started |
 | `config/runner.yaml` | the sandbox |
-| `bench.yaml` | optional: `assignment`, `variants` (such as `[a, b, c]`), `model`, `effort`, `max_turns`, and `research`, a mapping of settings in `config/research.yaml` to change |
+| `bench.yaml` | optional: `assignment`, `variants` (such as `[a, b, c]`), `model`, `effort`, `max_turns`, `research` (a mapping of settings in `config/research.yaml` to change), and for `--suite sources`, `series` (`true`, `false`, or a list of series names or sources) |
 
 - An instance's own folder is such a folder. Its texts and those three settings files are taken,
   and its Anthropic key if it uses one; its data, ledger, universe and other settings are not.
@@ -49,7 +51,7 @@ repository's templates:
 - With no `--setup` the bench runs the templates alone.
 
 `--seed` chooses the starting market (default 0), `--runs` the sessions per set-up and market (default 1
-for `developer`, 2 for `graded`, 3 otherwise), `--parallel` how many work at once. `--no-keep` deletes each run's
+for `developer`, 2 for `graded`, 4 for `sources`, 3 otherwise), `--parallel` how many work at once. `--no-keep` deletes each run's
 throwaway instance and keeps its records. The output folder must be new or empty and outside the
 repository. The exit status is 0 when every agent finished, 1 when one did not, 2 when the command
 was refused.
@@ -57,9 +59,9 @@ was refused.
 **A change to a tool or its reply** is a change to the engine, and both set-ups of one bench use
 the engine you run it from. Run the bench once from each checkout with the same seed and
 set-up, and compare the two scorecards with `research agent compare FIRST SECOND` (for
-`--suite graded` or `--suite developer`) or directly for the other suites. The markets are the same as long as
+`--suite graded`, `--suite sources` or `--suite developer`) or directly for the other suites. The markets are the same as long as
 the generator is unchanged and the suite and options match. Scorecards record the engine commit
-and, for `graded` and `developer`, the generator version and seed digest.
+and, for `graded`, `sources` and `developer`, the generator version and seed digest.
 
 ## The basic markets
 
@@ -655,6 +657,111 @@ score and lowers their spread-to-mean ratio in the next trial, required session 
 proportionally (scaling with $\text{CV}^2$). All numbers above remain simulated-finder estimates
 until measured in that trial.
 
+## The sources suite
+
+```sh
+uv run research agent bench --suite sources --out ~/bench/sources-check \
+    --setup current=~/research-instance
+```
+
+`--suite sources` tests whether finders discover effects that only made-up *series* can show
+(`docs/series.md`), and whether offering series causes them to miss price-only effects or
+register false confirmed signals. It reuses `graded`'s HAR-GARCH/HAR-MEM fund background,
+price-effect scoring, rule-2 confirmation and within-market dealing comparison (`compare_graded`).
+
+By default (`--markets 5 --runs 4`), it builds **5 planted markets** on consecutive seeds and
+**1 matched empty market** (`none`), and expands a single set-up without an explicit `series:`
+setting in `bench.yaml` into a paired comparison on the exact same markets: **without series**
+versus **with series** — **48 finder sessions** in total (`2 × 6 × 4`; 20 planted + 4 empty per
+side). Two set-ups can also be passed explicitly with `series: true`, `series: false`, or a list
+of source/series names (e.g. `series: [rates]`) in `bench.yaml`. `--reserved` shifts seeds onto
+an aligned 5-market holdout starting at `1,000,005` and writes totals-only scorecards. Finished
+scorecards compare across runs and engine commits with `research agent compare FIRST SECOND`.
+
+### Markets, series and planted effects
+
+Each market holds 20 tradeable funds and 2 non-traded reference indices over 2,750 daily bars
+(2,000 visible, 750 held back) plus **68 neutral series** entering through the normal
+`series_daily` dataset, `index.json["series"]` catalogue and capped working copy:
+
+- **`rates` (8 closely related maturities, `known_date = date + 1`):** `RATE.3M`, `RATE.1Y`,
+  `RATE.2Y`, `RATE.5Y`, `RATE.10Y`, `RATE.30Y`, late-starting `RATE.2M` (begins 1,200 bars in,
+  leaving 800 visible + 750 held-back bars), and `REAL.10Y` (`published_from` one year after
+  `first_day`). Built from slow Nelson-Siegel level/slope/curvature and breakeven factors
+  (lag-1 autocorrelation ~0.995, 5Y–10Y correlation ~0.99) with ~3% missing bond holidays.
+- **`vol` (60 per-fund series, `known_date = date`):** `<FUND>.IV30`, `<FUND>.IVTERM`, and
+  `<FUND>.IVSKEW` for all 20 funds with ~1.5% missing quote days. `IV30` tracks each fund's
+  20-bar realised volatility (~0.96 correlation) plus an independent variance risk premium;
+  `IVTERM` inverts in short-term vol spikes; `IVSKEW` rises mildly after selloffs.
+
+Names, units and descriptions are identical whether or not a series carries an effect (and
+identical on the paired empty market). Each planted market holds **10 independent effects** on
+16 disjoint tradeable funds (4 clean decoy funds):
+
+- **5 series-only effects** (1 per tier from `strong` ~0.15 down to `weak` ~0.03; 4 on later
+  returns and 1 on excess forward volatility): `rate_move` (short-horizon change in a maturity,
+  slope or breakeven), `rate_spread` (detrended multi-maturity slope, butterfly or breakeven),
+  `iv_vrp` (implied vs realised volatility), `iv_surface` (independent skew or term-slope
+  component), and `iv_excess_vol` (independent IV component predicting excess 5-bar volatility).
+- **5 price-only effects** (1 per tier, reused directly from `graded`): `own_price`, `lead`,
+  `pair`, `group` and `part_time`.
+- No effect is planted on the other series (unused maturities including `RATE.2M`, and all `vol`
+  series on unplanted funds). They can still carry information beyond prices: unused maturities
+  share the level, slope and curvature factors with the planted rates. The study below measured
+  how often formulas on such series confirm on empty markets: at about the chance rate.
+
+A finding earns credit for a series effect **only** if series were offered, the signal read at
+least one series and actually varied with it (verified by counterfactual constant-series
+recomputation), and its capture against the planted shift residualised on the target fund's
+price-and-volume basis reaches `PART = 0.10` with matching beyond-prices partial correlation sign.
+If the constant-series recomputation itself fails, the signal is unscored and its session is left out.
+
+The scorecard reports: (1) planted series effects found, captured and confirmed by strength tier
+and kind; (2) price effects found, captured and confirmed with and without series; (3) false
+(`absent`) registrations and confirmations on planted and empty markets; and (4) `tests`
+(`test_signal` calls), `minutes` and `cost_usd` per session, all compared by within-market
+dealing at the two-sided 10% level. The store writer (`extra_datasets`) and source-family
+scorecard split (`effect_source`) leave room for a later stock-table suite (`docs/stock-table.md`)
+without building it.
+
+### Offline verification and detection power
+
+```sh
+uv run python -m tests.study_sources_bench --part calibration
+uv run python -m tests.study_sources_bench --part price_only
+uv run python -m tests.study_sources_bench --part useless
+uv run python -m tests.study_sources_bench --part finders
+uv run python -m tests.study_sources_bench --part power
+```
+
+- **Calibration (200 markets = 2,000 planted effects):** all 5 series kinds and 5 price kinds hit
+  the five-tier ladder (`strong` ~0.15, `clear` ~0.11, `moderate` ~0.075, `faint` ~0.05, `weak`
+  ~0.03), with 90–100% rule-2 confirmation on `strong` and `clear` return series effects (80%
+  `strong` on `iv_excess_vol`), ideal `sources_judge` capture 0.96–0.99 on `strong`/`clear`, and
+  **4.25%** overall confirmation on paired empty markets.
+- **Strong price-only ceiling (200 markets, 22-feature price/volume Ridge regression):** both a
+  predictor fitted to visible outcomes and an oracle price-only Ridge fitted directly to the true
+  hidden shift earn **0.000** capture (both without series and beyond prices) across all 5 series
+  kinds (including `strong` tier). Their mean held-back correlation is between −0.001 and 0.011 for
+  every kind, and rule 2 confirms 5.8% and 5.7% of them, about the chance rate. On `iv_excess_vol`
+  the correlation and the rule are for what the predictor says beyond the volatility yardstick
+  (confirmed 8.0% and 5.5%).
+- **Useless series (200 empty markets):** 10 rate and IV formulas across horizons 1 and 5 confirm
+  on returns at **5.15%** (and orthogonal IV/rate formulas on 5-bar volatility at **3.87%**),
+  matching the ~5% chance baseline. Raw `IV30` adds ~0.016 discovery / ~0.003 held-back partial
+  correlation beyond the volatility yardstick.
+- **Scripted finders (40 markets):** `know_answer` scores **0.935** series capture (4.75/5 found,
+  2.55/5 confirmed across all five tiers including faint/weak) and **0.975** price capture with
+  series (**0.000** series / **0.975** price without series); `simple_formulas` (5- and 20-bar
+  returns, SMA crossover, raw `RATE.10Y`, raw `F.IV30`) scores **0.000** on both.
+- **Detection power on `price_capture` (two-sided 10% within-market dealing):** for a realistic
+  moderate finder baseline (`mean price_capture = 0.169`, within-market `SD = 0.124`, `CV = 0.73`),
+  identical versions trigger ~9–10% false calls; the default **48-session** comparison (20 planted
+  sessions per side) flags a **−50% loss** ~75% of the time and a **−25% (quarter) loss** ~29% of
+  the time. Reaching **80% power to detect a −25% loss** takes roughly **100 planted sessions per
+  side** (~208–240 total sessions including the empty market; `--markets 25 --runs 4`), scaling
+  with $\text{CV}^2$ (roughly **40–60 planted sessions per side** if a stronger finder has `CV ≈ 0.5`).
+
 ## The developer suite
 
 ```sh
@@ -769,7 +876,9 @@ is no spread to compare with, so no verdict is given.
 
 - **Agents.** With two set-ups, basic takes 12 finder sessions with the default three runs
   and 20 with five. Graded takes 24 by default with two set-ups (five planted markets plus one
-  empty market, times two runs and two set-ups; 12 for one set-up). Hard takes 24 by default
+  empty market, times two runs and two set-ups; 12 for one set-up). Sources takes 48 by default
+  (five planted markets plus one empty market, times four runs and two set-ups, without vs with
+  series). Hard takes 24 by default
   with two set-ups, questions takes 30 (three core planted markets, one group market and one
   control, times three runs and two set-ups), and developer takes 30 (three markets per
   situation across five situations, times one run and two set-ups; 15 for one set-up). The evaluator adds one
