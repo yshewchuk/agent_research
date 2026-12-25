@@ -2,7 +2,7 @@
 
 `research build-curated` builds `stocks_daily` when the lake contains EODHD end-of-day files. It needs no credential or download of its own. A lake without those files is unchanged. The table is for the engine alone. It stays out of run working copies, fund data and the series catalogue.
 
-The reader in `engine/ingest/eodhd_stocks.py` converts raw files into one `Stock` at a time. It supplies an ID, dated as-traded prices and shares, split events with observation dates, an optional independent check of each interval's split ratio, and membership by year. The builder in `engine/stock_table.py` computes the returns, session counts and warnings and writes the Parquet files. Another source can supply the same inputs directly. The handoff is in memory.
+The reader in `engine/ingest/eodhd_stocks.py` converts raw files into one `Stock` at a time. It supplies an ID, dated as-traded prices and shares, split events with observation dates, an optional independent check of each interval's split ratio, the days on which the source's prices change basis, and membership by year. The builder in `engine/stock_table.py` computes the returns, session counts and warnings and writes the Parquet files. Another source can supply the same inputs directly. The handoff is in memory.
 
 ## What one row means
 
@@ -35,7 +35,7 @@ EODHD adjusts pre-split reported volume for most later splits, but leaves some s
 - The risky basis holds back to the last day before the split on which volume, seen on that basis, falls for good by about the split's ratio (medians of 120 traded bars on each side). A history can change its basis there without any split. Bars before that day are `undecided`.
 - Where several splits with no traded bar between them are decided together, a bar between them that has shares but no usable price is divided only by the splits after it.
 - Prices are documented as traded, but some series come with the close adjusted already, mostly tiny companies with extreme reverse splits. Across a split with factor at least `3`, the median close of the five nearest traded bars on each side must move by the split's ratio. When it stays level, lies near the middle, or one side has no bars, `traded_value` is missing before the split. The prices themselves are left as received.
-- **Bookkeeping only, not lookahead:** reading up to 30 bars on or after a split date repairs or rejects the provider's split bookkeeping and nothing else. It never judges the stock, and no price, return, volume or flag from later days reaches an earlier row (or the sample choice).
+- **Bookkeeping only, not lookahead:** reading up to 30 bars on or after a split date, or a later split's ratio for a [change of price basis](#changes-of-price-basis), repairs or rejects the provider's split bookkeeping and nothing else. It never judges the stock, and no price, return, volume or flag from later days reaches an earlier row (or the sample choice). The one mark a later split can leave on an earlier row's returns is on the day the provider's prices change basis for it.
 
 Rounding of reported shares cannot be undone. A missing or incorrect event can leave share counts and traded value wrong before it. The builder does not infer a replacement factor from prices.
 
@@ -54,6 +54,18 @@ After applying known splits, a price ratio above 25 or below 1/25 in any of the 
 The warning starts on the day of the move. At each subsequent close, the builder compares the price with the pre-move close on the current share basis. It flags up to five observations in total, ending with the first close back within a factor of two of the old level. The move back is unreliable too. If the level persists, normal comparisons resume after the fifth observation. Without a usable prior close, an extreme intraday change flags just that bar. A later recovery never revises an earlier row. Changes below the threshold or long stretches of bad prices can go undetected.
 
 All three returns and `traded_value` are missing on these rows, including the return to the old level. This keeps a suspect price out of traded-value rankings. The observed prices and volume remain available for inspection.
+
+### Changes of price basis
+
+A few series change between as traded and adjusted for a large later split on a day without any split, and often back a year or so later. With a later 1-for-15 split that day shows a false fall of 93% or a false fifteenfold rise. `price_switches` in `engine/ingest/eodhd_volume.py` finds these days, within one price file:
+
+- Only splits still to come in that file's list count, each with factor at least `3`: one of them, or several in a row whose ratios multiply to at least about `3`.
+- Where the file has an adjusted close, it decides. The close must move against it by the splits' ratio within 10%, while the adjusted close itself moves by less than a factor of 2. Volume is not used, as it can be anything on a single day. In a real crash or jump the adjusted close moves too, so the return stays.
+- Without an adjusted close, the open and the close must both move by the ratio within a factor of 1.25. That day's reported volume must be within a factor of 3 of its median over up to 30 traded bars before (the square root of the ratio, if smaller). A real move of that size on ordinary volume would be lost.
+
+The row on which the basis changes gets `price_scale`, without returns or traded value. The label is shared on purpose: one of its own would tell a strategy that the stock splits later. The days between two changes are on one basis, so their returns stay. Where that is the adjusted basis, `traded_value` is missing, since the shares are as traded. If more than one later split fits, it is missing for each of them. The prices themselves are left as received.
+
+A distribution of the split's size, which the adjusted close leaves out as well, looks the same and is lost. A change that also includes a later split under factor `3` does not fit the ratio and stays in.
 
 ## Snapshots and rebuilds
 
