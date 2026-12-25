@@ -91,15 +91,16 @@ TERM_PAIRS = (("MVOL.30D", "MVOL.3M"), ("MVOL.30D", "MVOL.6M"), ("MVOL.30D", "MV
 
 # By kind, over the five strengths (rank correlation of the ideal signal about 0.15, 0.11, 0.075, 0.05
 # and 0.03; for volatility beyond the engine's yardstick). See tests/study_marketwide_bench.py.
+_RETURN = (0.142, 0.104, 0.071, 0.047, 0.028)
 STRENGTH: dict[str, tuple[float, ...]] = {
-    "index_premium": (0.150, 0.110, 0.075, 0.050, 0.030),
-    "index_term": (0.150, 0.110, 0.075, 0.050, 0.030),
-    "index_tail": (0.150, 0.110, 0.075, 0.050, 0.030),
-    "index_excess_vol": (0.142, 0.104, 0.071, 0.047, 0.028),
-    "event_before": (0.150, 0.110, 0.075, 0.050, 0.030),
-    "event_after": (0.150, 0.110, 0.075, 0.050, 0.030),
-    "event_before_vol": (0.150, 0.110, 0.075, 0.050, 0.030),
-    "event_after_vol": (0.150, 0.110, 0.075, 0.050, 0.030),
+    "index_premium": _RETURN,
+    "index_term": _RETURN,
+    "index_tail": _RETURN,
+    "index_excess_vol": (0.157, 0.115, 0.078, 0.052, 0.031),
+    "event_before": _RETURN,
+    "event_after": _RETURN,
+    "event_before_vol": (0.117, 0.086, 0.058, 0.039, 0.023),
+    "event_after_vol": (0.104, 0.076, 0.052, 0.035, 0.021),
 }
 
 
