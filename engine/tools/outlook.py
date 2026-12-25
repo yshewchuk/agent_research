@@ -33,6 +33,7 @@ from ..ledger import LedgerError
 from ..runs import RunContext
 from ..sim.accounting import Inputs, Simulation
 from ..storage import open_storage
+from .beside_mix import Measures
 from .strategies import code_checksum
 from .universe import store_names
 
@@ -80,8 +81,9 @@ def _reason(exc: Exception, ctx: RunContext, otherwise: str) -> str:
 
 
 def backtest_outlook(ctx: RunContext, run: Simulation, inputs: Inputs, local: dict, *, code: str, declared: dict,
-                     ids: list[str], claim: str = RETURN, max_risk: float | None = None) -> tuple[dict, dict | None]:
-    """The outlook and, for the separate cost search, the settings used to measure its edge. Never raises."""
+                     ids: list[str], claim: str = RETURN, max_risk: float | None = None) -> tuple[dict, Measures | None]:
+    """The outlook and what it was measured with, for the cost search and the walk-forward view beside the
+    mix (None when it is unavailable). Never raises."""
     try:
         return _outlook(ctx, run, inputs, local, code=code, declared=declared, ids=ids, claim=claim,
                         max_risk=max_risk)
@@ -89,7 +91,7 @@ def backtest_outlook(ctx: RunContext, run: Simulation, inputs: Inputs, local: di
         return {"note": NOTE, "unavailable": _reason(exc, ctx, "the outlook could not be worked out")}, None
 
 
-def _outlook(ctx, run, inputs, local, *, code, declared, ids, claim, max_risk) -> tuple[dict, dict | None]:
+def _outlook(ctx, run, inputs, local, *, code, declared, ids, claim, max_risk) -> tuple[dict, Measures | None]:
     if not (ctx.inst.config_dir / EVALUATION_FILE).is_file():
         return {"note": NOTE, "unavailable": "the evaluator's settings file is missing, so its thresholds are not "
                                              "known"}, None
@@ -135,7 +137,7 @@ def _outlook(ctx, run, inputs, local, *, code, declared, ids, claim, max_risk) -
             "edge": edge, "screen": shown4, "evidence": shown,
             "family_tests": {"used": tests["used"], "limit": tests["limit"], "left": tests["left"],
                              "holdout_bar_next_test": shown.get("holdout_bar")},
-            "expected_result": expected}, settings
+            "expected_result": expected}, Measures(settings, dev, judge)
 
 
 def _maximum_risk(run, inputs, settings, declared) -> dict:

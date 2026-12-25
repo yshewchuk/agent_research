@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import product
 from numbers import Integral
 
@@ -178,22 +178,48 @@ def _walk(inputs, make_source, declared, starting_cash, limit, start, windows, g
         tests = [pool.submit(run, chosen, first, stop) for (first, stop, _), (chosen, _) in zip(windows, choices)]
         runs = [future.result() for future in tests]
 
-    blocks, frames = [], []
-    capital = starting_cash
-    for (first, stop, train_stop), (chosen, best), test in zip(windows, choices, runs):
-        blocks.append(Block(first, stop, train_stop, chosen.copy(), best, test))
-        frame = performance_frame(test)
-        # The block traded whole shares from starting_cash. Rescale money only
-        # for the chained report, leaving the actual fills in the block intact.
-        frame[["equity", "cash", "traded"]] *= capital / starting_cash
-        if schedule is not None:
-            frame["cost"] *= capital / starting_cash
-        capital = frame.equity.iloc[-1]
-        frames.append(frame)
-
-    curve = pd.concat(frames)
+    blocks = [Block(first, stop, train_stop, chosen.copy(), best, test)
+              for (first, stop, train_stop), (chosen, best), test in zip(windows, choices, runs)]
+    curve = chain_frames([performance_frame(test) for test in runs], starting_cash)
     return WalkForward(blocks, curve.equity, summarize(curve), fits + len(blocks), len(points),
                        len(points) * len(blocks))
+
+
+def _scales(equities: Iterable[pd.Series], starting_cash: float) -> list[float]:
+    """What each block's money is multiplied by, so that it starts with what the block before ended with."""
+    scales, capital = [], starting_cash
+    for equity in equities:
+        scales.append(capital / starting_cash)
+        capital = equity.iloc[-1] * scales[-1]
+    return scales
+
+
+def chain_frames(frames: list[pd.DataFrame], starting_cash: float) -> pd.DataFrame:
+    """The performance frames of blocks that each began with `starting_cash`, as one. A block traded
+    whole shares from that sum. Only money is rescaled, and only here: its fills stay as they were."""
+    chained = []
+    for frame, scale in zip(frames, _scales((f.equity for f in frames), starting_cash)):
+        frame = frame.copy()
+        frame[[name for name in ("equity", "cash", "traded", "cost") if name in frame]] *= scale
+        chained.append(frame)
+    return pd.concat(chained)
+
+
+def one_account(runs: list[Simulation], starting_cash: float) -> Simulation:
+    """Daily test accounts on consecutive bars as one account, for the measures that take a whole run
+    (engine/gates). Shares and money are rescaled as in `chain_frames`, prices and weights are not."""
+    scales = _scales((r.equity for r in runs), starting_cash)
+    if any(b.start != a.start + len(a.equity) for a, b in zip(runs, runs[1:])) or any(r.interval != "1d" for r in runs):
+        raise ValueError("expected daily runs on consecutive bars")
+
+    def joined(name, scaled=True):
+        return pd.concat([getattr(r, name) * scale if scaled else getattr(r, name) for r, scale in zip(runs, scales)])
+
+    return Simulation(
+        runs[0].start, joined("shares"), joined("weights", False), joined("cash"), joined("equity"),
+        [replace(f, shares=f.shares * scale, cost=f.cost * scale) for r, scale in zip(runs, scales) for f in r.fills],
+        [replace(u, shares=u.shares * scale) for r, scale in zip(runs, scales) for u in r.unfilled],
+        joined("dividends"), joined("interest"), joined("cash_returns", False))
 
 
 def neighbours(declared: Params) -> list[dict]:

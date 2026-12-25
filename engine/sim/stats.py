@@ -167,11 +167,15 @@ def _intraday_period(frame: pd.DataFrame, start: int, stop: int, starting_cash: 
     return out
 
 
+def years_of(days: pd.Index) -> np.ndarray:
+    """The year each observation belongs to, or a count of 252 of them where days have only numbers."""
+    return np.asarray(days.year if isinstance(days, pd.DatetimeIndex) else np.arange(len(days)) // BARS_PER_YEAR + 1)
+
+
 def _summarize_intraday(frame: pd.DataFrame, starting_cash: float,
                         bar_equity: np.ndarray | None = None,
                         bar_bounds: np.ndarray | None = None) -> dict:
-    days = frame.index
-    years = days.year if isinstance(days, pd.DatetimeIndex) else np.arange(len(frame)) // BARS_PER_YEAR + 1
+    years = years_of(frame.index)
     report = _intraday_period(frame, 0, len(frame), starting_cash, bar_equity, bar_bounds)
     by_year = {}
     for year in np.unique(years):
@@ -189,8 +193,7 @@ def summarize(frame: pd.DataFrame) -> dict:
         if starting is None:
             starting = float(frame.equity.iloc[0]) if len(frame) else 0.0
         return _summarize_intraday(frame, float(starting))
-    days = frame.index
-    years = days.year if isinstance(days, pd.DatetimeIndex) else np.arange(len(frame)) // BARS_PER_YEAR + 1
+    years = years_of(frame.index)
     report = _period(frame, 0, len(frame))
     by_year = {}
     for year in np.unique(years):
