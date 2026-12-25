@@ -18,7 +18,7 @@ from engine.agents.session_reasons import MAX_GROUPS, numbered, read_groups
 from engine.agents.session_review import BadAnswer
 from engine.agents.session_survey import (ANY_USE, ELSEWHERE, GONE, IN_CODE, NOWHERE, PARTLY, bench_jobs, blanked, blanked_prose, instance_jobs,
                                           place_of_name, read_all, shape, survey_sessions, uses_of)
-from engine.agents.session_wishes import LARGE, alike, likeness, wishes_of
+from engine.agents.session_wishes import LARGE, MAX_WISH, alike, likeness, most_different, wishes_of, words
 from engine.cli import main
 from engine.config import Instance
 from engine.instance import REPO_ROOT, init_instance
@@ -310,6 +310,16 @@ def test_a_wish_must_be_like_the_whole_group_and_not_like_one_of_it():
     assert max(map(len, alike(like))) <= 3
 
 
+def test_the_title_says_most_and_what_is_masked_or_stands_far_down_says_nothing():
+    pages, delay = "Return the ledger listing in pages.", "Start the outcome a day after the signal."
+    a, same_title, same_text = {"title": "Turnover estimate", "need": pages}, {"title": "Turnover estimates", "need": delay}, {"title": "Quantile table", "need": pages}
+    like = likeness([a, same_title, same_text])
+    assert like[0, 1] > 2 * like[0, 2] > 0
+    assert words("Breadth of [name], [id] and [left out] over [n] days") == words("breadths over a day")
+    far = [dict(w, need=w["need"].ljust(MAX_WISH) + " Copper beside silver.") for w in (a, same_title, same_text)]
+    assert (likeness(far) == like).all()
+
+
 def test_a_request_with_several_wishes_is_split_and_a_list_of_what_one_thing_returns_is_not(tmp_path):
     for need in ("Two additions would help: (1) pooled volatility tests; (2) pages in the ledger listing.", "1. pooled volatility tests\n2. pages in the ledger listing",
                  "First, pooled volatility tests; and second, pages in the ledger listing.", "I need\n- pooled volatility tests\n- pages in the ledger listing."):
@@ -317,7 +327,7 @@ def test_a_request_with_several_wishes_is_split_and_a_list_of_what_one_thing_ret
     assert wishes_of("", "(a) Entry delay: start the outcome later. (b) Longer charts: show more bars.") == [
         ("Entry delay", "start the outcome later."), ("Longer charts", "show more bars.")]
     for need in ("A table that returns for each fifth: (1) the count of days there, (2) the mean outcome with its range.", "Allow lag 1. A lag of 2. is also fine",
-                 "A chart of lag 3) and then of lag 1) alone"):
+                 "A volume chart at lag 3) with a longer history and at lag 1) with a shorter history"):
         assert wishes_of("One", need) == [("One", need)]
     bench = write_bench(tmp_path / "bench", [{"calls": [ask("Three things", "(1) Entry delay: start the outcome a day later. (2) Pool the volatility tests of all funds. (3) Entry delay of the outcome by a day.")]},
                                              {"calls": [ask("Entry delay", "Start the outcome a day later."), ask("GLD 0.5", "It was confirmed.")]}])
@@ -331,12 +341,15 @@ def test_a_request_with_several_wishes_is_split_and_a_list_of_what_one_thing_ret
 
 def test_a_large_group_that_may_be_mixed_shows_its_most_different_titles(tmp_path):
     several = [("Breakdown table by sector", ""), *[("Breakdown table by weekday", "")] * LARGE, ("Breakdown table by month", "")]
-    one = [("Longer charts", "Charts with more bars.")] * LARGE
+    one = [("Longer charts", "Charts with more bars."), *[("Longer chart", "A chart with more bars.")] * LARGE]
     doc, text = surveyed(tmp_path, None, [write_bench(tmp_path / "bench", [{"calls": [ask(title, need or f"A {title}")]} for title, need in [*several, *one, *DIFFERENT]])])
     groups = {x["title"]: x for x in doc["roles"]["finder"]["asked_for"]["groups"]}
     assert set(groups["Breakdown table by weekday"]["most_different"]) == {"Breakdown table by sector", "Breakdown table by weekday", "Breakdown table by month"}
-    assert groups["Longer charts"]["wishes"] == LARGE and groups["Longer charts"]["most_different"] == []
+    alone = next(x for title, x in groups.items() if title.startswith("Longer chart"))
+    assert alone["wishes"] == LARGE + 1 and alone["most_different"] == []
     assert text.count("may be about several things. The most different: Breakdown table by ") == 1
+    like, titles = likeness([{"title": title, "need": ""} for title, _ in [*several, *DIFFERENT]]), [title for title, _ in several]
+    assert len(most_different(like, list(range(LARGE)), titles)) == 2 and most_different(like, list(range(LARGE - 1)), titles) == []
 
 
 # ---------- where a call holds the name a message gives ----------
@@ -414,6 +427,10 @@ def test_what_no_session_met_lately_is_dated_and_stands_apart(tmp_path):
     # one session fewer since, and it is not set apart; a benchmark alone has no such dates
     doc, text = surveyed(tmp_path / "fewer", write_instance(tmp_path / "fewer-inst", [*old, *new[1:]]))
     assert not any(x["gone"] or x["again_gone"] for x in doc["roles"]["finder"]["failures"]) and "Probably gone" not in text
+    # met again lately, but nobody ran into it a second time: only part 3 sets it apart
+    doc, _ = surveyed(tmp_path / "once", write_instance(tmp_path / "once-inst", [*old, *new[:-1], session(late, day="2026-01-02")]))
+    row = next(x for x in doc["roles"]["finder"]["failures"] if x["message"] == "the title is missing")
+    assert (row["gone"], row["again_gone"], row["real"]["seen"]["sessions_since"], row["real"]["again_seen"]["sessions_since"]) == (False, True, 0, GONE)
     doc, text = surveyed(tmp_path / "untried", write_instance(tmp_path / "untried-inst", [*old, *[session()] * GONE]))
     assert "none of them used it so: whether it still fails is not known" in text
     doc, text = surveyed(tmp_path / "alone", None, [bench])
