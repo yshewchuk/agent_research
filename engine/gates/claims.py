@@ -95,7 +95,7 @@ def may_be_given_up(mix_return, change, weight: float):
     return np.maximum(mix_return, 0.0) * (1 - smaller ** (1 / weight))
 
 
-def _yearly(returns: np.ndarray, year: int) -> np.ndarray:
+def yearly(returns: np.ndarray, year: int) -> np.ndarray:
     """Compound yearly return of each row."""
     with np.errstate(divide="ignore"):
         return np.exp(np.log1p(np.maximum(returns, -1.0)).sum(axis=1) * year / returns.shape[1]) - 1
@@ -124,11 +124,11 @@ def _measure(s: np.ndarray, b: np.ndarray, cash: np.ndarray, block: int, year: i
     t = np.full(len(s), np.nan)
     if known.any():
         t[known] = t_statistics(effect[known], block)
-    own, mixed = _yearly(s, year), _yearly(b, year)
+    own, mixed = yearly(s, year), yearly(b, year)
     # the mix scaled down to the strategy's volatility, the rest in cash: simply holding less
     with np.errstate(divide="ignore", invalid="ignore"):
         share = np.nan_to_num(np.minimum(1.0, s.std(axis=1) / b.std(axis=1)), nan=1.0)
-    less = _yearly(share[:, None] * b + (1 - share)[:, None] * cash, year)
+    less = yearly(share[:, None] * b + (1 - share)[:, None] * cash, year)
     return {"downside_swings": np.sqrt(year * mean_x), "mix_downside_swings": np.sqrt(year * mean_y),
             "downside_change": ratio - 1, "downside_t": t,
             "yearly_return": own, "mix_yearly_return": mixed, "return_difference": own - mixed,
@@ -227,20 +227,20 @@ def lower_risk_evidence(c: Comparison, holdout_bars: int, bar: float, settings: 
             "block_bars": c.block}
 
 
-def _worst_months(returns: np.ndarray) -> float | None:
-    """The average return of the worst 5% of months (at least one), a month being 21 bars."""
-    months = len(returns) // MONTH
+def worst_months(returns: np.ndarray) -> np.ndarray:
+    """Average of the worst 5% of complete 21-bar months (at least one) in each row."""
+    months = returns.shape[1] // MONTH
     if months < 1:
-        return None
-    each = np.prod(1 + returns[:months * MONTH].reshape(months, MONTH), axis=1) - 1
-    return float(np.sort(each)[:max(1, math.ceil(WORST_MONTHS * months - ROUNDING))].mean())
+        return np.full(len(returns), np.nan)
+    each = np.prod(1 + returns[:, :months * MONTH].reshape(-1, months, MONTH), axis=2) - 1
+    return np.sort(each, axis=1)[:, :max(1, math.ceil(WORST_MONTHS * months - ROUNDING))].mean(axis=1)
 
 
 def figures(c: Comparison, edge_block: int) -> dict:
     """Both claims' figures side by side, as plain data, whichever claim the strategy makes:
     {"strategy", "fixed_mix", "difference"}. Reported, deciding nothing here."""
     n, edge = c.numbers, c.strategy - c.mix
-    months = (_worst_months(c.strategy), _worst_months(c.mix))
+    months = [float(v) if math.isfinite(v) else None for v in worst_months(np.stack([c.strategy, c.mix]))]
     return {
         "strategy": {"yearly_return": n["yearly_return"], "downside_swings": n["downside_swings"],
                      "worst_fall": n["worst_fall"], "worst_months": months[0], "most_invested": c.fullest},

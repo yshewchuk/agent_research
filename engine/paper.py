@@ -353,7 +353,7 @@ class _Paper:
 
         return _as_far(run, self.first, self.stop if stop is None else stop)
 
-    def comparisons(self) -> dict[str, list[float]]:
+    def comparisons(self, reinvest: bool) -> dict[str, list[float]]:
         """The closing equity of each of the evaluator's benchmarks, as far as it runs."""
         fund, market = self.local["benchmark_fund"], self.inputs.market
         money = {"starting_cash": self.local["starting_cash"], "start": self.first}
@@ -365,7 +365,7 @@ class _Paper:
         runs = {
             FAIR_MIX: lambda stop: fair_benchmark(self.inputs, self.fair["weights"], stop=stop,
                                                   every=self.fair["every"], **money),
-            "buy_and_hold": simple(buy_and_hold(fund)),
+            "buy_and_hold": simple(buy_and_hold(fund, self.first, reinvest=reinvest)),
             "moving_average": simple(moving_average(fund)),
             "volatility_target": simple(volatility_target(fund, self.first)),
         }
@@ -485,6 +485,7 @@ class _Update:
         """A new account: the evaluator's funds, and the instance's settings as they are today."""
         return {"strategy_id": spec["strategy_id"], "checksum": spec["checksum"],
                 "evaluation_id": evaluation["evaluation_id"], "start": start.isoformat(),
+                "reinvest_dividends": True,
                 "symbols": self.load(spec["seen_through"]).market.symbols, "simulator": simulator_settings(self.inst)}
 
     def advance(self, item: Account) -> Outcome:
@@ -550,7 +551,9 @@ class _Update:
             if late_error is not None and error is None:
                 detail = "" if item.period else f": {late_error}"
                 troubles.append(f"with every fill one session late it stopped on {market.label(late_error.bar)}{detail}")
-            today = paper.days(main, late, paper.comparisons(), prints)
+            # Accounts opened before reinvestment keep the original rule on every replay.
+            comparisons = paper.comparisons(account.get("reinvest_dividends", False))
+            today = paper.days(main, late, comparisons, prints)
             new, notes = today[known:], []
             if known and new:
                 recorded, replayed, following = (_accounts(d) for d in (record.days[-1], today[known - 1], new[0]))
