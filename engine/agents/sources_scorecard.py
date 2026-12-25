@@ -9,6 +9,7 @@ them, and answers the four benchmark questions directly:
 3. How many confirmed signals do not exist in the market, with and without series?
 4. Tests, minutes and cost for each session.
 
+The marketwide suite (`--suite marketwide`) has the same, with index and event effects also counted apart.
 The stocks suite (`--suite stocks`) has the same scorecard, with the effects that lie in
 numbers over stocks where these have the series effects: `FAMILIES` holds what differs, and
 the scorecard's names start with `stocks_` in place of `series_`.
@@ -346,7 +347,7 @@ def _comparison_vectors(card: dict, planted_markets: list[str], empty_markets: l
 
 
 def summarize_sources(card: dict) -> dict:
-    """Build public aggregates for `--suite sources` or `stocks`. Reserved mode uses an allowlist."""
+    """Build public aggregates for `--suite sources`, `marketwide` or `stocks`. Reserved mode uses an allowlist."""
     family = FAMILIES[card["bench"]["suite"]]
     mean_keys, directional = _named(MEAN_KEYS, family), _named(DIRECTIONAL_KEYS, family)
     reserved = bool(card["bench"]["reserved"])
@@ -412,7 +413,7 @@ def summarize_sources(card: dict) -> dict:
 def compare_sources_scorecards(doc_a: dict, path_a: Path, doc_b: dict, path_b: Path, *,
                                setup_a: str | None = None, setup_b: str | None = None,
                                deals: int = DEALS, alpha: float = ALPHA) -> dict:
-    """Compare two finished `--suite sources`, or two `--suite stocks`, scorecards on the same seeds."""
+    """Compare two finished `--suite sources`, two `marketwide` or two `stocks` scorecards on the same seeds."""
     ba, bb = doc_a["bench"], doc_b["bench"]
     family = FAMILIES[ba["suite"]]
     capture = f"{family.source}_capture"

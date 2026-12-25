@@ -333,7 +333,7 @@ class Setup:
     max_turns: int | None = None
     research: dict = field(default_factory=dict)      # research settings to change, key by key
     effort: str | None = None
-    series: bool | tuple[str, ...] | None = None      # for --suite sources: True (all), False (none), or names/sources
+    series: bool | tuple[str, ...] | None = None      # for sources and marketwide: True (all), False (none), or names/sources
 
     def describe(self) -> str:
         return "the templates as they are" if self.path is None else str(self.path)
