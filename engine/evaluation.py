@@ -520,9 +520,11 @@ def _now() -> str:
 
 
 def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True, storage: Storage | None = None,
-                      runner: Runner | None = None, review: dict | None = None) -> dict:
+                      runner: Runner | None = None, review: dict | None = None, side_by_side=None,
+                      for_report: bool = True) -> dict:
     """Evaluate a submitted strategy and record the result. Returns the evaluation record
     (with `report_path`). With release=False, gates 1 to 5 run and nothing is released.
+    `side_by_side` and `for_report` are those of `engine.gates.evaluate`: the bench scores with them.
 
     Raises EvaluationError, writing nothing, when the spec fails its integrity check, its
     holdout was released before, or the evaluation cannot be prepared."""
@@ -658,6 +660,15 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
                       signals_from=signals_from(dev_signals, stand_ins), claim=claim_of(spec),
                       max_risk=spec.get("max_risk"))
 
+    def each_closed(function, items):
+        # a replay in a process of its own closes the strategies it started there itself
+        def replay(item):
+            try:
+                return function(item)
+            finally:
+                sources.close()
+        return side_by_side(replay, items)
+
     state: dict = {"released": None, "holdout": None, "label": None}
 
     def release_holdout():
@@ -724,7 +735,8 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
                               settings=in_store(settings, names_in_store(inst, store, dev.market.symbols)),
                               constraints=local["constraints"],
                               starting_cash=local["starting_cash"], holdout_bars=holdout_bars,
-                              benchmark_fund=local["benchmark_fund"])
+                              benchmark_fund=local["benchmark_fund"], side_by_side=side_by_side and each_closed,
+                              for_report=for_report)
     except Exception as exc:
         if isinstance(exc, CannotJudge) and state["released"] is None:
             raise EvaluationError(f"the claim {claim_of(spec)} of {strategy_id} cannot be judged: {exc}") from None

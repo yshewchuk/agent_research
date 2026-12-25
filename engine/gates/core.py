@@ -23,7 +23,7 @@ import numpy as np
 
 from engine.sandbox.market import MarketData
 from engine.sim.accounting import Inputs, RuleBreach, Simulation, simulate
-from engine.sim.benchmarks import benchmark_report
+from engine.sim.benchmarks import compare_with_benchmarks
 from engine.sim.constraints import check_constraints
 from engine.sim.decisions import DecisionSource, InProcessSource, Params
 from engine.sim.declared import undeclared_numbers
@@ -42,6 +42,8 @@ from .settings import resolve_settings
 
 # A fresh decision source, with fresh strategy state, for these parameter values on this market.
 SourceFactory = Callable[[Params, MarketData], DecisionSource]
+# How a list of replays that do not depend on each other is run: `map` that returns a list, in order.
+SideBySide = Callable[[Callable, list], list]
 
 REJECTED, INSUFFICIENT, PASSED = "rejected", "insufficient_evidence", "passed"
 NOT_RELEASED = "holdout_not_released"      # gates 1 to 5 passed, but no holdout release was given
@@ -244,6 +246,9 @@ class _Run:
     starting_cash: float
     benchmark_fund: str
     limit: int
+    side_by_side: SideBySide
+    for_report: bool = True          # False leaves out what is only reported and decides nothing
+    first: Simulation | None = None  # the account check's run, which the audit repeats
     base: Simulation | None = None
     weights: dict = field(default_factory=dict)
     block: int = 0
@@ -358,6 +363,7 @@ def _account_fit(r: _Run) -> dict:
     try:
         result = check_constraints(r.development, r.source(), r.constraints, starting_cash=r.starting_cash,
                                    start=r.start)
+        r.first = result.run
     except Exception as exc:
         return _gate("account_fit", [_check("account_rules", False, "the strategy runs and every order is "
                                             "permitted by the account rules", **_error(exc))])
@@ -369,7 +375,7 @@ def _audit(r: _Run) -> dict:
     s = r.settings
     tolerance = s["audit"]["tolerance"]
     try:
-        first = r.run(max_orders_per_week=r.limit)
+        first = r.first                 # a fresh run of the same parameters on the same bars and limits
         second = r.run(max_orders_per_week=r.limit)
     except Exception as exc:
         return _gate("audit", [_check("repeatable", False, "two fresh runs of the frozen parameters complete "
@@ -410,7 +416,7 @@ def _audit(r: _Run) -> dict:
     r.comparison = compare(first, dev.mix, r.block, s)
     r.figures["development"] = r.judge.figures(r.comparison, first, dev.mix, r.development, r.block)
     r.risks["development"] = maximum_risk(first, r.development, s)
-    if r.subject.claim == LOWER_RISK:
+    if r.subject.claim == LOWER_RISK and r.for_report:
         r.plain_rule["development"] = compare_plain(first, r.development, r.comparison.block, s, r.limit)
     checks.extend(_risk_check(r, r.risks["development"]["highest"], "in development"))
     more = {}
@@ -439,33 +445,66 @@ def _slow_strategy_checks(r: _Run) -> list[dict]:
     return []
 
 
+def _replay(r: _Run, kind: str, value) -> tuple:
+    """One replay of the stress checks: (reading, numbers), and for a neighbour whether it is permitted."""
+    st = r.settings["stress"]
+    if kind == "costs":
+        return r.try_reading(inputs=scale_costs(r.development, value))
+    if kind == "late":
+        return r.try_reading(fill_delay=value)
+    if kind == "missed":
+        return r.try_reading(missed_orders=st["missed_order_probability"], missed_seed=[st["seed"], value])
+    return _nearby(r, {**r.subject.declared, value[0]: value[1]})
+
+
+def _replays(r: _Run, plan: list[tuple]) -> list[tuple]:
+    """The results of the planned replays, in order. Each starts from cash with a fresh strategy, so they
+    may run side by side, in other processes too. What a replay notes down (the maximum risk and a fund
+    outside the allowed ones) comes back with its result and is put together in the order of the plan."""
+    def alone(item):
+        mine = dataclasses.replace(r, risks={}, funds=None if r.funds is None else FundRecord(r.funds.allowed))
+        mine.judge = r.judge                       # with what it has worked out so far
+        return _replay(mine, *item), mine.risks.get("stress"), None if mine.funds is None else mine.funds.breach
+
+    results = []
+    for result, highest, breach in r.side_by_side(alone, plan):
+        results.append(result)
+        if highest is not None:
+            r.risks["stress"] = max(highest, r.risks.get("stress", 0.0))
+        if breach is not None and r.funds.breach is None:
+            r.funds.breach = breach
+    return results
+
+
 def _stress(r: _Run) -> dict:
     st = r.settings["stress"]
     base = r.claim_reading(r.found) if r.other_claim else r.edge_reading(r.edge)
     asked, sized, key = ASKED[r.subject.claim]
     checks = []
 
+    multiples = [m for m in st["cost_multiples"] if m != 1]
+    seeds = st["missed_order_seeds"]
+    neighbours = _neighbours(r.subject.declared, st["nearby_steps"])
+    plan = [*(("costs", m) for m in multiples), ("late", st["fill_delay_bars"]), *(("missed", i) for i in range(seeds)),
+            *(("nearby", (name, value)) for name, value, _steps in neighbours)]
+    replays = iter(_replays(r, plan))              # taken below in the order of the plan
+
     rows = []
     for multiple in st["cost_multiples"]:
-        if multiple == 1:
-            found, numbers = base, base.numbers
-        else:
-            found, numbers = r.try_reading(inputs=scale_costs(r.development, multiple))
+        found, numbers = (base, base.numbers) if multiple == 1 else next(replays)
         rows.append({"multiple": multiple, **numbers})
         if multiple == st["cost_pass_multiple"]:
             at_pass = found
     checks.append(_check("costs", at_pass is not None and at_pass.holds,
                          f"{asked} at {st['cost_pass_multiple']:g} times spread and slippage", runs=rows))
 
-    found, numbers = r.try_reading(fill_delay=st["fill_delay_bars"])
+    found, numbers = next(replays)
     checks.append(_check("late_fills", found is not None and found.holds,
                          f"{asked} with every order filled {st['fill_delay_bars']} bar(s) late", **numbers))
 
     rows, held = [], 0
-    seeds = st["missed_order_seeds"]
-    for i in range(seeds):
-        seed = [st["seed"], i]
-        found, numbers = r.try_reading(missed_orders=st["missed_order_probability"], missed_seed=seed)
+    for _ in range(seeds):
+        found, numbers = next(replays)
         held += found is not None and found.holds
         rows.append(numbers)
     share = held / seeds
@@ -478,12 +517,13 @@ def _stress(r: _Run) -> dict:
                          f"{asked} in at least {st['missed_order_pass_share']:.0%} of {seeds} seeds with "
                          f"each order missed with probability {st['missed_order_probability']:g}", **shown))
 
-    resampled = resampled_outcomes(daily_returns(r.base), r.edge, samples=st["resampling_samples"], seed=st["seed"])
-    checks.append(_check("resampling", None, "reported only", **resampled))
+    if r.for_report:
+        resampled = resampled_outcomes(daily_returns(r.base), r.edge, samples=st["resampling_samples"], seed=st["seed"])
+        checks.append(_check("resampling", None, "reported only", **resampled))
 
     rows, readings = [], []
-    for name, value, steps in _neighbours(r.subject.declared, st["nearby_steps"]):
-        found, numbers, permitted = _nearby(r, {**r.subject.declared, name: value})
+    for name, value, steps in neighbours:
+        found, numbers, permitted = next(replays)
         readings.append(found)
         # A value reached by a step that requires a positive edge requires it, whatever else reaches it.
         rows.append({"parameter": name, "value": value, "steps": steps,
@@ -512,12 +552,15 @@ def _stress(r: _Run) -> dict:
                          **{f"median_{key}": median if median is None or math.isfinite(median) else None,
                             f"base_{key}": base.size}))
 
-    try:
-        report = benchmark_report(r.development, r.source(), benchmark_fund=r.benchmark_fund,
-                                  starting_cash=r.starting_cash, max_orders_per_week=r.limit, start=r.start)
-        report = {name: {k: v for k, v in result.items() if k != "by_year"} for name, result in report.items()}
-    except Exception as exc:
-        report = _error(exc)
+    report = None
+    if r.for_report:
+        # the base run is the strategy's side: the audit has just found that a fresh run agrees with it exactly
+        try:
+            report = compare_with_benchmarks(r.development, r.base, benchmark_fund=r.benchmark_fund,
+                                             starting_cash=r.starting_cash, max_orders_per_week=r.limit)
+            report = {name: {k: v for k, v in result.items() if k != "by_year"} for name, result in report.items()}
+        except Exception as exc:
+            report = _error(exc)
     rule = f"{asked} at one times costs" if r.other_claim else "edge over the fair benchmark positive at one times costs"
     checks.append(_check("benchmarks", base.holds, rule, fair_benchmark_weights=r.weights,
                          **{f"base_{key}": base.size}, report=report))
@@ -653,7 +696,8 @@ def _claim_holdout(r: _Run, full: Inputs, run: Simulation, bar: float, k: int, s
 
 def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable[[], Inputs] | None,
              settings: Mapping | None = None, constraints: Mapping, starting_cash: float, holdout_bars: int,
-             benchmark_fund: str | None = None) -> Evaluation:
+             benchmark_fund: str | None = None, side_by_side: SideBySide | None = None,
+             for_report: bool = True) -> Evaluation:
     """Run the gates in order and stop at the first failure.
 
     `development` must end at the development cap; use cut_inputs. `holdout_bars` is the
@@ -682,7 +726,15 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
     Funds in `settings` (the plain mix, the kinds of fund) are named as `development` names them
     (engine.gates.settings.in_store). Raises CannotJudge, before anything is released, when the
     claim is steady growth and the plain mix cannot be formed.
+
+    `side_by_side(function, items)` runs the replays of the stress checks and returns their results in
+    order; by default one after another. With for_report=False everything that decides nothing is left
+    out (the benchmarks beside the strategy, the resampled outcomes, the plain rule and the break-even
+    cost): the verdict and the failed checks are the same, and the report is not complete. That is only
+    for an evaluation without a holdout release.
     """
+    if not for_report and release_holdout is not None:
+        raise ValueError("an evaluation that may release the holdout keeps its whole report")
     s = resolve_settings(settings)
     if subject.claim not in CLAIMS:
         raise ValueError(f"the claim must be one of {', '.join(CLAIMS)}, not {subject.claim!r}")
@@ -697,7 +749,8 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
     fund = development.tradeable[0] if benchmark_fund is None else benchmark_fund
     if fund not in development.tradeable:
         raise ValueError(f"the benchmark fund {fund!r} must be tradeable")
-    r = _Run(subject, development, s, constraints, starting_cash, fund, _constraint_limit(constraints))
+    r = _Run(subject, development, s, constraints, starting_cash, fund, _constraint_limit(constraints),
+             side_by_side or (lambda function, items: [function(item) for item in items]), for_report)
     if subject.allowed_funds is not None:
         r.funds = FundRecord(frozenset(subject.allowed_funds))
     r.start = _measured_from(r)
@@ -707,7 +760,7 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
         # Only after the verdict, so the extra development runs cannot affect a gate,
         # the order of the simulations it uses or whether the holdout is released.
         for gate in gates:
-            if gate["name"] == "stress":
+            if gate["name"] == "stress" and for_report:
                 costs = next(c["numbers"] for c in gate["checks"] if c["name"] == "costs")
                 costs.update(break_even_cost(development, r.source, claim=subject.claim, start=r.start,
                                              starting_cash=starting_cash, settings=s, base_edge=r.edge.annual_mean,
