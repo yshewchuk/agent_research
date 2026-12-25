@@ -110,7 +110,10 @@ def forked(function: Callable, items: list, places: Places) -> list:
             try:
                 ours, theirs = fork.Pipe(duplex=False)
                 process = fork.Process(target=one, args=(theirs, item))
-                process.start()
+                with warnings.catch_warnings():
+                    # Python warns of a fork beside other threads. The only ones here are idle ones of pyarrow.
+                    warnings.filterwarnings("ignore", message=".*use of fork", category=DeprecationWarning)
+                    process.start()
                 running[ours] = (index, process)
                 theirs.close()
             finally:
@@ -146,8 +149,6 @@ def _score(request: dict) -> dict:
 def main() -> int:
     answer = os.fdopen(os.dup(1), "w")             # nothing else may write into the answer
     os.dup2(2, 1)
-    # The process has no thread of its own at work when it forks: only idle ones of the libraries it uses.
-    warnings.filterwarnings("ignore", message=".*use of fork.*", category=DeprecationWarning)
     with terminate_as_interrupt():
         request = json.load(sys.stdin)
         try:
