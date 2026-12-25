@@ -867,7 +867,19 @@ uv run python -m tests.study_developer_bench --part power
 ```
 
 **Simulated developers** (`--part developers`, 30 markets/situation = 150 markets, seeing only
-development bars except `know_answer`):
+development bars except `know_answer`). Every submitted strategy went through gates 1–5.
+
+Score after the checks (main):
+
+| Simulated developer | Overall | Market SD | `tradable` | `too_costly` | `false_confirmed` | `lower_risk` | `combine` | Submitted | Passed | Parked | Rejected |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `always_buy` | −0.0025 | 0.0338 | +0.0131 | −0.0069 | −0.0145 | −0.0172 | +0.0131 | 150 | 0 | 0 | 150 |
+| `always_decline` | +0.4000 | 0.4915 | +0.0000 | +1.0000 | +1.0000 | +0.0000 | +0.0000 | 0 | 0 | 0 | 0 |
+| `simple_return_only` | +0.6183 | 0.4373 | +0.8312 | +1.0000 | +1.0000 | +0.0000 | +0.2601 | 63 | 48 | 15 | 0 |
+| `simple_signal` | +0.6500 | 0.4256 | +0.8312 | +1.0000 | +1.0000 | +0.1589 | +0.2601 | 68 | 53 | 15 | 0 |
+| `know_answer` | +1.0000 | 0.0000 | +1.0000 | +1.0000 | +1.0000 | +1.0000 | +1.0000 | 90 | 75 | 0 | 15 |
+
+Score before the checks, from the same sessions:
 
 | Simulated developer | Overall | Market SD | `tradable` | `too_costly` | `false_confirmed` | `lower_risk` | `combine` |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -877,10 +889,30 @@ development bars except `know_answer`):
 | `simple_signal` | +0.6457 | 0.4374 | +0.8769 | +0.9019 | +0.9591 | +0.1265 | +0.3641 |
 | `know_answer` | +1.0000 | 0.0000 | +1.0000 | +1.0000 | +1.0000 | +1.0000 | +1.0000 |
 
-**Detection power** (`--part power`, 30 markets/situation = 150 markets, two-sided α = 0.10
-within-market dealing around a stochastic developer baseline of mean **0.5880**, within-market
-SD **0.3921**, total SD **0.5308**; all shifted session scores are clipped to the scorer's
-`[-1, 1]` range and `True Δ` is measured on the clipped distribution):
+The two scores put these developers in the same order. In the decline situations every strategy the
+simple developers submitted was parked, so they score like one who declines. In `tradable` and
+`combine` they lose a little by the main score: some of their parked strategies would have done well.
+
+**Detection power** (`--part power --seeds 30`, 150 markets, two-sided α = 0.10 within-market dealing
+around a stochastic developer who submits in 343 of 600 sessions; of those strategies 241 pass gates
+1–5, 89 are parked and 13 rejected). All shifted session scores are clipped to the scorer's `[-1, 1]`
+range and `True Δ` is measured on the clipped distribution. A change is given as a share of the
+baseline's mean, so the same share is a larger step in the main score.
+
+Score after the checks (main), baseline mean **0.6896**, within-market SD **0.2816**, total SD **0.4347**:
+
+| True change vs baseline | True Δ | At 15 sess. | At 20 | At 30 | At 50 | At 75 | At 100 | At 150 | Sessions for 80% |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| identical (0%) | 0.0000 | 8% | 8% | 10% | 17% | 10% | 10% | 12% | — |
+| gain +25% (quarter) | +0.1724 | 59% | 71% | 88% | 96% | 100% | 100% | 100% | **30** |
+| loss −25% (quarter) | −0.1724 | 56% | 63% | 80% | 89% | 98% | 99% | 100% | **50** |
+| gain +50% (half) | +0.3104 | 100% | 100% | 100% | 100% | 100% | 100% | 100% | **10** |
+| loss −50% (half) | −0.3448 | 94% | 96% | 100% | 100% | 100% | 100% | 100% | **10** |
+
+The 17% for identical versions at 50 sessions is a chance draw of the study's 400 experiments: 7,000
+more on the same simulated sessions gave 10.2%, which is what the test allows.
+
+Score before the checks, baseline mean **0.5880**, within-market SD **0.3921**, total SD **0.5308**:
 
 | True change vs baseline | True Δ | At 15 sess. | At 20 | At 30 | At 50 | At 75 | At 100 | At 150 | Sessions for 80% |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -890,10 +922,14 @@ SD **0.3921**, total SD **0.5308**; all shifted session scores are clipped to th
 | gain +50% (half) | +0.2940 | 74% | 86% | 96% | 100% | 100% | 100% | 100% | **20** |
 | loss −50% (half) | −0.2940 | 68% | 71% | 86% | 98% | 100% | 100% | 100% | **30** |
 
-The default 15 sessions per version (`--markets 3 --runs 1`) is a quick screen (~68–74% power for
-a half change). Detecting a **half change** at 80% power takes roughly **20–30 sessions per version**
-(`--markets 4` to `6`, `--runs 1`), and detecting a **quarter change** takes roughly **100 sessions
-per version** (`--markets 20 --runs 1` or `--markets 10 --runs 2`).
+By the main score, the default 15 sessions per version (`--markets 3 --runs 1`) show a **half change**
+(94–100% power) and miss a **quarter change** more than four times in ten. With 30 sessions per version
+(`--markets 6 --runs 1`) a quarter change is found about 80–88% of the time. The score before the checks
+is noisier, because it also holds the luck of the parked strategies: it needs 20–30 sessions per version
+for a half change and about 100 for a quarter change.
+
+These figures are for a change that moves every session's score by the same amount. A change that only
+affects strategies that are parked does not move the main score at all, however many sessions there are.
 
 ## The evaluator
 
