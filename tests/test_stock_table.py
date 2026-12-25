@@ -10,6 +10,7 @@ from engine.curated import build_curated, load_index, read_dataset
 from engine import stock_table
 from engine.ingest import eodhd_stocks
 from engine.ingest.eodhd_stocks import stock_id
+from engine.ingest.eodhd_volume import adjust_volume
 from engine.stock_table import DATASET, Split, Stock
 from engine.storage import LocalStorage
 from engine.util import canonical_json, gzip_bytes
@@ -382,4 +383,119 @@ def test_incremental_new_days_new_year_then_replaced_split_list(lake):
     assert len(table(lake)) == 1
     assert not lake.exists(f"curated/{DATASET}/year=2021/part.parquet")
     assert set(e["dataset"] for e in load_index(lake)["files"]) == {DATASET}
+    assert_full_matches(lake)
+
+
+def test_split_volume_basis_adjusted_unadjusted_mixed_and_undecided_cashout(lake):
+    # 10 bars before 2021-02-01, 10 bars between 2021-02-01 and 2021-04-01, 10 bars after 2021-04-01.
+    from engine.sessions import sessions_between
+    days = [str(d) for d in sessions_between(date(2021, 1, 4), date(2021, 5, 10))]
+    s1, s2 = days[10], days[20]
+
+    def history(ratios, unadjusted):
+        rows = []
+        for d in days:
+            cum = 1.0
+            for sd, r in ratios.items():
+                if sd <= d:
+                    cum *= r
+            c = 100.0 / cum
+            v = 1000.0 * cum
+            for sd, r in ratios.items():
+                if d < sd and sd not in unadjusted:
+                    v *= r
+            rows.append((d, c, c, c * cum, v))
+        return prices(*rows)
+
+    put(lake, "eod/2021-06-01", {
+        "REV_ADJ": history({s1: 0.1}, set()),
+        "REV_UNADJ": history({s1: 0.1}, {s1}),
+        "FWD_ADJ": history({s1: 5.0}, set()),
+        "FWD_UNADJ": history({s1: 5.0}, {s1}),
+        "MIXED": history({s1: 5.0, s2: 0.1}, {s2}),
+        # 1-for-12,500 cash-out with no post-split trading -> undecided -> traded_value missing before split!
+        "CASHOUT": prices(*[(d, 2.0, 2.0, 2.0, 1000.0) for d in days[:10]]),
+        # Phantom 1-for-12,500 split where neither price nor volume changed -> undecided -> traded_value missing before split!
+        "PHANTOM": prices(*[(d, 2.0, 2.0, 2.0, 1000.0) for d in days[:20]]),
+    })
+    put(lake, "splits/2021-06-01", {
+        "REV_ADJ": splits((s1, "1/10")),
+        "REV_UNADJ": splits((s1, "1/10")),
+        "FWD_ADJ": splits((s1, "5/1")),
+        "FWD_UNADJ": splits((s1, "5/1")),
+        "MIXED": splits((s1, "5/1"), (s2, "1/10")),
+        "CASHOUT": splits((s1, "1/12500")),
+        "PHANTOM": splits((s1, "1/12500")),
+    })
+    build_curated(lake)
+    t = table(lake)
+    for code in ("REV_ADJ", "REV_UNADJ", "FWD_ADJ", "FWD_UNADJ", "MIXED"):
+        sub = t[t.stock_id == stock_id(code)]
+        np.testing.assert_allclose(sub.traded_value, 100_000.0)
+    # Cash-out with no bars after split: safe volume (not *12500), traded_value missing.
+    co = t[t.stock_id == stock_id("CASHOUT")]
+    assert (co.volume == 1000.0).all() and co.traded_value.isna().all()
+    # Phantom split: before split traded_value is missing; on/after split traded_value is present.
+    ph = t[t.stock_id == stock_id("PHANTOM")]
+    assert (ph.iloc[:10].volume == 1000.0).all() and ph.iloc[:10].traded_value.isna().all()
+    assert (ph.iloc[10:].traded_value == 2000.0).all()
+    assert stock_table.VERSION >= 6
+    assert_full_matches(lake)
+
+
+def test_traded_value_is_missing_where_the_close_is_adjusted_for_a_large_split_already(lake):
+    from engine.sessions import sessions_between
+    days = [str(d) for d in sessions_between(date(2021, 1, 4), date(2021, 2, 26))]
+    split = days[20]
+
+    def history(before):
+        return prices(*[(d, c, c, 50.0, 1000.0) for d in days for c in [before if d < split else 50.0]])
+
+    put(lake, "eod/2021-06-01", {"ADJUSTED": history(50.0), "TRADED": history(0.05)})
+    put(lake, "splits/2021-06-01", {c: splits((split, "1/1000")) for c in ("ADJUSTED", "TRADED")})
+    build_curated(lake)
+    t = table(lake)
+    adjusted, traded = (t[t.stock_id == stock_id(c)] for c in ("ADJUSTED", "TRADED"))
+    assert adjusted.traded_value[:20].isna().all() and (adjusted.volume[:20] > 0).all()
+    assert (adjusted.traded_value[20:] == 50_000.0).all()
+    assert traded.traded_value.notna().all()
+    assert_full_matches(lake)
+
+
+def test_a_bar_without_a_price_between_two_splits_is_divided_by_the_later_one_only():
+    days = np.arange("2021-01-01", "2021-01-25", dtype="datetime64[D]")
+    day = np.datetime64("2021-01-12")
+    close = np.where(days < day, 100.0, 4.0)
+    close[(days >= day - np.timedelta64(1, "D")) & (days <= day)] = np.nan
+    volume, uncertain = adjust_volume(days, close, np.full(len(days), 25_000.0), [("2021-01-11", 5.0), ("2021-01-13", 5.0)])
+    assert volume[days == np.datetime64("2021-01-10")] == 1000 and volume[days == day] == 5000
+    assert volume[-1] == 25_000 and not uncertain.any()
+
+
+def test_a_change_of_volume_basis_long_before_a_split_leaves_no_traded_value_before_it():
+    days = np.arange("2015-01-01", "2017-01-01", dtype="datetime64[D]")
+    split, change = np.datetime64("2016-10-01"), np.datetime64("2015-09-01")
+    close = np.where(days < split, 0.1, 10.0)
+    reported = np.where((days < change) | (days >= split), 1e6, 1e6 / 100)      # adjusted between the two
+    reported[days >= split] = 1e4
+    volume, uncertain = adjust_volume(days, close, reported, [("2016-10-01", 0.01)])
+    assert (volume[days < change] == 1e6).all() and uncertain[days < change].all()
+    assert (volume[days >= split] == 1e4).all() and not uncertain[days >= change + np.timedelta64(60, "D")].any()
+    assert (volume[(days >= change + np.timedelta64(60, "D")) & (days < split)] == 1e6).all()
+
+
+def test_rechosen_sample_file_updates_year_membership(lake):
+    put(lake, "eod/2022-02-01", {
+        "OLD_TOP": prices(("2022-01-03", 10, 10, 10, 100)),
+        "NEW_TOP": prices(("2022-01-03", 20, 20, 20, 100)),
+    })
+    put(lake, "sample/members-2022-02-01", {"2022": {"most_traded": ["OLD_TOP"], "smaller": []}})
+    build_curated(lake)
+    before = table(lake).set_index("stock_id")
+    assert before.loc[stock_id("OLD_TOP"), "is_member"] and not before.loc[stock_id("NEW_TOP"), "is_member"]
+    # A newer members file re-chooses 2022 without deleting the earlier raw file.
+    put(lake, "sample/members-2022-02-02", {"2022": {"most_traded": ["NEW_TOP"], "smaller": []}})
+    assert build_curated(lake)[DATASET] == 1
+    after = table(lake).set_index("stock_id")
+    assert not after.loc[stock_id("OLD_TOP"), "is_member"] and after.loc[stock_id("NEW_TOP"), "is_member"]
     assert_full_matches(lake)

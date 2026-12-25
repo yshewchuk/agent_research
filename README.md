@@ -121,7 +121,7 @@ read its terms and turned it on. See [docs/series.md](docs/series.md).
 | `research ingest cboe [--index NAME] [--refresh]` | Cboe's volatility indices, the whole public history file of each. No credentials. |
 | `research ingest treasury [--refresh]` | Daily US Treasury rates, nominal and real, one public file a year; later only the years that can have changed. No credentials. |
 | `research ingest orats [--ticker T] [--to DATE] [--refresh]` | Per-fund implied volatility from ORATS, one request for each fund. Refuses until `series.orats.download` is true in `config/data.yaml`. |
-| `research ingest eodhd-sample [--refetch-before DATE]` | A yearly sample of US stocks from EODHD, failed companies included, with each member's daily history and split list. Raw zone only. Stops before the day's call limit; run it again the next day to go on. |
+| `research ingest eodhd-sample [--refetch-before DATE] [--rechoose [YEAR ...]]` | A yearly sample of US stocks from EODHD, failed companies included, with each member's daily history and split list, and a human-checkable report in `reports/eodhd_sample.md`. Stocks no second source confirms are compared with the same code on other exchanges, to leave out series that are not US stocks. Raw zone only. Stops before the day's call limit; run it again the next day to go on. |
 | `research ingest eodhd-intraday [--ticker T] [--to DATE]` | One-minute bars from EODHD for each fund, in ranges of up to 120 days. Raw zone only. Run one EODHD command at a time. |
 | `research compare-sources --from DATE --to DATE [--universe FILE] [--ticker T]` | Compare Massive's and Yahoo's fund data over a span; exit 1 when a fund differs beyond the tolerances. |
 | `research build-curated [--full]` | Raw to curated Parquet (`bars_daily`, `bars_5m`, `splits`, `dividends`, `market_daily`, `series_daily`) and the index. Deterministic. |
@@ -151,6 +151,7 @@ read its terms and turned it on. See [docs/series.md](docs/series.md).
 | `research agent control --role evaluator --out DIR [--seed S]` | Build 20 synthetic submissions and private answers without starting an agent. |
 | `research agent trial [--role R] --store S --out DIR [--seed-ledger DIR] [--runs N] [--variants a,b,c] [--each-strategy] [--allow-holdout] [--answers FILE] [--parallel K] [--no-keep]` | Give each agent its own throwaway instance and write a combined report. |
 | `research agent bench --out DIR [--setup [NAME=]DIR] [--setup [NAME=]DIR] [--runs N] [--seed S] [--model M] [--effort E] [--evaluator]` | Try one or two set-ups of texts and settings on made-up markets and score them ([docs/bench.md](docs/bench.md)). |
+| `research agent review-sessions OUT [--setup NAME] [--requests INSTANCE] [--model M] [--effort E] [--digest-only]` | Say where a finished bench's sessions lost points, and have one model session without tools propose one change ([docs/bench.md](docs/bench.md#reviewing-the-sessions-of-a-finished-benchmark)). Changes nothing. |
 | `research agent score RUN... --answers FILE --out DIR` | Compare what ended runs registered with the relationships known to be in a store. |
 | `research tool-server --run RUN --instance DIR` | Offer one run's tools over MCP on stdin and stdout. Started by the launcher; `--instance` is always given. |
 
@@ -287,7 +288,7 @@ An agent is a language model that works through one run's tools alone, with no f
 One-time setup:
 
 1. **Log in to Claude Code.** Install [Claude Code](https://code.claude.com/docs) and run `claude` once, as the user the engine runs as, to log in. The launcher uses that login. (`auth: api_key` in `config/agents.yaml` passes `ANTHROPIC_API_KEY` from the instance's `.env` instead. That path is untested.)
-2. **Set the model** in `config/budgets.yaml` under `models.signal_finder`, `models.strategy_developer` or `models.strategy_evaluator`. Until it is set, `agent run` refuses unless you pass `--model`. The effort level (`low`, `medium`, `high`, `xhigh` or `max`) is set the same way under `efforts.<role>`, or with `--effort` on `agent run`, `trial` and `bench`, which goes first. Where neither says, it is `medium`. It is always passed to Claude Code and recorded with the run.
+2. **Set the model** in `config/budgets.yaml` under `models.signal_finder`, `models.strategy_developer` or `models.strategy_evaluator` (`models.session_reviewer` is for `agent review-sessions`). Until it is set, `agent run` refuses unless you pass `--model`. The effort level (`low`, `medium`, `high`, `xhigh` or `max`) is set the same way under `efforts.<role>`, or with `--effort` on `agent run`, `trial` and `bench`, which goes first. Where neither says, it is `medium`. It is always passed to Claude Code and recorded with the run.
 3. **Review the limits** under `per_run` in `config/budgets.yaml` (tool calls, trials, turns, minutes, optionally cost) and the settings in `config/agents.yaml`.
 
 For an older instance, run `uv run research upgrade-instance` to see missing settings, roles and assignments, then repeat with `--apply` to add them. The launcher uses template texts and default settings where the instance has none.

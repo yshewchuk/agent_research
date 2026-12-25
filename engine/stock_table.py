@@ -25,7 +25,7 @@ from .storage import Storage
 from .util import canonical_json, sha256_hex
 
 DATASET = "stocks_daily"
-VERSION = 3
+VERSION = 6
 PARTS = [None, "most_traded", "smaller"]
 REASONS = [None, "no_previous", "gap", "off_calendar", "bad_price", "suspected_split", "split_mismatch", "bad_split",
            "zero_volume", "previous_zero_volume", "price_scale"]
@@ -77,6 +77,7 @@ class Stock:
     splits: tuple[Split, ...] = ()
     split_check: np.ndarray | None = None
     membership: dict[int, str] = field(default_factory=dict)
+    uncertain_volume: np.ndarray | None = None
 
 
 def _events(days, splits):
@@ -214,6 +215,8 @@ def _stock(stock: Stock):
     with np.errstate(invalid="ignore", over="ignore"):
         value = rows["close"] * rows["volume"]
     rows["traded_value"] = np.where((rows["close"] > 0) & np.isfinite(value), value, np.nan)
+    if stock.uncertain_volume is not None:
+        rows["traded_value"][stock.uncertain_volume] = np.nan
     rows["sessions_since"] = _gaps(days, years)
     check = stock.split_check if stock.split_check is not None else np.nan
     _returns(rows, _events(days, stock.splits), check)

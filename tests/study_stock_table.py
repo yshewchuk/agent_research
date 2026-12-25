@@ -11,6 +11,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from engine import curated, stock_table
+from engine.ingest import eodhd_volume
 from engine.ingest.events import sessions_between
 from engine.storage import LocalStorage
 
@@ -102,8 +103,48 @@ def measure(storage):
     print(f"Two columns, {rows:,} rows in {time.perf_counter() - start:.3f} s (sum {total:.6g})")
 
 
+def volume_basis_errors():
+    """Measure split volume-basis error rates on synthetic AR(1) + drift + spike log-volumes."""
+    rng = np.random.default_rng(2026)
+    window = eodhd_volume.WINDOW
+    n_trials = 20_000
+    t_len = 2 * window
+    sigma_v, rho, drift_v, sigma_p = 0.65, 0.45, 0.04, 0.03
+    eps_std = sigma_v * np.sqrt(1 - rho ** 2)
+    lv = np.zeros((n_trials, t_len))
+    lv[:, 0] = rng.normal(0, sigma_v, n_trials)
+    for t in range(1, t_len):
+        lv[:, t] = rho * lv[:, t - 1] + rng.normal(0, eps_std, n_trials)
+    lv += np.cumsum(rng.normal(0, drift_v, (n_trials, t_len)), axis=1)
+    lv += (rng.random((n_trials, t_len)) < 0.05) * rng.exponential(0.8, (n_trials, t_len))
+    lv[:, window] += rng.exponential(0.3, n_trials)
+    lp = np.cumsum(rng.normal(0, sigma_p, (n_trials, t_len)), axis=1)
+    x0 = np.median(lv[:, window:], axis=1) - np.median(lv[:, :window], axis=1)
+    y0 = np.median((lp + lv)[:, window:], axis=1) - np.median((lp + lv)[:, :window], axis=1)
+
+    print(f"Split volume basis (window={window}, min_decidable_ratio={eodhd_volume.MIN_DECIDABLE_RATIO}):")
+    print(f"{'Ratio':>7} {'UpErr':>8} {'DownErr':>8} {'RecSafe':>8} {'RecRisky':>9} {'UndSafe':>8} {'UndRisky':>9} {'PhantomUp':>10}")
+    for r in (1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 10.0, 20.0, 100.0):
+        delta = np.log(r)
+        # Forward split r: safe = adjusted (x0, y0 - delta), risky = unadjusted (x0 + delta, y0)
+        safe_v = [eodhd_volume._decide_ratio(r, float(x), float(y - delta), window) for x, y in zip(x0, y0)]
+        risky_v = [eodhd_volume._decide_ratio(r, float(x + delta), float(y), window) for x, y in zip(x0, y0)]
+        phantom_v = [eodhd_volume._decide_ratio(r, float(x), float(y), window) for x, y in zip(x0, y0)]
+        up = sum(v == "unadjusted" for v in safe_v) / n_trials
+        dn = sum(v == "adjusted" for v in risky_v) / n_trials
+        rec_s = sum(v == "adjusted" for v in safe_v) / n_trials
+        rec_r = sum(v == "unadjusted" for v in risky_v) / n_trials
+        und_s = sum(v == "undecided" for v in safe_v) / n_trials
+        und_r = sum(v == "undecided" for v in risky_v) / n_trials
+        ph_up = sum(v == "unadjusted" for v in phantom_v) / n_trials
+        mark = "" if eodhd_volume.is_decidable(r) else " (below limit -> always safe)"
+        print(f"{r:7.1f} {up*100:7.2f}% {dn*100:7.2f}% {rec_s*100:7.1f}% {rec_r*100:8.1f}% "
+              f"{und_s*100:7.1f}% {und_r*100:8.1f}% {ph_up*100:9.2f}%{mark}")
+
+
 if __name__ == "__main__":
     errors()
+    volume_basis_errors()
     with tempfile.TemporaryDirectory() as folder:
         lake = LocalStorage(folder)
         make_sample(lake)

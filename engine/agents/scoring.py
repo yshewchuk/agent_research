@@ -533,6 +533,21 @@ def _agent_summary(inst: Instance, run_id: str) -> dict:
         return {}
 
 
+def recompute(code: str, card: dict, data, runner: Runner, answers: Answers) -> tuple[np.ndarray | None, bool | None]:
+    """A formula's values computed again by the runner, for the outcome and the series named in
+    `card`, and whether they depend on those series (None where that is not asked). The values are
+    None when either job failed."""
+    group = group_of(card.get("outcome"))
+    result = runner.run("signal", code, data, tag="score", group=group)
+    values, depends = result.arrays["signal"] if result.ok else None, None
+    if answers.sources and values is not None and card.get("series"):
+        from .sources_scoring import series_dependence_check
+        depends = series_dependence_check(code, data, runner, values, group=group)
+        if depends is None:
+            values = None
+    return values, depends
+
+
 def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None = None) -> dict:
     """The scorecard of one ended run."""
     ledger = Ledger(inst.ledger_dir)
@@ -580,17 +595,9 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
                 runner = Runner(RunnerConfig.from_instance(inst))
                 for c in cards:
                     if not answers.expect_nothing:
-                        code = ledger.read_code(c["code_sha256"])
-                        grp = group_of(c.get("outcome"))
-                        result = runner.run("signal", code, data, tag="score", group=grp)
-                        values = result.arrays["signal"] if result.ok else None
-                        if answers.sources and values is not None and c.get("series"):
-                            from .sources_scoring import series_dependence_check
-                            depends = series_dependence_check(code, data, runner, values, group=grp)
-                            if depends is None:
-                                values = None
-                            else:
-                                series_dep[c["signal_id"]] = depends
+                        values, depends = recompute(ledger.read_code(c["code_sha256"]), c, data, runner, answers)
+                        if depends is not None:
+                            series_dep[c["signal_id"]] = depends
                         # stored last: a signal whose series check failed or raised stays unscored
                         values_of[c["signal_id"]] = values
                 if answers.questions:

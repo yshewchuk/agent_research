@@ -20,7 +20,7 @@ TEXTS = sorted((TEMPLATES / "roles").glob("*.md")) + sorted((TEMPLATES / "assign
 
 def test_the_texts_exist():
     assert [f.name for f in TEXTS] == ["developer.md", "developer_intraday.md", "evaluator.md",
-                                       "finder.md", "finder_intraday.md",
+                                       "finder.md", "finder_intraday.md", "session_reviewer.md",
                                        "developer_intraday_open.md", "developer_one.md", "developer_open.md",
                                        "evaluator_one.md", "evaluator_open.md", "finder_intraday_method_a.md",
                                        "finder_intraday_method_b.md", "finder_intraday_method_c.md",
@@ -28,7 +28,8 @@ def test_the_texts_exist():
                                        "finder_method_b.md", "finder_method_c.md", "finder_open.md"]
 
 
-@pytest.mark.parametrize("file", TEXTS, ids=lambda f: f.name)
+# the session reviewer does no research and is told what the markets are; no other agent gets its text
+@pytest.mark.parametrize("file", [f for f in TEXTS if f.name != "session_reviewer.md"], ids=lambda f: f.name)
 def test_role_and_assignment_texts_give_nothing_away(file):
     text = file.read_text()
     assert GIVEAWAYS.search(text) is None, GIVEAWAYS.search(text)
@@ -87,6 +88,16 @@ def test_the_evaluator_text_covers_evidence_and_fixed_gates():
         assert phrase in text
     assert "{strategy_id}" in (TEMPLATES / "assignments" / "evaluator_one.md").read_text()
     assert "nothing_to_evaluate" in (TEMPLATES / "assignments" / "evaluator_open.md").read_text()
+
+
+def test_the_session_reviewers_text_carries_the_rules_on_what_it_may_propose():
+    text = (TEMPLATES / "roles" / "session_reviewer.md").read_text()
+    for phrase in ("You have no tools", "changes anything by itself", "part of a long search", "curiosity", "the smallest that could work",
+                   "\"No change\" is a full answer", "help on any market", "Never name a pattern, an indicator, a filter, a formula or a kind of planted effect",
+                   "how made-up markets are built", "hinting at the answers is worthless", "Never ask agents to count, report or discount",
+                   "less persistent or less optimistic", "evidence gate would park", "5. The agent, only when none of these explains it",
+                   "how many sessions a cause rests on", "unproven whenever chance could explain it", "word for word"):
+        assert phrase in text, phrase
 
 
 COUNTS = {"finder": "eight", "developer": "nine", "evaluator": "seven"}     # the five-minute texts give no count
@@ -170,8 +181,10 @@ def test_the_developer_is_told_what_the_outlook_means_and_what_to_do_with_it():
                    "checks the strategy's parameters, not the signal", "passes the screen in the outlook",
                    "carry different information can be combined", "signals that say the same thing add little",
                    "act on a signal's negative predictions", "Sizing positions down when volatility is high",
-                   "Holding for about the horizon the signal predicts", "trying many and keeping the best"):
+                   "Holding for about the horizon the signal predicts", "trying many and keeping the best",
+                   "may be submitted even when the outlook says it would be parked"):
         assert phrase in text, phrase
+    assert "worth a test" not in text       # it would tell a developer to hold back a sound strategy that is parked
     for retired in ("trial-adjusted", "discount", "raises the bar"):
         assert retired not in text and retired not in (TEMPLATES / "roles" / "finder.md").read_text(), retired
     description = TOOL_SPECS["run_research_backtest"]["description"]

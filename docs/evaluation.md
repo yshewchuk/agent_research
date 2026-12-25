@@ -419,6 +419,10 @@ submitted with another claim is judged by that claim's own section from gate 3 o
    for the benchmark. A run that breaks an account rule or raises fails its check.
    - `costs`: spread and slippage at each of `cost_multiples` (1, 2, 3); commissions are
      unchanged. Passes when the edge is positive at `cost_pass_multiple` (2).
+     After the verdict, the report adds the same estimate of
+     [break-even costs](simulator.md#break-even-costs) as the daily backtest. It reuses
+     the cost runs above and fills in missing points on development data only. These extra
+     runs have no say in any check, including the funds and maximum risk checks.
    - `late_fills`: every decision `fill_delay_bars` (1) bar late. Passes when the edge is
      positive.
    - `missed_orders`: each order dropped with probability `missed_order_probability`

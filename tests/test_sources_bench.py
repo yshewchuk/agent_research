@@ -21,6 +21,7 @@ from engine.agents.bench_market import HELD_BACK
 from engine.agents.graded_scorecard import compare_scorecards, format_comparison
 from engine.agents.graded_scoring import FULL, PART
 from engine.agents.scoring import judge, load_answers, reference_series, score_run
+from engine.agents.session_review import review_sessions
 from engine.agents.sources_market import (
     BARS,
     GENERATOR_VERSION,
@@ -688,6 +689,19 @@ def test_offline_sandbox_sources_bench_tools_lookahead_and_secrecy(tmp_path, res
                   for b in ev["message"]["content"]]
     assert replies_no[0]["result"]["series"]["offered"] == []
     assert replies_no[0]["result"]["series"]["not_offered"] == []
+
+    # The review of finished sessions refuses reserved markets, and follows the effects on others
+    if reserved:
+        with pytest.raises(AgentError, match="reserved markets"):
+            review_sessions(out, "with_series", digest_only=True)
+    else:
+        for setup, needs_series in (("with_series", "registered_confirmed"), ("without_series", "not_offered")):
+            folder, _, _ = review_sessions(out, setup, digest_only=True)
+            digest = json.loads((folder / "digest.json").read_text())
+            stage = {c["effect"]: c["stage"] for c in digest["chances"]}
+            assert stage[ser_strong.id] == needs_series and stage[prc_own.id].startswith("registered")
+            assert digest["points_lost"] == pytest.approx(1 - card["cells"][setup]["planted"]["runs"][0]["score"], abs=1e-3)
+            assert not any("add up" in n or "differently" in n for n in digest["cannot_be_worked_out"])
 
     # Secrecy and permissions checks
     if reserved:

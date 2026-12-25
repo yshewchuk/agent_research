@@ -209,6 +209,14 @@ def test_the_outlook_equals_what_the_evaluator_reports_for_the_strategy_submitte
     outlook = doc["result"]["outlook"]
     assert record["verdict"] == "holdout_not_released"
     assert_outlook_matches(outlook, record)
+    costs = gates(record)["stress"]["checks"][0]["numbers"]
+    for key in ("breaks_even_at_cost_multiple", "annual_edge_at_cost_multiple", "break_even_note"):
+        assert doc["result"][key] == costs[key]
+    assert costs["annual_edge_at_cost_multiple"]["1"] == outlook["edge"]["annual_edge"]
+    assert costs["breaks_even_at_cost_multiple"] is None and "Still an edge at 3" in costs["break_even_note"]
+    assert doc["trials"] == doc["result"]["trials_counted"] == 1
+    trial = next(t for t in ledger.trials(rid) if t["tool"] == "run_research_backtest")
+    assert trial["trials"] == 1 and trial["break_even_simulations"] == 3 and trial["break_even_seconds"] >= 0
     assert set(outlook) == {"note", "claim", "figures", "maximum_risk", "edge", "screen", "evidence", "family_tests",
                             "expected_result"}
     assert outlook["claim"] == record["claim"] == "return"                                # nothing was stated
@@ -245,6 +253,9 @@ def test_the_outlook_of_the_lower_risk_claim_equals_what_the_evaluator_reports(i
     end_run(inst, rid)
     record = evaluate_strategy(inst, done["result"]["strategy_id"], release=False)
     outlook, g = doc["result"]["outlook"], gates(record)
+    assert doc["result"]["breaks_even_at_cost_multiple"] is None
+    assert "Does not apply to lower_risk" in doc["result"]["break_even_note"]
+    assert doc["result"]["break_even_note"] == g["stress"]["checks"][0]["numbers"]["break_even_note"]
     assert outlook["claim"] == record["claim"] == g["audit"]["numbers"].get("claim", "lower_risk") == "lower_risk"
     # what it earns and what it loses, side by side, whichever claim is made
     shown = {k: v for k, v in outlook["figures"].items() if k != "note"}
@@ -455,6 +466,9 @@ def test_a_strategy_that_never_trades_has_no_t_statistic_and_would_be_rejected(i
     rid = new_run(inst)
     doc = backtest(inst, rid, IDLE)
     end_run(inst, rid)
+    assert doc["result"]["breaks_even_at_cost_multiple"] == 0
+    assert doc["result"]["annual_edge_at_cost_multiple"] == {"0": 0, "1": 0, "2": 0}
+    assert "No edge even" in doc["result"]["break_even_note"]
     outlook = doc["result"]["outlook"]
     assert doc["trials"] == 1 and outlook["edge"]["t"] is None and "never trades" in outlook["edge"]["t_unavailable"]
     assert outlook["screen"]["passes"] is False and outlook["screen"]["t"] is None
@@ -523,6 +537,8 @@ def test_without_the_evaluation_settings_the_outlook_is_unavailable_and_the_back
     outlook = doc["result"]["outlook"]
     assert doc["trials"] == 1 and "full_period" in doc["result"]
     assert set(outlook) == {"note", "unavailable"} and "settings file is missing" in outlook["unavailable"]
+    assert doc["result"]["breaks_even_at_cost_multiple"] is None
+    assert "unavailable" in doc["result"]["break_even_note"]
 
 
 def test_an_error_inside_the_outlook_never_fails_the_backtest(inst, monkeypatch):

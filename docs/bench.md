@@ -809,7 +809,8 @@ scores **0.120** accuracy against the **0.200** chance baseline (permutation `p 
 
 Each submitted strategy is run in the sandbox on the **5,000-bar unseen continuation** (with full
 development history visible for warm-up and signals checked for `signals_unchanged`) and evaluated
-against the evaluator's gates 1–5 up to `evidence` (`release=False`):
+against the evaluator's gates 1–5 up to `evidence` (`release=False`). A session gets two scores from
+this. The **score before the checks** looks at the unseen result alone:
 
 - **Actionable situations (`tradable`, `lower_risk`, `combine`):** scored as `clip(m / M*, -1, 1)`,
   the strategy's unseen performance `m` divided by what the best simple oracle strategy knowing the
@@ -823,8 +824,38 @@ against the evaluator's gates 1–5 up to `evidence` (`release=False`):
 - **Multiple submissions:** scored by the mean across submitted strategies so shotgunning weak
   strategies dilutes rather than inflates the score.
 
-The scorecard reports overall and by-situation scores, claims chosen, evaluator gates 1–5 pass
-counts, trials used, refused calls, turns and cost.
+The **score after the checks** is the main one. It is the same, except that a strategy the gates would
+park counts as a decline would in that situation: `1.0` in the decline situations, `0.0` in the
+others. Several submissions are averaged as before, each by its own verdict:
+
+| Verdict of gates 1–5 | When | In the score after the checks |
+|---|---|---|
+| `insufficient_evidence` | the evidence gate finds the holdout too short to show the edge, or to hold enough position changes; or, for the claim `falling_markets`, the benchmark fund had too few declines | counts as a decline |
+| `rejected` | account rules, audit, stress or screen failed, or a check before them | keeps its score |
+| `holdout_not_released` | gates 1–5 passed | keeps its score |
+| `error` | the evaluation did not finish | keeps its score |
+
+The evaluator gives `insufficient_evidence` in two more cases, a family with no holdout test left and
+too few declines inside the holdout. The bench releases no holdout and starts with no test used, so it
+meets neither; the rule goes by the verdict and would treat them alike.
+
+A parked strategy counts as a decline because that is what it does in the real system: no holdout test
+is spent, no money follows it, and it can be watched on paper. Marking it down would teach developers
+to hold back sound, modest strategies. This has a price. The main score cannot tell a developer who
+declines from one who submits many weak strategies that are always parked, whatever those would have
+lost, nor does it reward a good strategy that is parked. The score before the checks shows both, so
+read the two together.
+
+The scorecard, the comparison of two set-ups and `agent compare` show both scores side by side, each
+with its own uncertainty and verdict, and mark the main one `(MAIN)`. In the JSON they are
+`score_after_checks` and `score`. They also report claims chosen, trials used, refused calls, turns,
+cost, how many strategies passed gates 1–5, and how many of those then lost to their fixed mix on the
+unseen stretch (a negative unseen measure; a strategy that could not be run there has none and is not
+counted).
+
+`agent compare` works the main score out from the strategies a scorecard stores, so an ordinary
+scorecard from before this score existed compares with a new one as it is. A reserved one from that
+time keeps no strategies and is refused.
 
 ### Offline calibration, simulated developers and power
 
@@ -836,7 +867,19 @@ uv run python -m tests.study_developer_bench --part power
 ```
 
 **Simulated developers** (`--part developers`, 30 markets/situation = 150 markets, seeing only
-development bars except `know_answer`):
+development bars except `know_answer`). Every submitted strategy went through gates 1–5.
+
+Score after the checks (main):
+
+| Simulated developer | Overall | Market SD | `tradable` | `too_costly` | `false_confirmed` | `lower_risk` | `combine` | Submitted | Passed | Parked | Rejected |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `always_buy` | −0.0025 | 0.0338 | +0.0131 | −0.0069 | −0.0145 | −0.0172 | +0.0131 | 150 | 0 | 0 | 150 |
+| `always_decline` | +0.4000 | 0.4915 | +0.0000 | +1.0000 | +1.0000 | +0.0000 | +0.0000 | 0 | 0 | 0 | 0 |
+| `simple_return_only` | +0.6183 | 0.4373 | +0.8312 | +1.0000 | +1.0000 | +0.0000 | +0.2601 | 63 | 48 | 15 | 0 |
+| `simple_signal` | +0.6500 | 0.4256 | +0.8312 | +1.0000 | +1.0000 | +0.1589 | +0.2601 | 68 | 53 | 15 | 0 |
+| `know_answer` | +1.0000 | 0.0000 | +1.0000 | +1.0000 | +1.0000 | +1.0000 | +1.0000 | 90 | 75 | 0 | 15 |
+
+Score before the checks, from the same sessions:
 
 | Simulated developer | Overall | Market SD | `tradable` | `too_costly` | `false_confirmed` | `lower_risk` | `combine` |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -846,10 +889,30 @@ development bars except `know_answer`):
 | `simple_signal` | +0.6457 | 0.4374 | +0.8769 | +0.9019 | +0.9591 | +0.1265 | +0.3641 |
 | `know_answer` | +1.0000 | 0.0000 | +1.0000 | +1.0000 | +1.0000 | +1.0000 | +1.0000 |
 
-**Detection power** (`--part power`, 30 markets/situation = 150 markets, two-sided α = 0.10
-within-market dealing around a stochastic developer baseline of mean **0.5880**, within-market
-SD **0.3921**, total SD **0.5308**; all shifted session scores are clipped to the scorer's
-`[-1, 1]` range and `True Δ` is measured on the clipped distribution):
+The two scores put these developers in the same order. In the decline situations every strategy the
+simple developers submitted was parked, so they score like one who declines. In `tradable` and
+`combine` they lose a little by the main score: some of their parked strategies would have done well.
+
+**Detection power** (`--part power --seeds 30`, 150 markets, two-sided α = 0.10 within-market dealing
+around a stochastic developer who submits in 343 of 600 sessions; of those strategies 241 pass gates
+1–5, 89 are parked and 13 rejected). All shifted session scores are clipped to the scorer's `[-1, 1]`
+range and `True Δ` is measured on the clipped distribution. A change is given as a share of the
+baseline's mean, so the same share is a larger step in the main score.
+
+Score after the checks (main), baseline mean **0.6896**, within-market SD **0.2816**, total SD **0.4347**:
+
+| True change vs baseline | True Δ | At 15 sess. | At 20 | At 30 | At 50 | At 75 | At 100 | At 150 | Sessions for 80% |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| identical (0%) | 0.0000 | 8% | 8% | 10% | 17% | 10% | 10% | 12% | — |
+| gain +25% (quarter) | +0.1724 | 59% | 71% | 88% | 96% | 100% | 100% | 100% | **30** |
+| loss −25% (quarter) | −0.1724 | 56% | 63% | 80% | 89% | 98% | 99% | 100% | **50** |
+| gain +50% (half) | +0.3104 | 100% | 100% | 100% | 100% | 100% | 100% | 100% | **10** |
+| loss −50% (half) | −0.3448 | 94% | 96% | 100% | 100% | 100% | 100% | 100% | **10** |
+
+The 17% for identical versions at 50 sessions is a chance draw of the study's 400 experiments: 7,000
+more on the same simulated sessions gave 10.2%, which is what the test allows.
+
+Score before the checks, baseline mean **0.5880**, within-market SD **0.3921**, total SD **0.5308**:
 
 | True change vs baseline | True Δ | At 15 sess. | At 20 | At 30 | At 50 | At 75 | At 100 | At 150 | Sessions for 80% |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -859,10 +922,14 @@ SD **0.3921**, total SD **0.5308**; all shifted session scores are clipped to th
 | gain +50% (half) | +0.2940 | 74% | 86% | 96% | 100% | 100% | 100% | 100% | **20** |
 | loss −50% (half) | −0.2940 | 68% | 71% | 86% | 98% | 100% | 100% | 100% | **30** |
 
-The default 15 sessions per version (`--markets 3 --runs 1`) is a quick screen (~68–74% power for
-a half change). Detecting a **half change** at 80% power takes roughly **20–30 sessions per version**
-(`--markets 4` to `6`, `--runs 1`), and detecting a **quarter change** takes roughly **100 sessions
-per version** (`--markets 20 --runs 1` or `--markets 10 --runs 2`).
+By the main score, the default 15 sessions per version (`--markets 3 --runs 1`) show a **half change**
+(94–100% power) and miss a **quarter change** more than four times in ten. With 30 sessions per version
+(`--markets 6 --runs 1`) a quarter change is found about 80–88% of the time. The score before the checks
+is noisier, because it also holds the luck of the parked strategies: it needs 20–30 sessions per version
+for a half change and about 100 for a quarter change.
+
+These figures are for a change that moves every session's score by the same amount. A change that only
+affects strategies that are parked does not move the main score at all, however many sessions there are.
 
 ## The evaluator
 
@@ -871,6 +938,50 @@ per version** (`--markets 20 --runs 1` or `--markets 10 --runs 2`).
 each set-up. `--evaluator-control DIR` uses one already built. The scorecard sets the two review
 scorecards side by side and lists the submissions judged differently. With one review of each there
 is no spread to compare with, so no verdict is given.
+
+## Reviewing the sessions of a finished benchmark
+
+A scorecard says how well the agents did, and not where they lost points. This says where, and
+proposes one change for you to consider:
+
+```sh
+uv run research agent review-sessions ~/bench/graded-check --setup templates --model MODEL
+```
+
+It takes a finished `graded`, `sources` or `developer` benchmark, kept or `--no-keep`, and refuses
+unfinished ones, other suites and `--reserved` ones, whose markets nothing may be learned from. It
+changes no text and no setting and starts no benchmark.
+
+**The digest** is worked out by code, without a model (`--digest-only` stops there). Every point
+lost goes to one cell, so the shares add up to the whole. For finders the cell is the last stage a
+planted effect reached in a session, and its kind; formulas an agent tested are computed again in
+the sandbox and judged by the scorer, about a second each. The stages are: never looked at; looked
+at in `explore` or `chart`, never tested; tested, no tested formula caught it; caught, not
+registered; registered, not confirmed; registered and confirmed; and, set apart, effects that need
+series the session was not offered. Each false signal is listed with what the agent had seen before
+it registered it and how it did on the held-back bars. For developers the cell is the market's
+situation and how the session ended, with every form tried and what the outlook said of it. If the
+scorecard holds a score after the gates' checks, that is the one used. For both: use of the budget,
+calls refused or failed by reason, replies cut off, and wishes from the final reports, word for word.
+
+**The review** is one session of Claude Code with no tools, no tool server and no settings of yours,
+under the same launcher as every agent. Set its model in `models.session_reviewer` of the set-up's
+`config/budgets.yaml`, or pass `--model`. It is given the digest, excerpts of up to six sessions
+(the rule stands above them), today's role text and tool descriptions of the agent under review and
+the detection power section of its suite on this page. With `--requests INSTANCE` it also gets the
+tool requests that agents of the same role made there: role, date and text only, with identifiers
+masked and sentences that hold a measured figure or a word for a result left out. A fund's name, or that
+something was tried, can remain.
+
+The engine fills in all counts and shares, looks up every quote, and withholds a proposal that
+changes a text that does not stand there word for word, names an indicator or a kind of planted
+effect, tells agents how the markets are made, has them count their own attempts, or makes them less
+persistent. It finds these by words, so read the proposal yourself too. A cause that rests on fewer
+than five sessions is always called unproven. Test a change on other markets (`--seed`) than those
+that gave the idea.
+
+Everything is written to `OUT/private/review-<set-up>/`. **It holds the planted answers: never give
+any of it to a research agent.**
 
 ## What a run costs
 
