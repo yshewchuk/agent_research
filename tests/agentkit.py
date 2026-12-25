@@ -17,6 +17,15 @@ FINDER_TOOLS = agent_tool_names("finder")
 MODEL = "stub-model-1"
 
 
+def ledger_rows(listing: dict, group: str = "signals") -> dict[str, dict]:
+    """The rows of one group in search_ledger's list, each under its id, by the names of its columns."""
+    columns, rows = listing[group]["columns"], listing[group]["rows"]
+    if group == "signals":                                   # listed under the kinds of outcome they predict
+        rows = [row for of_a_kind in rows.values() for row in of_a_kind]
+    assert all(len(row) == len(columns) for row in rows)
+    return {row[0]: dict(zip(columns, row)) for row in rows}
+
+
 def planted_market(n: int = 420, seed: int = 11):
     """Three made-up funds with two relationships planted in them. AAA and BBB follow one common
     path and differ by a spread that keeps returning to zero, so a stretched ratio between them

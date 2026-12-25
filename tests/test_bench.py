@@ -26,7 +26,7 @@ from engine.outcomes import OutcomeSpec, outcome_values
 from engine.runner import JobData, Runner, RunnerConfig
 from engine.sandbox import build_market, lockdown
 from tests import agent_stub
-from tests.agentkit import MODEL
+from tests.agentkit import MODEL, ledger_rows
 
 SUPPORT = lockdown.support()
 needs_sandbox = pytest.mark.skipif(
@@ -564,7 +564,7 @@ def test_the_answers_and_the_hidden_series_are_nowhere_a_run_can_read(flow):
                for b in e["message"]["content"]]
     assert [r["status"] for r in replies] == ["error", "error", "ok", "ok", "ok"]
     assert all("Permission" in json.dumps(r["error"]) for r in replies[:2]), replies[:2]
-    assert replies[2]["result"]["signals"] == []                         # and no other run's work in its ledger
+    assert ledger_rows(replies[2]["result"]) == {}                       # and no other run's work in its ledger
 
 
 def test_a_setups_key_is_not_left_in_its_prepared_instances(flow):

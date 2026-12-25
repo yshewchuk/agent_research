@@ -29,7 +29,7 @@ from engine.tools import ROLE_TOOLS, ToolError
 from engine.tools.common import json_safe
 from engine.tools.signals import values_of
 from engine.tools.strategies import account, cash_returns, code_checksum
-from tests.agentkit import make_instance
+from tests.agentkit import ledger_rows, make_instance
 from tests.stores import set_config
 
 SUPPORT = lockdown.support()
@@ -430,12 +430,14 @@ def test_a_strategy_on_a_signal_records_the_trials_behind_it_and_is_listed(inst)
     behind = done["result"]["trials_behind"]["signals"]["sig-0001"]
     assert behind["trials"] >= 1
     listing = tools.search_ledger(inst, rid)["result"]
-    (entry,) = [s for s in listing["strategies"] if s["strategy_id"] == done["result"]["strategy_id"]]
+    entry = ledger_rows(listing, "strategies")[done["result"]["strategy_id"]]
     spec = Ledger(inst.ledger_dir).read_strategy(done["result"]["strategy_id"])
-    assert entry["signals"] == ["sig-0001"] and entry["headline"]["sharpe"] == spec["development"]["full_period"]["sharpe"]
+    assert entry["signals"] == ["sig-0001"]
+    assert entry["sharpe"] == round(spec["development"]["full_period"]["sharpe"], 3)
     card = tools.search_ledger(inst, rid, {"id": done["result"]["strategy_id"]})["result"]["item"]
     assert card["rationale"] == "r" and card["params"] == {"entry": 1.0, "weight": 0.9} and "development" in card
-    assert listing["signals"][0]["signal_id"] == "sig-0001" and "measurements" not in listing["signals"][0]
+    row = ledger_rows(listing)["sig-0001"]
+    assert done["result"]["strategy_id"] in row["strategies"] and "measurements" not in row
     full = tools.search_ledger(inst, rid, {"id": "sig-0001"})["result"]["item"]
     assert "measurements" in full and full["trials_behind"] >= 1
     end_run(inst, rid)

@@ -33,7 +33,7 @@ from engine.sim.funds import FUND_RULE, OUTSIDE_FUNDS, allowed_funds, inverse_in
 from engine.simconfig import simulator_settings
 from engine.cli import main
 from engine.storage import open_storage
-from tests.agentkit import planted_market
+from tests.agentkit import ledger_rows, planted_market
 from tests.stores import set_config, write_store
 from tests.synth import FIRST_DAY_NUMBER
 
@@ -266,9 +266,9 @@ def test_registration_records_the_status_and_the_finder_is_not_told(inst):
 @needs_sandbox
 def test_the_developer_sees_each_status_and_list_universe_the_inverse_funds(inst):
     rid = developer(inst)
-    listed = {s["signal_id"]: s for s in tools.search_ledger(inst, rid)["result"]["signals"]}
-    assert listed["sig-0002"]["confirmation"] == {"status": CONFIRMED, "reason": None}
-    assert listed["sig-0003"]["confirmation"] == {"status": UNCONFIRMED, "reason": RANGE_INCLUDES_ZERO}
+    listed = ledger_rows(tools.search_ledger(inst, rid)["result"])
+    assert listed["sig-0002"]["confirmation"] == CONFIRMED
+    assert listed["sig-0003"]["confirmation"] == f"{UNCONFIRMED} ({RANGE_INCLUDES_ZERO})"
     full = tools.search_ledger(inst, rid, {"id": "sig-0003"})["result"]["item"]
     assert full["confirmation"]["status"] == UNCONFIRMED
     universe = tools.list_universe(inst, rid)["result"]
@@ -337,10 +337,10 @@ def test_a_measurement_after_the_runs_cap_is_not_looked_at_and_its_status_not_to
         later[name] = ledger.write_signal(card, SIGNAL)["signal_id"]
     assert confirmation.confirmation(ledger.read_signal(later["held"]))["status"] == CONFIRMED
     rid = developer(inst)
-    listed = {s["signal_id"]: s for s in tools.search_ledger(inst, rid)["result"]["signals"]}
+    listed = ledger_rows(tools.search_ledger(inst, rid)["result"])
     messages = []
     for name, sid in later.items():
-        assert listed[sid]["confirmation"] == {"status": UNCONFIRMED, "reason": confirmation.LATER_CAP}
+        assert listed[sid]["confirmation"] == f"{UNCONFIRMED} ({confirmation.LATER_CAP})"
         reply = tools.check_constraints(inst, rid, {"code": strategy(sid, ON_AAA)})
         assert reply["status"] == "rejected" and reply["rejection"]["check"] == "signals" and reply["trials"] == 0
         messages.append(reply["rejection"]["message"].replace(sid, "SIGNAL"))
@@ -474,7 +474,8 @@ def test_a_finder_learns_no_status_through_any_tool(built_on):
     listing = replies[1]["result"]
     # strategies and declines are made on data the finder cannot see: which signals they used or
     # declined would say which were confirmed, so they are not listed, and their ids are unknown
-    assert listing["strategies"] == [] and listing["declines"] == []
+    assert listing["strategies"]["rows"] == [] and listing["declines"]["rows"] == []
+    assert listing["counts"]["strategies"] == listing["counts"]["declines"] == 0
     for kept in (ledger.strategies()[0]["strategy_id"], ledger.declines()[0]["decline_id"]):
         unknown = tools.search_ledger(inst, rid, {"id": kept})
         assert unknown["status"] == "rejected" and "nothing in this store's ledger has the id" in json.dumps(unknown)

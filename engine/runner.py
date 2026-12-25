@@ -339,19 +339,22 @@ def series_columns(frame, calendar: bool, names: list[str] | None = None) -> tup
                    "known_date": known[keep], "value": values[keep]}
 
 
-def series_named(code: str, names) -> list[str]:
-    """Which of these series a piece of code names: those that appear in it as a whole string
-    constant. Code that does not parse names none (it is rejected before it runs anyway)."""
+def text_constants(code: str) -> set[str]:
+    """The string constants written in a piece of code. Code that does not parse has none (it is
+    rejected before it runs anyway)."""
     import ast
 
-    names = list(names)
-    if not names:
-        return []
     try:
         tree = ast.parse(code)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return []
-    written = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+        return set()
+    return {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+
+
+def series_named(code: str, names) -> list[str]:
+    """Which of these series a piece of code names: those that appear in it as a whole string constant."""
+    names = list(names)
+    written = text_constants(code) if names else set()
     return [name for name in names if name in written]
 
 

@@ -85,7 +85,7 @@ def test_run_and_tool_commands(instance, capsys, tmp_path, monkeypatch):
     chart = out_json(capsys)["result"]["path"]
     assert chart.endswith("chart-0001.png") and chart.startswith(instance)
     assert main(["tool", "search_ledger", "--run", rid]) == 0         # no input is an empty object
-    assert out_json(capsys)["result"]["signals"] == []
+    assert out_json(capsys)["result"]["counts"]["signals"] == 0
 
     # what cannot be a call at all is an error on stderr with exit status 2, and is not logged
     calls = len(Ledger(Instance(instance).ledger_dir).trials(rid))
