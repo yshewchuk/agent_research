@@ -209,18 +209,28 @@ def _build_events(rng: np.random.Generator, days: np.ndarray) -> tuple[pd.DataFr
     return pd.concat(frames, ignore_index=True), catalogue
 
 
-def _event_days(e: SourcesEffect, to: np.ndarray, since: np.ndarray) -> np.ndarray:
-    """The bars of the effect, as each bar's signal knows them: 1 or 0 for a return effect (whose return
-    runs from the next open to the one after), and for a volatility effect the number among the next
-    VOL_HORIZON bars."""
+def _event_bars(e: SourcesEffect, to: np.ndarray, since: np.ndarray) -> np.ndarray:
+    """1 on the bars that carry the effect, else 0: for a return effect the bars whose return, from
+    the next open to the one after, is moved; for a volatility effect the bars that are wilder or calmer."""
     if e.kind == "event_before":
-        return ((to >= 2) & (to <= e.window + 1)).astype(np.float64)
-    if e.kind == "event_after":
-        return (since < e.window).astype(np.float64)
-    ahead = range(1, VOL_HORIZON + 1)
+        on = (to >= 2) & (to <= e.window + 1)
+    elif e.kind == "event_before_vol":
+        on = (to >= 1) & (to <= e.window)
+    else:
+        on = since < e.window
+    return on.astype(np.float64)
+
+
+def _event_signal(e: SourcesEffect, to: np.ndarray, since: np.ndarray) -> np.ndarray:
+    """What each bar's counts tell of the effect: whether it is one of its bars, and for volatility
+    how many of the next VOL_HORIZON bars are."""
+    if not e.predicts:
+        return _event_bars(e, to, since)
     if e.kind == "event_before_vol":
-        return sum(((to - k >= 1) & (to - k <= e.window)).astype(np.float64) for k in ahead)
-    return sum((((k >= to) & (k - to < e.window)) | (since + k < e.window)).astype(np.float64) for k in ahead)
+        ahead = [(to - k >= 1) & (to - k <= e.window) for k in range(1, VOL_HORIZON + 1)]
+    else:
+        ahead = [(k >= to) & (k - to < e.window) | (since + k < e.window) for k in range(1, VOL_HORIZON + 1)]
+    return np.sum(ahead, axis=0, dtype=np.float64)
 
 
 def _unit(days: np.ndarray, sign: int) -> np.ndarray:
@@ -236,7 +246,7 @@ def observable(e: SourcesEffect, data):
         return sources_observable(e, data)
     if e.kind in INDEX_KINDS:
         return _index_signal(e, lambda name: _ffill(data.reference[name]), data.column(e.source, "close"))
-    return e.sign * _event_days(e, *(data.reference[f"{e.source}.{side}"] for side in ("TO", "SINCE")))
+    return e.sign * _event_signal(e, *(data.reference[f"{e.source}.{side}"] for side in ("TO", "SINCE")))
 
 
 def _series_spec(rng: np.random.Generator, kind: str, tier: str, target: str, sign: int, market_fund: str,
@@ -315,12 +325,11 @@ def marketwide_market(seed: int = 0, *, planted: bool = True) -> SourcesMarket:
             shift = strength * np.nan_to_num(_index_signal(e, placed, ref_closes[e.source]))
         else:
             to, since = placed(f"{e.source}.TO"), placed(f"{e.source}.SINCE")
-            shift = strength * _unit(_event_days(e, to, since), e.sign)
+            shift = strength * _unit(_event_signal(e, to, since), e.sign)
         if e.kind == "index_excess_vol":                     # spread over the bars that follow
             wilder = sum(np.r_[np.zeros(k), shift[:-k]] for k in range(1, e.horizon + 1)) / e.horizon
         elif e.predicts:                                     # on the event's own bars
-            inside = (to >= 1) & (to <= e.window) if e.kind == "event_before_vol" else since < e.window
-            wilder = strength * _unit(inside.astype(np.float64), e.sign)
+            wilder = strength * _unit(_event_bars(e, to, since), e.sign)
         else:
             shift = DAILY * shift
             overnight[i, 2:] += shift[:-2]
