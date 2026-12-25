@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -14,8 +15,8 @@ from engine.agents.bench_market import HELD_BACK
 from engine.agents.graded_market import graded_market
 from engine.agents.graded_scorecard import compare_scorecards, format_comparison
 from engine.agents.graded_scoring import FULL, ideal_order
-from engine.agents.marketwide_market import (EVENT_KINDS, EVENTS, EXPECTED, INDEX_KINDS, KINDS, PARTS, _schedule,
-                                             marketwide_market, mix, observable, part_of)
+from engine.agents.marketwide_market import (EVENT_KINDS, EVENTS, EXPECTED, INDEX_KINDS, KINDS, PARTS, _event_bars, _event_signal,
+                                             _schedule, marketwide_market, mix, observable, part_of)
 from engine.agents.scoring import capture, judge, load_answers, reference_series
 from engine.agents.session_review import review_sessions
 from engine.agents.sources_market import PRICE_KINDS, TIERS, sources_market
@@ -155,6 +156,27 @@ def test_an_effect_counts_only_for_a_signal_that_uses_its_series(market, desk):
         assert match(-x) == 0.0
         assert match(x, without) == 0.0 and match(x, series=[]) == 0.0 and match(x, _series_dependent=False) == 0.0
         assert match(trailing_volatility(full.column(e.target, "close"), 20)[:CAP]) < 0.1
+
+
+def test_a_signal_of_an_event_is_scored_over_the_bars_of_its_outcome(market, desk):
+    """How many of the next bars are the event's is right for an outcome over as many bars."""
+    full, finder, answers, refs = desk
+    for e in (e for e in series_effects(market) if e.kind in EVENT_KINDS):
+        to, since = (full.reference[f"{e.source}.{side}"] for side in ("TO", "SINCE"))
+        wilder = replace(e, predicts="forward_volatility", kind=e.kind.removesuffix("_vol") + "_vol")
+        for h in (3, 10):
+            # the return after a bar's signal starts at the next open: after an event the bar itself counts
+            x = (_event_bars(e, to, since) + _event_signal(wilder, to, since, h - 1) if e.kind == "event_after"
+                 else _event_signal(wilder, to, since, h))
+            x = e.sign * x[:CAP]
+            over, alone = (answers.hidden[k][:CAP] for k in (f"{e.id}:{h}", e.id))
+            ok = np.isfinite(x)
+            assert np.corrcoef(x[ok], over[ok])[0, 1] > 0.95 > np.corrcoef(x[ok], alone[ok])[0, 1]
+            card = {"outcome": {**outcome_of(e), "horizon": h}, "measurements": {"rank_correlation": 0.1},
+                    "series": [{"name": s} for s in e.series_used]}
+            found = judge(x, card, answers, refs, market=finder)["matches"] or {}
+            if e.tier in ("strong", "clear", "moderate"):
+                assert found.get("relationship") == e.id and found["capture"] > 0.9, (e.kind, e.tier, h, found)
 
 
 def test_a_count_of_days_is_not_taken_for_the_days_that_carry_the_effect():

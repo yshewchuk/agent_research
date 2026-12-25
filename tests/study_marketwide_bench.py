@@ -210,7 +210,7 @@ def run_formulas(seeds: int, workers: int) -> None:
     own = d[(d["part"] == "on its effect") & d["tier"].isin(TIERS[:3])]
     print(f"=== {seeds} markets. What a plain formula on the right series is credited with, strong to moderate effects ===")
     for kinds in (INDEX_KINDS, EVENT_KINDS):
-        print(own[own["kind"].isin(kinds)].pivot_table(index="name", columns="kind", values="share")[list(kinds)].round(2).to_string())
+        print(own[own["kind"].isin(kinds)].pivot_table(index="name", columns="kind", values="share").reindex(columns=list(kinds)).round(2).to_string())
     null = d[d["part"] == "means nothing"]
     print("\nConfirmed on empty markets (for volatility, what it says beyond the yardstick):\n"
           + null.pivot_table(index="kind", columns="outcome", values="confirmed").round(3).to_string()

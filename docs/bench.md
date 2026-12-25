@@ -818,6 +818,8 @@ As in the sources suite, a signal counts for one of these effects only if it rea
 that series is held constant, and predicts the outcome beyond the price and volume of its funds (for
 volatility, beyond the trailing yardstick). An event effect sits on a few bars, the same amount on each, so
 the ideal signal is the one that marks those bars and nothing else. The bare count of days earns part of it.
+For an outcome over several bars, how much of the effect falls within them is as good an answer: a signal is
+credited for whichever of the two it follows best.
 
 Beside `series_capture` the scorecard has `index_capture` and `event_capture`, found and confirmed for each,
 and says how many of the false signals read an index and how many a count of days.

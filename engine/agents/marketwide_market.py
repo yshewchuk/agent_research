@@ -59,6 +59,7 @@ KINDS = INDEX_KINDS + EVENT_KINDS + PRICE_KINDS
 PARTS = {"index": INDEX_KINDS, "event": EVENT_KINDS}
 
 VOL_HORIZON = 5
+LONGEST = 20                     # the longest horizon an effect counts for
 PUBLISHED_OFFSET = 250
 GAP = 0.01                       # days on which no index was published
 
@@ -228,15 +229,15 @@ def _event_bars(e: SourcesEffect, to: np.ndarray, since: np.ndarray) -> np.ndarr
     return on.astype(np.float64)
 
 
-def _event_signal(e: SourcesEffect, to: np.ndarray, since: np.ndarray) -> np.ndarray:
+def _event_signal(e: SourcesEffect, to: np.ndarray, since: np.ndarray, bars: int = VOL_HORIZON) -> np.ndarray:
     """What each bar's counts tell of the effect: whether it is one of its bars, and for volatility
-    how many of the next VOL_HORIZON bars are."""
+    how many of the next `bars` bars are."""
     if not e.predicts:
         return _event_bars(e, to, since)
     if e.kind == "event_before_vol":
-        ahead = [(to - k >= 1) & (to - k <= e.window) for k in range(1, VOL_HORIZON + 1)]
+        ahead = [(to - k >= 1) & (to - k <= e.window) for k in range(1, bars + 1)]
     else:
-        ahead = [(k >= to) & (k - to < e.window) | (since + k < e.window) for k in range(1, VOL_HORIZON + 1)]
+        ahead = [(k >= to) & (k - to < e.window) | (since + k < e.window) for k in range(1, bars + 1)]
     return np.sum(ahead, axis=0, dtype=np.float64)
 
 
@@ -337,10 +338,16 @@ def marketwide_market(seed: int = 0, *, planted: bool = True) -> SourcesMarket:
             wilder = sum(np.r_[np.zeros(k), shift[:-k]] for k in range(1, e.horizon + 1)) / e.horizon
         elif e.predicts:                                     # on the event's own bars
             wilder = strength * _unit(_event_bars(e, to, since), e.sign)
+            for h in range(1, LONGEST + 1):
+                hidden[f"{e.id}:{h}"] = strength * _unit(_event_signal(e, to, since, h), e.sign)
         else:
             shift = DAILY * shift
             overnight[i, 2:] += shift[:-2]
             hidden[e.id] = shift
+            if e.kind in EVENT_KINDS:                        # the schedule is known: what the next h bars bring together
+                total = np.r_[0.0, np.cumsum(np.r_[shift, np.zeros(LONGEST)])]
+                for h in range(2, LONGEST + 1):
+                    hidden[f"{e.id}:{h}"] = total[h:h + len(shift)] - total[:len(shift)]
             continue
         for moves in (body, overnight, upper, lower):
             moves[i] *= np.exp(wilder)
