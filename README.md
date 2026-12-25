@@ -152,10 +152,11 @@ read its terms and turned it on. See [docs/series.md](docs/series.md).
 | `research agent trial [--role R] --store S --out DIR [--seed-ledger DIR] [--runs N] [--variants a,b,c] [--each-strategy] [--allow-holdout] [--answers FILE] [--parallel K] [--no-keep]` | Give each agent its own throwaway instance and write a combined report. |
 | `research agent bench --out DIR [--setup [NAME=]DIR] [--setup [NAME=]DIR] [--runs N] [--seed S] [--model M] [--effort E] [--evaluator]` | Try one or two set-ups of texts and settings on made-up markets and score them ([docs/bench.md](docs/bench.md)). |
 | `research agent review-sessions OUT [--setup NAME] [--requests INSTANCE] [--model M] [--effort E] [--digest-only]` | Say where a finished bench's sessions lost points, and have one model session without tools propose one change ([docs/bench.md](docs/bench.md#reviewing-the-sessions-of-a-finished-benchmark)). Changes nothing. |
+| `research agent survey-sessions [--instance DIR] [--since DATE] [--bench OUT]... [--role finder\|developer] [--out DIR] [--parallel K]` | Rank what gets in the agents' way over many sessions, of a real instance, of finished benches or both ([docs/bench.md](docs/bench.md#surveying-many-sessions)). No model, no results, changes nothing. |
 | `research agent score RUN... --answers FILE --out DIR` | Compare what ended runs registered with the relationships known to be in a store. |
 | `research tool-server --run RUN --instance DIR` | Offer one run's tools over MCP on stdin and stdout. Started by the launcher; `--instance` is always given. |
 
-All commands except `init`, `check-repo`, `install-hook`, `setup-runner`, `agent control` and `agent intraday-market` take `--instance PATH` or `RESEARCH_INSTANCE`; there is no default. `tool-server` takes `--instance` only.
+All commands except `init`, `check-repo`, `install-hook`, `setup-runner`, `agent control` and `agent intraday-market` take `--instance PATH` or `RESEARCH_INSTANCE`; there is no default. `tool-server` and `agent survey-sessions` take `--instance` only.
 
 ### Upgrading an existing instance
 

@@ -24,6 +24,7 @@
   "tests/test_marketwide_bench.py": 60.0,
   "tests/test_bench.py": 58.12,
   "tests/test_session_review.py": 55.0,
+  "tests/test_session_survey.py": 8.0,
   "tests/test_runner.py": 54.46,
   "tests/test_tool_requests.py": 50.31,
   "tests/test_sim_sandboxed.py": 49.9,

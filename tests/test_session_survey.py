@@ -1,0 +1,373 @@
+"""`research agent survey-sessions`: what gets in the agents' way, over many sessions.
+
+Every transcript, summary, scorecard and ledger here is made up, with counts known beforehand. No model
+is called and no submitted code runs."""
+import json
+import re
+import stat
+from pathlib import Path
+
+import pytest
+import yaml
+
+from engine.agents import AgentError, agent_tool_names
+from engine.agents.bench import RESERVED_START
+from engine.agents.session_survey import ANY_USE, blanked, blanked_prose, shape, survey_sessions, uses_of
+from engine.agents.session_digest import Call
+from engine.cli import main
+from engine.config import Instance
+from engine.instance import REPO_ROOT, init_instance
+from engine.ledger import Ledger
+
+PLAIN = "def explore(data):\n    return {{'x': data.series('{0}').rolling({1}).mean()}}\n"
+BY_REF = "def explore(data):\n    return {{'x': data.ref('SG.{0}').rolling({1}).mean()}}\n"
+NOT_GIVEN = ("\"series 'SG.{0}' was not given to this code (given: none); write the name of an offered series out in full in the code, "
+             "as list_universe gives it\"")
+OUTCOME = {"kind": "forward_return", "symbol": "AAA", "horizon": 5}
+
+
+def ok(tool: str, given: dict | None = None, **result) -> tuple:
+    return tool, given or {}, {"tool": tool, "status": "ok", "result": result}
+
+
+def refused(tool: str, message: str, given: dict | None = None, check: str = "input", **more) -> tuple:
+    return tool, given or {}, {"tool": tool, "status": "rejected", "rejection": {"check": check, "message": message, **more}}
+
+
+def failed(tool: str, message: str, given: dict | None = None, kind: str = "ValueError") -> tuple:
+    return tool, given or {}, {"tool": tool, "status": "error", "error": {"type": kind, "message": message, "line": 2}}
+
+
+def by_ref(n: int) -> tuple:
+    ref = f"{n:020X}"
+    return failed("explore", NOT_GIVEN.format(ref), {"code": BY_REF.format(ref, n + 5)}, "KeyError")
+
+
+def plain(n: int) -> tuple:
+    return ok("explore", {"code": PLAIN.format("AAA" if n % 2 else "BBB", n + 5)}, rows=[[0.123456]])
+
+
+UNIVERSE = ok("list_universe", symbols=[{"symbol": "AAA"}, {"symbol": "BBB"}])
+SIGNAL = ok("register_signal", {"trial_id": "run-20260101T000000Z-abcdef-t0002", "title": "Calm"}, signal_id="sig-0001", status="registered")
+NOTHING = ok("report_nothing_found", {"summary": "Nothing"})
+SUBMIT = ok("submit_strategy", {"code": "PARAMS = {}\n"}, strategy_id="str-0001")
+DECLINE = ok("decline", {"signal_ids": ["sig-0001"], "reasons": "It fades."})
+
+
+def write_session(folder: Path, calls: list, role: str = "finder", ended: str = "finished", together: bool = False, minutes: float = 9.0,
+                  **summary) -> None:
+    """The records of one session. `together`: all calls are sent before the first reply comes."""
+    events: list[dict] = [{"type": "system", "subtype": "init", "tools": agent_tool_names(role)}]
+    asked, answered = [], []
+    for n, (tool, given, reply) in enumerate(calls):
+        text = reply if isinstance(reply, str) else json.dumps(reply)
+        asked.append({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"u{n}", "name": f"mcp__research__{tool}", "input": given}]}})
+        answered.append({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"u{n}", "is_error": isinstance(reply, str),
+                                                                  "content": [{"type": "text", "text": text}]}]}})
+    events += [*asked, *answered] if together else [e for pair in zip(asked, answered) for e in pair]
+    folder.mkdir(parents=True)
+    (folder / "transcript.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events) + '{"type": "assis')
+    doc = {"role": role, "ended": ended, "session": {"tools": agent_tool_names(role)}, "tool_calls": {"total": len(calls)}, "trials": len(calls),
+           "turns": len(calls) + 1, "max_turns": 100, "wall_seconds": 60 * minutes,
+           "budget": {"max_tool_calls": 40, "max_trials": 20, "max_minutes": 90.0}, "final_text": "The rank correlation was 0.0777.", **summary}
+    (folder / "agent_summary.json").write_text(json.dumps({k: v for k, v in doc.items() if v is not None}))
+
+
+def write_bench(out: Path, sessions: list[dict], suite: str = "graded", **about) -> Path:
+    """What a finished benchmark leaves of its sessions: a scorecard and each session's records."""
+    rows = []
+    for n, session in enumerate(sessions, 1):
+        write_session(out / "trials" / "mine" / "planted" / "runs" / f"{n:02d}", role="developer" if suite == "developer" else "finder", **session)
+        rows.append({"label": f"{n:02d}", "run": f"run-20260101T0000{n:02d}Z-abcdef", "ended": session.get("ended", "finished")})
+    card = {"bench": {"suite": suite, "seed": 0, "reserved": False, "finished": "2026-01-01T01:00:00Z", "stopped": None, "out": str(out), **about},
+            "setups": [{"name": "mine"}], "markets": {"planted": {}}, "cells": {"mine": {"planted": {"runs": rows}}}, "missing": []}
+    (out / "scorecard.json").write_text(json.dumps(card))
+    return out
+
+
+def write_instance(path: Path, sessions: list[dict]) -> Path:
+    """An instance with a ledger record and the session's records for each run; `day` says when."""
+    inst = Instance(init_instance(path, "research"))
+    book = Ledger(inst.ledger_dir)
+    for n, session in enumerate(sessions):
+        session = dict(session)
+        day, run = session.pop("day", "2026-01-01"), f"run-{session.get('day', '2026-01-01').replace('-', '')}T0000{n:02d}Z-abcdef"
+        book.write_run({"id": run, "role": session.get("role", "finder"), "store": "curated", "started": f"{day}T10:00:00Z", "status": "ended"})
+        write_session(inst.reports_dir / "runs" / run, **session)
+    return inst.path
+
+
+def contents(folder: Path) -> dict:
+    return {str(f.relative_to(folder)): f.read_bytes() for f in sorted(folder.rglob("*")) if f.is_file()}
+
+
+def surveyed(tmp_path: Path, instance: Path | None = None, benches: list = (), **more) -> tuple[dict, str]:
+    folder, text = survey_sessions(instance, benches, out=tmp_path / "page", **more)
+    assert (folder / "survey.txt").read_text() == text
+    return json.loads((folder / "survey.json").read_text()), text
+
+
+# ---------- what always fails ----------
+
+def test_one_use_of_a_tool_that_always_fails_comes_first_while_its_other_uses_work(tmp_path):
+    refusal = refused("test_signal", "the horizon is missing", {"outcome": {"kind": "forward_return"}})
+    bench = write_bench(tmp_path / "bench", [{"calls": [UNIVERSE, *map(plain, range(6)), by_ref(n), by_ref(n + 100), refusal, SIGNAL]} for n in range(4)])
+    inst = write_instance(tmp_path / "inst", [{"calls": [UNIVERSE, plain(1), refusal, *([by_ref(n)] if n < 2 else []), NOTHING]} for n in range(6)])
+    doc, text = surveyed(tmp_path, inst, [bench])
+    finder = doc["roles"]["finder"]
+    first = next(x for x in finder["always_failing"] if x["tool"] == "explore")
+    assert "SG" not in first["use"] and first["use"] == "code with data.ref('[name].[id]')"
+    assert "code with data.ref()" in first["also"]
+    # the two kinds stand side by side, each with its own counts
+    assert {k: first["benchmarks"][k] for k in ("calls", "failed", "sessions", "others", "others_failed")} == {
+        "calls": 8, "failed": 8, "sessions": 4, "others": 24, "others_failed": 0}
+    assert (first["real"]["calls"], first["real"]["failed"], first["real"]["sessions"]) == (2, 2, 2)
+    assert first["benchmarks"]["told"] == {"what": "error: KeyError", "calls": 8, "message": "series [name] was not given to this code (given: none); "
+                                           "write the name of an offered series out in full in the code, as list_universe gives it"}
+    assert first["benchmarks"]["example"] == {"session": "bench/mine/planted/01", "line": 16}
+    # a tool that fails whatever it is sent is said as such, and no single use of it is blamed
+    whole = next(x for x in finder["always_failing"] if x["tool"] == "test_signal")
+    assert whole["use"] == ANY_USE and whole["benchmarks"]["failed"] == 4 and whole["real"]["sessions"] == 6
+    assert len(finder["always_failing"]) == 2
+    assert text.index("1. Fails every time") < text.index("explore, code with data.ref('[name].[id]')") < text.index("2. Calls refused")
+    assert "benchmarks: 8 of 8 calls failed, in 4 of 4 sessions; 0 of the tool's 24 other calls failed" in text
+
+
+def test_a_use_that_failed_by_luck_or_in_one_session_only_is_not_blamed(tmp_path):
+    # half of all calls fail, whatever they hold; three of them hold data.frame() and happen to fail
+    wide = failed("explore", "out of memory", {"code": "def explore(data):\n    return data.frame('close')\n"})
+    mixed = [plain(1), failed("explore", "out of memory", {"code": PLAIN.format("AAA", 7)})] * 5
+    alone = [by_ref(n) for n in range(5)]
+    doc, _ = surveyed(tmp_path, None, [write_bench(tmp_path / "bench", [{"calls": [*mixed, wide, wide]}, {"calls": [*mixed, wide]}, {"calls": [*mixed, *alone]}])])
+    assert doc["roles"]["finder"]["always_failing"] == []
+
+
+def test_a_field_and_a_kind_of_value_count_as_a_use_and_what_an_agent_called_its_own_does_not_show():
+    call = Call(1, "test_signal", {"code": "import scipy\nHELD = ['gold_lead', 'SPY']\ndef signal(data):\n    def mine(x):\n        return x\n"
+                                           "    a = mine(data.series('SPY', 'close'))\n    return a.rolling(5).corr(a, method='spearman')\n",
+                                   "outcome": {"kind": "forward_volume", "symbols": ["SPY", "QQQ"]}, "claim": "payoff", "title": "Gold leads"}, "")
+    uses = uses_of(call)
+    assert {"outcome.kind = 'forward_volume'", "outcome.symbols = '[name]'", "claim = 'payoff'", "title given", "code with import scipy",
+            "code with data.series('[name]')", "code with .corr(method='spearman')"} <= uses
+    assert not [u for u in uses if re.search("gold|SPY|QQQ|mine|Gold", u)]
+    assert uses_of(Call(1, "explore", {"code": "def explore(:"}, "")) == {"code that does not parse"}
+
+
+# ---------- failures by reason, and again ----------
+
+def test_reasons_that_differ_only_in_names_ids_and_numbers_are_one(tmp_path):
+    calls = [refused("test_signal", f"{fund!r} has {n} bars and sig-000{n} needs {n * 10}.5 of them; send another symbol")
+             for n, fund in ((3, "SPY"), (4, "XLF"), (5, "my_fund"))]
+    several = refused("explore", "rejected by the static check: line 3: a; line 9: b", check="static", problems=[
+        {"line": 3, "rule": "restricted", "message": "line 3: 'open' may not be used in submitted code"},
+        {"line": 9, "rule": "restricted", "message": "line 9: 'eval' may not be used in submitted code"}])
+    doc, _ = surveyed(tmp_path, None, [write_bench(tmp_path / "bench", [{"calls": [calls[0], plain(1), several]}, {"calls": calls[1:]}, {"calls": [NOTHING]}])])
+    rows = {r["tool"]: r for r in doc["roles"]["finder"]["failures"]}
+    assert len(rows) == len(doc["roles"]["finder"]["failures"]) == 2
+    assert rows["test_signal"]["message"] == "[name] has [n] bars and [id] needs [n] of them; send another symbol"
+    at = rows["test_signal"]["benchmarks"]
+    assert (at["calls"], at["share_of_the_tools_calls"], at["sessions"], at["again"]) == (3, 1.0, 2, 1)
+    # one call with two problems of the same kind is one call
+    assert rows["explore"]["message"] == "[name] may not be used in submitted code" and rows["explore"]["benchmarks"]["calls"] == 1
+    assert rows["explore"]["benchmarks"]["share_of_the_tools_calls"] == 0.5 and rows["test_signal"]["real"] is None
+
+
+def test_failures_are_ranked_by_the_share_of_sessions_they_touch_and_not_by_calls(tmp_path):
+    often, wide = refused("chart", "the picture is too large"), refused("chart", "the title is missing")
+    doc, _ = surveyed(tmp_path, None, [write_bench(tmp_path / "bench", [{"calls": [often] * 9}, {"calls": [wide]}, {"calls": [wide, plain(1)]}])])
+    assert [(r["message"], r["benchmarks"]["sessions"], r["benchmarks"]["calls"]) for r in doc["roles"]["finder"]["failures"]] == [
+        ("the title is missing", 2, 2), ("the picture is too large", 1, 9)]
+
+
+def test_a_repeat_is_a_failure_after_the_message_was_read(tmp_path):
+    late = refused("chart", "the title is missing")
+    doc, text = surveyed(tmp_path, None, [write_bench(tmp_path / "bench", [
+        {"calls": [late, plain(1), late, late]}, {"calls": [late, late, late], "together": True}, {"calls": [late, plain(1)]}])])
+    (row,) = doc["roles"]["finder"]["failures"]
+    assert row["benchmarks"] == {"calls": 7, "share_of_the_tools_calls": 1.0, "sessions": 3, "again": 2, "again_sessions": 1,
+                                 "example": {"session": "bench/mine/planted/01", "line": 2}}
+    part = text.split("3. The same failure again")[1].split("4. What is left")[0]
+    assert re.search(r"3 +1 \(33%\) +2 +chart +rejected: input\. the title is missing", part)
+
+
+def test_a_reply_that_did_not_arrive_whole_counts_as_a_failure(tmp_path):
+    cut = ("search_ledger", {}, "Error: result (71,234 characters) exceeds maximum allowed tokens. Output has been saved to /root/x/y.txt.")
+    doc, text = surveyed(tmp_path, None, [write_bench(tmp_path / "bench", [{"calls": [cut, NOTHING]}])])
+    (row,) = doc["roles"]["finder"]["failures"]
+    assert (row["what"], row["message"]) == ("no reply: not delivered whole", "Error: result ([n] characters) exceeds maximum allowed tokens. "
+                                             "Output has been saved to [name].") and "/root/x" not in text
+
+
+# ---------- what is left unused, how sessions end, what is asked for ----------
+
+def test_unused_budget_and_tools_and_the_place_of_the_first_call(tmp_path):
+    doc, text = surveyed(tmp_path, None, [write_bench(tmp_path / "bench", [
+        {"calls": [UNIVERSE, plain(1), plain(2), plain(3), SIGNAL], "minutes": 9.0}, {"calls": [UNIVERSE, *map(plain, range(17)), SIGNAL], "minutes": 45.0},
+        {"calls": [NOTHING], "minutes": 90.0}])])
+    r = doc["roles"]["finder"]
+    assert r["budget"]["benchmarks"]["trials"] == {"sessions": 3, "used": 5, "limits": [20], "share": 0.25, "under_a_quarter": 1, "over_nine_tenths": 1}
+    assert r["budget"]["benchmarks"]["minutes"]["share"] == 0.5 and r["budget"]["real"] == {}
+    tools = r["tools"]["benchmarks"]
+    assert (tools["chart"]["offered"], tools["chart"]["never_called"], tools["chart"]["first_call"]) == (3, 3, None)
+    assert (tools["explore"]["never_called"], tools["explore"]["first_call"]) == (1, 2)
+    assert tools["register_signal"]["first_place"] == 1.0 and tools["list_universe"]["first_place"] == 0.0
+    assert re.search(r"chart +3 of 3 offered it", text) and "5" in text
+
+
+def test_how_sessions_end(tmp_path):
+    spent = refused("explore", "all tool calls are used up", check="budget")
+    finders = write_bench(tmp_path / "f", [{"calls": [SIGNAL, SIGNAL]}, {"calls": [NOTHING]}, {"calls": [plain(1)], "ended": "turn_limit"},
+                                           {"calls": [plain(1), spent, SIGNAL], "ended": "time_limit"}, {"calls": [plain(1)]}])
+    developers = write_bench(tmp_path / "d", [{"calls": [SUBMIT]}, {"calls": [DECLINE]}, {"calls": [DECLINE]},
+                                              {"calls": [refused("decline", "reasons is required")], "ended": "error"}], "developer")
+    doc, text = surveyed(tmp_path, None, [finders, developers])
+    f, d = (doc["roles"][role]["ends"]["benchmarks"] for role in ("finder", "developer"))
+    assert list(f["ends"].values()) == [2, 1, 2] and f["cut_off"] == {"turn_limit": 1, "time_limit": 1}
+    assert (f["cut_off_with_nothing"], f["used_up_calls_or_trials"], f["handed_in_each"], f["other_endings"]) == (1, 1, 1.5, {})
+    assert d["ends"] == {"submitted a strategy": 1, "declined": 2, "handed in nothing and did not close": 1} and d["other_endings"] == {"error": 1}
+    assert "FINDERS: 5 benchmark session(s)" in text and "DEVELOPERS: 4 benchmark session(s)" in text
+    # a call refused because the budget is spent blames no use of the tool
+    assert doc["roles"]["finder"]["always_failing"] == []
+
+
+def test_requests_in_nearly_the_same_words_are_one_and_the_two_kinds_stay_apart(tmp_path):
+    def ask(title, need):
+        return ok("request_tool", {"title": title, "need": need, "why": "It would help."})
+    bench = write_bench(tmp_path / "bench", [{"calls": [ask("Longer charts", "Charts with more than 300 bars")]}, {"calls": [ask("Lagged regression", "A regression over lags")]},
+                                             {"calls": [refused("request_tool", "too many", {"title": "Longer charts", "need": "Charts with more bars"})]}])
+    inst = write_instance(tmp_path / "inst", [{"calls": [ask("Longer chart", "A chart with more bars of GLD"), ask("Longer charts", "Charts with more bars")]}])
+    doc, text = surveyed(tmp_path, inst, [bench])
+    asked = {x["title"].rstrip("s"): x for x in doc["roles"]["finder"]["asked_for"]}
+    assert set(asked) == {"Longer chart", "Lagged regression"}
+    assert asked["Longer chart"]["real"] == {"requests": 2, "sessions": 1} and asked["Longer chart"]["benchmarks"] == {"requests": 1, "sessions": 1}
+    assert "real: 2 in 1 session(s), benchmarks: 1 in 1 session(s): Longer chart" in text and "GLD" not in text
+
+
+# ---------- a real instance ----------
+
+def test_the_same_figures_by_day_show_what_grows(tmp_path):
+    def listing(size):
+        return ok("search_ledger", items="x" * size)
+    late = refused("search_ledger", "the listing is too long", check="limit")
+    inst = write_instance(tmp_path / "inst", [
+        {"day": "2026-01-01", "calls": [listing(100), SIGNAL]}, {"day": "2026-01-02", "calls": [listing(1000), NOTHING]},
+        {"day": "2026-01-02", "calls": [late, NOTHING]}, {"day": "2026-01-03", "calls": [late, late, plain(1)], "ended": "turn_limit"}])
+    doc, text = surveyed(tmp_path, inst)
+    days = doc["roles"]["finder"]["days"]
+    assert [(d["day"], d["sessions"], d["calls"], d["failed"], d["cut_off"], d["touched_by_reason"]) for d in days] == [
+        ("2026-01-01", 1, 2, 0, 0, [0]), ("2026-01-02", 2, 4, 1, 0, [1]), ("2026-01-03", 1, 3, 2, 1, [1])]
+    assert days[1]["tools"]["search_ledger"]["longest_reply"] > 1000 > days[0]["tools"]["search_ledger"]["longest_reply"]
+    assert "7. Real sessions by the day they began" in text
+    doc, _ = surveyed(tmp_path / "later", inst, since="2026-01-02")
+    assert doc["roles"]["finder"]["sessions"] == {"real": 3, "benchmarks": 0} and [d["day"] for d in doc["roles"]["finder"]["days"]] == ["2026-01-02", "2026-01-03"]
+
+
+# what a real instance's records hold and the survey may not show
+SECRETS = ("0.0777", "0777", "4.321", "GLD", "gld", "XLF", "sig-0042", "str-0007", "ev-0003", "confirmed", "parked", "holdout", "survived", "Sharpe",
+           "gold leads", "Gold leads", "my_gold", "stands at")
+
+
+def test_nothing_of_what_was_found_reaches_the_page(tmp_path, capsys):
+    results = {"rank_correlation": 0.0777, "confirmation": "confirmed", "strategies": [{"strategy_id": "str-0007", "verdict": "parked", "sharpe": 4.321}]}
+    code = "def explore(data):\n    my_gold = data.series('GLD')\n    if my_gold.mean() > 0:\n        raise ValueError(f'gold leads by {my_gold.mean()}')\n    return {}\n"
+    calls = [ok("list_universe", symbols=[{"symbol": "GLD"}, {"symbol": "XLF"}]), ok("search_ledger", {"id": "sig-0042"}, **results),
+             failed("explore", "gold leads by 0.0777", {"code": code}),
+             refused("run_research_backtest", "signal sig-0042 is unconfirmed: its range includes 0.0777. Name a confirmed signal", check="signals"),
+             refused("run_research_backtest", "the strategy holds GLD and gld at 4.321 percent of the account", check="constraints"),
+             failed("chart", "\"my_gold_series\"", {"code": "def chart(data):\n    return {'gold leads': data.series('GLD')}\n"}, "KeyError"),
+             refused("submit_strategy", "str-0007 was evaluated as ev-0003: it survived the holdout with 4.321", check="submit"),
+             ok("request_tool", {"title": "Gold leads 0.0777 after sig-0042", "need": "A chart of GLD beside XLF. The signal was confirmed. Its Sharpe stands at 4.321.",
+                                 "why": "It survived the holdout."}),
+             ok("decline", {"signal_ids": ["sig-0042"], "reasons": "The correlation was 0.0777, so gold leads."})]
+    secret = {"role": "developer", "calls": calls, "final_text": "Gold leads: 0.0777, confirmed, parked.",
+              "strategies_submitted": [{"title": "Gold leads", "headline": {"sharpe": 4.321}}]}
+    inst = write_instance(tmp_path / "inst", [secret, secret])
+    book = Ledger(inst / "ledger")
+    book.write_signal({"title": "Gold leads", "measurements": {"rank_correlation": 0.0777}, "confirmation": "confirmed", "store": "curated"}, "x = 1\n")
+    before = contents(inst)
+    assert main(["agent", "survey-sessions", "--instance", str(inst)]) == 0
+    after, shown = contents(inst), capsys.readouterr()
+    new = sorted(set(after) - set(before))
+    assert [Path(f).name for f in new] == ["survey.json", "survey.txt"] and all(f.startswith("reports/session-survey/") for f in new)
+    assert {f: after[f] for f in before} == before, "reading changes nothing"
+    for secret_text in SECRETS:
+        for page in (shown.out, *(after[f].decode() for f in new)):
+            page = page.replace("may tell a result", "")
+            assert secret_text not in page, secret_text
+    folder = (inst / new[0]).parent
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o700 and all(stat.S_IMODE((inst / f).stat().st_mode) == 0o600 for f in new)
+    # and still it says what went wrong
+    rows = {(r["tool"], r["what"]): r["message"] for r in json.loads(after[new[0]])["roles"]["developer"]["failures"]}
+    assert rows == {("explore", "error: ValueError"): "[written by the agent's own code]", ("run_research_backtest", "rejected: signals"): "[left out]",
+                    ("run_research_backtest", "rejected: constraints"): "[left out]", ("chart", "error: KeyError"): "[name]",
+                    ("submit_strategy", "rejected: submit"): "[left out]"}
+
+
+def test_blanking_by_hand():
+    assert blanked("'gold_lead'") == "[name]" and blanked("float64 of AAA/BBB at -1.5e-3") == "float[n] of [name] at [n]"
+    assert blanked("line 12: the number 5021 lies inside this store's range; it's late") == "the number [n] lies inside this store's range; it's late"
+    assert blanked("signal sig-0012 is not confirmed. Name another signal.") == "[left out] Name another signal."
+    assert blanked_prose("A chart of GLD and spy since 2020-01-05. The return was 3. It held up.", frozenset({"SPY"})) == "A chart of [name] since [n]."
+    assert (shape("SG.0123456789ABCDEF0123"), shape("close"), shape("sig-0001:AAA"), shape("gold_lead"), shape("two words")) == (
+        "[name].[id]", "close", "[id]:[name]", None, None)
+
+
+# ---------- what is counted, named or refused ----------
+
+def test_sessions_that_cannot_be_read_are_named_and_older_ones_read_as_far_as_they_go(tmp_path):
+    good = {"calls": [plain(1), NOTHING]}
+    inst = write_instance(tmp_path / "inst", [good, good, good, good, dict(good, session=None, budget=None, tool_calls=None, wall_seconds=None), dict(good, role="evaluator")])
+    runs = sorted((inst / "reports" / "runs").iterdir())
+    (runs[0] / "agent_summary.json").unlink()
+    (runs[1] / "transcript.jsonl").unlink()
+    (runs[2] / "agent_summary.json").write_text('{"role": "fin')
+    doc, text = surveyed(tmp_path, inst)
+    assert [(x["session"], x["why"].split(":")[0]) for x in doc["left_out"]] == [
+        (runs[0].name, "unfinished"), (runs[1].name, "it has no transcript"), (runs[2].name, "it cannot be read (JSONDecodeError)")]
+    r = doc["roles"]["finder"]
+    assert r["sessions"]["real"] == 2 and doc["other_roles"] == {"evaluator": 1}
+    # the older one has no list of tools in its summary, so its first event is used, and no limits
+    assert r["tools"]["real"]["chart"]["offered"] == 2 and r["budget"]["real"]["trials"]["sessions"] == 1
+    assert "Left out of every figure: 3 session(s)" in text and runs[1].name in text and "1 session(s) of the role evaluator" in text
+
+
+def test_a_session_that_never_began_is_named(tmp_path):
+    doc, _ = surveyed(tmp_path, None, [write_bench(tmp_path / "bench", [{"calls": [], "ended": "gate_failure"}, {"calls": [NOTHING]}])])
+    assert doc["left_out"] == [{"kind": "benchmarks", "session": "bench/mine/planted/01", "why": "it made no call (ended: gate_failure)"}]
+    assert doc["sources"][0]["finder"] == 1 and doc["sources"][0]["left_out"] == 1
+
+
+@pytest.mark.parametrize("about, message", [
+    ({"reserved": True}, "reserved markets"), ({"seed": RESERVED_START}, "reserved markets"),
+    ({"finished": None, "stopped": "KeyboardInterrupt: "}, "not finished .it stopped early")])
+def test_reserved_and_unfinished_benchmarks_are_refused(tmp_path, about, message):
+    good, bad = write_bench(tmp_path / "good", [{"calls": [NOTHING]}]), write_bench(tmp_path / "bad", [{"calls": [NOTHING]}], **about)
+    with pytest.raises(AgentError, match=f"bad: this benchmark .*{message}"):
+        survey_sessions(None, [good, bad], out=tmp_path / "page")
+    assert not (tmp_path / "page").exists()
+
+
+def test_what_else_is_refused(tmp_path, capsys):
+    bench, inst = write_bench(tmp_path / "bench", [{"calls": [NOTHING]}]), write_instance(tmp_path / "inst", [])
+    for more, message in (({}, "name what to survey"), ({"benches": [bench]}, "needs --out"), ({"benches": [bench], "since": "2026-01-01", "out": tmp_path / "p"}, "--since is for"),
+                          ({"instance": inst, "since": "yesterday"}, "needs a date"), ({"benches": [bench], "out": bench / "page"}, "must not be inside"),
+                          ({"instance": inst, "out": inst / "ledger" / "page"}, "must not be inside"), ({"benches": [bench], "out": REPO_ROOT / "page"}, "outside the repository"),
+                          ({"benches": [inst], "out": tmp_path / "p"}, "holds no benchmark")):
+        with pytest.raises(AgentError, match=message):
+            survey_sessions(**more)
+    mark = inst / "config" / "instance.yaml"
+    mark.write_text(yaml.safe_dump({"kind": "research", "trial_copy_of": "/somewhere"}))
+    with pytest.raises(AgentError, match="throwaway copy"):
+        survey_sessions(inst)
+    assert main(["agent", "survey-sessions", "--bench", str(bench)]) != 0 and "needs --out" in capsys.readouterr().err
+
+
+def test_one_role_and_several_processes_give_the_same_page(tmp_path):
+    late = refused("chart", "the title is missing")
+    finders = write_bench(tmp_path / "f", [{"calls": [UNIVERSE, plain(n), by_ref(n), late, SIGNAL]} for n in range(45)])
+    developers, before = write_bench(tmp_path / "d", [{"calls": [DECLINE]}], "developer"), contents(tmp_path / "f")
+    one, _ = surveyed(tmp_path / "one", None, [finders, developers], parallel=1)
+    two, text = surveyed(tmp_path / "two", None, [finders, developers], parallel=2)
+    assert one["roles"] == two["roles"] and set(one["roles"]) == {"finder", "developer"} and contents(tmp_path / "f") == before
+    only, text = surveyed(tmp_path / "only", None, [finders, developers], role="developer")
+    assert set(only["roles"]) == {"developer"} and only["roles"]["developer"] == one["roles"]["developer"] and "FINDERS" not in text

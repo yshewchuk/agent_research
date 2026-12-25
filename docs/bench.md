@@ -1279,6 +1279,47 @@ that gave the idea.
 Everything is written to `OUT/private/review-<set-up>/`. **It holds the planted answers: never give
 any of it to a research agent.**
 
+## Surveying many sessions
+
+`review-sessions` explains one benchmark. Before a text or a tool is changed, look at what many
+sessions have in common, in real work too:
+
+```sh
+uv run research agent survey-sessions --instance ~/research-instance --since 2026-01-01 \
+    --bench ~/bench/graded-check --bench ~/bench/developer-check
+```
+
+It takes a real instance, any number of finished benchmarks of any suite, or both. `--role` keeps to
+one role. It uses no model, and about 700 sessions take a minute or so. Finders and developers stand
+apart. Real sessions and benchmark sessions stand side by side and are never added up, and every
+figure says how many sessions it rests on. Lists are ranked by the share of sessions touched. The
+evaluator's sessions are counted and not surveyed.
+
+1. **Fails every time, or nearly so.** A tool, or one way of using it, of which at least nine calls
+   in ten fail, in two sessions or more, while the tool's other calls work. A way of using a tool is
+   a field given, a kind of value in it, or what submitted code calls and with which kind of text.
+   All are tried, none is written down beforehand, and one is named only when chance would hardly
+   bring it up. Ways that always come together cannot be told apart and are named together.
+2. **Calls refused or failed**, by tool and reason. Names, ids and numbers in a message are blanked,
+   so that one reason is counted once. A call with several problems counts under each.
+3. **The same failure again** after the session had read the message: the message does not help.
+4. **What is left unused**: the budget, tools never called, and when each tool is first called.
+5. **How sessions end**: handed in, declined or nothing found, not closed, cut off by a limit.
+6. **Tools asked for** with `request_tool`, those in nearly the same words together.
+7. **By day** (UTC), for real sessions: the same figures, and the length of each tool's replies. What
+   grows with the ledger shows here.
+
+The page says how agents work and not what they found. Of a reply it uses the status, the reason of a
+refusal or failure and the length. Ids, tickers and numbers are masked in every text, sentences with a
+measured figure or a word for a result are left out, and a message that the agent's own code wrote is
+not shown. The masking goes by words: a fund's name in a tool request can remain. `--since` applies to
+the instance only.
+
+It reads only. The page, `survey.txt`, and all rows, `survey.json`, go to
+`reports/session-survey/<time>/` in the instance, or to `--out`, readable by you alone. Sessions that
+are unfinished or cannot be read are left out of every figure and named at the end. `--reserved`
+benchmarks and unfinished ones are refused. **Never give the page to a research agent.**
+
 ## What a run costs
 
 - **Agents.** With two set-ups, basic takes 12 finder sessions with the default three runs

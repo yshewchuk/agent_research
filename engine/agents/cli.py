@@ -141,6 +141,19 @@ def add_parsers(sub, add_instance) -> None:
     v.add_argument("--digest-only", action="store_true", help="stop after the digest: no model is asked")
     v.set_defaults(func=cmd_agent_review_sessions)
 
+    y = asub.add_parser("survey-sessions", help="rank what gets in the agents' way over many sessions, real ones, a bench's or both",
+                        description="Reads the finder and developer sessions of a real instance and of finished benches and ranks failing "
+                                    "calls, repeated failures, unused budget and tools, endings and tool requests by how many sessions they "
+                                    "touch. It uses no model, changes nothing and shows no result of the research. Real sessions and bench "
+                                    "sessions stand side by side.")
+    y.add_argument("--instance", metavar="DIR", help="a real instance; always given explicitly")
+    y.add_argument("--since", metavar="DATE", help="only the instance's sessions begun on this day (UTC) or later, such as 2026-01-31")
+    y.add_argument("--bench", action="append", default=[], metavar="OUT", help="a finished bench's output directory; give it as often as you like")
+    y.add_argument("--role", choices=("finder", "developer"), help="only this role (default: both, apart)")
+    y.add_argument("--out", metavar="DIR", help="folder for the page (default: a new one under the instance's reports/session-survey/)")
+    y.add_argument("--parallel", type=int, default=4, metavar="K", help="processes that read sessions at once (default 4)")
+    y.set_defaults(func=cmd_agent_survey_sessions)
+
 
 def cmd_tool_server(args) -> int:
     from .toolserver import run_server
@@ -315,6 +328,16 @@ def cmd_agent_review_sessions(args) -> int:
     print(text, end="")
     print(f"\nWritten to {folder}")
     return 0 if kept_the_rules else 1
+
+
+def cmd_agent_survey_sessions(args) -> int:
+    from .session_survey import survey_sessions
+
+    folder, text = survey_sessions(args.instance, args.bench, since=args.since, role=args.role, out=args.out, parallel=args.parallel,
+                                   say=lambda line: print(line, file=sys.stderr, flush=True))
+    print(text, end="")
+    print(f"\nWritten to {folder}")
+    return 0
 
 
 __all__ = ["add_parsers", "AgentError"]
