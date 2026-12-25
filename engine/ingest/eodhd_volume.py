@@ -294,21 +294,22 @@ def price_switches(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Find where one snapshot's prices change between as traded and adjusted for large splits to come.
 
-    Returns the rows on another basis than the traded bar before them, and the rows whose traded value
-    is not known for that reason. A close adjusted for a split of ratio `r` is the traded one divided by
-    `r`, so it moves by `1 / r` on the way in and by `r` on the way out, for one later split or several in
-    a row. The adjusted close is no help: EODHD multiplies the close by the later splits either way.
+    Returns the log size of the change on each row since the traded bar before it, zero where there is
+    none, and the rows whose traded value is not known for that reason. A close adjusted for a split of
+    ratio `r` is the traded one divided by `r`, so it moves by `1 / r` on the way in and by `r` on the way
+    out, for one later split or several in a row. The adjusted close is no help: EODHD multiplies the
+    close by the later splits either way.
 
     Open and close must both move by the ratio, without the rush of volume of a real move, in a stock that
     does not jump like that by itself. Prices that are still adjusted when the split comes change basis
     on that day. The listed split then is evidence enough.
     """
     d_arr = np.asarray(days, dtype="datetime64[D]")
-    switched = np.zeros(len(d_arr), dtype=bool)
+    change, unknown = np.zeros(len(d_arr)), np.zeros(len(d_arr), dtype=bool)
     events = _combine_by_day(splits)
     large = [(day, math.log(ratio)) for day, ratio in events if is_decidable(ratio)]
     if not large:
-        return switched, switched
+        return change, unknown
     at = _traded(d_arr, close, volume)
     v_days, v_vol = d_arr[at], volume[at]
     log_o, log_c = (np.log(np.where(x > 0, x, np.nan)) for x in (opening[at], close[at]))
@@ -340,9 +341,9 @@ def price_switches(
                     if max(abs(move[i] - due), abs(gap[i] - due)) <= near and (listed or alone[i] and _no_rush(
                             v_vol, i + 1, due > 0, math.exp(abs(due)), (a, b, due < 0) in last)):
                         fits.append((a, b, into))
+                        change[at[i + 1]] = due             # readings that fit differ too little to matter
         if not fits:
             continue
-        switched[at[i + 1]] = True
         # Too few bars between the change and the next split would not tell the volume's basis there.
         soon = large_days[later[i + 1]:][:1]
         known = soon[0] if len(soon) and v_days.searchsorted(soon[0]) - (i + 1) < WINDOW else v_days[i + 1]
@@ -350,7 +351,7 @@ def price_switches(
         for split in {split for a, b, _ in fits for split in range(a, b)}:
             until[split] = max(large_days[split] if into else known for a, b, into in fits if a <= split < b)
     # The volume may change basis on the same days, so no traded value is known before the last change.
-    return switched, d_arr < max(until.values()) if until else np.zeros(len(d_arr), dtype=bool)
+    return change, d_arr < max(until.values()) if until else unknown
 
 
 def read_bars(csv_text: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

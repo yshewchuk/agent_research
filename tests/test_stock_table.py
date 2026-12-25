@@ -600,8 +600,42 @@ def test_a_price_change_that_fits_only_a_small_or_past_split_is_not_a_change_of_
         opening = np.where(days == days[30], traded * 9.5, traded) if late else traded
         return price_switches(days, opening, traded, volume, [(days[split], ratio)])
 
-    switched, unknown = found(70, .1)
-    assert np.flatnonzero(switched).tolist() == [30] and unknown.tolist() == (days < days[30]).tolist()
+    change, unknown = found(70, .1)
+    assert np.flatnonzero(change).tolist() == [30] and change[30] == pytest.approx(np.log(.1)) and unknown.tolist() == (days < days[30]).tolist()
     assert found(40, .1)[1].tolist() == (days < days[40]).tolist()      # too near the split to know the volume
     for other in (found(70, .5), found(10, .1), found(70, .05), found(70, 1 / 6), found(70, .1, late=True)):
         assert not np.any(other)
+
+
+@pytest.mark.parametrize("size", [1 / 10, 10])
+@pytest.mark.parametrize("before", [1, 0])
+@pytest.mark.parametrize("after", [1, 0])
+@pytest.mark.parametrize("hole", [None, 60])
+def test_two_price_files_on_different_price_bases(lake, size, before, after, hole):
+    # The later file has the whole history. Its prices are adjusted for the split up to its own change of
+    # basis on the first new day, or up to the split. The earlier file's closes can be on either basis, and the
+    # later one can fill a day it lacks.
+    days = np.arange("2021-01-01", "2021-07-20", dtype="datetime64[D]")
+    bar = np.arange(200)
+    later = np.where(bar < 150, size, 1)
+    today = 50 * np.exp(np.random.default_rng(3).normal(0, .02, 200).cumsum())
+
+    def put_file(day, adjusted, end, hole=None):
+        shown = np.where(adjusted, today, today * later)
+        rows = list(zip(days, shown, shown, shown / later, np.full(200, 1e6)))[:end]
+        put(lake, f"eod/{day}", {"A": prices(*[row for k, row in enumerate(rows) if k != hole])})
+
+    put_file("2021-04-10", (bar < 100) & bool(before), 100, hole)
+    put_file("2021-07-20", bar < (100 if after else 150), 200)
+    for day in ("2021-04-10", "2021-07-20"):           # announced early
+        put(lake, f"splits/{day}", {"A": splits((days[150], f"{size}/1"))})
+    build_curated(lake)
+    t = table(lake)
+    # The return over the join is sound if both closes are adjusted or both are as traded.
+    sound = bool(before) != bool(after)
+    lost = np.flatnonzero(t.close_return.isna()).tolist()
+    filled = [60, 61] if hole and not before else []        # the later file is adjusted there
+    assert lost == [0] + filled + ([] if sound else [100]) + ([] if after else [150])
+    kept = ~t.close_return.isna()
+    np.testing.assert_allclose(np.log(t.close_return[kept] + 1), np.r_[np.nan, np.diff(np.log(today))][kept], atol=1e-5)
+    assert_full_matches(lake)

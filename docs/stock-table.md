@@ -57,7 +57,7 @@ All three returns and `traded_value` are missing on these rows, including the re
 
 ### Changes of price basis
 
-A few series change between as traded and adjusted for a large later split on a day without any split, and often back a year or so later. With a later 1-for-15 split that day shows a false fall of 93% or a false fifteenfold rise. The adjusted close does not show it, because EODHD multiplies the close by the later splits either way, so both jump. `price_switches` in `engine/ingest/eodhd_volume.py` finds these days within one price file. All of this must hold:
+A few series change between as traded and adjusted for a large later split on a day without any split, and often back a year or so later. With a later 1-for-15 split that day shows a false fall of 93% or a false fifteenfold rise. The adjusted close does not show it, because EODHD multiplies the close by the later splits either way, so both jump. `price_switches` in `engine/ingest/eodhd_volume.py` finds these days in each price file. All of this must hold:
 
 - **Size:** the open and the close both move from the previous traded close by the ratio of the stock's own later splits, within a factor of 1.25. Only splits in that file's list with a factor of at least `3` count: one of them, or several in a row.
 - **A calm stock:** no other day within 30 traded bars on either side moves by more than a factor of 1.7. A stock that jumps again and again keeps its returns.
@@ -65,9 +65,11 @@ A few series change between as traded and adjusted for a large later split on a 
 
 Prices that are still adjusted when the split comes change basis on that day: the listed split does not show in the price. There the size alone decides.
 
-The row on which the basis changes gets `price_scale` and no returns. The label is shared on purpose: one of its own would tell a strategy that the stock splits later. The days between two changes are on one basis, so their returns stay. `traded_value` is missing on every row before the last change, since the volume can change basis on the same days, and up to the split itself if the prices are adjusted until then or the last change is less than 30 traded bars before it. The prices are left as received.
+The row on which the basis changes gets `price_scale` and no returns. The label is shared on purpose: one of its own would tell a strategy that the stock splits later. The days between two changes are on one basis, so their returns stay. `traded_value` is missing on every row before the last change, since the volume can change basis on the same days, and up to the split itself if the prices are adjusted until then or the last change is less than 30 traded bars before it. If a change fits more than one reading of the later splits, the latest of their days counts, so `traded_value` can be missing for longer than needed. The prices are left as received.
 
-A real move of a later split's size on ordinary volume, in an otherwise calm stock, looks the same and is lost. These changes stay in: a first fall on which the volume grows by the factor, a stretch shorter than 30 traded bars, a change in a stock that jumps a lot, one that also includes a later split under factor `3`, and one between two price files.
+In the merged history a row can follow one from another price file. The later file normally has its own close for both days. How far the kept closes are from these is taken together with any change found within the later file. If more than a factor of 1.7 remains, the two rows are on different bases, and the later row gets `price_scale` and no returns. If the two cancel, the return stays.
+
+A real move of a later split's size on ordinary volume, in an otherwise calm stock, looks the same and is lost. These changes stay in: a first fall on which the volume grows by the factor, a stretch shorter than 30 traded bars, a change in a stock that jumps a lot, one that also includes a later split under factor `3`, and one between two price files of which the later lacks one of the two days.
 
 ## Snapshots and rebuilds
 

@@ -19,7 +19,7 @@ import pyarrow.csv as arrow_csv
 from ..stock_table import Split, Stock
 from ..storage import Storage
 from ..util import sha256_hex
-from .eodhd_volume import adjust_volume, price_switches
+from .eodhd_volume import SWITCH_CALM, adjust_volume, price_switches
 
 SOURCE = "eodhd"
 PREFIX = f"raw/{SOURCE}"
@@ -78,11 +78,30 @@ def _changes(snapshots):
 
 def _basis(bars, factors, fetched):
     """Recover as-traded share volume using the shared split-basis rule (eodhd_volume.py). Mark the
-    rows whose traded_value is not known, and those on which the prices change basis."""
+    rows whose traded_value is not known, and by how much the prices change basis on each."""
     active = [(day, factor) for day, factor in factors.items() if fetched == date.min or day <= fetched]
     volume, uncertain = adjust_volume(bars["Date"], bars["Close"], bars["Volume"], active)
-    switched, unknown = price_switches(bars["Date"], bars["Open"], bars["Close"], bars["Volume"], active)
-    return volume, uncertain | unknown & (volume != 0), switched
+    change, unknown = price_switches(bars["Date"], bars["Open"], bars["Close"], bars["Volume"], active)
+    return volume, uncertain | unknown & (volume != 0), change
+
+
+def _switched(days, bars, files):
+    """The rows on another price basis than the row before them in the merged history.
+
+    Where the two come from different files, the later file has a price of its own for both days as a
+    rule. How far the kept ones are from these belongs to the change, or cancels one within that file.
+    """
+    change = bars["change"].copy()
+    for i in np.flatnonzero(np.diff(bars["price_file"])) + 1:
+        k = max(bars["price_file"][i - 1:i + 1])
+        now, then = (np.flatnonzero(files["Date"][k] == day) for day in days[[i, i - 1]])
+        if len(now) and len(then):
+            own = files["Close"][k][[now[0], then[0]]]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                apart = np.diff(np.log(own / bars["Close"][[i, i - 1]]))[0]
+            if np.isfinite(apart):
+                change[i] = files["change"][k][now[0]] + apart
+    return np.abs(change) > math.log(SWITCH_CALM)
 
 
 def _check(bars):
@@ -119,7 +138,7 @@ def _history(code, files, snapshots, membership, spool) -> Stock | None:
     first = files[0][0]
     if first != date.min and snapshots and first < min(snapshots):
         snapshots = {first: {}, **snapshots}
-    for file_id, (stamp, offset, size) in enumerate(files):
+    for stamp, offset, size in files:
         spool.seek(offset)
         bars = _prices(spool.read(size))
         days = bars["Date"]
@@ -127,9 +146,9 @@ def _history(code, files, snapshots, membership, spool) -> Stock | None:
             continue
         for name, values in bars.items():
             columns[name].append(values)
-        for name, values in zip(("as_traded", "uncertain", "switched"), _basis(bars, snapshots.get(stamp, {}), stamp)):
+        for name, values in zip(("as_traded", "uncertain", "change"), _basis(bars, snapshots.get(stamp, {}), stamp)):
             columns[name].append(values)
-        columns["price_file"].append(np.full(len(days), file_id, dtype=np.int32))
+        columns["price_file"].append(np.full(len(days), len(columns["price_file"]), dtype=np.int32))
     if not columns:
         return None
     # _basis applies to the source's own ordering. Sort and deduplicate the dates here.
@@ -138,7 +157,7 @@ def _history(code, files, snapshots, membership, spool) -> Stock | None:
     uncertain = bars["uncertain"] if bars["uncertain"].any() else None
     return Stock(stock_id(code), days, bars["Open"], bars["High"], bars["Low"], bars["Close"],
                  bars["as_traded"], splits=tuple(_changes(snapshots)), split_check=_check(bars),
-                 membership=membership, uncertain_volume=uncertain, switched=bars["switched"])
+                 membership=membership, uncertain_volume=uncertain, switched=_switched(days, bars, columns))
 
 
 def inputs(storage: Storage) -> dict[str, str]:
