@@ -84,6 +84,7 @@ from ..util import canonical_json
 from .eodhd import (MAX_FAILURES, RECENT_DAYS, DailyLimitReached, EodhdAuthError, EodhdClient, EodhdError, RawZone,
                     check_csv, fetched_on, rows, run_all)
 from .eodhd_foreign import OLD_CODE, Run, compare, in_month, namesakes, stock_exchanges
+from .eodhd_stocks import check
 from .eodhd_volume import SplitDecision, decide_splits, is_decidable, read_bars, safe_divisor, upper_divisor
 
 DEFAULTS = {"first_year": 2008, "most_traded": 1000, "smaller": 500, "smaller_min_daily_value": 1_000_000,
@@ -702,7 +703,14 @@ class _Sample:
                 return None          # EODHD's answer for a stock it has no prices of
             text = None if body is None else check_csv(body, "date", what)
             # A stock without splits has an empty list; a history without a day is no history.
-            return None if text is None or (kind != "splits" and not next(rows(text), None)) else text
+            if text is None or (kind != "splits" and not next(rows(text), None)):
+                return None
+            if kind != "foreign_eod":
+                try:
+                    check(kind, text)
+                except ValueError as e:
+                    raise EodhdError(f"EODHD's answer for {what}: {e}") from None
+            return text
 
         failures = self.failed[kind]
         texts, failed, stopped = run_all(one, [c for c in codes if c not in failures])

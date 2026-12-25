@@ -25,7 +25,7 @@ from .storage import Storage
 from .util import canonical_json, sha256_hex
 
 DATASET = "stocks_daily"
-VERSION = 7
+VERSION = 8
 PARTS = [None, "most_traded", "smaller"]
 REASONS = [None, "no_previous", "gap", "off_calendar", "bad_price", "suspected_split", "split_mismatch", "bad_split",
            "zero_volume", "previous_zero_volume", "price_scale"]
@@ -67,6 +67,7 @@ class Stock:
     Prices and shares are as traded. Optional split_check[i] independently
     estimates the share ratio since i - 1, with NaN where unavailable. Optional
     switched[i] says that the source's prices changed basis since i - 1.
+    Optional seen[i] is the day on which row i was first downloaded.
     """
     stock_id: int
     days: np.ndarray
@@ -80,14 +81,17 @@ class Stock:
     membership: dict[int, str] = field(default_factory=dict)
     uncertain_volume: np.ndarray | None = None
     switched: np.ndarray | None = None
+    seen: np.ndarray | None = None
 
 
-def _events(days, splits):
-    """Use the last ratio known by the first close on or after each event."""
+def _events(days, splits, seen=None):
+    """Use the last ratio known by the first close on or after each event, or when that close was
+    first downloaded: a split that came with it was known as soon as the close was."""
+    known_by = days if seen is None else np.maximum(days, seen)
     known = {}
     for event in sorted(splits, key=lambda s: s.first_seen):
         i = days.searchsorted(np.datetime64(event.day))
-        if 0 < i < len(days) and (event.backfill or np.datetime64(event.first_seen) <= days[i]):
+        if 0 < i < len(days) and (event.backfill or np.datetime64(event.first_seen) <= known_by[i]):
             known[event.day] = (i, event.ratio)
     received = np.ones(len(days))
     for day in sorted(known):
@@ -222,7 +226,7 @@ def _stock(stock: Stock):
         rows["traded_value"][stock.uncertain_volume] = np.nan
     rows["sessions_since"] = _gaps(days, years)
     check = stock.split_check if stock.split_check is not None else np.nan
-    _returns(rows, _events(days, stock.splits), check, stock.switched if stock.switched is not None else False)
+    _returns(rows, _events(days, stock.splits, stock.seen), check, stock.switched if stock.switched is not None else False)
     starts = np.r_[0, np.flatnonzero(np.diff(years)) + 1]
     for start, block in zip(starts, np.split(rows, starts[1:])):
         year = int(years[start])
