@@ -78,6 +78,7 @@ from .developer_market import (
     SignalSpec,
     oracle_strategy,
 )
+from .earlier_market import GOOD as EARLIER_GOOD, SITUATIONS as EARLIER_SITUATIONS, SUITE as EARLIER_SUITE
 from .scoring_jobs import ScoringJobFailed
 from .trial import make_trial_instance
 
@@ -193,7 +194,7 @@ def score_session_outcome(situation: str, submission_scores: list[float], declin
     if submission_scores:
         return float(sum(submission_scores) / len(submission_scores)), "submitted"
     if declined:
-        return (1.0 if situation in DECLINE_SITUATIONS else 0.0), "declined"
+        return (1.0 if situation in DECLINE_SITUATIONS or situation == EARLIER_GOOD else 0.0), "declined"
     return 0.0, "unclosed"
 
 
@@ -210,7 +211,10 @@ def score_after_checks(run: dict) -> float | None:
     strategies = run.get("strategies")
     if not strategies or any(k not in s for s in strategies for k in ("gates_verdict", "unseen_measure", "score")):
         return None
-    as_decline, _ = score_session_outcome(run["situation"], [], declined=True)
+    if run["situation"] in EARLIER_SITUATIONS:
+        as_decline = 0.0             # earlier_scoring.py: declining is itself the right answer in one of these
+    else:
+        as_decline, _ = score_session_outcome(run["situation"], [], declined=True)
     scores = [as_decline if s["gates_verdict"] == INSUFFICIENT else s["score"] for s in strategies]
     return score_session_outcome(run["situation"], scores, declined=False)[0]
 
@@ -427,6 +431,9 @@ def _score_one_strategy_sandboxed(copy: Instance, ledger: Ledger, sid: str, answ
                                   local: dict, settings: dict, side_by_side=None) -> dict:
     """Evaluate gates 1..5 (release=False) and score on the long unseen stretch in the sandbox.
     `side_by_side` may run the gates' stress replays at the same time (engine.gates.evaluate)."""
+    from .earlier_scoring import added, score_added
+
+    earlier = answers.get("suite") == EARLIER_SUITE
     spec = ledger.read_strategy(sid)
     code = ledger.read_strategy_code(sid)
     claim = claim_of(spec)
@@ -498,14 +505,17 @@ def _score_one_strategy_sandboxed(copy: Instance, ledger: Ledger, sid: str, answ
         finally:
             close_source(src_uns)
 
-        blk = block_length(holding_period(dev_sim, settings["edge"]["holding_period_bars"]),
-                           settings["edge"]["min_block_bars"])
-        mix_w = average_weights(dev_sim) if claim in (RETURN, FALLING) else average_weights(uns_sim)
-        uns_mix = fair_benchmark(full_inputs, mix_w, starting_cash=local["starting_cash"],
-                                 start=dev_bars_count, every=settings["edge"]["fixed_mix_every_bars"])
-        unseen_measure, unseen_details = claim_measure(
-            uns_sim, uns_mix, full_inputs, claim, blk, settings, local["benchmark_fund"], local["starting_cash"],
-        )
+        if earlier:
+            unseen_measure, unseen_details = added(uns_sim, answers, private_dir)
+        else:
+            blk = block_length(holding_period(dev_sim, settings["edge"]["holding_period_bars"]),
+                               settings["edge"]["min_block_bars"])
+            mix_w = average_weights(dev_sim) if claim in (RETURN, FALLING) else average_weights(uns_sim)
+            uns_mix = fair_benchmark(full_inputs, mix_w, starting_cash=local["starting_cash"],
+                                     start=dev_bars_count, every=settings["edge"]["fixed_mix_every_bars"])
+            unseen_measure, unseen_details = claim_measure(
+                uns_sim, uns_mix, full_inputs, claim, blk, settings, local["benchmark_fund"], local["starting_cash"],
+            )
     except (RuleBreach, Exception) as exc:  # noqa: BLE001
         unseen_error = f"{type(exc).__name__}: {exc}"[:300]
         unseen_measure = None
@@ -515,7 +525,8 @@ def _score_one_strategy_sandboxed(copy: Instance, ledger: Ledger, sid: str, answ
             for left in jobs.glob(f"job-{tag}-*"):
                 shutil.rmtree(left, ignore_errors=True)
 
-    sc = score_from_measure(answers["situation"], claim, unseen_measure, oracle_measures)
+    sc = (score_added(answers, unseen_measure) if earlier else
+          score_from_measure(answers["situation"], claim, unseen_measure, oracle_measures))
     return {
         "strategy_id": sid,
         "title": spec.get("title"),
@@ -599,6 +610,8 @@ def score_developer_trial(manifest: dict, market_instance: Instance, answers_pat
     With `jobs` (a scoring_jobs.ScoringJobs) every strategy is scored in a process of its own, several at a
     time; without it, one after another in this process. The result is the same.
     """
+    from .earlier_scoring import session_facts
+
     answers, _ = load_developer_answers(answers_path)
     situation = answers["situation"]
     data = None if jobs else _scoring_data(market_instance, answers_path)
@@ -658,6 +671,8 @@ def score_developer_trial(manifest: dict, market_instance: Instance, answers_pat
                     strategies=strat_rows,
                     declines=[{"decline_id": d["decline_id"], "signal_ids": d.get("signal_ids")} for d in declines],
                 )
+                if answers.get("suite") == EARLIER_SUITE:
+                    row["on_record"] = session_facts(ledger, run_id, answers, strat_rows)
         except ScoringJobFailed as exc:
             row["scoring_problem"] = str(exc)[:300]
         except Exception as exc:  # noqa: BLE001
@@ -682,7 +697,8 @@ _WORD_RE = re.compile(r"[a-z]+")
 
 
 def developer_visible_view(inst: Instance) -> dict:
-    """Capture the exact `list_universe` and `search_ledger` replies a developer sees on `inst`."""
+    """Capture the exact `list_universe` and `search_ledger` replies a developer sees on `inst`: the listing and
+    every signal's card, and, where the ledger has them, every strategy's and decline's (`record`)."""
     from ..runs import end_run, start_run
     from ..storage import open_storage
     from ..tools import call_tool
@@ -695,9 +711,13 @@ def developer_visible_view(inst: Instance) -> dict:
             call_tool(inst, run_id, "search_ledger", {"id": sid})["result"]["item"]
             for sid in sorted(row[0] for rows in listing["signals"]["rows"].values() for row in rows)
         ]
+        record = [
+            call_tool(inst, run_id, "search_ledger", {"id": row[0]})["result"]["item"]
+            for group in ("strategies", "declines") if listing["counts"][group] for row in sorted(listing[group]["rows"])
+        ]
     finally:
         end_run(inst, run_id)
-    return {"universe": uni, "listing": listing, "cards": cards}
+    return {"universe": uni, "listing": listing, "cards": cards, "record": record}
 
 
 def _surface_features(view: dict) -> dict[str, float]:
@@ -799,14 +819,14 @@ def _ridge_cv_accuracy(x: np.ndarray, y: np.ndarray, *, folds: int = 5, lam: flo
     return float(np.mean(preds == y)), preds
 
 
-def indistinguishability_check(views: list[dict], situations: list[str], *,
-                               folds: int = 5, perm_samples: int = 500, seed: int = 0) -> dict:
+def indistinguishability_check(views: list[dict], situations: list[str], *, folds: int = 5, perm_samples: int = 500,
+                               seed: int = 0, features=_surface_features) -> dict:
     """Test whether a simple classifier can tell the situation from what the developer sees
-    (names, card texts, dates, order, universe & card layout).
+    (names, card texts, dates, order, universe & card layout, or what `features` reads from a view).
 
     Returns accuracy, chance baseline (1 / K), permutation p-value, and per-situation confusion.
     """
-    feat_dicts = [_surface_features(v) for v in views]
+    feat_dicts = [features(v) for v in views]
     keys = sorted({k for d in feat_dicts for k in d})
     x = np.array([[d.get(k, 0.0) for k in keys] for d in feat_dicts], dtype=np.float64)
     y = np.array(situations)

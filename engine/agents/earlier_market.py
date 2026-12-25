@@ -443,8 +443,8 @@ def earlier_market(seed: int, situation: str, *, others: int = DEFAULT_OTHERS, f
 
 def write_record(inst: Instance, market: EarlierMarket) -> tuple[dict[str, SignalSpec], dict[str, str]]:
     """Register the signals, then make each earlier strategy and decline in a session of its own, evaluating each
-    strategy as it comes. The recorded strategy is evaluated without a final test, which it has not had; the
-    others are evaluated in full, so one that passes the gates spends its final test.
+    strategy as it comes. A fading one gets the whole evaluation, so if it passes the gates it spends its final test,
+    on bars where its signal has stopped paying. The recorded strategy and the others have not had a final test.
 
     Returns ({signal id: its spec}, {role: strategy id}). `inst`'s lake must reach to the end of the nominal holdout."""
     from ..evaluation import evaluate_strategy
@@ -472,7 +472,8 @@ def write_record(inst: Instance, market: EarlierMarket) -> tuple[dict[str, Signa
             strategies[s.role] = sent["result"]["strategy_id"]
         finally:
             end_run(inst, run)
-        evaluate_strategy(inst, strategies[s.role], release=s.role != "recorded", for_report=False)
+        final_test = s.role.startswith("fading")
+        evaluate_strategy(inst, strategies[s.role], release=final_test, for_report=final_test)
     return signals, strategies
 
 
