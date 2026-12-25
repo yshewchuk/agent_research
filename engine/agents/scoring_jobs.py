@@ -260,4 +260,10 @@ class ScoringJobs:
 if __name__ == "__main__":
     # through the package, so that ScoringJobFailed is the class developer_scoring knows
     from engine.agents import scoring_jobs
-    sys.exit(scoring_jobs.main())
+    try:
+        status = scoring_jobs.main()
+    except KeyboardInterrupt:
+        # Sandboxes and replays have ended by now. Python's own shutdown is skipped: it can hang when pyarrow
+        # was stopped in the middle of reading a file.
+        os._exit(1)
+    sys.exit(status)

@@ -985,6 +985,9 @@ strategy, resampled outcomes, the plain rule, the break-even cost) is left out h
 - `--score-parallel K` is the limit on both: at most K scoring processes and at most K replays at work.
   One replay keeps about one processor busy. The default is a third of the processors, 4 of 12.
   `--parallel` stays the limit on sessions, whose backtests use processors too.
+- With K = 2, a made-up session with two strategies took 259 and 286 seconds to score, and 519 one
+  replay after another. The two jobs together used about 0.4 GB at their peak. With K = 1 nothing is
+  gained but the overlap with the sessions.
 - The scores do not depend on K, nor on which market is scored first, and the scorecard lists the
   markets in their usual order.
 - A scoring process that crashes, or runs out of memory, costs only its session: that session is listed
