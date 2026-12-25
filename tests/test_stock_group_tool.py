@@ -121,6 +121,27 @@ def test_saved_series_confirmation_developer_and_later_days(tmp_path, monkeypatc
     assert tools.list_universe(inst, rid)["result"]["stock_group"]["saved_refs"] == [ref]
     chart = tools.chart(inst, rid, {"series": [{"ref": ref}]})
     assert chart["status"] == "ok" and chart["result"]["series"][0]["points"] == CAP - HELD, chart
+    # explore and charts by code read the same number, with a fund's prices beside it
+    look = f'''def explore(data):
+    x, close = data.ref("{ref}"), data.frame("close")["SPY"]
+    return {{"days": int(x.count()), "rank": float(x.rank().corr((close.shift(-1) / close - 1).rank()))}}
+'''
+    explored = tools.explore(inst, rid, {"code": look})
+    assert explored["status"] == "ok", explored
+    values = {row: cells[0] for row, cells in zip(explored["result"]["table"]["index"], explored["result"]["table"]["rows"])}
+    assert values["days"] == CAP - HELD and values["rank"] > .99, explored
+    assert ledger.find_trial(explored["trial_id"])["series"] == [ref]
+    drawn = tools.chart(inst, rid, {"code": f'def chart(data): return {{"number": data.ref("{ref}")}}'})
+    assert drawn["status"] == "ok" and drawn["result"]["series"][0]["points"] == CAP - HELD, drawn
+    assert ledger.find_trial(drawn["trial_id"])["series"] == [ref]
+    # a ref this run did not make is named as such, before the code runs
+    other = "SG." + "0" * 20
+    for tool, text, more in ((tools.explore, "def explore(data): return {'n': int(data.ref('%s').count())}", {}),
+                             (tools.chart, "def chart(data): return {'n': data.ref('%s')}", {}),
+                             (tools.test_signal, "def signal(data): return data.ref('%s')", {"outcome": OUTCOME})):
+        refused = tool(inst, rid, {"code": text % other, **more})
+        assert refused["status"] == "rejected" and refused["trials"] == 0, refused
+        assert other in refused["rejection"]["message"] and "saved_refs" in refused["rejection"]["message"]
     code = f'def signal(data): return data.ref("{ref}")'
     tested = tools.test_signal(inst, rid, {"code": code, "outcome": OUTCOME})
     assert tested["status"] == "ok", tested
