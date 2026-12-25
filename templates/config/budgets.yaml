@@ -10,7 +10,9 @@ models:
   signal_finder: REPLACE_WITH_MODEL
   strategy_developer: REPLACE_WITH_MODEL
   strategy_evaluator: REPLACE_WITH_MODEL  # evaluator calls use the call budget and count zero trials
+  session_reviewer: REPLACE_WITH_MODEL    # reads a finished benchmark (`research agent review-sessions`); has no tools
 efforts:                  # Claude Code's effort level for each role: low, medium, high, xhigh or max
   signal_finder: medium
   strategy_developer: medium
   strategy_evaluator: medium
+  session_reviewer: medium
