@@ -34,12 +34,16 @@ given them: a developer has seen later data than a finder.
 from __future__ import annotations
 
 import ast
+import builtins
+import contextlib
+import inspect
 import json
 import math
 import multiprocessing
 import os
 import re
 import statistics
+import sys
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
@@ -47,11 +51,16 @@ from datetime import date
 from functools import cache, lru_cache
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
+
 from ..config import Instance
 from ..instance import TEMPLATES
 from ..intraday import TRACK
 from ..ledger import now_utc, read_ledger
-from ..sandbox.market import FIELDS
+from ..sandbox import study, ta
+from ..sandbox.market import FIELDS, IntradayView
+from ..sandbox.strategy import State
 from ..toolrequests import IDENTIFIER, RESULT, alike, masked, printable
 from . import SERVER_NAME, AgentError
 from .bench import _private, _table
@@ -71,7 +80,8 @@ NEARLY = 0.9                                 # "every time or nearly so": the sh
 FEWEST_CALLS, FEWEST_SESSIONS = 3, 2         # a way of using a tool seen less often is not judged
 BY_CHANCE = 0.01                             # how often chance may bring up a use that is not to blame, per tool
 USES_EACH = 5                                # ways of using one tool that are named
-OUT_OF_TURN = ("rejected: budget", "rejected: closed")      # refused for when it was made, not for how
+CUT_SHORT = "no reply: the session ended before one came"
+OUT_OF_TURN = ("rejected: budget", "rejected: closed", CUT_SHORT)      # for when the call was made, not for how
 SHOWN, SHOWN_DAYS = 25, 5                    # reasons on the page, and those followed by day; survey.json has them all
 MAX_MESSAGE = 200
 ANY_USE = "whatever it is sent"
@@ -156,17 +166,39 @@ def _shape(text: str) -> str | None:
 
 # ---------- the ways a call uses its tool ----------
 
+GIVEN = ("data", "state", "params", "study", "ta", "np", "pd", "math")          # what submitted code finds there
+LIBRARIES = ("numpy", "pandas", "scipy", "sklearn", "statsmodels", "matplotlib", "talib", "torch")
 LOOKED_AT = {ast.Name, ast.arg, ast.Call, ast.Dict, ast.Constant, ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef}
 
+@cache
+def library_words() -> frozenset[str]:
+    """The names that Python, numpy, pandas and the engine give to functions, methods and their
+    parameters: what else stands there is a name of the agent's own."""
+    series, frame = pd.Series([1.0, 2.0]), pd.DataFrame({"a": [1.0, 2.0]})
+    values = [x for v in (series, frame) for x in (v, v.rolling(2), v.expanding(), v.ewm(2), v.groupby(v.index))]
+    owners = [builtins, math, statistics, np, np.linalg, np.random, pd, ta, study, IntradayView, State, np.ndarray, str, dict, list, set, float, int,
+              pd.Series.str, pd.Series.dt, pd.DatetimeIndex, pd.MultiIndex, *map(type, values)]
+    words = set()
+    for owner in owners:
+        for name in dir(owner):
+            words.add(name)
+            with contextlib.suppress(Exception):          # some of what is written in C tells no parameters
+                words |= set(inspect.signature(getattr(owner, name)).parameters)
+    return frozenset(words)
+
+
 def _path(node: ast.AST, local: set[str]) -> str | None:
-    """What a call in the code calls: `data.series` for something the engine or Python gives,
-    `.rolling` for a method of a value the code made, None for a function of the code's own."""
+    """What a call in the code calls: `data.series` for something the engine gives, `.rolling` for a
+    method of another value, `sorted` for a function of Python's, None for one of the code's own."""
     names = []
     while isinstance(node, ast.Attribute):
-        names.append("[name]" if CAPITALS.search(node.attr) else node.attr)
+        names.append(node.attr if node.attr in library_words() else "[name]")
         node = node.value
     if isinstance(node, ast.Name) and node.id not in local:
-        return ".".join([node.id, *reversed(names)])
+        if node.id in GIVEN:
+            return ".".join([node.id, *reversed(names)])
+        if not names:
+            return node.id if hasattr(builtins, node.id) else "[name]"
     return f".{names[0]}" if names else None
 
 
@@ -193,7 +225,7 @@ def _code_uses(code: str) -> set[str]:
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return {"code that does not parse"}
     nodes, functions = _nodes(tree), (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-    given = {a.arg for f in tree.body if isinstance(f, ast.FunctionDef) for a in f.args.args}      # data, state, params
+    given = {a.arg for f in tree.body if isinstance(f, ast.FunctionDef) for a in f.args.args if a.arg in GIVEN}
     local = {n.id for n in nodes if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)}
     local |= {n.name for n in nodes if isinstance(n, functions)} | ({n.arg for n in nodes if isinstance(n, ast.arg)} - given)
     found = set()
@@ -205,7 +237,8 @@ def _code_uses(code: str) -> set[str]:
             for k in n.keywords:
                 kind = shape(k.value.value) if k.arg and isinstance(k.value, ast.Constant) else None
                 if k.arg:
-                    found.add(f"{path}({k.arg}='{kind}')" if kind else f"{path}({k.arg}=)")
+                    name = k.arg if k.arg in library_words() else "[name]"
+                    found.add(f"{path}({name}='{kind}')" if kind else f"{path}({name}=)")
         elif isinstance(n, ast.Dict):
             for key, value in zip(n.keys, n.values):
                 if isinstance(key, ast.Constant) and (name := shape(key.value)):
@@ -214,8 +247,8 @@ def _code_uses(code: str) -> set[str]:
         elif isinstance(n, ast.Constant) and (kind := shape(n.value)):
             found.add(f"the text '{kind}'")
         elif isinstance(n, (ast.Import, ast.ImportFrom)):
-            names = [a.name for a in n.names] if isinstance(n, ast.Import) else [n.module or "."]
-            found |= {f"import {name.split('.')[0]}" for name in names}
+            names = [a.name.split(".")[0] for a in n.names] if isinstance(n, ast.Import) else [(n.module or "").split(".")[0]]
+            found |= {f"import {name if name in sys.stdlib_module_names or name in LIBRARIES else '[name]'}" for name in names}
     return {f"code with {x}" for x in found}
 
 
@@ -300,6 +333,8 @@ class Facts:
 
 
 def _reasons(call: Call, reply: dict, symbols: frozenset[str]) -> tuple[tuple[str, str], ...]:
+    if call.answered is None:                # nobody knows whether it was carried out, so it counts as not done
+        return ((CUT_SHORT, ""),)
     why = trouble(call, reply)
     if not reply and CUT.search(call.raw):
         return (("no reply: not delivered whole", blanked(call.raw, symbols)),)
@@ -414,12 +449,13 @@ def instance_jobs(inst: Instance, since: str | None) -> list[Job]:
     return jobs
 
 
-def bench_jobs(out: Path) -> list[Job]:
-    """The sessions of a finished benchmark of any suite, under each of its set-ups."""
+def bench_jobs(out: Path, name: str | None = None) -> list[Job]:
+    """The sessions of a finished benchmark of any suite, under each of its set-ups. `name` is what
+    they are called by, when the folder's own name is not enough to tell two benchmarks apart."""
     card = read_card(out)
     refuse_unfinished(card)
     role = "developer" if card["bench"].get("suite") == "developer" else "finder"
-    return [Job("benchmarks", str(out), f"{out.name}/{setup}/{market}/{row['label']}",
+    return [Job("benchmarks", str(out), f"{name or out.name}/{setup}/{market}/{row['label']}",
                 out / "trials" / setup / market / "runs" / row["label"], role, ended=row.get("ended"))
             for setup, markets in card["cells"].items() for market, cell in markets.items() for row in cell["runs"]]
 
@@ -769,8 +805,11 @@ def _role_text(role: str, r: dict) -> list[str]:
     lines += ["", "4. What is left unused"] + _unused_text(r, kinds)
     lines += ["", "5. How sessions end"] + _ends_text(r, kinds)
     lines += ["", "6. Tools asked for, those in nearly the same words together"]
-    lines += [f"  {', '.join(f'{k}: {x[k]['requests']} in {x[k]['sessions']} session(s)' for k in kinds)}: {x['title']}"
-              + (f". {_short(x['need'], 240)}" if x["need"] else "") for x in r["asked_for"][:SHOWN]] or ["  none"]
+    for x in r["asked_for"][:SHOWN]:
+        asked = ", ".join(f"{k}: {x[k]['requests']} in {x[k]['sessions']} session(s)" for k in kinds)
+        lines.append(f"  {asked}: {x['title']}" + (f". {_short(x['need'], 240)}" if x["need"] else ""))
+    if not r["asked_for"]:
+        lines.append("  none")
     if len(r["asked_for"]) > SHOWN:
         lines.append(f"  and {len(r['asked_for']) - SHOWN} more, in survey.json")
     if r["days"]:
@@ -806,9 +845,12 @@ def _folder(inst: Instance | None, benches: list[Path], out: str | Path | None) 
             raise AgentError("a survey of benchmarks alone needs --out, a folder for its page")
         return inst.reports_dir / FOLDER / now_utc().replace(":", "").replace("-", "")
     folder = check_outside(Path(out), None, "the output folder")
-    for closed in [*([inst.ledger_dir, inst.cache_dir, inst.config_dir] if inst else []), *benches]:
+    for closed in [*([inst.ledger_dir, inst.cache_dir, inst.config_dir, inst.reports_dir / "runs"] if inst else []), *benches]:
         if inside(folder, closed):
             raise AgentError(f"the output folder must not be inside {closed}: the survey changes nothing there")
+    # an earlier survey is replaced; anything else, such as a session's own transcript, never is
+    if folder.exists() and (not folder.is_dir() or any(folder.iterdir()) and not (folder / "survey.json").is_file()):
+        raise AgentError(f"{folder} holds something other than a survey; give a new or empty folder")
     return folder
 
 
@@ -831,9 +873,9 @@ def survey_sessions(instance: str | Path | None = None, benches: list[str | Path
     inst = Instance(instance) if instance is not None else None
     paths = list(dict.fromkeys(Path(b).expanduser().resolve() for b in benches))
     folder = _folder(inst, paths, out)
-    jobs, sources = [], []
+    jobs, sources, shared = [], [], Counter(p.name for p in paths)
     for name, kind, found in [*([(str(inst.path), "real", instance_jobs(inst, since))] if inst else []),
-                              *((str(p), "benchmarks", _of(p)) for p in paths)]:
+                              *((str(p), "benchmarks", _of(p, str(p) if shared[p.name] > 1 else p.name)) for p in paths)]:
         jobs += [replace(j, reasons=reasons) for j in found if role is None or j.role in (None, role)]
         sources.append({"name": name, "kind": kind})
     if reasons:                              # refuse before the reading, not after it
@@ -866,8 +908,8 @@ def _setup_instance(out: Path) -> Instance:
     return Instance(out / "setups" / card["setups"][0]["name"] / next(iter(card["markets"])))
 
 
-def _of(out: Path) -> list[Job]:
+def _of(out: Path, name: str) -> list[Job]:
     try:
-        return bench_jobs(out)
+        return bench_jobs(out, name)
     except AgentError as e:
         raise AgentError(f"{out}: {e}") from None

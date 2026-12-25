@@ -67,10 +67,13 @@ def write_session(folder: Path, calls: list, role: str = "finder", ended: str = 
     asked, answered = [], []
     for n, (tool, given, reply) in enumerate(calls):
         text = reply if isinstance(reply, str) else json.dumps(reply)
+        if reply is None:                                   # the session ended before the reply came
+            text = None
         asked.append({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"u{n}", "name": f"mcp__research__{tool}", "input": given}]}})
         answered.append({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"u{n}", "is_error": isinstance(reply, str),
                                                                   "content": [{"type": "text", "text": text}]}]}})
     events += [*asked, *answered] if together else [e for pair in zip(asked, answered) for e in pair]
+    events = [e for e in events if '"text": null' not in json.dumps(e)]
     folder.mkdir(parents=True)
     (folder / "transcript.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events) + '{"type": "assis')
     doc = {"role": role, "ended": ended, "session": {"tools": agent_tool_names(role)}, "tool_calls": {"total": len(calls)}, "trials": len(calls),
@@ -149,6 +152,17 @@ def test_a_use_that_failed_by_luck_or_in_one_session_only_is_not_blamed(tmp_path
     for bench in (lucky, alone):
         doc, _ = surveyed(tmp_path / f"{bench.name}-page", None, [bench])
         assert doc["roles"]["finder"]["always_failing"] == [], bench.name
+
+
+def test_names_an_agent_gave_never_name_a_use(tmp_path):
+    own = ("import gold_model\ndef helper(gold_ret):\n    return gold_ret.rolling(5)\ndef explore(data):\n    x = data.gold_leads_0777()\n    y = silver_lags(x)\n"
+           "    return data.series('AAA').rolling(window=5).agg(gold=1)\n")
+    uses = uses_of(Call(1, "explore", {"code": own}, ""))
+    assert {"code with data.[name]()", "code with [name]()", "code with import [name]", "code with .rolling(window=)", "code with .agg([name]=)"} <= uses
+    assert not [u for u in uses if re.search("gold|silver|helper|0777", u)]
+    bench = write_bench(tmp_path / "bench", [{"calls": [*map(plain, range(10)), *[failed("explore", "no such method", {"code": own}, "AttributeError")] * 5]}] * 2)
+    doc, text = surveyed(tmp_path, None, [bench])
+    assert doc["roles"]["finder"]["always_failing"][0]["benchmarks"]["failed"] == 10 and not re.search("gold|silver|0777", text)
 
 
 def test_a_field_and_a_kind_of_value_count_as_a_use_and_what_an_agent_called_its_own_does_not_show():
@@ -237,6 +251,16 @@ def test_how_sessions_end(tmp_path):
     assert "FINDERS: 5 benchmark session(s)" in text and "DEVELOPERS: 4 benchmark session(s)" in text
     # a call refused because the budget is spent blames no use of the tool
     assert doc["roles"]["finder"]["always_failing"] == []
+
+
+def test_a_call_the_session_never_got_a_reply_to_is_not_done(tmp_path):
+    bench = write_bench(tmp_path / "bench", [{"calls": [plain(1), ("register_signal", {}, None)], "ended": "time_limit"}] * 3)
+    doc, _ = surveyed(tmp_path, None, [bench])
+    r = doc["roles"]["finder"]
+    assert list(r["ends"]["benchmarks"]["ends"].values()) == [0, 0, 3] and r["ends"]["benchmarks"]["cut_off_with_nothing"] == 3
+    (row,) = r["failures"]
+    assert (row["tool"], row["what"], row["benchmarks"]["calls"]) == ("register_signal", "no reply: the session ended before one came", 3)
+    assert r["always_failing"] == [], "it says nothing of how the tool was used"
 
 
 def test_requests_in_nearly_the_same_words_are_one_and_the_two_kinds_stay_apart(tmp_path):
@@ -357,6 +381,28 @@ def test_reserved_and_unfinished_benchmarks_are_refused(tmp_path, about, message
     with pytest.raises(AgentError, match=f"bad: this benchmark .*{message}"):
         survey_sessions(None, [good, bad], out=tmp_path / "page")
     assert not (tmp_path / "page").exists()
+
+
+def test_two_benchmarks_in_folders_of_one_name_stay_two(tmp_path):
+    late = refused("chart", "the title is missing")
+    benches = [write_bench(tmp_path / x / "out", [{"calls": [late, late]}]) for x in "ab"]
+    doc, _ = surveyed(tmp_path, None, benches)
+    r = doc["roles"]["finder"]
+    assert r["failures"][0]["benchmarks"]["sessions"] == 2 and r["always_failing"][0]["benchmarks"]["sessions"] == 2
+
+
+def test_the_page_never_replaces_the_records_of_a_session(tmp_path):
+    inst = write_instance(tmp_path / "inst", [{"calls": [plain(1), NOTHING], "final_text": ""}])
+    other = write_instance(tmp_path / "other", [{"calls": [NOTHING]}])
+    (run,), (elsewhere,) = ((i / "reports" / "runs").iterdir() for i in (inst, other))
+    before = contents(tmp_path)
+    for out, message in ((run, "must not be inside"), (elsewhere, "something other than a survey"), (run / "transcript.jsonl", "must not be inside"),
+                         (elsewhere / "transcript.jsonl", "something other than a survey")):
+        with pytest.raises(AgentError, match=message):
+            survey_sessions(inst, reasons=True, model="sorter-1", out=out)
+    assert contents(tmp_path) == before
+    for _ in range(2):                                      # an earlier survey is replaced
+        assert (survey_sessions(inst, out=tmp_path / "page")[0] / "survey.txt").is_file()
 
 
 def test_what_else_is_refused(tmp_path, capsys):
