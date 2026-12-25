@@ -25,7 +25,7 @@ from .storage import Storage
 from .util import canonical_json, sha256_hex
 
 DATASET = "stocks_daily"
-VERSION = 6
+VERSION = 7
 PARTS = [None, "most_traded", "smaller"]
 REASONS = [None, "no_previous", "gap", "off_calendar", "bad_price", "suspected_split", "split_mismatch", "bad_split",
            "zero_volume", "previous_zero_volume", "price_scale"]
@@ -65,7 +65,8 @@ class Stock:
     """One stock's aligned arrays, one observation per date in increasing order.
 
     Prices and shares are as traded. Optional split_check[i] independently
-    estimates the share ratio since i - 1, with NaN where unavailable.
+    estimates the share ratio since i - 1, with NaN where unavailable. Optional
+    switched[i] says that the source's prices changed basis since i - 1.
     """
     stock_id: int
     days: np.ndarray
@@ -78,6 +79,7 @@ class Stock:
     split_check: np.ndarray | None = None
     membership: dict[int, str] = field(default_factory=dict)
     uncertain_volume: np.ndarray | None = None
+    switched: np.ndarray | None = None
 
 
 def _events(days, splits):
@@ -163,7 +165,7 @@ def _price_scale(close, prev, factors, overnight, daily, intraday):
     return flagged
 
 
-def _returns(rows, factors, implied):
+def _returns(rows, factors, implied, switched=False):
     idle = rows["volume"] == 0
     close = np.where(idle, np.nan, rows["close"])
     opening = np.where(idle, np.nan, rows["open"])
@@ -187,14 +189,15 @@ def _returns(rows, factors, implied):
     reason[np.r_[False, idle[:-1]]] = REASONS.index("previous_zero_volume")
     reason[idle] = REASONS.index("zero_volume")
     reason[~np.isfinite(rows["close"]) | (rows["close"] <= 0)] = REASONS.index("bad_price")
-    trusted = np.where(mismatch | invalid, np.nan, factors)
+    trusted = np.where(mismatch | invalid | switched, np.nan, factors)
     daily = _divide(close, prev) * trusted
     overnight *= trusted
     # An unlisted split is only a suspicion. Do not let it hide an extreme
     # change of scale from the traded-value check.
     scale = _price_scale(close, prev, trusted, overnight, daily, intraday)
-    reason[scale] = REASONS.index("price_scale")
     rows["traded_value"][scale] = np.nan
+    scale |= switched
+    reason[scale] = REASONS.index("price_scale")
     rows["close_return"] = np.where(scale | missing, np.nan, daily - 1)
     rows["overnight_return"] = np.where(scale | missing, np.nan, overnight - 1)
     rows["intraday_return"] = np.where(scale, np.nan, intraday - 1)
@@ -219,7 +222,7 @@ def _stock(stock: Stock):
         rows["traded_value"][stock.uncertain_volume] = np.nan
     rows["sessions_since"] = _gaps(days, years)
     check = stock.split_check if stock.split_check is not None else np.nan
-    _returns(rows, _events(days, stock.splits), check)
+    _returns(rows, _events(days, stock.splits), check, stock.switched if stock.switched is not None else False)
     starts = np.r_[0, np.flatnonzero(np.diff(years)) + 1]
     for start, block in zip(starts, np.split(rows, starts[1:])):
         year = int(years[start])

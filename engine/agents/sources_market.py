@@ -215,6 +215,8 @@ class SourcesMarket:
             elif e.kind == "group":
                 predicts = "forward_return"
                 moves = {s: 1 for s in e.funds}
+            elif e.predicts not in ("", "forward_return"):
+                raise ValueError(f"{e.id}: no relationship is written for an effect on {e.predicts!r}")
             else:
                 predicts = "forward_return"
                 moves = {e.target: 1}

@@ -978,9 +978,14 @@ finder that looks for real events on those dates will not find them. This is the
 A signal counts for a stock effect only if it read a number the run made with `stock_group`, changes
 when that number is held constant, predicts the outcome beyond the price and volume of the funds in it,
 and catches at least a tenth of the effect. For volatility and volume it must do so beyond the trailing
-yardstick. The scorecard has **stock group capture**, found and confirmed, by strength and kind, beside
-price capture and the false signals registered and confirmed. `research agent review-sessions` reads
-the suite.
+yardstick. An effect on one fund's return against another's is held against the prices and volume of
+both. It scores the same whichever fund the signal names first, and in full for a signal on one of the
+two alone, where a `pair` in prices scores half.
+
+The scorecard has **stock group capture**, found and confirmed, by strength and kind, beside price
+capture and the false signals registered and confirmed. When the number of a registered signal cannot be
+worked out again, its session is left out, and the scorecard and the review say why.
+`research agent review-sessions` reads the suite.
 
 ### What it can show
 

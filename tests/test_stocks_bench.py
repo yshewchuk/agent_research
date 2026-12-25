@@ -16,15 +16,17 @@ import pyarrow.parquet as pq
 import pytest
 
 from engine import stock_groups, stock_table, tools
-from engine.agents import bench
+from engine.agents import AgentError, bench, scoring, sources_scoring
 from engine.agents.bench_market import HELD_BACK
 from engine.agents.graded_scorecard import compare_scorecards, format_comparison
-from engine.agents.scoring import judge, load_answers, reference_series
+from engine.agents.scoring import judge, load_answers, reference_series, score_run
 from engine.agents.session_review import review_sessions
 from engine.agents.sources_market import PRICE_KINDS, TIERS
+from engine.agents.sources_scorecard import add_sources_scores
 from engine.agents.stocks_market import (BARS, HABITS, OUTCOMES, STOCK_KINDS, STOCK_TIERS, WINDOW, MemoryLake, daily_number,
                                          held_against_past, market_days, mix, number_code, stocks_market)
 from engine.cli import main
+from engine.config import Instance
 from engine.measure import spearman
 from engine.outcomes import OutcomeSpec, outcome_values
 from engine.runner import JobData
@@ -151,12 +153,18 @@ def test_the_tool_gives_each_number_as_the_generator_worked_it_out(market, insta
 
 # ---------- scoring ----------
 
-def test_a_group_effect_counts_only_for_a_signal_that_follows_a_number_over_stocks(market, tmp_path):
-    answers = load_answers(bench.write_answers(tmp_path / "key", market, 0, HELD_BACK, None))
-    assert answers.stocks and answers.sources and answers.store == "curated" and answers.as_dict()["suite"] == "stocks"
+@pytest.fixture(scope="module")
+def key(market, tmp_path_factory):
+    """The answers, the bars a finder sees and the reference series of each relationship."""
+    answers = load_answers(bench.write_answers(tmp_path_factory.mktemp("answers") / "key", market, 0, HELD_BACK, None))
     bars = market.bars[market.bars["date"] <= market.days[CAP - 1].astype("datetime64[D]").item()]
     seen = JobData.from_frames(bars, market.splits, market.dividends, "real").market()
-    refs = {r.id: reference_series(seen, r, answers.windows, answers.hidden) for r in answers.relationships}
+    return answers, seen, {r.id: reference_series(seen, r, answers.windows, answers.hidden) for r in answers.relationships}
+
+
+def test_a_group_effect_counts_only_for_a_signal_that_follows_a_number_over_stocks(market, key):
+    answers, seen, refs = key
+    assert answers.stocks and answers.sources and answers.store == "curated" and answers.as_dict()["suite"] == "stocks"
     for e in group_effects(market):
         x, frozen = held_against_past(market.numbers[e.id], e.sign)[:CAP], {"SG.X": number_code(e.kind, e.version)}
         card = {"outcome": outcome_of(e), "measurements": {"rank_correlation": 0.1}, "series": [{"name": "SG.X"}],
@@ -172,6 +180,43 @@ def test_a_group_effect_counts_only_for_a_signal_that_follows_a_number_over_stoc
         assert match(x, _series_dependent=False).get("relationship") != e.id        # named, and not used
         other = next(f for f in group_effects(market) if f is not e)
         assert match(held_against_past(market.numbers[other.id], other.sign)[:CAP]).get("relationship") != e.id
+
+
+def test_an_effect_on_one_fund_against_another_is_held_against_the_prices_of_both(market, key, monkeypatch):
+    answers, seen, refs = key
+    e = next(e for e in group_effects(market) if e.funds)
+    a, b = e.funds
+    x, asked = held_against_past(market.numbers[e.id], e.sign)[:CAP], []
+    controls = sources_scoring.price_controls
+    monkeypatch.setattr(sources_scoring, "price_controls", lambda data, s: asked.append(s) or controls(data, s))
+
+    def match(values, one, other):
+        outcome = {"kind": "forward_relative_return", "symbol": one, "symbol_b": other, "horizon": 1}
+        y = outcome_values(seen, OutcomeSpec(**outcome))
+        ok = np.isfinite(values) & np.isfinite(y)
+        card = {"outcome": outcome, "measurements": {"rank_correlation": spearman(values[ok], y[ok])},
+                "series": [{"name": "SG.X"}], "stock_groups": {"SG.X": {}}}
+        return judge(values, card, answers, refs, market=seen)["matches"] or {}
+
+    found = [match(x, a, b), match(x, b, a), match(-x, a, b), match(-x, b, a)]
+    assert all(m["relationship"] == e.id for m in found) and set(asked) == {a, b}
+    assert [m["capture"] for m in found] == pytest.approx([found[0]["capture"]] * 4) and found[0]["capture"] > 0.85
+    # what the two funds' own bars say earns nothing, even from a signal said to use a number over stocks
+    ratio = pd.Series(np.log(seen.column(a, "close") / seen.column(b, "close")))
+    trading = np.log(np.maximum(seen.column(a, "volume"), 1.0) / np.maximum(seen.column(b, "volume"), 1.0))
+    for own in (-((ratio - ratio.rolling(20).mean()) / ratio.rolling(20).std()).to_numpy(), ratio.diff().to_numpy(), trading):
+        assert match(own, a, b).get("relationship") != e.id
+
+
+def test_an_effect_on_an_outcome_without_a_rule_is_an_error_and_not_a_guess(market, key):
+    answers, seen, refs = key
+    e = next(e for e in group_effects(market) if e.funds)
+    card = {"outcome": outcome_of(e), "measurements": {"rank_correlation": 0.1}, "series": [{"name": "SG.X"}], "stock_groups": {"SG.X": {}}}
+    unknown = replace(answers, relationships=tuple(replace(r, predicts="forward_relative_return") for r in answers.relationships if r.id == e.id))
+    with pytest.raises(AgentError, match="no rule scores an effect on 'forward_relative_return'"):
+        judge(np.arange(CAP, dtype=float), card, unknown, refs, market=seen)
+    with pytest.raises(ValueError, match="no relationship is written for an effect on 'forward_downside_volatility'"):
+        replace(market, effects=[replace(e, funds=(), predicts="forward_downside_volatility")]).relationships()
 
 
 # ---------- the suite ----------
@@ -237,6 +282,32 @@ def test_sessions_from_the_tool_to_the_scorecard_and_the_review(market, empty, m
         digest = json.loads((page / "digest.json").read_text())
         assert {c["effect"]: c["stage"] for c in digest["chances"]}[effect.id] == stage
         assert not any("differently" in n or "again" in n for n in digest["cannot_be_worked_out"])
+
+    # a number over stocks that cannot be worked out again leaves its signal and session out, and says why
+    run = rows["own-with"]
+    inst = Instance(next((out / "trials" / "own-with" / "planted" / "instances").iterdir()))
+    answers = load_answers(out / "private" / "planted" / "answers.yaml")
+
+    def gone(*args):
+        try:
+            raise FileNotFoundError(f"{out}/{effect.id}")
+        except FileNotFoundError:
+            raise stock_groups.GroupError() from None
+
+    with monkeypatch.context() as broken:
+        broken.setattr(scoring, "with_groups", gone)
+        scored = score_run(inst, run["run"], answers, run["label"])
+        page, _, _ = review_sessions(out, "own-with", digest_only=True)
+    reason = f"the stock number {ref} could not be worked out again: it stopped with FileNotFoundError"
+    assert [s["class"] for s in scored["signals"]] == ["unscored", "planted"]
+    assert scored["problem"] == f"{scored['signals'][0]['signal_id']}: {reason}"
+    assert f"problem: {scored['problem']}" in scoring.format_scorecard(scoring.combine([scored], answers))
+    planted = card["markets"]["planted"]["planted"]
+    cell = bench.finder_cell({"scorecard": {"runs": [scored]}, "runs": [run]}, [r["id"] for r in planted])
+    add_sources_scores(cell, planted, source_family="stocks")
+    assert cell["runs"][0]["scored"] is False and cell["runs"][0]["scoring_problem"] == scored["problem"]
+    digest = json.loads((page / "digest.json").read_text())
+    assert any("could not be computed again" in n and reason in n for n in digest["cannot_be_worked_out"])
 
     # nothing a session can read holds an answer, or says that the market is made up
     secrets = [r["id"].encode() for r in market.relationships() if r["group"] == "planted"] + [b"hidden.npz", b"answers.yaml"]

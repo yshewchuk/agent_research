@@ -35,6 +35,7 @@ import numpy as np
 from ..measure import partial_spearman, spearman
 from ..outcomes import OutcomeSpec, outcome_values, trailing_volatility, trailing_volume
 from ..sandbox.market import MarketData
+from . import AgentError
 from .graded_market import _bars_of, _pct
 from .graded_scoring import (
     FULL,
@@ -216,8 +217,8 @@ def sources_judge(values: np.ndarray, card: dict, answers, references: dict, *, 
             continue
 
         e = effect_from_rel(rel)
-        if rel.predicts != "forward_return":
-            what = rel.predicts.removeprefix("forward_")               # volatility or volume
+        if rel.predicts in ("forward_volatility", "forward_volume"):
+            what = rel.predicts.removeprefix("forward_")
             ex = excess_yardstick_capture(values, market, outcome, measured, aligned[rel.id], what)
             if ex["capture"] < PART:
                 continue
@@ -249,12 +250,15 @@ def sources_judge(values: np.ndarray, card: dict, answers, references: dict, *, 
                 best_key = key
                 result["matches"] = match
             continue
+        if rel.predicts != "forward_return":
+            raise AgentError(f"no rule scores an effect on {rel.predicts!r} ({rel.id})")
 
+        # A return, or the return of one fund against another's: `moves` then holds both funds, and
+        # the signal has to say more than the prices and the volume of each of them.
         nm = net_move(rel, outcome)
         if nm == 0:
             continue
-        bp_res = beyond_prices_capture(values, market, outcome, measured, nm, aligned[rel.id],
-                                       *(e.funds or (e.target,)))
+        bp_res = beyond_prices_capture(values, market, outcome, measured, nm, aligned[rel.id], *rel.symbols)
         if bp_res["capture"] < PART:
             continue
         match = {

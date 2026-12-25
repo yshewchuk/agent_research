@@ -540,18 +540,22 @@ def _agent_summary(inst: Instance, run_id: str) -> dict:
 
 def card_data(inst: Instance, record: dict, card: dict, data, runner: Runner, made: dict):
     """`data` with the daily numbers over stocks that the signal or the trial in `card` read, worked out
-    again from the store's table (engine/stock_groups.py), or None when that failed. `made` keeps
-    them for the next card that reads the same."""
+    again from the store's table (engine/stock_groups.py), and None; or None and why that failed. `made`
+    keeps both for the next card that reads the same."""
     frozen = card.get("stock_groups")
     if not frozen:
-        return data
+        return data, None
     key = tuple(sorted(frozen))
     if key not in made:
         try:
-            made[key], _ = with_groups(data, frozen, open_storage(inst), record["measured_with"]["store_index_sha256"],
-                                       runner, "score")
-        except GroupError:
-            made[key] = None
+            made[key] = with_groups(data, frozen, open_storage(inst), record["measured_with"]["store_index_sha256"],
+                                    runner, "score")[0], None
+        except GroupError as e:
+            # the kind of fault and nothing of its own words, which may hold a path or a row
+            fault = type(e.__context__ or e).__name__
+            what = ("its job failed or the stock table is not the one the run used" if fault == GroupError.__name__
+                    else f"it stopped with {fault}")
+            made[key] = None, f"the stock number {', '.join(key)} could not be worked out again: {what}"
     return made[key]
 
 
@@ -603,7 +607,7 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
     series_dep: dict[str, bool] = {}
     references: dict[str, list] = {}
     market = None
-    problem = None
+    problems: list[str] = []
     has_tested = answers.questions and any(t.get("tool") == "test_signal" and t.get("status") == "ok" for t in trials)
     if (cards and not answers.expect_nothing) or has_tested:
         try:
@@ -620,8 +624,10 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
                 made: dict = {}
                 for c in cards:
                     if not answers.expect_nothing:
-                        values, depends = recompute(ledger.read_code(c["code_sha256"]), c,
-                                                    card_data(inst, record, c, data, runner, made), runner, answers)
+                        with_numbers, why = card_data(inst, record, c, data, runner, made)
+                        if why:
+                            problems.append(f"{c['signal_id']}: {why}")
+                        values, depends = recompute(ledger.read_code(c["code_sha256"]), c, with_numbers, runner, answers)
                         if depends is not None:
                             series_dep[c["signal_id"]] = depends
                         # stored last: a signal whose series check failed or raised stays unscored
@@ -631,7 +637,7 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
                     tradeable = [s for s in inst.universe["tradeable"] if s in market.symbols] or list(market.symbols)
                     card["asked_info"] = inspect_trial_questions(trials, ledger, market, tradeable, runner, data)
         except RunnerError as e:
-            problem = f"the signals could not be recomputed: {e}"[:300]
+            problems.append(f"the signals could not be recomputed: {e}"[:300])
             if answers.questions and "asked_info" not in card:
                 from .question_scoring import ASKED_KEYS
                 card["asked_info"] = {"tested_signals": 0, "asked": dict.fromkeys(ASKED_KEYS),
@@ -701,8 +707,8 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
                             e["matches"].update(extra)
             except (RunnerError, Exception):  # noqa: BLE001 - held-back supplement is optional on error
                 pass
-    if problem:
-        card["problem"] = problem
+    if problems:
+        card["problem"] = "; ".join(problems)[:600]
     if answers.expect_nothing:
         card["passed"] = not cards
     return card

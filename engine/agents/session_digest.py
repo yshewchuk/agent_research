@@ -264,17 +264,20 @@ def looked_at(call: Call, symbols: list[str]) -> tuple[set[str], set[str]]:
     return families, {s for s in symbols if s in code or s in call.raw}
 
 
-def recomputed_matches(done: Finished, market: str, sessions: list[Session], say) -> tuple[dict[tuple[str, str], dict | None], int]:
+def recomputed_matches(done: Finished, market: str, sessions: list[Session],
+                       say) -> tuple[dict[tuple[str, str], dict | None], int, set[str]]:
     """What the scorer says of every formula these sessions tested against one of the market's
-    planted effects, {(session, trial): its match, or None}, and how many could not be computed
-    again. The market is laid out in a temporary instance, never in the benchmark's."""
+    planted effects, {(session, trial): its match, or None}, how many could not be computed again,
+    and why where a stock number was the cause. The market is laid out in a temporary instance,
+    never in the benchmark's."""
     answers = load_answers(done.out / "private" / market / ANSWERS_FILE)
     planted = [r for r in answers.relationships if r.group == "planted"]
     wanted = [(s, t) for s in sessions for t in s.trials if t["tool"] == "test_signal" and t["status"] == "ok"
               and any(_graded_outcome_fits(r, t.get("outcome")) for r in planted)]
     found: dict[tuple[str, str], dict | None] = {}
+    reasons: set[str] = set()
     if not wanted:
-        return found, 0
+        return found, 0, reasons
     say(f"{market}: judging {len(wanted)} tested formulas")
     with tempfile.TemporaryDirectory(prefix="research-review-") as folder:
         inst = make_trial_instance(done.instance(market), Path(folder) / "instance")
@@ -293,8 +296,9 @@ def recomputed_matches(done: Finished, market: str, sessions: list[Session], say
                     card = {"outcome": t["outcome"], "measurements": t.get("measurements"), "series": t.get("series") or [],
                             "stock_groups": t.get("stock_groups")}
                     try:
-                        values, depends = recompute(s.ledger.read_code(t["code_sha256"]), card,
-                                                    card_data(inst, s.record, card, data, runner, made), runner, answers)
+                        with_numbers, why = card_data(inst, s.record, card, data, runner, made)
+                        reasons |= {why} - {None}
+                        values, depends = recompute(s.ledger.read_code(t["code_sha256"]), card, with_numbers, runner, answers)
                     except RunnerError:
                         values = None
                     if values is not None:
@@ -304,7 +308,7 @@ def recomputed_matches(done: Finished, market: str, sessions: list[Session], say
                         seen[key] = match if match and match["group"] == "planted" else None
                 if key in seen:
                     found[(s.id, t["id"])] = seen[key]
-    return found, len(wanted) - len(found)
+    return found, len(wanted) - len(found), reasons
 
 
 def follow_effects(done: Finished, session: Session, matches: dict) -> None:
@@ -512,11 +516,12 @@ def make_digest(done: Finished, sessions: list[Session], left_out: list[str], sa
     if done.role == "finder":
         notes.append("Which later values an explore or chart call showed is read from the call's own words, so 'looked at' and 'never "
                      "looked at' are a rule of thumb.")
-        not_recomputed, disagree = 0, []
+        not_recomputed, reasons, disagree = 0, set(), []
         for market in dict.fromkeys(s.market for s in sessions):
             here = [s for s in sessions if s.market == market]
-            matches, failed = recomputed_matches(done, market, here, say)
+            matches, failed, why = recomputed_matches(done, market, here, say)
             not_recomputed += failed
+            reasons |= why
             for s in here:
                 follow_effects(done, s, matches)
                 disagree += _changed_judgements(s, matches)
@@ -530,7 +535,7 @@ def make_digest(done: Finished, sessions: list[Session], left_out: list[str], sa
                       sessions_on_empty_markets=sum(not s.chances for s in sessions))
         if not_recomputed:
             notes.append(f"{not_recomputed} tested formulas could not be computed again, so an effect one of them caught may stand "
-                         "as 'tested, not caught'.")
+                         "as 'tested, not caught'." + (f" Why: {_short('; '.join(sorted(reasons)))}." if reasons else ""))
         if disagree:
             notes.append("The engine now judges some registered signals differently than the benchmark did, so the stages of tested "
                          f"formulas may differ too: {', '.join(disagree)}.")
