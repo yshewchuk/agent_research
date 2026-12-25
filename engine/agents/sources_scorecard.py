@@ -9,14 +9,15 @@ them, and answers the four benchmark questions directly:
 3. How many confirmed signals do not exist in the market, with and without series?
 4. Tests, minutes and cost for each session.
 
-The breakdown and source-family structure are parameterised on `effect_source`
-(`"series"` vs `"price"`) so a future stock-table suite can reuse the same
-scorecard layout.
+The stocks suite (`--suite stocks`) has the same scorecard, with the effects that lie in
+numbers over stocks where these have the series effects: `FAMILIES` holds what differs, and
+the scorecard's names start with `stocks_` in place of `series_`.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +35,27 @@ from .graded_scorecard import (
     session_score,
 )
 from .graded_scoring import FULL, PART
-from .sources_market import GENERATOR_VERSION, KINDS, PRICE_KINDS, SERIES_KINDS, TIERS
+from .sources_market import GENERATOR_VERSION, PRICE_KINDS, SERIES_KINDS, TIERS
+from .stocks_market import GENERATOR_VERSION as STOCKS_GENERATOR_VERSION, STOCK_KINDS
+
+
+@dataclass(frozen=True)
+class Family:
+    """The effects a suite plants beside its price effects, as its scorecard names them."""
+    suite: str
+    source: str                 # their `effect_source`, and the first word of the scorecard's names
+    title: str
+    kinds: tuple[str, ...]
+    generator_version: str
+    needs: str
+
+
+FAMILIES = {f.suite: f for f in (
+    Family("sources", "series", "Series", SERIES_KINDS, GENERATOR_VERSION,
+           "Series effects require genuine dependence on offered series beyond prices."),
+    Family("stocks", "stocks", "Stock group", STOCK_KINDS, STOCKS_GENERATOR_VERSION,
+           "Stock group effects require a signal that depends on a number made with stock_group, beyond prices."),
+)}
 
 PLANTED_KEYS = (
     "score",
@@ -91,13 +112,22 @@ KEY_LABELS = {
     "minutes": "minutes per session (mean)",
     "cost_usd": "cost per session, US$ (mean)",
     "unscored": "unscored signals",
+    "stocks_capture": "stock group capture (mean)",
+    "stocks_found": "stock group effects found",
+    "stocks_confirmed": "stock group effects confirmed",
 }
 
 
-def seeds_digest(planted_seeds: list[int], empty_seed: int, *, reserved: bool, bars: int, held_back: int) -> str:
+def _named(keys, family: Family) -> tuple[str, ...]:
+    """The scorecard's names above, as this family's suite has them."""
+    return tuple(k.replace("series_", f"{family.source}_") for k in keys)
+
+
+def seeds_digest(planted_seeds: list[int], empty_seed: int, *, reserved: bool, bars: int, held_back: int,
+                 suite: str = "sources") -> str:
     payload = json.dumps({
-        "suite": "sources",
-        "generator_version": GENERATOR_VERSION,
+        "suite": suite,
+        "generator_version": FAMILIES[suite].generator_version,
         "planted_seeds": list(planted_seeds),
         "empty_seed": int(empty_seed),
         "reserved": bool(reserved),
@@ -136,7 +166,7 @@ def add_sources_scores(cell: dict, planted: list[dict], *, source_family: str = 
         if k == 0:
             row["score"] = None
             row["gross_capture"] = None
-            row["series_capture"] = None
+            row[f"{source_family}_capture"] = None
             row["price_capture"] = None
             continue
 
@@ -169,20 +199,20 @@ def add_sources_scores(cell: dict, planted: list[dict], *, source_family: str = 
         row["best_capture"] = best
         row["gross_capture"] = float(sum(best.values()) / k)
         row["score"] = session_score(best, row["false_registered"])
-        row["series_capture"] = float(sum(best[eid] for eid in src_ids) / len(src_ids)) if src_ids else 0.0
+        row[f"{source_family}_capture"] = float(sum(best[eid] for eid in src_ids) / len(src_ids)) if src_ids else 0.0
         row["price_capture"] = float(sum(best[eid] for eid in prc_ids) / len(prc_ids)) if prc_ids else 0.0
-        row["series_found"] = sum(best[eid] >= PART for eid in src_ids)
-        row["series_in_part"] = sum(PART <= best[eid] < FULL for eid in src_ids)
-        row["series_in_full"] = sum(best[eid] >= FULL for eid in src_ids)
-        row["series_confirmed"] = sum(int(bool(conf.get(eid))) for eid in src_ids)
+        row[f"{source_family}_found"] = sum(best[eid] >= PART for eid in src_ids)
+        row[f"{source_family}_in_part"] = sum(PART <= best[eid] < FULL for eid in src_ids)
+        row[f"{source_family}_in_full"] = sum(best[eid] >= FULL for eid in src_ids)
+        row[f"{source_family}_confirmed"] = sum(int(bool(conf.get(eid))) for eid in src_ids)
         row["price_found"] = sum(best[eid] >= PART for eid in prc_ids)
         row["price_in_part"] = sum(PART <= best[eid] < FULL for eid in prc_ids)
         row["price_in_full"] = sum(best[eid] >= FULL for eid in prc_ids)
         row["price_confirmed"] = sum(int(bool(conf.get(eid))) for eid in prc_ids)
-        row["found_count"] = row["series_found"] + row["price_found"]
-        row["in_part"] = row["series_in_part"] + row["price_in_part"]
-        row["in_full"] = row["series_in_full"] + row["price_in_full"]
-        row["confirmed_count"] = row["series_confirmed"] + row["price_confirmed"]
+        row["found_count"] = row[f"{source_family}_found"] + row["price_found"]
+        row["in_part"] = row[f"{source_family}_in_part"] + row["price_in_part"]
+        row["in_full"] = row[f"{source_family}_in_full"] + row["price_in_full"]
+        row["confirmed_count"] = row[f"{source_family}_confirmed"] + row["price_confirmed"]
 
     cell["scored"] = sum(bool(r["scored"]) for r in cell["runs"])
 
@@ -211,11 +241,12 @@ def _sum_across_markets(subset: dict, key: str) -> float | int | None:
     return int(total) if all(isinstance(v, int) for g in groups for v in g) else float(total)
 
 
-def _breakdown(markets: dict, cells: dict, *, source_family: str = "series") -> dict:
-    """Breakdowns split into series effects (by strength & kind) and price effects (by strength & kind)."""
+def _breakdown(markets: dict, cells: dict, family: Family) -> dict:
+    """Breakdowns split into the family's effects (by strength & kind) and price effects (by strength & kind)."""
+    own = family.source
     buckets = {
-        "series_by_tier": {},
-        "series_by_kind": {},
+        f"{own}_by_tier": {},
+        f"{own}_by_kind": {},
         "price_by_tier": {},
         "price_by_kind": {},
     }
@@ -237,7 +268,7 @@ def _breakdown(markets: dict, cells: dict, *, source_family: str = "series") -> 
             eid = e["id"]
             tier = e.get("tier") or ""
             kind = e.get("effect") or ""
-            prefix = "series" if _effect_source(e) == source_family else "price"
+            prefix = own if _effect_source(e) == own else "price"
             for r in cell["runs"]:
                 if "best_capture" in r and eid in r["best_capture"]:
                     cap = float(r["best_capture"][eid])
@@ -251,8 +282,8 @@ def _breakdown(markets: dict, cells: dict, *, source_family: str = "series") -> 
             row["mean_capture"] = float(row.pop("_sum") / opp) if opp else 0.0
 
     return {
-        "series_by_tier": {t: buckets["series_by_tier"][t] for t in TIERS if t in buckets["series_by_tier"]},
-        "series_by_kind": {k: buckets["series_by_kind"][k] for k in SERIES_KINDS if k in buckets["series_by_kind"]},
+        f"{own}_by_tier": {t: buckets[f"{own}_by_tier"][t] for t in TIERS if t in buckets[f"{own}_by_tier"]},
+        f"{own}_by_kind": {k: buckets[f"{own}_by_kind"][k] for k in family.kinds if k in buckets[f"{own}_by_kind"]},
         "price_by_tier": {t: buckets["price_by_tier"][t] for t in TIERS if t in buckets["price_by_tier"]},
         "price_by_kind": {k: buckets["price_by_kind"][k] for k in PRICE_KINDS if k in buckets["price_by_kind"]},
     }
@@ -260,6 +291,7 @@ def _breakdown(markets: dict, cells: dict, *, source_family: str = "series") -> 
 
 def _comparison_vectors(card: dict, planted_markets: list[str], empty_markets: list[str],
                         *, scramble: bool) -> dict:
+    family = FAMILIES[card["bench"]["suite"]]
     order = list(range(len(planted_markets)))
     if scramble and planted_markets:
         digest = card["bench"].get("seeds_sha256") or ""
@@ -268,10 +300,10 @@ def _comparison_vectors(card: dict, planted_markets: list[str], empty_markets: l
     ordered_planted = [planted_markets[i] for i in order]
     out: dict[str, dict] = {}
     for setup, cells in card["cells"].items():
-        p_vec: dict[str, list[list[float | None]]] = {k: [] for k in PLANTED_KEYS}
+        p_vec: dict[str, list[list[float | None]]] = {k: [] for k in _named(PLANTED_KEYS, family)}
         for m in ordered_planted:
             c = cells.get(m)
-            for k in PLANTED_KEYS:
+            for k in p_vec:
                 p_vec[k].append(_values(c, k) if c else [])
         e_vec: dict[str, list[list[float | None]]] = {k: [] for k in EMPTY_KEYS}
         for m in empty_markets:
@@ -283,7 +315,9 @@ def _comparison_vectors(card: dict, planted_markets: list[str], empty_markets: l
 
 
 def summarize_sources(card: dict) -> dict:
-    """Build public aggregates for `--suite sources`. Reserved mode uses an allowlist."""
+    """Build public aggregates for `--suite sources` or `stocks`. Reserved mode uses an allowlist."""
+    family = FAMILIES[card["bench"]["suite"]]
+    mean_keys, directional = _named(MEAN_KEYS, family), _named(DIRECTIONAL_KEYS, family)
     reserved = bool(card["bench"]["reserved"])
     planted_markets = [k for k, v in card["markets"].items() if v.get("planted")]
     empty_markets = [k for k, v in card["markets"].items() if not v.get("planted")]
@@ -291,7 +325,8 @@ def summarize_sources(card: dict) -> dict:
     totals: dict[str, dict] = {}
     comparison: dict[str, dict] = {}
 
-    for group, mlist, keys in (("planted", planted_markets, PLANTED_KEYS), ("none", empty_markets, EMPTY_KEYS)):
+    for group, mlist, keys in (("planted", planted_markets, _named(PLANTED_KEYS, family)),
+                               ("none", empty_markets, EMPTY_KEYS)):
         totals[group] = {}
         for setup in setup_names:
             cells = card["cells"][setup]
@@ -299,18 +334,18 @@ def summarize_sources(card: dict) -> dict:
             stats: dict[str, Any] = {k: sum(c[k] for c in subset.values()) for k in ("finished", "started", "scored")}
             stats["sessions"] = len(mlist) * card["bench"]["runs"]
             for k in keys:
-                stats[k] = _mean_across_markets(subset, k) if k in MEAN_KEYS else _sum_across_markets(subset, k)
+                stats[k] = _mean_across_markets(subset, k) if k in mean_keys else _sum_across_markets(subset, k)
             stats["total_cost_usd"] = _sum_across_markets(subset, "cost_usd")
             stats["total_minutes"] = _sum_across_markets(subset, "minutes")
             if group == "planted" and not reserved:
-                stats["breakdown"] = _breakdown(card["markets"], subset)
+                stats["breakdown"] = _breakdown(card["markets"], subset, family)
             totals[group][setup] = stats
         if len(setup_names) == 2:
             a, b = (card["cells"][s] for s in setup_names)
             comparison[group] = {
                 k: compare_graded(
                     [(_values(a[m], k), _values(b[m], k)) for m in mlist if m in a and m in b],
-                    directional=(group == "planted" and k in DIRECTIONAL_KEYS),
+                    directional=(group == "planted" and k in directional),
                 )
                 for k in keys
             }
@@ -346,8 +381,10 @@ def summarize_sources(card: dict) -> dict:
 def compare_sources_scorecards(doc_a: dict, path_a: Path, doc_b: dict, path_b: Path, *,
                                setup_a: str | None = None, setup_b: str | None = None,
                                deals: int = DEALS, alpha: float = ALPHA) -> dict:
-    """Compare two finished `--suite sources` scorecards on the same seeds."""
+    """Compare two finished `--suite sources`, or two `--suite stocks`, scorecards on the same seeds."""
     ba, bb = doc_a["bench"], doc_b["bench"]
+    family = FAMILIES[ba["suite"]]
+    capture = f"{family.source}_capture"
     for label, doc in (("first", doc_a), ("second", doc_b)):
         why = _is_unfinished(doc)
         if why is not None:
@@ -387,9 +424,9 @@ def compare_sources_scorecards(doc_a: dict, path_a: Path, doc_b: dict, path_b: P
     planted_comp = {
         k: compare_graded(
             list(zip(planted_a.get(k) or [], planted_b.get(k) or [])),
-            deals=deals, alpha=alpha, directional=k in DIRECTIONAL_KEYS,
+            deals=deals, alpha=alpha, directional=k in _named(DIRECTIONAL_KEYS, family),
         )
-        for k in PLANTED_KEYS
+        for k in _named(PLANTED_KEYS, family)
     }
     if planted_comp["score"]["markets"] == 0:
         raise AgentError("no planted market has scored sessions on both sides")
@@ -409,7 +446,7 @@ def compare_sources_scorecards(doc_a: dict, path_a: Path, doc_b: dict, path_b: P
     none_b = (doc_b["totals"].get("none") or {}).get(name_b)
 
     return {
-        "suite": "sources",
+        "suite": family.suite,
         "generator_version": gv_a,
         "reserved": bool(ba.get("reserved")),
         "markets": ba["markets"],
@@ -422,7 +459,7 @@ def compare_sources_scorecards(doc_a: dict, path_a: Path, doc_b: dict, path_b: P
             "engine_commit": ba.get("engine_commit"),
             "engine_modified": ba.get("engine_modified"),
             "score": tot_a.get("score"),
-            "series_capture": tot_a.get("series_capture"),
+            capture: tot_a.get(capture),
             "price_capture": tot_a.get("price_capture"),
             "totals": {"planted": tot_a, "none": none_a},
         },
@@ -433,13 +470,13 @@ def compare_sources_scorecards(doc_a: dict, path_a: Path, doc_b: dict, path_b: P
             "engine_commit": bb.get("engine_commit"),
             "engine_modified": bb.get("engine_modified"),
             "score": tot_b.get("score"),
-            "series_capture": tot_b.get("series_capture"),
+            capture: tot_b.get(capture),
             "price_capture": tot_b.get("price_capture"),
             "totals": {"planted": tot_b, "none": none_b},
         },
         "main": planted_comp["score"],
         "price": planted_comp["price_capture"],
-        "series": planted_comp["series_capture"],
+        family.source: planted_comp[capture],
         "comparison": {"planted": planted_comp, "none": empty_comp},
     }
 
@@ -464,12 +501,14 @@ def _fmt_setup_series(s: dict) -> str:
 def format_sources_comparison(result: dict) -> str:
     from .bench import _table
 
+    family = FAMILIES[result["suite"]]
+    capture = f"{family.source}_capture"
     a, b = result["first"], result["second"]
-    m, pr, sr = result["main"], result["price"], result["series"]
+    m, pr, sr = result["main"], result["price"], result[family.source]
     label_a = f"first ({a['setup']})"
     label_b = f"second ({b['setup']})"
     lines = [
-        "Sources bench comparison" + (" (RESERVED)" if result["reserved"] else ""),
+        f"{family.suite.title()} bench comparison" + (" (RESERVED)" if result["reserved"] else ""),
         f"Generator v{result['generator_version']}, {result['markets']} planted market(s), "
         f"seeds digest {result['seeds_sha256'][:12]}.",
         f"  first:  {a['setup']} from {a['path']} (engine {a['engine_commit'] or 'unknown'}"
@@ -478,13 +517,13 @@ def format_sources_comparison(result: dict) -> str:
         + (", modified" if b.get("engine_modified") else "") + f", effort {b.get('effort') or 'not recorded'})",
         "",
         f"Main score:     {_fmt_val(a['score'])} -> {_fmt_val(b['score'])} ({_fmt_comp(m)})",
-        f"Series capture: {_fmt_val(a['series_capture'])} -> {_fmt_val(b['series_capture'])} ({_fmt_comp(sr)})",
+        f"{family.title + ' capture:':<15} {_fmt_val(a[capture])} -> {_fmt_val(b[capture])} ({_fmt_comp(sr)})",
         f"Price capture:  {_fmt_val(a['price_capture'])} -> {_fmt_val(b['price_capture'])} ({_fmt_comp(pr)})",
     ]
 
     rows = [["planted markets", label_a, label_b, "difference (second - first)"]]
     ta, tb = a["totals"]["planted"], b["totals"]["planted"]
-    for k in PLANTED_KEYS:
+    for k in _named(PLANTED_KEYS, family):
         rows.append([KEY_LABELS.get(k, k.replace("_", " ")), _fmt_val(ta.get(k)), _fmt_val(tb.get(k)),
                      _fmt_comp(result["comparison"]["planted"].get(k))])
     lines += ["", *_table(rows, "")]
@@ -504,18 +543,22 @@ def format_sources(card: dict) -> str:
     from .bench import _evaluator_lines, _table
 
     b = card["bench"]
+    family = FAMILIES[b["suite"]]
+    own = family.source
     names = list(card["totals"]["planted"])
     lines = [
-        "Sources daily bench" + (" — RESERVED, final check only. Totals only." if b["reserved"] else ""),
+        f"{family.suite.title()} daily bench" + (" — RESERVED, final check only. Totals only." if b["reserved"] else ""),
         f"{b['markets']} planted market(s), one empty market. {b['runs']} run(s) per market and set-up. "
-        f"{b['sessions']} sessions planned. Generator v{b.get('generator_version', GENERATOR_VERSION)}.",
+        f"{b['sessions']} sessions planned. Generator v{b.get('generator_version', family.generator_version)}.",
     ]
     if not b["finished"]:
         lines.append(f"INCOMPLETE. Missing trials: {card['missing']}")
     if not b["reserved"]:
         lines.append(f"First seed {b['seed']}. Engine {b['engine_commit']}.")
         for s in card["setups"]:
-            lines.append(f"  {s['name']} from {s['from']}, series {_fmt_setup_series(s)}, "
+            offered = (f"stock_group {'on' if s.get('stock_groups') else 'off'}" if own == "stocks"
+                       else f"series {_fmt_setup_series(s)}")
+            lines.append(f"  {s['name']} from {s['from']}, {offered}, "
                          f"model {s['model']}, effort {s.get('effort') or 'not recorded'}, assignment {s['assignment']}")
         if len(names) == 2:
             lines.append("They differ in " + (", ".join(card["differ_in"]) or "nothing the bench compares"))
@@ -525,7 +568,7 @@ def format_sources(card: dict) -> str:
         ec = (card.get("comparison") or {}).get("none") or {}
         lines.append("")
         for label, comp in (
-            ("Series capture", pc.get("series_capture")),
+            (f"{family.title} capture", pc.get(f"{own}_capture")),
             ("Price capture", pc.get("price_capture")),
             ("Main score", pc.get("score")),
             ("False confirmed (planted)", pc.get("false_confirmed")),
@@ -535,7 +578,8 @@ def format_sources(card: dict) -> str:
                 reason = f" ({comp['reason']})" if comp.get("reason") else ""
                 lines.append(f"{label} ({names[1]} vs {names[0]}): {_fmt_comp(comp)}{reason}")
 
-    for group, title, keys in (("planted", "Planted markets", PLANTED_KEYS), ("none", "Empty market", EMPTY_KEYS)):
+    for group, title, keys in (("planted", "Planted markets", _named(PLANTED_KEYS, family)),
+                               ("none", "Empty market", EMPTY_KEYS)):
         cells = card["totals"].get(group) or {}
         if not cells:
             continue
@@ -554,8 +598,8 @@ def format_sources(card: dict) -> str:
 
         if group == "planted" and not b["reserved"]:
             for section, heading in (
-                ("series_by_tier", "Series effects by strength"),
-                ("series_by_kind", "Series effects by kind"),
+                (f"{own}_by_tier", f"{family.title} effects by strength"),
+                (f"{own}_by_kind", f"{family.title} effects by kind"),
                 ("price_by_tier", "Price effects by strength"),
                 ("price_by_kind", "Price effects by kind"),
             ):
@@ -571,7 +615,7 @@ def format_sources(card: dict) -> str:
     lines += [
         "",
         "Main score per session: sum(best capture across K planted effects) / (K + false signals registered).",
-        "Series effects require genuine dependence on offered series beyond prices.",
+        family.needs,
         "Within-market dealing compares sessions within each market (two-sided 10% cutoff -> better / worse / cannot tell).",
     ]
 
@@ -584,7 +628,7 @@ def format_sources(card: dict) -> str:
                                f"min {_fmt_minutes(r.get('minutes'))}, "
                                f"cost {_fmt_val(r.get('cost_usd'))}")
                     if r.get("score") is not None:
-                        sc = (f", score {r['score']:.4f} (series {r['series_capture']:.4f}, "
+                        sc = (f", score {r['score']:.4f} ({family.title.lower()} {r[f'{own}_capture']:.4f}, "
                               f"price {r['price_capture']:.4f}, false {r['false_registered']}/"
                               f"{r['false_confirmed']} conf), {res_txt}")
                     elif r.get("scored"):
