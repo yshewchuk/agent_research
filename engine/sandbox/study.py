@@ -59,7 +59,9 @@ from __future__ import annotations
 import functools as _functools
 import hashlib as _hashlib
 import inspect as _inspect
+from collections import Counter as _Counter
 from dataclasses import dataclass as _dataclass
+from dataclasses import replace as _replace
 
 import numpy as np
 import pandas as pd
@@ -229,22 +231,40 @@ def _outcomes(bars: _Bars, given) -> list[_Column]:
 
 @_dataclass
 class _Ask:
-    """One comparison: the correlation of x and y over the bars where both have a value."""
-    x: np.ndarray
-    y: np.ndarray
+    """One comparison: the correlation of x and y over the bars where both have a value. For a pool, x
+    and y hold a column for each fund, and it is the average over all bars of all funds of the product
+    of the two, each standardised within its fund (or only less its mean there, when not `even`)."""
+    x: np.ndarray | list
+    y: np.ndarray | list
     ranks: bool = False                 # correlate their ranks
+    even: bool = True                   # give every column the same size
     luck: float = float("nan")          # what the strongest of all the comparisons reaches by luck
     swings: float = float("inf")        # how many separate slides there are
+    funds: float = float("nan")         # a pool's: how many funds that do not move together it is worth
+
+    @property
+    def pairs(self) -> list[tuple[np.ndarray, np.ndarray]]:
+        return list(zip(self.x, self.y)) if isinstance(self.x, list) else [(self.x, self.y)]
 
 
-def _standard(v: np.ndarray, ranks: bool) -> np.ndarray:
+@_dataclass
+class _Daily:
+    """One comparison that is an average over days: what each day gives, NaN where it does not count."""
+    days: np.ndarray
+    horizon: int
+    least: float = 0.0                  # its size by luck is no smaller than this
+    luck: float = float("nan")
+    swings: float = float("inf")
+
+
+def _standard(v: np.ndarray, ranks: bool, even: bool = True) -> np.ndarray:
     known = np.isfinite(v)
     out, u = np.zeros(len(v)), v[known]
     if len(u):
         u = _later.rank(u) if ranks else u
         u = u - u.mean()
         size = np.sqrt((u * u).mean())
-        out[known] = u / size if size > 0 else 0.0
+        out[known] = (u / size if even else u) if size > 0 else 0.0
     return out
 
 
@@ -266,11 +286,13 @@ def _pull(products: np.ndarray, usable: float) -> float:
     return -PULL * float(products[size - size // 2:].sum()) / (usable * size)
 
 
-def _by_luck(asks: list[_Ask], bars: _Bars) -> None:
+def _by_luck(asks: list[_Ask | _Daily], bars: _Bars) -> None:
     """Give every comparison its `luck` (see the module text)."""
-    placed = []
+    placed, averages = [], [ask for ask in asks if isinstance(ask, _Daily)]
     for ask in asks:
-        both = np.flatnonzero(np.isfinite(ask.x) & np.isfinite(ask.y))
+        if isinstance(ask, _Daily):
+            continue
+        both = np.flatnonzero(np.any([np.isfinite(x) & np.isfinite(y) for x, y in ask.pairs], axis=0))
         if len(both):
             first, last = int(bars.row[both[0]]), int(bars.row[both[-1]]) + 1
             if last - first >= MIN_SLIDES:
@@ -288,17 +310,50 @@ def _by_luck(asks: list[_Ask], bars: _Bars) -> None:
             groups.append((first, last, [ask]))
     rng = np.random.default_rng(SEED)
     best, sizes = np.zeros(DRAWS), []
-    for first, last, members in groups:
-        size, pull, swings, likeness = _slide(members, first, last, bars)
-        sizes.append((members, size, pull, swings))
+    families = [(members, *_slide(members, first, last, bars)) for first, last, members in groups]
+    averages = [ask for ask in averages if np.isfinite(ask.days).sum() >= 2 * _block(ask.horizon)]
+    if averages:
+        families.append((averages, *_over_days(averages)))
+    for members, size, pull, freedom, likeness in families:
+        sizes.append((members, size, pull, freedom))
         weight, axes = np.linalg.eigh(likeness)
         draws = rng.normal(size=(DRAWS, len(members))) @ (axes * np.sqrt(np.maximum(weight, 0.0))).T
         best = np.maximum(best, np.abs(draws).max(axis=1))
     strongest = float(np.quantile(best, LUCK_LEVEL))
-    for members, size, pull, swings in sizes:
-        level = _t_quantile(strongest, swings) * size + np.abs(pull)
-        for ask, luck, count in zip(members, level, swings):
-            ask.luck, ask.swings = float(luck) if luck > 0 else float("nan"), float(count)
+    for members, size, pull, freedom in sizes:
+        level = _t_quantile(strongest, freedom) * size + np.abs(pull)
+        for ask, luck, count in zip(members, level, freedom):
+            ask.luck = float(luck) if luck > 0 else float("nan")
+            if isinstance(ask, _Ask):
+                ask.swings = float(count)
+
+
+def _block(horizon: int) -> int:
+    return max(2 * horizon, _later.MIN_BLOCK)
+
+
+def _over_days(asks: list[_Daily]):
+    """What `_slide` returns, for averages over days: the size by luck of each, from the sums of all
+    blocks of days. It is the range test_signal gives (engine/groups.py, `date_range` and `widening`)
+    worked out without drawing: blocks as long, and the same allowance for the overlap a block cuts at
+    its ends, for the average being taken out, and, as the freedom of Student's t, for few blocks."""
+    longest = max(_block(ask.horizon) for ask in asks)
+    size, freedom, sums = np.empty(len(asks)), np.empty(len(asks)), []
+    for k, ask in enumerate(asks):
+        there, block = np.isfinite(ask.days), _block(ask.horizon)
+        count = int(there.sum())
+        off = np.zeros(len(there) + 2 * longest)              # room for the blocks that reach past the ends
+        off[longest:-longest][there] = ask.days[there] - ask.days[there].mean()
+        total = np.concatenate(([0.0], np.cumsum(off)))
+        of_blocks = total[block:] - total[:-block]
+        kept = _later.overlap_kept(ask.horizon, block) * (count - block) / count
+        size[k] = max(np.sqrt(float(of_blocks @ of_blocks) / block / kept) / count, ask.least)
+        freedom[k] = count / block - 1.0
+        sums.append(total[longest:] - total[:-longest])
+    sums = np.array(sums)
+    length = np.sqrt((sums * sums).sum(axis=1))
+    sums /= np.where(length > 0, length, 1.0)[:, None]
+    return size, np.zeros(len(asks)), freedom, sums @ sums.T
 
 
 def _separate(products: np.ndarray, count: int) -> float:
@@ -320,6 +375,7 @@ class _Laid:
     squares: np.ndarray                 # their sum at each place of the day
     count: np.ndarray                   # how many it has at each place of the day
     swings: float                       # how many separate values its own slowness leaves
+    even: np.ndarray                    # its standardised values
 
 
 def _slide(asks: list[_Ask], first: int, last: int, bars: _Bars):
@@ -330,21 +386,23 @@ def _slide(asks: list[_Ask], first: int, last: int, bars: _Bars):
     inside = (bars.row >= first) & (bars.row < last)
     at = bars.at[inside] - first * width
     known: dict = {}
+    left = _Counter((id(v), ask.ranks, ask.even) for ask in asks for pair in ask.pairs for v in pair)
 
-    def transform(v: np.ndarray, ranks: bool):
-        key = (id(v), ranks)
+    def transform(v: np.ndarray, ask: _Ask):
+        key = (id(v), ask.ranks, ask.even)
         if key not in known:
             laid = np.full(length, np.nan)
             laid[at] = v[inside]
-            have, even = np.isfinite(laid), _standard(laid, ranks)
+            have, even = np.isfinite(laid), _standard(laid, ask.ranks, ask.even)
             square = (even * even).astype(np.float32)
             waves = np.fft.rfft(even)
             own = np.fft.irfft(waves * np.conj(waves), length)[::width]
             known[key] = _Laid(waves, np.fft.rfft(have.astype(np.float64)),
                                _hashlib.blake2b(np.packbits(have).tobytes(), digest_size=16).digest(), square,
                                square.reshape(slides, width).sum(axis=0, dtype=np.float64),
-                               have.reshape(slides, width).sum(axis=0), _separate(own, slides))
-        return known[key]
+                               have.reshape(slides, width).sum(axis=0), _separate(own, slides), even)
+        left[key] -= 1
+        return known[key] if left[key] else known.pop(key)          # a pool has too many to keep them all
 
     overlap: dict = {}
     begin = max(1, int(np.ceil(NEAR_AFTER * slides)))
@@ -352,20 +410,24 @@ def _slide(asks: list[_Ask], first: int, last: int, bars: _Bars):
     slid = np.empty((len(asks), end - begin))
     usable, pull, wild, swings = np.empty(len(asks)), np.empty(len(asks)), np.ones(len(asks)), np.empty(len(asks))
     for k, ask in enumerate(asks):
-        x, y = transform(ask.x, ask.ranks), transform(ask.y, ask.ranks)
-        if (x.where, y.where) not in overlap:
-            both = np.fft.irfft(np.conj(x.there) * y.there, length)[::width]
-            overlap[x.where, y.where] = np.maximum(both.round(), 1.0)
-        shared = overlap[x.where, y.where]
-        products = np.fft.irfft(np.conj(x.waves) * y.waves, length)
-        usable[k], pull[k], swings[k] = shared[0], _pull(products, shared[0]), x.swings
+        pairs = [(transform(x, ask), transform(y, ask)) for x, y in ask.pairs]
+        shared, products = 0.0, []
+        for x, y in pairs:
+            if (x.where, y.where) not in overlap:
+                both = np.fft.irfft(np.conj(x.there) * y.there, length)[::width]
+                overlap[x.where, y.where] = np.maximum(both.round(), 1.0)
+            shared = shared + overlap[x.where, y.where]
+            products.append(np.fft.irfft(np.conj(x.waves) * y.waves, length))
+        whole = products[0] if len(pairs) == 1 else np.sum(products, axis=0)
+        usable[k], pull[k], swings[k] = shared[0], _pull(whole, shared[0]), np.mean([x.swings for x, _y in pairs])
         # the mean product of squares where the two are, over its mean when they are slid
-        here = float(x.square @ y.square) / shared[0]
-        slid_there = float(x.squares @ y.squares) / max(float(x.count @ y.count), 1.0)
+        here, slid_there = _squares(pairs, shared[0], slides)
         if slid_there > 0:
             wild[k] = max(1.0, here / slid_there)
-        r = products[::width] / shared
+        r = whole[::width] / shared
         slid[k] = ((r - r.mean()) * np.sqrt(shared))[begin:end]
+        if isinstance(ask.x, list):
+            ask.funds = _worth([p / shared for p in products], np.sqrt(shared), slid[k], begin, end)
     size = np.sqrt((slid ** 2).mean(axis=1))
     even = slid / np.where(size > 0, size, 1.0)[:, None]
     # how many of the slides are separate: neighbours resemble each other when values or outcomes are
@@ -375,6 +437,27 @@ def _slide(asks: list[_Ask], first: int, last: int, bars: _Bars):
         f = np.fft.rfft(row, 2 * count)
         swings[k] = min(swings[k], _separate(np.fft.irfft(f * np.conj(f), 2 * count), count))
     return size * np.sqrt(wild / usable), pull, np.maximum(swings, 8.0), even @ even.T / count
+
+
+def _squares(pairs: list[tuple[_Laid, _Laid]], shared: float, slides: int) -> tuple[float, float]:
+    """The mean square of the products where the two columns are, and its mean over all slides. For a
+    pool (a row is a day) it is that of the sum over the funds of a day, which holds what they share."""
+    if len(pairs) == 1:
+        x, y = pairs[0]
+        return float(x.square @ y.square) / shared, float(x.squares @ y.squares) / max(float(x.count @ y.count), 1.0)
+    a, b = (np.column_stack([pair[i].even for pair in pairs]) for i in (0, 1))
+    slid = float(((a.T @ a) * (b.T @ b)).sum()) / slides
+    there = sum(float(x.count @ y.count) for x, y in pairs) / slides
+    return float(((a * b).sum(axis=1) ** 2).sum()) / shared, slid / max(there, 1.0)
+
+
+def _worth(parts: list[np.ndarray], scale: np.ndarray, whole: np.ndarray, begin: int, end: int) -> float:
+    """How many funds that do not move together a pool is worth: over the slides, funds that add
+    nothing to each other move the pool by the sum of what each moves it, and separate ones by the
+    root of the sum of squares. From 1, for copies of one fund, to the number of funds."""
+    each = [float(np.sqrt((((p - p.mean()) * scale)[begin:end] ** 2).mean())) for p in parts]
+    funds, size = sum(e > 0 for e in each), float(np.sqrt((whole ** 2).mean()))
+    return min(max((sum(each) / size) ** 2, 1.0), float(funds)) if size > 0 else float("nan")
 
 
 # ---------- tables ----------

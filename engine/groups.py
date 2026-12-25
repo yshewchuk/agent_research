@@ -20,13 +20,11 @@ from collections.abc import Mapping
 import numpy as np
 
 from .measure import (BOOTSTRAP_SAMPLES, BOOTSTRAP_SEED, MAX_SIMILAR_LISTED, MIN_BLOCK, MIN_PAIRS, MIN_PERIOD_BARS,
-                      _sign, overlap_kept, period_labels)
-from .outcomes import MIN_GROUP, GroupSpec, forward_return
+                      _sign, period_labels)
+from .outcomes import GroupSpec, forward_return
 from .sandbox import later
+from .sandbox.later import MIN_FUNDS, centred_ranks, daily_terms, overlap_kept
 
-# funds that must have a value and an outcome for a day to count: the smallest group with one
-# fund missing, or left out
-MIN_FUNDS = MIN_GROUP - 1
 POSITIONS = 10        # places in a baseline's daily ranking that `remainder` tells apart
 MEASURED = ("Each day the funds are ranked by the signal's value and by their later return, and the two orders are "
             "compared by rank correlation. rank_correlation is the mean over the days. A day is one observation, "
@@ -67,26 +65,7 @@ def first_day(values) -> int | None:
     return int(found[0]) if len(found) else None
 
 
-# ---------- one day's ranking ----------
-
-def centred_ranks(x: np.ndarray, use: np.ndarray) -> np.ndarray:
-    """Each row's average ranks among the entries in `use`, less their mean; 0 elsewhere."""
-    x = np.where(use, x, np.nan)
-    below = (x[:, None, :] < x[:, :, None]).sum(axis=2)
-    tied = (x[:, None, :] == x[:, :, None]).sum(axis=2)
-    middle = (use.sum(axis=1, keepdims=True) + 1) / 2.0
-    return np.where(use, below + (tied + 1) / 2.0 - middle, 0.0)
-
-
-def daily_terms(x: np.ndarray, y: np.ndarray, least: int = MIN_FUNDS) -> tuple[np.ndarray, np.ndarray]:
-    """(terms, counts): `counts` says which days count, and each such day's row of `terms` adds
-    up to its rank correlation, a term being what one fund contributes to it."""
-    use = np.isfinite(x) & np.isfinite(y)
-    a, b = centred_ranks(x, use), centred_ranks(y, use)
-    size = np.sqrt((a * a).sum(axis=1) * (b * b).sum(axis=1))
-    counts = (use.sum(axis=1) >= least) & (size > 0)
-    return np.where(counts[:, None], a * b / np.where(size > 0, size, 1.0)[:, None], 0.0), counts
-
+# ---------- one day's ranking (`centred_ranks` and `daily_terms` are shared with `study`: engine/sandbox/later.py) ----------
 
 def daily_correlations(x: np.ndarray, y: np.ndarray, least: int = MIN_FUNDS) -> np.ndarray:
     """The rank correlation of each day that counts, in time order."""
