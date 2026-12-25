@@ -296,12 +296,13 @@ def _hidden_relationship(item: dict, where: str, hidden: dict, hard: bool, quest
         if effect == "lead" and meta.get("version") == 1 and f"{series}:2" not in hidden:
             raise AgentError(f"{where}: missing delayed lead shift")
     elif sources and group != "built_in":
+        from .marketwide_market import KINDS as WKINDS
         from .sources_market import KINDS as SKINDS, TIERS as STIERS
         effect, tier = item.get("effect"), item.get("tier")
         source = item.get("source", "")
         if not isinstance(source, str):
             raise AgentError(f"{where}: source must be a symbol or series name")
-        if effect not in SKINDS or tier not in STIERS:
+        if effect not in (*SKINDS, *WKINDS) or tier not in STIERS:
             raise AgentError(f"{where}: unknown sources effect or tier")
         level = tier
         for key in ("tier", "effect_source", "version", "sign", "window", "horizon", "mode", "state_sign",
@@ -728,8 +729,9 @@ def judge(values: np.ndarray, card: dict, answers: Answers, references: dict, *,
     return out
 
 
-def capture(values: np.ndarray, shift: np.ndarray, direction: float) -> float:
-    """Shift variance explained by oriented signal ranks, relative to ideal ranks.
+def capture(values: np.ndarray, shift: np.ndarray, direction: float, order: np.ndarray | None = None) -> float:
+    """Shift variance explained by oriented signal ranks, relative to ideal ranks: those of the
+    shift, or of `order` when that is what an ideal signal would follow.
 
     Undefined observations take a neutral position, leaving the *whole* shift
     in the denominator. A signal cannot win by abstaining on all but two bars.
@@ -742,7 +744,7 @@ def capture(values: np.ndarray, shift: np.ndarray, direction: float) -> float:
     rho = pearson(weights, shift) or 0.
     if rho * direction <= 0:
         return 0.
-    ideal = pearson(rank(shift), shift)
+    ideal = pearson(rank(shift if order is None else order), shift)
     return min(1., (rho / ideal)**2) if ideal else 0.
 
 
