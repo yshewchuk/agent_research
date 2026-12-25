@@ -52,6 +52,9 @@ from typing import Iterator
 
 GIT_IDENTITY = ["-c", "user.name=research-engine", "-c", "user.email=research-engine@localhost",
                 "-c", "commit.gpgsign=false"]
+# Git still packs objects at its usual thresholds, but finishes before the writer
+# releases the ledger lock. Older Git versions use gc.autoDetach for this.
+GIT_FOREGROUND = ["-c", "maintenance.autoDetach=false", "-c", "gc.autoDetach=false"]
 STATUSES = ("ok", "rejected", "error")
 OPEN_REQUEST = "open"
 REQUEST_MARKS = ("planned", "built", "declined", OPEN_REQUEST)     # open again: takes back a mistaken mark
@@ -149,7 +152,8 @@ class Ledger:
 
     def _git(self, *args: str) -> str:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        r = subprocess.run(["git", "-C", str(self.path), *GIT_IDENTITY, *args], capture_output=True, text=True, env=env)
+        r = subprocess.run(["git", "-C", str(self.path), *GIT_FOREGROUND, *GIT_IDENTITY, *args],
+                           capture_output=True, text=True, env=env)
         if r.returncode != 0:
             raise LedgerError(f"git {args[0]} failed in the ledger: {r.stderr.strip()[:300]}")
         return r.stdout
@@ -473,6 +477,27 @@ class Ledger:
         signals = set(spec.get("signals") or [])
         if not signals:
             return signals, 0
+        links, releases = self._family_links(signals)
+        family = self._connected(links, signals)
+        used = sum(1 for r in releases if r["checksum"] != spec["checksum"]
+                   and family.intersection(r.get("signals") or []))
+        return family, used
+
+    def signal_families(self, signals: set[str]) -> list[tuple[list[str], int]]:
+        """Members and tests used for each distinct family, including every recorded release."""
+        if not signals:
+            return []
+        links, releases = self._family_links(signals)
+        seen, result = set(), []
+        for sid in sorted(signals):
+            if sid not in seen:
+                family = self._connected(links, {sid})
+                seen.update(family)
+                used = sum(1 for r in releases if family.intersection(r.get("signals") or []))
+                result.append((sorted(family), used))
+        return result
+
+    def _family_links(self, signals: set[str]) -> tuple[dict, list[dict]]:
         cards = self.signals()
         links = {card["signal_id"]: set() for card in cards}
         releases = self.holdout_releases()
@@ -501,15 +526,16 @@ class Ledger:
                     require_card(other)
                     links[sid].add(other)
                     links[other].add(sid)
+        return links, releases
 
+    @staticmethod
+    def _connected(links: dict, signals: set[str]) -> set[str]:
         pending = list(signals)
         while pending:
             new = links[pending.pop()] - signals
             pending.extend(new)
             signals.update(new)
-        used = sum(1 for r in releases if r["checksum"] != spec["checksum"]
-                   and signals.intersection(r.get("signals") or []))
-        return signals, used
+        return signals
 
     def record_holdout_release(self, release: dict) -> dict:
         """Record that the holdout of the strategy with `release["checksum"]` is being released,

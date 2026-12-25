@@ -6,6 +6,7 @@ that runs it does not hand it over (child.py). It reads the market the code was 
 at the run's cap, and nothing else.
 
     outcome   what came after each bar, for one fund, a pair or every fund
+    baseline  the engine's baseline predictor for each bar, for one fund, a pair or a group
     screen    many values against many outcomes: rank correlations
     levels    the outcome by level of a value, or of several values together
     states    the outcome, and a relationship, inside and outside a state
@@ -13,7 +14,7 @@ at the run's cap, and nothing else.
     lags      one relationship over a range of delays
     nearby    one calculation over a small range of settings
 
-Each but `outcome` returns a small table that fits an `explore` reply, and takes `periods`: the
+Each but `outcome` and `baseline` returns a small table that fits an `explore` reply, and takes `periods`: the
 number of consecutive stretches of the history to show it for. An outcome is the object
 `test_signal` takes (later.py), in which `symbol`, `horizon`, `kind` and `window` may be lists, or a
 Series, a DataFrame or a dict of Series of the caller's own.
@@ -448,6 +449,38 @@ def outcome(data, outcome):
     if len(columns) == 1:
         return pd.Series(columns[0].x, index=bars.days, name=columns[0].name)
     return pd.DataFrame({c.name: c.x for c in columns}, index=bars.days)
+
+
+@_offer("the engine's baseline predictor for each bar (known at that bar's close, NaN until defined): a Series for one "
+        "outcome, a DataFrame for several, or for forward_group_return a dict of DataFrames (trailing_return and "
+        "trailing_volatility) with one column per fund")
+def baseline(data, outcome):
+    bars = _Bars(data)
+    if isinstance(outcome, dict) and outcome.get("kind") == _later.GROUP_KIND:
+        funds, horizon = _later.parse_group(outcome, bars.symbols, bars.intraday)
+        frames = _later.group_baselines(bars.market, bars.count, funds, horizon)
+        return {name: pd.DataFrame(np.where(np.isfinite(arr), arr, np.nan), index=bars.days, columns=list(funds))
+                for name, arr in frames.items()}
+    asked = outcome if isinstance(outcome, (list, tuple)) else [outcome]
+    if not asked or not all(isinstance(d, dict) and "kind" in d for d in asked):
+        example = '{"kind": "forward_return", "symbol": "...", ' + (
+            '"window": "to_close"}' if bars.intraday else '"horizon": 5}')
+        raise TypeError(f"outcome must be an outcome object from the menu, such as {example}"
+                        + ("" if bars.intraday else f" (or {_later.GROUP_KIND} with symbols)"))
+    if any(d.get("kind") == _later.GROUP_KIND or (isinstance(d.get("kind"), (list, tuple))
+                                                  and _later.GROUP_KIND in d.get("kind")) for d in asked):
+        raise ValueError(f"ask for {_later.GROUP_KIND} on its own, not in a list with other outcomes")
+    wanted = list(dict.fromkeys(o for d in asked
+                                for o in _later.parse(d, bars.symbols, bars.intraday, bars.market.placement_bars)))
+    if len(wanted) > MAX_TRIED:
+        raise ValueError(f"that is {len(wanted)} outcomes; at most {MAX_TRIED} are computed in one call")
+    labels = [n[:MAX_NAME] for n in _later.names(wanted)]
+    if len(set(labels)) < len(labels):
+        raise ValueError("two of the outcomes would have the same name; ask for them in separate calls")
+    series = [np.where(np.isfinite(b), b, np.nan) for b in (_later.baseline(bars.market, bars.count, o) for o in wanted)]
+    if len(wanted) == 1:
+        return pd.Series(series[0], index=bars.days, name=labels[0])
+    return pd.DataFrame(dict(zip(labels, series)), index=bars.days)
 
 
 def _relate(bars: _Bars, values: list[_Column], outcomes: list[_Column], pairs: list[tuple[int, int]],

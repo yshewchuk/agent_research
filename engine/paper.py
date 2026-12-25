@@ -31,7 +31,7 @@ import math
 import os
 import secrets
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from itertools import zip_longest
 from numbers import Real
@@ -40,8 +40,9 @@ import numpy as np
 
 from .config import Instance
 from .curated import _bars_span
-from .evaluation import EvaluationError, _account, _load, _remove_jobs, _signal_values, checked_spec, signal_codes
-from .gates import LOWER_RISK, claim_of
+from .evaluation import (EvaluationError, _account, _load, _remove_jobs, _signal_values, checked_spec, signal_codes,
+                         signal_data)
+from .gates import RETURN, claim_of
 from .gates.edge import fair_benchmark
 from .groups import table
 from .ledger import Ledger, _dump, read_ledger
@@ -87,6 +88,9 @@ class Outcome:
     text: str
     failed: bool = False
     forward: bool = False
+    added: int = 0
+    through: date | None = None
+    waiting: bool = False
 
 
 @dataclass(frozen=True)
@@ -96,7 +100,6 @@ class Account:
     record: Record
     start: date
     period: Period | None = None
-    promoted: bool = False
 
     @property
     def folder(self) -> str:
@@ -210,7 +213,7 @@ def refresh_steps(inst: Instance, index: dict) -> list[str]:
     massive = (inst.data_settings.get("funds_source") or "massive") == "massive"
     sources = {e.get("source") for e in catalogue(index).values()}
     return ["research ingest funds" + (" --refresh-reference" if massive else ""),
-            *(f"research ingest {s}" for s in ("cboe", "orats") if s in sources), "research build-curated"]
+            *(f"research ingest {s}" for s in ("cboe", "orats", "treasury") if s in sources), "research build-curated"]
 
 
 # ---------- values, and whether two of them are the same ----------
@@ -350,7 +353,7 @@ class _Paper:
 
         return _as_far(run, self.first, self.stop if stop is None else stop)
 
-    def comparisons(self) -> dict[str, list[float]]:
+    def comparisons(self, reinvest: bool) -> dict[str, list[float]]:
         """The closing equity of each of the evaluator's benchmarks, as far as it runs."""
         fund, market = self.local["benchmark_fund"], self.inputs.market
         money = {"starting_cash": self.local["starting_cash"], "start": self.first}
@@ -362,7 +365,7 @@ class _Paper:
         runs = {
             FAIR_MIX: lambda stop: fair_benchmark(self.inputs, self.fair["weights"], stop=stop,
                                                   every=self.fair["every"], **money),
-            "buy_and_hold": simple(buy_and_hold(fund)),
+            "buy_and_hold": simple(buy_and_hold(fund, self.first, reinvest=reinvest)),
             "moving_average": simple(moving_average(fund)),
             "volatility_target": simple(volatility_target(fund, self.first)),
         }
@@ -482,6 +485,7 @@ class _Update:
         """A new account: the evaluator's funds, and the instance's settings as they are today."""
         return {"strategy_id": spec["strategy_id"], "checksum": spec["checksum"],
                 "evaluation_id": evaluation["evaluation_id"], "start": start.isoformat(),
+                "reinvest_dividends": True,
                 "symbols": self.load(spec["seen_through"]).market.symbols, "simulator": simulator_settings(self.inst)}
 
     def advance(self, item: Account) -> Outcome:
@@ -500,7 +504,7 @@ class _Update:
         if [d["day"] for d in record.days] != [market.label(b) for b in range(first, min(first + known, len(market)))]:
             raise EvaluationError("the store does not hold every session already recorded, so the account cannot go on")
         if first == len(market):
-            return Outcome(sid, f"starts on {start}; the store's data ends on {market.label(first - 1)}")
+            return Outcome(sid, f"starts on {start}; the store's data ends on {market.label(first - 1)}", waiting=True)
 
         codes = signal_codes(self.ledger, spec)
         code = self.ledger.read_strategy_code(sid)
@@ -508,20 +512,26 @@ class _Update:
         reads = sorted({name for text in codes.values() for name in series_named(text, data.data.series_names)})
         count, why, fault = _recordable(data.market, start, first, reads)
         count = max(count, known)
-        if item.period and not count:
-            self.save(item, None, [], [why])
-            return Outcome(sid, why, fault)
         tag = f"paper-{sid}-{secrets.token_hex(4)}"
+        prepared, last_stock = signal_data(self.ledger, codes, data, self.storage, self.runner, tag)
+        if last_stock is not None and count > known and last_stock < market.keys[first + count - 1]:
+            count = max(known, int(np.searchsorted(market.keys, last_stock, side="right")) - first)
+            why = f"waiting for daily stock observations after {_day(last_stock)}"
+        if (item.period or last_stock is not None) and not count:
+            self.save(item, None, [], [why])
+            return Outcome(sid, why, fault, waiting=True)
         try:
-            signals = _signal_values(self.runner, codes, data.data, tag, groups)
+            signals = _signal_values(self.runner, codes, prepared, tag, groups)
             prints = _fingerprints(market, signals, first, first + count)
             troubles = [why] if why else []
             if known == count and prints[-1:] == [d["fingerprint"] for d in record.days[-1:]]:
                 self.save(item, None, [], troubles)
-                return Outcome(sid, why or f"nothing to add, recorded through {record.days[-1]['day']}", fault)
-            # A lower-risk holdout reports weights fitted on the test itself. A promoted
-            # account must not import those weights into its comparison.
-            if item.period or (item.promoted and claim_of(spec) == LOWER_RISK):
+                through = parse_date(record.days[-1]["day"]) if known else None
+                return Outcome(sid, why or f"nothing to add, recorded through {through}", fault,
+                               through=through, waiting=through != self.completed)
+            # Only the return test carries the development mix into its first check.
+            # The other tests fit a fresh mix on the test itself.
+            if item.period or claim_of(spec) != RETURN:
                 weights = development_weights(evaluation)
             else:
                 holdout = next(g for g in evaluation["report"]["gates"] if g["name"] == "holdout")
@@ -541,7 +551,9 @@ class _Update:
             if late_error is not None and error is None:
                 detail = "" if item.period else f": {late_error}"
                 troubles.append(f"with every fill one session late it stopped on {market.label(late_error.bar)}{detail}")
-            today = paper.days(main, late, paper.comparisons(), prints)
+            # Accounts opened before reinvestment keep the original rule on every replay.
+            comparisons = paper.comparisons(account.get("reinvest_dividends", False))
+            today = paper.days(main, late, comparisons, prints)
             new, notes = today[known:], []
             if known and new:
                 recorded, replayed, following = (_accounts(d) for d in (record.days[-1], today[known - 1], new[0]))
@@ -557,7 +569,9 @@ class _Update:
         self.save(item, None if record.account else account, new, troubles, notes)
         said = [f"{len(new)} session{'s' if len(new) != 1 else ''} added, through {new[-1]['day']}"] if new else []
         said += [f"{len(found)} value{'s' if len(found) != 1 else ''} revised under recorded sessions"] if found else []
-        return Outcome(sid, "; ".join(said + troubles) or f"nothing to add, recorded through {today[-1]['day']}", fault)
+        through = parse_date(today[-1]["day"])
+        return Outcome(sid, "; ".join(said + troubles) or f"nothing to add, recorded through {through}", fault,
+                       added=len(new), through=through, waiting=through != self.completed)
 
     def save(self, item: Account, account: dict | None, new: list[dict], troubles: list[str], notes: list[dict] = ()) -> None:
         """Create the files of one update in one commit, or none of them. A trouble already noted since
@@ -701,15 +715,16 @@ def accounts(ledger: Ledger) -> tuple[list[Account | Outcome], list[Account | Ou
                 start = max(start, next_session(max(local_day(evaluation["recorded"]), last_followed[sid])))
             if record.account:
                 start = parse_date(record.account["start"])
-            approved.append(Account(spec, evaluation, record, start, promoted=sid in last_followed))
+            approved.append(Account(spec, evaluation, record, start))
         except Exception:  # one damaged account
             approved.append(Outcome(sid, "its paper record cannot be read", True))
     return approved, forward
 
 
 def update(inst: Instance, *, storage: Storage | None = None, runner: Runner | None = None,
-           clock: Callable[[], datetime] = now) -> list[Outcome]:
-    """Bring each account up to the last completed session. A failure stops only its own strategy."""
+           clock: Callable[[], datetime] = now, through: date | None = None) -> list[Outcome]:
+    """Record up to the last completed session or the earlier one selected by a daily run.
+    Always use the actual write time to decide whether a record was in time."""
     ledger = Ledger(inst.ledger_dir)
     out = []
     with _one_at_a_time(ledger):
@@ -720,8 +735,9 @@ def update(inst: Instance, *, storage: Storage | None = None, runner: Runner | N
             approved, forward = accounts(snapshot)
         if not approved and not forward:
             return []
+        completed = last_completed(clock())
         up = _Update(inst, storage or open_storage(inst), ledger, runner or runner_for(inst), clock,
-                     last_completed(clock()))
+                     min(completed, through) if through else completed)
         for item in [*approved, *forward]:
             if isinstance(item, Outcome):
                 out.append(item)
@@ -732,7 +748,7 @@ def update(inst: Instance, *, storage: Storage | None = None, runner: Runner | N
                 continue
             try:
                 result = up.advance(item)
-                out.append(Outcome(sid, result.text, result.failed, bool(item.period)))
+                out.append(replace(result, forward=bool(item.period)))
             except Exception as e:  # whatever stops this strategy must not stop the next
                 # A signal or strategy exception can echo arbitrary history. Keep it out of the
                 # forward record, console and page, including on a failure before the first day.

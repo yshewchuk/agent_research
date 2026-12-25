@@ -268,18 +268,38 @@ def test_a_new_period_after_a_longer_holdout_is_independent(world):
     assert f"Result since {START}" not in text and f"Result since {next_session(START)}" in text
 
 
-def test_lower_risk_promotion_does_not_use_test_weights(world):
-    sid = world.untested(claim="lower_risk")
-    follow(world, sid)
-    world.evening(START)
+@pytest.mark.parametrize("claim,first_check", [
+    ("lower_risk", "downside_size"), ("steady_growth", "beats_cash"), ("falling_markets", "enough_declines"),
+])
+@pytest.mark.parametrize("followed", [False, True])
+def test_claim_uses_development_weights_whether_approved_directly_or_after_following(world, claim, first_check, followed):
+    sid = world.untested(claim=claim)
+    d = days_from(6)
+    # BBB rises by 10% on the third day of each account. The audit held half in BBB.
+    frame = flat_bars(d[5], BBB=[(d[2], 110.0), (d[3], 100.0), (d[5], 110.0)])
+    estimate = f"35% of samples lasting 40 sessions met the {claim.replace('_', '-')} claim"
+    if followed:
+        follow(world, sid)
+        assert estimate in world.page()
+        world.evening(d[2], frame)
+        assert record(world, sid).days[-1]["comparisons"]["fair_mix"]["equity"] == 104_999
+        assert "Distinguishing" not in world.page()
+
     ev, = world.ledger.evaluations(sid)
     ev.update(verdict="passed", holdout_released=True)
     ev["report"].update(verdict="passed", holdout_released=True)
-    # Lower-risk holdouts report the test's weights at gate level, with no weights in the checks.
+    # The test's own weights are at gate level. Its checks contain no weights.
     ev["report"]["gates"][-1].update(passed=True, numbers={"fair_benchmark_weights": {"AAA": 0.9}},
-                                     checks=[{"name": "downside_size", "numbers": {}}])
+                                     checks=[{"name": first_check, "numbers": {}}])
     world.ledger.write_evaluation(ev)
-    d = days_from(4)
-    world.evening(d[3], flat_bars(d[3], BBB=[(d[3], 110.0)]))
-    assert world.record(sid).days[-1]["comparisons"]["fair_mix"]["equity"] == 104_999
-    assert "35% of samples lasting 40 sessions met the lower-risk claim" in world.page()
+    start = 3 if followed else 0
+    world.evening(d[start], frame)
+    before = world.files()
+    assert not any(o.failed for o in world.evening(d[start + 2], frame))
+    assert world.files().items() >= before.items()
+    days = world.record(sid).days
+    assert len(days) == 3 and days[-1]["comparisons"]["fair_mix"]["equity"] == 104_999
+    approved, _, forward = world.page().partition("## Forward tracking")
+    assert claim in approved and estimate in approved and "measured edge" not in approved
+    if followed:
+        assert claim in forward and estimate in forward and "Trades for the next open" not in forward

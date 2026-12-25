@@ -1,0 +1,110 @@
+"""Reproduce the stock table measurements on Linux with python -m tests.study_stock_table."""
+import gzip
+import json
+import resource
+import tempfile
+import time
+from datetime import date
+
+import numpy as np
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
+
+from engine import curated, stock_table
+from engine.ingest.events import sessions_between
+from engine.storage import LocalStorage
+
+
+def errors():
+    """Count errors on isolated overnight events with noise in prices and share volume."""
+    rng = np.random.default_rng(824)
+    n = 10_000
+    prices = rng.choice([1.5, 2, 3, 4, 5, 10], n) ** rng.choice([-1., 1.], n)
+    price = rng.lognormal(0, .03, n) / prices
+    # Half the missing events still affected both adjusted fields in the price file.
+    adjusted = rng.random(n) < 0.5
+    volume = rng.lognormal(0, .35, n) * np.where(adjusted, 1, prices)
+    flagged = stock_table._suspected(price, volume, np.where(adjusted, prices, 1))
+    print(f"Unlisted splits missed: {(~flagged).sum()}/{n}")
+    # Real moves of 30-80% down and 30-300% up, on independently changing volume.
+    price = np.r_[rng.uniform(.2, .7, n // 2), rng.uniform(1.3, 4, n // 2)]
+    flagged = stock_table._suspected(price, rng.lognormal(0, .8, n), np.ones(n))
+    print(f"Genuine moves flagged: {flagged.sum()}/{n}")
+
+    # A more extreme stress test. Each new price lasts six bars and the next
+    # trial starts after six bars at the original price. Score only the move in.
+    size = np.exp(rng.uniform(np.log(1.5), np.log(50), n))
+    price = np.where(np.arange(n) < n // 2, 1 / size, size)
+    rows = np.zeros((n, 12), dtype=stock_table.ROW)
+    rows["sessions_since"] = 1
+    rows["close"] = 100
+    rows["close"][:, 1:7] = 100 * price[:, None]
+    rows["open"] = rows["close"]
+    rows["volume"] = 100
+    rows["volume"][:, 1] *= rng.lognormal(0, .8, n)
+    stock_table._returns(rows.ravel(), np.ones(rows.size), np.ones(rows.size))
+    move = rows[:, 1]
+    for reason in ("price_scale", "suspected_split"):
+        print(f"Persistent moves flagged as {reason}: {(move['reason'] == stock_table.REASONS.index(reason)).sum()}/{n}")
+    print(f"Persistent moves lost overall: {np.isnan(move['close_return']).sum()}/{n}")
+
+
+def make_sample(storage, count=5000):
+    rng = np.random.default_rng(2718)
+    days = [str(d) for d in sessions_between(date(2005, 1, 1), date(2024, 12, 31))]
+    codes = [f"S{i:05}" for i in range(count)]
+    files = {}
+
+    def put(name, obj):
+        key = f"raw/eodhd/{name}.json.gz"
+        files[key] = {"sha256": storage.put(key, gzip.compress(json.dumps(obj).encode(), compresslevel=1))}
+
+    members = {}
+    for year in range(2005, 2025):
+        chosen = rng.permutation(codes)[:1500].tolist()
+        members[year] = {"most_traded": chosen[:1000], "smaller": chosen[1000:]}
+    put("sample/members-2025-01-01", members)
+    for start in range(0, count, 50):
+        eod, splits = {}, {}
+        for code in codes[start:start + 50]:
+            k = rng.integers(1, len(days))
+            splits[code] = f"Date,Stock Splits\n{days[k]},2.000000/1.000000\n"
+            adjusted = 50 * np.exp(rng.normal(0, .015, len(days)).cumsum())
+            close = adjusted.copy()
+            close[:k] *= 2
+            opening = close * rng.lognormal(0, .01, len(days))
+            high, low = np.maximum(opening, close) * 1.01, np.minimum(opening, close) * .99
+            volume = rng.integers(10_000, 1_000_000, len(days))
+            volume[:k] *= 2
+            eod[code] = "Date,Open,High,Low,Close,Adjusted_close,Volume\n" + "".join(
+                f"{d},{o:.2f},{h:.2f},{l:.2f},{c:.2f},{a:.4f},{v}\n"
+                for d, o, h, l, c, a, v in zip(days, opening, high, low, close, adjusted, volume))
+        put(f"eod/2025-01-01_{start:04}", eod)
+        put(f"splits/2025-01-01_{start:04}", splits)
+    storage.put("raw/eodhd/manifest.json", json.dumps({"files": files}).encode())
+
+
+def measure(storage):
+    start = time.perf_counter()
+    curated.build_curated(storage, full=True)
+    duration = time.perf_counter() - start
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+    files = [e for e in curated.load_index(storage)["files"] if e["dataset"] == stock_table.DATASET]
+    print(f"{sum(e['rows'] for e in files):,} rows, {duration:.2f} s, {rss:.0f} MiB peak RSS, "
+          f"{sum(e['bytes'] for e in files):,} bytes")
+    start = time.perf_counter()
+    total = rows = 0
+    for entry in files[-10:]:
+        with pq.ParquetFile(storage.root / entry["key"]) as source:
+            for batch in source.iter_batches(columns=["close_return", "traded_value"], use_threads=False):
+                total += sum(pc.sum(col).as_py() for col in batch.columns)
+                rows += len(batch)
+    print(f"Two columns, {rows:,} rows in {time.perf_counter() - start:.3f} s (sum {total:.6g})")
+
+
+if __name__ == "__main__":
+    errors()
+    with tempfile.TemporaryDirectory() as folder:
+        lake = LocalStorage(folder)
+        make_sample(lake)
+        measure(lake)

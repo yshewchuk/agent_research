@@ -30,12 +30,13 @@ from engine.sim.declared import undeclared_numbers
 from engine.sim.funds import FundRecord
 from engine.sim.measured import funds_from, may_hold
 from engine.sim.stats import stats
-from .claims import CLAIMS, FALLING, RETURN, Comparison, compare
+from .claims import CLAIMS, FALLING, LOWER_RISK, RETURN, Comparison, compare
 from .costs import break_even_cost, scale_costs
 from .edge import Edge, average_weights, daily_returns, edge_of, fair_benchmark, resampled_outcomes
 from .jobs import ASKED, Judge
 from .outlook import development_edge, evidence, family_tests, holdout_bar, position_changes, screen
 from .outlook import z_upper  # noqa: F401 - re-exported
+from .plain_rule import compare_plain
 from .risk import checked, maximum_risk, within
 from .settings import resolve_settings
 
@@ -95,6 +96,7 @@ class Evaluation:
     figures: dict = field(default_factory=dict)
     # maximum risk for each period reached (engine.gates.risk.maximum_risk), whatever was declared
     maximum_risk: dict = field(default_factory=dict)
+    plain_rule: dict = field(default_factory=dict)  # owner only, for the lower-risk claim
 
     def as_dict(self) -> dict:
         return _plain({"verdict": self.verdict, "failure": self.failure, "gates": self.gates,
@@ -251,6 +253,7 @@ class _Run:
     comparison: Comparison | None = None     # the base run beside its fair benchmark
     figures: dict = field(default_factory=dict)
     risks: dict = field(default_factory=dict)        # maximum risk for each period reached
+    plain_rule: dict = field(default_factory=dict)
     found: object = None             # the base run measured by a claim other than return
     judge: Judge = field(init=False)
 
@@ -407,6 +410,8 @@ def _audit(r: _Run) -> dict:
     r.comparison = compare(first, dev.mix, r.block, s)
     r.figures["development"] = r.judge.figures(r.comparison, first, dev.mix, r.development, r.block)
     r.risks["development"] = maximum_risk(first, r.development, s)
+    if r.subject.claim == LOWER_RISK:
+        r.plain_rule["development"] = compare_plain(first, r.development, r.comparison.block, s, r.limit)
     checks.extend(_risk_check(r, r.risks["development"]["highest"], "in development"))
     more = {}
     if r.other_claim:
@@ -608,6 +613,9 @@ def _holdout(r: _Run, full: Inputs) -> dict:
     t = edge.t
     summary = stats(run)
     r.risks["holdout"] = maximum_risk(run, full, r.settings)
+    if r.subject.claim == LOWER_RISK:
+        r.plain_rule["holdout"] = compare_plain(run, full, r.comparison.block, r.settings, r.limit,
+                                                r.plain_rule["development"])
     if r.other_claim:
         return _claim_holdout(r, full, run, bar, k, summary)
     r.figures["holdout"] = r.judge.figures(compare(run, mix, r.block, r.settings), run, mix, full, r.block)
@@ -705,7 +713,7 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
                                              starting_cash=starting_cash, settings=s, base_edge=r.edge.annual_mean,
                                              runs=costs["runs"]))
         return Evaluation(verdict, failure, _plain(gates), shown, released, r.start, subject.claim, _plain(r.figures),
-                          _plain(r.risks))
+                          _plain(r.risks), _plain(r.plain_rule))
 
     def failed(gate):
         return {"gate": gate["name"], "checks": [c["name"] for c in gate["checks"] if c["passed"] is False]}

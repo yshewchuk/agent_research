@@ -38,7 +38,7 @@ import traceback
 
 SUBMITTED = "<submitted>"
 MAX_MESSAGE = 300
-ENTRIES = ("signal", "explore", "chart", "probe", "strategy")
+ENTRIES = ("signal", "explore", "chart", "probe", "strategy", "stock_group")
 READS_LATER = ("explore", "chart")       # the entries whose code is given `study`, which reads what came later
 
 
@@ -124,6 +124,7 @@ def _warm_up() -> None:
     frame.corr(), frame.corr(method="spearman"), frame.describe(), str(frame)
     pd.qcut(s, 4, labels=False), pd.concat([s, s], axis=1)
     np.linalg.lstsq(frame.to_numpy(), s.to_numpy(), rcond=None)
+    np.linalg.solve(np.eye(2), np.ones((2, 1)))
     np.random.default_rng(0).normal(size=3)
     # what code on five-minute bars reaches for: a time index, its parts, grouping by session
     t = pd.Series(np.arange(12.0), index=pd.date_range("2000-01-03 09:35", periods=12, freq="5min"))
@@ -306,6 +307,11 @@ def main(job_dir: str, status_fd: int) -> int:
             bars = book.n
             request_fd, reply_fd = int(job["request_fd"]), int(job["reply_fd"])
             keep |= {request_fd, reply_fd}
+        elif job["entry"] == "stock_group":
+            from .stock_groups import compute
+
+            panels = [_table(input_dir, f"stocks_{i}") for i in range(len(job["blocks"]))]
+            bars = job["bars"]
         else:
             market = _load_market(input_dir, job)
             data = market.view()
@@ -340,7 +346,17 @@ def main(job_dir: str, status_fd: int) -> int:
         from .strategy import serve
 
         return serve(code, job, book, request_fd, reply_fd)
-    result = _run(code, job, data)
+    if job["entry"] == "stock_group":
+        import numpy as np
+
+        try:
+            np.save("daily.npy", compute(code, job, panels), allow_pickle=False)
+            result = {"ok": True}
+        except BaseException:
+            result = {"ok": False, "error": {"type": "StockGroupError", "line": None,
+                                              "message": "the stock functions could not be evaluated"}}
+    else:
+        result = _run(code, job, data)
     try:
         text = json.dumps(result, allow_nan=False)
     except (TypeError, ValueError) as e:

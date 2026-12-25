@@ -57,13 +57,14 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from . import confirmation
+from . import confirmation, stock_groups
 from .cache import Cache
 from .config import ConfigError, Instance
 from .gates import (CLAIMS, FUNDS_CHECK, GATES, NO_TESTS_LEFT, RISK_CHECK, TOO_FEW_DECLINES, CannotJudge, HoldoutRejected,
                     Subject, claim_of, evaluate, in_store, render, resolve_settings)
 from .gates.calibration import run_calibration
 from .gates.claims import DESCRIBED, figure_lines
+from .gates.plain_rule import plain_lines
 from .gates.risk import checked, lines as risk_lines
 from .groups import by_fund, table
 from .ingest.market_days import MANIFEST_KEY as MARKET_DAYS_KEY
@@ -309,6 +310,14 @@ def signal_codes(ledger: Ledger, spec: dict) -> dict[str, str]:
             raise EvaluationError(f"{sid}'s stored code does not match its hash; it was not run")
         codes[sid] = code
     return codes
+
+
+def signal_data(ledger, codes, loaded, storage, runner, tag):
+    """Prepare frozen daily references once, before any signal jobs or holdout cuts."""
+    definitions = {}
+    for sid in codes:
+        definitions.update(ledger.read_signal(sid).get("stock_groups") or {})
+    return stock_groups.with_groups(loaded.data, definitions, storage, loaded.index_sha256, runner, tag)
 
 
 def _signal_values(runner: Runner, codes: dict[str, str], data: JobData, tag: str, groups: dict | None = None) -> dict:
@@ -601,7 +610,8 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
 
     tag = f"evaluate-{strategy_id}-{secrets.token_hex(4)}"     # this evaluation's own jobs, and no other's
     try:
-        dev_signals = _signal_values(runner, codes, dev.data, tag, **ranked)
+        dev_data, _ = signal_data(ledger, codes, dev, storage, runner, tag)
+        dev_signals = _signal_values(runner, codes, dev_data, tag, **ranked)
     except ValueError as e:
         raise EvaluationError(f"{e}; the strategy cannot be run on its development data") from None
     stand_ins = read_stand_ins(code)
@@ -666,7 +676,8 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
         state["label"] = full.market.label
         inputs, _ = _account(inst, store, full, sim)
         try:
-            full_signals = _signal_values(runner, codes, full.data, tag, **ranked)
+            full_data, _ = signal_data(ledger, codes, full, storage, runner, tag)
+            full_signals = _signal_values(runner, codes, full_data, tag, **ranked)
         except ValueError as e:
             raise HoldoutRejected({"name": "signals_recomputed", "rule": "every signal can be recomputed on the "
                                    "history up to the holdout's last day", "numbers": {"error": str(e)}}) from None
@@ -681,7 +692,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
             cuts = choose_cutoffs(holdout_bars, secrets.randbits(63), registration_bands(DEFAULT_BANDS))
             cutoffs = [n_dev + cut for cut in cuts]
             try:
-                changed = _holdout_changes(runner, codes, full.data, tag, groups, full_signals, cutoffs)
+                changed = _holdout_changes(runner, codes, full_data, tag, groups, full_signals, cutoffs)
             except ValueError as e:
                 raise HoldoutRejected({"name": "signals_recomputed", "rule": "every signal can be recomputed "
                                        "on histories cut inside the holdout", "numbers": {"error": str(e)}}) from None
@@ -729,6 +740,8 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
         sources.close()
         _remove_jobs(runner, tag)
     report = evaluation.as_dict()
+    if evaluation.plain_rule:
+        record["plain_rule"] = evaluation.plain_rule
     first = evaluation.measured_from
     record.update(verdict=evaluation.verdict, failure_category=_failure_category(evaluation.failure),
                   failure=evaluation.failure, report=report, figures=evaluation.figures, thresholds=evaluation.settings,
@@ -808,6 +821,7 @@ def report_text(record: dict, evaluation=None) -> str:
                   "The holdout counts as used."]
     else:
         lines += _figures_lines(record)
+        lines += plain_lines(record.get("plain_rule", {}))
         lines.append(render(evaluation if evaluation is not None else record["report"]))
     return "\n".join(lines) + "\n"
 

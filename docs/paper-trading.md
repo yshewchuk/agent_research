@@ -13,9 +13,14 @@ The page goes to `reports/paper/latest.md` in the instance, and to the screen.
 
 - **Only strategies whose latest evaluation passed** appear in the approved accounts and next-open trade lists.
 - **Nothing is refitted.** The frozen code, parameters and signals run as they are, after the evaluator's own check of their checksums. A strategy that fails the check is reported and not run.
+- **The fair benchmark** uses the strategy's average weights in development for every claim, including after a period of forward tracking. Weights measured during the holdout stay with that test.
 - **The usual approved start** is the first session after both the day the specification was fixed (New York time) and the last day of the evaluation's holdout. The account starts in cash. Earlier bars serve as history only.
 - **The settings** (starting cash, costs, account rules, funds) are the instance's on the day the account opens, and it keeps them. The page says so if the instance's have changed since.
 - **Daily bars only.** A five-minute strategy is refused with a message.
+- **Buy and hold** reinvests available cash, including dividends, every 21 sessions in whole shares
+  with normal costs. New approved and forward accounts record `reinvest_dividends` in `account.json`.
+  An older account without the field keeps dividends in cash throughout, including on replay. Its
+  recorded days stay unchanged and switching software introduces no adjustment.
 
 The account is the evaluator's: the same loading, signals, sandbox and simulator. Started on the holdout's first day, it gives the evaluator's holdout result to the cent (`tests/test_paper_sandboxed.py`).
 
@@ -28,7 +33,7 @@ uv run research paper follow str-0001 --reason "Check how often the signal chang
 uv run research paper unfollow str-0001 --reason "Finished observing this rule"
 ```
 
-Use `paper update` and `paper show` as usual. The **Forward tracking** section has no trades to place. It shows separate results, how many sessions were recorded in time and how long it might take to distinguish a return edge from zero. That estimate uses the development run, even before the first observation. For a lower-risk claim the page instead gives the share of resampled development histories that met the rules over the planned number of sessions. A good record cannot approve a strategy, change a verdict, release a holdout or give a family another test.
+Use `paper update` and `paper show` as usual. The **Forward tracking** section has no trades to place. It shows separate results and how many sessions were recorded in time. Even before the first observation it gives a planning estimate from development. For `return` this is how long it might take to distinguish the edge from zero. For the other claims it is the share of resampled histories that met the claim's rules. A good record cannot approve a strategy, change a verdict, release a holdout or give a family another test.
 
 The latest evaluation must have passed all five gates through evidence, with the holdout still unused. This covers `holdout_not_released` and a family with `no_tests_left`. Falling short at the evidence gate does not qualify. A release recorded for the same checksum counts even if the evaluation never finished.
 
@@ -38,21 +43,34 @@ Stopping leaves the record as it stands. Starting again opens a fresh account an
 
 ## Each day
 
-Run this after 20:00 New York time, or the next morning before the open:
+Run `research daily` after 20:00 New York time. Try again before the next open if a source was late.
 
 ```sh
-uv run research ingest funds --refresh-reference
-uv run research ingest cboe          # and `ingest orats`, if a strategy reads those series
-uv run research build-curated
-uv run research paper update
-uv run research paper show
+uv run research daily --dry-run   # preview the session and sources without downloading or writing
+uv run research daily
 ```
 
-- `paper update` downloads nothing. It prints the day the data ends on, and these steps when a session is missing.
-- `ingest` asks for bars up to yesterday in UTC, which is the last session from 20:00 New York on. Do not ask for a day before the vendor has it: Massive's downloads go on from the last day asked for, so a day that came back empty is not asked for again.
-- `--refresh-reference` matters with Massive: without it, splits and dividends are fetched only once. Yahoo sends them with the bars.
-- `paper update` ends with exit code 1 when a strategy failed or was reported, and 0 otherwise.
-- Nothing is scheduled. If you miss some days, the next update records them, marked as written late.
+The exchange calendar sets the last session to request. From the open until 20:00, even on a short day, the command says it is too early, exits 1 and changes nothing. Before the open, on weekends and on holidays it catches up through the preceding session. Missed sessions are recorded with the actual time of writing. A retry adds only missing records. A second daily update on the same instance exits if the first is still running.
+
+The command uses `funds_source` in `config/data.yaml`, refreshing splits and dividends with Massive. It gets the whole-market days for the evaluator and, when the `intraday` section is present, the five-minute bars. Both come from Massive even with Yahoo funds.
+
+In `config/universe.yaml`, list `cboe` for the configured indices and `treasury` for both Treasury curves. You can also list individual series, such as `VIX`, `UST.10Y` or `TIPS.5Y`. Names listed alongside a source are included too. ORATS requires `series.orats.download: true`. Scheduled events are built with the curated data when `series.events` is true. See [series](series.md).
+
+Treasury rates are known on the next stock session. On Columbus Day and Veterans Day the stock market can open while the bond market stays closed. The last published rates then count as current through the previous bond trading day. An account that reads those rates may have to wait one extra session to record the day after the holiday.
+
+Each download can finish even if another fails. The command builds and checks the curated data, then runs `paper update` and writes the `paper show` page. A failed fund download, build or check, including a hard data error, prevents recording. For late bars and series, the usual paper rules below decide how far each account can go. The separate `paper update` command still downloads nothing.
+
+The summary goes to the screen and `reports/daily/latest.md`. Exit 0 means all updates are current. A dry run only previews the plan, so it exits 1 and leaves the previous report in place. Look in `reports/data_quality_curated.md` for warnings and `reports/paper/latest.md` for individual accounts.
+
+### Weekday cron example
+
+This example runs at 20:30 and 08:00 New York time. Replace the two absolute paths with the existing environment's command and the instance directory. Keep the entry on one line, including the backslashes before the percent signs.
+
+```cron
+* * * * * case "$(TZ=America/New_York date +\%u-\%H\%M)" in [1-5]-2030|[1-5]-0800) /path/to/checkout/.venv/bin/research daily --instance /path/to/instance ;; esac
+```
+
+Cron checks every minute in the server's time zone. Only the shell's `date` command decides the weekday and time, both in New York, so a UTC date change or a change to daylight saving time needs no edit. Nothing is installed or scheduled by `research daily`.
 
 When the data does not include the last completed session, or the next open has passed, the page lists no trades and says why.
 
@@ -104,7 +122,9 @@ Share of strategies that are ahead of the fair benchmark:
 
 A test that is wrong one time in twenty and finds four working strategies in five needs about 25 years at a ratio of 0.5, 6 years at 1 and a year and a half at 2.
 
-The page puts the strategy's own figures beside the result: the range its return should fall in nine times in ten, and the range of its lead over the fair benchmark if it keeps the share of its measured edge the evaluator assumes (`evidence.edge_share`), and if it has none.
+For an approved `return` strategy the page shows the range its return should fall in nine times in ten, and the range of its lead over the fair benchmark if it keeps the share of its measured edge the evaluator assumes (`evidence.edge_share`), and if it has none.
+
+For `lower_risk`, `steady_growth` and `falling_markets`, both sections describe the claim and show how often resampled development histories met its rules over the planned number of sessions. This estimate comes from the evaluation's evidence gate.
 
 What a few weeks can show is whether the machinery holds: signals that come out the same, trades that can be placed in time, few revisions, and a result that does not depend on filling at the very next open. That is why the page also shows the account with every fill one session late.
 

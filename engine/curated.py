@@ -4,7 +4,7 @@ Layout (relative to the lake folder):
     curated/<dataset>/<partition>/part.parquet
     curated/index.json
 
-Partition grain: bars_daily, splits, dividends and series_daily by year; market_daily and bars_5m
+Partition grain: bars_daily, splits, dividends, stocks_daily and series_daily by year; market_daily and bars_5m
 by month. Builds are deterministic: no timestamps, fixed row order, fixed Parquet settings.
 
 `series_daily` holds the series that are read and never held (engine/series.py): one row per
@@ -24,7 +24,8 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from .ingest import yahoo
+from . import stock_table
+from .ingest import eodhd_stocks, yahoo
 from .ingest.funds import MANIFEST_KEY as FUNDS_MANIFEST
 from .ingest.intraday import MANIFEST_KEY as INTRADAY_MANIFEST, revision_order as intraday_revision_order
 from .ingest.market_days import MANIFEST_KEY as MARKET_MANIFEST
@@ -41,6 +42,8 @@ BAR_FIELDS = [("open", "o"), ("high", "h"), ("low", "l"), ("close", "c"), ("volu
 
 
 def schema_for(dataset: str, day_numbers: bool = False) -> pa.Schema:
+    if dataset == stock_table.DATASET:
+        return stock_table.SCHEMA
     d = pa.int64() if day_numbers else pa.date32()
     bars = [("date", d), ("known_date", d), ("open", pa.float64()), ("high", pa.float64()), ("low", pa.float64()),
             ("close", pa.float64()), ("volume", pa.float64()), ("vwap", pa.float64()), ("trades", pa.int64())]
@@ -62,6 +65,7 @@ def schema_for(dataset: str, day_numbers: bool = False) -> pa.Schema:
 
 
 SORT_KEYS = {
+    stock_table.DATASET: ["date", "stock_id"],
     "bars_daily": ["ticker", "date"],
     "bars_5m": ["ticker", "date", "bar_start"],
     "market_daily": ["ticker", "date"],
@@ -317,7 +321,7 @@ def build_curated(storage: Storage, full: bool = False, root: str = CURATED_ROOT
     or "yahoo" (`funds_source` in config/data.yaml). Whole-market days and five-minute bars always come from Massive.
 
     events: also build the calendar and scheduled-event series (`series.events` in
-    config/data.yaml). The downloaded series (Cboe, ORATS) are built whenever the raw zone holds
+    config/data.yaml). The downloaded series (Cboe, ORATS, the Treasury) are built whenever the raw zone holds
     them."""
     index = load_index(storage, root)
     if index.get("build_version") != BUILD_VERSION and index["files"]:
@@ -378,6 +382,11 @@ def build_curated(storage: Storage, full: bool = False, root: str = CURATED_ROOT
     built = build_series(storage, index, root, full, events, current)
     if built is not None:
         report["series_daily"] = built
+    inputs = eodhd_stocks.inputs(storage)
+    built = stock_table.build(storage, index, root, full, source=eodhd_stocks.SOURCE,
+                              inputs=inputs, stocks=eodhd_stocks.read(storage, inputs))
+    if built is not None:
+        report[stock_table.DATASET] = built
     save_index(storage, index, root)
     return report
 
@@ -409,10 +418,11 @@ def build_series(storage: Storage, index: dict, root: str, full: bool, events: b
     """Build `series_daily` and the catalogue from every source the raw zone holds, and the event
     series when `events` is on (they span the store's daily bars). Returns the number of files
     written, or None when nothing changed. A store with no series has no such dataset at all."""
-    from .ingest import cboe, events as event_series, orats, orats_check
+    from .ingest import cboe, events as event_series, orats, orats_check, treasury
 
     span = _bars_span(index) if events else None
     inputs = [f"cboe:{x}" for x in cboe.inputs(storage)] + [f"orats:{x}" for x in orats.inputs(storage)]
+    inputs += [f"treasury:{x}" for x in treasury.inputs(storage)]
     if orats.inputs(storage):                     # its readings are checked against the funds' prices
         prices = sorted({f"{e['dataset']}:{e['inputs_sha256']}" for e in index["files"] if e["dataset"] in PRICES})
         inputs.append(f"orats_check:{orats_check.VERSION}:{','.join(prices)}")
@@ -432,7 +442,8 @@ def build_series(storage: Storage, index: dict, root: str, full: bool, events: b
     if not full and set(current("series_daily").values()) == {fp} and "series" in index:
         return None
     frames, catalogue = [], {}
-    for frame, entries, _ in (cboe.curated(storage), orats.curated(storage, adjusted_closes(storage, index, root))):
+    for frame, entries, _ in (cboe.curated(storage), orats.curated(storage, adjusted_closes(storage, index, root)),
+                              treasury.curated(storage)):
         if frame is not None and len(frame):
             frames.append(frame)
         catalogue.update(entries)

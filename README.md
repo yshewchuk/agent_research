@@ -101,12 +101,12 @@ submit strategies. The evaluator stays closed on this track pending calibration.
 
 ### Optional series: data beyond bars
 
-Runs can also read daily series that are never held: Cboe's volatility indices, trading days to
-and from scheduled events, and per-fund implied volatility from ORATS. Each value is visible only
-from the day it became known. Run `uv run research ingest cboe`, repeat `build-curated` and
-`check-data`, and list what runs may read under `series` in `config/universe.yaml`, for example
-`[cboe, events]`. The ORATS download stays off until you have read its terms and turned it on. See
-[docs/series.md](docs/series.md).
+Runs can also read daily series that are never held: Cboe's volatility indices, US Treasury
+rates, trading days to and from scheduled events, and per-fund implied volatility from ORATS.
+Each value is visible only from the day it became known. Run `uv run research ingest cboe`,
+repeat `build-curated` and `check-data`, and list what runs may read under `series` in
+`config/universe.yaml`, for example `[cboe, events]`. The ORATS download stays off until you have
+read its terms and turned it on. See [docs/series.md](docs/series.md).
 
 ## Commands
 
@@ -114,11 +114,15 @@ from the day it became known. Run `uv run research ingest cboe`, repeat `build-c
 |---|---|
 | `research init PATH [--kind research\|calibration]` | Create an instance from `templates/`. Refuses to overwrite. |
 | `research upgrade-instance [--apply] [--roles] [--take-new-defaults]` | Report how an instance's `config/`, `roles/` and `assignments/` differ from the current templates; with `--apply`, back up `config/` and `roles/`, rebuild settings files keeping owner values and inline comments, copy missing files, and validate every settings file (rolling back on failure). |
+| `research daily [--dry-run]` | Update prices, the market calendar and enabled series, build and check the data, then update paper accounts and their page. See [the daily schedule](docs/paper-trading.md#each-day). |
 | `research ingest funds [--universe FILE] [--to DATE] [--refresh-reference]` | Daily bars, splits and dividends for each ticker into the raw zone, as the source `funds_source` names sends them, with a manifest. Massive's raw bars are as traded; Yahoo's raw files hold its split-adjusted answer, and only the curated build puts those prices back as traded. |
 | `research ingest intraday [--to DATE]` | Unadjusted five-minute bars for each fund, in resumable monthly ranges. |
 | `research ingest market-days [--from DATE] [--to DATE] [--retry-empty]` | Whole-market daily bars for every weekday; holidays are recorded. |
 | `research ingest cboe [--index NAME] [--refresh]` | Cboe's volatility indices, the whole public history file of each. No credentials. |
+| `research ingest treasury [--refresh]` | Daily US Treasury rates, nominal and real, one public file a year; later only the years that can have changed. No credentials. |
 | `research ingest orats [--ticker T] [--to DATE] [--refresh]` | Per-fund implied volatility from ORATS, one request for each fund. Refuses until `series.orats.download` is true in `config/data.yaml`. |
+| `research ingest eodhd-sample [--refetch-before DATE]` | A yearly sample of US stocks from EODHD, failed companies included, with each member's daily history and split list. Raw zone only. Stops before the day's call limit; run it again the next day to go on. |
+| `research ingest eodhd-intraday [--ticker T] [--to DATE]` | One-minute bars from EODHD for each fund, in ranges of up to 120 days. Raw zone only. Run one EODHD command at a time. |
 | `research compare-sources --from DATE --to DATE [--universe FILE] [--ticker T]` | Compare Massive's and Yahoo's fund data over a span; exit 1 when a fund differs beyond the tolerances. |
 | `research build-curated [--full]` | Raw to curated Parquet (`bars_daily`, `bars_5m`, `splits`, `dividends`, `market_daily`, `series_daily`) and the index. Deterministic. |
 | `research working-copy --cap DATE [--store S] [--dataset D] [--keep]` | Capped working copy under `cache/`, deleted afterwards unless `--keep`. |
@@ -133,11 +137,12 @@ from the day it became known. Run `uv run research ingest cboe`, repeat `build-c
 | `research run end RUN` | Delete the run's working copy and close its record. |
 | `research run list` | List runs. |
 | `research tool NAME --run RUN [--json TEXT \| --input FILE]` | Call one of the run's tools. Prints one JSON document. |
-| `research agent run --role finder\|developer\|evaluator --store S --assignment FILE [--signal ID] [--strategy ID] [--variant NAME] [--model M] [--max-turns N]` | Run one agent for one new run, with that run's tools and nothing else. Writes a transcript and a summary. |
+| `research agent run --role finder\|developer\|evaluator --store S --assignment FILE [--signal ID] [--strategy ID] [--variant NAME] [--model M] [--effort E] [--max-turns N]` | Run one agent for one new run, with that run's tools and nothing else. Writes a transcript and a summary. |
 | `research handoff --run RUN_ID` or `research handoff --latest [--role ROLE]` | Show what an open or closed run produced and write the page under `reports/handoffs/`. |
 | `research tool-requests list [--open]` | Show [what agents asked for](ARCHITECTURE.md#tool-requests) through `request_tool`: open requests first, those that ask for much the same together, each with its role, store, run and text. |
 | `research tool-requests mark ID... --as planned\|built\|declined\|open --note TEXT` | Record your answer beside one or several requests. The request itself is never changed, and no agent is told. |
 | `research recheck-signals --store STORE [--signal ID] [--record]` | Judge signals registered under an earlier confirmation rule by the [rule in force](docs/measurements.md#re-checking-earlier-signals). Prints what would change. `--record` adds the outcome beside each card, and it then decides which signals a strategy may read. |
+| `research strategies similar [--store STORE]` or `research signals similar --since YYYY-MM-DD [--store STORE]` | [Group similar submissions](docs/evaluation.md#similar-submissions) on development data and show the tests left in each recorded family. Owner only and read-only. |
 | `research trace --evaluation EV_ID [--number PATH]` or `research trace --strategy STRATEGY_ID` | Check the links in the ledger and write the page under `reports/traces/`. A strategy uses its latest evaluation if it has one. |
 | `research paper follow STRATEGY_ID --reason TEXT` or `research paper unfollow STRATEGY_ID --reason TEXT` | Start or stop observing a strategy that passed the development gates and has an unused holdout. Its results stay separate from approved accounts. |
 | `research paper update` | Record each missing session for approved and followed strategies. Downloads nothing ([docs/paper-trading.md](docs/paper-trading.md)). |
@@ -145,7 +150,7 @@ from the day it became known. Run `uv run research ingest cboe`, repeat `build-c
 | `research agent intraday-market --market planted\|noise\|developer --out DIR [--seed S]` | Create a throwaway five-minute instance with private answers. The developer market includes two confirmed cards. Starts no agent. |
 | `research agent control --role evaluator --out DIR [--seed S]` | Build 20 synthetic submissions and private answers without starting an agent. |
 | `research agent trial [--role R] --store S --out DIR [--seed-ledger DIR] [--runs N] [--variants a,b,c] [--each-strategy] [--allow-holdout] [--answers FILE] [--parallel K] [--no-keep]` | Give each agent its own throwaway instance and write a combined report. |
-| `research agent bench --out DIR [--setup [NAME=]DIR] [--setup [NAME=]DIR] [--runs N] [--seed S] [--model M] [--evaluator]` | Try one or two set-ups of texts and settings on made-up markets and score them ([docs/bench.md](docs/bench.md)). |
+| `research agent bench --out DIR [--setup [NAME=]DIR] [--setup [NAME=]DIR] [--runs N] [--seed S] [--model M] [--effort E] [--evaluator]` | Try one or two set-ups of texts and settings on made-up markets and score them ([docs/bench.md](docs/bench.md)). |
 | `research agent score RUN... --answers FILE --out DIR` | Compare what ended runs registered with the relationships known to be in a store. |
 | `research tool-server --run RUN --instance DIR` | Offer one run's tools over MCP on stdin and stdout. Started by the launcher; `--instance` is always given. |
 
@@ -257,7 +262,7 @@ A call that fails or is rejected after its code has run on the data counts one t
 | `chart` | `series`: up to six `{"symbol", "field"}` pairs or `{"ref"}` names of series, or `code`: `chart(data)` returning named Series; optional `rebase`, `log`, `ratio`, `title`, `bars` | The path of a PNG under `reports/runs/<run>/charts/`. Counts 1 trial. |
 | `test_signal` | `code`: `signal(data)` returning one value per bar, or a pair of that and a dict of at most 20 named numbers; `outcome`: `kind`, `symbol`, `horizon`, and `symbol_b` for a relative return | The standard measurements and the free-form result. Never signal values. Counts 1 trial plus 1 per free-form value. |
 | `register_signal` | `trial_id` of a passing `test_signal` call of the same run, `title`, `predicts`, `reason`, optional `sources`, `notes` | The new signal card's id. Measurements are copied from the trial by the engine. The look-ahead test is repeated with more cut-offs first, and a failure rejects the registration. A signal too close to a registered one is marked a duplicate. If some registered signals could not be recomputed for that comparison, the reply lists them in `not_compared_with` and the card's status is `registered_unchecked`, not `registered`. |
-| `search_ledger` | optional `query` | Titles, outcomes and statuses of all past signals and nothing-found reports in the same store. Measurements only for work seen through a date no later than the run's cap. A finder is never shown whether a signal was confirmed, nor strategies and declines made on data after its cap. |
+| `search_ledger` | optional `group`, `fund`, `outcome_kind`, `query` (combined), `after`, or `id` for one full card; a developer on daily bars also `confirmation` | All past work in the same store, newest first, one row for each item under counts by group, fund and kind of outcome, in at most 30,000 bytes: what does not fit is counted in `left` and listed by sending `next`. Measurements only for work seen through a date no later than the run's cap. A finder is never shown whether a signal was confirmed, nor strategies and declines made on data after its cap. |
 | `report_nothing_found` | `summary`, `reasons`, `tried` | Records the report and closes the assignment. |
 | `request_tool` | `need`, `why`, optional `title` | Records what the agent asks for, for `research tool-requests`. The same reply every time. Every role has it, and it answers after the assignment is closed or the budget is used up. |
 
@@ -282,7 +287,7 @@ An agent is a language model that works through one run's tools alone, with no f
 One-time setup:
 
 1. **Log in to Claude Code.** Install [Claude Code](https://code.claude.com/docs) and run `claude` once, as the user the engine runs as, to log in. The launcher uses that login. (`auth: api_key` in `config/agents.yaml` passes `ANTHROPIC_API_KEY` from the instance's `.env` instead. That path is untested.)
-2. **Set the model** in `config/budgets.yaml` under `models.signal_finder`, `models.strategy_developer` or `models.strategy_evaluator`. Until it is set, `agent run` refuses unless you pass `--model`.
+2. **Set the model** in `config/budgets.yaml` under `models.signal_finder`, `models.strategy_developer` or `models.strategy_evaluator`. Until it is set, `agent run` refuses unless you pass `--model`. The effort level (`low`, `medium`, `high`, `xhigh` or `max`) is set the same way under `efforts.<role>`, or with `--effort` on `agent run`, `trial` and `bench`, which goes first. Where neither says, it is `medium`. It is always passed to Claude Code and recorded with the run.
 3. **Review the limits** under `per_run` in `config/budgets.yaml` (tool calls, trials, turns, minutes, optionally cost) and the settings in `config/agents.yaml`.
 
 For an older instance, run `uv run research upgrade-instance` to see missing settings, roles and assignments, then repeat with `--apply` to add them. The launcher uses template texts and default settings where the instance has none.
@@ -301,7 +306,7 @@ This starts a run (as `research run start` does), starts a headless Claude Code 
 - **What it has.** The tool server offers the finder's eight tools, the developer's nine or the [evaluator's seven](docs/evaluation.md#code-review). Claude Code is started with every built-in tool switched off, no user settings, no memory and no `CLAUDE.md` files, in a new, empty working directory under `work_dir` (default `/var/tmp/agent-work/<random>`), with an environment that holds only `PATH`, `HOME`, `LANG` and two switches.
 - **The gate.** The first thing a session reports is what it was given. The launcher requires exactly the role's tools, exactly the one tool server and connected, the prepared working directory and the permission mode it asked for. Anything else, and it kills the process at once, ends the run and fails with a message naming what was unexpected.
 - **Limits.** `per_run.max_turns` (or `--max-turns`), `per_run.max_minutes` of wall-clock time, `per_run.max_usd` if set, and the tool-call and trial budget enforced by the tool server.
-- **What is kept**, in `reports/runs/<run>/`: `transcript.jsonl` (every event of the session; picture data is replaced by its length and checksum), `agent_summary.json` (model, method, checksums of the role and assignment texts, how it ended, turns, cost, token usage, tool calls by tool and status, trials, signals registered, whether nothing-found was reported, for a developer the backtests, the strategies submitted with their headline development results and the declines, wall time and the agent's final report) and the charts.
+- **What is kept**, in `reports/runs/<run>/`: `transcript.jsonl` (every event of the session; picture data is replaced by its length and checksum), `agent_summary.json` (model, effort, method, checksums of the role and assignment texts, how it ended, turns, cost, token usage, tool calls by tool and status, trials, signals registered, whether nothing-found was reported, for a developer the backtests, the strategies submitted with their headline development results and the declines, wall time and the agent's final report) and the charts.
 
 The exit status is 0 when the agent finished by itself, 1 when it was stopped by a limit or failed, and 2 when it was stopped at the gate or could not be started.
 

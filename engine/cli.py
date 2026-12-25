@@ -22,7 +22,10 @@ from .calibration import build_calibration_store
 from .config import ENV_VAR, ConfigError, Instance, resolve_instance
 from .curated import FUNDS_SOURCES, build_curated, load_index, read_dataset
 from .evaluation import EvaluationError, calibrate_evaluator, calibration_text, evaluate_strategy
-from .ingest import cboe, orats
+from .ingest import cboe, orats, treasury
+from .ingest.eodhd import BASE_URL as EODHD_BASE_URL, KEEP_CALLS, EodhdClient, EodhdError
+from .ingest.eodhd_intraday import ingest_eodhd_intraday
+from .ingest.eodhd_sample import ingest_eodhd_sample, sample_settings
 from .ingest.funds import ingest_funds
 from .ingest.intraday import ingest_intraday
 from .ingest.market_days import ingest_market_days
@@ -78,6 +81,10 @@ def make_cboe_client(inst: Instance) -> cboe.CboeClient:
     return cboe.CboeClient(base_url=series_settings(inst)["cboe"].get("base_url") or cboe.BASE_URL)
 
 
+def make_treasury_client(inst: Instance) -> treasury.TreasuryClient:
+    return treasury.TreasuryClient(base_url=series_settings(inst)["treasury"].get("base_url") or treasury.BASE_URL)
+
+
 def make_orats_client(inst: Instance) -> orats.OratsClient:
     """The ORATS client, once the owner has said the history may be downloaded."""
     s = series_settings(inst)["orats"]
@@ -108,6 +115,8 @@ def _add_instance(p: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from .daily import cmd_daily
+
     ap = argparse.ArgumentParser(prog="research", description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = ap.add_subparsers(dest="command", required=True)
 
@@ -125,6 +134,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--take-new-defaults", action="store_true",
                    help="with --apply, update settings that still hold a recorded old template default")
     p.set_defaults(func=cmd_upgrade_instance)
+
+    p = sub.add_parser("daily", help="bring data and paper trading up to date")
+    _add_instance(p)
+    p.add_argument("--dry-run", action="store_true", help="show the plan without downloading or writing anything")
+    p.set_defaults(func=cmd_daily)
 
     p = sub.add_parser("ingest", help="download vendor data into the raw zone")
     isub = p.add_subparsers(dest="what", required=True)
@@ -152,12 +166,26 @@ def build_parser() -> argparse.ArgumentParser:
                    help="one index (repeatable; default: series.cboe.indices in config/data.yaml, or all the engine knows)")
     c.add_argument("--refresh", action="store_true", help="download again even if already checked today")
     c.set_defaults(func=cmd_ingest_cboe)
+    t = isub.add_parser("treasury", help="daily US Treasury rates, nominal and real, a file a year (series: read, never held)")
+    _add_instance(t)
+    t.add_argument("--refresh", action="store_true", help="download every year again, not only those that can have changed")
+    t.set_defaults(func=cmd_ingest_treasury)
     o = isub.add_parser("orats", help="per-fund implied volatility from ORATS: one request for each fund's history")
     _add_instance(o)
     o.add_argument("--ticker", action="append", metavar="T", help="one fund (repeatable; default: the universe)")
     o.add_argument("--to", metavar="DATE", help="last trade date wanted (default: yesterday, UTC)")
     o.add_argument("--refresh", action="store_true", help="ask again for every fund, as a new dated file")
     o.set_defaults(func=cmd_ingest_orats)
+    e = isub.add_parser("eodhd-sample", help="a yearly sample of US stocks from EODHD, failed companies included")
+    _add_instance(e)
+    e.add_argument("--refetch-before", metavar="DATE",
+                   help="download again the members' histories and split lists fetched before this day")
+    e.set_defaults(func=cmd_ingest_eodhd_sample)
+    e = isub.add_parser("eodhd-intraday", help="one-minute bars for the universe from EODHD")
+    _add_instance(e)
+    e.add_argument("--ticker", action="append", metavar="T", help="one fund (repeatable; default: the universe)")
+    e.add_argument("--to", metavar="DATE", help="last day, UTC (default: three days ago)")
+    e.set_defaults(func=cmd_ingest_eodhd_intraday)
 
     p = sub.add_parser("compare-sources", help="compare Massive's and Yahoo's fund data over a common span")
     _add_instance(p)
@@ -240,7 +268,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("tool", help="call one of a run's tools; prints one JSON document")
     _add_instance(p)
-    p.add_argument("name", choices=list(TOOL_NAMES))
+    p.add_argument("name", choices=[*TOOL_NAMES, "stock_group"])
     p.add_argument("--run", required=True, metavar="RUN")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--json", dest="json_text", metavar="TEXT", help="the tool's input as a JSON object")
@@ -268,6 +296,16 @@ def build_parser() -> argparse.ArgumentParser:
                    help="open takes back an earlier mark")
     r.add_argument("--note", required=True, metavar="TEXT", help="what you decided, for your own record")
     r.set_defaults(func=cmd_tool_requests_mark)
+
+    for kind in ("strategies", "signals"):
+        p = sub.add_parser(kind, help=f"compare {kind} on development data")
+        r = p.add_subparsers(required=True).add_parser("similar", help="group similar submissions for the owner")
+        _add_instance(r)
+        r.add_argument("--store", choices=[*STORE_ROOTS, "intraday"], help="one store only")
+        if kind == "signals":
+            r.add_argument("--since", required=True, type=date.fromisoformat, metavar="YYYY-MM-DD",
+                           help="signals registered on or after this UTC date")
+        r.set_defaults(func=cmd_similar, kind=kind)
 
     p = sub.add_parser("recheck-signals", help="judge registered signals again by the confirmation rule in force; "
                                                "prints what would change")
@@ -441,15 +479,28 @@ def cmd_ingest_market(args) -> int:
     return 0
 
 
-def cmd_ingest_cboe(args) -> int:
-    inst = resolve_instance(args.instance)
-    names = args.index or series_settings(inst)["cboe"].get("indices") or list(cboe.DEFAULT_INDICES)
+def cboe_indices(inst: Instance, requested=None) -> list[str]:
+    names = requested or series_settings(inst)["cboe"].get("indices") or list(cboe.DEFAULT_INDICES)
     if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
         raise ConfigError("config/data.yaml: series.cboe.indices must be a list of index names, e.g. [VIX, VVIX]")
-    s = cboe.ingest_cboe(make_cboe_client(inst), open_storage(inst), Cache(inst), list(dict.fromkeys(names)),
+    return list(dict.fromkeys(names))
+
+
+def cmd_ingest_cboe(args) -> int:
+    inst = resolve_instance(args.instance)
+    names = cboe_indices(inst, args.index)
+    s = cboe.ingest_cboe(make_cboe_client(inst), open_storage(inst), Cache(inst), names,
                          refresh=args.refresh)
     print(f"Cboe indices: {len(names)} asked for; {s['downloaded_files']} raw files downloaded, "
           f"{s['unchanged']} unchanged, {s['up_to_date']} already checked today.")
+    return 0
+
+
+def cmd_ingest_treasury(args) -> int:
+    inst = resolve_instance(args.instance)
+    s = treasury.ingest_treasury(make_treasury_client(inst), open_storage(inst), Cache(inst), refresh=args.refresh)
+    print(f"Treasury rates: {s['downloaded_files']} raw files downloaded, {s['unchanged']} unchanged, "
+          f"{s['up_to_date']} up to date.")
     return 0
 
 
@@ -468,12 +519,74 @@ def cmd_ingest_orats(args) -> int:
     return 0
 
 
+def _eodhd(inst: Instance) -> tuple[EodhdClient, dict]:
+    s = inst.data_settings.get("eodhd") or {}
+    keep = s.get("keep_calls", KEEP_CALLS)
+    if type(keep) is not int or keep < 0:
+        raise ConfigError("eodhd.keep_calls in config/data.yaml must be a whole number of at least 0")
+    return EodhdClient(inst.secret("EODHD_API_KEY"), base_url=s.get("base_url", EODHD_BASE_URL), keep_calls=keep), s
+
+
+def _eodhd_result(s: dict) -> int:
+    print(f"{s['calls']} EODHD calls used, {s['downloaded_files']} raw files downloaded.")
+    if s["stopped"]:
+        print(f"Not finished: {s['stopped']}. Run the same command again after midnight UTC to go on.")
+    return 1 if s["stopped"] or s.get("refused") or s.get("failed_ranges") else 0
+
+
+def _codes(codes: list[str]) -> str:
+    return f"{len(codes)} ({', '.join(codes[:20])}{', ...' if len(codes) > 20 else ''})"
+
+
+def cmd_ingest_eodhd_sample(args) -> int:
+    inst = resolve_instance(args.instance)
+    client, settings = _eodhd(inst)
+    s = ingest_eodhd_sample(client, open_storage(inst), Cache(inst), sample_settings(settings.get("sample")),
+                            parse_date(args.refetch_before) if args.refetch_before else None)
+    print(f"EODHD sample: members chosen for {len(s['years'])} years, {len(s['new_years'])} of them now.")
+    for year, reasons in s["left_out"].items():
+        for reason, codes in reasons.items():
+            print(f"{year}: left out of the ranking, {reason}: {_codes(codes)}")
+    for year, reason in s["refused"].items():
+        print(f"{year}: no member chosen, {reason}. The next run tries again.")
+    for year in s["not_ready"]:
+        print(f"{year}: not chosen yet, the last days of December {year - 1} may not be published")
+    for kind, codes in s["failed"].items():
+        if codes:
+            print(f"Requests for {kind} that kept failing: {_codes(sorted(codes))}")
+    if s["no_history"]:
+        print(f"Members without a history: {_codes(s['no_history'])}")
+    return _eodhd_result(s)
+
+
+def cmd_ingest_eodhd_intraday(args) -> int:
+    inst = resolve_instance(args.instance)
+    client, settings = _eodhd(inst)
+    tickers = args.ticker or inst.all_tickers
+    if not tickers:
+        raise ConfigError("the universe is empty")
+    start = parse_date(settings.get("intraday_start", "2004-01-01"))
+    end = parse_date(args.to) if args.to else client.today() - timedelta(days=3)
+    s = ingest_eodhd_intraday(client, open_storage(inst), Cache(inst), tickers, start, end)
+    print(f"EODHD one-minute bars: {len(set(tickers))} tickers from {start} to {end}.")
+    if s["no_bars"]:
+        print(f"No bars for: {_codes(s['no_bars'])}")
+    for error in s["failed_ranges"]:
+        print(f"Failed, and asked for again by the next run: {error}")
+    return _eodhd_result(s)
+
+
+def build_store(inst, storage, full=False):
+    extended = _intraday_settings(inst).get("extended_hours", False)
+    return build_curated(storage, full=full, funds_source=funds_source(inst),
+                         extended_hours=extended, events=series_settings(inst)["events"])
+
+
 def cmd_build_curated(args) -> int:
     inst = resolve_instance(args.instance)
-    extended = _intraday_settings(inst).get("extended_hours", False)
-    report = build_curated(open_storage(inst), full=args.full, funds_source=funds_source(inst),
-                           extended_hours=extended, events=series_settings(inst)["events"])
-    idx = load_index(open_storage(inst))
+    storage = open_storage(inst)
+    report = build_store(inst, storage, args.full)
+    idx = load_index(storage)
     print(f"Curated zone built: {len(idx['files'])} files in the index. Rebuilt: {report}")
     return 0
 
@@ -501,12 +614,10 @@ def cmd_build_calibration(args) -> int:
     return 0
 
 
-def cmd_check_data(args) -> int:
-    inst = resolve_instance(args.instance)
-    storage = open_storage(inst)
-    root = STORE_ROOTS[args.store]
+def check_data(inst, storage, store):
+    root = STORE_ROOTS[store]
     idx = load_index(storage, root)
-    dn = args.store != "curated"
+    dn = store != "curated"
     q = inst.data_settings.get("quality") or {}
     daily = read_dataset(storage, "bars_daily", root, idx, dn)
     r = run_checks(daily, read_dataset(storage, "splits", root, idx, dn),
@@ -517,7 +628,13 @@ def cmd_check_data(args) -> int:
     if series_catalogue(idx) or any(e["dataset"] == "series_daily" for e in idx["files"]):
         check_series(r, read_dataset(storage, "series_daily", root, idx, dn), series_catalogue(idx),
                      int(q.get("series_max_gap_days", 7)))
-    path = write_report(r, inst.reports_dir, args.store, int(q.get("max_listed_items", 25)))
+    path = write_report(r, inst.reports_dir, store, int(q.get("max_listed_items", 25)))
+    return r, path, daily
+
+
+def cmd_check_data(args) -> int:
+    inst = resolve_instance(args.instance)
+    r, path, _ = check_data(inst, open_storage(inst), args.store)
     print(f"Report: {path}")
     for k, items in r.findings.items():
         print(f"  {k}: {len(items)}")
@@ -616,6 +733,13 @@ def cmd_tool_requests_mark(args) -> int:
     return 0
 
 
+def cmd_similar(args) -> int:
+    from .similar import listing
+    for line in listing(resolve_instance(args.instance), args.kind, args.store, getattr(args, "since", None)):
+        print(line)
+    return 0
+
+
 def cmd_recheck_signals(args) -> int:
     from .recheck import recheck, report
 
@@ -689,7 +813,7 @@ def main(argv: list[str] | None = None) -> int:
         return int(args.func(args) or 0)
     except (ConfigError, InitError, RepoCheckError, StorageError, MassiveError, CacheLimitExceeded, RunnerError,
             RunError, LedgerError, ToolError, SetupError, AgentError, EvaluationError, YahooError, UpgradeError,
-            cboe.CboeError, orats.OratsError, SeriesError, ValueError) as e:
+            cboe.CboeError, orats.OratsError, treasury.TreasuryError, EodhdError, SeriesError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
 

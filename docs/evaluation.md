@@ -135,6 +135,35 @@ The developer's outlook and gates 5 and 6 use this count both to raise the bar f
 later test and to decide when no tests remain. The release records the family members
 known at the time so a later registration cannot change the trace of that decision.
 
+### Similar submissions
+
+The owner can check work from concurrent runs together, including copies missed at registration.
+
+```sh
+uv run research strategies similar
+uv run research signals similar --since 2026-01-01
+```
+
+Add `--store STORE` to limit either command to one store. The date includes the entire UTC
+day of registration. Each run is rebuilt through its own cap, with its own settings. The
+submitted code runs in the sandbox. Only shared development dates within a store are compared.
+These commands print the results and discard their working copies. They never open a strategy
+test, write a record or change a family.
+
+* **Strategies** link above 90% holdings overlap. For each fund and day, take the smaller
+  and the larger of the two closing weights. Divide the sum of the smaller weights by the sum
+  of the larger ones. Time both spent in cash adds nothing. Five-minute strategies use mean
+  weights within each session. The strongest rationale shown is the one with the highest
+  recorded development screen t-statistic (edge t on five-minute bars).
+* **Signals** link above the current `duplicate_threshold` in absolute Spearman correlation
+  on shared finite values. Signals ranking groups use mean daily rank correlation across
+  shared funds. The reason shown comes from the signal with the highest absolute rank
+  correlation with its outcome on the finder's own bars.
+
+Links can form chains. Each group names its closest pair. The report also lists singletons,
+failed replays and the tests left in each recorded signal family involved. Even if the report
+finds a new match, the counts still use the links on the cards and count each release once.
+
 ### Where the holdout is cut
 
 As at signal registration, the evaluator draws a fresh random cut in each band from
@@ -536,6 +565,26 @@ The figures of every claim are recorded beside every report, whichever is made. 
 return given up and what may be, downside swings, worst fall, the average of the worst 5% of 21-bar months, and the most ever invested. Only the figures of
 the stated claim are judged.
 
+### What does the strategy add to the plain volatility rule?
+
+For a lower-risk submission the owner's report also runs the five-bar volatility rule in
+the single fund the strategy held. It uses the same starting cash, costs, 20-return volatility
+window and first measured bar. A search on development bars matches the average closing weight,
+cash days included, as closely as whole shares permit. The report shows both averages. A miss
+of more than one share on average, no usable window or several funds makes this comparison
+inapplicable. A released test starts from cash with the same fund and target, without refitting.
+
+The differences are strategy minus rule. Each 90% range runs from the 5th to the 95th percentile
+of paired circular block draws, using the claim's block length and the stress report's sample
+count and seed. Each draw keeps both accounts' returns, equity and trades together. Turnover
+is the value traded in a year divided by mean equity. A clear improvement in yearly return or
+downside swings, with no clear worsening in either measure, worst fall or worst months, reads as
+better. The reverse reads as worse. A difference is clear when its range excludes zero. Otherwise,
+or when the measures disagree, the two cannot be told apart. The conclusion names the measures that
+decided it, with the size of each difference, and those that could not be told apart. The development
+part adds that the strategy was designed on those years. Costs are already in the returns. Order count
+and turnover give context. None of this affects any gate or test release.
+
 ### How often it passes
 
 `python -m tests.study_lower_risk noskill` and `skill`: 2,000 made-up markets, volatility in spells
@@ -927,7 +976,8 @@ judges by cannot drift apart:
 On the wiring side, `trials_behind` still combines the run's trials with `signal_trials`
 through `combined_trials`, for the report and the trace; nothing decides on it.
 `tests/test_evaluator_outlook.py` pins five full `evaluate` reports; they must come out the
-same. They were computed again when the screen replaced the trial adjustment, after a check
+same. Only buy-and-hold statistics were updated for dividend reinvestment. The reports were
+computed again when the screen replaced the trial adjustment, after a check
 that every other number matched the reports pinned before.
 
 ## Verdicts and the report

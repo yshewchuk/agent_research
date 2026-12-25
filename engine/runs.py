@@ -51,7 +51,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import yaml
 
-from . import __version__, intraday, measure
+from . import __version__, intraday, measure, stock_groups
 from .cache import Cache
 from .config import ConfigError, Instance
 from .curated import schema_for
@@ -102,6 +102,8 @@ DEFAULT_SETTINGS = {
     # the fewest independent windows a signal needs in the finder's own data to be registered
     # (engine/tools/signals.py); 0: no floor. 30 in the template.
     "min_independent_windows": 0,
+    "stock_groups": False,
+    "stock_group_minimum": 20,
 }
 # the settings that are whole numbers, with the range each may take (None: no upper end)
 WHOLE_NUMBER_SETTINGS = {
@@ -116,9 +118,10 @@ WHOLE_NUMBER_SETTINGS = {
     "max_strategies_per_signal": (1, None),     # or null
     "finder_unseen_bars": (0, None),
     "min_independent_windows": (0, None),
+    "stock_group_minimum": (2, None),
 }
 OPTIONAL_SETTINGS = ("max_strategies_per_signal",)     # null means none
-BOOLEAN_SETTINGS = ("strategy_funds_from_signals",)    # true or false
+BOOLEAN_SETTINGS = ("strategy_funds_from_signals", "stock_groups")    # true or false
 # the instance config files a run depends on; those that exist are hashed into the run record
 CONFIG_FILES = ("research", "runner", "universe", "costs", "constraints", "budgets")
 
@@ -388,7 +391,8 @@ def _finder_settings(inst: Instance) -> dict:
     return {"costs": trading_costs(inst)}
 
 
-def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file, max_turns: int | None = None) -> dict:
+def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file, max_turns: int | None = None,
+                    model: str | None = None, effort: str | None = None) -> dict:
     """Physically cut both ends of the visible blocks before opening a run."""
     b = intraday.blocks(inst)
     frozen = measured_with(inst)
@@ -423,6 +427,10 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
         }
         if max_turns:
             record["max_turns"] = max_turns
+        if model:
+            record["model"] = model
+        if effort:
+            record["effort"] = effort
         Ledger(inst.ledger_dir).write_run(record, f"run {record['id']}: started ({role}, {intraday.TRACK})")
     except BaseException:
         Cache.remove(wc.path)
@@ -431,8 +439,10 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
 
 
 def start_run(inst: Instance, storage: Storage, role: str, store: str, assignment_file: str | Path | None = None,
-              *, strategy_id: str | None = None, max_turns: int | None = None) -> dict:
-    """`max_turns`: how many turns the launcher gives the agent, for list_universe to say."""
+              *, strategy_id: str | None = None, max_turns: int | None = None,
+              model: str | None = None, effort: str | None = None) -> dict:
+    """`max_turns`: how many turns the launcher gives the agent, for list_universe to say.
+    `model` and `effort`: what the launcher starts the agent with; a run started by hand has neither."""
     if role not in ROLES:
         raise RunError(f"role must be one of: {', '.join(ROLES)}")
     if store == intraday.TRACK:
@@ -440,7 +450,7 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
             raise RunError(intraday.EVALUATOR_REFUSAL)
         if strategy_id is not None:
             raise RunError("a strategy assignment is only for the evaluator")
-        return _start_intraday(inst, storage, role, assignment_file, max_turns)
+        return _start_intraday(inst, storage, role, assignment_file, max_turns, model, effort)
     cap, day_range = store_cap(inst, storage, store)
     frozen = measured_with(inst)             # checks config/research.yaml before anything is built
     held = frozen["settings"]["finder_unseen_bars"] if role == "finder" else 0
@@ -499,6 +509,13 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
         }
         if max_turns:
             record["max_turns"] = max_turns
+        if model:
+            record["model"] = model
+        if effort:
+            record["effort"] = effort
+        if (role == "finder" and store == "curated" and frozen["settings"]["stock_groups"]
+                and stock_groups.available(load_index(storage), record["cap"])):
+            record["stock_groups"] = True
         if role == "evaluator":
             record.update(submissions=targets, reviews={}, evaluations_started=[])
         ledger.write_run(record, f"run {record['id']}: started ({role}, {store})")
@@ -568,6 +585,11 @@ class SubmittedRunner:
         result = self._ctx.runner.run(entry, code, data, tag=tag, limits=limits, group=group)
         # the runner returns only once the child has locked itself down and begun the code;
         # if the sandbox did not start it raises RunnerError, and nothing is noted
+        self._ctx.code_ran = True
+        return result
+
+    def stock_group(self, *args):
+        result = self._ctx.runner.stock_group(*args)
         self._ctx.code_ran = True
         return result
 
@@ -661,6 +683,16 @@ class RunContext:
     @property
     def closed(self) -> bool:
         return bool(self.record.get("assignment_closed"))
+
+    def signal_data(self, card: dict, data: JobData | None = None) -> JobData:
+        """Recompute the stock series frozen on a trial or card at this history's own cap."""
+        data = self.data if data is None else data
+        definitions = card.get("stock_groups")
+        if not definitions:
+            return data
+        index = self.record["measured_with"]["store_index_sha256"]
+        return stock_groups.with_groups(data, definitions, open_storage(self.inst), index, self.runner,
+                                        self.run_id, self.settings["lookahead_bands"])[0]
 
     def unseen_data(self) -> JobData:
         """For the engine, never for a tool's reply: the store's tables through `unseen_through`,

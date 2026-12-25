@@ -26,6 +26,7 @@ from engine.sandbox import lockdown
 from engine.storage import open_storage
 from engine.storage.base import Storage
 from engine.workingcopy import STORE_ROOTS
+from tests.agentkit import ledger_rows
 from tests.stores import set_config, write_store
 from tests.synth import FIRST_DAY_NUMBER
 
@@ -560,8 +561,7 @@ def test_search_ledger_shows_no_outlook_and_no_holdout_number(inst):
     ledger = Ledger(inst.ledger_dir)
     rid = new_run(inst)
     listing = tools.search_ledger(inst, rid)["result"]
-    cards = {s["strategy_id"]: tools.search_ledger(inst, rid, {"id": s["strategy_id"]})["result"]["item"]
-             for s in listing["strategies"]}
+    cards = {sid: tools.search_ledger(inst, rid, {"id": sid})["result"]["item"] for sid in ledger_rows(listing, "strategies")}
     end_run(inst, rid)
     assert cards
     for sid, card in cards.items():

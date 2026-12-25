@@ -26,6 +26,15 @@ massive:
 yahoo:
   base_url: "https://query2.finance.yahoo.com"
   min_seconds_between_requests: 1.0   # one request per fund, one at a time; at least 0.5
+eodhd:                        # `research ingest eodhd-sample` and `eodhd-intraday` (EODHD_API_KEY in .env)
+  base_url: "https://eodhd.com/api"
+  keep_calls: 1000            # stop when this many of the day's calls are left
+  intraday_start: "2004-01-01"  # first day of one-minute bars; a fund that starts later costs a few empty answers once
+  sample:                     # US stocks chosen for each year from the December before it; a chosen year stays as it is
+    first_year: 2008
+    most_traded: 1000         # the stocks most traded by value
+    smaller: 500              # drawn from the others that trade over the value below
+    smaller_min_daily_value: 1000000
 # Series: data that is read and never held (docs/series.md). Which of them a run may read is
 # `series` in config/universe.yaml.
 series:
@@ -36,6 +45,8 @@ series:
   orats:                      # `research ingest orats`: one request for each fund's history (ORATS_API_KEY in .env)
     download: false           # read ORATS's terms first (docs/series.md), then set this to true
     base_url: "https://api.orats.io/datav2"
+  treasury:                   # `research ingest treasury`: the US Treasury's public daily rates, no credentials
+    base_url: "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv"
 quality:
   intraday_price_tolerance: 0.01    # absolute difference from each daily price
   intraday_volume_tolerance: 0.01   # as a fraction of daily volume

@@ -12,7 +12,7 @@ Nothing here is reachable by an agent except the tool server's replies.
 from __future__ import annotations
 
 from ..intraday import EVALUATOR_REFUSAL, TRACK
-from ..tools import ROLE_TOOLS
+from ..tools import ROLE_TOOLS, tools_for
 from ..workingcopy import STORE_ROOTS
 
 STORES = sorted((*STORE_ROOTS, TRACK))
@@ -35,8 +35,8 @@ def text_prefix(role: str, store: str) -> str:
     return role
 
 
-def agent_tool_names(role: str) -> list[str]:
+def agent_tool_names(role: str, record: dict | None = None) -> list[str]:
     """The names an agent of this role sees its tools under."""
     if role not in ROLE_TOOLS:
         raise AgentError(f"no tools are defined for role {role!r}; the roles are: {', '.join(ROLE_TOOLS)}")
-    return [f"mcp__{SERVER_NAME}__{name}" for name in ROLE_TOOLS[role]]
+    return [f"mcp__{SERVER_NAME}__{name}" for name in tools_for(role, record)]

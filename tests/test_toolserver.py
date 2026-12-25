@@ -284,7 +284,7 @@ def test_every_tool_answers_and_no_reply_says_where_the_agent_is(tmp_path):
     for field in ("rank_correlation", "rank_correlation_range_90", "usable_bars", "independent_observations", "baseline",
                   "quintiles", "turnover", "stability", "registered", "coverage"):
         assert field in m and f"`{field}`" in TOOL_SPECS["test_signal"]["description"]
-    for field in ("difference", "abs_difference", "partial_rank_correlation"):
+    for field in ("difference", "abs_difference", "partial_rank_correlation", "partial_rank_correlation_range_90"):
         assert field in m["baseline"] and f"`{field}`" in TOOL_SPECS["test_signal"]["description"]
     assert "free_form" in tested["result"]
 

@@ -182,7 +182,10 @@ gain over 252 bars exceeds the floating-point range, only that period's
 
 `benchmark_report(inputs, source(), benchmark_fund="A", starting_cash=10_000)` in
 `engine.sim.benchmarks` runs the strategy and four comparisons with the same costs.
-Buy and hold enters as soon as possible. The fixed mix targets the strategy's average
+Buy and hold enters as soon as possible. Every 21 bars from the start it invests available cash,
+including dividends, in whole shares at the next open with the usual costs. The developer's
+backtest keeps its original comparison with dividends in cash until the new reply is benchmarked.
+The fixed mix targets the strategy's average
 closing weights on the run's first bar and every 21 bars after it. The trend rule enters above the
 200-bar mean of adjusted closes and exits at or below it. The volatility rule targets
 10% annual volatility up to full investment every five bars, counted from the run's first bar.

@@ -402,7 +402,7 @@ def summarize_graded(card: dict) -> dict:
         k: card["bench"][k]
         for k in ("suite", "generator_version", "reserved", "runs", "markets", "bars",
                   "held_back", "sessions", "finished", "seeds_sha256",
-                  "engine_commit", "engine_modified")
+                  "engine_commit", "engine_modified", "efforts")
         if k in card["bench"]
     }
     return {
@@ -493,8 +493,16 @@ def compare_scorecards(first: str | Path, second: str | Path, *,
     suite_a, suite_b = ba.get("suite") or "basic", bb.get("suite") or "basic"
     if suite_a != suite_b:
         raise AgentError(f"cannot compare different suites: {suite_a!r} vs {suite_b!r}")
+    if suite_a == "developer":
+        from .developer_scorecard import compare_developer_scorecards
+        return compare_developer_scorecards(doc_a, path_a, doc_b, path_b,
+                                            setup_a=setup_a, setup_b=setup_b, deals=deals, alpha=alpha)
+    if suite_a == "sources":
+        from .sources_scorecard import compare_sources_scorecards
+        return compare_sources_scorecards(doc_a, path_a, doc_b, path_b,
+                                          setup_a=setup_a, setup_b=setup_b, deals=deals, alpha=alpha)
     if suite_a != "graded":
-        raise AgentError(f"scorecard comparison requires --suite graded scorecards, not {suite_a!r}")
+        raise AgentError(f"scorecard comparison requires --suite graded, --suite sources or --suite developer scorecards, not {suite_a!r}")
 
     for label, doc in (("first", doc_a), ("second", doc_b)):
         why = _is_unfinished(doc)
@@ -566,6 +574,7 @@ def compare_scorecards(first: str | Path, second: str | Path, *,
         "first": {
             "path": str(path_a),
             "setup": name_a,
+            "effort": (ba.get("efforts") or {}).get(name_a),
             "engine_commit": ba.get("engine_commit"),
             "engine_modified": ba.get("engine_modified"),
             "score": tot_a.get("score"),
@@ -574,6 +583,7 @@ def compare_scorecards(first: str | Path, second: str | Path, *,
         "second": {
             "path": str(path_b),
             "setup": name_b,
+            "effort": (bb.get("efforts") or {}).get(name_b),
             "engine_commit": bb.get("engine_commit"),
             "engine_modified": bb.get("engine_modified"),
             "score": tot_b.get("score"),
@@ -610,6 +620,12 @@ def _fmt_comp(c: dict | None) -> str:
 
 
 def format_comparison(result: dict) -> str:
+    if result.get("suite") == "developer":
+        from .developer_scorecard import format_developer_comparison
+        return format_developer_comparison(result)
+    if result.get("suite") == "sources":
+        from .sources_scorecard import format_sources_comparison
+        return format_sources_comparison(result)
     from .bench import _table
 
     a, b, m = result["first"], result["second"], result["main"]
@@ -620,9 +636,9 @@ def format_comparison(result: dict) -> str:
         f"Generator v{result['generator_version']}, {result['markets']} planted market(s), "
         f"seeds digest {result['seeds_sha256'][:12]}.",
         f"  first:  {a['setup']} from {a['path']} (engine {a['engine_commit'] or 'unknown'}"
-        + (", modified" if a.get("engine_modified") else "") + ")",
+        + (", modified" if a.get("engine_modified") else "") + f", effort {a.get('effort') or 'not recorded'})",
         f"  second: {b['setup']} from {b['path']} (engine {b['engine_commit'] or 'unknown'}"
-        + (", modified" if b.get("engine_modified") else "") + ")",
+        + (", modified" if b.get("engine_modified") else "") + f", effort {b.get('effort') or 'not recorded'})",
         "",
         f"Main score: {a['score']:.4f} -> {b['score']:.4f} (difference {m['difference']:+.4f})",
     ]
@@ -681,7 +697,7 @@ def format_graded(card: dict) -> str:
     if not b["reserved"]:
         lines.append(f"First seed {b['seed']}. Engine {b['engine_commit']}.")
         for s in card["setups"]:
-            lines.append(f"  {s['name']} from {s['from']}, model {s['model']}, assignment {s['assignment']}")
+            lines.append(f"  {s['name']} from {s['from']}, model {s['model']}, effort {s.get('effort') or 'not recorded'}, assignment {s['assignment']}")
         if len(names) == 2:
             lines.append("They differ in " + (", ".join(card["differ_in"]) or "nothing the bench compares"))
 

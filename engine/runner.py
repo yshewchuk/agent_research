@@ -339,19 +339,22 @@ def series_columns(frame, calendar: bool, names: list[str] | None = None) -> tup
                    "known_date": known[keep], "value": values[keep]}
 
 
-def series_named(code: str, names) -> list[str]:
-    """Which of these series a piece of code names: those that appear in it as a whole string
-    constant. Code that does not parse names none (it is rejected before it runs anyway)."""
+def text_constants(code: str) -> set[str]:
+    """The string constants written in a piece of code. Code that does not parse has none (it is
+    rejected before it runs anyway)."""
     import ast
 
-    names = list(names)
-    if not names:
-        return []
     try:
         tree = ast.parse(code)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return []
-    written = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+        return set()
+    return {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+
+
+def series_named(code: str, names) -> list[str]:
+    """Which of these series a piece of code names: those that appear in it as a whole string constant."""
+    names = list(names)
+    written = text_constants(code) if names else set()
     return [name for name in names if name in written]
 
 
@@ -501,6 +504,10 @@ def _validate(entry: str, doc, output: Path, bars: int, columns: int | None = No
         raise _BadOutput("result.json is malformed")
     if not doc["ok"]:
         return JobResult(ok=False, error=_check_error(doc.get("error")))
+    if entry == "stock_group":
+        if set(doc) != {"ok"}:
+            raise _BadOutput("unexpected stock group output")
+        return JobResult(ok=True, arrays={"daily": _load_array(output / "daily.npy", bars)})
     if entry == "signal":
         extras = doc.get("extras", {})
         if not isinstance(extras, dict) or len(extras) > MAX_EXTRAS:
@@ -656,30 +663,45 @@ class Runner:
         that order, in place of one value per bar."""
         if entry not in ENTRIES:
             raise RunnerError(f"unknown entry {entry!r}")
-        sup = self.support()
-        if not sup["ok"]:
-            raise RunnerError("refusing to run submitted code: " + "; ".join(sup["missing"]))
-        limits = limits or self.config.limits
-        ident = self._identity()
         data = data.naming(code)            # of the series, only those the code names
         # The five-minute schedule already gives the exact row count. Avoid building
         # a second full market in the parent for every shortened look-ahead job.
         bars = len(data.clock["key"]) if data.clock is not None else len(data.market())
+        job = {
+            "entry": entry, "symbols": data.symbols, "calendar": data.calendar,
+            "store_kind": data.store_kind, "signals": list(data.signals), "series": data.series_names,
+            **({"group": list(group)} if group else {}),
+            "interval": data.interval, "placement_bars": data.placement_bars,
+            "max_cells": MAX_CELLS, "max_text": MAX_TEXT, "max_series": MAX_SERIES,
+        }
+        return self._one_job(code, job, data.write, tag, limits or self.config.limits, bars, len(group) if group else None)
+
+    def stock_group(self, code, combine, minimum, panels, bars, cutoffs, tag):
+        """Give this child only the anonymous stock arrays. It can return one daily array."""
+        blocks = []
+
+        def write(folder):
+            for start, warm, panel in panels:
+                np.savez(folder / f"stocks_{len(blocks)}.npz", allow_pickle=False, **panel)
+                blocks.append((start, warm))
+
+        job = {"entry": "stock_group", "combine": combine, "minimum": minimum, "blocks": blocks,
+               "bars": bars, "cutoffs": cutoffs}
+        return self._one_job(code, job, write, tag, self.config.limits, bars)
+
+    def _one_job(self, code, description, write, tag, limits, bars, columns=None):
+        sup = self.support()
+        if not sup["ok"]:
+            raise RunnerError("refusing to run submitted code: " + "; ".join(sup["missing"]))
+        ident = self._identity()
         job = self._make_job_dir(re.sub(r"[^A-Za-z0-9_.-]", "", tag)[:60], ident)
         started = time.monotonic()
         try:
-            data.write(job / "input")
+            write(job / "input")
             (job / "input" / "code.py").write_text(code)
-            (job / "input" / "job.json").write_text(json.dumps({
-                "entry": entry, "symbols": data.symbols, "calendar": data.calendar,
-                "store_kind": data.store_kind, "limits": limits.as_dict(), "signals": list(data.signals),
-                "series": data.series_names,
-                **({"group": list(group)} if group else {}),
-                "interval": data.interval, "placement_bars": data.placement_bars,
-                "max_cells": MAX_CELLS, "max_text": MAX_TEXT, "max_series": MAX_SERIES,
-            }))
+            (job / "input" / "job.json").write_text(json.dumps(dict(description, limits=limits.as_dict())))
             self._hand_over(job, ident)
-            result = self._execute(entry, job, ident, limits, bars, len(group) if group else None)
+            result = self._execute(description["entry"], job, ident, limits, bars, columns)
             result.seconds = time.monotonic() - started
             return result
         finally:

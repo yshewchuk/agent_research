@@ -292,6 +292,12 @@ def latest_files(manifest: dict) -> list[tuple[str, dict]]:
     return [(t, v["files"][-1]) for t, v in sorted((manifest.get("funds") or {}).items()) if v.get("files")]
 
 
+def _has_bar(storage: Storage, key: str, ticker: str, end: date) -> bool:
+    """The manifest's 'to' is the requested date. Check what the build can actually use."""
+    bars, _, _ = chart_frames(raw_document(storage, key), ticker, through=end)
+    return bool((bars["date"] == end).any())
+
+
 def ingest_yahoo_funds(
     client: YahooClient,
     storage: Storage,
@@ -301,6 +307,8 @@ def ingest_yahoo_funds(
     end: date,
     refresh: bool = False,
     today: date | None = None,
+    *,
+    retry_short: bool = False,
 ) -> dict:
     """Resumable and idempotent. A fund is downloaded (its whole history, in one request) when it
     has no file yet, when its latest file ends before `end` or starts after `history_start`, or
@@ -308,7 +316,9 @@ def ingest_yahoo_funds(
     one: it starts at the earlier of history_start and that file's start, and ends at the later
     of `end` and that file's end. Raw files are never rewritten: each download is a new file,
     listed after the others, and the curated build reads each fund's latest one.
-    Funds are fetched one after another, politely spaced by the client."""
+    Funds are fetched one after another, politely spaced by the client.
+    With retry_short, end is a known session. Retry a chart missing that bar even on the
+    same UTC day, when the morning retry otherwise sees the evening's request as complete."""
     for t in tickers:
         check_ticker(t)
     if end < history_start:
@@ -322,24 +332,34 @@ def ingest_yahoo_funds(
     error: Exception | None = None
     try:
         for ticker in tickers:
-            have = funds.get(ticker, {}).get("files", [])
-            last = have[-1] if have else None
-            if (last and not refresh and last["to"] >= end.isoformat()
-                    and last["from"] <= history_start.isoformat() and last.get("fetched_on")):
-                summary["up_to_date"] += 1
-                continue
-            first = min(history_start, date.fromisoformat(last["from"])) if last else history_start
-            to = max(end, date.fromisoformat(last["to"])) if last else end
-            key = f"raw/funds/yahoo/{ticker}/{today.isoformat()}_{first.isoformat()}_{to.isoformat()}.json.gz"
-            if any(f["key"] == key for f in have):
-                summary["up_to_date"] += 1    # already fetched today for this span (refresh asked twice)
-                continue
             try:
+                have = funds.get(ticker, {}).get("files", [])
+                last = have[-1] if have else None
+                if (last and not refresh and last["to"] >= end.isoformat()
+                        and last["from"] <= history_start.isoformat() and last.get("fetched_on")
+                        and (not retry_short or _has_bar(storage, last["key"], ticker, end))):
+                    summary["up_to_date"] += 1
+                    continue
+                first = min(history_start, date.fromisoformat(last["from"])) if last else history_start
+                to = max(end, date.fromisoformat(last["to"])) if last else end
+                stem = f"raw/funds/yahoo/{ticker}/{today.isoformat()}_{first.isoformat()}_{to.isoformat()}"
+                key = f"{stem}.json.gz"
+                keys = {f["key"] for f in have}
+                if key in keys and not retry_short:
+                    summary["up_to_date"] += 1    # already fetched today for this span (refresh asked twice)
+                    continue
+                retry = 0
+                while key in keys:
+                    retry += 1
+                    key = f"{stem}_retry{retry}.json.gz"
                 found = _recover(storage, key)
                 if found is None:
                     request = {"from": first.isoformat(), "until": until.isoformat()}
                     doc = client.chart(ticker, first, until)
                     gz = gzip_bytes(envelope(ticker, request, doc))
+                    if retry and sha256_hex(gz) == last["sha256"]:
+                        summary["up_to_date"] += 1
+                        continue
                     cache.stage_and_upload(storage, key, gz)
                     found = (sha256_hex(gz), count_bars(doc))
             except Exception as e:     # keep what other funds finished, then report

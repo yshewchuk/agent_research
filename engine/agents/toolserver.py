@@ -49,6 +49,7 @@ from mcp.server.stdio import stdio_server
 
 from .. import __version__
 from ..config import Instance
+from ..confirmation import CONFIRMED, UNCONFIRMED
 from ..gates.claims import CLAIMS as STRATEGY_CLAIMS
 from ..intraday import TRACK
 from ..ledger import Ledger
@@ -56,10 +57,10 @@ from ..outcomes import (CLAIMS, ENTRIES, GROUP_KIND, INTRADAY_MAX_HORIZON, MAX_G
                         OUTCOME_KINDS, WINDOWS)
 from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
 from ..sandbox.study import MAX_PERIODS, MAX_TRIED
-from ..tools import MAX_FREE_FORM, call_tool
+from ..tools import MAX_FREE_FORM, call_tool, stock_groups, tools_for
 from ..tools.common import MAX_CODE_BYTES, json_safe, submitted_code
 from ..tools.exploring import MAX_SIGNALS_READ
-from ..tools.records import MAX_REQUEST_LENGTH, MAX_REQUESTS
+from ..tools.records import GROUPS, MAX_REQUEST_LENGTH, MAX_REQUESTS
 from ..tools.redaction import Scrubber
 from ..tools.review import CATEGORIES
 from ..tools.signals import MAX_SOURCE_LENGTH, MAX_SOURCES
@@ -70,7 +71,7 @@ from .settings import Budget, load_budget
 log = logging.getLogger("research.toolserver")
 
 # refused once the budget is used up
-SPENDING_TOOLS = ("explore", "chart", "test_signal", "check_constraints", "run_research_backtest", "evaluate")
+SPENDING_TOOLS = ("stock_group", "explore", "chart", "test_signal", "check_constraints", "run_research_backtest", "evaluate")
 ENGINE_FAILURES = ("EngineError", "RunnerError")          # error types whose text is the engine's, not the code's
 MAX_PARALLEL_CALLS = 4
 
@@ -111,7 +112,7 @@ _CODE_NOTE += (f" At most {MAX_CODE_BYTES} bytes of code, and in explore and cha
 _FREE = "A call refused for how it is written, before anything runs, uses up no trial and no tool call."
 _STUDY_NOTE = ("Here the code also receives `study`, which works out how values relate to what came after them: "
                "over many values and funds at once, by level of a value or of two together, inside and outside a state, "
-               "around an event, by period. "
+               "around an event, by period, and gives any outcome and the engine's baseline for it. "
                f"A call may make up to {MAX_TRIED} comparisons and split the history into up to {MAX_PERIODS} periods. "
                "list_universe gives every call.")
 
@@ -121,6 +122,13 @@ def _study_example(outcome: str) -> str:
     return ("def explore(data):\n"
             "    values = {'x': data.series('AAA'), 'y': data.series('BBB')}\n"
             f"    return study.screen(data, values, {outcome})\n\n")
+
+_LEDGER = (
+    "Lists what has already been recorded for this data: signals, reports that nothing was found, strategies and "
+    "declines. Use it before you start, so you do not repeat work. Costs no trials.\n\n"
+    "Send nothing to list everything: counts by fund and kind of outcome, then a short row for each item, newest first. "
+    "If some are left, send what `next` holds. `group`, `fund`, `outcome_kind` (such as forward_return) and `query` "
+    "narrow the list together. Send `id` for one item's full card.")
 
 TOOL_SPECS: dict[str, dict] = {
     "list_universe": {
@@ -139,19 +147,15 @@ TOOL_SPECS: dict[str, dict] = {
     },
     "search_ledger": {
         "description": (
-            "Lists what has already been recorded for this data: registered signals, reports that an assignment "
-            "found nothing, submitted strategies and declines. Use it before you start, so you do not repeat "
-            "work. Costs no trials.\n\n"
-            "Send nothing to list everything in short form: each item's `id`, `kind`, `title`, `status`, its "
-            "outcome or the signals it uses, and a few headline numbers. Send `query` to keep the items whose "
-            "title or outcome contains that text. Send `id` to get one item's full card: for a signal what it "
-            "predicts, the reason given, its measurements and the trials behind it; for a strategy its "
-            "description, rationale, parameters and development results. Work this run may not see in full "
-            "shows only its title and status, with `hidden` saying why. A signal's full card may also have "
-            "`unseen`: how it measured on a later stretch of data that its finder never saw. A strategy developer "
-            "is shown those measurements in full; a finder is shown only that they exist."),
-        "schema": _object({"query": _text("Optional text to look for in titles and outcomes.", 100),
-                           "id": _text("Optional id of one item, such as sig-0001, for its full card.", 40)}),
+            f"{_LEDGER} A shorter list has more columns. A signal's card may have `unseen`: it was also measured on a "
+            "later stretch of data that its finder never saw. A strategy developer is shown those measurements in full; "
+            "a finder is shown only that they exist."),
+        "schema": _object({"group": {"type": "string", "enum": list(GROUPS.values())},
+                           "fund": {"type": "string"},
+                           "outcome_kind": {"type": "string"},
+                           "query": _text("In a title or outcome, or a name a formula reads.", 100),
+                           "after": {"type": "string"},
+                           "id": _text("Such as sig-0001.", 40)}),
     },
     "explore": {
         "description": (
@@ -188,7 +192,7 @@ TOOL_SPECS: dict[str, dict] = {
             "def chart(data):\n"
             "    spread = np.log(data.series('AAA') / data.series('BBB'))\n"
             "    return {'log ratio': spread, '60-bar mean': ta.sma(spread, 60)}\n\n"
-            f"{_CODE_NOTE} `study` is there too, as in explore; `study.outcome` gives a Series to plot.\n\n"
+            f"{_CODE_NOTE} `study` is there too, as in explore; `study.outcome` and `study.baseline` give Series to plot.\n\n"
             "Options: `rebase` (true: every series starts at 100, which makes series of different size "
             "comparable), `log` (true: a log value axis), `ratio` (true: a second panel with the first series "
             "divided by the second, or two positions counted from 0, such as [0, 2]), `title`, and `bars` (plot "
@@ -242,10 +246,11 @@ TOOL_SPECS: dict[str, dict] = {
             "outcomes of neighbouring bars overlap. `baseline` compares the signal with the simple predictor "
             "for that kind of outcome on the same bars: `difference` is the signal's correlation minus the "
             "baseline's with their signs, `abs_difference` is the same on their absolute values and is the one "
-            "to read for strength, and `partial_rank_correlation` is what the signal still explains once the "
-            "baseline is taken out. `quintiles` gives the mean outcome for the lowest to the highest fifth of signal values. "
-            "`turnover` says how fast the signal changes. `stability` gives the correlation period by period, "
-            "with how many periods were measured and how many have the same sign as the whole. `registered` "
+            "to read for strength, and `partial_rank_correlation` and `partial_rank_correlation_range_90` are what the "
+            "signal still explains once the baseline is taken out, with its 90% range. `quintiles` gives the mean outcome "
+            "for the lowest to the highest fifth of signal values. `turnover` says how fast the signal changes. `stability` "
+            "gives `rank_correlation` and `partial_rank_correlation` period by period, with how many periods were measured "
+            "and how many have the same sign as the whole. `registered` "
             "compares the signal with those already registered. `coverage` counts missing values. Signal values "
             "are never returned.\n\n"
             "For a group the same names are measured day by day. `rank_correlation` is the mean over the days of "
@@ -564,16 +569,8 @@ TOOL_SPECS["request_tool"] = {
 ROLE_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("evaluator", "list_universe"): "Read the account rules, costs, strategy interface and six fixed gates.",
     ("developer", "search_ledger"): (
-        "Lists what has already been recorded for this data: registered signals, reports that an assignment "
-        "found nothing, submitted strategies and declines. Use it before you start, so you do not repeat "
-        "work. Costs no trials.\n\n"
-        "Send nothing to list everything in short form: each item's `id`, `kind`, `title`, `status`, its "
-        "outcome or the signals it uses, and a few headline numbers. Send `query` to keep the items whose "
-        "title or outcome contains that text. Send `id` to get one item's full card: for a signal what it "
-        "predicts, the reason given, its measurements and the trials behind it; for a strategy its "
-        "description, rationale, parameters and development results. Work this run may not see in full "
-        "shows only its title and status, with `hidden` saying why. A signal's full card may also have "
-        "`unseen`: how it measured on a later stretch of data that its finder never saw. Where signals are "
+        f"{_LEDGER} A shorter list also has the `strategies` built on each signal. A signal's card may have `unseen`: how "
+        "it measured on a later stretch of data that its finder never saw. Where signals are "
         "measured there, each signal also has `confirmation`: `confirmed` when the 90% range of its result "
         "on that stretch lies wholly on the side its finder's data points to, otherwise `unconfirmed` with a reason. "
         "The result is the rank correlation or, when the outcome says `claim: payoff`, `high_low.mean_difference`, the "
@@ -605,10 +602,8 @@ INTRADAY_DESCRIPTIONS = {
         "says so. first_day and last_day are bar ends in "
         "New York time. days.count counts scheduled five-minute bars. Costs no trials."),
     "search_ledger": (
-        "Read earlier work on this track. Send nothing for short entries, query to search titles and outcomes, "
-        "or id for one card or report. A signal card includes the reason, measurements on its finder's bars "
-        "and trial count. Details seen through a later date than your cap are hidden. You never see the "
-        "signal-test result. Costs no trials."),
+        "Earlier work on this track: counts, then rows, newest first. The fields combine. Send what `next` holds for "
+        "items left, `id` for a full card. You never see the signal-test result. No trials."),
     "explore": (
         "Send a Python function explore(data) returning a small DataFrame, Series or dict. Summarise inside "
         "the function. Never return a table of every bar. The reply gives columns, index and rows for "
@@ -626,7 +621,8 @@ INTRADAY_DESCRIPTIONS = {
         f"Plot up to {MAX_SERIES} series. Send a list of symbol and optional field (default close) in series, "
         "or a Python function chart(data) returning a dict of named Series or a DataFrame in code. In the list "
         "{\"ref\": \"NAME\"} plots a series that list_universe offers. Use "
-        "data.signal with a literal signal id to read a registered signal. The code receives `study` as in explore. "
+        "data.signal with a literal signal id to read a registered signal. The code receives `study` as in explore; "
+        "study.outcome and study.baseline give Series to plot. "
         "All series share an axis. "
         "Use bars for the last N five-minute slots, rebase to start each series at 100, log for a logarithmic "
         "axis and ratio for a second panel. Returns a picture and short descriptions. Costs one trial, "
@@ -645,9 +641,10 @@ INTRADAY_DESCRIPTIONS = {
         "A return runs between two prices an order placed by hand can get, as the menu says. For a move that is quick, "
         f"\"entry\": \"{NEXT_OPEN}\" in the outcome starts it at the very next open instead. The entry is part of what you "
         "predict and is checked later as you tested it; a test with the other entry is a new trial. A range including zero is weak evidence. independent_observations counts windows sharing "
-        "no session. stability gives results by year. baseline compares with a simple forecast that knows the time "
-        "of day and, for volatility and volume, how recent bars have run. abs_difference compares strengths and partial_rank_correlation measures "
-        "what remains after allowing for the baseline. See also quintiles, turnover, coverage and comparisons "
+        "no session. stability gives rank_correlation and partial_rank_correlation by year. baseline compares with a "
+        "simple forecast that knows the time of day and, for volatility and volume, how recent bars have run. "
+        "abs_difference compares strengths, and partial_rank_correlation and partial_rank_correlation_range_90 measure "
+        "what remains after allowing for the baseline, with its 90% range. See also quintiles, turnover, coverage and comparisons "
         "with registered signals. Signal values stay private.\n\n"
         "Five more fields count no trials. high_low gives the outcome's mean, median, spread, lowest and highest 5% "
         "and mean without the best 5% of sessions, where the signal is high (highest fifth) and low (lowest fifth, or "
@@ -685,8 +682,8 @@ _SCHEDULE = ("Send strategy code with literal PARAMS, SIGNALS and DECISIONS, opt
 DEVELOPER_INTRADAY = {
     "list_universe": "Begin here. Read the five-minute bars, blocks, placement delay, costs, order limit, "
                      "schedule forms, libraries and simulation limits. No trials.",
-    "search_ledger": "List confirmed signals and earlier work on this track. Send an id for the full card, "
-                     "including measurements in discovery and the signal test, or query for a search. needs_fast_action means "
+    "search_ledger": "Confirmed signals and earlier work on this track: counts, then rows, newest first. The fields "
+                     "combine. Send what `next` holds for items left, `id` for a full card. needs_fast_action means "
                      "the effect is there at the very next open and gone at the first price an order placed by hand gets; "
                      "delay shows both. trading_cost sets a round trip beside move_size. No trials.",
     "explore": INTRADAY_DESCRIPTIONS["explore"] + " Only confirmed signals may be read.",
@@ -705,11 +702,17 @@ DEVELOPER_INTRADAY = {
 }
 
 
-def tool_definitions(role: str, store: str | None = None) -> list[types.Tool]:
+def tool_definitions(role: str, store: str | None = None, record: dict | None = None) -> list[types.Tool]:
     definitions = []
-    for name in ROLE_TOOLS[role]:
+    for name in tools_for(role, record):
+        if name == "stock_group":
+            definitions.append(types.Tool(name=name, description=stock_groups.DESCRIPTION, input_schema=stock_groups.SCHEMA))
+            continue
         description = ROLE_DESCRIPTIONS.get((role, name), TOOL_SPECS[name]["description"])
         schema = TOOL_SPECS[name]["schema"]
+        if name == "search_ledger" and role == "developer" and store != TRACK:       # that track lists confirmed signals only
+            schema = deepcopy(schema)
+            schema["properties"]["confirmation"] = {"type": "string", "enum": [CONFIRMED, UNCONFIRMED]}
         if store == TRACK and role == "developer":
             description = DEVELOPER_INTRADAY.get(name, description)
             if name in ("check_constraints", "run_research_backtest"):
@@ -794,7 +797,7 @@ class ToolSession:
         if self.role not in ROLE_TOOLS:
             raise AgentError(f"no tools are defined for role {self.role!r}")
         self.record = record
-        self.tool_names = ROLE_TOOLS[self.role]
+        self.tool_names = tools_for(self.role, record)
         self.budget: Budget = load_budget(inst)
         self.scrubber = Scrubber(inst)
         self._lock = threading.Lock()
@@ -914,7 +917,7 @@ class ToolSession:
 # ---------- serving ----------
 
 def build_server(session: ToolSession) -> Server:
-    tools = tool_definitions(session.role, session.record["store"])
+    tools = tool_definitions(session.role, session.record["store"], session.record)
     limiter = anyio.CapacityLimiter(MAX_PARALLEL_CALLS)
 
     async def on_list_tools(ctx, params) -> types.ListToolsResult:

@@ -11,7 +11,7 @@ volatility, the trading days to the next option expiry. Every source comes in th
   its source, its first and last day, when its values become known and, where the publisher
   computed early values after the fact, the day publication began;
 - `series:` in config/universe.yaml, beside `non_traded`: the series a run of this instance may
-  read, as names (`VIX`) or whole sources (`cboe`, `events`, `orats`).
+  read, as names (`VIX`) or whole sources (`cboe`, `events`, `orats`, `treasury`).
 
 Values from before publication began. Some publishers calculated early values afterwards, when
 they launched a series. Those values keep the same rule, so they can be used, although nobody
@@ -80,16 +80,17 @@ def wanted(inst) -> list[str]:
 
 
 def series_settings(inst) -> dict:
-    """`series` of config/data.yaml, checked: {"events": bool, "cboe": {...}, "orats": {...}}."""
+    """`series` of config/data.yaml, checked: {"events": bool, "cboe": {...}, "orats": {...}, "treasury": {...}}."""
     from .config import ConfigError
 
     section = inst.data_settings.get("series") or {}
-    if not isinstance(section, dict) or any(not isinstance(section.get(k) or {}, dict) for k in ("cboe", "orats")):
-        raise ConfigError("config/data.yaml: series must hold `events`, and the sections `cboe` and `orats`")
+    if not isinstance(section, dict) or any(not isinstance(section.get(k) or {}, dict)
+                                            for k in ("cboe", "orats", "treasury")):
+        raise ConfigError("config/data.yaml: series must hold `events`, and the sections `cboe`, `orats` and `treasury`")
     if not isinstance(section.get("events", False), bool):
         raise ConfigError("config/data.yaml: series.events must be true or false")
     return {"events": section.get("events", False), "cboe": section.get("cboe") or {},
-            "orats": section.get("orats") or {}}
+            "orats": section.get("orats") or {}, "treasury": section.get("treasury") or {}}
 
 
 def catalogue(index: dict) -> dict[str, dict]:

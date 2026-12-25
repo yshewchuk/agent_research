@@ -12,7 +12,8 @@ import numpy as np
 
 from .config import ConfigError, Instance, resolve_instance
 from .curated import load_index
-from .gates import LOWER_RISK, claim_of
+from .gates import RETURN, claim_of
+from .gates.claims import DESCRIBED
 from .ledger import read_ledger
 from .owner import Page
 from .paper import FAIR_MIX, Account, Outcome, Record, accounts, follow, now, refresh_steps, store_end, update
@@ -60,6 +61,8 @@ def expectation(evaluation: dict, days: int) -> dict | None:
     """What the evaluation led one to expect of `days` sessions: nine-in-ten ranges of the return,
     and of the lead over the fair benchmark if the strategy works and if it is empty. A working one is
     taken to keep the share of its measured edge that the evaluator's evidence gate assumes."""
+    if claim_of(evaluation) != RETURN:
+        return None
     gates = {g["name"]: g for g in evaluation["report"]["gates"]}
     edge, a_year = gates["audit"]["numbers"]["edge"], evaluation["thresholds"]["bars_per_year"]
     if not edge.get("t") or edge["annual_edge"] <= 0 or days < 1:
@@ -230,19 +233,37 @@ def _revisions(page: Page, record: Record, level: int = 3):
                   f"the corrected data: {again}.")
 
 
+def _claim_evidence(page: Page, claim: str, evaluation: dict):
+    """For claims other than return, the evidence gate resamples the claim's own rules."""
+    page.field("Claim", DESCRIBED[claim])
+    name = claim.replace("_", "-")
+    estimate = next((c["numbers"] for g in evaluation["report"]["gates"] if g["name"] == "evidence"
+                     for c in g["checks"] if c["name"] == "claim_shows"), None)
+    if estimate:
+        page.line(f"In development resampling, {estimate['share']:.0%} of samples lasting "
+                  f"{estimate['holdout_bars']:,} sessions met the {name} claim's rules. "
+                  "That is a planning estimate only.")
+    else:
+        page.line(f"The development checks give no estimate for this {name} claim.")
+
+
 def _strategy(item: Account, end: date | None, completed: date, at: datetime) -> list:
     """The lines of one strategy's part of the page, made apart so that it is there whole or not at all."""
     spec, evaluation, record = item.spec, item.evaluation, item.record
     page = Page("")
     page.lines = [""]
     page.section(f"{spec['strategy_id']}: {spec.get('title')}")
+    claim = claim_of(spec)
+    if claim != RETURN:
+        _claim_evidence(page, claim, evaluation)
     if not record.days:
         page.line(f"Starts on {item.start}. No session is recorded yet.")
         return page.lines[1:]
     _trades(page, record, end, completed, at)
     _holdings(page, record.days[-1])
     both = _result(page, record, record.account["simulator"]["starting_cash"])
-    _expected(page, evaluation, both, int(in_time(record.days).sum()))
+    if claim == RETURN:
+        _expected(page, evaluation, both, int(in_time(record.days).sum()))
     _revisions(page, record)
     return page.lines[1:]
 
@@ -255,15 +276,9 @@ def _forward(item: Account, end: date | None, inst: Instance) -> list:
     page.section(f"{sid}: {item.spec.get('title')} (not approved during this period)", level=3)
     page.line(f"Following began on {period.began} in New York. "
               f"First eligible session is {item.start}. {period.ended or 'Still following.'}")
-    if claim_of(item.spec) == LOWER_RISK:
-        evidence = next(g for g in item.evaluation["report"]["gates"] if g["name"] == "evidence")
-        estimate = next((c["numbers"] for c in evidence["checks"] if c["name"] == "claim_shows"), None)
-        if estimate:
-            page.line(f"In development resampling, {estimate['share']:.0%} of samples lasting "
-                      f"{estimate['holdout_bars']:,} sessions met the lower-risk claim's rules. "
-                      "That is a planning estimate only.")
-        else:
-            page.line("The development checks give no time estimate for this lower-risk claim.")
+    claim = claim_of(item.spec)
+    if claim != RETURN:
+        _claim_evidence(page, claim, item.evaluation)
     elif estimate := expectation(item.evaluation, 1):
         years = estimate["needed"] / estimate["a_year"]
         page.line(f"Distinguishing {estimate['share']:.0%} of the development edge from zero would take about "

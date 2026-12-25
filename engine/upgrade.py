@@ -41,7 +41,7 @@ from ruamel.yaml.tokens import CommentToken
 
 from .agents import AgentError
 from .agents.scoring import load_answers
-from .agents.settings import load_agents_config, load_budget
+from .agents.settings import MODEL_KEYS, effort_for, load_agents_config, load_budget
 from .config import ConfigError, Instance
 from .curated import FUNDS_SOURCES
 from .evaluation import evaluation_config
@@ -1136,6 +1136,8 @@ def validate_instance_configs(inst: Instance, *, templates_dir: Path = TEMPLATES
     budgets_raw = fresh.load_config("budgets")
     if "models" in budgets_raw and budgets_raw["models"] is not None and not isinstance(budgets_raw["models"], dict):
         raise ConfigError("config/budgets.yaml: models must hold a mapping")
+    for role in MODEL_KEYS:
+        effort_for(fresh, role)         # budgets.yaml (efforts)
     load_agents_config(fresh)           # agents.yaml
     _validate_data_config(fresh)        # data.yaml
     _validate_storage_config(fresh)     # storage.yaml

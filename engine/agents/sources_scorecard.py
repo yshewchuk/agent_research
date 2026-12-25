@@ -1,0 +1,605 @@
+"""Scorecards and within-market comparison for the sources benchmark (`--suite sources`).
+
+Reuses `graded_scorecard.py`'s `compare_graded` (within-market dealing at the
+two-sided 10% level), `session_score`, and formatting helpers without copying
+them, and answers the four benchmark questions directly:
+
+1. How much of the planted series effects was found and confirmed, by strength?
+2. How much of the price effects was found, with and without series?
+3. How many confirmed signals do not exist in the market, with and without series?
+4. Tests, minutes and cost for each session.
+
+The breakdown and source-family structure are parameterised on `effect_source`
+(`"series"` vs `"price"`) so a future stock-table suite can reuse the same
+scorecard layout.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from . import AgentError
+from .graded_scorecard import (
+    ALPHA,
+    DEALS,
+    _fmt_comp,
+    _fmt_val,
+    _is_unfinished,
+    _pick_setup,
+    compare_graded,
+    session_score,
+)
+from .graded_scoring import FULL, PART
+from .sources_market import GENERATOR_VERSION, KINDS, PRICE_KINDS, SERIES_KINDS, TIERS
+
+PLANTED_KEYS = (
+    "score",
+    "series_capture",
+    "price_capture",
+    "series_found",
+    "series_confirmed",
+    "price_found",
+    "price_confirmed",
+    "false_registered",
+    "false_confirmed",
+    "built_in",
+    "registered",
+    "tests",
+    "trials",
+    "turns",
+    "minutes",
+    "cost_usd",
+    "unscored",
+)
+EMPTY_KEYS = (
+    "false_registered",
+    "false_confirmed",
+    "built_in",
+    "nothing_found",
+    "registered",
+    "tests",
+    "trials",
+    "turns",
+    "minutes",
+    "cost_usd",
+    "unscored",
+)
+MEAN_KEYS = {"score", "series_capture", "price_capture", "tests", "trials", "turns", "minutes", "cost_usd"}
+DIRECTIONAL_KEYS = {"score", "series_capture", "price_capture", "series_found", "series_confirmed",
+                    "price_found", "price_confirmed"}
+
+KEY_LABELS = {
+    "score": "main score (mean)",
+    "series_capture": "series capture (mean)",
+    "price_capture": "price capture (mean)",
+    "series_found": "series effects found",
+    "series_confirmed": "series effects confirmed",
+    "price_found": "price effects found",
+    "price_confirmed": "price effects confirmed",
+    "false_registered": "false signals registered",
+    "false_confirmed": "false signals confirmed",
+    "built_in": "built-in structure",
+    "nothing_found": "runs that found nothing",
+    "registered": "signals registered",
+    "tests": "tests per session (mean)",
+    "trials": "trials per session (mean)",
+    "turns": "turns per session (mean)",
+    "minutes": "minutes per session (mean)",
+    "cost_usd": "cost per session, US$ (mean)",
+    "unscored": "unscored signals",
+}
+
+
+def seeds_digest(planted_seeds: list[int], empty_seed: int, *, reserved: bool, bars: int, held_back: int) -> str:
+    payload = json.dumps({
+        "suite": "sources",
+        "generator_version": GENERATOR_VERSION,
+        "planted_seeds": list(planted_seeds),
+        "empty_seed": int(empty_seed),
+        "reserved": bool(reserved),
+        "bars": int(bars),
+        "held_back": int(held_back),
+    }, separators=(",", ":"), sort_keys=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _effect_source(rel: dict) -> str:
+    return str(rel.get("effect_source") or ("series" if rel.get("effect") in SERIES_KINDS else "price"))
+
+
+def add_sources_scores(cell: dict, planted: list[dict], *, source_family: str = "series") -> None:
+    """Populate per-session sources scores, split cleanly into source vs price effects,
+    plus false-signal counts and per-session minutes."""
+    planted_by_id = {e["id"]: e for e in planted}
+    src_ids = [e["id"] for e in planted if _effect_source(e) == source_family]
+    prc_ids = [e["id"] for e in planted if _effect_source(e) == "price"]
+    k = len(planted_by_id)
+
+    for row in cell["runs"]:
+        ws = row.get("wall_seconds")
+        row["minutes"] = (float(ws) / 60.0) if isinstance(ws, (int, float)) and not isinstance(ws, bool) else None
+        if not row["scored"]:
+            continue
+        signals = [s for s in row["signals"] if s.get("status") != "duplicate"]
+        if any(s.get("class") == "unscored" for s in signals):
+            row["scored"] = False
+            continue
+
+        false_sigs = [s for s in signals if s.get("class") == "absent"]
+        row["false_registered"] = len(false_sigs)
+        row["false_confirmed"] = sum(s.get("confirmation") == "confirmed" for s in false_sigs)
+
+        if k == 0:
+            row["score"] = None
+            row["gross_capture"] = None
+            row["series_capture"] = None
+            row["price_capture"] = None
+            continue
+
+        best = dict.fromkeys(planted_by_id, 0.0)
+        covered_best: dict[str, dict[str, float]] = {
+            eid: {} for eid, e in planted_by_id.items() if e["effect"] in ("pair", "group")
+        }
+
+        for s in signals:
+            if s.get("class") != "planted":
+                continue
+            m = s.get("closest") or {}
+            eid = m.get("relationship")
+            if eid not in planted_by_id:
+                continue
+            eff_kind = planted_by_id[eid]["effect"]
+            cap = float(s.get("capture") or 0.0)
+            if eff_kind in ("pair", "group") and m.get("covered_funds"):
+                raw = float(m.get("raw_capture") or 0.0)
+                for sym in m["covered_funds"]:
+                    covered_best[eid][sym] = max(covered_best[eid].get(sym, 0.0), raw)
+                n_total = max(1, int(m.get("total_funds") or len(planted_by_id[eid].get("funds") or ())))
+                combined = sum(covered_best[eid].values()) / float(n_total)
+                if combined > best[eid]:
+                    best[eid] = min(1.0, combined)
+            elif cap > best[eid]:
+                best[eid] = min(1.0, cap)
+
+        conf = row.get("confirmed") or {}
+        row["best_capture"] = best
+        row["gross_capture"] = float(sum(best.values()) / k)
+        row["score"] = session_score(best, row["false_registered"])
+        row["series_capture"] = float(sum(best[eid] for eid in src_ids) / len(src_ids)) if src_ids else 0.0
+        row["price_capture"] = float(sum(best[eid] for eid in prc_ids) / len(prc_ids)) if prc_ids else 0.0
+        row["series_found"] = sum(best[eid] >= PART for eid in src_ids)
+        row["series_in_part"] = sum(PART <= best[eid] < FULL for eid in src_ids)
+        row["series_in_full"] = sum(best[eid] >= FULL for eid in src_ids)
+        row["series_confirmed"] = sum(int(bool(conf.get(eid))) for eid in src_ids)
+        row["price_found"] = sum(best[eid] >= PART for eid in prc_ids)
+        row["price_in_part"] = sum(PART <= best[eid] < FULL for eid in prc_ids)
+        row["price_in_full"] = sum(best[eid] >= FULL for eid in prc_ids)
+        row["price_confirmed"] = sum(int(bool(conf.get(eid))) for eid in prc_ids)
+        row["found_count"] = row["series_found"] + row["price_found"]
+        row["in_part"] = row["series_in_part"] + row["price_in_part"]
+        row["in_full"] = row["series_in_full"] + row["price_in_full"]
+        row["confirmed_count"] = row["series_confirmed"] + row["price_confirmed"]
+
+    cell["scored"] = sum(bool(r["scored"]) for r in cell["runs"])
+
+
+# ---------- scorecard aggregation ----------
+
+def _values(cell: dict, key: str) -> list:
+    return [r.get(key) for r in cell["runs"]]
+
+
+def _mean_across_markets(subset: dict, key: str) -> float | None:
+    means = []
+    for c in subset.values():
+        vals = [float(v) for v in _values(c, key) if isinstance(v, (int, float)) and not isinstance(v, bool)]
+        if vals:
+            means.append(sum(vals) / len(vals))
+    return float(sum(means) / len(means)) if means else None
+
+
+def _sum_across_markets(subset: dict, key: str) -> float | int | None:
+    groups = [[v for v in _values(c, key) if isinstance(v, (int, float)) and not isinstance(v, bool)]
+              for c in subset.values()]
+    if not any(groups):
+        return None
+    total = sum(sum(g) for g in groups)
+    return int(total) if all(isinstance(v, int) for g in groups for v in g) else float(total)
+
+
+def _breakdown(markets: dict, cells: dict, *, source_family: str = "series") -> dict:
+    """Breakdowns split into series effects (by strength & kind) and price effects (by strength & kind)."""
+    buckets = {
+        "series_by_tier": {},
+        "series_by_kind": {},
+        "price_by_tier": {},
+        "price_by_kind": {},
+    }
+
+    def _add(bucket: dict, label: str, cap: float, conf: int) -> None:
+        row = bucket.setdefault(label, {
+            "opportunities": 0, "found": 0, "in_part": 0, "in_full": 0,
+            "confirmed": 0, "mean_capture": 0.0, "_sum": 0.0,
+        })
+        row["opportunities"] += 1
+        row["found"] += int(cap >= PART)
+        row["in_part"] += int(PART <= cap < FULL)
+        row["in_full"] += int(cap >= FULL)
+        row["confirmed"] += int(bool(conf))
+        row["_sum"] += float(cap)
+
+    for mname, cell in cells.items():
+        for e in markets[mname].get("planted") or []:
+            eid = e["id"]
+            tier = e.get("tier") or ""
+            kind = e.get("effect") or ""
+            prefix = "series" if _effect_source(e) == source_family else "price"
+            for r in cell["runs"]:
+                if "best_capture" in r and eid in r["best_capture"]:
+                    cap = float(r["best_capture"][eid])
+                    conf = int(bool((r.get("confirmed") or {}).get(eid)))
+                    _add(buckets[f"{prefix}_by_tier"], tier, cap, conf)
+                    _add(buckets[f"{prefix}_by_kind"], kind, cap, conf)
+
+    for bucket in buckets.values():
+        for row in bucket.values():
+            opp = row["opportunities"]
+            row["mean_capture"] = float(row.pop("_sum") / opp) if opp else 0.0
+
+    return {
+        "series_by_tier": {t: buckets["series_by_tier"][t] for t in TIERS if t in buckets["series_by_tier"]},
+        "series_by_kind": {k: buckets["series_by_kind"][k] for k in SERIES_KINDS if k in buckets["series_by_kind"]},
+        "price_by_tier": {t: buckets["price_by_tier"][t] for t in TIERS if t in buckets["price_by_tier"]},
+        "price_by_kind": {k: buckets["price_by_kind"][k] for k in PRICE_KINDS if k in buckets["price_by_kind"]},
+    }
+
+
+def _comparison_vectors(card: dict, planted_markets: list[str], empty_markets: list[str],
+                        *, scramble: bool) -> dict:
+    order = list(range(len(planted_markets)))
+    if scramble and planted_markets:
+        digest = card["bench"].get("seeds_sha256") or ""
+        seed_int = int(digest[:16], 16) if digest else 0
+        order = np.random.default_rng(seed_int).permutation(len(planted_markets)).tolist()
+    ordered_planted = [planted_markets[i] for i in order]
+    out: dict[str, dict] = {}
+    for setup, cells in card["cells"].items():
+        p_vec: dict[str, list[list[float | None]]] = {k: [] for k in PLANTED_KEYS}
+        for m in ordered_planted:
+            c = cells.get(m)
+            for k in PLANTED_KEYS:
+                p_vec[k].append(_values(c, k) if c else [])
+        e_vec: dict[str, list[list[float | None]]] = {k: [] for k in EMPTY_KEYS}
+        for m in empty_markets:
+            c = cells.get(m)
+            for k in EMPTY_KEYS:
+                e_vec[k].append(_values(c, k) if c else [])
+        out[setup] = {"planted": p_vec, "none": e_vec}
+    return out
+
+
+def summarize_sources(card: dict) -> dict:
+    """Build public aggregates for `--suite sources`. Reserved mode uses an allowlist."""
+    reserved = bool(card["bench"]["reserved"])
+    planted_markets = [k for k, v in card["markets"].items() if v.get("planted")]
+    empty_markets = [k for k, v in card["markets"].items() if not v.get("planted")]
+    setup_names = list(card["cells"])
+    totals: dict[str, dict] = {}
+    comparison: dict[str, dict] = {}
+
+    for group, mlist, keys in (("planted", planted_markets, PLANTED_KEYS), ("none", empty_markets, EMPTY_KEYS)):
+        totals[group] = {}
+        for setup in setup_names:
+            cells = card["cells"][setup]
+            subset = {m: cells[m] for m in mlist if m in cells}
+            stats: dict[str, Any] = {k: sum(c[k] for c in subset.values()) for k in ("finished", "started", "scored")}
+            stats["sessions"] = len(mlist) * card["bench"]["runs"]
+            for k in keys:
+                stats[k] = _mean_across_markets(subset, k) if k in MEAN_KEYS else _sum_across_markets(subset, k)
+            stats["total_cost_usd"] = _sum_across_markets(subset, "cost_usd")
+            stats["total_minutes"] = _sum_across_markets(subset, "minutes")
+            if group == "planted" and not reserved:
+                stats["breakdown"] = _breakdown(card["markets"], subset)
+            totals[group][setup] = stats
+        if len(setup_names) == 2:
+            a, b = (card["cells"][s] for s in setup_names)
+            comparison[group] = {
+                k: compare_graded(
+                    [(_values(a[m], k), _values(b[m], k)) for m in mlist if m in a and m in b],
+                    directional=(group == "planted" and k in DIRECTIONAL_KEYS),
+                )
+                for k in keys
+            }
+
+    comp_data = _comparison_vectors(card, planted_markets, empty_markets, scramble=reserved)
+
+    if not reserved:
+        return dict(card, totals=totals, comparison=comparison, comparison_data=comp_data)
+
+    reviews = card.get("evaluator")
+    if reviews:
+        reviews = {"setups": {s: {k: v for k, v in result.items() if k != "strategies"}
+                              for s, result in reviews["setups"].items()}}
+    bench_allow = {
+        k: card["bench"][k]
+        for k in ("suite", "generator_version", "reserved", "runs", "markets", "bars",
+                  "held_back", "sessions", "finished", "seeds_sha256",
+                  "engine_commit", "engine_modified", "efforts")
+        if k in card["bench"]
+    }
+    return {
+        "bench": bench_allow,
+        "totals": totals,
+        "comparison": comparison,
+        "comparison_data": comp_data,
+        "evaluator": reviews,
+        "missing": len(card["missing"]),
+    }
+
+
+# ---------- cross-scorecard comparison ----------
+
+def compare_sources_scorecards(doc_a: dict, path_a: Path, doc_b: dict, path_b: Path, *,
+                               setup_a: str | None = None, setup_b: str | None = None,
+                               deals: int = DEALS, alpha: float = ALPHA) -> dict:
+    """Compare two finished `--suite sources` scorecards on the same seeds."""
+    ba, bb = doc_a["bench"], doc_b["bench"]
+    for label, doc in (("first", doc_a), ("second", doc_b)):
+        why = _is_unfinished(doc)
+        if why is not None:
+            raise AgentError(f"cannot compare an unfinished scorecard ({label}: {why})")
+
+    gv_a, gv_b = ba.get("generator_version"), bb.get("generator_version")
+    if not gv_a or not gv_b:
+        raise AgentError("cannot compare scorecards without a generator_version")
+    if gv_a != gv_b:
+        raise AgentError(f"cannot compare scorecards from different generator versions: {gv_a!r} vs {gv_b!r}")
+
+    if bool(ba.get("reserved")) != bool(bb.get("reserved")):
+        raise AgentError("cannot compare a reserved scorecard with an ordinary scorecard")
+
+    for fld in ("markets", "bars", "held_back"):
+        if ba.get(fld) != bb.get(fld):
+            raise AgentError(f"cannot compare scorecards with different {fld}: {ba.get(fld)!r} vs {bb.get(fld)!r}")
+
+    dig_a, dig_b = ba.get("seeds_sha256"), bb.get("seeds_sha256")
+    if not dig_a or not dig_b:
+        raise AgentError("cannot compare scorecards without a seeds digest")
+    if dig_a != dig_b:
+        sa, sb = ba.get("seeds"), bb.get("seeds")
+        detail = f" ({sa} vs {sb})" if (sa is not None and sb is not None) else ""
+        raise AgentError(f"cannot compare scorecards built on different seeds{detail}")
+
+    name_a = _pick_setup(doc_a, setup_a, "first")
+    name_b = _pick_setup(doc_b, setup_b, "second")
+
+    vec_a = doc_a["comparison_data"][name_a]
+    vec_b = doc_b["comparison_data"][name_b]
+
+    planted_a, planted_b = vec_a["planted"], vec_b["planted"]
+    if len(planted_a.get("score") or []) != len(planted_b.get("score") or []):
+        raise AgentError("scorecards have a different number of planted markets")
+
+    planted_comp = {
+        k: compare_graded(
+            list(zip(planted_a.get(k) or [], planted_b.get(k) or [])),
+            deals=deals, alpha=alpha, directional=k in DIRECTIONAL_KEYS,
+        )
+        for k in PLANTED_KEYS
+    }
+    if planted_comp["score"]["markets"] == 0:
+        raise AgentError("no planted market has scored sessions on both sides")
+
+    empty_a, empty_b = vec_a.get("none") or {}, vec_b.get("none") or {}
+    empty_comp = {
+        k: compare_graded(
+            list(zip(empty_a.get(k) or [], empty_b.get(k) or [])),
+            deals=deals, alpha=alpha, directional=False,
+        )
+        for k in EMPTY_KEYS
+    }
+
+    tot_a = doc_a["totals"]["planted"][name_a]
+    tot_b = doc_b["totals"]["planted"][name_b]
+    none_a = (doc_a["totals"].get("none") or {}).get(name_a)
+    none_b = (doc_b["totals"].get("none") or {}).get(name_b)
+
+    return {
+        "suite": "sources",
+        "generator_version": gv_a,
+        "reserved": bool(ba.get("reserved")),
+        "markets": ba["markets"],
+        "seeds_sha256": dig_a,
+        "seeds": ba.get("seeds") if not ba.get("reserved") else None,
+        "first": {
+            "path": str(path_a),
+            "setup": name_a,
+            "effort": (ba.get("efforts") or {}).get(name_a),
+            "engine_commit": ba.get("engine_commit"),
+            "engine_modified": ba.get("engine_modified"),
+            "score": tot_a.get("score"),
+            "series_capture": tot_a.get("series_capture"),
+            "price_capture": tot_a.get("price_capture"),
+            "totals": {"planted": tot_a, "none": none_a},
+        },
+        "second": {
+            "path": str(path_b),
+            "setup": name_b,
+            "effort": (bb.get("efforts") or {}).get(name_b),
+            "engine_commit": bb.get("engine_commit"),
+            "engine_modified": bb.get("engine_modified"),
+            "score": tot_b.get("score"),
+            "series_capture": tot_b.get("series_capture"),
+            "price_capture": tot_b.get("price_capture"),
+            "totals": {"planted": tot_b, "none": none_b},
+        },
+        "main": planted_comp["score"],
+        "price": planted_comp["price_capture"],
+        "series": planted_comp["series_capture"],
+        "comparison": {"planted": planted_comp, "none": empty_comp},
+    }
+
+
+# ---------- text formatting ----------
+
+def _fmt_minutes(v) -> str:
+    if v is None:
+        return "-"
+    return f"{float(v):.2f}"
+
+
+def _fmt_setup_series(s: dict) -> str:
+    val = s.get("series")
+    if val is False:
+        return "none"
+    if val is True or val is None:
+        return "all"
+    return ", ".join(val)
+
+
+def format_sources_comparison(result: dict) -> str:
+    from .bench import _table
+
+    a, b = result["first"], result["second"]
+    m, pr, sr = result["main"], result["price"], result["series"]
+    label_a = f"first ({a['setup']})"
+    label_b = f"second ({b['setup']})"
+    lines = [
+        "Sources bench comparison" + (" (RESERVED)" if result["reserved"] else ""),
+        f"Generator v{result['generator_version']}, {result['markets']} planted market(s), "
+        f"seeds digest {result['seeds_sha256'][:12]}.",
+        f"  first:  {a['setup']} from {a['path']} (engine {a['engine_commit'] or 'unknown'}"
+        + (", modified" if a.get("engine_modified") else "") + f", effort {a.get('effort') or 'not recorded'})",
+        f"  second: {b['setup']} from {b['path']} (engine {b['engine_commit'] or 'unknown'}"
+        + (", modified" if b.get("engine_modified") else "") + f", effort {b.get('effort') or 'not recorded'})",
+        "",
+        f"Main score:     {_fmt_val(a['score'])} -> {_fmt_val(b['score'])} ({_fmt_comp(m)})",
+        f"Series capture: {_fmt_val(a['series_capture'])} -> {_fmt_val(b['series_capture'])} ({_fmt_comp(sr)})",
+        f"Price capture:  {_fmt_val(a['price_capture'])} -> {_fmt_val(b['price_capture'])} ({_fmt_comp(pr)})",
+    ]
+
+    rows = [["planted markets", label_a, label_b, "difference (second - first)"]]
+    ta, tb = a["totals"]["planted"], b["totals"]["planted"]
+    for k in PLANTED_KEYS:
+        rows.append([KEY_LABELS.get(k, k.replace("_", " ")), _fmt_val(ta.get(k)), _fmt_val(tb.get(k)),
+                     _fmt_comp(result["comparison"]["planted"].get(k))])
+    lines += ["", *_table(rows, "")]
+
+    if a["totals"].get("none") and b["totals"].get("none"):
+        rows = [["empty market", label_a, label_b, "difference (second - first)"]]
+        na, nb = a["totals"]["none"], b["totals"]["none"]
+        for k in EMPTY_KEYS:
+            rows.append([KEY_LABELS.get(k, k.replace("_", " ")), _fmt_val(na.get(k)), _fmt_val(nb.get(k)),
+                         _fmt_comp(result["comparison"]["none"].get(k))])
+        lines += ["", *_table(rows, "")]
+
+    return "\n".join(lines) + "\n"
+
+
+def format_sources(card: dict) -> str:
+    from .bench import _evaluator_lines, _table
+
+    b = card["bench"]
+    names = list(card["totals"]["planted"])
+    lines = [
+        "Sources daily bench" + (" — RESERVED, final check only. Totals only." if b["reserved"] else ""),
+        f"{b['markets']} planted market(s), one empty market. {b['runs']} run(s) per market and set-up. "
+        f"{b['sessions']} sessions planned. Generator v{b.get('generator_version', GENERATOR_VERSION)}.",
+    ]
+    if not b["finished"]:
+        lines.append(f"INCOMPLETE. Missing trials: {card['missing']}")
+    if not b["reserved"]:
+        lines.append(f"First seed {b['seed']}. Engine {b['engine_commit']}.")
+        for s in card["setups"]:
+            lines.append(f"  {s['name']} from {s['from']}, series {_fmt_setup_series(s)}, "
+                         f"model {s['model']}, effort {s.get('effort') or 'not recorded'}, assignment {s['assignment']}")
+        if len(names) == 2:
+            lines.append("They differ in " + (", ".join(card["differ_in"]) or "nothing the bench compares"))
+
+    if len(names) == 2 and card.get("comparison", {}).get("planted"):
+        pc = card["comparison"]["planted"]
+        ec = (card.get("comparison") or {}).get("none") or {}
+        lines.append("")
+        for label, comp in (
+            ("Series capture", pc.get("series_capture")),
+            ("Price capture", pc.get("price_capture")),
+            ("Main score", pc.get("score")),
+            ("False confirmed (planted)", pc.get("false_confirmed")),
+            ("False confirmed (empty)", ec.get("false_confirmed")),
+        ):
+            if comp:
+                reason = f" ({comp['reason']})" if comp.get("reason") else ""
+                lines.append(f"{label} ({names[1]} vs {names[0]}): {_fmt_comp(comp)}{reason}")
+
+    for group, title, keys in (("planted", "Planted markets", PLANTED_KEYS), ("none", "Empty market", EMPTY_KEYS)):
+        cells = card["totals"].get(group) or {}
+        if not cells:
+            continue
+        comparisons = (card.get("comparison") or {}).get(group)
+        rows = [[title, *names] + (["difference per session"] if comparisons else [])]
+        for key in ("finished", "started", "scored", "sessions", *keys, "total_minutes", "total_cost_usd"):
+            if key not in cells[names[0]]:
+                continue
+            label = KEY_LABELS.get(key, key.replace("_", " "))
+            values = [c[key] for c in cells.values()]
+            row = [label, *(_fmt_val(v) for v in values)]
+            if comparisons:
+                row.append(_fmt_comp(comparisons.get(key)))
+            rows.append(row)
+        lines += ["", *_table(rows, "")]
+
+        if group == "planted" and not b["reserved"]:
+            for section, heading in (
+                ("series_by_tier", "Series effects by strength"),
+                ("series_by_kind", "Series effects by kind"),
+                ("price_by_tier", "Price effects by strength"),
+                ("price_by_kind", "Price effects by kind"),
+            ):
+                rows = [["set-up", heading, "opportunities", "mean capture", "found", "in part", "in full", "confirmed"]]
+                for n in names:
+                    for label, counts in cells[n]["breakdown"][section].items():
+                        rows.append([
+                            n, label, str(counts["opportunities"]), f"{counts['mean_capture']:.4f}",
+                            str(counts["found"]), str(counts["in_part"]), str(counts["in_full"]), str(counts["confirmed"]),
+                        ])
+                lines += ["", *_table(rows, "")]
+
+    lines += [
+        "",
+        "Main score per session: sum(best capture across K planted effects) / (K + false signals registered).",
+        "Series effects require genuine dependence on offered series beyond prices.",
+        "Within-market dealing compares sessions within each market (two-sided 10% cutoff -> better / worse / cannot tell).",
+    ]
+
+    if not b["reserved"]:
+        lines.append("")
+        for name, cells in card["cells"].items():
+            for market, cell in cells.items():
+                for r in cell["runs"]:
+                    res_txt = (f"tests {r.get('tests') if r.get('tests') is not None else '-'}, "
+                               f"min {_fmt_minutes(r.get('minutes'))}, "
+                               f"cost {_fmt_val(r.get('cost_usd'))}")
+                    if r.get("score") is not None:
+                        sc = (f", score {r['score']:.4f} (series {r['series_capture']:.4f}, "
+                              f"price {r['price_capture']:.4f}, false {r['false_registered']}/"
+                              f"{r['false_confirmed']} conf), {res_txt}")
+                    elif r.get("scored"):
+                        sc = f", false {r.get('false_registered', '-')}/{r.get('false_confirmed', '-')} conf, {res_txt}"
+                    else:
+                        sc = f", {res_txt}"
+                    lines.append(f"{name}, {market}, run {r['label']}, {r['ended']}{sc}")
+                    if r.get("scoring_problem"):
+                        lines.append(f"  Could not score this run. {r['scoring_problem']}")
+                    for s in r["signals"]:
+                        cap = f"{s['capture']:.3f}" if s.get("capture") is not None else "unknown"
+                        lines.append(f"  {s['title']} ({s['status']}), {s['verdict']}, capture {cap}, {s['confirmation']}")
+
+    if card.get("evaluator"):
+        reviewed = list(card["evaluator"]["setups"])
+        if reviewed:
+            lines += ["", *_evaluator_lines(card["evaluator"], reviewed, totals_only=b["reserved"])]
+    return "\n".join(lines) + "\n"

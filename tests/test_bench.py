@@ -26,7 +26,7 @@ from engine.outcomes import OutcomeSpec, outcome_values
 from engine.runner import JobData, Runner, RunnerConfig
 from engine.sandbox import build_market, lockdown
 from tests import agent_stub
-from tests.agentkit import MODEL
+from tests.agentkit import MODEL, ledger_rows
 
 SUPPORT = lockdown.support()
 needs_sandbox = pytest.mark.skipif(
@@ -273,7 +273,7 @@ def test_a_setup_is_read_from_a_folder_and_a_bad_one_is_refused(tmp_path):
         options.write_text(text)
         assert read_setup(str(folder)).variants == variants           # none on purpose is not the same as not said
     for text, message in (("runs: 3\n", "may hold"), ("variants: a\n", "list of method names"),
-                          ("max_turns: 0\n", "at least 1"), ("model: 5\n", "must be text"),
+                          ("max_turns: 0\n", "at least 1"), ("model: 5\n", "must be text"), ("effort: huge\n", "effort must be one of"),
                           ("research: {finder_unseen_bars: 0}\n", "bench's own"), ("[", "cannot read")):
         options.write_text(text)
         with pytest.raises(AgentError, match=message):
@@ -335,6 +335,27 @@ def test_a_setups_methods_go_before_the_commands_even_when_it_names_none(tmp_pat
     run_bench(tmp_path / "two", [none], model=MODEL, variants=["q"], say=lambda text: None, **SMALL)
     card = run_bench(tmp_path / "three", [Setup("silent", None)], model=MODEL, variants=["a"], say=lambda text: None, **SMALL)
     assert [v for _, v in calls] == [None, None, ["a"], ["a"]] and card["setups"][0]["variants"] == ["a"]
+
+
+def test_a_setups_effort_goes_before_the_commands_and_the_scorecard_names_it(tmp_path, monkeypatch):
+    calls, asked = [], []
+    stand_in = stand_in_trial(calls)
+
+    def trial(*args, **kwargs):
+        asked.append(kwargs["effort"])
+        return stand_in(*args, **kwargs)
+
+    monkeypatch.setattr(bench, "run_trial", trial)
+    setups = [Setup("own", None, effort="high"), Setup("silent", None)]
+    card = run_bench(tmp_path / "one", setups, model=MODEL, effort="low", say=lambda text: None, **SMALL)
+    assert asked == ["high", "high", "low", "low"]
+    assert [s["effort"] for s in card["setups"]] == ["high", "low"]
+    assert card["bench"]["efforts"] == {"own": "high", "silent": "low"}
+    text = (tmp_path / "one" / "scorecard.txt").read_text()
+    assert "effort high" in text and "effort low" in text
+    for s in card["setups"]:
+        del s["effort"]                                             # a scorecard from before it was recorded
+    assert "effort not recorded" in bench.format_bench(card)
 
 
 @pytest.mark.parametrize("evaluators", [False, True])
@@ -543,7 +564,7 @@ def test_the_answers_and_the_hidden_series_are_nowhere_a_run_can_read(flow):
                for b in e["message"]["content"]]
     assert [r["status"] for r in replies] == ["error", "error", "ok", "ok", "ok"]
     assert all("Permission" in json.dumps(r["error"]) for r in replies[:2]), replies[:2]
-    assert replies[2]["result"]["signals"] == []                         # and no other run's work in its ledger
+    assert ledger_rows(replies[2]["result"]) == {}                       # and no other run's work in its ledger
 
 
 def test_a_setups_key_is_not_left_in_its_prepared_instances(flow):
