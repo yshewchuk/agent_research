@@ -112,11 +112,13 @@ def most_alike(like: np.ndarray, group: list[int]) -> int:
     return group[int(like[np.ix_(group, group)].sum(axis=1).argmax())]
 
 
-def most_different(like: np.ndarray, group: list[int]) -> list[int]:
-    """The three wishes of a large group that are least alike, if some two of it are less alike than SURE:
-    then nothing shows that it is about one thing. None for any other group."""
-    here = like[np.ix_(group, group)]
-    if len(group) < LARGE or here.min() >= SURE:
+def most_different(like: np.ndarray, group: list[int], titles: list[str]) -> list[str]:
+    """The three titles of a large group that are least alike, if some two of its wishes are less alike than
+    SURE: then nothing shows that it is about one thing. None for any other group."""
+    each = list({titles[i]: i for i in group}.values())
+    if len(group) < LARGE or len(each) < 2 or like[np.ix_(group, group)].min() >= SURE:
         return []
-    a, b = divmod(int(here.argmin()), len(group))
-    return [group[i] for i in (a, b, int(np.maximum(here[a], here[b]).argmin()))]
+    here = like[np.ix_(each, each)]
+    a, b = divmod(int(here.argmin()), len(each))
+    third = int(np.maximum(here[a], here[b]).argmin())
+    return [titles[each[i]] for i in dict.fromkeys((a, b, third))]

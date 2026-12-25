@@ -408,12 +408,14 @@ def test_what_no_session_met_lately_is_dated_and_stands_apart(tmp_path):
         if not part.startswith("1"):
             assert here.index("the picture is too large") < here.index("Probably gone") < here.index("the title is missing")
             assert re.search(rf"2026-01-01 10:02 +{GONE} +3 .*chart +rejected: input\. the title is missing", here)
-    assert "last seen 2026-01-01 10:02; 10 sessions began after that, and 1 of them used it so without failing" in text
+    assert f"last seen 2026-01-01 10:02; {GONE} session(s) began after that, and 1 of them used it so without failing" in text
     assert "Sessions that met the commonest failures of part 2" in text and r["followed_by_day"][0]["message"] == "the picture is too large"
 
     # one session fewer since, and it is not set apart; a benchmark alone has no such dates
     doc, text = surveyed(tmp_path / "fewer", write_instance(tmp_path / "fewer-inst", [*old, *new[1:]]))
     assert not any(x["gone"] or x["again_gone"] for x in doc["roles"]["finder"]["failures"]) and "Probably gone" not in text
+    doc, text = surveyed(tmp_path / "untried", write_instance(tmp_path / "untried-inst", [*old, *[session()] * GONE]))
+    assert "none of them used it so: whether it still fails is not known" in text
     doc, text = surveyed(tmp_path / "alone", None, [bench])
     assert "last seen" not in text.split("2. Calls refused")[1] and "seen" not in doc["roles"]["finder"]["failures"][0]["benchmarks"]
 

@@ -1301,13 +1301,27 @@ evaluator's sessions are counted and not surveyed.
    All are tried, none is written down beforehand, and one is named only when chance would hardly
    bring it up. Ways that always come together cannot be told apart and are named together.
 2. **Calls refused or failed**, by tool and reason. Names, ids and numbers in a message are blanked,
-   so that one reason is counted once. A call with several problems counts under each.
+   so that one reason is counted once. A call with several problems counts under each. Where a message
+   names something, the line says in how many calls that name was written out in the call's code, in
+   another field, or nowhere. The last means that the code put the name together or met it while it ran,
+   or that it is what the message misses. One reason can so have two causes that need different repairs.
 3. **The same failure again** after the session had read the message: the message does not help.
 4. **What is left unused**: the budget, tools never called, and when each tool is first called.
 5. **How sessions end**: handed in, declined or nothing found, not closed, cut off by a limit.
-6. **Tools asked for** with `request_tool`, those in nearly the same words together.
+6. **Tools asked for** with `request_tool`. A request that numbers or lists several wishes is split.
+   Wishes are then grouped by the words of their title and first sentences. Words that most of them use
+   count for little, and a wish must be like the group as a whole, not like one member. This goes by
+   wording only: the same wish in other words can stand in two groups. A group of five or more that is
+   not plainly about one thing shows its three most different titles.
 7. **By day** (UTC), for real sessions: the same figures, and the length of each tool's replies. What
    grows with the ledger shows here.
+
+For a real instance each line of parts 1 to 3 says when the thing was last seen, how many sessions
+began after that, and how many of these used the tool, or used it in that way. Times are when a
+session began, in UTC. What none of the ten newest sessions of the role met stands apart, below the
+rest, as probably gone. Something that one session in four met would show up again within ten sessions
+19 times in 20. A rarer one may only not have come up, and one that nobody tried since may still be
+there.
 
 The page says how agents work and not what they found. Of a reply it uses the status, the reason of a
 refusal or failure and the length. Ids, tickers and numbers are masked in every text, sentences with a
@@ -1326,8 +1340,9 @@ proposes nothing.
 
 It reads only. The page, `survey.txt`, and all rows, `survey.json`, go to
 `reports/session-survey/<time>/` in the instance, or to `--out`, readable by you alone. Sessions that
-are unfinished or cannot be read are left out of every figure and named at the end. `--reserved`
-benchmarks and unfinished ones are refused. **Never give the page to a research agent.**
+are unfinished or cannot be read are left out of every figure and named at the end, and an unfinished
+benchmark is left out and named under the sources. `--reserved` benchmarks are refused, and the
+survey with them. **Never give the page to a research agent.**
 
 ## What a run costs
 

@@ -754,15 +754,11 @@ def asked_for(sessions: dict[str, list[Facts]]) -> dict:
     same words together (session_wishes.py)."""
     every = [dict(w, kind=kind, session=f.id, request=(f.id, n)) for kind in KINDS for f in sessions[kind] for n, r in enumerate(f.requests) for w in r]
     made = sorted((w for w in every if w["title"] or w["need"]), key=lambda w: (w["title"], w["need"], w["kind"], w["request"]))
-    like, out = likeness(made), []
-
-    def title(i: int) -> str:
-        return made[i]["title"] or _short(made[i]["need"], 80)
-
+    like, out, titles = likeness(made), [], [w["title"] or _short(w["need"], 80) for w in made]
     for group in alike(like):
         first, mine = most_alike(like, group), [made[i] for i in group]
-        out.append({"title": title(first), "need": made[first]["need"] if made[first]["title"] else "", "wishes": len(group),
-                    "most_different": list(dict.fromkeys(map(title, most_different(like, group)))), **{
+        out.append({"title": titles[first], "need": made[first]["need"] if made[first]["title"] else "", "wishes": len(group),
+                    "most_different": most_different(like, group, titles), **{
                         kind: {"requests": len({w["request"] for w in mine if w["kind"] == kind}),
                                "sessions": len({w["session"] for w in mine if w["kind"] == kind})} for kind in KINDS}})
     return {**{kind: {"requests": sum(len(f.requests) for f in sessions[kind]), "wishes": sum(w["kind"] == kind for w in every),
@@ -849,8 +845,9 @@ def _use_text(x: dict, count: dict, kinds: list[str]) -> list[str]:
             lines.append(f"      told in {at['told']['calls']} of them: {_why(at['told'])}{_names_text({kind: at['told']['names']})}")
             lines.append(f"      for example {at['example']['session']}, line {at['example']['line']} of its transcript")
         if (seen := at.get("seen")) and seen["last_seen"]:
-            lines.append(f"      last seen {_time(seen['last_seen'])}; {seen['sessions_since']} sessions began after that, and {seen['tried_since']} of them "
-                         "used it so without failing")
+            tried = (f", and {seen['tried_since']} of them used it so without failing" if seen["tried_since"] else
+                     ", and none of them used it so: whether it still fails is not known" if seen["sessions_since"] else "")
+            lines.append(f"      last seen {_time(seen['last_seen'])}; {seen['sessions_since']} session(s) began after that{tried}")
     return lines
 
 
