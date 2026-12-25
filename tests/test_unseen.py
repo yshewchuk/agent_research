@@ -34,6 +34,7 @@ from engine.storage import open_storage
 from engine.tools.records import UNSEEN_NOTE
 from engine.tools.signals import unseen_note
 from engine.util import pretty_json
+from tests.agentkit import ledger_rows
 from tests.stores import set_config, write_store
 from tests.synth import FIRST_DAY_NUMBER, bars_frame, dividends_frame, splits_frame, trading_days
 
@@ -486,7 +487,8 @@ def test_a_payoff_claim_from_the_test_to_the_card_and_what_the_finder_is_told(tm
         assert figures.isdisjoint(numbers_in(doc)) and "confirm" not in json.dumps(doc)
     dev = start(inst, "developer")["id"]
     try:
-        entry = tools.search_ledger(inst, dev)["result"]["signals"][0]
+        entry = ledger_rows(tools.search_ledger(inst, dev)["result"])["sig-0001"]
     finally:
         end_run(inst, dev)
-    assert entry["headline"]["claim"] == "payoff" and entry["confirmation"]["status"] == "confirmed"
+    assert entry["predicts"].endswith(" payoff") and entry["confirmation"] == "confirmed"
+    assert entry["mean_difference"] == displayed(card["measurements"])["high_low"]["mean_difference"]

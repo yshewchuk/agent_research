@@ -1,16 +1,20 @@
 """search_ledger, report_nothing_found and request_tool."""
 from __future__ import annotations
 
+import json
 import re
+from collections import Counter
 
 from .. import confirmation
 from ..gates.claims import claim_of
 from ..ledger import TooManyRequests, now_utc
 from ..payoff import displayed
-from ..outcomes import definition_note
+from ..outcomes import GROUP_KIND, OUTCOME_KINDS, definition_note
+from ..runner import text_constants
+from ..sim.funds import funds_named
 from ..sizes import without_costs
 from ..runs import RunContext
-from .common import Inputs, Rejected, Reply, no_later
+from .common import Inputs, Rejected, Reply, json_safe, no_later
 
 VISIBILITY_RULE = ("Titles, outcomes and statuses of all past work in this store are shown. Measurements and "
                    "details are shown only for work whose seen-through date is no later than this run's cap.")
@@ -187,45 +191,262 @@ def _full(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
     return item
 
 
-def search_ledger(ctx: RunContext, args: dict) -> Reply:
-    """Input: {"query": optional text; keeps items whose title or outcome contains it,
-    "id": optional; one item's full card}.
+# ---------- the listing ----------
 
-    Output without `id`: {"cap", "rule", "signals", "nothing_found", "strategies", "declines"}
-    for the run's own store: a short entry for every registered signal, nothing-found report,
-    submitted strategy and decline: its id, title, status, the outcome or the signals used, and
-    a few headline numbers; a strategy also lists its evaluations, each with only its verdict and
-    failure category. With `id`: {"cap", "rule", "item"}, that item's full card. Work seen through a later date than the run's cap
-    shows only its id, kind, title, outcome and status, and "hidden" says why. A signal's full
-    card may hold `unseen`, its measurements on bars its finder never saw: in full for a
-    developer, and for anyone else only a note that they exist. Where the store holds bars back
-    from finders, a developer's entry for each signal has `confirmation` ({"status", "reason"},
-    engine/confirmation.py); a finder's never does, and a finder is not shown strategies or
-    declines seen through a later date than its cap, since which signals were built on would
-    tell it which were confirmed.
+MAX_LISTING = 30_000         # bytes of one listing: Claude Code cuts a reply off at about 50,000
+MAX_FULL_FORM = 15_000       # and of one in the full form
+MAX_FUND_ROWS = 100          # funds counted one by one
+MAX_IN_A_CELL = 20           # ids or evaluations in one cell
+WITHHELD = "hidden"          # in place of what this run may not see
+OTHER = "other"              # a kind of outcome that is not on the menu
+# each group's columns: those of the short form, and what the full form adds
+COLUMNS = {
+    "signals": (("id", "predicts", "title", "rank_correlation", "partial_rank_correlation"),
+                ("usable_bars", "mean_difference", "status", "duplicate_of")),
+    "nothing_found": (("id", "title"), ()),
+    "strategies": (("id", "title", "signals", "sharpe", "walk_forward_sharpe", "evaluations"),
+                   ("claim", "annualised_return", "max_drawdown")),
+    "declines": (("id", "signals"), ()),
+}
+ALWAYS_SHOWN = ("id", "predicts", "title", "status")      # whatever date the work was seen through
+DETAIL = ("signals: by the kind of outcome they predict, with the funds and the horizon in bars or the window under "
+          "predicts. signals_by_fund: a signal of a pair or a group counts under each of its funds. Send an id for one "
+          "item's full card")
+NEXT = "; send what `next` holds as the input for the older items left"
+
+
+def _has_confirmations(ctx: RunContext) -> bool:
+    """Whether this run is shown each signal's confirmation. By role and store alone, never by what is in the ledger."""
+    return ctx.role == "developer" and (ctx.interval == "5m" or confirmation.holds_back(ctx.settings))
+
+
+def _columns(ctx: RunContext, group: str, full: bool) -> list[str]:
+    short, more = COLUMNS[group]
+    if group == "signals":
+        if _has_confirmations(ctx):
+            short += ("confirmation",) if full else ("confirmed",)
+        if ctx.interval == "5m":
+            more += ("needs_fast_action",)
+        if ctx.role == "developer":
+            more += (("usable_sessions",) if ctx.interval == "5m" else ()) + ("strategies",)
+    return [*short, *(more if full else ())]
+
+
+def _predicts(outcome: dict) -> str:
+    """The funds and the horizon of an outcome, in a few words: "SPY 5", or "SPY/TLT 10 payoff"."""
+    pair = [outcome[k] for k in ("symbol", "symbol_b") if outcome.get(k)]
+    funds = ",".join(outcome.get("symbols") or ()) or "/".join(pair)
+    rest = [outcome.get(k) for k in ("window", "horizon", "entry", "claim")]
+    return " ".join(str(v) for v in (funds, *rest) if v is not None)
+
+
+def _in_a_cell(values: list) -> list:
+    """The newest of a long list, which is in ledger order, saying how many came before."""
+    extra = len(values) - MAX_IN_A_CELL
+    return values if extra <= 0 else [f"{extra} earlier", *values[extra:]]
+
+
+def _row(kind: str, item: dict, columns: list[str], built_on: dict[str, list[str]]) -> list:
+    """One line of the list, taken from the short entry `_compact` makes, so that it shows no more than that does."""
+    ident = item[ID_KEYS[kind]]
+    cells = {**item, **(item.get("headline") or {}), "id": ident, "predicts": _predicts(item.get("outcome") or {}),
+             "strategies": _in_a_cell(built_on.get(ident, []))}
+    if item.get("confirmation"):
+        cells.update(confirmation=confirmation.status_text(item["confirmation"]),
+                     confirmed=item["confirmation"]["status"] == confirmation.CONFIRMED)
+    if item.get("evaluations"):
+        cells["evaluations"] = _in_a_cell([
+            f"{e['evaluation_id']} {e['verdict']}" + (f" ({e['failure_category']})" if e["failure_category"] else "")
+            for e in item["evaluations"]])
+    row = []
+    for column in columns:
+        value = WITHHELD if "hidden" in item and column not in ALWAYS_SHOWN else cells.get(column)
+        if isinstance(value, float) and column != "mean_difference":      # which comes shortened already
+            value = round(value, 3)
+        row.append(value)
+    return row
+
+
+def _newest_first(entries: list[tuple[str, str, dict]]) -> list[tuple[str, str, dict]]:
+    """By when each item was recorded, then by its number."""
+    def when(entry):
+        _, ident, rec = entry
+        return rec.get("registered") or rec.get("submitted") or rec.get("time") or "", int(ident.rsplit("-", 1)[1])
+    return sorted(entries, key=when, reverse=True)
+
+
+def _built_on(ctx: RunContext, entries: list[tuple[str, str, dict]]) -> dict[str, list[str]]:
+    """For a developer, the strategies that read each signal, oldest first. Of a strategy seen
+    through a later date than the run's cap it is not told which signals those are."""
+    found: dict[str, list[str]] = {}
+    for kind, ident, rec in reversed(entries):
+        if ctx.role == "developer" and kind == "strategy" and no_later(rec.get("seen_through"), ctx.cap):
+            for signal in rec.get("signals") or []:
+                found.setdefault(signal, []).append(ident)
+    return found
+
+
+def _about(kind: str, item: dict, rec: dict, outcomes: dict[str, dict], fund: str | None,
+           outcome_kind: str | None) -> bool | None:
+    """Whether an item is about this fund and this kind of outcome: a signal by its outcome, a
+    strategy or decline by those of its signals (`outcomes`: each listed signal's), a nothing-found
+    report by the funds its text names. None when what this run is shown of the item does not say."""
+    of = [outcomes[s] for s in (item.get("signals") or [item[ID_KEYS[kind]]]) if outcomes.get(s)]
+    if of:
+        return any((not fund or fund in funds_named([{"outcome": o}])) and outcome_kind in (None, o.get("kind"))
+                   for o in of)
+    if kind != "nothing_found" or not fund:
+        return None
+    texts = [rec.get("summary")] + ([] if "hidden" in item else [rec.get("reasons"), rec.get("tried")])
+    if not re.search(rf"(?<!\w){re.escape(fund)}(?!\w)", " ".join(t or "" for t in texts)):
+        return None if "hidden" in item else False
+    return None if outcome_kind else True
+
+
+def _mentions(ctx: RunContext, kind: str, item: dict, rec: dict, query: str) -> bool:
+    """Whether the query is in the title, the outcome or the ids of the signals used, or is the
+    name of something the signal's formula reads: a fund, a field or a series."""
+    if query in f"{item['title']} {rec.get('outcome_key', '')} {' '.join(item.get('signals') or [])}".lower():
+        return True
+    return (kind == "signal" and "hidden" not in item
+            and query in (c.lower() for c in text_constants(ctx.ledger.read_code(rec["code_sha256"]))))
+
+
+def _kind(item: dict) -> str:
+    """The kind of outcome a signal predicts, OTHER for one the menu does not name."""
+    kind = (item.get("outcome") or {}).get("kind")
+    return kind if kind in (*OUTCOME_KINDS, GROUP_KIND) else OTHER
+
+
+def _by_fund(signals: list[dict]) -> dict:
+    """How many of these signals predict each kind of outcome for each fund, the most-studied fund first."""
+    counts: dict[str, Counter] = {}
+    for item in signals:
+        for fund in funds_named([item]):
+            counts.setdefault(fund, Counter())[_kind(item)] += 1
+    kinds = [k for k in (*OUTCOME_KINDS, GROUP_KIND, OTHER) if any(k in c for c in counts.values())]
+    funds = sorted(counts, key=lambda f: (-counts[f].total(), f))
+    rows = [[f, *(counts[f][k] for k in kinds)] for f in funds[:MAX_FUND_ROWS]]
+    if rest := funds[MAX_FUND_ROWS:]:
+        rows.append([f"{len(rest)} other funds", *(sum(counts[f][k] for f in rest) for k in kinds)])
+    return {"columns": ["fund", *kinds], "rows": rows}
+
+
+def _size(obj) -> int:
+    """Bytes of `obj` in the reply the tool server sends."""
+    return len(json.dumps(json_safe(obj), ensure_ascii=False).encode("utf-8", "replace"))
+
+
+def _listing(ctx: RunContext, head: dict, items: list[tuple[str, dict]], start: int, filters: dict,
+             built_on: dict[str, list[str]]) -> dict:
+    """`head` and the items from position `start` on that fit in MAX_LISTING, whole and in order. In
+    the full form when all of them would fit in MAX_FULL_FORM that way, and otherwise in the short one."""
+    for full, limit in ((True, MAX_FULL_FORM), (False, MAX_LISTING)):
+        columns = {g: _columns(ctx, g, full) for g in GROUPS.values()}
+        result = {**head, "left": len(items), "next": {**filters, "after": ""},
+                  **{g: {"columns": c, "rows": []} for g, c in columns.items()}, "detail": DETAIL + NEXT}
+        result["signals"]["rows"] = by_kind = {k: [] for k in (*OUTCOME_KINDS, GROUP_KIND, OTHER)}
+        rows = [(by_kind[_kind(item)] if kind == "signal" else result[GROUPS[kind]]["rows"],
+                 _row(kind, item, columns[GROUPS[kind]], built_on)) for kind, item in items]
+        room = limit - _size(result) - max((len(row[0]) for _, row in rows), default=0)       # the id under `after`
+        if sum(_size(row) + 2 for _, row in rows) <= room:         # 2: the comma and space between rows
+            break
+    result["left"] = len(rows) - start
+    for place, row in rows[start:]:
+        room -= _size(row) + 2
+        if room < 0:
+            break
+        place.append(row)
+        result["left"] -= 1
+        result["next"]["after"] = row[0]
+    result["signals"]["rows"] = {k: found for k, found in by_kind.items() if found}
+    if not result["left"]:
+        del result["next"]
+        result["detail"] = DETAIL
+    return result
+
+
+def search_ledger(ctx: RunContext, args: dict) -> Reply:
+    """Input, all optional: {"group": one of GROUPS' names, "fund", "outcome_kind", "query": text
+    in a title or an outcome, a signal id used, or the name of what a formula reads, "after": an
+    item's id, to list only older ones, "id": one item's full card, whatever else is sent}. The
+    filters are combined. A developer in a daily store also has "confirmation".
+
+    Output without `id`: {"cap", "rule", "counts", "signals_by_fund", "left", "signals",
+    "nothing_found", "strategies", "declines", "detail"} for the run's own store. Each group is a
+    table, {"columns", "rows"}, with one row for each item, newest first; the rows of the signals
+    are under the kind of outcome they predict. All of it is at most
+    MAX_LISTING bytes: when the items do not all fit, `left` says how many older ones remain and
+    `next` is the input that lists them. A list that fits in MAX_FULL_FORM bytes that way has the
+    columns of the full form, a longer one those of the short form (COLUMNS). The counts are of
+    every item that matches, on this page or not. `left_out` counts the items that a filter could not
+    judge from what this run is shown of them.
+
+    With `id`: {"cap", "rule", "item"}, that item's full card.
+
+    Work seen through a later date than the run's cap shows only its id, title, outcome and
+    status, and is filtered by those alone. A signal's full card may hold `unseen`, its
+    measurements on bars its finder never saw: in full for a developer, and for anyone else only
+    a note that they exist. Where the store holds bars back from finders, a developer's row and
+    card for each signal have its confirmation (engine/confirmation.py) and its row the
+    strategies built on it. A finder's never do, and a finder is not shown, or told the number
+    of, strategies or declines seen through a later date than its cap, since which signals were
+    built on would tell it which were confirmed: a finder's reply is made from the entries it may
+    see and nothing else, so it is the same whether or not such work exists.
     """
-    inp = Inputs(args, "query", "id")
-    query = (inp.text("query", 100, required=False) or "").lower()
-    wanted = inp.text("id", 40, required=False)
+    confirmable = ctx.role == "developer" and ctx.interval != "5m"      # a five-minute developer sees confirmed signals only
+    inp = Inputs(args, "group", "fund", "outcome_kind", "query", "after", "id", *(("confirmation",) if confirmable else ()))
+    kinds = OUTCOME_KINDS if ctx.interval == "5m" else (*OUTCOME_KINDS, GROUP_KIND)
+    group, outcome_kind = _one_of(inp, "group", tuple(GROUPS.values())), _one_of(inp, "outcome_kind", kinds)
+    status = _one_of(inp, "confirmation", (confirmation.CONFIRMED, confirmation.UNCONFIRMED)) if confirmable else None
+    fund = (inp.text("fund", 40, required=False) or "").upper() or None
+    query = inp.text("query", 100, required=False)
+    after, wanted = inp.text("after", 40, required=False), inp.text("id", 40, required=False)
     inp.check()
-    entries = _entries(ctx)
+    entries = _newest_first(_entries(ctx))
     scope = {"cap": ctx.cap, "rule": VISIBILITY_RULE}
     if ctx.interval == "5m" and ctx.role == "developer":
         scope.update(interval="5m", blocks=ctx.record["blocks"],
                      rule="Only confirmed signals and work on five-minute bars through this run's cap are shown.")
+    position = {ident: i for i, (_, ident, _) in enumerate(entries)}
+    for name, ident in (("id", wanted), ("after", None if wanted else after)):
+        if ident and ident not in position:
+            raise Rejected(name, f"nothing in this store's ledger has the id {ident!r}; send no {name} to list everything")
     if wanted:
-        for kind, ident, rec in entries:
-            if ident == wanted:
-                return Reply(result={**scope, "item": _full(ctx, kind, ident, rec)})
-        raise Rejected("id", f"nothing in this store's ledger has the id {wanted!r}; send no id to list everything")
-    result = {**scope, **{g: [] for g in GROUPS.values()}}
-    for kind, ident, rec in entries:
-        item = _compact(ctx, kind, ident, rec)
-        if query and query not in f"{item['title']} {rec.get('outcome_key', '')}".lower():
+        return Reply(result={**scope, "item": _full(ctx, *entries[position[wanted]])})
+
+    outcomes = {ident: rec.get("outcome") for kind, ident, rec in entries if kind == "signal"}
+    items, start, left_out = [], 0, 0          # what matches, how much of it `after` skips, and what cannot be judged
+    for i, (kind, ident, rec) in enumerate(entries):
+        if (group and GROUPS[kind] != group) or (status and kind != "signal"):
             continue
-        result[GROUPS[kind]].append(item)
-    result["detail"] = "send an id, such as the first signal's, for one item's full card"
-    return Reply(result=result)
+        item = _compact(ctx, kind, ident, rec)
+        found = [_about(kind, item, rec, outcomes, fund, outcome_kind) if fund or outcome_kind else True,
+                 _mentions(ctx, kind, item, rec, query.lower()) if query else True,
+                 (item["confirmation"]["status"] == status if item.get("confirmation") else None) if status else True]
+        if False in found:
+            continue
+        if None in found:
+            left_out += 1
+            continue
+        items.append((kind, item))
+        start += bool(after) and i <= position[after]
+    groups = Counter(GROUPS[kind] for kind, _ in items)
+    head = {**scope, "counts": {g: groups[g] for g in GROUPS.values()},
+            "signals_by_fund": _by_fund([item for kind, item in items if kind == "signal"])}
+    if any("hidden" in item for _, item in items):
+        head["hidden"] = HIDDEN
+    if left_out:
+        head["left_out"] = f"{left_out} more items do not say what these filters ask about, and are not counted or listed"
+    given = {"group": group, "fund": fund, "outcome_kind": outcome_kind, "confirmation": status, "query": query}
+    return Reply(result=_listing(ctx, head, items, start, {k: v for k, v in given.items() if v}, _built_on(ctx, entries)))
+
+
+def _one_of(inp: Inputs, key: str, choices: tuple[str, ...]) -> str | None:
+    value = inp.text(key, 40, required=False)
+    if value is not None and value not in choices:
+        inp.problem(f"{key} must be one of: {', '.join(choices)}")
+    return value
 
 
 def report_nothing_found(ctx: RunContext, args: dict) -> Reply:

@@ -21,6 +21,7 @@ from engine.runs import start_run
 from engine.sandbox import lockdown
 from engine.storage import open_storage
 from tests import study_groups as study
+from tests.agentkit import ledger_rows
 from tests.stores import set_config, write_store
 from tests.synth import bars_frame, dividends_frame, splits_frame
 from tests.test_toolserver import call, with_client
@@ -287,7 +288,8 @@ def test_a_scripted_finder_lists_tests_and_registers_and_never_sees_the_held_bac
     assert "confirm" not in sent and str(later["rank_correlation"]) not in sent
     assert set(docs["register"]["result"]["unseen"]) == {"bars", "note"}
     assert set(docs["card"]["result"]["item"]["unseen"]) == {"note"}
-    assert docs["ledger"]["result"]["signals"][0]["headline"]["rank_correlation"] == m["rank_correlation"]
+    row = ledger_rows(docs["ledger"]["result"])["sig-0001"]
+    assert row["rank_correlation"] == round(m["rank_correlation"], 3) and row["predicts"].startswith(",".join(GROUP["symbols"]))
 
 
 @needs_sandbox

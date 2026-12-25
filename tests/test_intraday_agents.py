@@ -144,7 +144,7 @@ def test_agent_registers_and_scores_on_the_discovery_block_only(tmp_path, capsys
     assert blocked["rejection"]["check"] == "budget"
     assert registered["result"]["status"] == "registered" and registered["trials"] == 0
     assert set(registered["result"]["unseen"]) == {"from", "through", "note"}
-    assert listed["result"]["signals"] and set(detail["result"]["item"]["unseen"]) == {"note"}
+    assert listed["result"]["counts"]["signals"] == 1 and set(detail["result"]["item"]["unseen"]) == {"note"}
     card, = ledger.signals()
     assert card["store"] == "intraday" and card["confirmation"]["status"] == "confirmed"
     held = card["unseen"]["measurements"]["rank_correlation"]
@@ -205,7 +205,7 @@ def test_synthetic_trial_has_private_answers_and_separate_ledgers(tmp_path):
         assert r["summary"]["assignment"]["method_file"] == method
         assert (TEMPLATES / "assignments" / method).read_text() in run["assignment"]["text"]
         replies = _replies(copy, run["id"])
-        assert replies[0]["result"]["nothing_found"] == []
+        assert replies[0]["result"]["nothing_found"]["rows"] == []
         assert answers.name not in json.dumps(replies)
     assert answers.name not in json.dumps(agent_stub.observed(stub))
     assert (out / "scorecard.txt").is_file()

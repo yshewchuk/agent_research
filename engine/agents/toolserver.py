@@ -49,6 +49,7 @@ from mcp.server.stdio import stdio_server
 
 from .. import __version__
 from ..config import Instance
+from ..confirmation import CONFIRMED, UNCONFIRMED
 from ..gates.claims import CLAIMS as STRATEGY_CLAIMS
 from ..intraday import TRACK
 from ..ledger import Ledger
@@ -59,7 +60,7 @@ from ..sandbox.study import MAX_PERIODS, MAX_TRIED
 from ..tools import MAX_FREE_FORM, call_tool, stock_groups, tools_for
 from ..tools.common import MAX_CODE_BYTES, json_safe, submitted_code
 from ..tools.exploring import MAX_SIGNALS_READ
-from ..tools.records import MAX_REQUEST_LENGTH, MAX_REQUESTS
+from ..tools.records import GROUPS, MAX_REQUEST_LENGTH, MAX_REQUESTS
 from ..tools.redaction import Scrubber
 from ..tools.review import CATEGORIES
 from ..tools.signals import MAX_SOURCE_LENGTH, MAX_SOURCES
@@ -122,6 +123,13 @@ def _study_example(outcome: str) -> str:
             "    values = {'x': data.series('AAA'), 'y': data.series('BBB')}\n"
             f"    return study.screen(data, values, {outcome})\n\n")
 
+_LEDGER = (
+    "Lists what has already been recorded for this data: signals, reports that nothing was found, strategies and "
+    "declines. Use it before you start, so you do not repeat work. Costs no trials.\n\n"
+    "Send nothing to list everything: counts by fund and kind of outcome, then a short row for each item, newest first. "
+    "If some are left, send what `next` holds. `group`, `fund`, `outcome_kind` (such as forward_return) and `query` "
+    "narrow the list together. Send `id` for one item's full card.")
+
 TOOL_SPECS: dict[str, dict] = {
     "list_universe": {
         "description": (
@@ -139,19 +147,15 @@ TOOL_SPECS: dict[str, dict] = {
     },
     "search_ledger": {
         "description": (
-            "Lists what has already been recorded for this data: registered signals, reports that an assignment "
-            "found nothing, submitted strategies and declines. Use it before you start, so you do not repeat "
-            "work. Costs no trials.\n\n"
-            "Send nothing to list everything in short form: each item's `id`, `kind`, `title`, `status`, its "
-            "outcome or the signals it uses, and a few headline numbers. Send `query` to keep the items whose "
-            "title or outcome contains that text. Send `id` to get one item's full card: for a signal what it "
-            "predicts, the reason given, its measurements and the trials behind it; for a strategy its "
-            "description, rationale, parameters and development results. Work this run may not see in full "
-            "shows only its title and status, with `hidden` saying why. A signal's full card may also have "
-            "`unseen`: how it measured on a later stretch of data that its finder never saw. A strategy developer "
-            "is shown those measurements in full; a finder is shown only that they exist."),
-        "schema": _object({"query": _text("Optional text to look for in titles and outcomes.", 100),
-                           "id": _text("Optional id of one item, such as sig-0001, for its full card.", 40)}),
+            f"{_LEDGER} A shorter list has more columns. A signal's card may have `unseen`: it was also measured on a "
+            "later stretch of data that its finder never saw. A strategy developer is shown those measurements in full; "
+            "a finder is shown only that they exist."),
+        "schema": _object({"group": {"type": "string", "enum": list(GROUPS.values())},
+                           "fund": {"type": "string"},
+                           "outcome_kind": {"type": "string"},
+                           "query": _text("In a title or outcome, or a name a formula reads.", 100),
+                           "after": {"type": "string"},
+                           "id": _text("Such as sig-0001.", 40)}),
     },
     "explore": {
         "description": (
@@ -562,16 +566,8 @@ TOOL_SPECS["request_tool"] = {
 ROLE_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("evaluator", "list_universe"): "Read the account rules, costs, strategy interface and six fixed gates.",
     ("developer", "search_ledger"): (
-        "Lists what has already been recorded for this data: registered signals, reports that an assignment "
-        "found nothing, submitted strategies and declines. Use it before you start, so you do not repeat "
-        "work. Costs no trials.\n\n"
-        "Send nothing to list everything in short form: each item's `id`, `kind`, `title`, `status`, its "
-        "outcome or the signals it uses, and a few headline numbers. Send `query` to keep the items whose "
-        "title or outcome contains that text. Send `id` to get one item's full card: for a signal what it "
-        "predicts, the reason given, its measurements and the trials behind it; for a strategy its "
-        "description, rationale, parameters and development results. Work this run may not see in full "
-        "shows only its title and status, with `hidden` saying why. A signal's full card may also have "
-        "`unseen`: how it measured on a later stretch of data that its finder never saw. Where signals are "
+        f"{_LEDGER} A shorter list also has the `strategies` built on each signal. A signal's card may have `unseen`: how "
+        "it measured on a later stretch of data that its finder never saw. Where signals are "
         "measured there, each signal also has `confirmation`: `confirmed` when the 90% range of its result "
         "on that stretch lies wholly on the side its finder's data points to, otherwise `unconfirmed` with a reason. "
         "The result is the rank correlation or, when the outcome says `claim: payoff`, `high_low.mean_difference`, the "
@@ -603,10 +599,8 @@ INTRADAY_DESCRIPTIONS = {
         "says so. first_day and last_day are bar ends in "
         "New York time. days.count counts scheduled five-minute bars. Costs no trials."),
     "search_ledger": (
-        "Read earlier work on this track. Send nothing for short entries, query to search titles and outcomes, "
-        "or id for one card or report. A signal card includes the reason, measurements on its finder's bars "
-        "and trial count. Details seen through a later date than your cap are hidden. You never see the "
-        "signal-test result. Costs no trials."),
+        "Earlier work on this track: counts, then rows, newest first. The fields combine. Send what `next` holds for "
+        "items left, `id` for a full card. You never see the signal-test result. No trials."),
     "explore": (
         "Send a Python function explore(data) returning a small DataFrame, Series or dict. Summarise inside "
         "the function. Never return a table of every bar. The reply gives columns, index and rows for "
@@ -685,8 +679,8 @@ _SCHEDULE = ("Send strategy code with literal PARAMS, SIGNALS and DECISIONS, opt
 DEVELOPER_INTRADAY = {
     "list_universe": "Begin here. Read the five-minute bars, blocks, placement delay, costs, order limit, "
                      "schedule forms, libraries and simulation limits. No trials.",
-    "search_ledger": "List confirmed signals and earlier work on this track. Send an id for the full card, "
-                     "including measurements in discovery and the signal test, or query for a search. needs_fast_action means "
+    "search_ledger": "Confirmed signals and earlier work on this track: counts, then rows, newest first. The fields "
+                     "combine. Send what `next` holds for items left, `id` for a full card. needs_fast_action means "
                      "the effect is there at the very next open and gone at the first price an order placed by hand gets; "
                      "delay shows both. trading_cost sets a round trip beside move_size. No trials.",
     "explore": INTRADAY_DESCRIPTIONS["explore"] + " Only confirmed signals may be read.",
@@ -713,6 +707,9 @@ def tool_definitions(role: str, store: str | None = None, record: dict | None = 
             continue
         description = ROLE_DESCRIPTIONS.get((role, name), TOOL_SPECS[name]["description"])
         schema = TOOL_SPECS[name]["schema"]
+        if name == "search_ledger" and role == "developer" and store != TRACK:       # that track lists confirmed signals only
+            schema = deepcopy(schema)
+            schema["properties"]["confirmation"] = {"type": "string", "enum": [CONFIRMED, UNCONFIRMED]}
         if store == TRACK and role == "developer":
             description = DEVELOPER_INTRADAY.get(name, description)
             if name in ("check_constraints", "run_research_backtest"):
