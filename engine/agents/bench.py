@@ -482,6 +482,8 @@ def finder_cell(manifest: dict, planted: list[str]) -> dict:
                                  **({"capture": e["capture"]} if "capture" in e else {}),
                                  "closest": e.get("matches") or e.get("closest_fit") or e.get("closest")}
                                 for e in card["signals"]])
+            if row["unscored"] and card.get("problem"):
+                row["scoring_problem"] = card["problem"]
         rows.append(row)
     cell = {"runs": rows, "report": None, "started": sum(r["run"] is not None for r in rows),
             "finished": sum(r["ended"] == "finished" for r in rows), "scored": sum(r["scored"] for r in rows)}

@@ -29,6 +29,7 @@ from ..groups import daily_terms
 from ..measure import partial_spearman, rank, spearman
 from ..outcomes import GROUP_KIND, OutcomeSpec, outcome_values, trailing_volatility, trailing_volume
 from ..sandbox.market import MarketData
+from . import AgentError
 from .graded_market import GradedEffect
 
 PART, FULL = 0.10, 0.65
@@ -79,8 +80,10 @@ def _yardstick_controls(market: MarketData, symbol: str, kind: str) -> list[np.n
     if kind == "volatility":
         close = market.column(symbol, "close")
         return [trailing_volatility(close, w) for w in YARDSTICK_WINDOWS]
-    vol = market.column(symbol, "volume")
-    return [trailing_volume(vol, w) for w in YARDSTICK_WINDOWS]
+    if kind == "volume":
+        vol = market.column(symbol, "volume")
+        return [trailing_volume(vol, w) for w in YARDSTICK_WINDOWS]
+    raise AgentError(f"no trailing yardstick for an effect on {kind!r}")
 
 
 def residualize_against_yardsticks(shift: np.ndarray, controls: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
