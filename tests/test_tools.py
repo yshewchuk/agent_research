@@ -32,6 +32,7 @@ from engine.tools import exploring as exploring_module
 from engine.tools import signals as signals_module
 from engine.tools.common import Inputs, trials_counted
 from tests import handcalc
+from tests.agentkit import ledger_rows
 from tests.stores import set_config, write_store
 from tests.synth import bars_frame, dividends_frame, splits_frame, trading_days
 
@@ -416,7 +417,8 @@ def test_one_rejection_names_every_missing_or_invalid_field(cal, run):
         "unknown input field(s): more, other; this tool takes: code", "code is longer than 50000 bytes"]
     assert problems("list_universe", {"a": 1}) == ["unknown input field(s): a; this tool takes: no input"]
     assert problems("search_ledger", {"query": 5, "limit": 3}) == [
-        "unknown input field(s): limit; this tool takes: query, id", "query is optional, and must be text when given"]
+        "unknown input field(s): limit; this tool takes: group, fund, outcome_kind, query, after, id",
+        "query is optional, and must be text when given"]
 
 
 def test_a_blank_optional_text_field_is_the_same_as_leaving_it_out():
@@ -756,8 +758,10 @@ def test_a_signal_that_could_not_be_compared_with_everything_is_not_stored_as_re
         assert [(e["signal_id"], e["status"]) for e in ledger.index()] == [
             ("sig-0001", "registered"), ("sig-0002", "registered_unchecked"), ("sig-0003", "duplicate"),
             ("sig-0004", "registered_unchecked")]
-        shown = tools.search_ledger(inst, rid)["result"]["signals"]
-        assert [s["status"] for s in shown] == ["registered", "registered_unchecked", "duplicate", "registered_unchecked"]
+        shown = ledger_rows(tools.search_ledger(inst, rid)["result"])
+        assert {sid: s["status"] for sid, s in shown.items()} == {
+            "sig-0001": "registered", "sig-0002": "registered_unchecked", "sig-0003": "duplicate",
+            "sig-0004": "registered_unchecked"}
     finally:
         end_run(inst, rid)
 
@@ -1066,14 +1070,19 @@ def test_search_ledger_hides_measurements_of_work_seen_through_a_later_date(real
     early_run = start_run(real, storage, "finder", "curated")["id"]
     seen = tools.search_ledger(real, early_run)["result"]
     assert seen["cap"] == early.isoformat()
-    assert seen["signals"] == [{"signal_id": "sig-0001", "title": "Five-bar rate of change", "outcome": outcome,
-                                "status": "registered", "duplicate_of": None, "headline": None,
-                                "hidden": "seen through a later date than this run's cap"}]
-    assert tools.search_ledger(real, early_run, {"id": "sig-0001"})["result"]["item"] == seen["signals"][0]
-    assert tools.search_ledger(real, early_run, {"id": "nf-0001"})["result"]["item"] == seen["nothing_found"][0]
-    assert seen["nothing_found"] == [{"report_id": "nf-0001", "title": "Nothing else in SPY", "status": "nothing_found",
-                                      "hidden": "seen through a later date than this run's cap"}]
-    text = json.dumps(seen)
+    assert seen["hidden"] == "seen through a later date than this run's cap"
+    assert ledger_rows(seen) == {"sig-0001": {
+        "id": "sig-0001", "predicts": "SPY 2", "title": "Five-bar rate of change", "status": "registered",
+        **dict.fromkeys(("rank_correlation", "partial_rank_correlation", "usable_bars", "mean_difference", "duplicate_of"),
+                        "hidden")}}
+    assert list(seen["signals"]["rows"]) == ["forward_return"]
+    assert seen["nothing_found"]["rows"] == [["nf-0001", "Nothing else in SPY"]]
+    cards = [tools.search_ledger(real, early_run, {"id": i})["result"]["item"] for i in ("sig-0001", "nf-0001")]
+    assert cards == [{"signal_id": "sig-0001", "title": "Five-bar rate of change", "outcome": outcome, "status": "registered",
+                      "duplicate_of": None, "headline": None, "hidden": seen["hidden"]},
+                     {"report_id": "nf-0001", "title": "Nothing else in SPY", "status": "nothing_found",
+                      "hidden": seen["hidden"]}]
+    text = json.dumps([seen, cards]).replace('"rank_correlation", "partial_rank_correlation"', "")
     assert "rank_correlation" not in text and "private notes" not in text and "secret reasons" not in text
     # the same rule holds for the comparison with registered signals: this run is not compared with
     # work seen through a later date, so the very same code is neither "similar" nor a duplicate here
@@ -1088,8 +1097,8 @@ def test_search_ledger_hides_measurements_of_work_seen_through_a_later_date(real
     assert early_card["signal_id"] == "sig-0002" and early_card["status"] == "registered"
     assert early_card["duplicate_of"] is None and early_card["most_similar"] is None
     assert early_card["seen_through"] == early.isoformat()
-    assert tools.search_ledger(real, early_run, {"query": "rate of change"})["result"]["signals"][0]["signal_id"] == "sig-0001"
-    assert tools.search_ledger(real, early_run, {"query": "volatility"})["result"]["signals"] == []
+    assert list(ledger_rows(tools.search_ledger(real, early_run, {"query": "rate of change"})["result"])) == ["sig-0001"]
+    assert ledger_rows(tools.search_ledger(real, early_run, {"query": "volatility"})["result"]) == {}
     for blank in ("", "   "):                                  # a blank query is no query
         assert tools.search_ledger(real, early_run, {"query": blank})["result"] == tools.search_ledger(real, early_run)["result"]
     end_run(real, early_run)
@@ -1099,15 +1108,15 @@ def test_search_ledger_hides_measurements_of_work_seen_through_a_later_date(real
         set_cap(real, cap)
         rid = start_run(real, storage, "finder", "curated")["id"]
         seen = tools.search_ledger(real, rid)["result"]
-        short = seen["signals"][0]
-        assert short["headline"]["rank_correlation"] == trial["result"]["measurements"]["rank_correlation"]
-        assert "hidden" not in short and "measurements" not in short and "notes" not in short
+        short = ledger_rows(seen)["sig-0001"]
+        assert short["rank_correlation"] == round(trial["result"]["measurements"]["rank_correlation"], 3)
+        assert "hidden" not in seen and "measurements" not in short and "notes" not in short
         item = tools.search_ledger(real, rid, {"id": "sig-0001"})["result"]["item"]
         assert item["measurements"]["rank_correlation"] == trial["result"]["measurements"]["rank_correlation"]
         assert item["seen_through"] == late.isoformat() and item["notes"] == "private notes" and "hidden" not in item
         assert item["trials_behind"] == 1
         second = tools.search_ledger(real, rid, {"id": "sig-0002"})["result"]["item"]
-        assert seen["signals"][1]["signal_id"] == "sig-0002" and second["seen_through"] == early.isoformat()
+        assert "sig-0002" in ledger_rows(seen) and second["seen_through"] == early.isoformat()
         report = tools.search_ledger(real, rid, {"id": "nf-0001"})["result"]["item"]
         assert report["reasons"] == "secret reasons" and report["trials"] == 1
         missing = tools.search_ledger(real, rid, {"id": "sig-0099"})

@@ -669,8 +669,8 @@ def developer_visible_view(inst: Instance) -> dict:
         uni = call_tool(inst, run_id, "list_universe", {})["result"]
         listing = call_tool(inst, run_id, "search_ledger", {})["result"]
         cards = [
-            call_tool(inst, run_id, "search_ledger", {"id": s["signal_id"]})["result"]["item"]
-            for s in listing["signals"]
+            call_tool(inst, run_id, "search_ledger", {"id": sid})["result"]["item"]
+            for sid in sorted(row[0] for rows in listing["signals"]["rows"].values() for row in rows)
         ]
     finally:
         end_run(inst, run_id)

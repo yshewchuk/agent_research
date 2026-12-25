@@ -131,7 +131,7 @@ def test_a_trial_gives_each_run_its_own_ledger_and_writes_a_combined_report(sour
         assert len(ledger.nothing_found()) == 1 and len(ledger.trials(r["run"])) == 3
         searched = json.loads((inst.reports_dir / "runs" / r["run"] / "transcript.jsonl").read_text().splitlines()[4])
         seen = json.loads(searched["message"]["content"][0]["content"][0]["text"])
-        assert seen["tool"] == "search_ledger" and seen["result"]["signals"] == [] and seen["result"]["nothing_found"] == []
+        assert seen["tool"] == "search_ledger" and set(seen["result"]["counts"].values()) == {0}
         records = out / "runs" / r["label"]
         assert r["records"] == str(records)
         assert json.loads((records / "agent_summary.json").read_text())["variant"] == r["variant"]
