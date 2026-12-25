@@ -9,6 +9,7 @@ them, and answers the four benchmark questions directly:
 3. How many confirmed signals do not exist in the market, with and without series?
 4. Tests, minutes and cost for each session.
 
+The marketwide suite (`--suite marketwide`) has the same, with index and event effects also counted apart.
 The stocks suite (`--suite stocks`) has the same scorecard, with the effects that lie in
 numbers over stocks where these have the series effects: `FAMILIES` holds what differs, and
 the scorecard's names start with `stocks_` in place of `series_`.
@@ -17,7 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,7 @@ from .graded_scorecard import (
     session_score,
 )
 from .graded_scoring import FULL, PART
+from .marketwide_market import GENERATOR_VERSION as MARKETWIDE_GENERATOR_VERSION, PARTS, part_of
 from .sources_market import GENERATOR_VERSION, PRICE_KINDS, SERIES_KINDS, TIERS
 from .stocks_market import GENERATOR_VERSION as STOCKS_GENERATOR_VERSION, STOCK_KINDS
 
@@ -48,11 +50,14 @@ class Family:
     kinds: tuple[str, ...]
     generator_version: str
     needs: str
+    parts: dict[str, tuple[str, ...]] = field(default_factory=dict)      # kinds that are also counted by themselves
 
 
+_SERIES_NEED = "Series effects require genuine dependence on offered series beyond prices."
 FAMILIES = {f.suite: f for f in (
-    Family("sources", "series", "Series", SERIES_KINDS, GENERATOR_VERSION,
-           "Series effects require genuine dependence on offered series beyond prices."),
+    Family("sources", "series", "Series", SERIES_KINDS, GENERATOR_VERSION, _SERIES_NEED),
+    Family("marketwide", "series", "Series", tuple(k for kinds in PARTS.values() for k in kinds),
+           MARKETWIDE_GENERATOR_VERSION, _SERIES_NEED, PARTS),
     Family("stocks", "stocks", "Stock group", STOCK_KINDS, STOCKS_GENERATOR_VERSION,
            "Stock group effects require a signal that depends on a number made with stock_group, beyond prices."),
 )}
@@ -112,6 +117,16 @@ KEY_LABELS = {
     "minutes": "minutes per session (mean)",
     "cost_usd": "cost per session, US$ (mean)",
     "unscored": "unscored signals",
+    "index_capture": "of which index capture (mean)",
+    "index_found": "of which index effects found",
+    "index_confirmed": "of which index effects confirmed",
+    "event_capture": "of which event capture (mean)",
+    "event_found": "of which event effects found",
+    "event_confirmed": "of which event effects confirmed",
+    "false_registered_index": "of which read an index",
+    "false_registered_event": "of which read days to or since an event",
+    "false_confirmed_index": "of which read an index",
+    "false_confirmed_event": "of which read days to or since an event",
     "stocks_capture": "stock group capture (mean)",
     "stocks_found": "stock group effects found",
     "stocks_confirmed": "stock group effects confirmed",
@@ -119,8 +134,15 @@ KEY_LABELS = {
 
 
 def _named(keys, family: Family) -> tuple[str, ...]:
-    """The scorecard's names above, as this family's suite has them."""
-    return tuple(k.replace("series_", f"{family.source}_") for k in keys)
+    """The scorecard's names above, as this family's suite has them, each followed by those of its parts."""
+    out = []
+    for k in keys:
+        out.append(k.replace("series_", f"{family.source}_"))
+        if k.startswith("series_"):
+            out += [k.replace("series_", f"{part}_") for part in family.parts]
+        elif k.startswith("false_"):
+            out += [f"{k}_{part}" for part in family.parts]
+    return tuple(out)
 
 
 def seeds_digest(planted_seeds: list[int], empty_seed: int, *, reserved: bool, bars: int, held_back: int,
@@ -141,9 +163,10 @@ def _effect_source(rel: dict) -> str:
     return str(rel.get("effect_source") or ("series" if rel.get("effect") in SERIES_KINDS else "price"))
 
 
-def add_sources_scores(cell: dict, planted: list[dict], *, source_family: str = "series") -> None:
+def add_sources_scores(cell: dict, planted: list[dict], *, source_family: str = "series",
+                       parts: dict[str, tuple[str, ...]] | None = None) -> None:
     """Populate per-session sources scores, split cleanly into source vs price effects,
-    plus false-signal counts and per-session minutes."""
+    plus false-signal counts and per-session minutes. `parts`: the family's, each counted by itself too."""
     planted_by_id = {e["id"]: e for e in planted}
     src_ids = [e["id"] for e in planted if _effect_source(e) == source_family]
     prc_ids = [e["id"] for e in planted if _effect_source(e) == "price"]
@@ -162,6 +185,10 @@ def add_sources_scores(cell: dict, planted: list[dict], *, source_family: str = 
         false_sigs = [s for s in signals if s.get("class") == "absent"]
         row["false_registered"] = len(false_sigs)
         row["false_confirmed"] = sum(s.get("confirmation") == "confirmed" for s in false_sigs)
+        for part in parts or {}:
+            read = [s for s in false_sigs if part in map(part_of, s.get("series") or ())]
+            row[f"false_registered_{part}"] = len(read)
+            row[f"false_confirmed_{part}"] = sum(s.get("confirmation") == "confirmed" for s in read)
 
         if k == 0:
             row["score"] = None
@@ -205,6 +232,11 @@ def add_sources_scores(cell: dict, planted: list[dict], *, source_family: str = 
         row[f"{source_family}_in_part"] = sum(PART <= best[eid] < FULL for eid in src_ids)
         row[f"{source_family}_in_full"] = sum(best[eid] >= FULL for eid in src_ids)
         row[f"{source_family}_confirmed"] = sum(int(bool(conf.get(eid))) for eid in src_ids)
+        for part, kinds in (parts or {}).items():
+            ids = [eid for eid in src_ids if planted_by_id[eid]["effect"] in kinds]
+            row[f"{part}_capture"] = float(sum(best[eid] for eid in ids) / len(ids)) if ids else 0.0
+            row[f"{part}_found"] = sum(best[eid] >= PART for eid in ids)
+            row[f"{part}_confirmed"] = sum(int(bool(conf.get(eid))) for eid in ids)
         row["price_found"] = sum(best[eid] >= PART for eid in prc_ids)
         row["price_in_part"] = sum(PART <= best[eid] < FULL for eid in prc_ids)
         row["price_in_full"] = sum(best[eid] >= FULL for eid in prc_ids)
@@ -305,17 +337,17 @@ def _comparison_vectors(card: dict, planted_markets: list[str], empty_markets: l
             c = cells.get(m)
             for k in p_vec:
                 p_vec[k].append(_values(c, k) if c else [])
-        e_vec: dict[str, list[list[float | None]]] = {k: [] for k in EMPTY_KEYS}
+        e_vec: dict[str, list[list[float | None]]] = {k: [] for k in _named(EMPTY_KEYS, family)}
         for m in empty_markets:
             c = cells.get(m)
-            for k in EMPTY_KEYS:
+            for k in e_vec:
                 e_vec[k].append(_values(c, k) if c else [])
         out[setup] = {"planted": p_vec, "none": e_vec}
     return out
 
 
 def summarize_sources(card: dict) -> dict:
-    """Build public aggregates for `--suite sources` or `stocks`. Reserved mode uses an allowlist."""
+    """Build public aggregates for `--suite sources`, `marketwide` or `stocks`. Reserved mode uses an allowlist."""
     family = FAMILIES[card["bench"]["suite"]]
     mean_keys, directional = _named(MEAN_KEYS, family), _named(DIRECTIONAL_KEYS, family)
     reserved = bool(card["bench"]["reserved"])
@@ -326,7 +358,7 @@ def summarize_sources(card: dict) -> dict:
     comparison: dict[str, dict] = {}
 
     for group, mlist, keys in (("planted", planted_markets, _named(PLANTED_KEYS, family)),
-                               ("none", empty_markets, EMPTY_KEYS)):
+                               ("none", empty_markets, _named(EMPTY_KEYS, family))):
         totals[group] = {}
         for setup in setup_names:
             cells = card["cells"][setup]
@@ -381,7 +413,7 @@ def summarize_sources(card: dict) -> dict:
 def compare_sources_scorecards(doc_a: dict, path_a: Path, doc_b: dict, path_b: Path, *,
                                setup_a: str | None = None, setup_b: str | None = None,
                                deals: int = DEALS, alpha: float = ALPHA) -> dict:
-    """Compare two finished `--suite sources`, or two `--suite stocks`, scorecards on the same seeds."""
+    """Compare two finished `--suite sources`, two `marketwide` or two `stocks` scorecards on the same seeds."""
     ba, bb = doc_a["bench"], doc_b["bench"]
     family = FAMILIES[ba["suite"]]
     capture = f"{family.source}_capture"
@@ -437,7 +469,7 @@ def compare_sources_scorecards(doc_a: dict, path_a: Path, doc_b: dict, path_b: P
             list(zip(empty_a.get(k) or [], empty_b.get(k) or [])),
             deals=deals, alpha=alpha, directional=False,
         )
-        for k in EMPTY_KEYS
+        for k in _named(EMPTY_KEYS, family)
     }
 
     tot_a = doc_a["totals"]["planted"][name_a]
@@ -531,7 +563,7 @@ def format_sources_comparison(result: dict) -> str:
     if a["totals"].get("none") and b["totals"].get("none"):
         rows = [["empty market", label_a, label_b, "difference (second - first)"]]
         na, nb = a["totals"]["none"], b["totals"]["none"]
-        for k in EMPTY_KEYS:
+        for k in _named(EMPTY_KEYS, family):
             rows.append([KEY_LABELS.get(k, k.replace("_", " ")), _fmt_val(na.get(k)), _fmt_val(nb.get(k)),
                          _fmt_comp(result["comparison"]["none"].get(k))])
         lines += ["", *_table(rows, "")]
@@ -569,6 +601,7 @@ def format_sources(card: dict) -> str:
         lines.append("")
         for label, comp in (
             (f"{family.title} capture", pc.get(f"{own}_capture")),
+            *((f"{part.capitalize()} capture", pc.get(f"{part}_capture")) for part in family.parts),
             ("Price capture", pc.get("price_capture")),
             ("Main score", pc.get("score")),
             ("False confirmed (planted)", pc.get("false_confirmed")),
@@ -579,7 +612,7 @@ def format_sources(card: dict) -> str:
                 lines.append(f"{label} ({names[1]} vs {names[0]}): {_fmt_comp(comp)}{reason}")
 
     for group, title, keys in (("planted", "Planted markets", _named(PLANTED_KEYS, family)),
-                               ("none", "Empty market", EMPTY_KEYS)):
+                               ("none", "Empty market", _named(EMPTY_KEYS, family))):
         cells = card["totals"].get(group) or {}
         if not cells:
             continue

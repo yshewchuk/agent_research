@@ -105,6 +105,13 @@ def residualize_against_yardsticks(shift: np.ndarray, controls: list[np.ndarray]
     return s - design @ coef, ok
 
 
+def ideal_order(shift: np.ndarray) -> np.ndarray | None:
+    """What an ideal signal follows when the shift holds one value on most bars, as that of a
+    scheduled event does: the shift as planted. What is left of such a shift beyond the yardsticks
+    differs a little on every bar, and its ranks would count those differences as much as the event."""
+    return shift if np.mean(shift == np.median(shift)) > 0.5 else None
+
+
 def excess_yardstick_capture(values: np.ndarray, market: MarketData, outcome: dict,
                              measured: float, shift: np.ndarray, kind: str) -> dict:
     """Measure excess capture beyond the trailing volatility or volume yardsticks."""
@@ -129,7 +136,7 @@ def excess_yardstick_capture(values: np.ndarray, market: MarketData, outcome: di
     if ok_c.sum() < 10:
         return {"capture": 0.0, "excess_corr": excess_corr, "bars": 0, "rank_correlation": None}
     xc = x[ok_c]
-    share = capture(xc, s_perp, measured)
+    share = capture(xc, s_perp, measured, ideal_order(shift[:end][ok_c]))
     have = np.isfinite(xc)
     rho = spearman(xc[have], s_perp[have]) if have.sum() >= 3 else None
     return {

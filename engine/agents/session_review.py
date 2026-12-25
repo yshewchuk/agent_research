@@ -44,7 +44,7 @@ from .stocks_market import STORE as STOCKS_STORE
 from .toolserver import tool_definitions
 
 ROLE = "session_reviewer"
-SUITES = ("basic", "hard", "questions", "graded", "sources", "stocks", "developer")
+SUITES = ("basic", "hard", "questions", "graded", "sources", "marketwide", "stocks", "developer")
 FAULTS = {"tool": "a tool", "text": "a text", "checks": "the engine's checks", "score": "the benchmark's score",
           "agent": "the agent"}
 ROLE_TEXT = "role text"
