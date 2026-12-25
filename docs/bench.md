@@ -838,7 +838,7 @@ run yet.
   | indices, volatility | 80% | 60% | 25% | 15% | 0% |
   | events, volatility | 73% | 45% | 28% | 10% | 13% |
 
-- **Prices do not tell** (60 markets). A regression on 45 price and volume features of the fund and the
+- **Prices do not tell** (60 markets). A regression on 46 price and volume features of the fund and the
   market fund, the days a month back among them, catches 0.1% of an effect on the held-back bars when it is
   fitted to the outcome, as a finder could, and 0.3% when it is fitted to the hidden effect itself. The
   benchmark credits neither with anything, and they are confirmed at the chance rate, 4.6% and 4.8%.

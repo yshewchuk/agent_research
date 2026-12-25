@@ -149,7 +149,7 @@ def _prices_seed(seed: int) -> list[dict]:
 
 def run_prices(seeds: int, workers: int) -> None:
     d = _each(_prices_seed, seeds, workers)
-    print(f"=== {seeds} markets: a regression on 45 price and volume features of the fund and the market fund, fitted on the "
+    print(f"=== {seeds} markets: a regression on 46 price and volume features of the fund and the market fund, fitted on the "
           "visible bars.\n`share`: of the effect, on the held-back bars. `credited`: what the benchmark would give for it, "
           "were it to name the series ===")
     print(d.groupby("model")[["share", "credited", "held_back", "confirmed"]].mean().round(4).to_string())
