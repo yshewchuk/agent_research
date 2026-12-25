@@ -334,6 +334,9 @@ def _pools(bars: _Bars, given) -> list[_Funds]:
                               [bars.column(table[c], f"outcome {c}") for c in table.columns], 1))
     if any(len(o.funds) < 2 for o in out):
         raise ValueError("a pool needs the outcomes of two funds or more: give symbol as a list")
+    taken = {line for o in out for line in o.lines}
+    if clash := next((o.name for o in out if o.name in taken), None):
+        raise ValueError(f"the line of the pool and that of one of its funds would both be called {clash!r}: give that column another name")
     return out
 
 
@@ -500,7 +503,11 @@ def _over_days(asks: list[_Daily]):
     sums = np.array(sums)
     length = np.sqrt((sums * sums).sum(axis=1))
     sums /= np.where(length > 0, length, 1.0)[:, None]
-    return size, np.zeros(len(asks)), freedom, sums @ sums.T
+    alike = sums @ sums.T
+    for k, ask in enumerate(asks):
+        if not length[k] and ask.least > 0:                    # the same every day: no blocks to compare, yet it has a size by luck
+            alike[k, k] = 1.0
+    return size, np.zeros(len(asks)), freedom, alike
 
 
 def _separate(products: np.ndarray, count: int) -> float:

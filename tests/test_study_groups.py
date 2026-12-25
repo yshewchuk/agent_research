@@ -317,7 +317,7 @@ def test_a_value_is_set_against_what_came_after_it():
 
 def test_nothing_to_compare_gives_empty_figures_and_not_an_error():
     nothing, early = X * np.nan, luck.market(np.random.default_rng(1), 12, funds=6).view()
-    for t in (study.screen(D, {"none": nothing, "flat": nothing * 0 + 1}, GROUP), study.levels(D, nothing, GROUP, 2),
+    for t in (study.screen(D, {"none": nothing, "flat": CLOSE * 0 + 1}, GROUP), study.levels(D, nothing, GROUP, 2),
               study.states(D, CLOSE["AAA"] > 1e9, GROUP, value=X), study.states(D, CLOSE["AAA"] * np.nan, GROUP, value=nothing),
               study.screen(D, {"none": nothing, "flat": CLOSE * 0 + 1}, EACH, pool=True), study.levels(D, nothing, EACH, 2, pool=True),
               study.states(D, CLOSE > 1e9, EACH, value=X, pool=True), study.states(D, CLOSE > 1e9, EACH, value=nothing, pool="only"),
@@ -325,6 +325,17 @@ def test_nothing_to_compare_gives_empty_figures_and_not_an_error():
               study.levels(early, early.frame(), luck.group(early, 5), 2, periods=3)):
         numbers = t.select_dtypes("number").to_numpy(dtype=float)
         assert len(t) and not np.isinf(numbers).any()
+
+
+def test_a_ranking_that_is_the_same_every_day_still_has_a_size_by_luck():
+    size, _pull, _freedom, alike = study._over_days([study._Daily(np.ones(300), 1, 0.03), study._Daily(np.ones(300), 1, 0.0)])
+    assert size.tolist() == [0.03, 0.0] and np.diag(alike).tolist() == [1.0, 0.0]
+
+
+def test_a_fund_may_not_be_called_like_the_line_of_its_pool():
+    after = CLOSE.pct_change().rename(columns={D.symbols[0]: "pool"})
+    with pytest.raises(ValueError, match="would both be called 'pool'"):
+        study.screen(D, X.rename(columns={D.symbols[0]: "pool"}), after, pool=True)
 
 
 def test_every_table_fits_a_reply_or_says_what_to_ask_less_of():
