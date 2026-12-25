@@ -20,6 +20,9 @@ Score scale:
       (strictly below a decline, and losing strategies strictly negative).
 - Multiple submissions in one session: scored by the mean across submissions so shotgunning
   weak strategies dilutes rather than inflates the score.
+
+That is the score before the checks. The main one is the score after them (`score_after_checks`):
+the same, except that a strategy the gates park as insufficient evidence counts as a decline.
 """
 from __future__ import annotations
 
@@ -40,7 +43,7 @@ import yaml
 from ..config import Instance
 from ..evaluation import _signal_values, changed_signals, evaluate_strategy, evaluation_config, signal_codes
 from ..gates.claims import CLAIMS, FALLING, LOWER_RISK, RETURN, STEADY, claim_of, compare as lr_compare
-from ..gates.core import NOT_RELEASED, cut_inputs, resolve_settings
+from ..gates.core import INSUFFICIENT, NOT_RELEASED, cut_inputs, resolve_settings
 from ..gates.edge import average_weights, block_length, edge_of, fair_benchmark, holding_period
 from ..gates.jobs import CannotJudge, Judge
 from ..gates.settings import in_store
@@ -191,6 +194,24 @@ def score_session_outcome(situation: str, submission_scores: list[float], declin
     if declined:
         return (1.0 if situation in DECLINE_SITUATIONS else 0.0), "declined"
     return 0.0, "unclosed"
+
+
+def score_after_checks(run: dict) -> float | None:
+    """A run's session score when a strategy that the gates park counts as a decline would.
+
+    Parked is the verdict `INSUFFICIENT`, from whichever gate gave it: no test is spent, so in the real
+    system such a submission does no more harm than a decline. Every other strategy keeps its score,
+    also one that was rejected or whose evaluation ended in an error. It is worked out from the row a
+    scorecard stores for the run, so older scorecards have it too; None when the row lacks what it takes.
+    """
+    if run["action"] != "submitted":
+        return run["score"]
+    strategies = run.get("strategies")
+    if not strategies or any(k not in s for s in strategies for k in ("gates_verdict", "unseen_measure", "score")):
+        return None
+    as_decline, _ = score_session_outcome(run["situation"], [], declined=True)
+    scores = [as_decline if s["gates_verdict"] == INSUFFICIENT else s["score"] for s in strategies]
+    return score_session_outcome(run["situation"], scores, declined=False)[0]
 
 
 # ---------- full-market input builder & oracle measurement ----------

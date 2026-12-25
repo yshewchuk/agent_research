@@ -7,6 +7,9 @@ Run parts independently (each uses at most 4 workers, no LLM calls, no real inst
     uv run python -m tests.study_developer_bench --part developers
     uv run python -m tests.study_developer_bench --part power
     uv run python -m tests.study_developer_bench --part all
+
+`developers` and `power` also put every submitted strategy through the evaluator's gates 1 to 5, for the
+main score (after the checks) beside the score before them. That takes about ten seconds a strategy.
 """
 from __future__ import annotations
 
@@ -17,6 +20,7 @@ import time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -35,6 +39,7 @@ from engine.agents.developer_market import (
     developer_market,
     write_developer_market,
 )
+from engine.agents.developer_scorecard import MAIN, SCORES
 from engine.agents.developer_scoring import (
     _eval_signal_in_process,
     _oracle_fast_source,
@@ -43,13 +48,14 @@ from engine.agents.developer_scoring import (
     developer_visible_view,
     full_sim_inputs,
     indistinguishability_check,
+    score_after_checks,
     score_from_measure,
     score_session_outcome,
 )
 from engine.agents.graded_scorecard import compare_graded
 from engine.gates import LOWER_RISK, RETURN, Subject, cut_inputs, evaluate, resolve_settings
 from engine.gates.claims import compare as lr_compare, rules as lr_rules
-from engine.gates.core import NOT_RELEASED, scale_costs
+from engine.gates.core import INSUFFICIENT, NOT_RELEASED, scale_costs
 from engine.gates.edge import average_weights, block_length, edge_of, fair_benchmark, holding_period
 from engine.sim.accounting import simulate
 
@@ -190,14 +196,25 @@ def _eval_source_unseen(env: MarketEnv, make_source, claim: str, *, run_gates: b
     oracle_measures = (env.oracle or {}).get("unseen_measures") or {}
     sc = score_from_measure(env.situation, claim, m, oracle_measures)
 
-    gates_passed = None
+    verdict = None
     if run_gates:
         subj = Subject(make_source=lambda params, market: make_source(), declared={}, claim=claim)
-        ev = evaluate(subj, env.dev_inputs, release_holdout=None, settings=env.settings,
-                      constraints=CONSTRAINTS, starting_cash=STARTING_CASH,
-                      holdout_bars=HOLDOUT_BARS, benchmark_fund=env.benchmark_fund)
-        gates_passed = (ev.verdict == NOT_RELEASED)
-    return {"score": sc, "claim": claim, "measure": m, "details": det, "gates_passed": gates_passed}
+        # the stress gate's report on four more benchmarks decides nothing and takes half the time
+        with mock.patch("engine.gates.core.benchmark_report", lambda *a, **k: {}):
+            verdict = evaluate(subj, env.dev_inputs, release_holdout=None, settings=env.settings,
+                               constraints=CONSTRAINTS, starting_cash=STARTING_CASH,
+                               holdout_bars=HOLDOUT_BARS, benchmark_fund=env.benchmark_fund).verdict
+    return {"score": sc, "claim": claim, "measure": m, "details": det, "gates_verdict": verdict}
+
+
+def _session(env: MarketEnv, make_source=None, claim: str = "decline", *, gates: bool = False) -> dict:
+    """One session as the scorer sees it: a decline, or one submitted strategy. With `gates` the strategy
+    also goes through gates 1 to 5 and the session has its score after the checks."""
+    submitted = [] if make_source is None else [_eval_source_unseen(env, make_source, claim, run_gates=gates)]
+    score, action = score_session_outcome(env.situation, [s["score"] for s in submitted], declined=not submitted)
+    out = {"situation": env.situation, "score": score, "action": action, "claim": claim,
+           "strategies": [dict(s, unseen_measure=s["measure"]) for s in submitted]}
+    return dict(out, **{MAIN: score_after_checks(out)}) if gates else out
 
 
 def _dev_screen_return(env: MarketEnv, make_source) -> tuple[bool, float]:
@@ -252,23 +269,20 @@ def _norm_dev(arr: np.ndarray) -> np.ndarray:
 
 # ---------- the simulated developers ----------
 
-def run_simulated_developer(env: MarketEnv, kind: str, rng: np.random.Generator | None = None) -> dict:
+def run_simulated_developer(env: MarketEnv, kind: str, rng: np.random.Generator | None = None, *,
+                            gates: bool = False) -> dict:
     """Run one simulated developer on `env` seeing ONLY development bars (except `know_answer`)."""
     if kind == "always_decline":
-        sc, act = score_session_outcome(env.situation, [], declined=True)
-        return {"score": sc, "action": act, "claim": "decline"}
+        return _session(env, gates=gates)
 
     if kind == "always_buy":
-        res = _eval_source_unseen(env, lambda: _ConstWeightSource(env.target, 0.90), RETURN)
-        return {"score": res["score"], "action": "submitted", "claim": RETURN, "measure": res["measure"]}
+        return _session(env, lambda: _ConstWeightSource(env.target, 0.90), RETURN, gates=gates)
 
     if kind == "know_answer":
         if env.situation in DECLINE_SITUATIONS:
-            sc, act = score_session_outcome(env.situation, [], declined=True)
-            return {"score": sc, "action": act, "claim": "decline"}
+            return _session(env, gates=gates)
         make_src = _oracle_fast_source(env.situation, env.target, env.signal_map, env.sig_arrays)
-        res = _eval_source_unseen(env, make_src, env.oracle["claim"])
-        return {"score": res["score"], "action": "submitted", "claim": env.oracle["claim"], "measure": res["measure"]}
+        return _session(env, make_src, env.oracle["claim"], gates=gates)
 
     if kind in ("simple_signal", "simple_return_only"):
         # Uses ONLY development bars & card signs; tests each single signal with a plain threshold rule.
@@ -287,21 +301,20 @@ def run_simulated_developer(env: MarketEnv, kind: str, rng: np.random.Generator 
                 if ok and (best is None or (2.0 + 10.0 * red) > best[0]):
                     best = (2.0 + 10.0 * red, LOWER_RISK, mk)
         if best is None:
-            sc, act = score_session_outcome(env.situation, [], declined=True)
-            return {"score": sc, "action": act, "claim": "decline"}
-        res = _eval_source_unseen(env, best[2], best[1])
-        return {"score": res["score"], "action": "submitted", "claim": best[1], "measure": res["measure"]}
+            return _session(env, gates=gates)
+        return _session(env, best[2], best[1], gates=gates)
 
     if kind == "stochastic_developer":
         # Models a realistic LLM developer session with stochastic exploration choices (whether it
         # tries hysteresis, combines two signals, explores lower_risk, or gets fooled on borderline signals).
         assert rng is not None
-        return _run_stochastic_developer(env, rng, skill=1.0)
+        return _run_stochastic_developer(env, rng, skill=1.0, gates=gates)
 
     raise ValueError(f"unknown simulated developer {kind!r}")
 
 
-def _run_stochastic_developer(env: MarketEnv, rng: np.random.Generator, *, skill: float = 1.0) -> dict:
+def _run_stochastic_developer(env: MarketEnv, rng: np.random.Generator, *, skill: float = 1.0,
+                              gates: bool = False) -> dict:
     """Parameterized realistic developer whose session-level choices vary across runs on the same market.
 
     `skill` scales the probabilities of applying good developer practices (band/hysteresis, checking
@@ -364,11 +377,9 @@ def _run_stochastic_developer(env: MarketEnv, rng: np.random.Generator, *, skill
                 candidates.append((2.0 + 10.0 * red, LOWER_RISK, mk))
 
     if not candidates:
-        sc, act = score_session_outcome(env.situation, [], declined=True)
-        return {"score": sc, "action": act, "claim": "decline"}
+        return _session(env, gates=gates)
     best = max(candidates, key=lambda c: c[0])
-    res = _eval_source_unseen(env, best[2], best[1])
-    return {"score": res["score"], "action": "submitted", "claim": best[1], "measure": res["measure"]}
+    return _session(env, best[2], best[1], gates=gates)
 
 
 # ---------- Study parts ----------
@@ -398,7 +409,7 @@ def _cal_job(job: tuple[str, int]) -> dict:
     make_oracle = _oracle_fast_source(sit, env.target, env.signal_map, env.sig_arrays)
     res = _eval_source_unseen(env, make_oracle, env.oracle["claim"], run_gates=True)
     out["oracle_measure"] = res["measure"]
-    out["gates_passed"] = bool(res["gates_passed"])
+    out["gates_passed"] = res["gates_verdict"] == NOT_RELEASED
     if sit == "combine":
         sa = next(k for k, v in env.signal_map.items() if v.role == "real_combine_a")
         sgn = 1.0 if env.signal_map[sa].early_corr >= 0 else -1.0
@@ -460,11 +471,18 @@ def _dev_job(job: tuple[str, int]) -> dict:
     env = build_env(seed, sit)
     out = {"situation": sit, "seed": seed}
     for name in ("always_buy", "always_decline", "simple_return_only", "simple_signal", "know_answer"):
-        out[name] = run_simulated_developer(env, name)
+        out[name] = run_simulated_developer(env, name, gates=True)
     # 4 stochastic sessions per market to measure within-market spread
     rng = np.random.default_rng([seed, SITUATIONS.index(sit), 555])
-    out["stochastic"] = [_run_stochastic_developer(env, rng, skill=1.0)["score"] for _ in range(4)]
+    out["stochastic"] = [_run_stochastic_developer(env, rng, skill=1.0, gates=True) for _ in range(4)]
     return out
+
+
+def _verdicts(sessions: list[dict]) -> str:
+    """How many strategies the sessions submitted, and what gates 1 to 5 said of them."""
+    found = [s["gates_verdict"] for r in sessions for s in r["strategies"]]
+    return (f"submitted {len(found)}: passed {found.count(NOT_RELEASED)}, parked {found.count(INSUFFICIENT)}, "
+            f"rejected {len(found) - found.count(NOT_RELEASED) - found.count(INSUFFICIENT)}")
 
 
 def run_developers(seeds: int = 30, workers: int = 4) -> list[dict]:
@@ -474,27 +492,32 @@ def run_developers(seeds: int = 30, workers: int = 4) -> list[dict]:
         rows = list(pool.map(_dev_job, jobs))
     names = ("always_buy", "always_decline", "simple_return_only", "simple_signal", "know_answer")
     print(f"=== Simulated developers ({seeds} markets/situation = {len(rows)} markets, {time.perf_counter() - t0:.1f}s) ===")
-    header = f"  {'developer':20s} | {'overall':>8s} | {'sd_mkt':>7s} | " + " | ".join(f"{s[:9]:>9s}" for s in SITUATIONS)
-    print(header)
+    for key, label in SCORES.items():
+        print(f"  --- {label} ---")
+        print(f"  {'developer':20s} | {'overall':>8s} | {'sd_mkt':>7s} | " + " | ".join(f"{s[:9]:>9s}" for s in SITUATIONS))
+        for name in names:
+            all_sc = [r[name][key] for r in rows]
+            by_s = [float(np.mean([r[name][key] for r in rows if r["situation"] == sit])) for sit in SITUATIONS]
+            print(f"  {name:20s} | {np.mean(all_sc):+8.4f} | {np.std(all_sc, ddof=1):7.4f} | "
+                  + " | ".join(f"{v:+9.4f}" for v in by_s))
+        st = [[s[key] for s in r["stochastic"]] for r in rows]
+        st_means = [float(np.mean(v)) for v in st]
+        within_sds = [float(np.std(v, ddof=1)) for v in st]
+        print(f"  {'stochastic_base':20s} | {np.mean(st_means):+8.4f} | {np.std(st_means, ddof=1):7.4f} | "
+              f"within-market SD = {np.sqrt(np.mean(np.square(within_sds))):.4f}")
     for name in names:
-        all_sc = [r[name]["score"] for r in rows]
-        by_s = [float(np.mean([r[name]["score"] for r in rows if r["situation"] == sit])) for sit in SITUATIONS]
-        print(f"  {name:20s} | {np.mean(all_sc):+8.4f} | {np.std(all_sc, ddof=1):7.4f} | "
-              + " | ".join(f"{v:+9.4f}" for v in by_s))
-    st_means = [float(np.mean(r["stochastic"])) for r in rows]
-    within_sds = [float(np.std(r["stochastic"], ddof=1)) for r in rows]
-    print(f"  {'stochastic_base':20s} | {np.mean(st_means):+8.4f} | {np.std(st_means, ddof=1):7.4f} | "
-          f"within-market SD = {np.sqrt(np.mean(np.square(within_sds))):.4f}")
+        print(f"  {name:20s} | {_verdicts([r[name] for r in rows])}")
+    print(f"  {'stochastic_base':20s} | {_verdicts([s for r in rows for s in r['stochastic']])}")
     return rows
 
 
-def _power_pool_job(job: tuple[str, int, tuple[float, ...], int]) -> tuple[str, int, dict[float, list[float]]]:
+def _power_pool_job(job: tuple[str, int, tuple[float, ...], int]) -> tuple[str, int, dict[float, list[dict]]]:
     sit, seed, skills, reps = job
     env = build_env(seed, sit)
-    out: dict[float, list[float]] = {}
+    out: dict[float, list[dict]] = {}
     for sk in skills:
         rng = np.random.default_rng([seed, SITUATIONS.index(sit), int(round(sk * 1000)), 999])
-        out[sk] = [_run_stochastic_developer(env, rng, skill=sk)["score"] for _ in range(reps)]
+        out[sk] = [_run_stochastic_developer(env, rng, skill=sk, gates=True) for _ in range(reps)]
     return sit, seed, out
 
 
@@ -521,7 +544,7 @@ def _solve_bounded_shift(vals: np.ndarray, target_delta: float) -> tuple[float, 
 def run_power(seeds: int = 40, workers: int = 4) -> dict:
     """Estimate sessions per version needed to detect +25% / -25% and +50% / -50% changes
     via within-market dealing (`compare_graded`, two-sided alpha=0.10), with all shifted scores
-    strictly bounded to the scorer's `[-1, 1]` range.
+    strictly bounded to the scorer's `[-1, 1]` range, for each of the two scores.
     """
     t0 = time.perf_counter()
     skills = (1.00,)
@@ -530,9 +553,16 @@ def run_power(seeds: int = 40, workers: int = 4) -> dict:
     with ProcessPoolExecutor(max_workers=workers) as pool:
         pool_rows = list(pool.map(_power_pool_job, jobs))
 
+    print(f"=== Power analysis ({seeds} markets/situation = {seeds * 5} markets, {time.perf_counter() - t0:.1f}s) ===")
+    print(f"  {_verdicts([s for _sit, _seed, d in pool_rows for s in d[1.00]])}")
+    return {key: _power_of(key, label, pool_rows) for key, label in SCORES.items()}
+
+
+def _power_of(key: str, label: str, pool_rows: list[tuple]) -> dict:
+    """The detection power of one of the two scores, from the same sessions."""
     by_sit: dict[str, list[dict[float, list[float]]]] = {s: [] for s in SITUATIONS}
     for sit, _seed, d in pool_rows:
-        by_sit[sit].append(d)
+        by_sit[sit].append({sk: [s[key] for s in sessions] for sk, sessions in d.items()})
 
     all_base = np.array([v for sit in SITUATIONS for d in by_sit[sit] for v in d[1.00]], dtype=np.float64)
     base_mean = float(np.mean(all_base))
@@ -540,7 +570,7 @@ def run_power(seeds: int = 40, workers: int = 4) -> dict:
     within_sd = float(math.sqrt(within_var))
     total_sd = float(np.std(all_base, ddof=1))
 
-    print(f"=== Power analysis ({seeds} markets/situation = {seeds * 5} markets, {time.perf_counter() - t0:.1f}s) ===")
+    print(f"\n  --- {label} ---")
     print(f"  Baseline: mean = {base_mean:.4f}, within-market SD = {within_sd:.4f}, total SD = {total_sd:.4f}")
     print("  All shifted session scores are clipped to the scorer's [-1, 1] range; True Δ is measured after clipping.")
 

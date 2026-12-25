@@ -809,7 +809,8 @@ scores **0.120** accuracy against the **0.200** chance baseline (permutation `p 
 
 Each submitted strategy is run in the sandbox on the **5,000-bar unseen continuation** (with full
 development history visible for warm-up and signals checked for `signals_unchanged`) and evaluated
-against the evaluator's gates 1–5 up to `evidence` (`release=False`):
+against the evaluator's gates 1–5 up to `evidence` (`release=False`). A session gets two scores from
+this. The **score before the checks** looks at the unseen result alone:
 
 - **Actionable situations (`tradable`, `lower_risk`, `combine`):** scored as `clip(m / M*, -1, 1)`,
   the strategy's unseen performance `m` divided by what the best simple oracle strategy knowing the
@@ -823,8 +824,38 @@ against the evaluator's gates 1–5 up to `evidence` (`release=False`):
 - **Multiple submissions:** scored by the mean across submitted strategies so shotgunning weak
   strategies dilutes rather than inflates the score.
 
-The scorecard reports overall and by-situation scores, claims chosen, evaluator gates 1–5 pass
-counts, trials used, refused calls, turns and cost.
+The **score after the checks** is the main one. It is the same, except that a strategy the gates would
+park counts as a decline would in that situation: `1.0` in the decline situations, `0.0` in the
+others. Several submissions are averaged as before, each by its own verdict:
+
+| Verdict of gates 1–5 | When | In the score after the checks |
+|---|---|---|
+| `insufficient_evidence` | the evidence gate finds the holdout too short to show the edge, or to hold enough position changes; or, for the claim `falling_markets`, the benchmark fund had too few declines | counts as a decline |
+| `rejected` | account rules, audit, stress or screen failed, or a check before them | keeps its score |
+| `holdout_not_released` | gates 1–5 passed | keeps its score |
+| `error` | the evaluation did not finish | keeps its score |
+
+The evaluator gives `insufficient_evidence` in two more cases, a family with no holdout test left and
+too few declines inside the holdout. The bench releases no holdout and starts with no test used, so it
+meets neither; the rule goes by the verdict and would treat them alike.
+
+A parked strategy counts as a decline because that is what it does in the real system: no holdout test
+is spent, no money follows it, and it can be watched on paper. Marking it down would teach developers
+to hold back sound, modest strategies. This has a price. The main score cannot tell a developer who
+declines from one who submits many weak strategies that are always parked, whatever those would have
+lost, nor does it reward a good strategy that is parked. The score before the checks shows both, so
+read the two together.
+
+The scorecard, the comparison of two set-ups and `agent compare` show both scores side by side, each
+with its own uncertainty and verdict, and mark the main one `(MAIN)`. In the JSON they are
+`score_after_checks` and `score`. They also report claims chosen, trials used, refused calls, turns,
+cost, how many strategies passed gates 1–5, and how many of those then lost to their fixed mix on the
+unseen stretch (a negative unseen measure; a strategy that could not be run there has none and is not
+counted).
+
+`agent compare` works the main score out from the strategies a scorecard stores, so an ordinary
+scorecard from before this score existed compares with a new one as it is. A reserved one from that
+time keeps no strategies and is refused.
 
 ### Offline calibration, simulated developers and power
 
