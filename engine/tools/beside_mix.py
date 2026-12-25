@@ -43,8 +43,8 @@ NOTE = ("Each test block beside the fixed mix over the same bars and at the same
         "for a whole block counts. annual_edge is the mean daily return over the mix, per year. The last row joins the "
         "blocks into one account, and claim_figures measures that account as the outlook does the full period, under the same "
         "names. by_year "
-        "is the full period: `edge` is the daily return over the outlook's mix added up within each year, and a third "
-        "column is the claim's own figure for that year.")
+        "is the full period: `edge` is the daily return over the outlook's mix added up within each year.")
+NOTE_BY_YEAR = " Its last column is the claim's own figure for that year."
 
 
 @dataclass(frozen=True)
@@ -153,5 +153,6 @@ def _beside_mix(run, walk, inputs, local, claim, measures) -> dict:
     name = BY_YEAR.get(claim)
     years = by_year(full.edge.returns, years_of(run.equity.index)[1:],
                     None if name is None else measures.judge.measure(run, full.mix, inputs, full.block), name)
-    return view(NOTE, rows, claim, figures, one_block(longest, block, count, size, t, figure=figure), years,
+    noise = one_block(longest, block, count, size, t, figure=figure)
+    return view(NOTE + (NOTE_BY_YEAR if name else ""), rows, claim, figures, noise, years,
                 mix_weights={fund: short(w) for fund, w in dev.weights.items() if w})
