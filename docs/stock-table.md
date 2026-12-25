@@ -100,7 +100,7 @@ There is no publication time in the supplied CSVs. For the initial history the b
 
 **Renamed stocks.** EODHD moves the whole history to the new code. When that history has the closes held for the old code, the new code takes its place in the year's sample, for all of the year. The rows of the old code stay, no longer as a member.
 
-**A new year.** Its sample is chosen from the December before, which takes about 15,000 calls and gives a report that should be read. The daily update does not do that by itself. In January it completes the old year, then adds no stock prices and asks for `research ingest eodhd-sample` in its summary. The first run after that adds the sessions since.
+**A new year.** Its sample is chosen from the December before, which takes 100 calls for each of its sessions and one for the split list of every stock that traded in them, and gives a report that should be read. The daily update does not do that by itself. In January it completes the old year, then adds no stock prices and asks for `research ingest eodhd-sample` in its summary. The first run after that adds the sessions since.
 
 The files of single days hold prices and volume as traded, because the stocks with a split up to the day of the download are not in them. Run one EODHD command at a time.
 

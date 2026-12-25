@@ -22,8 +22,8 @@ then nothing is stored for it or a later one. After `RECENT_DAYS` half is enough
 session is passed over. A stock that is missing gets one second try, whole, by the
 first run on a later day. After that it counts as gone until it has a price again.
 
-A year without a sample gets no prices: choosing one takes some 15,000 calls and its report should be
-read, so that is left to `research ingest eodhd-sample`. The days since are then caught up.
+A year without a sample gets no prices: choosing one takes a call for every stock that traded in the
+December, and its report should be read, so that is left to `research ingest eodhd-sample`. The days since are then caught up.
 """
 from __future__ import annotations
 
