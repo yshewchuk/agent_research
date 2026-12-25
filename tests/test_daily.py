@@ -11,7 +11,7 @@ import pytest
 
 from engine import cli, paper, series
 from engine.cache import Cache
-from engine.curated import load_index
+from engine.curated import load_index, read_dataset
 from engine.daily import Daily
 from engine.ingest import treasury, yahoo
 from engine.ingest.massive import MassiveClient
@@ -22,6 +22,7 @@ from engine.util import weekdays
 from tests.fakes import FakeMassive, FakeYahoo
 from tests.paperkit import CASH, FUNDS, HOLD, HOLDOUT, SEEN, START, SWITCH, World
 from tests.stores import set_config
+from tests.test_eodhd_daily import Lake, Market
 from tests.test_intraday import Aggregates, NY, session
 from tests.test_paper_follow import follow, record
 from tests.test_series_ingest import FakeSource, answer, cboe_client, orats_client, prices, summary
@@ -251,6 +252,35 @@ def test_failure_is_local_and_private(world, capsys):
     assert world.record().days[0]["day"] == str(START)
     world.cboe.answers["VIX"] = prices((START, 20))
     assert daily() == 0 and len(world.orats.urls) == len(FUNDS)
+
+
+def test_stock_prices_need_a_sample_and_a_key_and_fail_alone(world, monkeypatch, capsys):
+    world.strategy(HOLD)
+    monkeypatch.setenv("EODHD_API_KEY", "")
+    market = Market()
+    for s in market.stocks.values():
+        s["last"] = date(2026, 12, 31)
+    market.at(HOLDOUT)
+    assert daily("--dry-run") and "Stocks" not in capsys.readouterr().out       # neither a sample nor a key
+    lake = Lake(market, open_storage(world.inst).root, world.inst, year=2026)
+    assert daily("--dry-run") and "Stocks" not in capsys.readouterr().out
+    monkeypatch.setenv("EODHD_API_KEY", "never-print-this")
+    monkeypatch.setattr(cli, "_eodhd", lambda inst: (lake.client(), {}))
+    files = {k: lake.storage.get(k) for k in lake.storage.list()}
+    assert daily("--dry-run") and "Stocks" in capsys.readouterr().out
+    assert not market.requests and files == {k: lake.storage.get(k) for k in lake.storage.list()}
+
+    market.at(START)
+    market.fail["eod-bulk-last-day"] = [RuntimeError("https://fake.invalid?api_token=never-print-this")]
+    assert daily() == 1
+    out = capsys.readouterr()
+    assert "Stocks failed" in out.out and "never-print-this" not in out.out + out.err
+    assert world.record().days[0]["day"] == str(START)                          # the rest went on
+    assert daily() == 0
+    page = world.latest.read_text()
+    assert f"through {START} for 20 of 20" in page and "Current through" in page
+    assert str(read_dataset(lake.storage, "stocks_daily").date.max()) == str(START)
+    assert (world.inst.reports_dir / "eodhd_daily.md").exists()
 
 
 def test_failed_reference_download_keeps_other_sources_and_stops_recording(world):

@@ -56,6 +56,8 @@ The command uses `funds_source` in `config/data.yaml`, refreshing splits and div
 
 In `config/universe.yaml`, list `cboe` for the configured indices and `treasury` for both Treasury curves. You can also list individual series, such as `VIX`, `UST.10Y` or `TIPS.5Y`. Names listed alongside a source are included too. ORATS requires `series.orats.download: true`. Scheduled events are built with the curated data when `series.events` is true. See [series](series.md).
 
+An instance that has a [stock sample](stock-table.md) and `EODHD_API_KEY` also gets the new stock prices of the year's sample. No setting is needed. The step costs about 201 EODHD calls a session, respects `eodhd.keep_calls` and writes `reports/eodhd_daily.md`, which lists the stocks without a price and why others were fetched whole. See [new days](stock-table.md#new-days). In January the summary asks for the new year's sample until `research ingest eodhd-sample` has chosen it.
+
 Treasury rates are known on the next stock session. On Columbus Day and Veterans Day the stock market can open while the bond market stays closed. The last published rates then count as current through the previous bond trading day. An account that reads those rates may have to wait one extra session to record the day after the holiday.
 
 Each download can finish even if another fails. The command builds and checks the curated data, then runs `paper update` and writes the `paper show` page. A failed fund download, build or check, including a hard data error, prevents recording. For late bars and series, the usual paper rules below decide how far each account can go. The separate `paper update` command still downloads nothing.

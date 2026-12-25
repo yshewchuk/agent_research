@@ -12,7 +12,8 @@ from . import cli, paper, paper_page, series
 from .cache import Cache
 from .config import ConfigError, Instance, resolve_instance
 from .curated import load_index
-from .ingest import cboe, intraday, market_days, orats, treasury, yahoo
+from .ingest import cboe, eodhd_daily, intraday, market_days, orats, treasury, yahoo
+from .ingest.eodhd_sample import sample_settings
 from .ingest.funds import ingest_funds
 from .ingest.manifest import Manifest
 from .owner import Page
@@ -44,11 +45,11 @@ class Daily:
             self.attention.append(f"{name} failed")
         return None
 
-    def coverage(self, name: str, dates: list[date | None], downloaded: int, due: date | None = None):
+    def coverage(self, name: str, dates: list[date | None], downloaded: int, due: date | None = None, note: str = ""):
         """Give the last day reached by *all* the items, never the requested end."""
         through = min(dates) if dates and all(dates) else None
         span = f"through {through}" if through else "incomplete"
-        self.page.field(name, f"{_count(downloaded, 'new file')}, {span}")
+        self.page.field(name, f"{_count(downloaded, 'new file')}, {span}{note}")
         if through is None or through < (due or self.end):
             self.attention.append(f"{name} behind")
 
@@ -129,6 +130,28 @@ class Daily:
             dates.extend(last.get(n) for n in names)
         self.coverage("Treasury", dates, downloaded, due)
 
+    def has_stocks(self):
+        try:
+            self.inst.secret("EODHD_API_KEY")
+        except ConfigError:
+            return False
+        return eodhd_daily.has_sample(open_storage(self.inst))
+
+    def stocks(self):
+        client, settings = cli._eodhd(self.inst)
+        result = eodhd_daily.ingest_eodhd_daily(client, self.storage, self.cache, sample_settings(settings.get("sample")),
+                                                self.end, reports_dir=self.inst.reports_dir)
+        self.coverage("Stocks", [result["through"]], result["downloaded_files"],
+                      note=f" for {result['priced']:,} of {result['stocks']:,}")
+        if result["no_sample_for"]:
+            self.attention.append(f"no stock sample for {result['no_sample_for']} yet (run research ingest eodhd-sample)")
+        if result["stopped"]:
+            self.attention.append("the day's EODHD calls are used up")
+        if held_up := len({*result["waiting"], *result["failed"]}):
+            self.attention.append(f"{_count(held_up, 'stock')} held up (see reports/eodhd_daily.md)")
+        if result["passed_over"]:
+            self.attention.append(f"no stock prices for {', '.join(map(str, result['passed_over']))}")
+
     def optional_sources(self):
         """The same plan for a preview and a download. Check each source independently."""
         if "intraday" in self.inst.data_settings:
@@ -150,6 +173,8 @@ class Daily:
         settings = self.step("ORATS", lambda: series.series_settings(self.inst))
         if settings and settings["orats"].get("download") is True:
             yield "ORATS", lambda: self.histories(orats, cli._tickers(self.inst, None), "ORATS")
+        if self.step("Stocks", self.has_stocks):
+            yield "Stocks", self.stocks
 
     def record(self, clock):
         outcomes = paper.update(self.inst, storage=self.storage, clock=clock, through=self.end)

@@ -1,5 +1,5 @@
-"""EODHD: the HTTP client, and the raw zone its two downloads share (eodhd_sample.py and
-eodhd_intraday.py). Needs a plan with end-of-day and intraday data.
+"""EODHD: the HTTP client, and the raw zone its downloads share (eodhd_sample.py, eodhd_daily.py
+and eodhd_intraday.py). Needs a plan with end-of-day and intraday data.
 
 The key goes in the `api_token` query parameter, the only way EODHD takes it, so no address is
 ever put in a message, and an answer that repeats the key is refused rather than stored.
@@ -9,6 +9,7 @@ Documentation used:
     daily history       https://eodhd.com/financial-apis/api-for-historical-data-and-volumes
     splits              https://eodhd.com/financial-apis/api-splits-dividends
     one market day      https://eodhd.com/financial-apis/bulk-api-eod-splits-dividends
+    renamed codes       https://eodhd.com/financial-apis/us-stock-symbol-rename-history-api
     symbol lists        https://eodhd.com/financial-apis/exchanges-api-list-of-tickers-and-trading-hours
     one-minute bars     https://eodhd.com/financial-apis/intraday-historical-data-api
 
@@ -20,12 +21,13 @@ Raw files, under raw/eodhd/:
                                                     stocks elsewhere, only to compare with a US code's
     bulk/<day>_<fetched>.csv.gz                     the whole market on one December day, as received
     sample/members-<date>.json.gz                   {year: {"most_traded": [...], "smaller": [...]}}, every year so far
+    daily/<day>_<fetched>.csv.gz                    the rows of the year's sample from the whole market on one day
     eod/<fetched>_<n>.json.gz, splits/...           {code: the CSV as received, or null when EODHD has none}
     intraday_1m/<ticker>/<from>_<to>.csv.gz         UTC days, as received
     manifest.json                                   every file with its sha256, and what was found empty
 
 File dates are a fixed contract, which readers rely on:
-    - The last ISO date in the name of an eod/, splits/, symbols/ or sample/members file is the UTC
+    - The last ISO date in the name of an eod/, splits/, symbols/, daily/ or sample/members file is the UTC
       day it was fetched (for members: chosen). `_0002`, `_0003` and so on order files of one day.
     - Files are never rewritten. For current use a newer file for a code replaces the older one,
       which stays as evidence of what was seen before.
@@ -47,8 +49,10 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from typing import Callable, Iterable, Iterator
+from zoneinfo import ZoneInfo
 
 from ..cache import Cache
+from ..sessions import EXCHANGE_TZ
 from ..storage import Storage
 from ..util import gzip_bytes, sha256_hex
 from .manifest import Manifest
@@ -106,6 +110,10 @@ class EodhdClient:
     def today(self) -> date:
         """The UTC date: EODHD's day of calls begins at midnight UTC."""
         return self._now().date()
+
+    def exchange_day(self) -> date:
+        """The date in New York."""
+        return self._now().astimezone(ZoneInfo(EXCHANGE_TZ)).date()
 
     def get(self, path: str, what: str, cost: int, **params) -> bytes | None:
         """The body of a 200 answer; None when EODHD has nothing for the request (404)."""
