@@ -40,6 +40,7 @@ from .launcher import terminate_as_interrupt
 
 POLL_SECONDS = 0.05          # how often a process that waits for a place looks again
 STOP_SECONDS = 10.0          # what a stopped job gets to end its sandboxes before it is killed
+COMMAND = (sys.executable, "-m", "engine.agents.scoring_jobs")
 
 
 def default_limit() -> int:
@@ -234,9 +235,9 @@ class ScoringJobs:
             with self._lock:
                 if self._stopped:
                     raise KeyboardInterrupt
-                process = subprocess.Popen([sys.executable, "-m", "engine.agents.scoring_jobs"], cwd=str(REPO_ROOT),
-                                           env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                           stderr=subprocess.PIPE, text=True, start_new_session=True)
+                process = subprocess.Popen(COMMAND, cwd=str(REPO_ROOT), env=env, stdin=subprocess.PIPE,
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                           start_new_session=True)
                 self._running.add(process)
             try:
                 out, errors = process.communicate(request)

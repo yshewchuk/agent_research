@@ -56,6 +56,7 @@ from engine.agents.developer_scoring import (
     indistinguishability_check,
     load_developer_answers,
     score_after_checks,
+    score_developer_trial,
     score_from_measure,
     score_session_outcome,
 )
@@ -610,7 +611,7 @@ def test_offline_developer_bench_end_to_end_sandbox_and_secrecy(tmp_path):
 
     card = bench.run_bench(
         out, [bench.read_setup(str(decliner_folder)), bench.read_setup(str(trader_folder))],
-        suite="developer", markets=1, runs=1, keep=False, say=lambda _: None,
+        suite="developer", markets=1, runs=1, keep=False, score_parallel=2, say=lambda _: None,
     )
     assert card == json.loads((out / "scorecard.json").read_text())
     text = (out / "scorecard.txt").read_text()
@@ -633,6 +634,13 @@ def test_offline_developer_bench_end_to_end_sandbox_and_secrecy(tmp_path):
     assert trad_run["gates_passed"] is True
     assert trad_run["strategies"][0]["gates_verdict"] == "holdout_not_released"
     assert "By situation" in text and "Oracle stub strategy" not in text  # scorecard shows strategy_id & claim cleanly
+
+    # The same session scored in this process, one replay after another, gives the same cell to the last digit
+    manifest = json.loads((out / "trials" / "trader" / trad_mname / "trial.json").read_text())
+    cell = score_developer_trial(manifest, bench.Instance(out / "setups" / "trader" / trad_mname),
+                                 out / "private" / trad_mname / ANSWERS_FILE)
+    assert {**cell, "report": None} == {**card["cells"]["trader"][trad_mname], "report": None}
+    assert list(card["cells"]["trader"]) == [name for name, _, _ in plan]
 
     # 3. Every market's cards were registered by the engine and confirmed, with identical surface layout
     for name, _sit, _key in plan:
