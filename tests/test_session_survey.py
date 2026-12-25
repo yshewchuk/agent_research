@@ -288,16 +288,19 @@ def test_nothing_of_what_was_found_reaches_the_page(tmp_path, capsys):
              ok("request_tool", {"title": "Gold leads 0.0777 after sig-0042", "need": "A chart of GLD beside XLF. The signal was confirmed. Its Sharpe stands at 4.321.",
                                  "why": "It survived the holdout."}),
              ok("decline", {"signal_ids": ["sig-0042"], "reasons": "The correlation was 0.0777, so gold leads."})]
-    secret = {"role": "developer", "calls": calls, "final_text": "Gold leads: 0.0777, confirmed, parked.",
+    secret = {"role": "developer", "calls": calls, "final_text": "Gold leads: 0.0777, confirmed, parked. I stopped because few turns were left for GLD.",
               "strategies_submitted": [{"title": "Gold leads", "headline": {"sharpe": 4.321}}]}
     inst = write_instance(tmp_path / "inst", [secret, secret])
     book = Ledger(inst / "ledger")
     book.write_signal({"title": "Gold leads", "measurements": {"rank_correlation": 0.0777}, "confirmation": "confirmed", "store": "curated"}, "x = 1\n")
+    sorter(tmp_path / "stub", inst, [{"name": "Out of turns", "what": "Few turns were left.", "numbers": [1, 2]}])
     before = contents(inst)
-    assert main(["agent", "survey-sessions", "--instance", str(inst)]) == 0
+    assert main(["agent", "survey-sessions", "--instance", str(inst), "--reasons", "--model", "sorter-1"]) == 0
     after, shown = contents(inst), capsys.readouterr()
-    new = sorted(set(after) - set(before))
-    assert [Path(f).name for f in new] == ["survey.json", "survey.txt"] and all(f.startswith("reports/session-survey/") for f in new)
+    new = sorted(set(after) - set(before), key=lambda f: ("survey.json" not in f, f))
+    assert {Path(f).name for f in new} == {"survey.json", "survey.txt", "message.md", "answer.txt", "session.json", "transcript.jsonl"}
+    assert all(f.startswith("reports/session-survey/") for f in new)
+    assert "I stopped because few turns were left for [name]." in after[next(f for f in new if f.endswith("message.md"))].decode()
     assert {f: after[f] for f in before} == before, "reading changes nothing"
     for secret_text in SECRETS:
         for page in (shown.out, *(after[f].decode() for f in new)):

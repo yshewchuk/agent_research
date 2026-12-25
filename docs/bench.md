@@ -1312,7 +1312,7 @@ evaluator's sessions are counted and not surveyed.
 The page says how agents work and not what they found. Of a reply it uses the status, the reason of a
 refusal or failure and the length. Ids, tickers and numbers are masked in every text, sentences with a
 measured figure or a word for a result are left out, and a message that the agent's own code wrote is
-not shown. The masking goes by words: a fund's name in a tool request can remain. `--since` applies to
+not shown. The masking goes by words: a fund's name in a tool request or a reason can remain. `--since` applies to
 the instance only.
 
 `--reasons` adds why sessions stop. One model session with no tools, started like the session

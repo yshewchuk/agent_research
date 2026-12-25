@@ -129,6 +129,7 @@ def sort_reasons(inst: Instance, read: list, folder: Path, model: str, effort: s
     for name in FILES:
         (folder / name).unlink(missing_ok=True)
     if not texts:
+        say("no session left a text on stopping, so no model was asked")
         return None
     message = make_message(texts)
     _private(folder / "message.md", message.encode())
