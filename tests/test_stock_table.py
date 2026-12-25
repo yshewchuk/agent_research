@@ -10,7 +10,7 @@ from engine.curated import build_curated, load_index, read_dataset
 from engine import stock_table
 from engine.ingest import eodhd_stocks
 from engine.ingest.eodhd_stocks import stock_id
-from engine.ingest.eodhd_volume import adjust_volume
+from engine.ingest.eodhd_volume import adjust_volume, price_switches
 from engine.stock_table import DATASET, Split, Stock
 from engine.storage import LocalStorage
 from engine.util import canonical_json, gzip_bytes
@@ -439,7 +439,7 @@ def test_split_volume_basis_adjusted_unadjusted_mixed_and_undecided_cashout(lake
     ph = t[t.stock_id == stock_id("PHANTOM")]
     assert (ph.iloc[:10].volume == 1000.0).all() and ph.iloc[:10].traded_value.isna().all()
     assert (ph.iloc[10:].traded_value == 2000.0).all()
-    assert stock_table.VERSION >= 6
+    assert stock_table.VERSION >= 7
     assert_full_matches(lake)
 
 
@@ -498,4 +498,144 @@ def test_rechosen_sample_file_updates_year_membership(lake):
     assert build_curated(lake)[DATASET] == 1
     after = table(lake).set_index("stock_id")
     assert not after.loc[stock_id("OLD_TOP"), "is_member"] and after.loc[stock_id("NEW_TOP"), "is_member"]
+    assert_full_matches(lake)
+
+
+def flipping(lake, events, stretches=(), moves=(), missing=()):
+    """Build a noisy 400-day history and compare it with the truth. `events` holds the bar and ratio of
+    each split. In each stretch (first bar, last bar + 1, events, volume factor) the prices are adjusted for
+    these events already, and the reported volume is that many times as high. `moves` are real ones: (bar,
+    price ratio, volume ratio). Returns the table and the bars that have no return."""
+    from engine.sessions import sessions_between
+    rng = np.random.default_rng(7)
+    days = np.array(sessions_between(date(2013, 1, 2), date(2014, 9, 1))[:400])
+    at = np.arange(len(days))
+    ratio, busy = np.exp(rng.normal(0, .05, len(days))), rng.lognormal(0, .5, len(days))
+    for first, end, _, _ in stretches:
+        for bar in (first, end):
+            ratio[bar], busy[bar] = .95, 1.6
+    for bar, price, volume in moves:
+        ratio[bar], busy[bar:bar + 5] = price, volume * np.array([1, .6, .4, .3, .2])
+    rebased = np.prod([np.where(at < bar, r, 1.0) for bar, r in events], axis=0)
+    traded = 40 * ratio.cumprod() * rebased
+    shown, reported = traded.copy(), 1e6 * busy    # the volume is adjusted for every split
+    for first, end, which, volume in stretches:
+        shown[first:end] /= np.prod([events[k][1] for k in which])
+        reported[first:end] *= volume
+    kept = ~np.isin(at, missing)
+    # The adjusted close is always the close times the later splits, right or wrong.
+    put(lake, "eod/2020-01-01", {"A": prices(*zip(days[kept], shown[kept], shown[kept], (shown / rebased)[kept],
+                                                 reported[kept]))})
+    put(lake, "splits/2020-01-01", {"A": splits(*[(days[bar], f"{r}/1") for bar, r in events])})
+    build_curated(lake)
+    t = table(lake)
+    assert_full_matches(lake)
+    t.index = at[kept]
+    np.testing.assert_allclose(t.close, shown[kept])           # as received
+    known = t.traded_value.notna()
+    np.testing.assert_allclose(t.traded_value[known], (traded * 1e6 * busy / rebased)[kept][known])
+    lost = t.index[t.close_return.isna()].tolist()
+    assert t.overnight_return.isna().equals(t.close_return.isna()) and t.return_flagged[lost].all()
+    truth = np.r_[np.nan, np.diff(np.log((traded / rebased)[kept]))]
+    np.testing.assert_allclose(np.log(t.close_return + 1).drop(lost), truth[t.close_return.notna()], atol=1e-5)
+    return t, lost
+
+
+@pytest.mark.parametrize("size, volume", [(1 / 15, 1), (1 / 15, 15), (1 / 20, 1), (1 / 10, .1), (1 / 5, 1), (10, 1)])
+def test_prices_that_change_basis_for_a_later_split_give_no_return_that_day_only(lake, size, volume):
+    # Adjusted from before the first row, then as traded, adjusted and as traded again before the split.
+    # The volume can change with the prices, in either direction.
+    first = volume if volume > 1 else 1        # a first fall on such a volume would look like a crash
+    t, lost = flipping(lake, [(350, size)], [(0, 80, [0], first), (160, 240, [0], volume)])
+    assert lost == [0, 80, 160, 240]
+    assert (t.flag_reason[lost[1:]] == "price_scale").all() and t.intraday_return[lost[1:]].isna().all()
+    assert t.traded_value[:240].isna().all() and t.traded_value[240 if volume == 1 else 320:].notna().all()
+
+
+@pytest.mark.parametrize("volume", [1, 15, 1 / 15])
+def test_prices_that_never_change_back_before_the_split(lake, volume):
+    t, lost = flipping(lake, [(300, 1 / 15)], [(100, 300, [0], volume)])
+    assert lost == [0, 100, 300] and (t.flag_reason[lost[1:]] == "price_scale").all()
+    assert t.traded_value[:300].isna().all() and t.traded_value[300:].notna().all()
+
+
+@pytest.mark.parametrize("second", [1 / 10, 1 / 20, 40])
+def test_prices_that_change_basis_for_one_or_both_of_two_later_splits(lake, second):
+    t, lost = flipping(lake, [(200, 1 / 10), (370, second)], [(40, 80, [0, 1], 1), (120, 160, [0], 1), (250, 300, [1], 1)])
+    assert lost == [0, 40, 80, 120, 160, 250, 300]
+    assert t.traded_value[:300].isna().all() and t.traded_value[300:].notna().all()
+
+
+def test_a_change_of_basis_over_a_missing_day(lake):
+    t, lost = flipping(lake, [(350, 1 / 10)], [(100, 200, [0], .1)], missing=[99, 200])
+    assert lost == [0, 100, 201] and t.sessions_since[100] == 2
+
+
+@pytest.mark.parametrize("size, price, volume", [
+    (1 / 10, .1, 12), (1 / 15, .06, 100), (1 / 5, .2, 10), (1 / 3, 3.2, 40), (1 / 4, 4, 100), (1 / 10, 10, 200)])
+def test_a_real_move_of_a_later_splits_size_survives(lake, size, price, volume):
+    t, lost = flipping(lake, [(300, size)], moves=[(150, price, volume)])
+    assert lost == [0] and t.close_return[150] == pytest.approx(price - 1)
+    assert t.traded_value.notna().all()
+
+
+def test_a_real_crash_survives_beside_changes_of_basis_of_the_same_size(lake):
+    t, lost = flipping(lake, [(350, 1 / 10)], [(200, 270, [0], 1)], moves=[(100, .1, 40)])
+    assert lost == [0, 200, 270] and t.close_return[100] == pytest.approx(-.9)
+
+
+def test_a_stock_that_jumps_again_and_again_keeps_its_returns(lake):
+    # On ordinary volume, and with moves of the later split's size in both directions.
+    jumps = [(100, .22), (109, 5.6), (121, .11), (128, 1.8), (140, 4.6), (155, .5), (163, 6), (171, .22), (190, 2.4)]
+    _, lost = flipping(lake, [(300, 1 / 5)], moves=[(bar, price, 1.5) for bar, price in jumps])
+    assert lost == [0]
+
+
+def test_a_price_change_that_fits_only_a_small_or_past_split_is_not_a_change_of_basis():
+    days, volume = np.arange("2021-01-01", "2021-04-11", dtype="datetime64[D]"), np.full(100, 1e6)
+
+    def found(split, ratio, late=False):
+        close = np.where(days < days[30], 100.0, 10.0)
+        traded = close * np.where(days < days[split], ratio, 1)         # the split itself is right
+        opening = np.where(days == days[30], traded * 9.5, traded) if late else traded
+        return price_switches(days, opening, traded, volume, [(days[split], ratio)])
+
+    change, unknown = found(70, .1)
+    assert np.flatnonzero(change).tolist() == [30] and change[30] == pytest.approx(np.log(.1)) and unknown.tolist() == (days < days[30]).tolist()
+    assert found(40, .1)[1].tolist() == (days < days[40]).tolist()      # too near the split to know the volume
+    for other in (found(70, .5), found(10, .1), found(70, .05), found(70, 1 / 6), found(70, .1, late=True)):
+        assert not np.any(other)
+
+
+@pytest.mark.parametrize("size", [1 / 10, 10])
+@pytest.mark.parametrize("before", [1, 0])
+@pytest.mark.parametrize("after", [1, 0])
+@pytest.mark.parametrize("hole", [None, 60])
+def test_two_price_files_on_different_price_bases(lake, size, before, after, hole):
+    # The later file has the whole history. Its prices are adjusted for the split up to its own change of
+    # basis on the first new day, or up to the split. The earlier file's closes can be on either basis, and the
+    # later one can fill a day it lacks.
+    days = np.arange("2021-01-01", "2021-07-20", dtype="datetime64[D]")
+    bar = np.arange(200)
+    later = np.where(bar < 150, size, 1)
+    today = 50 * np.exp(np.random.default_rng(3).normal(0, .02, 200).cumsum())
+
+    def put_file(day, adjusted, end, hole=None):
+        shown = np.where(adjusted, today, today * later)
+        rows = list(zip(days, shown, shown, shown / later, np.full(200, 1e6)))[:end]
+        put(lake, f"eod/{day}", {"A": prices(*[row for k, row in enumerate(rows) if k != hole])})
+
+    put_file("2021-04-10", (bar < 100) & bool(before), 100, hole)
+    put_file("2021-07-20", bar < (100 if after else 150), 200)
+    for day in ("2021-04-10", "2021-07-20"):           # announced early
+        put(lake, f"splits/{day}", {"A": splits((days[150], f"{size}/1"))})
+    build_curated(lake)
+    t = table(lake)
+    # The return over the join is sound if both closes are adjusted or both are as traded.
+    sound = bool(before) != bool(after)
+    lost = np.flatnonzero(t.close_return.isna()).tolist()
+    filled = [60, 61] if hole and not before else []        # the later file is adjusted there
+    assert lost == [0] + filled + ([] if sound else [100]) + ([] if after else [150])
+    kept = ~t.close_return.isna()
+    np.testing.assert_allclose(np.log(t.close_return[kept] + 1), np.r_[np.nan, np.diff(np.log(today))][kept], atol=1e-5)
     assert_full_matches(lake)

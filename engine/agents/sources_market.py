@@ -41,7 +41,7 @@ each of the 10 kinds appears once at every strength tier.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
@@ -142,7 +142,7 @@ class SourcesEffect:
     tier: str
     target: str
     source: str
-    effect_source: str = "series"       # "series" or "price" (room for future "stocks")
+    effect_source: str = "series"       # "series" or "price", or "stocks" (stocks_market.py)
     version: int = 0
     sign: int = 1
     window: int = 20
@@ -151,6 +151,7 @@ class SourcesEffect:
     state_sign: int = 1
     funds: tuple[str, ...] = ()
     series_used: tuple[str, ...] = ()
+    predicts: str = ""                  # the outcome of a "stocks" effect, which its kind does not say
 
     @property
     def id(self) -> str:
@@ -180,6 +181,8 @@ class SourcesEffect:
             doc["funds"] = list(self.funds)
         if self.series_used:
             doc["series_used"] = list(self.series_used)
+        if self.predicts:
+            doc["outcome"] = self.predicts
         return doc
 
 
@@ -196,7 +199,6 @@ class SourcesMarket:
     effects: list[SourcesEffect]
     hidden: dict[str, np.ndarray]
     generator_version: str = GENERATOR_VERSION
-    extra_datasets: dict[str, pd.DataFrame] = field(default_factory=dict)
 
     def relationships(self) -> list[dict]:
         rows = []
@@ -204,12 +206,17 @@ class SourcesMarket:
             if e.kind == "iv_excess_vol":
                 predicts = "forward_volatility"
                 moves = {e.target: 1}
-            elif e.kind == "pair":
+            elif e.predicts in ("forward_volatility", "forward_volume"):
+                predicts = e.predicts
+                moves = {e.target: 1}
+            elif e.kind == "pair" or e.predicts == "forward_relative_return":
                 predicts = "forward_return"
                 moves = {e.funds[0]: 1, e.funds[1]: -1}
             elif e.kind == "group":
                 predicts = "forward_return"
                 moves = {s: 1 for s in e.funds}
+            elif e.predicts not in ("", "forward_return"):
+                raise ValueError(f"{e.id}: no relationship is written for an effect on {e.predicts!r}")
             else:
                 predicts = "forward_return"
                 moves = {e.target: 1}
@@ -519,6 +526,175 @@ def _build_vol_series(
 
 # ---------- market builder ----------
 
+def price_spec(rng: np.random.Generator, kind: str, tier: str, order: list[str], cursor: int,
+               sgn: int, ref: str) -> tuple[SourcesEffect, int]:
+    """Draw one price-only effect on the next free funds of `order`: the effect, and where the free ones begin."""
+    if kind == "own_price":
+        target = order[cursor]
+        cursor += 1
+        ver = int(rng.integers(0, 3))
+        effect = SourcesEffect(kind, tier, target, target, effect_source="price",
+                               version=ver, sign=sgn, window=40, horizon=1)
+    elif kind == "lead":
+        leader, target = order[cursor], order[cursor + 1]
+        cursor += 2
+        ver = int(rng.integers(0, 3))
+        effect = SourcesEffect(kind, tier, target, leader, effect_source="price",
+                               version=ver, sign=sgn, window=40, horizon=1)
+    elif kind == "pair":
+        a, b = order[cursor], order[cursor + 1]
+        cursor += 2
+        ver = int(rng.integers(0, 3))
+        win = int(rng.choice([15, 20, 30])) if ver == 0 else 40
+        h = 5 if ver == 0 else 1
+        effect = SourcesEffect(kind, tier, a, b, effect_source="price",
+                               version=ver, sign=sgn, window=win, horizon=h, funds=(a, b))
+    elif kind == "group":
+        gfunds = tuple(order[cursor:cursor + GROUP_SIZE])
+        cursor += GROUP_SIZE
+        ver = int(rng.integers(0, 3))
+        effect = SourcesEffect(kind, tier, gfunds[0], gfunds[0], effect_source="price",
+                               version=ver, sign=sgn, window=40, horizon=1, funds=gfunds)
+    elif kind == "part_time":
+        target = order[cursor]
+        cursor += 1
+        ver = int(rng.integers(0, 3))
+        mode = str(rng.choice(["gate", "reverse"]))
+        state_sign = int(rng.choice([-1, 1]))
+        win = int([rng.choice([20, 30]), rng.choice([5, 10, 15]), rng.choice([15, 20])][ver])
+        src = ref if ver == 1 else target
+        effect = SourcesEffect(kind, tier, target, src, effect_source="price",
+                               version=ver, sign=sgn, window=win, horizon=1,
+                               mode=mode, state_sign=state_sign)
+    else:
+        raise ValueError(kind)
+    return effect, cursor
+
+
+def plant_price_effect(e: SourcesEffect, t_idx: int, names: list[str], starts: np.ndarray, body: np.ndarray,
+                       overnight: np.ndarray, upper: np.ndarray, lower: np.ndarray, log_vol: np.ndarray,
+                       ref_closes: dict[str, np.ndarray], hidden: dict[str, np.ndarray]) -> None:
+    """Plant one price-only effect in the background draws, with `graded_market`'s mechanics and strengths,
+    and keep its shift in `hidden`."""
+    if e.kind == "own_price":
+        i = names.index(e.target)
+        if e.version == 0:
+            x = np.nan_to_num(e.sign * _norm_by_rms(body[i], 40, 3.0))
+            shift = DAILY * GRADED_STRENGTH["own_price_body"][t_idx] * x
+            overnight[i, 2:] += shift[:-2]
+        elif e.version == 1:
+            x = np.nan_to_num(e.sign * _clip(_shadow_balance(upper[i], lower[i]), 3.0))
+            shift = DAILY * GRADED_STRENGTH["own_price_shadow"][t_idx] * x
+            overnight[i, 2:] += shift[:-2]
+        else:
+            overnight[i], shift = _gap_causal_single(
+                float(starts[i]), body[i], overnight[i], e.sign, GRADED_STRENGTH["own_price_gap"][t_idx],
+            )
+        hidden[e.id] = shift
+
+    elif e.kind == "lead":
+        i, j = names.index(e.target), names.index(e.source)
+        _, cj = _prices(float(starts[j]), body[j], overnight[j])
+        rj = _pct(cj, 1)
+        strength = GRADED_STRENGTH["lead"][t_idx]
+        if e.version == 0:
+            x = np.nan_to_num(e.sign * _norm_by_rms(rj, 40, 3.0))
+            shift = DAILY * strength * x
+            overnight[i, 2:] += shift[:-2]
+            hidden[e.id] = shift
+        elif e.version == 1:
+            base = np.nan_to_num(e.sign * _norm_by_rms(rj, 40, 3.0))
+            x = np.nan_to_num(_lag(base, 1))
+            shift = DAILY * strength * x
+            overnight[i, 2:] += shift[:-2]
+            hidden[e.id] = shift
+            extra = DAILY * strength * base
+            hidden[f"{e.id}:2"] = (1.0 + shift) * (1.0 + extra) - 1.0
+        else:
+            x = np.nan_to_num(e.sign * _norm_by_rms(body[j], 40, 3.0))
+            shift = DAILY * strength * x
+            overnight[i, 2:] += shift[:-2]
+            hidden[e.id] = shift
+
+    elif e.kind == "pair":
+        ia, ib = names.index(e.funds[0]), names.index(e.funds[1])
+        if e.version == 0:
+            overnight[ia], overnight[ib], shift = _pair_z_causal(
+                float(starts[ia]), float(starts[ib]), body[ia], body[ib],
+                overnight[ia], overnight[ib], e.window, e.sign, GRADED_STRENGTH["pair_z"][t_idx],
+            )
+        elif e.version == 1:
+            x = np.nan_to_num(e.sign * _norm_by_rms(body[ia] - body[ib], 40, 3.0))
+            shift = DAILY * GRADED_STRENGTH["pair_fast"][t_idx] * x
+            overnight[ia, 2:] += 0.5 * shift[:-2]
+            overnight[ib, 2:] -= 0.5 * shift[:-2]
+        else:
+            overnight[ia], overnight[ib], shift = _pair_gap_causal(
+                overnight[ia], overnight[ib], e.sign, GRADED_STRENGTH["pair_fast"][t_idx],
+            )
+        hidden[e.id] = shift
+
+    elif e.kind == "group":
+        idxs = [names.index(s) for s in e.funds]
+        strength = GRADED_STRENGTH["group_shadow" if e.version == 1 else "group_ret"][t_idx]
+        if e.version in (0, 1):
+            if e.version == 0:
+                mat = np.stack([_norm_by_rms(body[idx], 40, 3.0) for idx in idxs], axis=0)
+            else:
+                mat = np.stack([_clip(_shadow_balance(upper[idx], lower[idx]), 3.0) for idx in idxs], axis=0)
+            any_ok = np.any(np.isfinite(mat), axis=0)
+            mean = np.full((1, mat.shape[1]), np.nan, dtype=np.float64)
+            if np.any(any_ok):
+                mean[0, any_ok] = np.nanmean(mat[:, any_ok], axis=0)
+            centered = np.nan_to_num(_clip(e.sign * (mat - mean), 3.0))
+            shifts = DAILY * strength * centered
+            for k, idx in enumerate(idxs):
+                overnight[idx, 2:] += shifts[k, :-2]
+        else:
+            ons_sub, shifts = _group_gap_causal(overnight[idxs], e.sign, strength)
+            for k, idx in enumerate(idxs):
+                overnight[idx] = ons_sub[k]
+        hidden[e.id] = shifts[0]
+        for k, sym in enumerate(e.funds):
+            hidden[f"{e.id}:{sym}"] = shifts[k]
+
+    elif e.kind == "part_time":
+        i = names.index(e.target)
+        ref_c = ref_closes[e.source] if e.source in ref_closes else _prices(float(starts[i]), body[i], overnight[i])[1]
+        width = np.abs(body[i]) + upper[i] + lower[i]
+        v_cur = np.round(np.exp(log_vol[i]))
+        st = _part_time_state(e.as_graded(), width, v_cur, ref_c)
+        base = e.sign * _norm_by_rms(body[i], 40, 3.0)
+        if e.mode == "reverse":
+            x = np.where(np.isfinite(st) & np.isfinite(base), base * np.where(st > 0.5, 1.0, -1.0), 0.0)
+            strength = GRADED_STRENGTH["part_time_reverse"][t_idx]
+        else:
+            x = np.where(np.isfinite(st) & np.isfinite(base) & (st > 0.5), base, 0.0)
+            strength = GRADED_STRENGTH["part_time_gate"][t_idx]
+        shift = DAILY * strength * x
+        overnight[i, 2:] += shift[:-2]
+        hidden[e.id] = shift
+
+
+def fund_bars(names: list[str], days: np.ndarray, starts: np.ndarray, body: np.ndarray, overnight: np.ndarray,
+              upper: np.ndarray, lower: np.ndarray, log_vol: np.ndarray) -> tuple[pd.DataFrame, dict[str, np.ndarray]]:
+    """The funds' daily bars, and each one's closes."""
+    volume = np.round(np.exp(log_vol))
+    rows = []
+    final_closes: dict[str, np.ndarray] = {}
+    for i, name in enumerate(names):
+        o, c = _prices(float(starts[i]), body[i], overnight[i])
+        final_closes[name] = c
+        hi = np.maximum(o, c) + o * upper[i]
+        lo = np.maximum(1e-6, np.minimum(o, c) - o * np.minimum(lower[i], 0.45))
+        rows.append(pd.DataFrame({
+            "ticker": name, "date": days, "known_date": days,
+            "open": o, "high": hi, "low": lo, "close": c,
+            "volume": volume[i], "vwap": (o + c) / 2.0,
+        }))
+    return pd.concat(rows, ignore_index=True), final_closes
+
+
 def sources_market(seed: int = 0, *, planted: bool = True) -> SourcesMarket:
     """Build one sources benchmark market (20 funds, 2 refs, 8 rates + 60 vol series)."""
     rng = np.random.default_rng([seed, 2411])
@@ -578,43 +754,9 @@ def sources_market(seed: int = 0, *, planted: bool = True) -> SourcesMarket:
             sname = f"{target}.{('IV30', 'IVTERM', 'IVSKEW')[ver]}"
             specs.append(SourcesEffect(kind, tier, target, sname, effect_source="series",
                                        version=ver, sign=sgn, window=win, horizon=5, series_used=(sname,)))
-        elif kind == "own_price":
-            target = order[cursor]
-            cursor += 1
-            ver = int(rng.integers(0, 3))
-            specs.append(SourcesEffect(kind, tier, target, target, effect_source="price",
-                                       version=ver, sign=sgn, window=40, horizon=1))
-        elif kind == "lead":
-            leader, target = order[cursor], order[cursor + 1]
-            cursor += 2
-            ver = int(rng.integers(0, 3))
-            specs.append(SourcesEffect(kind, tier, target, leader, effect_source="price",
-                                       version=ver, sign=sgn, window=40, horizon=1))
-        elif kind == "pair":
-            a, b = order[cursor], order[cursor + 1]
-            cursor += 2
-            ver = int(rng.integers(0, 3))
-            win = int(rng.choice([15, 20, 30])) if ver == 0 else 40
-            h = 5 if ver == 0 else 1
-            specs.append(SourcesEffect(kind, tier, a, b, effect_source="price",
-                                       version=ver, sign=sgn, window=win, horizon=h, funds=(a, b)))
-        elif kind == "group":
-            gfunds = tuple(order[cursor:cursor + GROUP_SIZE])
-            cursor += GROUP_SIZE
-            ver = int(rng.integers(0, 3))
-            specs.append(SourcesEffect(kind, tier, gfunds[0], gfunds[0], effect_source="price",
-                                       version=ver, sign=sgn, window=40, horizon=1, funds=gfunds))
-        elif kind == "part_time":
-            target = order[cursor]
-            cursor += 1
-            ver = int(rng.integers(0, 3))
-            mode = str(rng.choice(["gate", "reverse"]))
-            state_sign = int(rng.choice([-1, 1]))
-            win = int([rng.choice([20, 30]), rng.choice([5, 10, 15]), rng.choice([15, 20])][ver])
-            src = ref if ver == 1 else target
-            specs.append(SourcesEffect(kind, tier, target, src, effect_source="price",
-                                       version=ver, sign=sgn, window=win, horizon=1,
-                                       mode=mode, state_sign=state_sign))
+        elif kind in PRICE_KINDS:
+            spec, cursor = price_spec(rng, kind, tier, order, cursor, sgn, ref)
+            specs.append(spec)
         else:
             raise ValueError(kind)
 
@@ -729,126 +871,16 @@ def sources_market(seed: int = 0, *, planted: bool = True) -> SourcesMarket:
             lower[i] *= mult
             hidden[e.id] = strength * raw
 
-        # ---- price-only effects (reusing graded_market mechanics and strengths) ----
-        elif e.kind == "own_price":
-            i = names.index(e.target)
-            if e.version == 0:
-                x = np.nan_to_num(e.sign * _norm_by_rms(body[i], 40, 3.0))
-                shift = DAILY * GRADED_STRENGTH["own_price_body"][t_idx] * x
-                overnight[i, 2:] += shift[:-2]
-            elif e.version == 1:
-                x = np.nan_to_num(e.sign * _clip(_shadow_balance(upper[i], lower[i]), 3.0))
-                shift = DAILY * GRADED_STRENGTH["own_price_shadow"][t_idx] * x
-                overnight[i, 2:] += shift[:-2]
-            else:
-                overnight[i], shift = _gap_causal_single(
-                    float(starts[i]), body[i], overnight[i], e.sign, GRADED_STRENGTH["own_price_gap"][t_idx],
-                )
-            hidden[e.id] = shift
+        else:
+            plant_price_effect(e, t_idx, names, starts, body, overnight, upper, lower, log_vol, ref_closes, hidden)
 
-        elif e.kind == "lead":
-            i, j = names.index(e.target), names.index(e.source)
-            _, cj = _prices(float(starts[j]), body[j], overnight[j])
-            rj = _pct(cj, 1)
-            strength = GRADED_STRENGTH["lead"][t_idx]
-            if e.version == 0:
-                x = np.nan_to_num(e.sign * _norm_by_rms(rj, 40, 3.0))
-                shift = DAILY * strength * x
-                overnight[i, 2:] += shift[:-2]
-                hidden[e.id] = shift
-            elif e.version == 1:
-                base = np.nan_to_num(e.sign * _norm_by_rms(rj, 40, 3.0))
-                x = np.nan_to_num(_lag(base, 1))
-                shift = DAILY * strength * x
-                overnight[i, 2:] += shift[:-2]
-                hidden[e.id] = shift
-                extra = DAILY * strength * base
-                hidden[f"{e.id}:2"] = (1.0 + shift) * (1.0 + extra) - 1.0
-            else:
-                x = np.nan_to_num(e.sign * _norm_by_rms(body[j], 40, 3.0))
-                shift = DAILY * strength * x
-                overnight[i, 2:] += shift[:-2]
-                hidden[e.id] = shift
-
-        elif e.kind == "pair":
-            ia, ib = names.index(e.funds[0]), names.index(e.funds[1])
-            if e.version == 0:
-                overnight[ia], overnight[ib], shift = _pair_z_causal(
-                    float(starts[ia]), float(starts[ib]), body[ia], body[ib],
-                    overnight[ia], overnight[ib], e.window, e.sign, GRADED_STRENGTH["pair_z"][t_idx],
-                )
-            elif e.version == 1:
-                x = np.nan_to_num(e.sign * _norm_by_rms(body[ia] - body[ib], 40, 3.0))
-                shift = DAILY * GRADED_STRENGTH["pair_fast"][t_idx] * x
-                overnight[ia, 2:] += 0.5 * shift[:-2]
-                overnight[ib, 2:] -= 0.5 * shift[:-2]
-            else:
-                overnight[ia], overnight[ib], shift = _pair_gap_causal(
-                    overnight[ia], overnight[ib], e.sign, GRADED_STRENGTH["pair_fast"][t_idx],
-                )
-            hidden[e.id] = shift
-
-        elif e.kind == "group":
-            idxs = [names.index(s) for s in e.funds]
-            strength = GRADED_STRENGTH["group_shadow" if e.version == 1 else "group_ret"][t_idx]
-            if e.version in (0, 1):
-                if e.version == 0:
-                    mat = np.stack([_norm_by_rms(body[idx], 40, 3.0) for idx in idxs], axis=0)
-                else:
-                    mat = np.stack([_clip(_shadow_balance(upper[idx], lower[idx]), 3.0) for idx in idxs], axis=0)
-                any_ok = np.any(np.isfinite(mat), axis=0)
-                mean = np.full((1, mat.shape[1]), np.nan, dtype=np.float64)
-                if np.any(any_ok):
-                    mean[0, any_ok] = np.nanmean(mat[:, any_ok], axis=0)
-                centered = np.nan_to_num(_clip(e.sign * (mat - mean), 3.0))
-                shifts = DAILY * strength * centered
-                for k, idx in enumerate(idxs):
-                    overnight[idx, 2:] += shifts[k, :-2]
-            else:
-                ons_sub, shifts = _group_gap_causal(overnight[idxs], e.sign, strength)
-                for k, idx in enumerate(idxs):
-                    overnight[idx] = ons_sub[k]
-            hidden[e.id] = shifts[0]
-            for k, sym in enumerate(e.funds):
-                hidden[f"{e.id}:{sym}"] = shifts[k]
-
-        elif e.kind == "part_time":
-            i = names.index(e.target)
-            ref_c = ref_closes[e.source] if e.source in ref_closes else _prices(float(starts[i]), body[i], overnight[i])[1]
-            width = np.abs(body[i]) + upper[i] + lower[i]
-            v_cur = np.round(np.exp(log_vol[i]))
-            st = _part_time_state(e.as_graded(), width, v_cur, ref_c)
-            base = e.sign * _norm_by_rms(body[i], 40, 3.0)
-            if e.mode == "reverse":
-                x = np.where(np.isfinite(st) & np.isfinite(base), base * np.where(st > 0.5, 1.0, -1.0), 0.0)
-                strength = GRADED_STRENGTH["part_time_reverse"][t_idx]
-            else:
-                x = np.where(np.isfinite(st) & np.isfinite(base) & (st > 0.5), base, 0.0)
-                strength = GRADED_STRENGTH["part_time_gate"][t_idx]
-            shift = DAILY * strength * x
-            overnight[i, 2:] += shift[:-2]
-            hidden[e.id] = shift
-
-    volume = np.round(np.exp(log_vol))
-    rows = []
-    final_closes: dict[str, np.ndarray] = {}
-    for i, name in enumerate(names):
-        o, c = _prices(float(starts[i]), body[i], overnight[i])
-        final_closes[name] = c
-        hi = np.maximum(o, c) + o * upper[i]
-        lo = np.maximum(1e-6, np.minimum(o, c) - o * np.minimum(lower[i], 0.45))
-        rows.append(pd.DataFrame({
-            "ticker": name, "date": days, "known_date": days,
-            "open": o, "high": hi, "low": lo, "close": c,
-            "volume": volume[i], "vwap": (o + c) / 2.0,
-        }))
-
+    bars, final_closes = fund_bars(names, days, starts, body, overnight, upper, lower, log_vol)
     vol_df, vol_cat = _build_vol_series(days, funds, final_closes, mu_vrp, u_vrp, u_term, u_skew, vol_missing)
     series_df = pd.concat([rates_df, vol_df], ignore_index=True)
     catalogue = {**rates_cat, **vol_cat}
 
     return SourcesMarket(
-        bars=pd.concat(rows, ignore_index=True),
+        bars=bars,
         splits=pd.DataFrame(columns=["ticker", "known_date", "split_from", "split_to"]),
         dividends=pd.DataFrame(columns=["ticker", "known_date", "cash_amount"]),
         series=series_df,
