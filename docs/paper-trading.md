@@ -17,6 +17,10 @@ The page goes to `reports/paper/latest.md` in the instance, and to the screen.
 - **The usual approved start** is the first session after both the day the specification was fixed (New York time) and the last day of the evaluation's holdout. The account starts in cash. Earlier bars serve as history only.
 - **The settings** (starting cash, costs, account rules, funds) are the instance's on the day the account opens, and it keeps them. The page says so if the instance's have changed since.
 - **Daily bars only.** A five-minute strategy is refused with a message.
+- **Buy and hold** reinvests available cash, including dividends, every 21 sessions in whole shares
+  with normal costs. New approved and forward accounts record `reinvest_dividends` in `account.json`.
+  An older account without the field keeps dividends in cash throughout, including on replay. Its
+  recorded days stay unchanged and switching software introduces no adjustment.
 
 The account is the evaluator's: the same loading, signals, sandbox and simulator. Started on the holdout's first day, it gives the evaluator's holdout result to the cent (`tests/test_paper_sandboxed.py`).
 
