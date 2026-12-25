@@ -407,16 +407,18 @@ submitted with another claim is judged by that claim's own section from gate 3 o
 1. **Account fit.** `check_constraints` on the development period. A strategy that raises
    an error is rejected here, not passed through as an evaluator crash.
 2. **Audit.** Two fresh runs of the frozen parameters on development data, with the
-   weekly order limit, must agree exactly (`repeatable`). When `reported` is given, the
+   weekly order limit, must agree exactly (`repeatable`). The first of the two is the run
+   that account fit has just checked. When `reported` is given, the
    re-run must reproduce its final equity and total return within `audit.tolerance`
    (1e-9, relative or absolute) and its order count exactly (`reproduces_report`). When
    `code` is given, `undeclared_numbers` must find nothing (`declared_numbers`). Without
    `reported` or `code` those checks are recorded as not applicable; the wiring layer
    should always pass both for agent strategies.
 3. **Stress.** Every run here is from cash on development data, without the weekly order
-   limit (only gates 1, 2 and 6 enforce it). Each stressed run is measured against the
-   fair benchmark at its own average weights on its own inputs, with ordinary execution
-   for the benchmark. A run that breaks an account rule or raises fails its check.
+   limit (only gates 1, 2 and 6 enforce it). The runs do not depend on each other, so a caller
+   may have them run side by side (`side_by_side`); the result is the same. Each stressed run is
+   measured against the fair benchmark at its own average weights on its own inputs, with
+   ordinary execution for the benchmark. A run that breaks an account rule or raises fails its check.
    - `costs`: spread and slippage at each of `cost_multiples` (1, 2, 3); commissions are
      unchanged. Passes when the edge is positive at `cost_pass_multiple` (2).
      After the verdict, the report adds the same estimate of
@@ -454,8 +456,8 @@ submitted with another claim is judged by that claim's own section from gate 3 o
      how many neighbours were `tried`, how many were `not_permitted`, and any
      `parameters_without_permitted_neighbour`. A strategy with no neighbours passes, and the
      report shows none were tried.
-   - `benchmarks`: `benchmark_report`, the four comparisons after costs. The check passes
-     when the edge over the fair benchmark is positive at one times costs.
+   - `benchmarks`: the four comparisons of `benchmark_report` after costs, beside the audit's
+     run. The check passes when the edge over the fair benchmark is positive at one times costs.
    - The slow-strategy rules (at most four parameters, the same rule on other markets)
      belong in `_slow_strategy_checks` in `engine/gates/core.py`. They are not built.
 4. **Screen.** The development edge's t-statistic must reach the fixed level

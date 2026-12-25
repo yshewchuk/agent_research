@@ -45,6 +45,11 @@ SourceFactory = Callable[[Params, MarketData], DecisionSource]
 # How a list of replays that do not depend on each other is run: `map` that returns a list, in order.
 SideBySide = Callable[[Callable, list], list]
 
+
+def _one_after_another(function: Callable, items: list) -> list:
+    return [function(item) for item in items]
+
+
 REJECTED, INSUFFICIENT, PASSED = "rejected", "insufficient_evidence", "passed"
 NOT_RELEASED = "holdout_not_released"      # gates 1 to 5 passed, but no holdout release was given
 GATES = ("account_fit", "audit", "stress", "screen", "evidence", "holdout")
@@ -246,7 +251,7 @@ class _Run:
     starting_cash: float
     benchmark_fund: str
     limit: int
-    side_by_side: SideBySide
+    side_by_side: SideBySide = _one_after_another
     for_report: bool = True          # False leaves out what is only reported and decides nothing
     first: Simulation | None = None  # the account check's run, which the audit repeats
     base: Simulation | None = None
@@ -750,7 +755,7 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
     if fund not in development.tradeable:
         raise ValueError(f"the benchmark fund {fund!r} must be tradeable")
     r = _Run(subject, development, s, constraints, starting_cash, fund, _constraint_limit(constraints),
-             side_by_side or (lambda function, items: [function(item) for item in items]), for_report)
+             side_by_side or _one_after_another, for_report)
     if subject.allowed_funds is not None:
         r.funds = FundRecord(frozenset(subject.allowed_funds))
     r.start = _measured_from(r)
