@@ -13,10 +13,14 @@ from .accounting import Inputs, RuleBreach, Simulation, simulate
 from .decisions import DecisionSource, InProcessSource, Strategy
 from .stats import stats
 
+VOLATILITY_INTERVAL = 5
 
-def buy_and_hold(fund: str) -> Strategy:
+
+def buy_and_hold(fund: str, start: int = 0, *, reinvest: bool = True) -> Strategy:
+    """Buy as soon as possible. Every 21 closes invest the cash that has accumulated,
+    including dividends. As at entry, the account buys only whole shares it can afford."""
     def decide(data, state, params):
-        if not state.shares[fund]:
+        if not state.shares[fund] or (reinvest and (len(data.days) - 1 - start) % 21 == 0):
             return {fund: 1.0}
         return None
 
@@ -47,15 +51,23 @@ def moving_average(fund: str) -> Strategy:
     return decide
 
 
-def volatility_target(fund: str, start: int = 0) -> Strategy:
+def volatility_at(data, fund: str) -> float:
+    return ta.realized_vol(data.series(fund, bars=21), 20).iloc[-1]
+
+
+def volatility_weight(vol: float, target: float) -> float:
+    return 1.0 if vol <= target else target / vol
+
+
+def volatility_target(fund: str, start: int = 0, target: float = 0.10) -> Strategy:
     """Bars are counted from `start`, the run's first bar, so that it decides on that bar."""
     def decide(data, state, params):
-        if (len(data.days) - 1 - start) % 5:
+        if (len(data.days) - 1 - start) % VOLATILITY_INTERVAL:
             return None
-        vol = ta.realized_vol(data.series(fund, bars=21), 20).iloc[-1]
+        vol = volatility_at(data, fund)
         if not math.isfinite(vol):
             return None
-        return {fund: 1.0 if vol <= 0.10 else 0.10 / vol}
+        return {fund: volatility_weight(vol, target)}
 
     return decide
 
@@ -73,7 +85,7 @@ def benchmark_report(inputs: Inputs, source: DecisionSource, *, benchmark_fund: 
 
 
 def compare_with_benchmarks(inputs: Inputs, strategy: Simulation, *, benchmark_fund: str, starting_cash: float,
-                            max_orders_per_week: int | None = None) -> dict:
+                            max_orders_per_week: int | None = None, reinvest: bool = True) -> dict:
     """benchmark_report for a strategy that has already run on `inputs`, with the same starting
     cash and weekly limit. Every comparison starts from cash on the strategy's own first bar."""
     if benchmark_fund not in inputs.tradeable:
@@ -85,7 +97,7 @@ def compare_with_benchmarks(inputs: Inputs, strategy: Simulation, *, benchmark_f
                         max_orders_per_week=max_orders_per_week)
 
     comparisons = {
-        "buy_and_hold": buy_and_hold(benchmark_fund),
+        "buy_and_hold": buy_and_hold(benchmark_fund, start, reinvest=reinvest),
         "fixed_mix": fixed_mix(strategy.weights.mean().to_dict(), start),
         "moving_average": moving_average(benchmark_fund),
         "volatility_target": volatility_target(benchmark_fund, start),

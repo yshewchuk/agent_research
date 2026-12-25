@@ -292,14 +292,14 @@
          "turnover": 71.897919347829
         },
         "buy_and_hold": {
-         "total_return": 0.18359469509950266,
-         "annualised_return": 0.04308314082348308,
-         "annualised_volatility": 0.12914925194829383,
-         "sharpe": 0.23629257919955468,
-         "max_drawdown": 0.2372970204695444,
-         "average_invested": 0.9658680329516559,
-         "orders": 1,
-         "turnover": 0.8953761664905453
+         "total_return": 0.18563636249246596,
+         "annualised_return": 0.043533118878316124,
+         "annualised_volatility": 0.13358211386770028,
+         "sharpe": 0.2360394560170062,
+         "max_drawdown": 0.24883446057731423,
+         "average_invested": 0.9987382348838011,
+         "orders": 19,
+         "turnover": 0.961467414857901
         },
         "fixed_mix": {
          "total_return": -0.07542887163269463,
@@ -776,14 +776,14 @@
          "turnover": 128.30726884770732
         },
         "buy_and_hold": {
-         "total_return": 0.5283474712767673,
-         "annualised_return": 0.07645149638058713,
-         "annualised_volatility": 0.13219430240326538,
-         "sharpe": 0.47212579678410765,
-         "max_drawdown": 0.2372970204695444,
-         "average_invested": 0.9529362117043658,
-         "orders": 1,
-         "turnover": 0.869489549197683
+         "total_return": 0.5601492686683927,
+         "annualised_return": 0.08030853832058704,
+         "annualised_volatility": 0.13894814798472396,
+         "sharpe": 0.4815112723030219,
+         "max_drawdown": 0.24883446057731423,
+         "average_invested": 0.9990897603610375,
+         "orders": 26,
+         "turnover": 0.9636268018310915
         },
         "fixed_mix": {
          "total_return": 0.035312222943510996,
@@ -1226,14 +1226,14 @@
          "turnover": 70.5272561657935
         },
         "buy_and_hold": {
-         "total_return": 0.18359469509950266,
-         "annualised_return": 0.04308314082348308,
-         "annualised_volatility": 0.12914925194829383,
-         "sharpe": 0.23629257919955468,
-         "max_drawdown": 0.2372970204695444,
-         "average_invested": 0.9658680329516559,
-         "orders": 1,
-         "turnover": 0.8953761664905453
+         "total_return": 0.18563636249246596,
+         "annualised_return": 0.043533118878316124,
+         "annualised_volatility": 0.13358211386770028,
+         "sharpe": 0.2360394560170062,
+         "max_drawdown": 0.24883446057731423,
+         "average_invested": 0.9987382348838011,
+         "orders": 19,
+         "turnover": 0.961467414857901
         },
         "fixed_mix": {
          "total_return": -0.010241441888690472,
@@ -1676,14 +1676,14 @@
          "turnover": 69.39813099625061
         },
         "buy_and_hold": {
-         "total_return": 0.18359469509950266,
-         "annualised_return": 0.04308314082348308,
-         "annualised_volatility": 0.12914925194829383,
-         "sharpe": 0.23629257919955468,
-         "max_drawdown": 0.2372970204695444,
-         "average_invested": 0.9658680329516559,
-         "orders": 1,
-         "turnover": 0.8953761664905453
+         "total_return": 0.18563636249246596,
+         "annualised_return": 0.043533118878316124,
+         "annualised_volatility": 0.13358211386770028,
+         "sharpe": 0.2360394560170062,
+         "max_drawdown": 0.24883446057731423,
+         "average_invested": 0.9987382348838011,
+         "orders": 19,
+         "turnover": 0.961467414857901
         },
         "fixed_mix": {
          "total_return": 0.030636202805768953,
@@ -2092,14 +2092,14 @@
          "turnover": 71.897919347829
         },
         "buy_and_hold": {
-         "total_return": 0.18359469509950266,
-         "annualised_return": 0.04308314082348308,
-         "annualised_volatility": 0.12914925194829383,
-         "sharpe": 0.23629257919955468,
-         "max_drawdown": 0.2372970204695444,
-         "average_invested": 0.9658680329516559,
-         "orders": 1,
-         "turnover": 0.8953761664905453
+         "total_return": 0.18563636249246596,
+         "annualised_return": 0.043533118878316124,
+         "annualised_volatility": 0.13358211386770028,
+         "sharpe": 0.2360394560170062,
+         "max_drawdown": 0.24883446057731423,
+         "average_invested": 0.9987382348838011,
+         "orders": 19,
+         "turnover": 0.961467414857901
         },
         "fixed_mix": {
          "total_return": -0.07542887163269463,

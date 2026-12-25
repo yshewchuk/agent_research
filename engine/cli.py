@@ -299,6 +299,16 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--note", required=True, metavar="TEXT", help="what you decided, for your own record")
     r.set_defaults(func=cmd_tool_requests_mark)
 
+    for kind in ("strategies", "signals"):
+        p = sub.add_parser(kind, help=f"compare {kind} on development data")
+        r = p.add_subparsers(required=True).add_parser("similar", help="group similar submissions for the owner")
+        _add_instance(r)
+        r.add_argument("--store", choices=[*STORE_ROOTS, "intraday"], help="one store only")
+        if kind == "signals":
+            r.add_argument("--since", required=True, type=date.fromisoformat, metavar="YYYY-MM-DD",
+                           help="signals registered on or after this UTC date")
+        r.set_defaults(func=cmd_similar, kind=kind)
+
     p = sub.add_parser("recheck-signals", help="judge registered signals again by the confirmation rule in force; "
                                                "prints what would change")
     _add_instance(p)
@@ -735,6 +745,13 @@ def cmd_tool_requests_mark(args) -> int:
     ids = list(dict.fromkeys(args.request))
     Ledger(resolve_instance(args.instance).ledger_dir).mark_tool_requests(ids, args.status, args.note)
     print(f"Marked {args.status}: {', '.join(ids)}")
+    return 0
+
+
+def cmd_similar(args) -> int:
+    from .similar import listing
+    for line in listing(resolve_instance(args.instance), args.kind, args.store, getattr(args, "since", None)):
+        print(line)
     return 0
 
 
