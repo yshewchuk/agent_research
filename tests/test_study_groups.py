@@ -124,18 +124,11 @@ def finder(inst):
 
 
 @needs_sandbox
-def test_explore_gives_a_group_and_a_pool_the_figures_of_test_signal(inst, finder):
+def test_explore_gives_each_fund_of_a_pool_the_figures_of_test_signal(inst, finder):
+    """For a group: tests/test_groups.py, whose store has the funds for one."""
     m = tools.list_universe(inst, finder)["result"]
     funds = [s["symbol"] for s in m["symbols"]]
     assert "forward_group_return" in m["interface"]["study"]["groups"] and "pool=True" in m["interface"]["study"]["pools"]
-    if len(funds) >= 5:
-        outcome = {"kind": outcomes.GROUP_KIND, "symbols": funds[:5], "horizon": 5}
-        code = f"ta.roc(data.frame('close', symbols={funds[:5]}), 10)"
-        theirs = tools.test_signal(inst, finder, {"code": f"def signal(data):\n    return {code}\n", "outcome": outcome})
-        doc = tools.explore(inst, finder, {"code": f"def explore(data):\n    return study.screen(data, {code}, {outcome})\n"})
-        row, theirs = rows_of(doc)["value"], theirs["result"]["measurements"]
-        assert row["rank_correlation"] == theirs["rank_correlation"] and row["days"] == theirs["usable_bars"]
-        assert doc["trials"] == 1
     outcome = {"kind": "forward_return", "symbol": funds, "horizon": 5}
     doc = tools.explore(inst, finder, {"code": "def explore(data):\n"
                                        f"    return study.screen(data, ta.roc(data.frame(), 10), {outcome}, pool=True)\n"})

@@ -22,18 +22,16 @@ STUDY_READING = (f"tried is how many comparisons the call made. luck: with nothi
                  "judge). periods splits the history into that many consecutive stretches")
 STUDY_GROUPS = (f'screen, levels and states also take {{"kind": "{GROUP_KIND}", "symbols": [...], "horizon": 5}} (horizon may be a '
                 "list). values is then a frame with a column per fund of symbols, or a dict of names to such frames. The funds "
-                "are ranked against each other within each day, as test_signal does, and a day is one observation. levels: a "
-                "number of equal parts cuts each day's ranking; mean is what the funds of a level did, averaged over days, "
-                "difference the same less what the whole group did that day, and above_group the share of days on which that "
-                "is above zero. states: one condition per day, and value is needed")
-STUDY_POOLS = ("pool=True in screen, levels and states measures one formula in each of several funds: symbol is a list of funds, "
-               "and values (and state) a frame with a column per fund, a dict of names to such frames, or a Series that is the "
-               "same for every fund. The line pool is all of them together, and one line for each fund follows; "
-               "pool=\"only\" gives the first alone. For the pool, rank_correlation is the average of the funds' own, "
-               "weighted by bars; equal parts are cut from each fund's own values; and difference is taken within each fund")
-STUDY_SEVERAL = ("In these tables independent is the number of outcome windows that do not overlap; in a pool, funds that move "
-                 f"together count as fewer. mean_luck is the luck of mean. At most {study.MAX_COLUMNS} columns (a value in one fund, "
-                 "for each outcome and period, and in a pool for each level) are worked through in one call")
+                "are ranked within each day, as test_signal does, and a day is one observation. levels: equal parts are of each "
+                "day's ranking; mean is averaged over days, difference is mean less that of the whole group, above_group the "
+                "share of days on which it is above zero. states takes one condition per day, and needs value")
+STUDY_POOLS = ("pool=True in screen, levels and states measures one formula in each of several funds: symbol is a list, and "
+               "values and state are frames with a column per fund (values may be a dict of them), or a Series that is the "
+               "same for every fund. The line pool is all funds together; a line for each fund follows, unless "
+               "pool=\"only\". rank_correlation of the pool is the average of the funds' own, weighted by bars; equal parts "
+               "are of each fund's own values; difference is within each fund")
+STUDY_SEVERAL = ("in the tables of groups and pools independent is the number of outcome windows that do not overlap, and funds of "
+                 "a pool that move together count as fewer; luck stands beside each figure, and mean_luck is that of mean")
 STUDY_DAILY_ONLY = f"{GROUP_KIND} and pool work on daily bars only: here each fund is measured apart"
 
 

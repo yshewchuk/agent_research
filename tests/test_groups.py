@@ -309,13 +309,13 @@ def test_a_group_signal_works_with_ta_and_its_values_can_be_studied_whole_and_fu
                                                "outcome": GROUP})
     assert refused["status"] == "rejected" and refused["trials"] == 0 and "'study' works in explore" in json.dumps(refused)
 
-    # in explore the whole group gives the figure of the test, and so may each fund apart
-    code = f"def explore(data):\n    return study.screen(data, ta.vs_usual({frame}, 5), %s, same_fund=True)\n"
+    # in explore the whole group gives the figures of the test, and each fund may be looked at apart
+    code = with_ta.replace("def signal(data):\n    return ", "def explore(data):\n    values = ") + "    return study.screen(data, values, %s, same_fund=True)\n"
     whole = tools.explore(inst, finder, {"code": code % GROUP})
-    assert whole["status"] == "ok", whole
+    assert whole["status"] == "ok" and whole["trials"] == 1, whole
     row = dict(zip(whole["result"]["table"]["columns"], whole["result"]["table"]["rows"][0]))
-    assert row["days"] == measured[1]["usable_bars"]
-    assert row["rank_correlation"] == pytest.approx(measured[1]["rank_correlation"], abs=1e-12)    # ranked across before the test
+    assert row["rank_correlation"] == measured[1]["rank_correlation"] and row["days"] == measured[1]["usable_bars"]
+    assert row["independent"] == round(measured[1]["independent_observations"], 1)
     each = tools.explore(inst, finder, {"code": code % {"kind": "forward_return", "symbol": STORE[:6], "horizon": 1}})
     assert each["status"] == "ok" and sorted(each["result"]["table"]["index"]) == STORE[:6], each
 

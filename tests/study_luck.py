@@ -2,6 +2,9 @@
 
     uv run python tests/study_luck.py CASE [MARKETS] [BARS] [HORIZON]
 
+CASE is one of CASES or TOGETHER, several with commas between them, `all`, `together`, or `evidence`: how
+many separate funds a pool states it is worth, against the number that many markets show.
+
 Not a test: it takes about a minute a case and prints one line. tests/test_study.py checks a few of the
 cases on fewer markets, and docs/measurements.md gives the figures. Every market is made up here:
 funds that move together, fat-tailed returns, quiet and wild stretches, and no value that says
@@ -238,9 +241,26 @@ def share_passing(name: str, markets: int, n: int, h: int, seed: int = 11) -> fl
     return float(np.mean([case(name, rng, n, h) for _ in range(markets)]))
 
 
+def evidence(alike: float, markets: int, n: int, h: int, funds: int = 8, seed: int = 5) -> tuple[float, float]:
+    """(the separate funds a pool is worth, the average it states). The first is counted from how far the
+    figures of single funds and of the pool stray over many markets with nothing there."""
+    rng, pool, each, said = np.random.default_rng(seed), [], [], []
+    for _ in range(markets):
+        d = market(rng, n, funds=funds, alike=alike).view()
+        t = study.screen(d, ta.roc(d.frame(), 10), ret(d, h), pool=True)
+        pool.append(t["rank_correlation"].iloc[0])
+        each.append(t["rank_correlation"].iloc[1:].to_numpy())
+        said.append(t["independent"].iloc[0] / t["independent"].iloc[1:].mean())
+    return float((np.sqrt(np.mean(np.square(each), axis=0)).mean() / np.sqrt(np.mean(np.square(pool)))) ** 2), float(np.mean(said))
+
+
 if __name__ == "__main__":
     asked = {"all": CASES, "together": TOGETHER}.get(sys.argv[1]) or sys.argv[1].split(",")
     markets, n, h = (int(sys.argv[i]) if len(sys.argv) > i else d for i, d in ((2, 300), (3, 2000), (4, 5)))
+    if asked == ["evidence"]:
+        for alike in (0.0, 0.75, 0.97):
+            print("shared part %.2f: worth %.1f funds, states %.1f" % (alike, *evidence(alike, markets, n, h)), flush=True)
+        asked = []
     for name in asked:
         began = time.time()
         share = share_passing(name, markets, n, h)
