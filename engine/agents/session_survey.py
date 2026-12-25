@@ -42,7 +42,7 @@ from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date
-from functools import cache
+from functools import cache, lru_cache
 from pathlib import Path
 
 from ..config import Instance
@@ -136,7 +136,12 @@ def blanked_prose(text, symbols: frozenset[str] = frozenset()) -> str:
 def shape(text) -> str | None:
     """A short text in a call as the kind of thing it is: 'close' stays, a ticker is [name], an id
     [id]. None for prose and for a word of the agent's own."""
-    if not isinstance(text, str) or not 0 < len(text) <= 60 or re.search(r"\s", text):
+    return _shape(text) if isinstance(text, str) and 0 < len(text) <= 60 else None
+
+
+@lru_cache(maxsize=100_000)
+def _shape(text: str) -> str | None:
+    if re.search(r"\s", text):
         return None
     kind = NUMBER.sub("[n]", CAPITALS.sub("[name]", IDENTIFIER.sub("[id]", text)))
     own = re.findall(r"[^\W\d]+", re.sub(r"\[(?:name|id|n)\]", " ", kind))
@@ -144,6 +149,8 @@ def shape(text) -> str | None:
 
 
 # ---------- the ways a call uses its tool ----------
+
+LOOKED_AT = {ast.Name, ast.arg, ast.Call, ast.Dict, ast.Constant, ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef}
 
 def _path(node: ast.AST, local: set[str]) -> str | None:
     """What a call in the code calls: `data.series` for something the engine or Python gives,
@@ -157,12 +164,29 @@ def _path(node: ast.AST, local: set[str]) -> str | None:
     return f".{names[0]}" if names else None
 
 
+def _nodes(tree: ast.AST) -> list[ast.AST]:
+    """Every node of the kinds `_code_uses` looks at. As ast.walk finds them, in half its time: a
+    long survey spends most of its time here."""
+    found, waiting = [], [tree]
+    while waiting:
+        node = waiting.pop()
+        if type(node) in LOOKED_AT:
+            found.append(node)
+        for name in node._fields:
+            value = getattr(node, name, None)
+            if type(value) is list:
+                waiting += [v for v in value if isinstance(v, ast.AST)]
+            elif isinstance(value, ast.AST) and value._fields:             # what has no fields is an operator or a context
+                waiting.append(value)
+    return found
+
+
 def _code_uses(code: str) -> set[str]:
     try:
         tree = ast.parse(code)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return {"code that does not parse"}
-    nodes, functions = list(ast.walk(tree)), (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    nodes, functions = _nodes(tree), (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
     given = {a.arg for f in tree.body if isinstance(f, ast.FunctionDef) for a in f.args.args}      # data, state, params
     local = {n.id for n in nodes if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)}
     local |= {n.name for n in nodes if isinstance(n, functions)} | ({n.arg for n in nodes if isinstance(n, ast.arg)} - given)
