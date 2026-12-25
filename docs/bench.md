@@ -1290,7 +1290,7 @@ uv run research agent survey-sessions --instance ~/research-instance --since 202
 ```
 
 It takes a real instance, any number of finished benchmarks of any suite, or both. `--role` keeps to
-one role. It uses no model, and about 700 sessions take a minute or so. Finders and developers stand
+one role. Without `--reasons` it uses no model, and about 700 sessions take a minute or so. Finders and developers stand
 apart. Real sessions and benchmark sessions stand side by side and are never added up, and every
 figure says how many sessions it rests on. Lists are ranked by the share of sessions touched. The
 evaluator's sessions are counted and not surveyed.
@@ -1314,6 +1314,15 @@ refusal or failure and the length. Ids, tickers and numbers are masked in every 
 measured figure or a word for a result are left out, and a message that the agent's own code wrote is
 not shown. The masking goes by words: a fund's name in a tool request can remain. `--since` applies to
 the instance only.
+
+`--reasons` adds why sessions stop. One model session with no tools, started like the session
+reviewer (`models.session_reviewer` in `config/budgets.yaml`, or `--model`), sorts what agents wrote
+on declining, on finding nothing or in their final report into at most eight groups. The texts are
+masked in the same way, numbered and mixed, and the model is told neither the source nor the day. The
+engine checks that every number stands in exactly one group and does the counting, by kind of
+session, source and day. Up to three texts in a hundred that the model lost or used twice are counted
+apart as not sorted; with more, the answer is refused and the rest of the page stays. The model
+proposes nothing.
 
 It reads only. The page, `survey.txt`, and all rows, `survey.json`, go to
 `reports/session-survey/<time>/` in the instance, or to `--out`, readable by you alone. Sessions that

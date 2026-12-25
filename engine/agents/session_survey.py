@@ -12,14 +12,16 @@ the agents' way by how many sessions it touches. It is worked out by code, witho
     6. what agents asked for with request_tool
     7. for a real instance, the same by day
 
+With `--reasons` one model session without tools then sorts why sessions stopped (session_reasons.py).
+
 Finders and developers stand apart. Real sessions and benchmark sessions stand side by side and are
 never added up.
 
 How agents work, never what the market did. The page is for the owner, and still it does not say
 which signals were confirmed, which strategies passed or what was measured. Three rules see to that:
 
-- Of a reply only its status, the reason of a refusal or failure and its length are used. Results,
-  the final reports and the reasons agents write down are not read here.
+- Of a reply only its status, the reason of a refusal or failure and its length are used. Results
+  are not read. What agents write on stopping is read for `--reasons` only.
 - Every text is blanked (`blanked`): names, ids and numbers go, and so does a sentence that holds a
   word for a result. A message that the agent's own code wrote is not shown at all.
 - A way of using a tool is named by the engine's and Python's own words. What an agent called its
@@ -40,7 +42,7 @@ import re
 import statistics
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from functools import cache, lru_cache
 from pathlib import Path
@@ -55,6 +57,7 @@ from . import SERVER_NAME, AgentError
 from .bench import _private, _table
 from .launcher import SUMMARY_FILE, TRANSCRIPT_FILE
 from .session_digest import CUT, Call, _short, read_card, read_transcript, refuse_unfinished, trouble, used_of
+from .session_reasons import format_reasons, ready, sort_reasons
 from .settings import check_outside, inside
 from .toolserver import stock_groups, tool_definitions
 from .trial import COPY_MARK
@@ -76,6 +79,9 @@ LIMITS = ("turn_limit", "time_limit", "budget")
 HANDED_IN = {"finder": ("register_signal", "registered a signal"), "developer": ("submit_strategy", "submitted a strategy")}
 CLOSED = {"finder": ("report_nothing_found", "reported that nothing was found"), "developer": ("decline", "declined")}
 NOTHING = "handed in nothing and did not close"
+STOPPING = re.compile(r"\b(?:stop\w*|end(?:ed|ing)?|finish\w*|enough|ran out|run out|used up|left|budget|limit\w*|turns|time|trials|calls|because|"
+                      r"nothing|no (?:more|further|other|form|candidate\w*)|could not|cannot|unable|not worth|diminish\w*|decid\w*|exhaust\w*)\b", re.I)
+MAX_STOPPING = 500
 
 
 # ---------- blanking ----------
@@ -250,6 +256,7 @@ class Job:
     day: str | None = None
     ended: str | None = None
     symbols: frozenset[str] = frozenset()
+    reasons: bool = False                    # whether what it wrote on stopping is wanted
 
 
 @dataclass
@@ -281,6 +288,7 @@ class Facts:
     used: dict = field(default_factory=dict)
     calls: list[Made] = field(default_factory=list)
     requests: list[dict] = field(default_factory=list)
+    stopping: str = ""                       # why it stopped, in its own words and blanked, if wanted
 
     @property
     def end(self) -> str:
@@ -323,6 +331,21 @@ def _offered(summary: dict, transcript: Path) -> tuple[str, ...] | None:
     return tuple(names) or None
 
 
+def _stopping(facts: Facts, calls: list[Call], report: str, symbols: frozenset[str]) -> str:
+    """Why a session stopped, in its own words: what it wrote on declining or on finding nothing, or
+    else the sentences of its final report with a word on stopping."""
+    def prose(texts) -> list[str]:           # line by line: a list or a heading often has no full stop
+        return [t for text in texts for line in re.sub(r"[*#`|]+", " ", text).splitlines() if (t := blanked_prose(line.lstrip(" -"), symbols))]
+
+    closing = CLOSED[facts.role][0]
+    said = prose(str(call.input.get(k) or "") for call, made in zip(calls, facts.calls) if call.tool == closing and not made.reasons
+                 for k in ("summary", "reasons"))
+    if not said:
+        sentences = [x for line in prose([report]) for x in re.split(r"(?<=[.!?;])\s+", line)]
+        said = [x for x in sentences if STOPPING.search(x)] or sentences
+    return _short(" ".join(said), MAX_STOPPING)
+
+
 def read_session(job: Job) -> Facts:
     """The facts of one session, or why it cannot be counted."""
     facts = Facts(job.kind, job.source, job.id, job.role or "", job.day, job.ended or "unknown")
@@ -341,7 +364,7 @@ def read_session(job: Job) -> Facts:
         facts.ended = str(summary.get("ended") or facts.ended)
         if facts.role not in ROLES:
             return facts
-        calls, _, _ = read_transcript(transcript)
+        calls, closing, _ = read_transcript(transcript)
         if not calls:
             facts.left_out = f"it made no call (ended: {facts.ended})"
             return facts
@@ -357,6 +380,8 @@ def read_session(job: Job) -> Facts:
                                     call.answered, len(call.raw)))
             if call.tool == "request_tool" and reply.get("status") == "ok":
                 facts.requests.append({k: blanked_prose(call.input.get(k), known) for k in ("title", "need")})
+        if job.reasons:
+            facts.stopping = _stopping(facts, calls, str(summary.get("final_text") or closing), frozenset(symbols))
     except Exception as e:  # noqa: BLE001 - one broken record is named, and the other sessions are still read
         facts.left_out, facts.calls = f"it cannot be read ({type(e).__name__})", []
     return facts
@@ -765,6 +790,8 @@ def format_survey(doc: dict) -> str:
         lines.append("  Not surveyed: " + ", ".join(f"{n} session(s) of the role {role}" for role, n in doc["other_roles"].items()))
     for role, r in doc["roles"].items():
         lines += _role_text(role, r)
+    if doc.get("reasons"):
+        lines += format_reasons(doc["reasons"])
     if doc["left_out"]:
         lines += ["", "", f"Left out of every figure: {len(doc['left_out'])} session(s)"]
         lines += [f"  {x['session']}: {x['why']}" for x in doc["left_out"]]
@@ -786,8 +813,10 @@ def _folder(inst: Instance | None, benches: list[Path], out: str | Path | None) 
 
 
 def survey_sessions(instance: str | Path | None = None, benches: list[str | Path] = (), *, since: str | None = None, role: str | None = None,
-                    out: str | Path | None = None, parallel: int = PARALLEL, say=lambda text: None) -> tuple[Path, str]:
-    """Write the survey's page: its folder and its text."""
+                    out: str | Path | None = None, parallel: int = PARALLEL, reasons: bool = False, model: str | None = None,
+                    effort: str | None = None, say=lambda text: None) -> tuple[Path, str]:
+    """Write the survey's page: its folder and its text. With `reasons` a model then sorts why
+    sessions stopped; the page without that part is written first, and stays if it fails."""
     if instance is None and not benches:
         raise AgentError("name what to survey: --instance, --bench or both")
     if since is not None:
@@ -805,20 +834,36 @@ def survey_sessions(instance: str | Path | None = None, benches: list[str | Path
     jobs, sources = [], []
     for name, kind, found in [*([(str(inst.path), "real", instance_jobs(inst, since))] if inst else []),
                               *((str(p), "benchmarks", _of(p)) for p in paths)]:
-        jobs += [j for j in found if role is None or j.role in (None, role)]
+        jobs += [replace(j, reasons=reasons) for j in found if role is None or j.role in (None, role)]
         sources.append({"name": name, "kind": kind})
+    if reasons:                              # refuse before the reading, not after it
+        host = inst or _setup_instance(paths[0])
+        model, effort = ready(host, model, effort)
     say(f"reading {len(jobs)} session(s)")
     read = [f for f in read_all(jobs, parallel) if role is None or f.role in ("", role)]
     for s in sources:
         mine = [f for f in read if f.source == s["name"]]
         s.update({r: sum(f.role == r and not f.left_out for f in mine) for r in ROLES}, left_out=sum(bool(f.left_out) for f in mine))
     doc = dict(survey(read, sources), since=since, role=role)
-    text = format_survey(doc)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(folder, 0o700)
+    text = _write(folder, doc)
+    if reasons:
+        text = _write(folder, dict(doc, reasons=sort_reasons(host, read, folder, model, effort, say)))
+    return folder, text
+
+
+def _write(folder: Path, doc: dict) -> str:
+    text = format_survey(doc)
     _private(folder / "survey.json", (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode())
     _private(folder / "survey.txt", text.encode())
-    return folder, text
+    return text
+
+
+def _setup_instance(out: Path) -> Instance:
+    """The instance of a benchmark's first set-up, whose settings say how a session is started."""
+    card = read_card(out)
+    return Instance(out / "setups" / card["setups"][0]["name"] / next(iter(card["markets"])))
 
 
 def _of(out: Path) -> list[Job]:

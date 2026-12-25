@@ -5,6 +5,7 @@ is called and no submitted code runs."""
 import json
 import re
 import stat
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -12,12 +13,17 @@ import yaml
 
 from engine.agents import AgentError, agent_tool_names
 from engine.agents.bench import RESERVED_START
-from engine.agents.session_survey import ANY_USE, blanked, blanked_prose, shape, survey_sessions, uses_of
 from engine.agents.session_digest import Call
+from engine.agents.session_reasons import MAX_GROUPS, numbered, read_groups
+from engine.agents.session_review import BadAnswer
+from engine.agents.session_survey import (ANY_USE, bench_jobs, blanked, blanked_prose, instance_jobs, read_all, shape, survey_sessions,
+                                          uses_of)
 from engine.cli import main
 from engine.config import Instance
 from engine.instance import REPO_ROOT, init_instance
 from engine.ledger import Ledger
+from tests import agent_stub
+from tests.stores import set_config
 
 PLAIN = "def explore(data):\n    return {{'x': data.series('{0}').rolling({1}).mean()}}\n"
 BY_REF = "def explore(data):\n    return {{'x': data.ref('SG.{0}').rolling({1}).mean()}}\n"
@@ -374,3 +380,75 @@ def test_one_role_and_several_processes_give_the_same_page(tmp_path):
     assert one["roles"] == two["roles"] and set(one["roles"]) == {"finder", "developer"} and contents(tmp_path / "f") == before
     only, text = surveyed(tmp_path / "only", None, [finders, developers], role="developer")
     assert set(only["roles"]) == {"developer"} and only["roles"]["developer"] == one["roles"]["developer"] and "FINDERS" not in text
+
+
+# ---------- why sessions stop: one model session that sorts, with a stand-in for the model ----------
+
+def sorter(folder: Path, config_of: Path, groups, **scenario) -> Path:
+    """Let the sorting session be played by a stub without tools that gives this answer."""
+    answer = groups if isinstance(groups, str) else json.dumps({"groups": groups})
+    stub = agent_stub.install(folder, {"mode": "fake", "final_text": answer, "init": {"mcp_servers": []}, **scenario})
+    set_config(Instance(config_of), "agents", command=str(stub), work_dir=str(folder / "work"))
+    return folder
+
+
+def test_reasons_are_sorted_by_a_model_and_counted_by_the_engine(tmp_path, capsys):
+    def stops(why, day):
+        return {"day": day, "calls": [plain(1), ok("report_nothing_found", {"summary": "Nothing", "reasons": why, "tried": "Much."})]}
+    spent = {"calls": [plain(1)], "final_text": "# Report\n- I looked at **calm** weeks\n- I stopped because no trials were left.\nThe correlation was 0.0777 on GLD."}
+    inst = write_instance(tmp_path / "inst", [stops("Costs were larger than the effect on GLD. It was confirmed.", "2026-01-01"), stops("Costs ate it.", "2026-01-02"), spent,
+                                              {"calls": [plain(1)], "final_text": "The Sharpe was 4.321."}])
+    bench = write_bench(tmp_path / "bench", [spent])
+    jobs = [*instance_jobs(Instance(inst), None), *bench_jobs(bench)]
+    assert not any(f.stopping for f in read_all(jobs)), "what agents write on stopping is read only when asked for"
+    texts = numbered(read_all([replace(j, reasons=True) for j in jobs]))
+    assert sorted(f.stopping for f in texts.values()) == ["I stopped because no trials were left."] * 2 + [
+        "Nothing Costs ate it.", "Nothing Costs were larger than the effect on [name]."]
+    costs = [n for n, f in texts.items() if "Costs" in f.stopping]
+    stub = sorter(tmp_path / "stub", inst, [{"name": "Costs ate the effect", "what": "Trading cost more than it brought.", "numbers": costs},
+                                            {"name": "No trials left", "what": "The budget was used up.", "numbers": [n for n in texts if n not in costs]}])
+    before = contents(inst / "ledger")
+    page = tmp_path / "page"
+    assert main(["agent", "survey-sessions", "--instance", str(inst), "--bench", str(bench), "--out", str(page), "--reasons", "--model", "sorter-1"]) == 0
+    text, doc = capsys.readouterr().out, json.loads((page / "survey.json").read_text())["reasons"]
+    first, second = doc["groups"]
+    assert first["roles"]["finder"] == {"kinds": {"real": 2}, "sources": {str(inst): 2}, "days": {"2026-01-01": 1, "2026-01-02": 1}}
+    assert second["roles"]["finder"]["kinds"] == {"real": 1, "benchmarks": 1} and second["roles"]["finder"]["days"] == {"2026-01-01": 1}
+    assert doc["without_a_text"] == 1 and doc["texts"] == {"finder": {"real": 3, "benchmarks": 1}}
+    assert re.search(r"1 \(33%\) +1 \(100%\) +No trials left +The budget was used up\.", text) and "7. Real sessions by the day" in text
+
+    # the session has no tools and is told neither which session a text is from nor any result
+    (seen,) = agent_stub.observed(stub)
+    message = seen["stdin"]
+    assert seen["argv"][:3] == ["-p", "--tools", ""] and seen["mcp_config"] == {"mcpServers": {}} and seen["system_prompt"].startswith("You sort short texts")
+    assert message == (page / "message.md").read_text() and "4 texts follow" in message and "(finder, reported that nothing was found) Nothing Costs" in message
+    assert not re.search(r"0777|4\.321|GLD|run-|2026|bench|confirmed|Sharpe|real", message)
+    assert contents(inst / "ledger") == before and all(stat.S_IMODE(f.stat().st_mode) == 0o600 for f in page.iterdir())
+
+
+@pytest.mark.parametrize("groups, message", [
+    ("I would rather not.", "not one JSON object"), ('{"groups": []}', "needs `groups`"), ([{"name": "a", "what": "b", "numbers": [1, 2]}], "1 of 3 texts stand in no group"),
+    ([{"name": "a", "what": "b", "numbers": [1, 2, 3]}, {"name": "c", "what": "d", "numbers": [3]}], "1 of 3 texts stand in no group or in more"),
+    ([{"name": "a", "what": "b", "numbers": [1, 2, 3, 4]}], "not the number of a text"), ([{"name": "a", "what": "b", "numbers": [1, 2, True]}], "not the number of a text"),
+    ([{"name": "a", "numbers": [1, 2, 3]}], "needs `what`"), ([{"name": "a", "what": "b", "numbers": [1]}] * (MAX_GROUPS + 1), "more than 8 groups")])
+def test_an_answer_that_does_not_put_every_text_in_one_group_is_refused_and_the_survey_stays(tmp_path, groups, message):
+    inst = write_instance(tmp_path / "inst", [{"calls": [plain(1)], "final_text": "I stopped here."}] * 3)
+    sorter(tmp_path / "stub", inst, groups)
+    with pytest.raises(AgentError, match=f"the answer cannot be used: .*{message}"):
+        survey_sessions(inst, reasons=True, model="sorter-1", out=tmp_path / "page")
+    assert "5. How sessions end" in (tmp_path / "page" / "survey.txt").read_text() and (tmp_path / "page" / "answer.txt").is_file()
+
+
+def test_a_few_texts_the_model_lost_are_counted_apart():
+    groups, stray = read_groups(json.dumps({"groups": [{"name": "a", "what": "b", "numbers": list(range(1, 60))}, {"name": "c", "what": "d", "numbers": [59, *range(61, 101)]}]}), 100)
+    assert stray == [59, 60] and [len(g["numbers"]) for g in groups] == [58, 40]
+    with pytest.raises(BadAnswer, match="4 of 100"):
+        read_groups(json.dumps({"groups": [{"name": "a", "what": "b", "numbers": list(range(1, 97))}]}), 100)
+
+
+def test_the_sorting_needs_a_model_and_says_so_before_it_reads(tmp_path, capsys):
+    inst = write_instance(tmp_path / "inst", [{"calls": [NOTHING]}])
+    with pytest.raises(AgentError, match="set models.session_reviewer in .* or pass --model"):
+        survey_sessions(inst, reasons=True, out=tmp_path / "page")
+    assert not (tmp_path / "page").exists()
+    assert main(["agent", "survey-sessions", "--instance", str(inst), "--model", "x"]) != 0 and "are for --reasons" in capsys.readouterr().err
