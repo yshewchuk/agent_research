@@ -14,7 +14,7 @@ A series is one number per day that is not a fund's bar: a volatility index, a f
    ```
 3. In `config/universe.yaml`, `series` lists what a run may read, by name or by whole source: `series: [cboe, events]` or `series: [VIX, OPEX.TO]`. It is empty in the template, so an instance has no series until its owner lists some. Of a source's per-fund series, a run gets those of its own universe's funds.
 
-`list_universe` then shows a run the series it is offered.
+`list_universe` then shows a run the series it is offered. A long text that several of them share, such as when a source's values become known, is given once under `texts`, and each series names it (`"known": "text 1"`).
 
 ## One door
 
