@@ -27,7 +27,7 @@ from engine.util import weekdays
 KEY = "made-up-key-0123"
 HOLIDAY = date(2020, 12, 25)
 SETTINGS = {"first_year": 2021, "most_traded": 2, "smaller": 1, "smaller_min_daily_value": 1_000_000,
-            "extra_exchanges": []}
+            "extra_exchanges": [], "leave_out": []}
 DEFAULT_MIN_BULK_ROWS = eodhd_sample.MIN_BULK_ROWS
 
 
@@ -538,7 +538,52 @@ def test_a_reading_with_more_shares_than_any_stock_trades_is_not_used_and_is_cou
     noted = manifest(lake)["sample"]["2021"]
     assert members(lake)["2021"] == {"most_traded": ["BIG", "MID"], "smaller": []}
     assert noted["higher_by_other_basis"] == ["PENNY"]
-    assert "only by the higher reading: 1 (PENNY)" in (tmp_path / "eodhd_sample.md").read_text()
+    report = (tmp_path / "eodhd_sample.md").read_text()
+    assert "Ranked by the lower volume reading, because the basis is not proven: 1\n" in report
+    assert "only by the higher reading: 1 (PENNY)" in report and "mostly companies that later did a reverse split" in report
+
+
+def test_parts_of_shares_prove_a_division_by_reverse_splits_only():
+    def shown(volumes, splits):
+        return eodhd_sample._divided_by([(f"2020-12-{i + 1:02d}", 5.0, v, "2022-03-01") for i, v in enumerate(volumes)], splits)
+
+    whole, late, later = [70_000.0 + 77 * i for i in range(20)], ("2021-06-01", 1 / 40), ("2021-09-01", 1 / 30)
+    parts = [round(v / 40, 4) for v in whole]
+    assert shown(parts, [late]) == {"2021-06-01": 1 / 40}
+    assert shown(whole, [late]) == shown(whole[:19] + [811.3], [late]) == {}        # one day proves nothing
+    assert shown(parts, [late, ("2021-09-01", 4.0)]) == shown(parts, [("2021-09-01", 4.0)]) == {}
+    assert shown([v * 1.05 for v in whole], [late, ("2021-09-01", 1.05)]) == {}     # a small stock dividend explains them
+    assert eodhd_sample._divided_by([(f"2026-12-{i + 1:02d}", 5.0, v, "2028-03-01") for i, v in enumerate(parts)],
+                                    [("2027-06-01", 1 / 40)]) == {}                 # trades have parts of shares since 2026
+    # Of two reverse splits, only the one that must have been applied.
+    assert shown(parts, [late, later]) == {"2021-06-01": 1 / 40}
+    assert shown([v / 1200 for v in whole], [late, later]) == dict([late, later])
+
+
+def test_parts_of_shares_settle_the_volume_of_their_own_december_over_the_verdict_at_the_split(lake, tmp_path):
+    """The volumes are divided by the split up to June 2021, and not in the months before the split."""
+    split = date(2022, 2, 1)
+    as_traded = {d: 47_000_000 + 1000 * d.day for d in sessions_between(date(2021, 7, 1), date(2022, 1, 31))}
+    fake = FakeEodhd({"BIG": stock(90), "MID": stock(60), "LOW": stock(40),
+                      "COMPANY": stock(94, price=2.0, splits={split: 1 / 150}, volumes=as_traded)})
+    sample(fake, lake, SETTINGS, reports_dir=tmp_path)
+    noted = manifest(lake)["sample"]
+    assert [members(lake)[y]["most_traded"] for y in ("2021", "2022")] == [["COMPANY", "BIG"]] * 2
+    top = [{t["code"]: (round(t["median_traded_value"] / 1e6), t["volume_basis"]) for t in noted[y]["top_30"]}
+           for y in ("2021", "2022")]
+    assert top[0]["COMPANY"] == (95, "adjusted") and top[1]["COMPANY"] == (94, "unadjusted")
+    assert [noted[y]["settled_by_parts"] for y in ("2021", "2022")] == [["COMPANY"], []]
+    assert "Volume basis settled by parts of shares: 1 (COMPANY)" in (tmp_path / "eodhd_sample.md").read_text()
+
+
+def test_codes_the_owner_leaves_out_are_in_no_year_and_in_the_report(lake, tmp_path):
+    fake = FakeEodhd(market())
+    sample(fake, lake, {**SETTINGS, "leave_out": ["BIG", "NO-SUCH_old"]}, reports_dir=tmp_path)
+    noted = manifest(lake)["sample"]
+    assert [members(lake)[y]["most_traded"] for y in ("2021", "2022")] == [["FAILS", "MID"], ["MID", "WINNER"]]
+    assert all(noted[y]["left_out"][eodhd_sample.OWNERS_CHOICE] == ["BIG"] for y in ("2021", "2022"))
+    assert "listed in eodhd.sample.leave_out: 1 (BIG)" in (tmp_path / "eodhd_sample.md").read_text()
+    assert not fake.count("BIG.US")
 
 
 def test_the_smaller_draw_alone_still_asks_for_the_histories_it_depends_on(lake):
@@ -926,6 +971,26 @@ def test_two_codes_with_the_same_closes_count_once_and_share_classes_stay_apart(
     assert set(one_code_a_company(values, found, listed)) == {"NEW", "HALF", "CLASS-B", "STILL", "STILL2"}
     values["PRICE"] = 9 * values["NEW"]                     # the most traded code, unless one like it is listed
     assert "PRICE" in one_code_a_company(values, found, listed)
+
+
+@pytest.mark.parametrize("days,differ", [(22, 0), (21, 0), (21, 2), (22, 2)])
+def test_closes_that_differ_only_by_rounding_are_the_same(days, differ):
+    closes = [round(31.2 + 0.37 * (i % 7) + 0.005 * (i % 2), 4) for i in range(days)]
+    near = [c + (0.0001 if i % 3 else -0.0001) for i, c in enumerate(closes)]      # on both sides of half a cent
+    near[3:3 + differ] = [c + 0.4 for c in near[3:3 + differ]]
+    bars = {code: [(f"2020-12-{i + 1:02d}", c, v, "2022-03-01") for i, c in enumerate(found)]
+            for code, found, v in [("ONE", closes, 1e6), ("TWO", near, 4e5)]}
+    assert eodhd_sample._same_closes(bars) == {"ONE": {"TWO"}, "TWO": {"ONE"}}
+
+
+def test_rounding_joins_no_different_penny_stocks_and_makes_no_still_price_move():
+    def bars(closes, volume):
+        return [(f"2020-12-{i + 1:02d}", c, volume, "2022-03-01") for i, c in enumerate(closes)]
+
+    moves = [0.0003, 0.0004, 0.0002, 0.0003] * 5
+    assert eodhd_sample._same_closes({"P1": bars(moves, 1e6), "P2": bars([c + 0.0001 for c in moves], 1e6),
+                                      "P3": bars([0.0003] * 20, 1e6), "P4": bars([0.0004] * 20, 1e6),
+                                      "STILL": bars([12.0] * 20, 1e6), "JITTER": bars([12.0, 11.9999] * 10, 5e6)}) == {}
 
 
 def test_without_market_days_everything_is_marked_unchecked_and_expensive_stocks_stay(lake):
@@ -1325,6 +1390,7 @@ def test_the_commands_report_and_a_stopped_run_exits_1(research_instance, monkey
 
 def test_settings_are_checked_and_the_template_holds_the_defaults(research_instance):
     assert sample_settings(research_instance.data_settings["eodhd"]["sample"]) == eodhd_sample.DEFAULTS == sample_settings(None)
-    for bad in ({"extra_exchanges": "MCX"}, {"extra_exchanges": ["../x"]}, {"most_traded": -1}, {"smaller": "many"}, {"typo": 1}, {"first_year": 0}, [1]):
+    for bad in ({"extra_exchanges": "MCX"}, {"extra_exchanges": ["../x"]}, {"leave_out": "BIG"},
+                {"leave_out": [True]}, {"leave_out": ["A B"]}, {"leave_out": None}, {"most_traded": -1}, {"smaller": "many"}, {"typo": 1}, {"first_year": 0}, [1]):
         with pytest.raises(ConfigError):
             sample_settings(bad)
