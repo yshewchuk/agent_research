@@ -175,6 +175,24 @@ def test_the_noise_of_one_block_is_the_chains_standard_error_at_its_length():
     assert np.mean(np.abs(blocks) <= reach) == pytest.approx(0.9, abs=0.04)
 
 
+@pytest.mark.parametrize("claim", CLAIMS)
+def test_an_idle_strategy_and_a_last_block_of_one_bar_leave_gaps_and_no_error(claim):
+    class Idle:
+        def __init__(self, params):
+            pass
+
+        def decide(self, bar, holdings):
+            return None
+
+    walk = walk_forward(INPUTS, Idle, {}, starting_cash=CASH, train_bars=TRAIN, test_bars=BARS - START - TRAIN - 1, start=START)
+    full = run_of(Idle({}))
+    found = beside_mix(full, walk, INPUTS, LOCAL, claim, measures_of(full, claim))
+    first, last, chained = rows_of(found)
+    assert last["bars"] == 1 and last["yearly_return"] is None and last["annual_edge"] is None
+    assert first["annual_edge"] == chained["annual_edge"] == 0 and found["mix_weights"] == {}
+    assert "small sample" in found["one_block"] and "either way" not in found["one_block"]
+
+
 def test_a_view_that_cannot_be_worked_out_says_so(monkeypatch):
     walk, full, _found = viewed(Holds)
     assert "outlook is unavailable" in beside_mix(full, walk, INPUTS, LOCAL, RETURN, None)["unavailable"]

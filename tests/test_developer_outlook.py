@@ -223,7 +223,8 @@ def test_the_outlook_equals_what_the_evaluator_reports_for_the_strategy_submitte
     assert trial["beside_mix_seconds"] >= 0 and trial["simulations"] == 1 + len(blocks) + len(doc["result"]["nearby_parameters"])
     assert [line[0] for line in beside["rows"]] == [b["test_first_day"] for b in blocks] + ["chained"]
     shown = [dict(zip(beside["columns"], line)) for line in beside["rows"]]
-    for line, own in zip(shown, [*(b["test"] for b in blocks), walk["chained"]]):
+    assert [line["bars"] for line in shown] == [250, 1, 251] and shown[1]["annual_edge"] is None      # a last block of one bar
+    for line, own in ((shown[0], blocks[0]["test"]), (shown[-1], walk["chained"])):
         assert line["yearly_return"] == round(own["annualised_return"], 4) and line["sharpe"] == round(own["sharpe"], 2)
         assert line["worst_fall"] == round(own["max_drawdown"], 4)
     assert beside["claim_figures"]["annual_edge"] == shown[-1]["annual_edge"] and set(beside["mix_weights"]) == {"SC"}
