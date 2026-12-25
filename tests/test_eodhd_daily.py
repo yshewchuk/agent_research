@@ -35,6 +35,8 @@ class Market(FakeEodhd):
         self.late: dict[tuple[str, date], datetime] = {}       # when the row of a stock ("" for all) comes
         self.renames: list[tuple[date, str, str]] = []
         self.hidden_splits: set[str] = set()                   # stocks whose own list lacks them
+        self.unlisted_market: set[str] = set()                 # and those the market's list lacks
+        self.unreadable: set[str] = set()                      # stocks whose ratio the market's list garbles
         self.at(FRI - timedelta(days=7))
 
     def at(self, day, hour=20, minute=30):
@@ -55,8 +57,8 @@ class Market(FakeEodhd):
             return answer
         if q.get("type") == "splits":
             return self.answer("Code,Ex,Date,Split\n" + "".join(
-                f"{c},US,{q['date']},{ratio:.6f}/1.000000\n" for c, s in self.stocks.items()
-                for day, ratio in s["splits"].items() if str(day) == q["date"] and day <= self.today))
+                f"{c},US,{q['date']},{'?' if c in self.unreadable else f'{ratio:.6f}/1.000000'}\n" for c, s in self.stocks.items()
+                for day, ratio in s["splits"].items() if str(day) == q["date"] and day <= self.today and c not in self.unlisted_market))
         head, *lines = answer.body.decode().splitlines(keepends=True)
         if kind == "eod-bulk-last-day":
             lines = [x for x in lines if self.shown(x.split(",")[0], date.fromisoformat(x.split(",")[2]))]
@@ -168,8 +170,9 @@ def test_a_split_fetches_only_that_stock_whole(lake, market, tmp_path, research_
     assert rows.traded_value.notna().all()
 
 
-def test_a_split_not_yet_in_the_stocks_own_list_waits_and_leaves_a_gap(lake, market):
-    market.stocks["S03"]["splits"], market.hidden_splits = {TUE: 4.0}, {"S03"}
+@pytest.mark.parametrize("unreadable", [(), ("S03",)])
+def test_a_split_not_yet_in_the_stocks_own_list_waits_and_leaves_a_gap(lake, market, unreadable):
+    market.stocks["S03"]["splits"], market.hidden_splits, market.unreadable = {TUE: 4.0}, {"S03"}, set(unreadable)
     lake.run(MON)
     s = lake.run(TUE)
     assert s["waiting"] == ["S03"] and s["priced"] == 19 and s["missing"] == {"S03": str(MON)}
@@ -180,6 +183,18 @@ def test_a_split_not_yet_in_the_stocks_own_list_waits_and_leaves_a_gap(lake, mar
     assert not s["waiting"] and s["priced"] == 20
     rows = lake.of("S03").loc[MON:]
     assert list(rows.index) == [MON, TUE, WED] and np.allclose(rows.close_return, 0, atol=1e-6)
+
+
+def test_a_waiting_split_holds_its_stock_back_when_many_days_are_caught_up(lake, market):
+    market.stocks["S03"]["splits"], market.hidden_splits = {TUE: 4.0}, {"S03"}
+    lake.run(MON)
+    lake.run(TUE)
+    s = lake.run(date(2022, 3, 15))
+    assert s["waiting"] == ["S03"] and s["missing"] == {"S03": str(MON)} and s["priced"] == 19
+    assert lake.of("S03").index.max() == MON
+    market.hidden_splits = set()
+    assert not lake.run(date(2022, 3, 16))["waiting"]
+    assert np.allclose(lake.of("S03").loc[MON:].close_return, 0, atol=1e-6)
 
 
 def test_a_split_of_the_day_that_begins_waits_for_its_close(lake, market):
@@ -205,6 +220,17 @@ def test_missed_days_are_caught_up_and_many_of_them_whole(lake, market, tmp_path
     assert "many missing sessions: 20 stocks" in (lake.reports / "eodhd_daily.md").read_text()
     assert s["through"] == date(2022, 3, 21) and market.count("eod-bulk") == 0 and market.count("eod/") == 20
     same_as_one_download(lake, tmp_path / "second", research_instance)
+
+
+def test_a_stock_that_missed_all_the_days_of_one_run_gets_its_second_try(lake, market):
+    lake.run(MON)
+    for day in (TUE, WED):
+        market.late["S05", day] = datetime(2022, 3, 10, 9, tzinfo=NY)
+    s = lake.run(THU, hour=8)
+    assert s["through"] == WED and s["missing"] == {"S05": str(MON)}
+    s = lake.run(THU, hour=10)
+    assert s["whole"] == {"S05": "late"} and not s["missing"]
+    assert lake.run(THU, hour=11)["calls"] == 0
 
 
 def test_a_late_stock_gets_one_more_try_and_a_gone_one_no_third(lake, market):
@@ -296,6 +322,19 @@ def test_a_renamed_stock_keeps_its_place_under_the_new_code(lake, market, tmp_pa
     new, old = lake.of("NEW"), lake.of("S02")
     assert new.is_member.loc[MON:].all() and not old.is_member.any() and new.index.max() == WED
     assert not new.loc[MON:].return_flagged.any()
+
+
+@pytest.mark.parametrize("listed_under", ["NEW", "S02"])
+def test_a_stock_renamed_and_split_waits_for_its_split_list(lake, market, listed_under):
+    lake.run(MON)
+    market.stocks["NEW"] = {**market.stocks["S02"], "splits": {TUE: 4.0}}
+    market.stocks["S02"] = {**market.stocks["S02"], "last": MON, "splits": {TUE: 4.0}}
+    market.hidden_splits, market.unlisted_market = {"NEW"}, {"NEW", "S02"} - {listed_under}
+    market.renames = [(TUE, "S02", "NEW")]
+    assert not lake.run(TUE)["renamed"] and lake.of("NEW").empty
+    market.hidden_splits = set()
+    assert lake.run(WED)["renamed"] == {"S02": "NEW"}
+    assert np.allclose(lake.of("NEW").loc[MON:].close_return, 0, atol=1e-6)
 
 
 def test_without_the_list_of_renamed_codes_the_day_is_still_added(lake, market):

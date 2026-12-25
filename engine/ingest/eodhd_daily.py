@@ -150,9 +150,10 @@ class _Update:
             if code not in latest or fetched_on(latest[code]) != today:
                 continue
             listed = dict(split_ratios(texts[code] or "") or ())
-            # A split of today, before its session has ended, has no price yet that shows its basis.
+            # A split of today, before its session has ended, has no price yet that shows its basis. Of one
+            # whose ratio is unreadable in the market's list only the day can be looked for.
             due = {d: r for d, r in self._recent(self.unlisted.get(code, {}) | splits.get(code, {})).items()
-                   if d > str(self.end) or r and not math.isclose(listed.get(d, 0), r, rel_tol=0.01)}
+                   if d > str(self.end) or not (math.isclose(listed.get(d, 0), r, rel_tol=0.01) if r else d in listed)}
             self.unlisted.pop(code, None)
             if due:
                 self.unlisted[code] = due
@@ -197,7 +198,7 @@ class _Update:
                     out.setdefault(row["code"], {})[str(day)] = ratio[0][1] if ratio else None
         return out
 
-    def follow_renames(self, year: int) -> None:
+    def follow_renames(self, year: int, splits: dict[str, dict[str, float | None]]) -> None:
         """Put the new code of a renamed stock in its place in the sample of the year, when its history
         carries the closes held under the old one."""
         try:
@@ -216,7 +217,10 @@ class _Update:
                      or not _one_price(self.closes[old], self.closes[new])}
         if not new_codes:
             return
-        self.fetch_whole({new: "new code" for new in new_codes.values()}, {})
+        # a split may be listed under either code
+        self.fetch_whole({new: "new code" for new in new_codes.values()},
+                         {new: self.unlisted.get(old, {}) | splits.get(old, {}) | splits.get(new, {})
+                          for old, new in new_codes.items()})
         for old, new in new_codes.items():
             held = sorted(self._closes(old).items())[-SAME_DAYS:]
             theirs = self._closes(new)
@@ -251,7 +255,9 @@ class _Update:
         if len(days) > most:
             wanted = {c for day in days for c in self.codes(day.year)}
             behind = {c for c in wanted if self.held.get(c, ("",))[0] < str(days[-most])}
-            self.sample.fetch_histories(behind, self.client.today().isoformat())
+            waiting = behind & self.unlisted.keys()              # these still wait for their own split list
+            self.sample.fetch_histories(behind - waiting, self.client.today().isoformat())
+            self.fetch_whole(dict.fromkeys(waiting, "split"), {})
             self.caught_up = len(behind)
             self.read_held(behind)
             self.through = self.last_day(codes) or self.through
@@ -260,7 +266,7 @@ class _Update:
         if not prices:
             return
         splits = self.fetch_market_splits()
-        self.follow_renames(max(prices).year)
+        self.follow_renames(max(prices).year, splits)
         self.add(prices, splits)
 
     def new_days(self) -> list[date]:
@@ -271,12 +277,15 @@ class _Update:
         last = str(self.through)
         if self.today <= self.through or self.raw.manifest.data.get("late_tried") == last:
             return
-        before = str(sessions_between(self.through - timedelta(days=10), self.through - ONE_DAY)[-1])
-        late = {c: "late" for c in self.codes(self.through.year) if self.held.get(c, ("",))[0] == before}
+        # `late_since`: where the run that stored the last sessions began, since a stock can miss all of them
+        noted = self.raw.manifest.data.get("late_since") or {}
+        before = (noted["day"] if noted.get("through") == last
+                  else str(sessions_between(self.through - timedelta(days=10), self.through - ONE_DAY)[-1]))
+        late = {c: "late" for c in self.codes(self.through.year) if before <= self.held.get(c, ("",))[0] < last}
         self.fetch_whole(late, {})
         self.raw.manifest.data["late_tried"] = last
 
-    def add(self, prices: dict[date, dict[str, dict[str, str]]], splits: dict[str, dict[str, float]]) -> None:
+    def add(self, prices: dict[date, dict[str, dict[str, str]]], splits: dict[str, dict[str, float | None]]) -> None:
         """Sort the stocks into rows to add and stocks to fetch whole, fetch these, then store the rows."""
         kept: dict[date, dict[str, dict[str, str]]] = {}
         why: dict[str, str] = {}
@@ -304,6 +313,7 @@ class _Update:
             self.raw.write(f"daily/{day}_{self.client.today()}", ".csv.gz", "\n".join([",".join(COLUMNS), *lines, ""]).encode())
             self.single |= {code: (str(day), float(row["close"])) for code, row in rest.items()}
         self.read_held({c for found in kept.values() for c in found})
+        self.raw.manifest.data["late_since"] = {"day": str(self.through), "through": str(max(kept))}
         self.through = max(kept)
 
 
