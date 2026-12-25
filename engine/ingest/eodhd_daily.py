@@ -43,6 +43,7 @@ from .eodhd_volume import read_bars
 COLUMNS = ("Code", "Ex", "Date", "Open", "High", "Low", "Close", "Adjusted_close", "Volume")
 JUMP = 1.3                   # a larger move of the close is checked against the whole history
 PUBLISHED = 0.9              # of the stocks priced on the session before: with fewer, a day is not complete yet
+FOR_EACH_DAY = BULK_CALLS     # stocks in the sample for each missing day: with fewer, 2 calls a stock cost less
 SPLIT_WAIT = 7               # days that a stock waits for its own split list to show a split of the whole market's
 ONE_DAY = timedelta(days=1)
 
@@ -114,7 +115,12 @@ class _Update:
     def last_day(self, codes: set[str]) -> date | None:
         """The last day that half of the stocks have or have passed. The others are seen to one by one."""
         days = sorted(self.held[c][0] for c in codes & self.held.keys())
-        return date.fromisoformat(days[len(days) // 2]) if 2 * len(days) > len(codes) else None
+        if 2 * len(days) <= len(codes):
+            return None
+        last = date.fromisoformat(days[len(days) // 2])
+        if last.year == self.end.year and not self.codes(last.year):      # whole histories pass the sample's own year
+            last = sessions_between(date(last.year - 1, 12, 20), date(last.year - 1, 12, 31))[-1]
+        return last
 
     # downloads
     def fetch_whole(self, why: dict[str, str], splits: dict[str, dict[str, float]]) -> None:
@@ -235,7 +241,7 @@ class _Update:
             return
         self.try_late_again()
         days = self.new_days()
-        most = max(1, len(codes) // BULK_CALLS)          # with more, 2 calls for each stock cost less
+        most = max(1, len(codes) // FOR_EACH_DAY)
         if len(days) > most:
             wanted = {c for day in days for c in self.codes(day.year)}
             behind = {c for c in wanted if self.held.get(c, ("",))[0] < str(days[-most])}
