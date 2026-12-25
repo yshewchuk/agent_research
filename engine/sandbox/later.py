@@ -392,9 +392,13 @@ def rank(x: np.ndarray) -> np.ndarray:
 
 def spearman(x: np.ndarray, y: np.ndarray) -> float:
     """Rank correlation of two arrays without missing values; NaN where it is not defined."""
-    if len(x) < MIN_PAIRS:
+    return ranked_together(rank(x), rank(y)) if len(x) >= MIN_PAIRS else float("nan")
+
+
+def ranked_together(a: np.ndarray, b: np.ndarray) -> float:
+    """The rank correlation of two arrays whose `rank` is a and b."""
+    if len(a) < MIN_PAIRS:
         return float("nan")
-    a, b = rank(x), rank(y)
     da, db = a - a.mean(), b - b.mean()
     size = float(np.sqrt(float(da @ da) * float(db @ db)))
     if size == 0.0 or not np.isfinite(size):

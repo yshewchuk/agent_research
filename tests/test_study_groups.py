@@ -340,7 +340,7 @@ def test_every_table_fits_a_reply_or_says_what_to_ask_less_of():
         study.screen(D, {f"v{i}": X for i in range(200)}, {**GROUP, "horizon": [1, 2, 3]})
     for call in (lambda: study.screen(D, {f"v{i}": X for i in range(450)}, GROUP), lambda: study.screen(
             D, {f"v{i}": X for i in range(100)}, EACH, pool="only", periods=5)):
-        with pytest.raises(ValueError, match=r"that is 3\d\d\d columns .* at most 3000 are taken in one call. Ask for fewer"):
+        with pytest.raises(ValueError, match=r"that is 3\d\d\d columns .* at most 2000 are taken in one call. Ask for fewer"):
             call()
 
 

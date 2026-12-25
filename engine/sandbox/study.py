@@ -87,7 +87,7 @@ MAX_TRIED = 500               # comparisons one call may make
 MAX_PERIODS = 40              # stretches of the history in one call
 MAX_PARTS = 20                # levels of one value
 MAX_LEVELLED = 3              # values taken together by level
-MAX_COLUMNS = 3000            # columns (a value in a fund, by level and period) that calls over several funds work through
+MAX_COLUMNS = 2000            # columns that a call over several funds works through: see _check_work
 DRAWS = 2000
 SEED = 20240229
 LUCK_LEVEL = 0.95
@@ -352,6 +352,8 @@ def _together(bars: _Bars, given, pool) -> tuple[list[_Funds] | None, list[_Fund
 
 
 def _check_work(columns: int) -> None:
+    """A column is a value in one fund; a pool works through each again for every outcome, period and
+    level, while a group is ranked once. The most allowed takes a few seconds."""
     if columns > MAX_COLUMNS:
         raise ValueError(f"that is {columns} columns of values and funds to work through; at most {MAX_COLUMNS} are taken in "
                          "one call. Ask for fewer values, funds, horizons or periods")
@@ -746,7 +748,7 @@ def _relate_groups(bars: _Bars, values, groups: list[_Funds], periods: int) -> l
     """The mean daily rank correlation of every table of values with every group outcome."""
     tables = _tables(values)
     tried = _check_tried(len(tables) * len(groups) * _count(periods))
-    _check_work(len(tables) * sum(len(o.funds) for o in groups))
+    _check_work(len(tables) * sum(len(funds) for funds in {o.funds for o in groups}))
     after = [_Ranked(o.after) for o in groups]
     seen, found = np.any([y.known.any(axis=1) for y in after], axis=0), []
     for name, table in tables:
@@ -899,6 +901,19 @@ def _within(inside: np.ndarray, columns: list[np.ndarray]) -> list[np.ndarray]:
     return [cut[id(c)] for c in columns]
 
 
+def _placed(v: np.ndarray, use: np.ndarray, order: np.ndarray | None = None) -> np.ndarray:
+    """The ranks of v among the bars in `use` (`_later.rank`), NaN on the others. `order`: the bars from the
+    lowest v to the highest, when that is known: sorting is most of the work."""
+    order = np.argsort(v, kind="stable") if order is None else order
+    order = order[use[order]]
+    out, ordered = np.full(len(v), np.nan), v[order]
+    if len(order):
+        new = np.concatenate(([True], ordered[1:] != ordered[:-1]))
+        starts = np.flatnonzero(new)
+        out[order] = ((starts + np.append(starts[1:], len(order)) + 1) / 2.0)[np.cumsum(new) - 1]
+    return out
+
+
 def _relate_pools(bars: _Bars, values, pools: list[_Funds], periods: int, alone: bool) -> list[dict]:
     """The rank correlation in each fund, and their average weighted by bars."""
     tables = _tables(values)
@@ -913,20 +928,22 @@ def _relate_pools(bars: _Bars, values, pools: list[_Funds], periods: int, alone:
     rows, asks = [], []
     for period, inside in bars.stretches(periods, [c for columns in [*given.values(), *(o.after for o in pools)] for c in columns]):
         after = [_within(inside, o.after) for o in pools]
+        orders = [[np.argsort(y, kind="stable") for y in ys] for ys in after]
+        places = [[_placed(y, np.isfinite(y), order) for y, order in zip(ys, of)] for ys, of in zip(after, orders)]
         for name, _table_ in tables:
             here: dict = {}
-            for o, ys in zip(pools, after):
+            for o, ys, order, outcomes in zip(pools, after, orders, places):
                 if o.funds not in here:
                     here[o.funds] = _within(inside, given[name, o.funds])
-                xs = here[o.funds]
-                usable = [np.isfinite(x) & np.isfinite(y) for x, y in zip(xs, ys)]
-                each = [_later.spearman(x[u], y[u]) for x, y, u in zip(xs, ys, usable)]
+                usable = [np.isfinite(x) & np.isfinite(y) for x, y in zip(here[o.funds], ys)]
+                xs = [_placed(x, u) for x, u in zip(here[o.funds], usable)]
+                each = [_later.ranked_together(x[u], _placed(y, u, by)[u]) for x, y, u, by in zip(xs, ys, usable, order)]
                 for line, of in _lines(o, alone):
                     of = [k for k in of if np.isfinite(each[k])] or of
                     bar = [int(usable[k].sum()) for k in of]
                     rows.append({"value": name, "period": period, "outcome": line, "bars": sum(bar),
                                  "rank_correlation": _by_weight([each[k] for k in of], bar) if sum(bar) else float("nan")})
-                    asks.append((_Ask([xs[k] for k in of], [ys[k] for k in of], ranks=True), len(of), o.horizon))
+                    asks.append((_Ask([xs[k] for k in of], [outcomes[k] for k in of]), len(of), o.horizon))
     _by_luck([ask for ask, *_ in asks], bars)
     for row, (ask, of, horizon) in zip(rows, asks):
         row["independent"] = _in_pool(ask.funds, of, row["bars"], horizon)
