@@ -180,6 +180,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_instance(e)
     e.add_argument("--refetch-before", metavar="DATE",
                    help="download again the members' histories and split lists fetched before this day")
+    e.add_argument("--rechoose", nargs="*", type=int, metavar="YEAR",
+                   help="choose already-chosen years again from stored files without re-downloading (all if none given)")
     e.set_defaults(func=cmd_ingest_eodhd_sample)
     e = isub.add_parser("eodhd-intraday", help="one-minute bars for the universe from EODHD")
     _add_instance(e)
@@ -541,9 +543,22 @@ def _codes(codes: list[str]) -> str:
 def cmd_ingest_eodhd_sample(args) -> int:
     inst = resolve_instance(args.instance)
     client, settings = _eodhd(inst)
+    rechoose = True if args.rechoose == [] else (args.rechoose or False)
     s = ingest_eodhd_sample(client, open_storage(inst), Cache(inst), sample_settings(settings.get("sample")),
-                            parse_date(args.refetch_before) if args.refetch_before else None)
+                            parse_date(args.refetch_before) if args.refetch_before else None,
+                            rechoose=rechoose, reports_dir=inst.reports_dir)
     print(f"EODHD sample: members chosen for {len(s['years'])} years, {len(s['new_years'])} of them now.")
+    if s["rechosen_years"]:
+        changed = ", ".join(s["changed_years"]) if s["changed_years"] else "none"
+        print(f"Re-chosen: {', '.join(s['rechosen_years'])}; changed: {changed}.")
+    if s["volume_check_calls"]:
+        print(f"Split-basis history checks: {s['volume_check_calls']} EODHD calls.")
+    if s["foreign_calls"]:
+        print(f"Comparison with other exchanges: {s['foreign_calls']} EODHD calls.")
+    if s["lists_unread"]:
+        print(f"What could not be read of other exchanges: {_codes(s['lists_unread'])}")
+    if s["report_path"]:
+        print(f"Report: {s['report_path']}")
     for year, reasons in s["left_out"].items():
         for reason, codes in reasons.items():
             print(f"{year}: left out of the ranking, {reason}: {_codes(codes)}")

@@ -14,6 +14,10 @@ Documentation used:
 
 Raw files, under raw/eodhd/:
     symbols/<active|delisted>-<fetched>.json.gz     the symbol lists, as received
+    symbols/exchanges-<fetched>.json.gz             the list of exchanges, as received
+    foreign_symbols/<exchange>-<active|delisted>-<fetched>.json.gz      the symbol lists of the others
+    foreign_eod/<fetched>_<n>.json.gz               {code.exchange: the CSV as received, or null}: histories of
+                                                    stocks elsewhere, only to compare with a US code's
     bulk/<day>_<fetched>.csv.gz                     the whole market on one December day, as received
     sample/members-<date>.json.gz                   {year: {"most_traded": [...], "smaller": [...]}}, every year so far
     eod/<fetched>_<n>.json.gz, splits/...           {code: the CSV as received, or null when EODHD has none}
@@ -236,7 +240,7 @@ class RawZone:
     @staticmethod
     def _entry(key: str, body: bytes, sha: str) -> dict:
         entry: dict = {"sha256": sha}
-        if key.startswith((f"{ROOT}/eod/", f"{ROOT}/splits/")):
+        if key.startswith((f"{ROOT}/eod/", f"{ROOT}/splits/", f"{ROOT}/foreign_eod/")):
             texts = json.loads(body)
             entry |= {"codes": sorted(texts), "missing": sorted(c for c, text in texts.items() if text is None)}
         return entry
@@ -268,7 +272,7 @@ class RawZone:
         self.cache.cleanup_staging()
 
     def latest(self, kind: str) -> dict[str, str]:
-        """{code: the latest file that holds it} for `eod` or `splits`."""
+        """{code: the latest file that holds it} for `eod`, `splits` or `foreign_eod`."""
         return {code: key for key in self.keys(f"{kind}/") for code in self.files[key]["codes"]}
 
     def texts(self, kind: str, codes: Iterable[str]) -> Iterator[tuple[str, str | None]]:
