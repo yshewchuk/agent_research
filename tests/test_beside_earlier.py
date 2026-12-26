@@ -1,5 +1,6 @@
 """A new strategy beside a recorded one (engine/tools/beside_earlier.py), on made-up markets: first the figures and the
 verdict from accounts simulated in this process, then the tool itself in the sandbox."""
+import hashlib
 import json
 import math
 from types import SimpleNamespace
@@ -7,18 +8,37 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from engine import tools
+from engine.agents.toolserver import tool_definitions
+from engine.config import Instance
 from engine.gates import resolve_settings
 from engine.gates.claims import CLAIMS, FALLING, LOWER_RISK, RETURN, STEADY
 from engine.gates.edge import daily_returns
 from engine.gates.jobs import Judge
 from engine.gates.market import Planted, synthetic_market
 from engine.gates.outlook import development_edge
+from engine.instance import init_instance
+from engine.intraday import TRACK
+from engine.ledger import Ledger
+from engine.runs import end_run, open_run, start_run
+from engine.sandbox import lockdown
 from engine.sim.accounting import simulate
+from engine.sim.decisions import trusted_factory
+from engine.sim.declared import read_declarations
 from engine.sim.stats import stats
+from engine.storage import open_storage
 from engine.tools import beside_earlier as view
+from engine.tools import strategies
 from engine.tools.beside_earlier import BETTER, COLUMNS, UNCLEAR, WORSE, decide, judged, side_by_side
 from engine.tools.beside_mix import Measures
+from engine.tools.common import Inputs, json_safe
+from engine.tools.outlook import backtest_outlook
+from engine.tools.signals import values_of
+from engine.tools.strategies import account, prepared
+from tests.stores import set_config, write_store
+from tests.synth import FIRST_DAY_NUMBER
 
+SUPPORT = lockdown.support()
 CASH, BARS, START = 100_000, 2400, 7
 SETTINGS = resolve_settings({"steady_growth": {"plain_mix": {"EQ": 0.6, "BD": 0.4}}})
 MARKET = synthetic_market(BARS, seed=3, planted=Planted("SC", 0.25, 0.8))
@@ -178,3 +198,253 @@ def test_an_account_that_only_holds_cash_can_be_compared():
         assert found["daily_correlation"] is None and rows_of(found)["difference"]["sharpe"] is None
         json.dumps(found, allow_nan=False)
         assert all(math.isfinite(x) for x in (found.get("judged_on") or {"range": []})["range"])
+
+
+# ---------- the tool itself, on a made-up store ----------
+
+DAYS, DEV = 1500, 1000
+CAP = FIRST_DAY_NUMBER + DEV - 1
+FAST, SLOW = (f"def signal(data):\n    ref = data.series('REF')\n    return ref.rolling(3).mean() - ref.rolling({n}).mean()\n" for n in (150, 400))
+ON_SIGNAL = '''PARAMS = {"weight": 0.8, "level": 0.0}
+SIGNALS = ["%s"]
+
+
+def decide(data, state, params):
+    s = state.signal("%s").iloc[-1]
+    if not math.isfinite(s):
+        return None
+    high, held = s > params["level"], state.shares["SC"] > 0
+    if high == held:
+        return None
+    return {"SC": params["weight"]} if high else {}
+'''
+NEW, LATER = ON_SIGNAL % (("sig-0001",) * 2), ON_SIGNAL % (("sig-0002",) * 2)
+HELD = '''PARAMS = {"weight": 0.6}
+
+
+def decide(data, state, params):
+    return None if state.shares["EQ"] else {"EQ": params["weight"]}
+'''
+BREAKS = HELD.replace("return None if", 'return {"EQ": 2 * params["weight"]} if len(data.days) > 700 else None if')
+FAILS = HELD.replace("    return None if", '    if len(data.days) > 700:\n        raise ValueError("secret 123")\n    return None if')
+SECRET = 0.123456789             # in every field of a recorded final test
+
+
+def recorded(inst, code: str, signals=(), **more) -> str:
+    """Put a strategy on the record as submit_strategy does, without its checks."""
+    params, _ = read_declarations(code)
+    spec = {"title": "earlier", "store": "disguised", "seen_through": CAP, "params": params, "signals": list(signals),
+            "checksum": hashlib.sha256((code + repr(more)).encode()).hexdigest(), "run": "earlier", "claim": RETURN, **more}
+    return Ledger(inst.ledger_dir).write_strategy(spec, code)[0]["strategy_id"]
+
+
+def write_market(inst, cap: int = CAP, after: float = 1.0) -> None:
+    """The store, with every price after the cap multiplied by `after`."""
+    made = synthetic_market(DAYS, seed=0, planted=Planted("SC", 0.4, 0.8))
+    number = {d: FIRST_DAY_NUMBER + i for i, d in enumerate(sorted(set(made.bars["date"])))}
+    tables = [made.bars.assign(date=made.bars["date"].map(number), known_date=made.bars["known_date"].map(number)),
+              made.splits.assign(known_date=made.splits["known_date"].map(number)),
+              made.dividends.assign(known_date=made.dividends["known_date"].map(number))]
+    prices = ["open", "high", "low", "close", "vwap"]
+    tables[0].loc[tables[0]["date"] > CAP, prices] *= after
+    write_store(inst, "disguised", *tables, cap=cap, mapping={"SPY": "EQ", "IWM": "SC", "EFA": "IN", "TLT": "BD", "GLD": "REF"})
+
+
+@pytest.fixture(scope="module")
+def inst(tmp_path_factory):
+    if not SUPPORT["ok"]:
+        pytest.skip("runner isolation needs x86_64 Linux with Landlock and seccomp: " + "; ".join(SUPPORT["missing"]))
+    inst = Instance(init_instance(tmp_path_factory.mktemp("compare") / "inst", "calibration"))
+    write_market(inst)
+    set_config(inst, "universe", tradeable=["SPY", "IWM", "EFA", "TLT"], non_traded=["GLD"], benchmark_fund="SPY")
+    set_config(inst, "costs", cash_rate_source=None, cash_rate_flat_annual=0.02)
+    set_config(inst, "research", bootstrap_samples=100, walk_forward_train_bars=500, walk_forward_test_bars=250, walk_forward_gap=2)
+    finder = start_run(inst, open_storage(inst), "finder", "disguised")["id"]
+    for code in (FAST, SLOW):
+        tested = tools.test_signal(inst, finder, {"code": code, "outcome": {"kind": "forward_return", "symbol": "SC", "horizon": 1}})
+        assert tested["status"] == "ok", tested
+        card = tools.register_signal(inst, finder, {"trial_id": tested["trial_id"], "title": "Reference above its mean",
+                                                    "predicts": "SC's next day", "reason": "made up"})
+        assert card["status"] == "ok", card
+    end_run(inst, finder)
+    return inst
+
+
+def developer(inst) -> str:
+    return start_run(inst, open_storage(inst), "developer", "disguised")["id"]
+
+
+def section(inst, rid: str, earlier: str, claim: str = RETURN, code: str = NEW) -> dict:
+    """The section alone, worked out as the backtest does it."""
+    ctx = open_run(inst, rid)
+    p = prepared(ctx, code)
+    inputs, local = account(ctx)
+    make_source, declared = strategies._factory(ctx, code, inputs, p.signals, p.funds)
+    full = view._simulated(inputs, make_source(declared), "it", start=p.start, starting_cash=local["starting_cash"],
+                           max_orders_per_week=local["max_orders_per_week"])
+    _, measures = backtest_outlook(ctx, full, inputs, local, code=code, declared=declared, ids=p.ids, claim=claim)
+    return json_safe(view.beside_earlier(ctx, earlier, full, make_source, declared, inputs, local, claim, measures))
+
+
+def test_the_reply_is_the_same_without_the_argument_and_the_comparison_counts_nothing(inst):
+    ledger, rid = Ledger(inst.ledger_dir), developer(inst)
+    first = tools.run_research_backtest(inst, rid, {"code": HELD, "claim": "steady_growth"})
+    assert first["status"] == "ok", first
+    form = {"title": "Held", "description": "holds", "rationale": "it rises", "claim": "steady_growth"}
+    sid = tools.submit_strategy(inst, rid, dict(form, code=HELD))["result"]["strategy_id"]
+    plain = tools.run_research_backtest(inst, rid, {"code": NEW, "compare_with": None})
+    before = {p: p.read_bytes() for p in inst.ledger_dir.rglob("*") if p.is_file() and ".git" not in p.parts}
+    commits = ledger.commit_count()
+    beside = tools.run_research_backtest(inst, rid, {"code": NEW, "compare_with": sid})
+    assert plain["status"] == beside["status"] == "ok", beside
+    found = beside["result"]["compared_with"]
+    assert "unavailable" not in found, found
+    # nothing else in the reply changes, and a reply without the argument says nothing of it
+    assert list(plain["result"]) == [k for k in beside["result"] if k != "compared_with"] and list(beside["result"])[-1] == "outlook"
+    assert json.dumps(plain["result"]) == json.dumps({k: v for k, v in beside["result"].items() if k != "compared_with"})
+    assert "compare" not in json.dumps(plain)
+    # one trial, one record of the call, and nothing else written
+    assert plain["trials"] == beside["trials"] == 1 and beside["run_totals"]["trials"] == plain["run_totals"]["trials"] + 1
+    assert ledger.commit_count() == commits + 1
+    changed = [p for p in inst.ledger_dir.rglob("*") if p.is_file() and ".git" not in p.parts and before.get(p) != p.read_bytes()]
+    assert [p.name for p in changed] == [f"{rid}.jsonl"]
+    old, new = [t for t in ledger.trials(rid) if t["tool"] == "run_research_backtest"][-2:]
+    assert set(new) - set(old) == {"compare_with", "compare_seconds"} and new["compare_with"] == sid and new["simulations"] == old["simulations"]
+
+    # what it says: the earlier strategy's own figures, from the day both can start
+    assert found["strategy_id"] == sid and found["claim"] == "steady_growth"
+    assert found["other_claim"].startswith(f"{sid} claims steady_growth, another job")
+    start = beside["result"]["measured_from"]["day"]
+    assert (found["first_day"], found["last_day"], found["bars"]) == (start, CAP, CAP - start + 1)
+    rows = rows_of(found)
+    full = beside["result"]["full_period"]
+    assert rows["this strategy"] == {k: round(full[k], 2 if k == "sharpe" else 4) for k in COLUMNS}
+    ctx = open_run(inst, rid)
+    inputs, local = account(ctx)
+    make_source, declared = trusted_factory(inputs.market, HELD, {})
+    again = stats(simulate(inputs, make_source(declared), starting_cash=local["starting_cash"], start=start - FIRST_DAY_NUMBER,
+                           max_orders_per_week=local["max_orders_per_week"]))
+    assert rows[sid] == {k: round(again[k], 2 if k == "sharpe" else 4) for k in COLUMNS}
+    assert first["result"]["full_period"]["annualised_return"] != again["annualised_return"]     # its own backtest began earlier
+    assert len(json.dumps(found)) < 3500
+
+    # the card of a strategy submitted from such a backtest does not show the comparison; its record keeps it
+    mine = tools.submit_strategy(inst, rid, dict(form, code=NEW, claim=RETURN, title="New"))["result"]["strategy_id"]
+    assert ledger.read_strategy(mine)["development"]["compared_with"] == found
+    assert "compared_with" not in json.dumps(tools.search_ledger(inst, rid, {"id": mine}))
+    end_run(inst, rid)
+
+
+def test_an_earlier_strategy_that_starts_later_sets_the_first_day_for_both(inst):
+    rid = developer(inst)
+    sid = recorded(inst, LATER, ["sig-0002"])
+    found = section(inst, rid, sid)
+    late = FIRST_DAY_NUMBER + 399
+    assert (found["first_day"], found["last_day"], found["bars"]) == (late, CAP, CAP - late + 1), found
+    ctx = open_run(inst, rid)
+    inputs, local = account(ctx)
+    make_source, declared = trusted_factory(inputs.market, NEW, values_of(ctx, ["sig-0001"]))
+    own = stats(simulate(inputs, make_source(declared), starting_cash=local["starting_cash"], start=399,
+                         max_orders_per_week=local["max_orders_per_week"]))
+    assert rows_of(found)["this strategy"] == {k: round(own[k], 2 if k == "sharpe" else 4) for k in COLUMNS}
+    # the recorded values are what runs, whatever the code's own are
+    other = recorded(inst, NEW, ["sig-0001"], params={"weight": 0.4, "level": 0.0})
+    assert rows_of(section(inst, rid, other))[other]["average_invested"] == pytest.approx(
+        rows_of(section(inst, rid, other))["this strategy"]["average_invested"] / 2, abs=0.01)
+    end_run(inst, rid)
+
+
+def test_nothing_after_the_cap_and_nothing_of_a_final_test_reaches_the_section(inst, monkeypatch):
+    ledger, sid = Ledger(inst.ledger_dir), recorded(inst, NEW.replace("0.8", "0.7"), ["sig-0001"])
+    rid = developer(inst)
+    before = {claim: json.dumps(section(inst, rid, sid, claim)) for claim in (RETURN, FALLING)}
+    end_run(inst, rid)
+    spec = ledger.read_strategy(sid)
+    assert json.loads(before[RETURN])["last_day"] == CAP
+
+    # a final test of the earlier strategy, passed, with its numbers in every place the evaluator writes
+    ledger.record_holdout_release({"strategy_id": sid, "checksum": spec["checksum"], "signals": ["sig-0001"], "sharpe": SECRET,
+                                   "prior_holdout_runs": ledger.prior_holdout_runs(spec)})
+    ledger.write_evaluation({"strategy_id": sid, "checksum": spec["checksum"], "verdict": "passed", "failure_category": None,
+                             "holdout_released": True, "report": {"holdout": {"sharpe": SECRET}}, "holdout": {"sharpe": SECRET}})
+    # and other prices after the cap
+    write_market(inst, after=3.0)
+    rid = developer(inst)
+
+    def closed(*args, **kwargs):
+        raise AssertionError("the comparison read a record of a final test")
+
+    for claim, old in before.items():
+        ctx_section = view.beside_earlier
+
+        def guarded(*args):
+            with monkeypatch.context() as m:
+                for name in ("evaluations", "read_evaluation", "holdout_release", "holdout_releases", "prior_holdout_runs",
+                             "_family_history"):
+                    m.setattr(Ledger, name, closed)
+                return ctx_section(*args)
+
+        with monkeypatch.context() as m:
+            m.setattr(view, "beside_earlier", guarded)
+            now = section(inst, rid, sid, claim)
+        assert "unavailable" not in now and json.dumps(now) == old
+        assert str(SECRET) not in old and "passed" not in old
+    end_run(inst, rid)
+
+    # a run capped earlier sees neither the later bars nor a strategy that was made with them
+    write_market(inst, cap=CAP - 200)
+    early = recorded(inst, HELD, seen_through=CAP - 200)
+    rid = developer(inst)
+    trend = HELD.replace('"EQ"', '"SC"')
+    assert section(inst, rid, early, code=trend)["last_day"] == CAP - 200
+    hidden = section(inst, rid, recorded(inst, HELD), code=trend)
+    assert "seen through a later date than this run's cap" in hidden["unavailable"] and set(hidden) == {"strategy_id", "unavailable"}
+    end_run(inst, rid)
+    write_market(inst)
+
+
+def test_when_the_two_cannot_be_compared_the_backtest_stands_and_the_section_says_why(inst):
+    rid = developer(inst)
+    doc = tools.run_research_backtest(inst, rid, {"code": NEW, "compare_with": "str-9999"})
+    assert doc["status"] == "ok" and doc["trials"] == 1 and "outlook" in doc["result"]
+    assert doc["result"]["compared_with"] == {"strategy_id": "str-9999", "unavailable": "this store's ledger has no strategy str-9999"}
+    for code, more, why in (
+            (HELD, dict(store="curated"), "this store's ledger has no strategy"),
+            (LATER, dict(signals=["sig-0042"]), "cannot be run here"),
+            (LATER.replace("sig-0002", "sig-0042"), dict(signals=["sig-0042"]), "there is no registered signal sig-0042"),
+            (BREAKS, {}, f"breaks a rule of this account on day {FIRST_DAY_NUMBER + 700}: no_margin"),
+            (FAILS, {}, "stopped with ValueError")):
+        sid = recorded(inst, code, **{"seen_through": CAP, **more})
+        if why == "cannot be run here":
+            Ledger(inst.ledger_dir).path.joinpath("strategies", sid, "code.py").write_text("import os\n" + code)
+        found = section(inst, rid, sid)
+        assert why in found["unavailable"] and set(found) == {"strategy_id", "unavailable"}, found
+        assert "secret" not in found["unavailable"]
+    end_run(inst, rid)
+
+
+def test_too_few_common_days_are_said_so(inst, monkeypatch):
+    monkeypatch.setattr(view, "LEAST_DAYS", 700)
+    rid = developer(inst)
+    found = section(inst, rid, recorded(inst, LATER + "\n", ["sig-0002"]))
+    assert found["unavailable"] == "the two have only 601 days in common, and at least 701 are needed"
+    end_run(inst, rid)
+
+
+@pytest.mark.parametrize("wanted", ["str-1", "sig-0001", "../str-0001", "str-0001 ", "", 1, ["str-0001"]])
+def test_an_id_of_the_wrong_form_is_refused_before_anything_runs(inst, wanted):
+    rid = developer(inst)
+    doc = tools.run_research_backtest(inst, rid, {"code": NEW, "compare_with": wanted})
+    assert doc["status"] == "rejected" and doc["trials"] == 0 and "compare_with must be the id" in doc["rejection"]["message"]
+    (entry,) = Ledger(inst.ledger_dir).trials(rid)
+    assert entry["code_ran"] is False and entry["uses_call"] is False
+    end_run(inst, rid)
+
+
+def test_it_is_for_daily_bars_only():
+    asked = Inputs({"compare_with": "str-0001"}, "compare_with")
+    strategies.take_compare_with(SimpleNamespace(interval="5m"), asked)
+    assert "not available on five-minute bars" in asked.problems[0]
+    daily, five = ({t.name: t for t in tool_definitions("developer", store)}["run_research_backtest"] for store in ("curated", TRACK))
+    assert "compare_with" in daily.input_schema["properties"] and "`compare_with`" in daily.description
+    assert "compare_with" not in five.input_schema["properties"] and "compare_with" not in five.description
