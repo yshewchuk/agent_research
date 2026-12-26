@@ -167,10 +167,10 @@ def warning_lines(sides: dict[str, dict | None]) -> list[str]:
     for name, side in sides.items():
         for x in (side or {}).get("always_failing", []):
             uses = {x["use"], *x["also"]}
-            same = next((r for r in rows if r["tool"] == x["tool"] and name not in r and uses & {r["use"], *r["also"]}), None)
+            same = next((r for r in rows if r["tool"] == x["tool"] and name not in r["at"] and uses & {r["use"], *r["also"]}), None)
             if same is None:
-                rows.append(same := {"tool": x["tool"], "use": x["use"], "also": x["also"]})
-            same[name] = x
+                rows.append(same := {"tool": x["tool"], "use": x["use"], "also": x["also"], "at": {}})
+            same["at"][name] = x
     if not rows:
         return []
     lines = ["WARNING: a tool, or one way of using it, failed every time or nearly so. Do not rely on this result before",
@@ -179,7 +179,7 @@ def warning_lines(sides: dict[str, dict | None]) -> list[str]:
     for r in rows:
         whole = {name for name, side in sides.items() if side and any((x["tool"], x["use"]) == (r["tool"], ANY_USE) for x in side["always_failing"])}
         missing = {name: "not recorded" if side is None else WHOLE_TOOL if name in whole else NO_FAILURE for name, side in sides.items()}
-        lines += _use_text({**dict.fromkeys(sides), **r}, count, list(sides), missing)[1:]
+        lines += _use_text(r, count, list(sides), {**dict.fromkeys(sides), **r["at"]}, missing)[1:]
     if any(x["use"] == ONE_USE for x in rows):
         lines.append("  An ordinary benchmark, not a reserved one, shows which way of using it, and whether two set-ups fail in the same one.")
     return lines
@@ -246,6 +246,9 @@ def part_lines(sides: dict[str, dict | None], comparison: dict | None) -> list[s
 def with_failed_calls(text: str, sides: dict[str, dict | None], comparison: dict | None) -> str:
     """A scorecard's or a comparison's text with the warning under its first line and the part at its end."""
     first, _, rest = text.partition("\n")
-    warning = warning_lines(sides)
+    try:
+        warning, part = warning_lines(sides), part_lines(sides, comparison)
+    except Exception as e:  # noqa: BLE001 - the scores must be shown whatever happens here
+        warning, part = [], [f"Failed calls: these figures cannot be shown ({type(e).__name__})"]
     top = "\n".join([first, "", *warning, *([] if rest.startswith("\n") else [""])]) + "\n" if warning else first + "\n"
-    return top + rest.rstrip("\n") + "\n\n" + "\n".join(part_lines(sides, comparison)) + "\n"
+    return top + rest.rstrip("\n") + "\n\n" + "\n".join(part) + "\n"

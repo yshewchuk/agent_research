@@ -241,6 +241,13 @@ def test_an_entry_of_the_warning_is_one_use_of_one_tool(old, new, entries):
     assert sum("8 of 8 calls failed" in line for line in lines) == len(old) + len(new)
 
 
+def test_setups_may_have_any_name(ran):
+    text = ran({"use": failing, "also": failing})[1]
+    head = text[text.index(WARNING):text.index("transcript", text.rindex("for example"))]
+    assert f"  explore, {REF}" in head and "    use: 16 of 16 calls failed" in head and "    also: 16 of 16 calls failed" in head
+    assert "  tool: 8 of 8" in "\n".join(warning_lines({"tool": side(("explore", "a", [])), "at": side(("explore", "a", []))}))
+
+
 # ---------- while it runs ----------
 
 def test_a_running_benchmark_is_checked_after_8_16_and_32_sessions_of_each_setup(ran):
@@ -290,6 +297,9 @@ def test_a_session_that_cannot_be_read_is_counted_apart_and_a_fault_stops_nothin
     card, text = ran({"only": failing}, name="broken")
     assert KEY not in card and PART not in text and card["bench"]["finished"]
     assert "the scorecard is written without the figures on failed calls: ZeroDivisionError" in ran.lines
+    monkeypatch.setattr(failed_calls, "warning_lines", lambda *a: 1 / 0)
+    assert failed_calls.with_failed_calls("Title\n\nscore 1\n", {"only": only}, None) == (
+        "Title\n\nscore 1\n\nFailed calls: these figures cannot be shown (ZeroDivisionError)\n")
 
 
 # ---------- reserved ----------
