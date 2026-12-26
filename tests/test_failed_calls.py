@@ -173,6 +173,7 @@ def test_a_call_refused_because_a_budget_was_used_up_counts_but_gives_no_warning
     spent = refused("test_signal", "the budget of 20 trials is used up", {"outcome": OUTCOME}, check="budget")
     card, text = ran({"only": lambda n: [*fine(n), spent, spent]})
     assert card[KEY]["setups"]["only"]["worked_of_made"]["tools"]["test_signal"] == [8, 24] and "WARNING" not in text
+    assert card[KEY]["setups"]["only"]["mean_share"]["tools"]["test_signal"] == pytest.approx(2 / 3)
 
 
 def test_a_tool_that_one_side_never_called_is_not_compared(ran):
