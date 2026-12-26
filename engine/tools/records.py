@@ -180,11 +180,11 @@ def _full(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
     elif kind == "nothing_found":
         item.update(reasons=rec.get("reasons"), tried=rec.get("tried"), trials=rec.get("trials"))
     elif kind == "strategy":
-        # the outlook the developer saw at submission, and the walk-forward view measured like it, are a
-        # record for the owner, not part of this card
+        # the outlook the developer saw at submission, its comparison with an earlier strategy and the
+        # walk-forward view measured like it are a record for the owner, not part of this card
         development = rec.get("development")
         if isinstance(development, dict):
-            development = {k: v for k, v in development.items() if k != "outlook"}
+            development = {k: v for k, v in development.items() if k not in ("outlook", "compared_with")}
             if isinstance(development.get("walk_forward"), dict):
                 development["walk_forward"] = {k: v for k, v in development["walk_forward"].items()
                                                if k != "beside_fixed_mix"}

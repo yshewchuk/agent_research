@@ -37,6 +37,7 @@ import ast
 import hashlib
 import json
 import math
+import re
 import time
 from dataclasses import dataclass
 from itertools import product
@@ -75,6 +76,7 @@ CHECK_NAMES = {"static": "the static check", "backtest": "a successful run_resea
                "undeclared": "no undeclared numbers"}
 MAX_IDEAS = 5                # ideas handed back to the finders with one decline or submission
 MAX_IDEA_LENGTH = 500
+STRATEGY_ID = re.compile(r"str-[0-9]{4,12}")
 MEASURED_CHECK = "measured_period"      # the check that refuses a strategy with no bar to measure
 STAND_IN_EXAMPLE = "STAND_INS = {\"<the late signal>\": \"<another signal listed in SIGNALS>\"}"
 MEASURED_NOTE = ("The strategy is measured from this day: the first on which every signal it reads (or the signal's "
@@ -308,6 +310,19 @@ def take_max_risk(ctx: RunContext, inp: Inputs) -> float | None:
     return declared
 
 
+def take_compare_with(ctx: RunContext, inp: Inputs) -> str | None:
+    """The optional `compare_with`: the id of the recorded strategy to set beside this one
+    (engine/tools/beside_earlier.py). Only its form is checked here."""
+    wanted = inp.args.get("compare_with")
+    if wanted is None:
+        return None
+    if not isinstance(wanted, str) or not STRATEGY_ID.fullmatch(wanted):
+        inp.problem('compare_with must be the id of one recorded strategy, such as "str-0001"')
+    elif ctx.interval == "5m":
+        inp.problem("compare_with is not available on five-minute bars, only on daily bars so far; leave it out")
+    return wanted
+
+
 def _started(ctx: RunContext):
     def mark() -> None:
         ctx.code_ran = True
@@ -451,7 +466,7 @@ def _distinct_points(declared: dict, grid: dict | None) -> int:
 def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     """Input: {"code": strategy text, "grid": optional {parameter: [values]}, "claim": optional,
     one of CLAIMS, `return` when left out: which claim the outlook measures, "max_risk": optional, the most
-    the strategy will risk, a share of the account}.
+    the strategy will risk, a share of the account, "compare_with": optional, the id of one recorded strategy}.
 
     Output: the first measured day (`measured_from`: {"day", "bar", "bars", "last_to_start",
     "note"}); the full-period statistics from that day and by year; the four benchmarks from the
@@ -460,13 +475,15 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     tests chained, and `beside_fixed_mix`, each block and the chain beside the fixed mix over the same
     bars: engine/tools/beside_mix.py), its windows counted from that day; the nearby-parameter table; the
     undeclared numbers in the code; the counts of simulations and grid points; the cost
-    multiple at which the return edge disappears; and the outlook:
+    multiple at which the return edge disappears; `compared_with`, only when `compare_with` was given: this
+    strategy and that one over the same days (engine/tools/beside_earlier.py), whose extra runs count no
+    trial and can make no backtest fail; and the outlook:
     how the evaluator will measure the full-period run at its screen and evidence check, and the
     family's tests left (engine/tools/outlook.py), which runs no code and counts no trial.
     """
-    inp = Inputs(args, "code", "grid", "claim", "max_risk")
+    inp = Inputs(args, "code", "grid", "claim", "max_risk", "compare_with")
     code = inp.code("decide", "(data, state, params)")
-    claim, max_risk = take_claim(ctx, inp), take_max_risk(ctx, inp)
+    claim, max_risk, earlier = take_claim(ctx, inp), take_max_risk(ctx, inp), take_compare_with(ctx, inp)
     inp.check()
     static_check(ctx, code)
     grid = _grid(args.get("grid"), _declarations(code)[0])         # what is wrong with the call itself comes first
@@ -570,6 +587,11 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     result.update(break_even_cost(inputs, cost_source, claim=claim, start=start, starting_cash=local["starting_cash"],
                                   settings=None if measures is None else measures.settings, base_edge=outlook.get("edge", {}).get("annual_edge")))
     record["break_even_seconds"] = round(time.perf_counter() - clock, 3)
+    if earlier is not None:
+        from .beside_earlier import beside_earlier      # here: it imports this module
+        clock = time.perf_counter()
+        result["compared_with"] = beside_earlier(ctx, earlier, full, make_source, declared, inputs, local, claim, measures)
+        record.update(compare_with=earlier, compare_seconds=round(time.perf_counter() - clock, 3))
     result["outlook"] = outlook
     record["backtest"] = result
     return Reply(result=result, trials=trials, record=record)

@@ -387,6 +387,8 @@ _CLAIM = {"type": "string", "enum": list(STRATEGY_CLAIMS),
                          "`falling_markets`."}
 _MAX_RISK = {"type": "number", "exclusiveMinimum": 0, "maximum": 1,
              "description": "Optional: the most the strategy will risk, as a share of the account."}
+_COMPARE_WITH = {"type": "string",
+                 "description": "Optional: the id of one recorded strategy, such as \"str-0001\", to set beside this one."}
 
 TOOL_SPECS.update({
     "check_constraints": {
@@ -430,6 +432,15 @@ TOOL_SPECS.update({
             "`max_risk` is optional: the most the strategy will risk, as a share of the account, such as 0.15. Maximum risk is "
             "what the account would lose if every holding had a terrible day at once; the outlook gives it for every "
             "strategy. High risk is not a fault. A strategy that states a limit is held to it.\n\n"
+            "`compare_with` is optional: the id of one strategy that search_ledger lists. That strategy is run again as "
+            "recorded, on this run's data and account, and the reply gets `compared_with`, which sets both over exactly the "
+            "same days: return, swings, Sharpe ratio, worst fall and share invested, each difference with its range, how alike "
+            "their daily returns are, and in how many years this one did better. `verdict` says whether this strategy is "
+            "clearly better or clearly worse at the job it claims, or the two cannot be told apart. It judges the Sharpe ratio "
+            "for `return`, the reduction in swings on falling days against its own fixed mix for `lower_risk` and the "
+            "steadiness of monthly growth for `steady_growth`, so holding more or less of the same thing changes nothing. "
+            "`falling_markets` gets figures and no verdict: declines are too few. A comparison counts no trial, and when it cannot be "
+            "made it says why and the backtest stands.\n\n"
             "The reply ends with `outlook`: how the evaluator will measure the full-period result with the declared "
             "values, worked out by its own code from this run's data alone (it reads nothing later and counts no "
             "trial). `figures`: what the strategy earns and what it loses beside the fixed mix, whatever "
@@ -461,6 +472,7 @@ TOOL_SPECS.update({
                      "additionalProperties": {"type": "array", "items": {"type": "number"}, "minItems": 1}},
             "claim": _CLAIM,
             "max_risk": _MAX_RISK,
+            "compare_with": _COMPARE_WITH,
         }, ("code",)),
     },
     "submit_strategy": {
@@ -719,7 +731,7 @@ def tool_definitions(role: str, store: str | None = None, record: dict | None = 
             if name in ("check_constraints", "run_research_backtest"):
                 schema = deepcopy(schema)
                 schema["properties"]["code"]["description"] = _SCHEDULE
-                for field in ("claim", "max_risk"):          # measured on daily bars only so far
+                for field in ("claim", "max_risk", "compare_with"):          # on daily bars only so far
                     schema["properties"].pop(field, None)
             elif name == "submit_strategy":
                 schema = deepcopy(schema)
