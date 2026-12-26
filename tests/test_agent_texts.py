@@ -184,6 +184,10 @@ def test_the_developer_is_told_what_the_outlook_means_and_what_to_do_with_it():
                    "Holding for about the horizon the signal predicts", "trying many and keeping the best",
                    "may be submitted even when the outlook says it would be parked"):
         assert phrase in text, phrase
+    for phrase in ("Submitting a strategy does not spend a test", "is a separate decision", "`compare_with`",
+                   "not a bar to clear before you may submit", "The signal is not used up by it"):
+        assert phrase in text, phrase
+    assert "Every submitted strategy is tested once" not in text      # the owner chooses which are tested
     assert "worth a test" not in text       # it would tell a developer to hold back a sound strategy that is parked
     for retired in ("trial-adjusted", "discount", "raises the bar"):
         assert retired not in text and retired not in (TEMPLATES / "roles" / "finder.md").read_text(), retired
