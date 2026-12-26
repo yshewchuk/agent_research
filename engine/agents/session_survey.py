@@ -68,7 +68,7 @@ from ..toolrequests import IDENTIFIER, RESULT, masked, printable
 from . import SERVER_NAME, AgentError
 from .bench import _private, _table
 from .launcher import SUMMARY_FILE, TRANSCRIPT_FILE
-from .session_digest import CUT, Call, _short, read_card, read_transcript, refuse_unfinished, trouble, used_of
+from .session_digest import CUT, ROLE_OF, Call, _short, read_card, read_transcript, refuse_unfinished, trouble, used_of
 from .session_reasons import format_reasons, ready, sort_reasons
 from .session_wishes import alike, likeness, most_alike, most_different, wishes_of
 from .settings import check_outside, inside
@@ -560,7 +560,7 @@ def bench_jobs(out: Path, name: str | None = None) -> list[Job]:
     they are called by, when the folder's own name is not enough to tell two benchmarks apart."""
     card = read_card(out)
     refuse_unfinished(card)
-    role = "developer" if card["bench"].get("suite") == "developer" else "finder"
+    role = ROLE_OF.get(card["bench"].get("suite"), "finder")
     return [Job("benchmarks", str(out), f"{name or out.name}/{setup}/{market}/{row['label']}",
                 out / "trials" / setup / market / "runs" / row["label"], role, ended=row.get("ended"))
             for setup, markets in card["cells"].items() for market, cell in markets.items() for row in cell["runs"]]

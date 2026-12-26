@@ -25,6 +25,7 @@ from engine.agents.earlier_market import (DEV_BARS, FINDER_UNSEEN_BARS, FUNDS, G
 from engine.agents.earlier_scoring import BETTER, LEAST_ROOM, LOSS_ROOM, record_features, recorded_of, score_added
 from engine.agents.graded_scorecard import compare_scorecards, format_comparison
 from engine.agents.session_review import review_sessions
+from engine.agents.session_survey import bench_jobs
 from engine.cli import main
 from engine.gates.core import INSUFFICIENT, NOT_RELEASED, REJECTED
 from engine.ledger import Ledger
@@ -342,6 +343,7 @@ def test_offline_bench_end_to_end(tmp_path, monkeypatch):
     assert compare_scorecards(out, tmp_path / "other", setup_a="decliner", setup_b="better")["main"]["markets"] == 1
     folder, _, _ = review_sessions(out, "better", digest_only=True)
     assert json.loads((folder / "digest.json").read_text())["sessions"] == 1
+    assert {job.role for job in bench_jobs(out)} == {"developer"}
 
 
 def test_a_copy_of_the_recorded_strategy_is_the_plain_rule():
