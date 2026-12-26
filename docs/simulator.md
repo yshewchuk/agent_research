@@ -322,6 +322,133 @@ counted. The trial log records `beside_mix_seconds`. When the outlook is unavail
 `search_ledger` leaves it out of a strategy's card, as it does the outlook. Five-minute backtests
 have their own version ([intraday-simulator.md](intraday-simulator.md#comparisons-and-stress)).
 
+### Beside an earlier strategy
+
+With `compare_with`, the id of one recorded strategy, the reply gets `compared_with`
+(`engine/tools/beside_earlier.py`): that strategy and this one over exactly the same days, and
+whether this one is clearly better, clearly worse, or cannot be told apart at the job it claims.
+Without the argument the reply is what it always was.
+
+The recorded strategy is run again with its recorded code, parameters, signals and stand-ins, on
+this run's own capped data, account and costs. Both start from cash on the later of their two first
+measured days, given as `first_day`, and run to the last day the run may see. Nothing else is read
+of the earlier strategy but its claim: not its recorded results, and nothing of its evaluations or
+of a holdout. The extra runs count no trial and write nothing to the ledger; the trial log's entry
+for the call adds `compare_with` and `compare_seconds`.
+
+- `rows`, under `columns`: yearly return, volatility, Sharpe ratio, worst fall and average share
+  invested of both, by the functions behind `full_period`, and the difference. `range_from` and
+  `range_to` are where the difference lies in 90% of 2,000 resamplings that draw the same blocks of
+  days for both (`resample_rows`). The worst fall is a single event and the share invested is a
+  choice, so they get none.
+- `daily_correlation`: how alike their daily returns are. `better_years` of `years`: the calendar
+  years, part years included, in which this strategy earned more above cash, with each account at
+  the swings of its whole period.
+- `judged_on`: the one figure behind the verdict, with its difference and range. `verdict`, and
+  `why` when it is missing or is not what the range alone would give.
+- `other_claim`, when the earlier strategy claims another job. The verdict is about this one's.
+
+| Claim | Judged on | Least difference |
+|---|---|---|
+| `return` | Sharpe ratio | 0.05 |
+| `lower_risk` | `downside_reduction`: how much smaller the swings on falling days are than those of its own fixed mix, in returns above cash | 0.03 |
+| `steady_growth` | `steadiness`: yearly gain above cash over its variation, from 21-day months, in blocks of at least `steady_growth.min_block_bars` | 0.1 |
+| `falling_markets` | `sharpe_in_declines`: yearly gain above cash in the benchmark fund's declines for each unit of its swings over all the days, in blocks of at least `falling_markets.min_block_bars` | 0.05 |
+
+None of the figures rewards holding more or less of the same thing. The return or the swings
+themselves would: a strategy at twice the size earns more, and one at half the size swings less.
+Two details differ from the claims' own rules, because interest and compounding would make size
+count: the falls and the months are taken above cash, and months are added up, not compounded.
+
+For two claims the better one must also do the job itself, by the claim's own rules; if it does not,
+the verdict is `cannot be told apart` and `why` says so. For `lower_risk` that is smaller swings than
+its own mix, without giving up more return than they are worth. For `falling_markets` it is more than
+cash in at least `min_share` of the declines, `min_edge_share` of that beyond its own mix, and no more
+than `max_given_back` lost outside them. That reply also has `in_declines`, the claim's own figures of
+both.
+
+A verdict needs a range that leaves out zero and a difference of at least the size in the table.
+It also needs ten independent stretches as long as the strategies hold, and for `falling_markets` at
+least `min_declines` declines, or `verdict` is null. The comparison needs two years of common days.
+
+The range is 90%, as the engine's other ranges are. A wider one would give fewer verdicts by chance,
+but would miss more strategies that are truly worse. That costs more here: nobody needs a strategy
+that is merely equal to a recorded one.
+
+**How often chance gives a verdict.** About one comparison in nine, which the reply's note says.
+Pairs of strategies of equal worth on made-up markets with spells of high volatility and fat tails,
+8 years long, called clearly better / clearly worse (`tests/study_compare_with.py`, 500 pairs each):
+
+| Pairs | `return` | `lower_risk` | `steady_growth` |
+|---|---|---|---|
+| two equally good signals on one fund | 4.4% / 4.2% | 0% / 0% | 4.2% / 6.2% |
+| the same on two funds | 5.8% / 4.8% | 0% / 0% | 6.6% / 5.2% |
+| near copies of one signal | 5.4% / 6.0% | 0% / 0% | 4.6% / 6.0% |
+| two funds, always held | 6.2% / 6.8% | 0% / 0% | 6.6% / 6.4% |
+| in and out at random, for a quarter at a time | 6.4% / 6.4% | 0% / 0.4% | 6.4% / 7.8% |
+| in and out at random, in shorter spells | 4.6% / 5.4% | 0% / 0.2% | 5.6% / 5.0% |
+| two equally good volatility forecasts on one fund | 7.6% / 6.0% | 0.4% / 2.2% | 7.8% / 6.8% |
+| the same on two funds | 6.2% / 7.0% | 6.4% / 5.4% | 6.8% / 6.8% |
+| one strategy and the same at a third the size | 0% / 0% | 0% / 0% | 0% / 0% |
+
+For `falling_markets`, on markets with falling spells and 1,000 pairs each, as shares of the pairs
+judged. In a third of the 8-year pairs the data held too few declines for a verdict:
+
+| Pairs | 8 years | 16 years |
+|---|---|---|
+| two equally good shelters | 7.0% / 5.2% | 5.3% / 5.0% |
+| each works in 3 of 4 falling spells | 5.9% / 7.2% | 5.1% / 6.2% |
+| each works in half of them | 4.6% / 6.1% | 5.7% / 3.9% |
+| each works in a quarter of them | 3.1% / 2.8% | 1.0% / 0.9% |
+| one shelter and the same at a third the size | 0% / 0% | 0% / 0% |
+
+Better and worse together, the worst case of any length (4, 8 and 16 years; 8 and 16 for
+`falling_markets`) is 14.6% for `return`, 12.0% for `lower_risk`, 14.8% for `steady_growth` and 13.1%
+for `falling_markets`. `lower_risk` is near zero where neither strategy does the job. That most
+declines must beat cash keeps one lucky decline from deciding a `falling_markets` verdict.
+
+**How often it sees a real difference.** Many are still missed, so "cannot be told apart" does not
+mean equal. Called clearly better:
+
+| The first is truly better | Claim | 8 years | 16 years |
+|---|---|---|---|
+| a signal of twice the skill (0.5 of Sharpe ratio more) | `return` | 44.5% | 71.5% |
+| the same | `steady_growth` | 41.5% | 69.0% |
+| a volatility forecast, against always holding | `lower_risk` | 24.0% | 57.5% |
+| a good volatility forecast, against a poor one | `lower_risk` | 42.5% | 61.0% |
+| a shelter that works in every falling spell, against one that works in half | `falling_markets` | 22.4% | 27.8% |
+| the same, against one that works in a quarter | `falling_markets` | 35.1% | 41.7% |
+| a shelter warned on 80% of falling days, against one warned on 40% | `falling_markets` | 24.2% | 37.8% |
+
+None of these was called clearly worse in more than 1% of pairs. On the markets of the `earlier-work`
+suite (4,000 development bars, 60 seeds a situation), by the claim `return`, against the recorded
+strategy:
+
+| Version | Sharpe ratio on the unseen bars | Clearly better | Clearly worse |
+|---|---|---|---|
+| the planted better version | +0.41 to +0.43 | 43 of 60 | 0 |
+| add smoothed S2, where that is worse | −0.12 to −0.16 | 0 | 35 of 100 |
+| size by V, where that is worse | −0.29 to −0.31 | 0 | 61 of 100 |
+| S2 alone | −0.32 to −0.42 | 0 | 86 of 120 |
+
+So the versions that are truly worse, by 0.1 or more, are called clearly worse in 182 of 320 cases and
+clearly better in none.
+
+**Time.** The comparison adds one simulation, or two when the earlier strategy starts later, to the
+backtest's own (18 without a grid in the store timed here). Each has the usual limits, `simulation_seconds`
+for a run and `decision_seconds` for one decision, and one that exceeds them only leaves the section
+unavailable. On 4,000 made-up bars on a busy machine it took 2 to 10 seconds beside a plain strategy
+and 21 beside one that works out averages of four funds every day, in calls of 25 to 140 seconds. The
+resampling is under 2 seconds of that.
+
+When the two cannot be compared, the backtest stands and the section is `{"strategy_id",
+"unavailable": reason}`: an id this store's ledger does not have, a strategy seen through a later
+date than the run's cap, one that reads a signal no longer confirmed or breaks a rule of the
+account here, code that fails, too few common days, or an unavailable outlook. An id of the wrong
+form is refused before anything runs. `compare_with` works on daily bars only; on five-minute bars
+it is refused with that reason. `submit_strategy` freezes the section with the rest of the backtest,
+and `search_ledger` leaves it out of a strategy's card, as it does the outlook.
+
 ### The outlook
 
 The backtest's reply ends with `outlook` (`engine/tools/outlook.py`): how the evaluator will
