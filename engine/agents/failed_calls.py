@@ -221,7 +221,7 @@ def part_lines(sides: dict[str, dict | None], comparison: dict | None) -> list[s
         add(f"  {tool}", "tools", tool)
     lines += _table(rows)
     if (clean := sorted(t for t in worst if not worst[t])):
-        lines.append(f"  No call failed: {', '.join(clean)}")
+        lines.append(f"  No call failed{'' if all(sides.values()) else ' where recorded'}: {', '.join(clean)}")
     for name, side in sides.items():
         if side and side["left_out"]:
             lines.append(f"  {name}: {side['left_out']} session(s) are in none of these figures: they made no call, or cannot be read")
