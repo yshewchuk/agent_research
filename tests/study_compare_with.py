@@ -6,10 +6,10 @@ strategy", come from here. No model and no real data. From the repository root,
     uv run python -m tests.study_compare_with earlier [--pairs SEEDS]
     uv run python -m tests.study_compare_with falling [--pairs N] [--years 8 16]
 
-`chance`: pairs of strategies of equal worth on made-up markets, with volatility that comes in spells and fat tails,
-and how often one is called clearly better or worse. `real`: the same for pairs of which the first is better. `earlier`: versions of the recorded strategy on the markets of
-`--suite earlier-work`, on their development bars. `falling`: what the same method would say of two equally good
-shelters in falling markets, which is why that claim gets no verdict. `--seed` and `--workers` split a long run."""
+`chance`: pairs of strategies of equal worth on made-up markets, with volatility that comes in spells and fat tails, and
+how often one is called clearly better or worse. `real`: the same for pairs of which the first is better. `falling`: both
+for the claim `falling_markets`, on markets with falling spells. `earlier`: versions of the recorded strategy on the markets
+of `--suite earlier-work`, on their development bars. `--seed` and `--workers` split a long run."""
 import argparse
 import math
 from collections import Counter
@@ -20,13 +20,13 @@ import numpy as np
 
 from engine.agents.earlier_market import DEV_BARS, GOOD, ROOM, WAYS, earlier_market, strategy_code
 from engine.agents.earlier_scoring import market_inputs, recorded_of, simulate_own, target_signals
-from engine.gates import cut_inputs
-from engine.gates.claims import LOWER_RISK, RETURN, STEADY
+from engine.gates import cut_inputs, declines
+from engine.gates.claims import FALLING, LOWER_RISK, RETURN, STEADY
 from engine.gates.edge import block_length, daily_returns, holding_period
 from engine.tools import beside_earlier as view
 from tests.study_earlier_bench import NAMES, versions
 from tests.study_lower_risk import CASH, WARM, YEAR, account, by_risk, market, slow
-from tests.study_strategy_jobs import INVERSE, SETTINGS, found_declines, nothing, warned, world
+from tests.study_strategy_jobs import INVERSE, SETTINGS, STOCKS, found_declines, nothing, warned, world
 
 ROWS = 20                        # markets made at a time
 
@@ -196,29 +196,60 @@ def earlier(args) -> None:
                   f"{np.mean([f[name]['judged_on']['difference'] for f in here]):+.2f}  ({len(here)} markets)")
 
 
-# ---------- why falling_markets gets no verdict ----------
+# ---------- falling markets: they need a market with declines in it ----------
+
+def shelter(rng, bear, works=1.0, right=0.6, size=0.8):
+    """In the inverse fund on a noisy warning, in this share of the falling spells, drawn anew for each strategy."""
+    spell = np.cumsum(np.diff(bear.astype(int), axis=1, prepend=0) == 1, axis=1)
+    w = nothing(bear.shape)
+    w[INVERSE] = size * warned(rng, bear, right, 0.1) * np.take_along_axis(rng.random((len(bear), spell.max() + 1)) < works, spell, 1)
+    return w
+
+
+def of_size(rng, bear):
+    w = shelter(rng, bear)
+    return w, w / 3
+
+
+SHELTERS = {
+    "equal": lambda rng, bear: (shelter(rng, bear), shelter(rng, bear)),
+    "equal, in 3 of 4 falling spells": lambda rng, bear: (shelter(rng, bear, 0.75), shelter(rng, bear, 0.75)),
+    "equal, in half of them": lambda rng, bear: (shelter(rng, bear, 0.5), shelter(rng, bear, 0.5)),
+    "equal, in a quarter of them": lambda rng, bear: (shelter(rng, bear, 0.25), shelter(rng, bear, 0.25)),
+    "one shelter, a third the size": of_size,
+    "BETTER: in all, against half": lambda rng, bear: (shelter(rng, bear), shelter(rng, bear, 0.5)),
+    "BETTER: in all, against a quarter": lambda rng, bear: (shelter(rng, bear), shelter(rng, bear, 0.25)),
+    "BETTER: 80% of days, against 40%": lambda rng, bear: (shelter(rng, bear, right=0.8), shelter(rng, bear, right=0.4)),
+}
+
+
+def shelters_of(level: float, job: tuple[str, int, int]) -> Counter:
+    name, years, seed = job
+    view.LEVEL = level
+    rng = np.random.default_rng([seed, years, list(SHELTERS).index(name), 78])
+    r, bear = world(rng, (ROWS, WARM + years * YEAR + 1))
+    days, inside = slice(WARM, r.shape[-1]), found_declines(r, slice(WARM, r.shape[-1]))
+    sides = [w[..., days] for w in SHELTERS[name](rng, bear)]
+    own = [np.broadcast_to(w.mean(axis=-1, keepdims=True), w.shape) for w in sides]
+    s, m = (np.stack([account(w, r[..., days]) for w in which], axis=1) for which in (sides, own))
+    cash, stocks = np.full(s.shape[-1], CASH), r[STOCKS][:, WARM + 1:]
+    out = Counter()
+    for k in range(ROWS):
+        found = [declines.compare(a, b, cash, stocks[k], 10, SETTINGS, inside[k]) for a, b in zip(s[k], m[k])]
+        out[view.judged(FALLING, s[k], m[k], cash, 10, SETTINGS, found)["verdict"]] += 1
+    return out
+
 
 def falling(args) -> None:
-    """Two shelters that work in the same share of the falling spells, not always in the same ones, judged by the growth
-    above cash in the declines for each unit of swings, from blocks of days."""
+    print(f"{args.pairs} pairs of shelters each; {args.level:.0%} range: clearly better / clearly worse, and no verdict for too few declines")
     for years in args.years:
-        shape, days = (args.pairs, WARM + years * YEAR + 1), slice(WARM, None)
-        rng = np.random.default_rng([args.seed, years, 78])
-        r, bear = world(rng, shape)
-        inside = found_declines(r, slice(WARM, shape[1]))
-        spell = np.cumsum(np.diff(bear.astype(int), axis=1, prepend=0) == 1, axis=1)
-
-        def shelter(works):
-            w = nothing(shape)
-            w[INVERSE] = 0.8 * warned(rng, bear, 0.6, 0.1) * np.take_along_axis(rng.random((args.pairs, spell.max() + 1)) < works, spell, 1)
-            found = account(w[..., days], r[..., days]) - CASH
-            return found * (inside > 0) / found.std(axis=1, keepdims=True)
-
-        for works in (1.0, 0.5):
-            gain = shelter(works) - shelter(works)
-            ends = [view._ends(view._resampled(g[None], SETTINGS["falling_markets"]["min_block_bars"])[:, 0]) for g in gain]
-            print(f"{years:2d} years, {inside.max(axis=1).mean():.1f} declines on average, each shelter works in {works:.0%} of falling spells: "
-                  f"clearly better {np.mean([e[0] > 0 for e in ends]):.1%}, clearly worse {np.mean([e[1] < 0 for e in ends]):.1%}", flush=True)
+        for name in SHELTERS:
+            if args.only in name:
+                with ProcessPoolExecutor(args.workers) as pool:
+                    c = sum(pool.map(partial(shelters_of, args.level), [(name, years, args.seed + k) for k in range(math.ceil(args.pairs / ROWS))]), Counter())
+                judged = max(c.total() - c[None], 1)
+                print(f"{years:2d} years, {name:34s} {c[view.BETTER] / judged:6.1%} /{c[view.WORSE] / judged:5.1%} of those judged; "
+                      f"no verdict {c[None] / c.total():.0%}", flush=True)
 
 
 if __name__ == "__main__":
@@ -231,6 +262,6 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--workers", type=int, default=3)
     options = parser.parse_args()
-    options.pairs = options.pairs or {"chance": 500, "real": 200, "earlier": 30, "falling": 400}[options.study]
+    options.pairs = options.pairs or {"chance": 500, "real": 200, "earlier": 30, "falling": 1000}[options.study]
     view.LEVEL = options.level
     {"chance": partial(verdicts, PAIRS), "real": partial(verdicts, DIFFERENT), "earlier": earlier, "falling": falling}[options.study](options)

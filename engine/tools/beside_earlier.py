@@ -10,7 +10,7 @@ holdout. These runs count no trial and write nothing to the ledger.
 Two strategies nearly always differ, mostly by chance, so each difference has a range from resampling
 the same blocks of days for both (engine.gates.edge.resample_rows), and the verdict follows from the
 range of one figure, the one that fits the job the new strategy claims (JUDGED). None of them rewards
-holding more or less of the same thing. The falling-markets claim gets no verdict (NO_VERDICT says why).
+holding more or less of the same thing.
 docs/simulator.md, "Beside an earlier strategy", explains the choices and gives the chance rates.
 """
 from __future__ import annotations
@@ -20,7 +20,7 @@ from collections.abc import Callable, Mapping
 
 import numpy as np
 
-from ..gates import claims, steady
+from ..gates import claims, declines, steady
 from ..gates.claims import FALLING, LOWER_RISK, RETURN, STEADY, claim_of
 from ..gates.edge import daily_returns, resample_rows
 from ..gates.outlook import development_edge
@@ -46,11 +46,16 @@ JUDGED = {
     LOWER_RISK: ("downside_reduction", 0.03, "how much smaller its swings on falling days are than its own fixed mix's, as a "
                                              "share, in returns above cash"),
     STEADY: ("steadiness", 0.1, "yearly gain above cash over its variation, from 21-day months, without compounding"),
+    FALLING: ("sharpe_in_declines", 0.05, "the part of its Sharpe ratio earned in the benchmark fund's declines: yearly gain above "
+                                          "cash in them for each unit of its swings over all the days"),
 }
 IN_DECLINES = ("declines", "declines_beating_cash", "above_cash", "beyond_mix", "outside")
-NO_VERDICT = ("There is no verdict for falling_markets: the data holds only a few declines, and with so few, chance alone "
-              "often makes one of two equal strategies look clearly better. in_declines sets the claim's own figures side by "
-              "side; growth in declines also rises with the amount held.")
+# why the better of two at a claim's figure is not called better when it does not do the claimed job itself
+FALLS_SHORT = {
+    LOWER_RISK: "beside its own fixed mix its swings are no smaller, or it gives up more return than the smaller swings are worth",
+    FALLING: "it beat cash in too few of the declines, or earned too little in them beyond its own fixed mix, or lost more than "
+             "that outside them",
+}
 NOTE = ("Both strategies over the same days, each from cash on the first of them, with this run's data, account and costs. The "
         "earlier one was run again as recorded, so its figures can differ from its card. The range is where the "
         f"difference lies in {LEVEL:.0%} of resamplings of the same stretches of days for both; the worst fall is a single "
@@ -150,15 +155,18 @@ def side_by_side(run: Simulation, earlier: Simulation, name: str, inputs: Inputs
            "columns": ["", *COLUMNS], "rows": [[r[0], *map(short, r[1:], COLUMNS)] for r in rows],
            "daily_correlation": round(float(np.corrcoef(returns)[0, 1]), 2) if varies else None,
            "better_years": better, "years": years}
+    found = None
     if claim == FALLING:
-        found = [measures.judge.measure(r, d.mix, inputs, d.block, FALLING).numbers for r, d in zip(accounts, devs)]
-        return {**out, "in_declines": {k: [short(n[k]) for n in found] for k in IN_DECLINES}, "verdict": None, "why": NO_VERDICT}
-    return {**out, **judged(claim, returns, np.stack([daily_returns(d.mix) for d in devs]), cash, block, settings)}
+        found = [measures.judge.measure(r, d.mix, inputs, d.block, FALLING) for r, d in zip(accounts, devs)]
+        out["in_declines"] = {k: [short(x.numbers[k]) for x in found] for k in IN_DECLINES}
+    return {**out, **judged(claim, returns, np.stack([daily_returns(d.mix) for d in devs]), cash, block, settings, found)}
 
 
-def judged(claim: str, returns: np.ndarray, mixes: np.ndarray, cash: np.ndarray, block: int, settings: Mapping) -> dict:
+def judged(claim: str, returns: np.ndarray, mixes: np.ndarray, cash: np.ndarray, block: int, settings: Mapping,
+           in_declines: list[declines.Declines] | None = None) -> dict:
     """The verdict by one claim, with the figure behind it, from daily returns alone: two rows each, the new
-    strategy first, and `mixes` those of their own fixed mixes. `block` is the longer of the two strategies' own."""
+    strategy first, and `mixes` those of their own fixed mixes. `block` is the longer of the two strategies' own.
+    `in_declines`, for falling_markets, is what the claim's own rules read of each."""
     figure, least, meaning = JUDGED[claim]
     does_the_job, days, above = (True, True), returns.shape[1], returns - cash
     if claim == RETURN:
@@ -174,6 +182,12 @@ def judged(claim: str, returns: np.ndarray, mixes: np.ndarray, cash: np.ndarray,
         both = [_reduction(own, mix) for own, mix in _pairs(per_day.mean(axis=1))]
         does_the_job = [claims.stands(claims.Comparison(r, m, cash, block, settings["bars_per_year"], limits["return_weight"]),
                                       settings) for r, m in zip(returns, mixes)]
+    elif claim == FALLING:
+        block = max(block, settings["falling_markets"]["min_block_bars"])
+        per_day = np.concatenate([[a, a ** 2, a * (d.days > 0)] for a, d in zip(above, in_declines)])
+        resampled, both = ([_sharpe(m[..., k], m[..., k + 1], days, m[..., k + 2]) for k in (0, 3)]
+                           for m in (_resampled(per_day, block), per_day.mean(axis=1)))
+        does_the_job = [_earns_in_declines(d) for d in in_declines]
     else:
         # the claim's own months, but added up and not compounded, which costs a large holding more than a small one
         months = steady.monthly(np.expm1(above), np.zeros_like(above))
@@ -189,22 +203,31 @@ def judged(claim: str, returns: np.ndarray, mixes: np.ndarray, cash: np.ndarray,
     if days / block < LEAST_BLOCKS:
         return {**out, "verdict": None, "why": f"There is no verdict: the common days hold only {days / block:.0f} independent "
                 f"stretches as long as these strategies hold, and at least {LEAST_BLOCKS} are needed."}
-    verdict, why = decide(gain, low, high, least, does_the_job)
+    if claim == FALLING and not in_declines[0].enough(holdout=False):
+        return {**out, "verdict": None, "why": f"There is no verdict: the common days hold {in_declines[0].numbers['declines']} declines, "
+                f"and the claim needs at least {settings['falling_markets']['min_declines']}."}
+    verdict, why = decide(gain, low, high, least, does_the_job, FALLS_SHORT.get(claim, ""))
     return {**out, "verdict": verdict, **({} if why is None else {"why": why})}
 
 
-def decide(gain: float, low: float, high: float, least: float, does_the_job=(True, True)) -> tuple[str, str | None]:
+def _earns_in_declines(found: declines.Declines) -> bool:
+    """The claim's own rules but for the t-statistics. That most declines must beat cash keeps one lucky decline from
+    deciding a verdict."""
+    passed = found.rules(0.0)
+    return all(passed[k]["passed"] for k in ("beats_cash", "own_choice", "given_back"))
+
+
+def decide(gain: float, low: float, high: float, least: float, does_the_job=(True, True), falls_short="") -> tuple[str, str | None]:
     """(the verdict, and why it is not the one the range alone would give). Better or worse needs a range that leaves
-    out zero, a difference large enough to matter, and that the better of the two does the job at all: for
-    `lower_risk`, that it gave up no more return than its smaller swings are worth."""
+    out zero, a difference large enough to matter, and that the better of the two does the claimed job at all, by the
+    claim's own rules for the direction of its figures; `falls_short` is what to say when it does not."""
     if low <= 0 <= high:
         return UNCLEAR, None
     if abs(gain) < least:
         return UNCLEAR, f"The range leaves out zero, but a difference below {least:g} is too small to matter."
     if not does_the_job[gain < 0]:
-        return UNCLEAR, (f"{'This' if gain > 0 else 'The earlier'} strategy cuts its swings on falling days clearly more, but is "
-                         "not called better: beside its own fixed mix its swings are no smaller, or it gives up more return than "
-                         "the smaller swings are worth.")
+        return UNCLEAR, (f"{'This' if gain > 0 else 'The earlier'} strategy has the clearly higher figure, but is not called better, "
+                         f"because it does not do the claimed job itself: {falls_short}.")
     return (BETTER if gain > 0 else WORSE), None
 
 
@@ -235,9 +258,10 @@ def _spread(mean, square, days: int):
     return np.sqrt(np.maximum(square - mean ** 2, 0.0) * days / (days - 1))
 
 
-def _sharpe(mean, square, days: int):
+def _sharpe(mean, square, days: int, part=None):
+    """The Sharpe ratio, or the `part` of the mean that was earned on some of the days over the same swings."""
     spread = _spread(mean, square, days)
-    return np.divide(mean, spread, out=np.zeros_like(spread), where=spread > FLAT) * math.sqrt(BARS_PER_YEAR)
+    return np.divide(mean if part is None else part, spread, out=np.zeros_like(spread), where=spread > FLAT) * math.sqrt(BARS_PER_YEAR)
 
 
 def _reduction(own, mix):

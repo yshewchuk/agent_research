@@ -11,8 +11,8 @@ import pytest
 from engine import tools
 from engine.agents.toolserver import tool_definitions
 from engine.config import Instance
-from engine.gates import resolve_settings
-from engine.gates.claims import CLAIMS, FALLING, LOWER_RISK, RETURN, STEADY
+from engine.gates import declines, resolve_settings
+from engine.gates.claims import CLAIMS, FALLING, LOWER_RISK, RETURN
 from engine.gates.edge import daily_returns
 from engine.gates.jobs import Judge
 from engine.gates.market import Planted, synthetic_market
@@ -125,13 +125,13 @@ def test_two_equally_poor_readings_of_one_signal_cannot_be_told_apart():
     assert found["verdict"] == UNCLEAR and "why" not in found and found["judged_on"]["range"][0] < 0 < found["judged_on"]["range"][1]
 
 
-@pytest.mark.parametrize("claim", [RETURN, LOWER_RISK, STEADY])
+@pytest.mark.parametrize("claim", CLAIMS)
 @pytest.mark.parametrize("make", [lambda w: Follows(MARKET.predictor, w), Sizes])
 def test_holding_more_or_less_of_the_same_thing_is_never_better_or_worse(claim, make):
     large, small = run_of(make(0.9)), run_of(make(0.15))
     for new, earlier in ((large, small), (small, large)):
         found = compared(new, earlier, claim)
-        assert found["verdict"] == UNCLEAR, found
+        assert found["verdict"] in (UNCLEAR, None) if claim == FALLING else found["verdict"] == UNCLEAR, found
         assert abs(found["judged_on"]["difference"]) < view.JUDGED[claim][1]
     rows = rows_of(found)
     assert rows["str-0001"]["annualised_volatility"] > 4 * rows["this strategy"]["annualised_volatility"]
@@ -160,17 +160,59 @@ def test_an_account_that_gives_up_too_much_return_is_not_called_better_at_lower_
     assert judged(LOWER_RISK, kept, own, cash, 10, SETTINGS)["verdict"] == BETTER
     assert judged(LOWER_RISK, kept[::-1], own, cash, 10, SETTINGS)["verdict"] == WORSE
     found = judged(LOWER_RISK, lost, own, cash, 10, SETTINGS)
-    assert found["verdict"] == UNCLEAR and found["judged_on"]["range"][0] > 0.1 and "not called better" in found["why"]
-    assert judged(LOWER_RISK, lost[::-1], own, cash, 10, SETTINGS)["why"].startswith("The earlier strategy cuts")
+    assert found["verdict"] == UNCLEAR and found["judged_on"]["range"][0] > 0.1 and "gives up more return" in found["why"]
+    assert judged(LOWER_RISK, lost[::-1], own, cash, 10, SETTINGS)["why"].startswith("The earlier strategy has the clearly higher")
 
 
-def test_falling_markets_gets_the_claims_own_figures_and_no_verdict():
+def in_declines(returns, mixes, cash, market, settings=SETTINGS):
+    return [declines.compare(r, m, cash, market, 10, settings) for r, m in zip(returns, mixes)]
+
+
+def test_falling_markets_is_judged_by_the_part_of_the_sharpe_ratio_earned_in_declines():
+    rng = np.random.default_rng(2)
+    falls = np.arange(3000) % 500 >= 400                             # six falls of about 30%, each made up afterwards
+    market = np.where(falls, -0.0036, 0.0012) + 0.004 * rng.standard_normal(3000)
+    cash = np.full(3000, 1e-5)
+    good, poor = -0.8 * market * falls, -0.8 * market * (falls & (np.arange(3000) % 500 < 430))
+    mixes = np.stack([-0.8 * market * x.mean() for x in (falls, falls & (np.arange(3000) % 500 < 430))])
+    returns = np.stack([good, poor])
+
+    def verdict(rows, own, settings=SETTINGS):
+        return judged(FALLING, rows, own, cash, 10, settings, in_declines(rows, own, cash, market, settings))
+
+    better = verdict(returns, mixes)
+    assert better["verdict"] == BETTER and verdict(returns[::-1], mixes[::-1])["verdict"] == WORSE
+    figure = better["judged_on"]
+    above, inside = good - cash, declines.decline_days(market[None], 0.1, 0.2)[0] > 0
+    assert figure["figure"] == "sharpe_in_declines"
+    assert figure["this_strategy"] == round((above * inside).mean() / above.std(ddof=1) * math.sqrt(252), 2)
+    # the size of the holding does not count
+    small = np.stack([good, good / 4 + 0.75 * cash])
+    same = verdict(small, np.stack([mixes[0], mixes[0] / 4 + 0.75 * cash]))
+    assert same["verdict"] == UNCLEAR and same["judged_on"]["difference"] == 0.0
+    # one that always holds the inverse fund is its own mix: it earns in declines, but not by its own choice
+    always = np.stack([-0.8 * market, poor])
+    found = verdict(always, np.stack([-0.8 * market, mixes[1]]))
+    assert found["verdict"] == UNCLEAR
+    # nor is one that earned it all in a single decline: that can be luck
+    once = -0.8 * market * (falls & (np.arange(3000) < 500))
+    found = verdict(np.stack([once, 0.0 * market + cash]), np.stack([-0.8 * market / 30, cash]))
+    assert found["judged_on"]["this_strategy"] > 0.05 and found["verdict"] == UNCLEAR
+    lucky, able = (in_declines(np.stack([x]), np.stack([m]), cash, market)[0] for x, m in ((once, -0.8 * market / 30), (good, mixes[0])))
+    assert not view._earns_in_declines(lucky) and view._earns_in_declines(able)
+    assert not lucky.rules(0.0)["beats_cash"]["passed"] and lucky.rules(0.0)["own_choice"]["passed"]     # this rule and no other
+    # with too few declines there is no verdict
+    few = verdict(returns, mixes, {**SETTINGS, "falling_markets": {**SETTINGS["falling_markets"], "min_declines": 7}})
+    assert few["verdict"] is None and "hold 6 declines, and the claim needs at least 7" in few["why"]
+
+
+def test_falling_markets_also_gets_the_claims_own_figures():
     found = compared(GOOD, POOR, FALLING)
     judge = Judge(FALLING, SETTINGS, "EQ", CASH)
     own = judge.measure(GOOD, development_edge(GOOD, INPUTS, starting_cash=CASH, settings=SETTINGS).mix, INPUTS, 63).numbers
-    assert found["verdict"] is None and "few declines" in found["why"] and "judged_on" not in found
     assert found["in_declines"]["declines"] == [own["declines"]] * 2 and set(found["in_declines"]) == set(view.IN_DECLINES)
     assert found["in_declines"]["above_cash"][0] == round(own["above_cash"], 4)
+    assert "in_declines" not in compared(GOOD, POOR, RETURN)
 
 
 def test_the_rules_of_a_verdict():
