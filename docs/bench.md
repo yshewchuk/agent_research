@@ -1302,6 +1302,17 @@ Counts, order, dates, names and texts have the same distribution in both. The fi
 strongly each signal goes with its outcome, by day and by period, the recorded strategy's results, and the fund's volatility and
 drawdowns. In `room_to_improve` the price moves against news of a slow payoff, or its trend would give it away.
 
+A cross-validated linear classifier that has seen many such markets, situations included, tells this many apart (50% is guessing):
+
+| What it sees | Markets | Told apart | Shuffled labels reach it in |
+|---|---:|---:|---:|
+| `--part cards`: every text, count and figure of the three signals' cards and the recorded strategy's, from the engine's tools | 60 | 55.0% | 24% of trials |
+| `--part look-alike`: 48 figures of those cards, worked out directly | 240 | 50.8% | 45% |
+
+One pattern is left. The recorded strategy's yearly Sharpe ratio falls with the year's volatility a little more often in `size_by_risk`
+and a little less often in `trade_less`: 0.8 and 0.4 standard deviations from `already_good`. Over the suite the two cancel. Someone
+who knew that only one kind of room was in question could guess right about two times in three.
+
 ### Scoring
 
 What counts is **what a strategy adds to the recorded one** on the unseen bars: (its Sharpe ratio − the recorded strategy's) × the
@@ -1345,7 +1356,9 @@ Scores of simulated developers over 60 seeds a situation. They choose among five
 | hands in the best looking if it gains 0.25 of Sharpe ratio | +0.78 | +0.83 | **+0.81** |
 | knows the planted effect | +0.99 | +1.00 | **+1.00** |
 
-Any threshold from 0.15 to 0.40 gives the one that judges 0.72 to 0.81.
+Any threshold from 0.15 to 0.40 gives the one that judges 0.72 to 0.81. These are scores before the checks. With gates 1 to 5 (`--gates`, 9
+seeds a situation) the best version passed on all nine markets with room, and the order of the developers was the same: 0.43 for
+the best looking version every time, 0.50 for never handing in, 0.86 for the one that judges.
 
 **Detection power** (`--part power`, two-sided α = 0.10, 300 simulated comparisons each). One side hands in a better version in 20% of the
 sessions where there is room, the other in 50%. All other sessions hand in something no better half of the time, on both sides.
