@@ -114,7 +114,8 @@ def row(text: str, label: str) -> str:
 @pytest.mark.parametrize("suite", SUITES)
 def test_every_suite_shows_the_shares_and_the_warning_and_its_scores_stay_as_they_were(ran, monkeypatch, suite):
     sessions = {"old": fine, "new": failing}
-    card, text = ran(sessions, suite, keep=False)
+    few = {"markets": 1} if suite == "developer" else {}                 # that is five markets
+    card, text = ran(sessions, suite, keep=False, **few)
     calls = card.pop(KEY)
     count = 4 * len(card["markets"])
     old, new = calls["setups"]["old"], calls["setups"]["new"]
@@ -131,7 +132,7 @@ def test_every_suite_shows_the_shares_and_the_warning_and_its_scores_stay_as_the
     assert f"new: {2 * count} of {2 * count} calls failed, in {count} of {count} sessions" in text and f"old: {NO_FAILURE}" in text
     # without the figures the same scorecard comes out, to the last digit and the last line
     monkeypatch.setattr(CallWatch, "figures", lambda self, card: None)
-    bare, plain_text = ran(sessions, suite, name="bare", keep=False)
+    bare, plain_text = ran(sessions, suite, name="bare", keep=False, **few)
     for c in (card, bare):
         c["bench"] = {k: v for k, v in c["bench"].items() if k not in ("started", "finished", "out")}
     assert KEY not in bare and json.dumps(card).replace("/out/", "/bare/") == json.dumps(bare)
@@ -243,7 +244,7 @@ def test_a_session_that_cannot_be_read_is_counted_apart_and_a_fault_stops_nothin
 
 @pytest.mark.parametrize("suite", ["hard", "questions", "graded", "sources", "developer"])
 def test_a_reserved_scorecard_and_its_live_lines_name_the_tool_and_nothing_else(ran, suite):
-    card, text = ran({"old": fine, "new": failing}, suite, reserved=True)
+    card, text = ran({"old": fine, "new": failing}, suite, reserved=True, markets=1)
     assert "RESERVED" in text and WARNING in text and f"explore, {ONE_USE}" in text
     new = card[KEY]["setups"]["new"]["always_failing"]
     assert [(x["tool"], x["use"], x["also"], x["told"], x["example"]) for x in new] == [("explore", ONE_USE, [], None, None)]

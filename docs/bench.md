@@ -171,6 +171,47 @@ part-way is one of those: its records are in its own folder.
 the scorecard gives them away too. They lie outside every instance and lake, readable by you alone,
 and the sandbox opens no file for submitted code. Do not copy them into an instance.
 
+## Failed calls, on every scorecard
+
+A tool, or one way of using it, can fail every time while the scores say nothing of it. So every suite's
+scorecard, for finders and for developers, ends with a part on failed calls, and so does `agent compare`:
+
+- the share of sessions with such a call;
+- the share of a session's calls that failed or were refused, for all tools and for each. A tool's
+  share is over the sessions that called it.
+
+These are shares and not counts, so that trying less does not look better. They are means as in the
+main scores, with every market weighing the same; the calls themselves stand in brackets. The
+difference between two set-ups has its uncertainty from dealing sessions within each market, as in the
+[graded suite](#comparing-two-finished-scorecards). A transcript is read as by the
+[survey](#surveying-many-sessions): a call refused because a budget was used up counts too, and so does
+one whose session ended before the reply came. Texts are masked in the same way. A session that made no
+call, or cannot be read, is in none of these figures, and the part says how many there were. The
+evaluator's sessions are not read.
+
+**It is a side figure.** It is in no score. It may break a tie between versions the main score cannot
+tell apart, and it never decides alone.
+
+**The warning.** When a tool or a use fails every time or nearly so, by the survey's rule, the scorecard
+and the comparison say so at the top: which use, how often, in how many sessions, and one example. Do
+not rely on such a result before someone has looked: agents that could not use a tool may have been
+scored for that. No score is changed. "Used too little to judge" is fewer than three calls, or calls in
+one session only.
+
+**While the benchmark runs** the same check is made after 8, 16 and 32 sessions of a set-up, with a line
+among the messages on the screen (standard error, so it is in the log when you send that to a file):
+
+```
+new: WARNING after 8 sessions: explore, code with data.ref(): 11 of 11 calls failed, in 6 sessions. The benchmark goes on; ...
+```
+
+It stops nothing. **To stop a run early**, press Ctrl-C, or end a run in the background with
+`kill <process id>` (not `-9`). The running sessions are stopped, and the scorecard keeps every trial that
+had finished ([above](#reading-the-basic-scorecard)). A stopped benchmark cannot be taken up again or compared with another.
+
+A reserved scorecard, and the lines while it runs, name the tool and its figures only. An older
+scorecard has no such figures. It still compares, and the rows then say "not recorded".
+
 ## The hard suite
 
 ```sh
