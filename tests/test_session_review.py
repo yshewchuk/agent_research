@@ -185,7 +185,7 @@ def digest_of(out: Path, scratch: Path, setup: str | None = None):
     (lambda c: c["bench"].update(seed=bench.DEVELOPER_RESERVED_START), "reserved markets"),
     (lambda c: c["bench"].update(finished=None, stopped="KeyboardInterrupt: "), "not finished .it stopped early"),
     (lambda c: c.update(missing=["mine on the market 'm05'"]), "not finished"),
-    (lambda c: c["bench"].update(suite="hard"), "only the graded, sources, marketwide, stocks, developer suites can be reviewed, not hard"),
+    (lambda c: c["bench"].update(suite="hard"), "only the graded, sources, marketwide, stocks, developer, earlier-work suites can be reviewed, not hard"),
     (lambda c: c["bench"].pop("suite"), "not basic"),
     (lambda c: c["setups"].append({"name": "other"}), "choose one with --setup: mine or other"),
     (lambda c: c["setups"][0].update(name="renamed"), "is gone"),
@@ -429,7 +429,7 @@ def test_a_different_role_text_of_the_setup_is_shown_as_a_difference(developer, 
     assert "+Try the opposite once." in make_message(done, digest, sessions, None)[0]
 
 
-@pytest.mark.parametrize("suite", ["graded", "sources", "developer"])
+@pytest.mark.parametrize("suite", ["graded", "sources", "developer", "earlier-work"])
 def test_the_guide_says_what_each_suite_can_detect(suite):
     assert "etection power" in power_passage(suite) and "sessions" in power_passage(suite) and "\n## " not in power_passage(suite)
 

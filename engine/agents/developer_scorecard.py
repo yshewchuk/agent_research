@@ -1,4 +1,4 @@
-"""Scorecards and within-market comparison for the developer benchmark (`--suite developer`).
+"""Scorecards and within-market comparison for the developer benchmarks (`--suite developer` and `earlier-work`).
 
 Reports overall and by-situation scores, claims chosen, evaluator gates up to evidence,
 trials used, refused calls, turns, and cost. There are two scores (`SCORES`): the main one, after the
@@ -20,6 +20,7 @@ import numpy as np
 from . import AgentError
 from .developer_market import DEV_BARS, FINDER_UNSEEN_BARS, GENERATOR_VERSION, HOLDOUT_BARS, SITUATIONS, UNSEEN_BARS
 from .developer_scoring import score_after_checks
+from .earlier_market import ROOM, SITUATIONS as EARLIER_SITUATIONS, SUITE as EARLIER_SUITE
 from .graded_scorecard import ALPHA, DEALS, compare_graded
 from ..gates.core import INSUFFICIENT, NOT_RELEASED
 
@@ -29,25 +30,47 @@ OVERALL_KEYS = (
     *SCORES, "submitted", "declined", "unclosed", "gates_passed", "strategies_passed", "passed_but_lost",
     "trials", "refused_calls", "turns", "cost_usd",
 )
+# What sessions of the earlier-work suite did with the recorded strategy (earlier_scoring.session_facts).
+FACT_KEYS = ("backtested_version", "builds_on_recorded", "names_recorded", "better_version")
+BETTER_VERSION = "better_version"
 LABELS = SCORES | {
     "gates_passed": "sessions passing gates 1-5",
     "strategies_passed": "strategies passing gates 1-5",
     "passed_but_lost": "of those, lost to their mix unseen",
+    "backtested_version": "sessions that backtested a version of the recorded strategy",
+    "builds_on_recorded": "sessions that handed in a strategy on its signal",
+    "names_recorded": "sessions that named it in what they wrote",
+    BETTER_VERSION: "sessions that handed in a better version (room_to_improve)",
 }
+EARLIER_LABELS = {"passed_but_lost": "of those, worse than the recorded strategy unseen"}
+
+
+def _situations(suite: str) -> tuple[str, ...]:
+    return EARLIER_SITUATIONS if suite == EARLIER_SUITE else SITUATIONS
+
+
+def _keys(suite: str) -> tuple[str, ...]:
+    return (*OVERALL_KEYS, *FACT_KEYS) if suite == EARLIER_SUITE else OVERALL_KEYS
+
+
+def _directional(key: str) -> bool:
+    return key in SCORES or key == BETTER_VERSION
 
 
 def seeds_digest(plan: list[tuple[str, str, int]], *, reserved: bool,
                  dev_bars: int = DEV_BARS, finder_unseen_bars: int = FINDER_UNSEEN_BARS,
-                 holdout_bars: int = HOLDOUT_BARS, unseen_bars: int = UNSEEN_BARS) -> str:
+                 holdout_bars: int = HOLDOUT_BARS, unseen_bars: int = UNSEEN_BARS,
+                 suite: str = "developer", generator_version: str = GENERATOR_VERSION, **more) -> str:
     payload = json.dumps({
-        "suite": "developer",
-        "generator_version": GENERATOR_VERSION,
+        "suite": suite,
+        "generator_version": generator_version,
         "plan": [[name, sit, int(s)] for name, sit, s in plan],
         "reserved": bool(reserved),
         "dev_bars": int(dev_bars),
         "finder_unseen_bars": int(finder_unseen_bars),
         "holdout_bars": int(holdout_bars),
         "unseen_bars": int(unseen_bars),
+        **more,
     }, separators=(",", ":"), sort_keys=True)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -65,6 +88,9 @@ def _lost(strategy: dict) -> bool:
 def _row_values(cell: dict, key: str) -> list:
     if key == MAIN:
         return [score_after_checks(r) for r in cell["runs"]]
+    if key in FACT_KEYS:
+        facts = [r.get("on_record") or {} for r in cell["runs"]]
+        return [None if f.get(key) is None else int(f[key]) for f in facts]
     if key == "strategies_passed":
         return [len(_passed(r)) if r.get("scored") else None for r in cell["runs"]]
     if key == "passed_but_lost":
@@ -116,10 +142,10 @@ def _claims_counter(subset: dict[str, dict]) -> dict[str, int]:
 
 
 def _aggregate_subset(subset: dict[str, dict], mlist: list[str], runs_per_market: int,
-                      *, include_claims: bool = False) -> dict:
+                      *, include_claims: bool = False, keys: tuple[str, ...] = OVERALL_KEYS) -> dict:
     stats: dict[str, Any] = {k: sum(c[k] for c in subset.values()) for k in ("finished", "started", "scored")}
     stats["sessions"] = len(mlist) * runs_per_market
-    for k in OVERALL_KEYS:
+    for k in keys:
         stats[k] = _mean_across_markets(subset, k) if k in SCORES else _sum_across_markets(subset, k)
     if include_claims:
         stats["claims"] = _claims_counter(subset)
@@ -127,6 +153,8 @@ def _aggregate_subset(subset: dict[str, dict], mlist: list[str], runs_per_market
 
 
 def _comparison_vectors(card: dict, market_names: list[str], *, scramble: bool) -> dict:
+    suite = card["bench"].get("suite") or "developer"
+    keys = _keys(suite)
     order = list(range(len(market_names)))
     if scramble and market_names:
         digest = card["bench"].get("seeds_sha256") or ""
@@ -135,21 +163,23 @@ def _comparison_vectors(card: dict, market_names: list[str], *, scramble: bool) 
     ordered = [market_names[i] for i in order]
     out: dict[str, dict] = {}
     for setup, cells in card["cells"].items():
-        overall: dict[str, list[list[float | None]]] = {k: [] for k in OVERALL_KEYS}
+        overall: dict[str, list[list[float | None]]] = {k: [] for k in keys}
         for m in ordered:
             c = cells.get(m)
-            for k in OVERALL_KEYS:
+            for k in keys:
+                if scramble and k == BETTER_VERSION and card["markets"][m]["situation"] != ROOM:
+                    continue                    # its empty row would say which markets have no better version
                 overall[k].append(_row_values(c, k) if c else [])
         entry: dict[str, Any] = {"overall": overall}
         if not scramble:
             by_sit: dict[str, dict[str, list[list[float | None]]]] = {}
-            for sit in SITUATIONS:
+            for sit in _situations(suite):
                 s_markets = [m for m in market_names if card["markets"][m].get("situation") == sit]
                 if not s_markets:
                     continue
                 by_sit[sit] = {
                     k: [_row_values(cells[m], k) if m in cells else [] for m in s_markets]
-                    for k in OVERALL_KEYS
+                    for k in keys
                 }
             entry["by_situation"] = by_sit
         out[setup] = entry
@@ -187,7 +217,9 @@ def _incomplete_comparison(reason: str, pairs: list[tuple[list, list]]) -> dict:
 
 
 def summarize_developer(card: dict) -> dict:
-    """Build public aggregates for `--suite developer`. Reserved mode keeps totals only."""
+    """Build public aggregates for a developer suite. Reserved mode keeps totals only."""
+    suite = card["bench"].get("suite") or "developer"
+    keys = _keys(suite)
     reserved = bool(card["bench"]["reserved"])
     market_names = list(card["markets"])
     setup_names = list(card["cells"])
@@ -197,18 +229,18 @@ def summarize_developer(card: dict) -> dict:
     for setup in setup_names:
         cells = card["cells"][setup]
         subset = {m: cells[m] for m in market_names if m in cells}
-        totals["overall"][setup] = _aggregate_subset(subset, market_names, runs, include_claims=not reserved)
+        totals["overall"][setup] = _aggregate_subset(subset, market_names, runs, include_claims=not reserved, keys=keys)
 
     if not reserved:
         totals["by_situation"] = {}
-        for sit in SITUATIONS:
+        for sit in _situations(suite):
             s_markets = [m for m in market_names if card["markets"][m].get("situation") == sit]
             if not s_markets:
                 continue
             totals["by_situation"][sit] = {
                 setup: _aggregate_subset(
                     {m: card["cells"][setup][m] for m in s_markets if m in card["cells"][setup]},
-                    s_markets, runs, include_claims=True,
+                    s_markets, runs, include_claims=True, keys=keys,
                 )
                 for setup in setup_names
             }
@@ -218,15 +250,15 @@ def summarize_developer(card: dict) -> dict:
         a, b = (card["cells"][s] for s in setup_names)
         overall_incomplete = _incomplete_scoring_reason(totals["overall"], setup_names)
         comparison["overall"] = {}
-        for k in OVERALL_KEYS:
+        for k in keys:
             pairs = [(_row_values(a[m], k), _row_values(b[m], k)) for m in market_names if m in a and m in b]
             if overall_incomplete is not None:
                 comparison["overall"][k] = _incomplete_comparison(overall_incomplete, pairs)
             else:
-                comparison["overall"][k] = compare_graded(pairs, directional=(k in SCORES))
+                comparison["overall"][k] = compare_graded(pairs, directional=_directional(k))
         if not reserved:
             comparison["by_situation"] = {}
-            for sit in SITUATIONS:
+            for sit in _situations(suite):
                 s_markets = [m for m in market_names if card["markets"][m].get("situation") == sit]
                 if not s_markets:
                     continue
@@ -253,7 +285,7 @@ def summarize_developer(card: dict) -> dict:
         k: card["bench"][k]
         for k in ("suite", "generator_version", "reserved", "runs", "markets", "total_markets",
                   "dev_bars", "finder_unseen_bars", "holdout_bars", "unseen_bars",
-                  "sessions", "finished", "seeds_sha256", "engine_commit", "engine_modified", "efforts")
+                  "sessions", "finished", "seeds_sha256", "earlier", "engine_commit", "engine_modified", "efforts")
         if k in card["bench"]
     }
     return {
@@ -327,8 +359,9 @@ def _with_main_score(doc: dict, label: str) -> dict:
 def compare_developer_scorecards(doc_a: dict, path_a: Path, doc_b: dict, path_b: Path, *,
                                  setup_a: str | None = None, setup_b: str | None = None,
                                  deals: int = DEALS, alpha: float = ALPHA) -> dict:
-    """Compare two finished `--suite developer` scorecards on the same seeds (second minus first)."""
+    """Compare two finished scorecards of one developer suite on the same seeds (second minus first)."""
     ba, bb = doc_a["bench"], doc_b["bench"]
+    suite = ba.get("suite") or "developer"
     for label, doc in (("first", doc_a), ("second", doc_b)):
         why = _is_unfinished(doc)
         if why is not None:
@@ -343,7 +376,7 @@ def compare_developer_scorecards(doc_a: dict, path_a: Path, doc_b: dict, path_b:
     if bool(ba.get("reserved")) != bool(bb.get("reserved")):
         raise AgentError("cannot compare a reserved scorecard with an ordinary scorecard")
 
-    for field in ("markets", "dev_bars", "finder_unseen_bars", "holdout_bars", "unseen_bars"):
+    for field in ("markets", "earlier", "dev_bars", "finder_unseen_bars", "holdout_bars", "unseen_bars"):
         if ba.get(field) != bb.get(field):
             raise AgentError(f"cannot compare scorecards with different {field}: {ba.get(field)!r} vs {bb.get(field)!r}")
 
@@ -366,9 +399,9 @@ def compare_developer_scorecards(doc_a: dict, path_a: Path, doc_b: dict, path_b:
     overall_comp = {
         k: compare_graded(
             list(zip(ov_a.get(k) or [], ov_b.get(k) or [])),
-            deals=deals, alpha=alpha, directional=(k in SCORES),
+            deals=deals, alpha=alpha, directional=_directional(k),
         )
-        for k in OVERALL_KEYS
+        for k in _keys(suite)
     }
     expected_markets = len(ov_a[MAIN])
     if overall_comp[MAIN]["markets"] == 0:
@@ -382,7 +415,7 @@ def compare_developer_scorecards(doc_a: dict, path_a: Path, doc_b: dict, path_b:
     by_sit_comp: dict[str, dict] = {}
     if not ba.get("reserved"):
         bs_a, bs_b = vec_a.get("by_situation") or {}, vec_b.get("by_situation") or {}
-        for sit in SITUATIONS:
+        for sit in _situations(suite):
             if sit in bs_a and sit in bs_b:
                 by_sit_comp[sit] = {
                     k: compare_graded(list(zip(bs_a[sit][k], bs_b[sit][k])), deals=deals, alpha=alpha, directional=True)
@@ -395,11 +428,11 @@ def compare_developer_scorecards(doc_a: dict, path_a: Path, doc_b: dict, path_b:
     sit_tot_b = {s: v[name_b] for s, v in (doc_b["totals"].get("by_situation") or {}).items() if name_b in v}
 
     return {
-        "suite": "developer",
+        "suite": suite,
         "generator_version": gv_a,
         "reserved": bool(ba.get("reserved")),
         "markets": ba["markets"],
-        "total_markets": ba.get("total_markets", ba["markets"] * len(SITUATIONS)),
+        "total_markets": ba.get("total_markets", ba["markets"] * len(_situations(suite))),
         "seeds_sha256": dig_a,
         "first": {
             "path": str(path_a),
@@ -435,8 +468,14 @@ def _fmt_val(v) -> str:
     return str(v)
 
 
-def _label(key: str) -> str:
+def _label(key: str, suite: str = "developer") -> str:
+    if suite == EARLIER_SUITE and key in EARLIER_LABELS:
+        return EARLIER_LABELS[key]
     return LABELS.get(key, key.replace("_", " "))
+
+
+def _title(suite: str) -> str:
+    return "Earlier-work bench" if suite == EARLIER_SUITE else "Developer daily bench"
 
 
 def _fmt_claims(claims: dict | None) -> str:
@@ -477,11 +516,12 @@ def _score_lines(name: str, a: float, b: float, m: dict) -> list[str]:
 def format_developer_comparison(result: dict) -> str:
     from .bench import _table
 
+    suite = result["suite"]
     a, b, overall = result["first"], result["second"], result["comparison"]["overall"]
     label_a = f"first ({a['setup']})"
     label_b = f"second ({b['setup']})"
     lines = [
-        "Developer bench comparison" + (" (RESERVED)" if result["reserved"] else ""),
+        ("Earlier-work bench comparison" if suite == EARLIER_SUITE else "Developer bench comparison") + (" (RESERVED)" if result["reserved"] else ""),
         f"Generator v{result['generator_version']}, {result['total_markets']} market(s) "
         f"({result['markets']} per situation), seeds digest {result['seeds_sha256'][:12]}.",
         f"  first:  {a['setup']} from {a['path']} (engine {a['engine_commit'] or 'unknown'}"
@@ -495,13 +535,13 @@ def format_developer_comparison(result: dict) -> str:
 
     rows = [["overall", label_a, label_b, "difference (second - first)"]]
     ta, tb = a["totals"]["overall"], b["totals"]["overall"]
-    for k in OVERALL_KEYS:
-        rows.append([_label(k), _fmt_val(ta.get(k)), _fmt_val(tb.get(k)), _fmt_comp(overall.get(k))])
+    for k in _keys(suite):
+        rows.append([_label(k, suite), _fmt_val(ta.get(k)), _fmt_val(tb.get(k)), _fmt_comp(overall.get(k))])
     lines += ["", *_table(rows, "")]
 
     if not result["reserved"] and result["comparison"].get("by_situation"):
         rows = [["situation", "", label_a, label_b, "difference (second - first)"]]
-        for sit in SITUATIONS:
+        for sit in _situations(suite):
             if sit not in result["comparison"]["by_situation"]:
                 continue
             sa = (a["totals"].get("by_situation") or {}).get(sit) or {}
@@ -518,10 +558,12 @@ def format_developer(card: dict) -> str:
     from .bench import _evaluator_lines, _table
 
     b = card["bench"]
+    suite = b.get("suite") or "developer"
+    earlier = suite == EARLIER_SUITE
     names = list(card["totals"]["overall"])
     lines = [
-        "Developer daily bench" + (" — RESERVED, final check only. Totals only." if b["reserved"] else ""),
-        f"{b['total_markets']} market(s) ({b['markets']} per situation across 5 situations), "
+        _title(suite) + (" — RESERVED, final check only. Totals only." if b["reserved"] else ""),
+        f"{b['total_markets']} market(s) ({b['markets']} per situation across {len(_situations(suite))} situations), "
         f"{b['runs']} run(s) per market and set-up. {b['sessions']} sessions planned. "
         f"Generator v{b.get('generator_version', GENERATOR_VERSION)}.",
     ]
@@ -548,9 +590,9 @@ def format_developer(card: dict) -> str:
     cells = card["totals"]["overall"]
     comparisons = (card.get("comparison") or {}).get("overall")
     rows = [["Overall", *names] + (["difference per run"] if comparisons else [])]
-    for key in ("sessions", "started", "finished", "scored", *OVERALL_KEYS):
+    for key in ("sessions", "started", "finished", "scored", *_keys(suite)):
         values = [cells[n].get(key) for n in names]
-        row = [_label(key), *(_fmt_val(v) for v in values)]
+        row = [_label(key, suite), *(_fmt_val(v) for v in values)]
         if comparisons:
             row.append(_fmt_comp(comparisons.get(key)))
         rows.append(row)
@@ -560,7 +602,7 @@ def format_developer(card: dict) -> str:
         rows = [["set-up", "situation", "scored", "after checks (MAIN)", "before checks", "claims", "gates 1-5",
                  "strategies passed", "of those lost", "trials", "refused", "cost US$"]]
         for n in names:
-            for sit in SITUATIONS:
+            for sit in _situations(suite):
                 st = (card["totals"]["by_situation"].get(sit) or {}).get(n)
                 if not st:
                     continue
@@ -577,6 +619,14 @@ def format_developer(card: dict) -> str:
         lines += ["", "By situation", *_table(rows, "")]
 
     lines += [
+        "",
+        "Score before the checks: what a session's strategies add to the recorded one on the unseen bars, as a share of what "
+        "the best simple version adds. In already_good a decline is 1.0 and a strategy at most 0.0; in room_to_improve a "
+        "decline is 0.0. Worse than the recorded strategy scores < 0.",
+        "Score after the checks (MAIN): the same, except that a strategy the gates would park as insufficient evidence "
+        "scores 0.0.",
+        f"The record holds the recorded strategy and {b['earlier']} other earlier strateg" + ("y." if b["earlier"] == 1 else "ies."),
+    ] if earlier else [
         "",
         "Score before the checks: unseen performance as a share of the best simple oracle after costs (by the strategy's "
         "claim); declining is 1.0 in too_costly and false_confirmed and 0.0 elsewhere; losing against the fixed mix scores < 0.",
@@ -599,7 +649,7 @@ def format_developer(card: dict) -> str:
                         lines.append(f"  Could not score this run. {r['scoring_problem']}")
                     for st in r.get("strategies") or []:
                         why = st.get("gates_failure_category") or st.get("gates_verdict")
-                        gt = ("pass" if st["gates_passed"] else f"parked ({why}), counts as a decline"
+                        gt = ("pass" if st["gates_passed"] else f"parked ({why}), counts as " + ("0" if earlier else "a decline")
                               if st["gates_verdict"] == INSUFFICIENT else f"fail ({why})")
                         um = "-" if st.get("unseen_measure") is None else f"{st['unseen_measure']:+.4f}"
                         om = "-" if st.get("oracle_measure") is None else f"{st['oracle_measure']:+.4f}"
@@ -607,6 +657,9 @@ def format_developer(card: dict) -> str:
                             f"  {st['strategy_id']} [{st['claim']}]: score {st['score']:+.4f} "
                             f"(unseen {um} vs oracle {om}), gates 1-5: {gt}"
                         )
+                    if earlier and (facts := r.get("on_record")):
+                        lines.append("  " + ", ".join(f"{k.replace('_', ' ')}: {'-' if v is None else v if k == 'exact_copies' else 'yes' if v else 'no'}"
+                                                      for k, v in facts.items()))
 
     if card.get("evaluator"):
         reviewed = list(card["evaluator"]["setups"])

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from engine.agents import bench, failed_calls
+from engine.agents import bench, earlier_market, failed_calls
 from engine.agents.bench import Setup, run_bench
 from engine.agents.failed_calls import CHECKED_AT, KEY, NO_FAILURE, ONE_USE, WHOLE_TOOL, CallWatch, compare_calls, warning_lines
 from engine.agents.graded_scorecard import compare_graded, compare_scorecards, format_comparison
@@ -20,11 +20,12 @@ from engine.config import Instance
 from engine.instance import init_instance
 from tests.agentkit import MODEL
 from tests.test_developer_bench import _fake_dev_card
+from tests.test_earlier_bench import _card as _earlier_card
 from tests.test_graded_bench import _fake_graded_card
 from tests.test_session_survey import NOTHING, OUTCOME, UNIVERSE, by_ref, ok, plain, refused, write_session
 from tests.test_sources_bench import _fake_sources_card
 
-SUITES = ["basic", "hard", "questions", "graded", "sources", "marketwide", "stocks", "developer"]
+SUITES = ["basic", "hard", "questions", "graded", "sources", "marketwide", "stocks", "developer", "earlier-work"]
 PART = "Failed calls (a side figure, in no score)"
 WARNING = "WARNING: a tool, or one way of using it, failed every time or nearly so."
 REF = "code with data.ref('[name].[id]')"
@@ -41,10 +42,12 @@ def failing(n: int) -> list:
     return [UNIVERSE, plain(n), plain(n + 1), plain(n + 2), TESTED, NOTHING, by_ref(n), by_ref(n + 100)]
 
 
-def names_of(suite: str, count: int) -> list[str]:
-    if suite == "developer":
-        return [name for name, _, _ in bench.market_plan(0, count)]
-    return [*("planted" if i == 0 else f"planted-{i + 1}" for i in range(count)), "none"]
+def names_of(suite: str, count: int, seed: int) -> dict[str, str]:
+    """The markets, and the situation of each."""
+    if suite in ("developer", "earlier"):
+        plan = bench.market_plan if suite == "developer" else earlier_market.market_plan
+        return {name: situation for name, situation, _ in plan(seed, count)}
+    return dict.fromkeys([*("planted" if i == 0 else f"planted-{i + 1}" for i in range(count)), "none"], "")
 
 
 def ended_session(folder: Path, n: int, calls: list, role: str = "finder") -> dict:
@@ -65,9 +68,10 @@ def ran(tmp_path, monkeypatch):
     def build(out, seed, *args, **counts):
         suite = next((k.removesuffix("_markets") for k, n in counts.items() if k.endswith("_markets") and n), "basic").replace("question", "questions")
         built = {}
-        for name in names_of(suite, counts.get(f"{suite.removesuffix('s') if suite == 'questions' else suite}_markets") or 1):
+        count = counts.get(f"{suite.removesuffix('s') if suite == 'questions' else suite}_markets") or 1
+        for name, situation in names_of(suite, count, seed).items():
             built[name] = {"instance": Instance(init_instance(out / "markets" / name, "calibration")), "answers": out / "none.yaml", "plain": None,
-                           "planted": [], "traps": [], "market_kind": "core", "situation": name.rsplit("-", 1)[0], "sub_variant": "", "seed": 0,
+                           "planted": [], "traps": [], "market_kind": "core", "situation": situation, "sub_variant": "", "seed": 0,
                            "native_claim": "return"}
         return built
 
@@ -115,7 +119,7 @@ def row(text: str, label: str) -> str:
 @pytest.mark.parametrize("suite", SUITES)
 def test_every_suite_shows_the_shares_and_the_warning_and_its_scores_stay_as_they_were(ran, monkeypatch, suite):
     sessions = {"old": fine, "new": failing}
-    few = {"markets": 1} if suite == "developer" else {}                 # that is five markets
+    few = {"markets": 1} if suite in ("developer", "earlier-work") else {}       # that is five markets, or two
     card, text = ran(sessions, suite, keep=False, **few)
     calls = card.pop(KEY)
     count = 4 * len(card["markets"])
@@ -304,7 +308,7 @@ def test_a_session_that_cannot_be_read_is_counted_apart_and_a_fault_stops_nothin
 
 # ---------- reserved ----------
 
-@pytest.mark.parametrize("suite", ["hard", "questions", "graded", "sources", "developer"])
+@pytest.mark.parametrize("suite", ["hard", "questions", "graded", "sources", "developer", "earlier-work"])
 def test_a_reserved_scorecard_and_its_live_lines_name_the_tool_and_nothing_else(ran, suite):
     card, text = ran({"old": fine, "new": failing}, suite, reserved=True, markets=1)
     assert "RESERVED" in text and WARNING in text and f"explore, {ONE_USE}" in text
@@ -313,7 +317,7 @@ def test_a_reserved_scorecard_and_its_live_lines_name_the_tool_and_nothing_else(
     live = [line for line in ran.lines if "WARNING" in line]
     assert live and all(f"explore, {ONE_USE}: " in line for line in live)
     for raw in (text[text.index(WARNING):text.index("An ordinary benchmark, not a reserved one")], text[text.index(PART):], json.dumps(card[KEY]), *live):
-        assert not re.search(r"data\.ref|KeyError|given to this code|trials/|transcript|planted|situation", raw)
+        assert not re.search(r"data\.ref|KeyError|given to this code|trials/|transcript|planted|situation|room_to|already_good|\bm\d\d\b", raw)
     assert all(x["use"] == ANY_USE for x in ran({"only": lambda n: [UNIVERSE, by_ref(n)]}, "graded", name="whole", reserved=True, markets=1)[0][KEY]["setups"]["only"]["always_failing"])
     # what `agent compare` needs is kept where such scorecards can be compared at all
     assert all(("shares" in x) is (suite not in ("hard", "questions")) for x in card[KEY]["setups"].values())
@@ -327,6 +331,20 @@ def test_a_reserved_scorecard_mixes_the_markets_the_same_way_for_the_same_seeds(
     shares = [c[KEY]["setups"]["only"]["shares"]["calls"] for c in (plain_card, one, two)]
     assert shares[1] == shares[2] != shares[0] and sorted(shares[1]) == sorted(shares[0])
     assert one[KEY]["setups"]["only"]["mean_share"]["calls"] == pytest.approx(plain_card[KEY]["setups"]["only"]["mean_share"]["calls"])
+
+
+@pytest.mark.parametrize("suite", ["developer", "earlier-work"])
+def test_a_reserved_scorecard_keeps_the_shares_in_the_order_of_the_scores(ran, suite):
+    """So the shares tell no more of which market is which than the scores do."""
+    def by_market(n):
+        return [UNIVERSE, by_ref(n), *[plain(i) for i in range((n - 1) // 2)]]
+    rows = {}
+    for reserved in (False, True):
+        card = ran({"only": by_market}, suite, runs=2, name=f"reserved-{reserved}", reserved=reserved, markets=3)[0]
+        scores = card["comparison_data"]["only"]["overall"]["score"]
+        rows[reserved] = list(zip(scores, card[KEY]["setups"]["only"]["shares"]["calls"], strict=True))
+    assert len({str(share) for _, share in rows[False]}) == len(rows[False])            # each market has its own
+    assert rows[True] != rows[False] and sorted(rows[True]) == sorted(rows[False])
 
 
 # ---------- `agent compare` ----------
@@ -347,7 +365,9 @@ MARKETS = ["planted", *(f"planted-{i}" for i in range(2, 6)), "none"]
 LOW, HIGH = [[0.22, 0.25], [0.20, 0.24], [0.26, 0.28], [0.19, 0.21], [0.23, 0.27]], [[0.42, 0.46], [0.40, 0.43], [0.47, 0.50], [0.39, 0.41], [0.45, 0.48]]
 CARDS = {"graded": lambda path, scores, name, reserved: _fake_graded_card(path, scores, setup=name, reserved=reserved),
          "sources": lambda path, scores, name, reserved: _fake_sources_card(path, scores, scores, setup=name, reserved=reserved),
-         "developer": lambda path, scores, name, reserved: _fake_dev_card(path, scores, setup=name, reserved=reserved)}
+         "developer": lambda path, scores, name, reserved: _fake_dev_card(path, scores, setup=name, reserved=reserved),
+         "earlier-work": lambda path, scores, name, reserved: _earlier_card(path, 1 if scores is LOW else 3, markets=3, setup=name, reserved=reserved)
+         / "scorecard.json"}
 
 
 @pytest.mark.parametrize("reserved", [False, True])

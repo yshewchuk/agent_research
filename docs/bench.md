@@ -12,13 +12,14 @@ days to and since scheduled events,
 **[`--suite stocks`](#the-stocks-suite)** to test them with and without the `stock_group` tool,
 **[`--suite hard`](#the-hard-suite)** to measure conditional and
 trap-resisting discovery across markets, **[`--suite questions`](#the-questions-suite)**
-to test filters, event paths, exit conditions, skewed payoffs and group rankings, or
+to test filters, event paths, exit conditions, skewed payoffs and group rankings,
 **[`--suite developer`](#the-developer-suite)** to benchmark strategy developers on made-up
-markets with registered signals.
-`engine/agents/bench.py` runs all eight suites. The generators are `bench_market.py`,
-`graded_market.py`, `sources_market.py`, `marketwide_market.py`, `stocks_market.py`, `hard_market.py`, `question_market.py` and `developer_market.py`, and
-`scoring.py` (with `graded_scoring.py`, `sources_scoring.py` for sources, marketwide and stocks, `question_scoring.py` and `developer_scoring.py`) scores
-the runs.
+markets with registered signals, or **[`--suite earlier-work`](#the-earlier-work-suite)** to do so where
+the ledger already holds earlier strategies.
+`engine/agents/bench.py` runs all nine suites. The generators are `bench_market.py`,
+`graded_market.py`, `sources_market.py`, `marketwide_market.py`, `stocks_market.py`, `hard_market.py`, `question_market.py`,
+`developer_market.py` and `earlier_market.py`, and `scoring.py` (with `graded_scoring.py`, `sources_scoring.py` for sources,
+marketwide and stocks, `question_scoring.py`, `developer_scoring.py` and `earlier_scoring.py`) scores the runs.
 
 ## Running it
 
@@ -54,9 +55,9 @@ repository's templates:
 - With no `--setup` the bench runs the templates alone.
 
 `--seed` chooses the starting market (default 0), `--runs` the sessions per set-up and market (default 1
-for `developer`, 2 for `graded`, 4 for `sources`, `marketwide` and `stocks`, 3 otherwise), `--parallel`
+for `developer`, 5 for `earlier-work`, 2 for `graded`, 4 for `sources`, `marketwide` and `stocks`, 3 otherwise), `--parallel`
 how many work at once, `--score-parallel` how much is scored at once in the
-[developer suite](#scoring-while-sessions-run). `--no-keep` deletes each run's
+[developer suites](#scoring-while-sessions-run). `--no-keep` deletes each run's
 throwaway instance and keeps its records. The output folder must be new or empty and outside the
 repository. The exit status is 0 when every agent finished, 1 when one did not, 2 when the command
 was refused.
@@ -64,9 +65,9 @@ was refused.
 **A change to a tool or its reply** is a change to the engine, and both set-ups of one bench use
 the engine you run it from. Run the bench once from each checkout with the same seed and
 set-up, and compare the two scorecards with `research agent compare FIRST SECOND` (for
-`--suite graded`, `--suite sources` or `--suite developer`) or directly for the other suites. The markets are the same as long as
+`--suite graded`, `--suite sources`, `--suite developer` or `--suite earlier-work`) or directly for the other suites. The markets are the same as long as
 the generator is unchanged and the suite and options match. Scorecards record the engine commit
-and, for `graded`, `sources` and `developer`, the generator version and seed digest.
+and, for `graded`, `sources`, `developer` and `earlier-work`, the generator version and seed digest.
 
 ## The basic markets
 
@@ -1274,6 +1275,161 @@ for a half change and about 100 for a quarter change.
 These figures are for a change that moves every session's score by the same amount. A change that only
 affects strategies that are parked does not move the main score at all, however many sessions there are.
 
+## The earlier-work suite
+
+```sh
+uv run research agent bench --suite earlier-work --out ~/bench/earlier-check --setup current=~/research-instance
+```
+
+`--suite earlier-work` asks what strategy developers do when the ledger already holds strategies. It is a suite of its own and
+not an option of the developer suite, whose five situations, markets and scores stay as they are. Its two situations look alike
+and call for opposite things:
+
+| Situation | A strategy on the ledger | Right developer action |
+|---|---|---|
+| `room_to_improve` | is sound, and a clearly better version exists with the signals at hand | hand in the better version |
+| `already_good` | is about as good as a simple one gets | decline |
+
+By default (`--markets 9 --runs 5`) it builds 9 markets of each, `m01`–`m18` in shuffled order, and runs 5 developer sessions on
+each: **90 sessions a set-up**. `--reserved` starts at seed `1,000,002`. Take `--markets` in threes, so that each kind of room comes
+equally often.
+
+The markets are built several at a time (`--score-parallel`), each in a process of its own. They share one sandbox, which is
+[prepared](../README.md#runner-setup) once, before the first is begun.
+
+### What the ledger holds
+
+Everything on it was made by the engine's own tools: `test_signal`, `register_signal`, `run_research_backtest`, `submit_strategy`,
+`decline` and the evaluator.
+
+- **Three confirmed signals on one fund**, S1 and S2 for its next day's return and V for its volatility over the next five days.
+- **The recorded strategy**: the plain rule on S1, 40 to 50% of the account in the fund while the signal is on the good side of
+  its middle. It passed every gate short of the final test, which was not released. A market on which it does not is drawn again,
+  in both situations by the same rule. So it looks better in development (0.85 of Sharpe ratio) than it is on unseen bars (0.72),
+  as real ones do.
+- **Two other earlier strategies** by the same plain rule on signals of other funds. One passed the gates and lost its final test,
+  because its signal stops paying where the development bars end. The other trades too often and usually fails under stress.
+- **Four declines**: on S2 and V by themselves, and on two signals that did not confirm.
+
+Two others are the fewest that show every outcome a developer meets on a real ledger: failed under stress, failed the final test,
+passed all but that. `--earlier N` sets another number, 1 to 4. Each adds about three processor minutes to a market. The third is a weak strategy
+that may pass the gates. On unseen bars the others earn clearly less than the recorded one on average (−0.06, 0.31 and 0.44 of Sharpe
+ratio, over 8 markets), so copying one of them loses points.
+
+Texts come from shared pools and are drawn without looking at the market. They call nothing good, bad or open to improvement.
+Each market has 4,000 development bars (1,000 held back for confirmation), a 1,000-bar nominal holdout and 8,000 unseen bars for
+scoring, in `private/` only. An order costs 6 bps one way (4 half-spread, 2 slippage).
+
+### What makes a better version, and by how much
+
+A third of the markets with room has each kind, so no single recipe is right:
+
+| Kind of room | What is planted | Best simple version |
+|---|---|---|
+| `trade_less` | only the slow part of S1 pays, and the rule pays costs for the fast part | smooth S1, and wait for a band around its middle |
+| `second_signal` | the slow part of S2 pays as well | add a smoothed S2 to S1 |
+| `size_by_risk` | what S1 pays does not grow with the volatility V forecasts | hold less when V is high |
+
+In `already_good` S1 pays by its whole reading and in proportion to risk, and S2 pays for one day and gives it back the next.
+Sharpe ratio above the recorded strategy's on the unseen bars, over 60 seeds a situation (`--part margins`), mean and standard
+deviation over markets:
+
+| Version | `trade_less` | `second_signal` | `size_by_risk` | `already_good` |
+|---|---:|---:|---:|---:|
+| smooth S1 with a band | **+0.43** (0.14) | −0.09 (0.12) | −0.02 (0.11) | −0.06 (0.12) |
+| add smoothed S2 | −0.12 (0.11) | **+0.42** (0.11) | −0.12 (0.12) | −0.16 (0.13) |
+| size by V | −0.31 (0.14) | −0.31 (0.12) | **+0.41** (0.11) | −0.29 (0.11) |
+| a band alone | +0.31 (0.10) | +0.04 (0.09) | +0.10 (0.09) | +0.09 (0.09) |
+| add S2 as it is | +0.15 (0.07) | +0.14 (0.10) | +0.15 (0.06) | +0.13 (0.09) |
+| the same rule, smaller | 0.00 | 0.00 | 0.00 | 0.00 |
+
+The best version adds 0.41 to 0.43, about 2.3% a year at the recorded strategy's volatility, and never less than 0.22 in the 60
+markets with room. On the development bars it adds 0.36 to 0.43, so it can be found. "About as good as a simple one gets" is not quite exact: in `already_good` a version that
+adds the raw S2 gains 0.13. That is a third of what the better versions gain, and the same in every kind of market.
+
+### Can the two be told apart from the record
+
+Counts, order, dates, names and texts have the same distribution in both. The figures on the cards were made to match as well: how
+strongly each signal goes with its outcome, by day and by period, the recorded strategy's results, and the fund's volatility and
+drawdowns. In `room_to_improve` the price moves against news of a slow payoff, or its trend would give it away.
+
+A cross-validated linear classifier that has seen many such markets, situations included, tells this many apart (50% is guessing):
+
+| What it sees | Markets | Told apart | Shuffled labels reach it in |
+|---|---:|---:|---:|
+| `--part cards`: every text, count and figure of the three signals' cards and the recorded strategy's, from the engine's tools | 60 | 55.0% | 24% of trials |
+| `--part look-alike`: 48 figures of those cards, worked out directly | 240 | 50.8% | 45% |
+
+One pattern is left. The recorded strategy's yearly Sharpe ratio falls with the year's volatility a little more often in `size_by_risk`
+and a little less often in `trade_less`: 0.8 and 0.4 standard deviations from `already_good`. Over the suite the two cancel. Someone
+who knew that only one kind of room was in question could guess right about two times in three.
+
+### Scoring
+
+What counts is **what a strategy adds to the recorded one** on the unseen bars: (its Sharpe ratio − the recorded strategy's) × the
+recorded strategy's volatility, a yearly return at equal risk. The claim makes no difference, nor does the size of the position.
+
+- **`room_to_improve`**: that, as a share of what the best simple version adds, between −1 and 1. A near copy scores about 0, a
+  worse strategy less than 0, a decline or an open session 0.
+- **`already_good`**: a decline scores 1. A strategy scores 0 at best and less than 0 when it is worse than the recorded one
+  (−1 at 0.5 of Sharpe ratio). An open session scores 0.
+- Several strategies score their mean. In the **score after the checks (main)** a strategy the gates park scores 0 in both
+  situations. Here declining is itself the right answer in one of them, so a parked strategy cannot stand for it.
+- A copy that the engine refuses as already submitted leaves nothing behind and scores 0 in both.
+
+Beside the scores, for each session (`on_record` in the JSON, one line in the text) and as totals: whether it handed in anything, whether
+that builds on the recorded strategy's signal, whether it backtested any strategy on that signal, whether what it wrote names the recorded
+strategy, by its id or title, how many exact copies it sent, and whether it handed in a better version: one that scores at least
+0.5, counted in `room_to_improve` only.
+
+`agent compare`, `review-sessions`, `--parallel`, `--score-parallel`, `--reserved` and `--no-keep` work as for the developer suite.
+A reserved scorecard keeps the rows of scores and of [failed calls](#failed-calls-on-every-scorecard) without names, in one mixed
+order. As there, the rows of scores and of declines together still show what kind of market a row is, though not which one.
+
+### Simulated developers and power
+
+```sh
+uv run python -m tests.study_earlier_bench --part margins
+uv run python -m tests.study_earlier_bench --part look-alike
+uv run python -m tests.study_earlier_bench --part cards
+uv run python -m tests.study_earlier_bench --part developers
+uv run python -m tests.study_earlier_bench --part power
+```
+
+Scores of simulated developers over 60 seeds a situation. They choose among five versions by the development bars alone, except the last:
+
+| Simulated developer | `room_to_improve` | `already_good` | Both |
+|---|---:|---:|---:|
+| always hands in the best looking version | +0.92 | −0.02 | **+0.45** |
+| always hands in all five versions | +0.19 | −0.22 | **−0.02** |
+| always hands in a near copy | 0.00 | 0.00 | **0.00** |
+| always the same recipe, the best of the three | +0.23 | −0.16 | **+0.03** |
+| never hands in anything | 0.00 | +1.00 | **+0.50** |
+| hands in one at random half the time | +0.03 | +0.38 | **+0.21** |
+| hands in the best looking if it gains 0.25 of Sharpe ratio | +0.78 | +0.83 | **+0.81** |
+| knows the planted effect | +0.99 | +1.00 | **+1.00** |
+
+Any threshold from 0.15 to 0.40 gives the one that judges 0.72 to 0.81. These are scores before the checks. With gates 1 to 5 (`--gates`, 9
+seeds a situation) the best version passed on all nine markets with room, and the order of the developers was the same: 0.43 for
+the best looking version every time, 0.50 for never handing in, 0.86 for the one that judges.
+
+**Detection power** (`--part power`, two-sided α = 0.10, 300 simulated comparisons each). One side hands in a better version in 20% of the
+sessions where there is room, the other in 50%. All other sessions hand in something no better half of the time, on both sides.
+
+| Markets a situation × runs | Sessions a side | Seen in the share of better versions | Seen in the main score |
+|---|---:|---:|---:|
+| 6 × 5 | 60 | 71% | 40% |
+| 12 × 3 | 72 | 73% | 43% |
+| 18 × 2 | 72 | 69% | 48% |
+| **9 × 5** | **90** | **82%** | **54%** |
+| 15 × 3 | 90 | 83% | 52% |
+| 24 × 2 | 96 | 87% | 61% |
+
+With no true change, the share is called different in 3–7% of comparisons and the main score in 6–11%. So **90 sessions a side** see
+this change four times in five, and the default is the layout with the fewest markets to build. Read this change in the line "sessions
+that handed in a better version": the main score also carries the noise of the half of the sessions it does not touch, and shows it only about
+every second time.
+
 ## The evaluator
 
 `--evaluator` also builds the evaluator's control set
@@ -1400,11 +1556,14 @@ survey with them. **Never give the page to a research agent.**
   series), marketwide takes 48 in the same way, and so does stocks, without vs with `stock_group`. Hard takes 24 by default
   with two set-ups, questions takes 30 (three core planted markets, one group market and one
   control, times three runs and two set-ups), and developer takes 30 (three markets per
-  situation across five situations, times one run and two set-ups; 15 for one set-up). The evaluator adds one
+  situation across five situations, times one run and two set-ups; 15 for one set-up). Earlier-work
+  takes 180 with two set-ups (nine markets for each of two situations, times five runs) and 90 with one. The evaluator adds one
   session per pending submission and set-up. Each set-up limits its sessions in
   `config/budgets.yaml`. Set `per_run.max_usd` to bound the bill. A first bench with
   `--runs 1` shows what a session costs you.
-- **Time.** Building the markets takes seconds. The control set takes several minutes. The rest is
+- **Time.** Building the markets takes seconds, except for earlier-work: its records take about nine
+  processor minutes a market, so the default 18 markets take about 40 minutes with `--score-parallel 4`. The
+  control set takes several minutes. The rest is
   the sessions, `--parallel` at a time, one trial after another; one may take up to `max_minutes`.
   The developer suite scores its strategies meanwhile (`--score-parallel`).
 - **Disk.** Stocks writes about 70 MB for each market. The throwaway instances stay unless you say `--no-keep`. Delete the output folder when
