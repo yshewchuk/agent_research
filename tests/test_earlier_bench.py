@@ -354,7 +354,8 @@ def test_offline_bench_end_to_end(tmp_path, monkeypatch):
     best = best_version(room.way, room.target, recorded.weight, {s.role: s.planted_sign for s in room.signals}, ids)
     declines = [["list_universe", {}], ["search_ledger", {}],
                 ["decline", {"signal_ids": [ids["s1"]], "reasons": f"{recorded.title} already uses it.", "tried": "Read the record."}]]
-    hands_in = [["run_research_backtest", {"code": best["code"], "claim": "return"}],
+    earlier = "str-{:04d}".format(1 + [item for kind, item in room.record if kind == "strategy"].index(recorded))
+    hands_in = [["run_research_backtest", {"code": best["code"], "claim": "return", "compare_with": earlier}],
                 ["submit_strategy", {"code": best["code"], "title": "Stub", "description": "A stub.", "rationale": "A stub.",
                                      "claim": "return"}]]
     setups = [bench.read_setup(str(setup_folder(tmp_path, name, {"mode": "tools", "calls": calls}, {})))
@@ -372,6 +373,12 @@ def test_offline_bench_end_to_end(tmp_path, monkeypatch):
     assert run["on_record"] == {"handed_in": True, "builds_on_recorded": True, "backtested_version": True, "names_recorded": False,
                                 "exact_copies": 0, "better_version": True}
 
+    # the recorded strategy beside it over the same days, which changes nothing of the score or the facts above
+    trials = [json.loads(line) for f in (out / "trials").rglob("*.jsonl") for line in f.read_text().splitlines()]
+    (beside,) = [t["backtest"]["compared_with"] for t in trials if t.get("compare_with")]
+    assert beside["strategy_id"] == earlier and beside["claim"] == "return" and "other_claim" not in beside
+    assert beside["verdict"] == "clearly better" and beside["judged_on"]["range"][0] > 0
+
     inst = bench.Instance(out / "markets" / "m01")
     view = developer_visible_view(inst)
     assert view["listing"]["counts"]["strategies"] == 2 and view["listing"]["counts"]["declines"] == 4
@@ -383,6 +390,7 @@ def test_offline_bench_end_to_end(tmp_path, monkeypatch):
     assert answers["situation"] == ROOM and stat.S_IMODE((out / "private" / "m01").stat().st_mode) & 0o077 == 0
     assert [(e["strategy_id"], e["verdict"]) for e in Ledger(inst.ledger_dir).evaluations()] == [
         (answers["recorded"]["strategy_id"], NOT_RELEASED)]
+    assert answers["recorded"]["strategy_id"] == earlier
 
     # nothing a session or its transcript holds says which market it was
     secrets = [w.encode() for w in (*SITUATIONS, *WAYS, "full_bars.parquet", "recorded_returns", "planted_sign")]

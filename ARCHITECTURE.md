@@ -260,7 +260,7 @@ Names may change during the build.
 | | `search_ledger` | A short listing of the registered signals, and one signal's full card when asked for by its identifier |
 | | `explore`, `chart` | As for the signal finder. The code can read a registered signal's values with `data.signal(id)` |
 | | `check_constraints` | Confirms a strategy is permitted in the accounts and can be executed by hand |
-| | `run_research_backtest` | Runs a strategy on development data with walk-forward testing; returns results by year, trade counts, benchmarks, a table of nearby parameter values, and an outlook: the evaluator's trial-adjusted bar and evidence check, worked out from development data by the evaluator's own code |
+| | `run_research_backtest` | Runs a strategy on development data with walk-forward testing; returns results by year, trade counts, benchmarks, a table of nearby parameter values, and an outlook: the evaluator's trial-adjusted bar and evidence check, worked out from development data by the evaluator's own code. With `compare_with`, also one recorded strategy over the same days, with a verdict for the claimed job |
 | | `submit_strategy` | Fixes the strategy and hands it to the evaluator |
 | | `decline` | Closes a signal with no strategy, with the reasons |
 | Strategy evaluator | `run_audit` | Runs the strategy through the second simulator and compares with the developer's results |

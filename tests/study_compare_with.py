@@ -2,11 +2,12 @@
 strategy", come from here. No model and no real data. From the repository root,
 
     uv run python -m tests.study_compare_with chance [--pairs N] [--years 4 8 16] [--level L] [--only TEXT]
+    uv run python -m tests.study_compare_with real [the same]
     uv run python -m tests.study_compare_with earlier [--pairs SEEDS]
     uv run python -m tests.study_compare_with falling [--pairs N] [--years 8 16]
 
 `chance`: pairs of strategies of equal worth on made-up markets, with volatility that comes in spells and fat tails,
-and how often one is called clearly better or worse. `earlier`: versions of the recorded strategy on the markets of
+and how often one is called clearly better or worse. `real`: the same for pairs of which the first is better. `earlier`: versions of the recorded strategy on the markets of
 `--suite earlier-work`, on their development bars. `falling`: what the same method would say of two equally good
 shelters in falling markets, which is why that claim gets no verdict. `--seed` and `--workers` split a long run."""
 import argparse
@@ -95,19 +96,39 @@ PAIRS = {
 }
 
 
+def against(first, second):
+    def pair(rng, shape):
+        r = market(rng, shape)
+        return (first(rng, r), r), (second(rng, r), r)
+    return pair
+
+
+def as_much(rng, r):
+    """Always the same share, about what the risk rules hold on average."""
+    return np.full(r.shape, 0.75)
+
+
+DIFFERENT = {
+    "a signal of twice the skill": against(partial(signal, skill=2.0), signal),
+    "a risk rule, against holding": against(risk_rule, as_much),
+    "a good risk forecast, against a poor": against(partial(risk_rule, error=0.1), partial(risk_rule, error=1.0)),
+}
+EVERY = {**PAIRS, **DIFFERENT}
+
+
 def block_of(w) -> int:
     traded = np.abs(np.diff(w)).mean()
     low, high = SETTINGS["edge"]["holding_period_bars"]
     return block_length(min(max(2 * w.mean() / traded, low), high) if traded > 0 else high, SETTINGS["edge"]["min_block_bars"])
 
 
-def chance_of(level: float, job: tuple[str, int, int]) -> dict[str, Counter]:
-    """Verdicts on ROWS pairs, by claim."""
+def verdicts_of(level: float, job: tuple[str, int, int]) -> dict[str, tuple[Counter, list[float]]]:
+    """Verdicts on ROWS pairs, and the differences behind them, by claim."""
     name, years, seed = job
     view.LEVEL = level
-    rng = np.random.default_rng([seed, years, list(PAIRS).index(name), 77])
-    pair = PAIRS[name](rng, (ROWS, WARM + years * YEAR + 1))
-    out = {claim: Counter() for claim in (RETURN, LOWER_RISK, STEADY)}
+    rng = np.random.default_rng([seed, years, list(EVERY).index(name), 77])
+    pair = EVERY[name](rng, (ROWS, WARM + years * YEAR + 1))
+    out = {claim: (Counter(), []) for claim in (RETURN, LOWER_RISK, STEADY)}
     sides = []
     for w, r in pair:
         w, r = w[:, WARM:], r[:, WARM:]
@@ -117,25 +138,28 @@ def chance_of(level: float, job: tuple[str, int, int]) -> dict[str, Counter]:
         returns, mixes = (np.stack([side[i][k] for side in sides]) for i in (1, 2))
         block = max(block_of(side[0][k]) for side in sides)
         for claim in out:
-            out[claim][view.judged(claim, returns, mixes, np.full(returns.shape[1], CASH), block, SETTINGS)["verdict"]] += 1
+            found = view.judged(claim, returns, mixes, np.full(returns.shape[1], CASH), block, SETTINGS)
+            out[claim][0][found["verdict"]] += 1
+            out[claim][1].append(found["judged_on"]["difference"])
     return out
 
 
-def chance(args) -> None:
-    print(f"{args.pairs} pairs of equal worth each; {args.level:.0%} range: called clearly better / clearly worse (no verdict)")
-    print(f"{'':36s}" + "".join(f"{c:>26s}" for c in (RETURN, LOWER_RISK, STEADY)))
+def verdicts(pairs: dict, args) -> None:
+    print(f"{args.pairs} pairs each; {args.level:.0%} range: called clearly better / clearly worse, and the mean difference")
+    print(f"{'':46s}" + "".join(f"{c:>24s}" for c in (RETURN, LOWER_RISK, STEADY)))
     for years in args.years:
-        for name in PAIRS:
+        for name in pairs:
             if args.only not in name:
                 continue
             jobs = [(name, years, args.seed + k) for k in range(math.ceil(args.pairs / ROWS))]
-            total: dict[str, Counter] = {}
+            total = {claim: (Counter(), []) for claim in (RETURN, LOWER_RISK, STEADY)}
             with ProcessPoolExecutor(args.workers) as pool:
-                for found in pool.map(partial(chance_of, args.level), jobs):
-                    for claim, counts in found.items():
-                        total.setdefault(claim, Counter()).update(counts)
-            print(f"{years:2d} years, {name:26s}" + "".join(
-                f"{c[view.BETTER] / c.total():10.1%} /{c[view.WORSE] / c.total():6.1%} ({c[None] / c.total():4.0%})" for c in total.values()), flush=True)
+                for found in pool.map(partial(verdicts_of, args.level), jobs):
+                    for claim, (counts, gains) in found.items():
+                        total[claim][0].update(counts)
+                        total[claim][1].extend(gains)
+            print(f"{years:2d} years, {name:36s}" + "".join(
+                f"{c[view.BETTER] / len(g):9.1%} /{c[view.WORSE] / len(g):5.1%} {np.mean(g):+.2f}" for c, g in total.values()), flush=True)
 
 
 # ---------- the markets of the earlier-work suite ----------
@@ -199,7 +223,7 @@ def falling(args) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("study", choices=("chance", "earlier", "falling"))
+    parser.add_argument("study", choices=("chance", "real", "earlier", "falling"))
     parser.add_argument("--pairs", type=int)
     parser.add_argument("--years", type=int, nargs="+", default=[4, 8, 16])
     parser.add_argument("--level", type=float, default=view.LEVEL)
@@ -207,6 +231,6 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--workers", type=int, default=3)
     options = parser.parse_args()
-    options.pairs = options.pairs or {"chance": 500, "earlier": 30, "falling": 400}[options.study]
+    options.pairs = options.pairs or {"chance": 500, "real": 200, "earlier": 30, "falling": 400}[options.study]
     view.LEVEL = options.level
-    {"chance": chance, "earlier": earlier, "falling": falling}[options.study](options)
+    {"chance": partial(verdicts, PAIRS), "real": partial(verdicts, DIFFERENT), "earlier": earlier, "falling": falling}[options.study](options)

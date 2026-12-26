@@ -202,9 +202,9 @@ def decide(gain: float, low: float, high: float, least: float, does_the_job=(Tru
     if abs(gain) < least:
         return UNCLEAR, f"The range leaves out zero, but a difference below {least:g} is too small to matter."
     if not does_the_job[gain < 0]:
-        return UNCLEAR, (f"{'This' if gain > 0 else 'The earlier'} strategy cuts its swings on falling days clearly more, but does "
-                         "not do the claimed job itself: they are no smaller than its fixed mix's, or it gives up more return "
-                         "than that is worth. So it is not called better.")
+        return UNCLEAR, (f"{'This' if gain > 0 else 'The earlier'} strategy cuts its swings on falling days clearly more, but is "
+                         "not called better: beside its own fixed mix its swings are no smaller, or it gives up more return than "
+                         "the smaller swings are worth.")
     return (BETTER if gain > 0 else WORSE), None
 
 
