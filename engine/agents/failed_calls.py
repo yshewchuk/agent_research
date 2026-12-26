@@ -47,7 +47,7 @@ class CallWatch:
         from .session_survey import Job, read_session
         try:
             folder = Instance(entry["instance"]).reports_dir / "runs" / str(entry["run"])
-            facts = read_session(Job("benchmarks", setup, f"trials/{setup}/{market}/runs/{entry['label']}", folder, role, ended=entry["ended"]))
+            facts = read_session(Job("benchmarks", setup, f"trials/{setup}/{market}/runs/{entry['label']}", folder, role))
             with self.lock:
                 mine = self.read.setdefault(setup, {})
                 mine.setdefault(market, []).append(facts)

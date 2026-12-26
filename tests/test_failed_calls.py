@@ -231,6 +231,14 @@ def test_sessions_that_end_together_are_checked_once(tmp_path):
     assert "WARNING after 8 sessions" in said[0] and "16 of 16 calls failed, in 8 sessions" in said[0]
 
 
+def test_a_session_that_cannot_be_read_does_not_bring_the_last_check_up_again(tmp_path):
+    said: list[str] = []
+    watch = CallWatch(say=said.append)
+    for entry in sessions_in(tmp_path, 10, lambda n: [] if n > 7 else failing(n)):
+        watch.ended("mine", "planted", "finder", entry)
+    assert len(said) == 1 and said[0].startswith("mine: WARNING after 8 sessions")
+
+
 def test_a_session_that_cannot_be_read_is_counted_apart_and_a_fault_stops_nothing(ran, tmp_path, monkeypatch):
     card, text = ran({"only": lambda n: failing(n) if n != 2 else []})
     only = card[KEY]["setups"]["only"]
