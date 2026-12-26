@@ -55,6 +55,7 @@ import re
 import shutil
 import threading
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -79,6 +80,8 @@ from .developer_market import (DEV_BARS as DEV_BENCH_BARS, FINDER_UNSEEN_BARS as
 from .developer_scorecard import (format_developer, seeds_digest as developer_seeds_digest, summarize_developer)
 from .developer_scoring import score_developer_trial, write_developer_answers
 from .graded_market import GENERATOR_VERSION as GRADED_GENERATOR_VERSION, GradedMarket, graded_market
+from .failed_calls import KEY as FAILED_CALLS
+from .failed_calls import CallWatch, with_failed_calls
 from .graded_scorecard import add_graded_scores, format_graded, seeds_digest, summarize_graded
 from .hard_market import HardMarket, hard_market
 from .hard_scorecard import add_scores, format_hard, planted_effects, summarize
@@ -785,6 +788,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
         del card["bench"]["spread_rule"], card["bench"]["match_threshold"]
     # A developer market is scored in the background while the sessions of the next one run.
     jobs = ScoringJobs(score_parallel)
+    watch = CallWatch(reserved, say)
     writing = threading.Lock()
 
     def keep_cell(setup: str, market: str, cell: dict) -> None:
@@ -792,7 +796,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
         with writing:
             done = {**card["cells"][setup], market: cell}
             card["cells"][setup] = {m: done[m] for m in markets if m in done}     # in market order, whichever was first
-            _write_scorecard(out, card)
+            _write_scorecard(out, card, watch)
 
     def score_market(setup: str, market: str, manifest: dict) -> None:
         keep_cell(setup, market, score_developer_trial(manifest, sources[setup][market], markets[market]["answers"],
@@ -800,7 +804,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
 
     try:
         say(f"This command will run {sessions} agent sessions.")
-        _write_scorecard(out, card)
+        _write_scorecard(out, card, watch)
         for s in setups:
             for name, market in markets.items():
                 say(f"{s.name} on the market '{name}': {runs} {role} run(s)")
@@ -810,7 +814,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                         sources[s.name][name], trial, STORE, s.assignment or assignment, "developer",
                         methods[s.name] or None, runs, None, parallel,
                         s.model or model, s.max_turns or max_turns, keep=keep, effort=s.effort or effort,
-                        seed_ledger=market["instance"].path, totals_only=reserved,
+                        seed_ledger=market["instance"].path, totals_only=reserved, on_end=partial(watch.ended, s.name, name, role),
                         say=lambda text, where=f"{s.name}/{name}": say(f"{where}: {text}"),
                     )
                     jobs.later(score_market, s.name, name, manifest)
@@ -819,7 +823,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                     manifest = run_trial(sources[s.name][name], trial, store, s.assignment or assignment, "finder",
                                          methods[s.name] or None, runs, market["answers"], parallel,
                                          s.model or model, s.max_turns or max_turns, keep=keep, totals_only=reserved,
-                                         effort=s.effort or effort,
+                                         effort=s.effort or effort, on_end=partial(watch.ended, s.name, name, role),
                                          say=lambda text, where=f"{s.name}/{name}": say(f"{where}: {text}"))
                     cell = finder_cell(manifest, [r["id"] for r in market["planted"]])
                     if hard:
@@ -844,12 +848,12 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                                      say=lambda text, where=f"{s.name}/evaluator": say(f"{where}: {text}"))
                 with writing:
                     card["evaluator"]["setups"][s.name] = evaluator_cell(manifest)
-                    _write_scorecard(out, card)
+                    _write_scorecard(out, card, watch)
         if jobs.waiting():
             say(f"all sessions have ended; {jobs.waiting()} market(s) are still being scored")
         jobs.finish()
         card["bench"]["finished"] = now_utc()
-        return _write_scorecard(out, card)
+        return _write_scorecard(out, card, watch)
     except BaseException as e:           # what was paid for is kept, and the error goes on its way
         with writing:
             card["bench"].update(finished=None, stopped=f"{type(e).__name__}: {e}"[:300])
@@ -860,7 +864,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                 if jobs.waiting():
                     say(f"the scoring of {jobs.waiting()} market(s) was stopped with it")
                 jobs.stop()
-            _write_scorecard(out, card)
+            _write_scorecard(out, card, watch)
             say(f"the bench stopped early; the scorecard of what had finished is {out / SCORECARD_TEXT}")
         except Exception as again:  # noqa: BLE001 - it must not hide the error that stopped the bench
             say(f"the bench stopped early, and its scorecard could not be brought up to date: {again}")
@@ -871,9 +875,11 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
             f.unlink()
 
 
-def _write_scorecard(out: Path, card: dict) -> dict:
+def _write_scorecard(out: Path, card: dict, watch: CallWatch | None = None) -> dict:
     """Bring the comparison and the list of missing parts up to date and write both files. It is
-    called after every part, so a bench that stops early leaves what it had measured."""
+    called after every part, so a bench that stops early leaves what it had measured. The figures on
+    failed calls are added last, beside what the suite worked out, and change nothing of it."""
+    calls = watch.figures(card) if watch else None
     names = [s["name"] for s in card["setups"]]
     cells, reviews = card["cells"], card["evaluator"]
     card["missing"] = [f"{n} on the market '{market}'" for n in names for market in card["markets"] if market not in cells[n]]
@@ -895,6 +901,8 @@ def _write_scorecard(out: Path, card: dict) -> dict:
             market: {key: compare(first[market]["values"][key], second[market]["values"][key])
                      for key, _, _ in measure_keys([r["id"] for r in m["planted"]])}
             for market, m in card["markets"].items() if market in first and market in second}
+    if calls is not None:
+        card = {**card, FAILED_CALLS: calls}
     texts = {SCORECARD_JSON: json.dumps(card, indent=2, ensure_ascii=False) + "\n", SCORECARD_TEXT: format_bench(card)}
     for name, text in texts.items():
         _private(out / f".{name}.new", text.encode())
@@ -929,6 +937,11 @@ def _table(rows: list[list[str]], indent: str = "  ") -> list[str]:
 
 
 def format_bench(card: dict) -> str:
+    text, calls = _format_suite(card), card.get(FAILED_CALLS)
+    return with_failed_calls(text, calls["setups"], calls["comparison"]) if calls else text
+
+
+def _format_suite(card: dict) -> str:
     if card["bench"].get("suite") == "hard":
         return format_hard(card)
     if card["bench"].get("suite") == "questions":
