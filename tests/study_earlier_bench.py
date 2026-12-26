@@ -322,9 +322,18 @@ def run_developers(seeds: int, first: int, workers: int, gates: bool) -> None:
 
 # ---------- power ----------
 
+LAYOUTS = ((6, 5), (15, 2), (30, 1), (12, 3), (18, 2), (36, 1), (9, 5), (12, 4), (15, 3), (21, 2), (24, 2), (45, 1))   # markets, runs
+
+
 def run_power(seeds: int, first: int, workers: int, trials: int = 300) -> None:
     """Two sides of sessions on the same markets. A developer hands in the best version of a market with room in a share of
     the sessions, 20% on one side and 50% on the other, and otherwise declines or hands in a version that is no better."""
+    layouts = [layout for layout in LAYOUTS if layout[0] <= seeds]
+    if len(layouts) < len(LAYOUTS):
+        print(f"skipped, as they need more markets than --seeds {seeds} gives: "
+              + ", ".join(f"{markets} x {runs}" for markets, runs in LAYOUTS if markets > seeds), flush=True)
+    if not layouts:
+        return
     rows = _all(look, _jobs(seeds, first), workers)
     room, good = ([r for r in rows if r["situation"] == s] for s in SITUATIONS)
     rng = np.random.default_rng(0)
@@ -341,7 +350,7 @@ def run_power(seeds: int, first: int, workers: int, trials: int = 300) -> None:
 
     print(f"Power: how often a change is called at 0.10 on both sides, {trials} simulated comparisons")
     print("  markets a situation x runs = sessions a side: better versions 20% -> 50% (by the share; by the main score); no change (the same)")
-    for markets, runs in ((6, 5), (15, 2), (30, 1), (12, 3), (18, 2), (36, 1), (9, 5), (12, 4), (15, 3), (21, 2), (24, 2), (45, 1)):
+    for markets, runs in layouts:
         called = np.zeros((2, 2))
         for changed in (0, 1):
             for _ in range(trials):

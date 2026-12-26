@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import math
 import shutil
+import tempfile
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
@@ -500,15 +501,16 @@ def recorded_verdict(inst: Instance, strategy_id: str) -> str:
 def write_earlier_market(folder: Path, market: EarlierMarket) -> tuple[Instance, EarlierMarket, dict[str, SignalSpec], dict[str, str]]:
     """The market's instance with its record, and the market it was built from.
 
-    The record is made in a builder instance beside `folder` whose lake reaches to the end of the nominal
+    The record is made in a builder instance of its own beside `folder` whose lake reaches to the end of the nominal
     holdout, which the final test of another earlier strategy reads. Only its ledger is kept: the instance a
     session gets has the development bars and nothing later. If the evaluator, which has the last word, does not find
     the recorded strategy sound, the next market is taken."""
     from .trial import _copy_ledger
 
     settings = dict(spread_bps=SPREAD_BPS, slippage_bps=SLIPPAGE_BPS, finder_unseen_bars=FINDER_UNSEEN_BARS)
-    builder = folder.with_name(folder.name + "-builder")
+    folder.parent.mkdir(parents=True, exist_ok=True)
     while True:
+        builder = Path(tempfile.mkdtemp(prefix=f"{folder.name}-builder-", dir=folder.parent))
         try:
             making = market_instance(builder, market, lake_bars=DEV_BARS + HOLDOUT_BARS, **settings)
             _update_config(making, "runner", parallel_simulations=1)   # markets are built side by side instead

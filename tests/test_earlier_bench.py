@@ -21,7 +21,7 @@ from engine.agents.developer_scoring import (ANSWERS_FILE, developer_visible_vie
                                              score_session_outcome)
 from engine.agents.earlier_market import (DEV_BARS, FINDER_UNSEEN_BARS, FUNDS, GENERATOR_VERSION, GOOD, HOLDOUT_BARS, MAX_OTHERS, ROOM,
                                           SITUATIONS, SUITE, TOTAL_BARS, UNSEEN_BARS, WAYS, best_version, earlier_market, market_plan,
-                                          sound_market, strategy_code)
+                                          sound_market, strategy_code, write_earlier_market)
 from engine.agents.earlier_scoring import BETTER, LEAST_ROOM, LOSS_ROOM, record_features, recorded_of, score_added
 from engine.agents.graded_scorecard import compare_scorecards, format_comparison
 from engine.agents.session_review import review_sessions
@@ -289,6 +289,54 @@ def test_the_command_runs_the_sessions_it_says(tmp_path, monkeypatch, capsys):
     assert card["totals"]["overall"]["old"]["score"] == pytest.approx(0.5)
 
 
+# ---------- the folder the record is made in ----------
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_record_is_made_in_a_folder_of_its_own_and_nothing_beside_the_market_is_lost(tmp_path, monkeypatch, fails):
+    kept, made, market = tmp_path / "m01-builder" / "notes.txt", [], earlier_market(0, ROOM, others=1)
+    kept.parent.mkdir()
+    kept.write_text("not the bench's")
+
+    def record(inst, market):
+        made.append(inst.path)
+        if fails:
+            raise AgentError("the record could not be made")
+        return {}, {"recorded": "str-0001"}
+
+    verdicts = iter([REJECTED, NOT_RELEASED])                        # so the market is drawn, and its record made, twice
+    monkeypatch.setattr(earlier_market_module, "write_record", record)
+    monkeypatch.setattr(earlier_market_module, "recorded_verdict", lambda inst, strategy_id: next(verdicts))
+    monkeypatch.setattr(earlier_market_module, "sound_market", lambda *a, **k: market)
+    if fails:
+        with pytest.raises(AgentError, match="could not be made"):
+            write_earlier_market(tmp_path / "m01", market)
+    else:
+        assert write_earlier_market(tmp_path / "m01", market)[0].path == tmp_path / "m01"
+    assert kept.read_text() == "not the bench's"
+    assert len(set(made)) == (1 if fails else 2) and {p.parent for p in made} == {tmp_path}
+    assert sorted(p.name for p in tmp_path.iterdir()) == (["m01-builder"] if fails else ["m01", "m01-builder"])
+
+
+# ---------- the study ----------
+
+def test_the_power_study_leaves_out_layouts_that_need_more_markets_than_it_has(monkeypatch, capsys):
+    built = []
+
+    def drawn(function, jobs, workers):
+        built.append(len(jobs))
+        return [{"situation": s, "way": WAYS[seed % 3] if s == ROOM else None, "scores": dict.fromkeys(("smaller", "second_alone", *REAL), 0.0)}
+                for seed, s in jobs]
+
+    monkeypatch.setattr(study_earlier_bench, "_all", drawn)
+    study_earlier_bench.main(["--part", "power", "--seeds", "5"])
+    assert built == [] and "6 x 5, 15 x 2" in capsys.readouterr().out             # said before any market is built
+    study_earlier_bench.run_power(9, 0, 1, trials=1)
+    out = capsys.readouterr().out
+    assert out.startswith("skipped, as they need more markets than --seeds 9 gives: 15 x 2, 30 x 1, 12 x 3,") and built == [18]
+    assert [line.split(" =")[0].strip() for line in out.splitlines() if " = " in line and ":  " in line] == ["6 x 5", "9 x 5"]
+    assert max(markets for markets, _ in study_earlier_bench.LAYOUTS) <= 48          # the default leaves out none
+
+
 # ---------- everything together, with the engine's own tools ----------
 
 @needs_sandbox
@@ -330,7 +378,7 @@ def test_offline_bench_end_to_end(tmp_path, monkeypatch):
     assert view["universe"]["days"]["count"] == DEV_BARS
     assert {"s1.measurements.rank_correlation", "strategy.full_period.sharpe"} <= record_features(view).keys()
     lake = pd.concat([pd.read_parquet(p) for p in (inst.path / "lake").rglob("*.parquet") if "bars_daily" in str(p)])
-    assert lake["date"].nunique() == DEV_BARS and not list((out / "markets").glob("*-builder"))
+    assert lake["date"].nunique() == DEV_BARS and [p.name for p in (out / "markets").iterdir()] == ["m01"]
     answers, _ = load_developer_answers(out / "private" / "m01" / ANSWERS_FILE)
     assert answers["situation"] == ROOM and stat.S_IMODE((out / "private" / "m01").stat().st_mode) & 0o077 == 0
     assert [(e["strategy_id"], e["verdict"]) for e in Ledger(inst.ledger_dir).evaluations()] == [
