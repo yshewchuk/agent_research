@@ -9,6 +9,7 @@ from engine import evaluation
 from engine.agents.toolserver import ToolSession
 from engine.config import ConfigError
 from engine.ledger import Ledger
+from engine.runner import RunnerConfig
 from engine.runs import RunContext, end_run, start_run
 from engine.storage import open_storage
 from engine.tools import ROLE_TOOLS, ToolError, call_tool
@@ -92,6 +93,7 @@ def test_late_assignment_close_preserves_the_ended_run(inst, monkeypatch):
     closed = {}
 
     def finish_while_evaluating(*args, **kwargs):
+        assert kwargs["runner"].config == RunnerConfig.from_instance(inst)       # the run's own: it prepares none
         result = evaluate(*args, **kwargs)
         closed.update(end_run(inst, rid))
         return result

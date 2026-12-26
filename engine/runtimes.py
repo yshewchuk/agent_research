@@ -220,7 +220,6 @@ def _root(automatic: Automatic, system: System) -> Path:
                            "automatic.root in config/runner.yaml")
     if not root.is_dir():
         root.mkdir(parents=True, exist_ok=True)
-        os.chmod(root, 0o755)
     _guarded(root, system)
     for private in ("locks", "runs"):
         with contextlib.suppress(FileExistsError):
@@ -369,8 +368,6 @@ def _build(config: RunnerConfig, folder: Path, holds: dict, proof: dict, system:
             hint = (". numpy and pandas are downloaded at the versions in uv.lock; without a network, set "
                     "`copy_from_engine: true` under `automatic` in config/runner.yaml" if " pip install" in str(e) else "")
             raise NotReady(f"the sandbox could not be built, and nothing was started: {e}{hint}") from None
-        for f in here.glob("*.txt"):              # the list of packages: not in the part setup opens for reading
-            os.chmod(f, 0o644)
         files = _files(here, system)
         package = next(n for n in files if n.endswith(f"/{RUNTIME_PACKAGE}")) + "/"
         if _sandbox_in(files, package) != holds["sandbox"]:

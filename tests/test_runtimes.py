@@ -337,6 +337,7 @@ def _change(path):
     (f"{SITE}", lambda p: p.chmod(0o777), "can be written by other users"),
     ("runtime.json", lambda p: p.write_text("{}"), "no usable runtime.json"),
     ("runtime.json", Path.unlink, "no usable runtime.json"),
+    ("runtime.json", lambda p: p.write_text(json.dumps(dict(json.loads(p.read_text()), proven=None))), "no usable runtime.json"),
     ("jobs", lambda p: p.chmod(0o777), "jobs folder"),
 ])
 def test_a_file_changed_after_the_proof_is_refused_and_not_repaired(root, machine, where, how, said):
