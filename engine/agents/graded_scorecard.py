@@ -36,6 +36,8 @@ from typing import Any
 import numpy as np
 
 from . import AgentError
+from .failed_calls import KEY as FAILED_CALLS
+from .failed_calls import compare_docs, with_failed_calls
 from .graded_market import GENERATOR_VERSION, KINDS, TIERS
 from .graded_scoring import FULL, PART
 
@@ -488,6 +490,13 @@ def compare_scorecards(first: str | Path, second: str | Path, *,
     """
     doc_a, path_a = _load_scorecard(first)
     doc_b, path_b = _load_scorecard(second)
+    result = _compare_suite(doc_a, path_a, doc_b, path_b, setup_a, setup_b, deals, alpha)
+    calls = compare_docs(doc_a, result["first"]["setup"], doc_b, result["second"]["setup"], deals=deals, alpha=alpha)
+    return {**result, FAILED_CALLS: calls}
+
+
+def _compare_suite(doc_a: dict, path_a: Path, doc_b: dict, path_b: Path, setup_a: str | None, setup_b: str | None,
+                   deals: int, alpha: float) -> dict:
     ba, bb = doc_a["bench"], doc_b["bench"]
 
     suite_a, suite_b = ba.get("suite") or "basic", bb.get("suite") or "basic"
@@ -620,6 +629,12 @@ def _fmt_comp(c: dict | None) -> str:
 
 
 def format_comparison(result: dict) -> str:
+    calls = result[FAILED_CALLS]
+    sides = {f"{side} ({result[side]['setup']})": calls[side] for side in ("first", "second")}
+    return with_failed_calls(_format_suite_comparison(result), sides, calls["comparison"])
+
+
+def _format_suite_comparison(result: dict) -> str:
     if result.get("suite") == "developer":
         from .developer_scorecard import format_developer_comparison
         return format_developer_comparison(result)

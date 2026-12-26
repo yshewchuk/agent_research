@@ -855,11 +855,13 @@ def _time(seen: str | None) -> str:
 GONE_TEXT = f"met by none of the {GONE} newest real sessions of this role. A rare one may only not have come up"
 
 
-def _use_text(x: dict, count: dict, kinds: list[str]) -> list[str]:
+def _use_text(x: dict, count: dict, kinds: list[str], figures: dict | None = None, missing: dict | None = None) -> list[str]:
+    """One use and its figures for each kind of session. For the set-ups of a benchmark, which can have
+    any name, the figures come apart from `x`; `missing` is what is said of one without figures."""
     lines = ["", f"  {x['tool']}, {x['use']}" + (f" (always together with: {'; '.join(x['also'])})" if x["also"] else "")]
     for kind in kinds:
-        if (at := x[kind]) is None:
-            lines.append(f"    {kind}: not used")
+        if (at := (x if figures is None else figures)[kind]) is None:
+            lines.append(f"    {kind}: {(missing or {}).get(kind, 'not used')}")
             continue
         others = f"; {at['others_failed']} of the tool's {at['others']} other calls failed" if at["others"] else ""
         lines.append(f"    {kind}: {at['failed']} of {at['calls']} calls failed, in {at['sessions']} of {count[kind]} sessions{others}")
