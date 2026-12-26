@@ -21,16 +21,16 @@ from pathlib import Path
 
 import numpy as np
 
-from engine.agents.developer_market import MAX_ORDERS_PER_WEEK, STARTING_CASH, _call_ok, market_instance, register_signals
+from engine.agents.developer_market import STARTING_CASH, _call_ok, market_instance, register_signals
 from engine.agents.developer_scoring import (_ridge_cv_accuracy, developer_visible_view, indistinguishability_check,
                                              score_session_outcome)
-from engine.agents.earlier_market import (DEV_BARS, FINDER_BARS, FINDER_UNSEEN_BARS, GOOD, HOLDOUT_BARS, ROOM, SITUATIONS, SLIPPAGE_BPS,
-                                          SPREAD_BPS, STORE, WAYS, best_version, earlier_market, strategy_code)
-from engine.agents.earlier_scoring import (BETTER, OwnCode, excess, market_inputs, record_features, recorded_of, score_added, sharpe,
+from engine.agents.earlier_market import (DEV_BARS, FINDER_BARS, FINDER_UNSEEN_BARS, GOOD, ROOM, SITUATIONS, SLIPPAGE_BPS,
+                                          SPREAD_BPS, STORE, WAYS, best_version, sound_market, strategy_code)
+from engine.agents.earlier_scoring import (BETTER, excess, market_inputs, own_verdict, record_features, recorded_of, score_added, sharpe,
                                            simulate_own, target_signals)
 from engine.agents.graded_scorecard import compare_graded
-from engine.gates import RETURN, Subject, cut_inputs, evaluate, resolve_settings
-from engine.gates.core import INSUFFICIENT, scale_costs
+from engine.gates import RETURN, cut_inputs, resolve_settings
+from engine.gates.core import INSUFFICIENT
 from engine.gates.edge import average_weights, block_length, edge_of, fair_benchmark, holding_period
 from engine.measure import spearman
 from engine.runs import end_run, start_run
@@ -69,7 +69,7 @@ COPY, REAL = "smaller", (*WAYS, "band", "raw_second")
 def look(job: tuple[int, str]) -> dict:
     """One market: each version's Sharpe ratio above the recorded strategy's, on the development and the unseen bars."""
     seed, situation = job
-    market = earlier_market(seed, situation)
+    market = sound_market(seed, situation)
     inputs = market_inputs(market)
     values = target_signals(market, inputs, NAMES)
     recorded = recorded_of(market)
@@ -98,7 +98,7 @@ def look(job: tuple[int, str]) -> dict:
 def gate_verdicts(job: tuple[int, str, tuple[str, ...]]) -> dict[str, tuple[str, str | None]]:
     """The evaluator's verdict on some versions of one market, up to its evidence check."""
     seed, situation, wanted = job
-    market = earlier_market(seed, situation)
+    market = sound_market(seed, situation)
     full = market_inputs(market)
     inputs = cut_inputs(full, DEV_BARS)
     values = target_signals(market, full, NAMES)
@@ -106,10 +106,7 @@ def gate_verdicts(job: tuple[int, str, tuple[str, ...]]) -> dict[str, tuple[str,
     codes = {"recorded": strategy_code(NAMES["s1"], market.target, recorded.weight, recorded.sign), **versions(market)}
     out = {}
     for name in wanted:
-        subject = Subject(lambda params, _, code=codes[name]: OwnCode(code, values, params), OwnCode(codes[name], values).declared)
-        found = evaluate(subject, inputs, release_holdout=None, settings=resolve_settings({}), constraints={
-            "long_only": True, "allow_shorting": False, "allow_margin": False, "max_orders_per_week": MAX_ORDERS_PER_WEEK},
-            starting_cash=STARTING_CASH, holdout_bars=HOLDOUT_BARS, benchmark_fund=market.tradeable[0], for_report=False)
+        found = own_verdict(inputs, codes[name], values, market.tradeable[0])
         out[name] = (found.verdict, found.failure and found.failure["gate"])
     return out
 
@@ -153,7 +150,7 @@ def run_margins(seeds: int, first: int, workers: int) -> list[dict]:
 def figures(job: tuple[int, str]) -> tuple[str, str | None, dict[str, float]]:
     """The figures of the cards that could differ, worked out directly, so that many hundreds of markets can be looked at."""
     seed, situation = job
-    market = earlier_market(seed, situation)
+    market = sound_market(seed, situation)
     inputs = cut_inputs(market_inputs(market), DEV_BARS)
     values = target_signals(market, inputs, NAMES)
     signs = {s.role: s.planted_sign for s in market.signals}
@@ -236,7 +233,7 @@ def card_view(job: tuple[int, str], whole: bool = False) -> tuple[str, dict]:
     recorded strategy are put on record: everything else is drawn in one way for both situations."""
     from engine.agents.earlier_market import _update_config, write_earlier_market
     seed, situation = job
-    market = earlier_market(seed, situation)
+    market = sound_market(seed, situation)
     with tempfile.TemporaryDirectory(prefix="earlier-cards-") as tmp:
         if whole:
             return situation, developer_visible_view(write_earlier_market(Path(tmp) / "m", market)[0])

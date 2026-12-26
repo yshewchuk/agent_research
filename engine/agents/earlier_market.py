@@ -260,7 +260,7 @@ def _target_moves(way: str | None, streams, common: np.ndarray, drift: float) ->
 # ---------- the other earlier strategies' funds ----------
 
 # role: (persistence, daily payoff, whether it stops where the development bars end)
-_OTHERS = {"fading": (0.90, 0.0021, True), "costly": (0.0, 0.0010, False), "weak": (0.93, 0.0008, False)}
+_OTHERS = {"fading": (0.90, 0.0021, True), "costly": (0.0, 0.0010, False), "weak": (0.93, 0.0005, False)}
 _OTHER_ROLES = ("fading", "costly", "weak", "costly", "weak")
 
 
@@ -442,6 +442,18 @@ def earlier_market(seed: int, situation: str, *, others: int = DEFAULT_OTHERS, f
     raise RuntimeError(f"could not construct confirmed signals for {situation} seed {seed} in {max_attempts} attempts")
 
 
+def sound_market(seed: int, situation: str, *, others: int = DEFAULT_OTHERS, first_attempt: int = 0) -> EarlierMarket:
+    """The market a bench builds for `(seed, situation)`: the first whose recorded strategy also passes every gate short of
+    the final test. Both situations are drawn again by the same rule."""
+    from .earlier_scoring import recorded_is_sound
+
+    while True:
+        market = earlier_market(seed, situation, others=others, first_attempt=first_attempt)
+        if recorded_is_sound(market):
+            return market
+        first_attempt = market.attempt + 1
+
+
 # ---------- the record, through the engine's own tools ----------
 
 def write_record(inst: Instance, market: EarlierMarket) -> tuple[dict[str, SignalSpec], dict[str, str]]:
@@ -489,8 +501,8 @@ def write_earlier_market(folder: Path, market: EarlierMarket) -> tuple[Instance,
 
     The record is made in a builder instance beside `folder` whose lake reaches to the end of the nominal
     holdout, which the final test of another earlier strategy reads. Only its ledger is kept: the instance a
-    session gets has the development bars and nothing later. The recorded strategy must pass every gate short of the
-    final test. When it does not, the next attempt's development bars are taken, in both situations alike."""
+    session gets has the development bars and nothing later. If the evaluator, which has the last word, does not find
+    the recorded strategy sound, the next market is taken."""
     from .trial import _copy_ledger
 
     settings = dict(spread_bps=SPREAD_BPS, slippage_bps=SLIPPAGE_BPS, finder_unseen_bars=FINDER_UNSEEN_BARS)
@@ -508,7 +520,7 @@ def write_earlier_market(folder: Path, market: EarlierMarket) -> tuple[Instance,
                 return inst, market, signals, strategies
         finally:
             shutil.rmtree(builder, ignore_errors=True)
-        market = earlier_market(market.seed, market.situation, others=market.others, first_attempt=market.attempt + 1)
+        market = sound_market(market.seed, market.situation, others=market.others, first_attempt=market.attempt + 1)
 
 
 # ---------- the best simple version ----------
@@ -576,4 +588,5 @@ def market_plan(seed: int, markets_per_situation: int) -> list[tuple[str, str, i
 
 __all__ = ["DEFAULT_OTHERS", "DEV_BARS", "EarlierMarket", "FINDER_UNSEEN_BARS", "GENERATOR_VERSION", "GOOD", "HOLDOUT_BARS",
            "LOWER_RISK", "MAX_OTHERS", "ROOM", "SITUATIONS", "SLIPPAGE_BPS", "SPREAD_BPS", "SUITE", "UNSEEN_BARS", "WAYS",
-           "best_version", "earlier_market", "market_plan", "strategy_code", "write_earlier_market"]
+           "best_version", "earlier_market", "market_plan", "sound_market", "strategy_code",
+           "write_earlier_market"]

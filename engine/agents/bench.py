@@ -233,7 +233,7 @@ def write_answers(folder: Path, market: BenchMarket | HardMarket | QuestionMarke
 
 def _build_earlier_market(job: tuple) -> dict:
     out, name, situation, key, others = job
-    market = earlier_market.earlier_market(key, situation, others=others)
+    market = earlier_market.sound_market(key, situation, others=others)
     inst, market, signals, strategies = earlier_market.write_earlier_market(out / "markets" / name, market)
     answers, doc = write_earlier_answers(out / "private" / name, market, signals, strategies)
     return {"instance": inst, "answers": answers, "plain": None, "planted": [], "situation": situation,

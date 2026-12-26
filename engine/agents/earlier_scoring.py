@@ -23,7 +23,9 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from ..gates import Evaluation, Subject, cut_inputs, evaluate, resolve_settings
 from ..gates.claims import CLAIMS, RETURN
+from ..gates.core import NOT_RELEASED
 from ..gates.edge import daily_returns
 from ..ledger import Ledger
 from ..sim.accounting import Simulation, simulate
@@ -73,6 +75,23 @@ class _State:
 def simulate_own(inputs, code: str, signals: dict[str, np.ndarray], start: int, stop: int | None = None) -> Simulation:
     return simulate(inputs, OwnCode(code, signals), starting_cash=STARTING_CASH, start=start, stop=stop,
                     max_orders_per_week=MAX_ORDERS_PER_WEEK)
+
+
+def own_verdict(inputs, code: str, signals: dict[str, np.ndarray], benchmark_fund: str) -> Evaluation:
+    """What gates 1 to 5 say about a strategy text of our own on the development bars, without the sandbox."""
+    subject = Subject(lambda params, _: OwnCode(code, signals, params), OwnCode(code, signals).declared)
+    return evaluate(subject, inputs, release_holdout=None, settings=resolve_settings({}), constraints={
+        "long_only": True, "allow_shorting": False, "allow_margin": False, "max_orders_per_week": MAX_ORDERS_PER_WEEK},
+        starting_cash=STARTING_CASH, holdout_bars=HOLDOUT_BARS, benchmark_fund=benchmark_fund, for_report=False)
+
+
+def recorded_is_sound(market: EarlierMarket) -> bool:
+    """Whether the recorded strategy passes every gate short of the final test, worked out in seconds."""
+    recorded = recorded_of(market)
+    inputs = cut_inputs(market_inputs(market), DEV_BARS)
+    code = strategy_code("s1", market.target, recorded.weight, recorded.sign)
+    values = target_signals(market, inputs, {"s1": "s1", "s2": "s2", "v": "v"})
+    return own_verdict(inputs, code, values, market.tradeable[0]).verdict == NOT_RELEASED
 
 
 def recorded_of(market: EarlierMarket) -> RecordedStrategy:
@@ -236,5 +255,5 @@ def view_symbols(view: dict) -> list[str]:
     return [s["symbol"] for s in view["universe"]["symbols"]]
 
 
-__all__ = ["BETTER", "LEAST_ROOM", "LOSS_ROOM", "OwnCode", "added", "excess", "market_inputs", "recorded_of",
+__all__ = ["BETTER", "LEAST_ROOM", "LOSS_ROOM", "OwnCode", "added", "excess", "market_inputs", "own_verdict", "recorded_is_sound", "recorded_of",
            "record_features", "score_added", "session_facts", "sharpe", "simulate_own", "target_signals", "write_earlier_answers"]

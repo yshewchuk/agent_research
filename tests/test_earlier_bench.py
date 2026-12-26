@@ -7,6 +7,7 @@ import json
 import stat
 from collections import Counter
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -19,7 +20,7 @@ from engine.agents.developer_scoring import (ANSWERS_FILE, developer_visible_vie
                                              score_session_outcome)
 from engine.agents.earlier_market import (DEV_BARS, FINDER_UNSEEN_BARS, FUNDS, GENERATOR_VERSION, GOOD, HOLDOUT_BARS, MAX_OTHERS, ROOM,
                                           SITUATIONS, SUITE, TOTAL_BARS, UNSEEN_BARS, WAYS, best_version, earlier_market, market_plan,
-                                          strategy_code)
+                                          sound_market, strategy_code)
 from engine.agents.earlier_scoring import BETTER, LEAST_ROOM, LOSS_ROOM, record_features, recorded_of, score_added
 from engine.agents.graded_scorecard import compare_scorecards, format_comparison
 from engine.agents.session_review import review_sessions
@@ -27,6 +28,7 @@ from engine.cli import main
 from engine.gates.core import INSUFFICIENT, NOT_RELEASED, REJECTED
 from engine.ledger import Ledger
 from engine.sim.declared import undeclared_numbers
+from tests import study_earlier_bench
 from tests.study_earlier_bench import KINDS, REAL, chosen, look, session_score
 from tests.test_bench import needs_sandbox, setup_folder
 
@@ -97,7 +99,8 @@ def test_market_plan_is_balanced_neutral_and_reserved_seeds_are_apart():
 
 @pytest.fixture(scope="module")
 def looks():
-    return [look((seed, situation)) for situation, seeds in ((ROOM, 3), (GOOD, 2)) for seed in range(seeds)]
+    with mock.patch.object(study_earlier_bench, "sound_market", earlier_market):      # the soundness check takes minutes here
+        return [look((seed, situation)) for situation, seeds in ((ROOM, 3), (GOOD, 2)) for seed in range(seeds)]
 
 
 def test_a_better_version_exists_only_where_there_is_room(looks):
@@ -285,7 +288,7 @@ def test_offline_bench_end_to_end(tmp_path):
     """One market of each situation with a small record, a stub that declines and one that hands in the best version of the
     market with room. The same calls fail or go to another signal on the other market."""
     plan = market_plan(0, 1)
-    room = earlier_market(0, ROOM, others=1)
+    room = sound_market(0, ROOM, others=1)
     ids = {s.role: f"sig-{i:04d}" for i, s in enumerate(room.signals, 1)}
     recorded = recorded_of(room)
     best = best_version(room.way, room.target, recorded.weight, {s.role: s.planted_sign for s in room.signals}, ids)
