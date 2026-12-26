@@ -165,7 +165,7 @@ def evaluate(ctx, args):
         ctx.record = ctx.ledger.update_run(ctx.run_id, f"run {ctx.run_id}: evaluating {sid}",
                                            evaluations_started=ctx.record["evaluations_started"])
         try:
-            record = evaluate_strategy(ctx.inst, sid, review=review)
+            record = evaluate_strategy(ctx.inst, sid, review=review, runner=ctx.runner)
         except HoldoutCountChanged:
             raise Rejected("holdout", "Another strategy sharing a signal released its holdout. "
                            "This holdout is unused. A new run is needed to repeat the gates.") from None

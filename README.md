@@ -51,7 +51,7 @@ uv run research install-hook             # optional: run the repository check be
 3. **Choose where the data lake lives** in `config/storage.yaml`.
    - **Local folder (simplest).** Leave `backend: local`. The lake is the folder `lake/` inside the instance unless you change `local.lake_path`.
    - **S3-compatible bucket.** Set `backend: s3` and fill in `s3.bucket`, `s3.lake_folder` (the only folder the engine may touch), `s3.region`, and optionally `s3.role_arn` (a role to assume) and `s3.endpoint_url` (non-AWS stores). Give the credentials access to that folder only, and keep public access to the bucket blocked. Set `s3.use_sha256_checksum: false` for stores that lack SHA-256 object checksums.
-4. **Review the other config.** `config/universe.yaml` (funds), `config/data.yaml` (source of fund data, history start, date cap, quality thresholds, cache size limit in `cache_limit_mb`), `config/runner.yaml` and `config/research.yaml` (see "Research engine" below), `config/budgets.yaml` and `config/agents.yaml` (see "Running an agent"), and the placeholder `costs.yaml` and `constraints.yaml`.
+4. **Review the other config.** `config/universe.yaml` (funds), `config/data.yaml` (source of fund data, history start, date cap, quality thresholds, cache size limit in `cache_limit_mb`), `config/runner.yaml` (submitted code runs as a user of its own, which needs root; without root set `runtime_dir: ""` and `user: ""`, see [Runner setup](#runner-setup)) and `config/research.yaml` (see "Research engine" below), `config/budgets.yaml` and `config/agents.yaml` (see "Running an agent"), and the placeholder `costs.yaml` and `constraints.yaml`.
 5. **Download and build.**
    ```sh
    uv run research ingest funds                 # bars, splits, dividends into the raw zone
@@ -131,7 +131,7 @@ read its terms and turned it on. See [docs/series.md](docs/series.md).
 | `research purge-data --yes` | Empty the lake folder and `cache/`, nothing else. |
 | `research check-repo [--repo PATH]` | Fail if credentials, data, ledger or result files are tracked or staged. |
 | `research install-hook [--repo PATH]` | Install `check-repo` as a git pre-commit hook. |
-| `research setup-runner [--dir PATH] [--user NAME] [--python PATH] [--copy-from-engine]` | As root: build the runtime and the system user that submitted code runs as. Safe to repeat. |
+| `research setup-runner [--dir PATH] [--user NAME] [--python PATH] [--copy-from-engine]` | As root: build the runtime and the system user that submitted code runs as. Safe to repeat. Only for a runtime [installed by hand](#runner-setup): by default the engine prepares its own. |
 | `research check-runner` | Report the runner's isolation layers, then prove them with hostile probes. Exit 1 if any probe gets through. |
 | `research run start --role finder\|developer\|evaluator --store curated\|disguised\|noise\|intraday [--assignment FILE]` | Create a run with one capped working copy. Prints the run id. `intraday`: five-minute bars for finders and developers. |
 | `research run end RUN` | Delete the run's working copy and close its record. |
@@ -198,26 +198,52 @@ Agents (and you, from the command line) never touch data files. They submit Pyth
 
 ### Runner setup
 
-With no setup, the runner uses the engine's own Python and the engine's own user. That is already locked down as described above, and it is what the tests use.
+Submitted code runs as a separate system user that owns nothing. That user cannot read a virtual environment under your home directory, so it gets a small runtime of its own: numpy, pandas and the engine's sandbox files. `runtime_dir` in the instance's `config/runner.yaml` says where that comes from.
 
-For the full setup, submitted code also runs as a separate system user that owns nothing. That user cannot read a virtual environment under your home directory, so it gets a small runtime of its own. Run once, as root, from the repository:
+| `runtime_dir` | The runtime | Root |
+|---|---|---|
+| `auto` (new instances) | The engine prepares it, for exactly the code it is about to run | needed |
+| a folder | You install it with `research setup-runner`, again after each change of the sandbox | needed |
+| `""`, with `user: ""` | None: the engine's own Python and your own user, locked down as described above. The tests use it. | not needed |
+
+**Automatic.** Nothing to install: the first command that runs submitted code prepares the runtime, which takes about half a minute and is done once for each version of the sandbox. `uv` must be on the `PATH`. Without root, such a command stops and prints the same command for root, which has this form:
+
+```sh
+sudo env "PATH=$PATH" "RESEARCH_INSTANCE=$RESEARCH_INSTANCE" .venv/bin/research check-runner
+```
+
+(`sudo` passes no variables on by itself. With `--instance PATH` the second is not needed.) In `config/runner.yaml`:
+
+```yaml
+runtime_dir: auto
+user: research-runner            # created if there is none
+automatic:
+  root: /opt/research-runtimes   # one folder in it for each version
+  python: /usr/bin/python3       # interpreter to build from; every user must be able to read it
+  copy_from_engine: false        # true: copy numpy and pandas from the engine's environment, without a network
+  remove_after_days: 14
+```
+
+- **What is used is what was proven.** A runtime is built under another name, put through all the probes of `check-runner`, and only then given its own name, with a list of the checksums of its files. If a probe gets through, it is removed and nothing starts. Every start and every tool call compares all its files, owners and modes with that list, which takes under half a second. A runtime that was changed is refused, not repaired: find out who changed it, then remove it.
+- **What leads to a new one.** A change to: the files of `engine/sandbox/`; numpy, pandas or what they need in `uv.lock`; the interpreter; `copy_from_engine`; the kernel; the runner user or its ids; any of the `limits`; `jobs_dir`; or the engine's own side of the isolation (`runner.py`, `runner_setup.py`, `runnercheck.py`, `sim/sandboxed.py`). It is a new folder beside the old one, so what runs with the old one is not disturbed.
+- **An open run keeps the runtime it started with**, and the limits that one was proven with, to its end. If the kernel or the interpreter has changed since, its tool calls are refused: end it and start a new one. A command that is under way, such as a benchmark, also keeps its own.
+- **Clean-up.** After a new runtime is built, those nobody has used for `remove_after_days` are removed, and each is named. One that a process or an open run uses stays, and so does any folder the engine did not make.
+
+**Installed by hand.** Run as root, from the repository:
 
 ```sh
 sudo env "PATH=$PATH" .venv/bin/research setup-runner     # builds /opt/research-runner and the user research-runner
 ```
 
-(If you already work as root, `uv run research setup-runner` does the same. `uv` must be on the `PATH` the command sees: it installs the packages.)
+(If you already work as root, `uv run research setup-runner` does the same.) Then set `runtime_dir: /opt/research-runner` and `user: research-runner`.
 
-This creates a virtual environment from `/usr/bin/python3` holding only numpy and pandas at the versions in `uv.lock` plus the engine's sandbox-side package, the system user `research-runner` (no login, no home), and a jobs directory owned by root that only that user's group can enter. It prints what it did, and running it again changes nothing that is already in place. Before it reports success it asks the runtime's own interpreter to import numpy and pandas; if that fails although the packages are listed as installed, it installs (or copies) them again, and stops with the import error if they still do not import. Options: `--dir PATH`, `--user NAME`, `--python PATH` (another world-readable interpreter), `--copy-from-engine` (copy numpy and pandas from the engine's environment instead of downloading them; needs the same Python version).
+It creates a virtual environment from `/usr/bin/python3` holding only numpy and pandas at the versions in `uv.lock` plus the engine's sandbox-side package, the system user `research-runner` (no login, no home), and a jobs directory owned by root that only that user's group can enter. It prints what it did, and running it again changes nothing that is already in place. Before it reports success it asks the runtime's own interpreter to import numpy and pandas; if that fails although the packages are listed as installed, it installs (or copies) them again, and stops with the import error if they still do not import. Options: `--dir PATH`, `--user NAME`, `--python PATH` (another world-readable interpreter), `--copy-from-engine` (copy numpy and pandas from the engine's environment instead of downloading them; needs the same Python version).
 
-Then set, in the instance's `config/runner.yaml`:
+The engine never changes this folder. Before it runs submitted code it compares the sandbox files, the package versions and who can write there with its own code, and refuses if they differ, naming the difference. Then either run `setup-runner` again, while nothing uses the folder, or move to automatic mode.
 
-```yaml
-runtime_dir: /opt/research-runner
-user: research-runner
-```
+**Moving to automatic mode.** End open runs, set `runtime_dir: auto` and keep `user` in `config/runner.yaml`, and run `research check-runner` as root (the `sudo` line above). `research upgrade-instance --apply` adds the `automatic` block with its defaults; without it the same defaults hold. The old folder is not used any more. Remove it yourself once no other instance names it.
 
-and prove it:
+Prove the sandbox at any time with:
 
 ```sh
 uv run research check-runner
@@ -229,7 +255,7 @@ uv run research check-runner
 
 A run is one assignment for one role, with one capped working copy. Daily runs use `cap_date` in `config/data.yaml` for the curated store or the `cap_day` that `build-calibration` wrote into a disguised or noise store, less any bars held back from finders. The five-minute track uses its own [block dates](#optional-five-minute-bars).
 
-A run is measured with what was there when it started. `run start` checks `config/research.yaml` first: a key that is not a setting, or a value of the wrong kind (a whole-number setting takes a whole number, not `5.0` or `"5"`), stops it with every problem named, before the working copy is made. The run record then keeps, under `measured_with`: the research settings, the engine's git commit (and whether tracked engine files differed from it; null when the engine is not a git checkout), the SHA-256 of the store's index document, the SHA-256 of each of `research.yaml`, `runner.yaml`, `universe.yaml`, `costs.yaml`, `constraints.yaml` and `budgets.yaml` that exists, and the versions of Python, numpy, pandas and pyarrow. Every tool call of the run takes its settings from the record, so editing `config/research.yaml` while a run is open changes nothing for that run. The runner's limits are not frozen: they are read from `config/runner.yaml` at each call, and the record holds the file's hash as it was at the start.
+A run is measured with what was there when it started. `run start` checks `config/research.yaml` first: a key that is not a setting, or a value of the wrong kind (a whole-number setting takes a whole number, not `5.0` or `"5"`), stops it with every problem named, before the working copy is made. The run record then keeps, under `measured_with`: the research settings, the engine's git commit (and whether tracked engine files differed from it; null when the engine is not a git checkout), the SHA-256 of the store's index document, the SHA-256 of each of `research.yaml`, `runner.yaml`, `universe.yaml`, `costs.yaml`, `constraints.yaml` and `budgets.yaml` that exists, and the versions of Python, numpy, pandas and pyarrow. Every tool call of the run takes its settings from the record, so editing `config/research.yaml` while a run is open changes nothing for that run. The runner's limits are frozen only with `runtime_dir: auto`, where the record names the [runtime](#runner-setup) the run keeps. Otherwise they are read from `config/runner.yaml` at each call. The record holds the file's hash as it was at the start.
 
 ```sh
 RUN=$(uv run research run start --role finder --store disguised)
@@ -307,8 +333,8 @@ This starts a run (as `research run start` does), starts a headless Claude Code 
 - **What the agent is told.** For this daily run the system prompt is `roles/finder.md`. Its first message is the assignment (`--assignment`: a file, or a name in `assignments/`), followed by an optional method paragraph (`--variant a` appends `assignments/finder_method_a.md`). The run's record in the ledger holds the exact text.
 - **What it has.** The tool server offers the finder's eight tools, the developer's nine or the [evaluator's seven](docs/evaluation.md#code-review). Claude Code is started with every built-in tool switched off, no user settings, no memory and no `CLAUDE.md` files, in a new, empty working directory under `work_dir` (default `/var/tmp/agent-work/<random>`), with an environment that holds only `PATH`, `HOME`, `LANG` and two switches.
 - **The gate.** The first thing a session reports is what it was given. The launcher requires exactly the role's tools, exactly the one tool server and connected, the prepared working directory and the permission mode it asked for. Anything else, and it kills the process at once, ends the run and fails with a message naming what was unexpected.
-- **Limits.** `per_run.max_turns` (or `--max-turns`), `per_run.max_minutes` of wall-clock time, `per_run.max_usd` if set, and the tool-call and trial budget enforced by the tool server.
-- **What is kept**, in `reports/runs/<run>/`: `transcript.jsonl` (every event of the session; picture data is replaced by its length and checksum), `agent_summary.json` (model, effort, method, checksums of the role and assignment texts, how it ended, turns, cost, token usage, tool calls by tool and status, trials, signals registered, whether nothing-found was reported, for a developer the backtests, the strategies submitted with their headline development results and the declines, wall time and the agent's final report) and the charts.
+- **Limits.** `per_run.max_turns` (or `--max-turns`), `per_run.max_minutes` of wall-clock time from the start of the agent's process, `per_run.max_usd` if set, and the tool-call and trial budget enforced by the tool server.
+- **What is kept**, in `reports/runs/<run>/`: `transcript.jsonl` (every event of the session; picture data is replaced by its length and checksum), `agent_summary.json` (model, effort, method, checksums of the role and assignment texts, how it ended, turns, cost, token usage, tool calls by tool and status, trials, signals registered, whether nothing-found was reported, for a developer the backtests, the strategies submitted with their headline development results and the declines, wall time (`wall_seconds`: from the start of the agent's process to its end, without the time the engine took to prepare the run and its sandbox) and the agent's final report) and the charts.
 
 The exit status is 0 when the agent finished by itself, 1 when it was stopped by a limit or failed, and 2 when it was stopped at the gate or could not be started.
 
@@ -316,8 +342,7 @@ The exit status is 0 when the agent finished by itself, 1 when it was stopped by
 
 First try the [made-up markets](#a-five-minute-trial). For real data, set the universe, check the
 [monthly bars, splits and dividends](#optional-five-minute-bars) cover both finder blocks, and fix
-the three `intraday` dates in `config/data.yaml` before starting. If you use a separate runner
-runtime, rerun `research setup-runner` to update its sandbox package. Check isolation with
+the three `intraday` dates in `config/data.yaml` before starting. Check isolation with
 `uv run research check-runner`. Use the same login, finder model and per-run budgets as above.
 Keep `bootstrap_samples` at 1,000 or more in `config/research.yaml`. The track ignores the daily
 `max_horizon` and `finder_unseen_bars` settings.

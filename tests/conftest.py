@@ -1,8 +1,11 @@
 import os
+import shutil
 from pathlib import Path
 
 import pytest
+import yaml
 
+import engine.instance
 from engine.config import Instance
 from engine.instance import init_instance
 
@@ -12,6 +15,19 @@ def pytest_collection_modifyitems(config, items):
     A parallel run hands out whole files in collection order, so a slow file collected late would
     leave the run waiting on it alone at the end."""
     items.sort(key=lambda item: item.get_closest_marker("heavy") is None)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def templates_without_a_runtime(tmp_path_factory):
+    """New instances have the engine prepare a sandbox, as root and in a system folder. Tests change
+    nothing on the machine, so the instances they make run submitted code without a runtime."""
+    original, copy = engine.instance.TEMPLATES, tmp_path_factory.mktemp("templates") / "templates"
+    shutil.copytree(original, copy)
+    f = copy / "config" / "runner.yaml"
+    f.write_text(yaml.safe_dump(dict(yaml.safe_load(f.read_text()), runtime_dir="", user="")))
+    engine.instance.TEMPLATES = copy
+    yield original
+    engine.instance.TEMPLATES = original
 
 
 @pytest.fixture(autouse=True)

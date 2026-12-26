@@ -307,8 +307,8 @@ def test_every_tool_answers_and_no_reply_says_where_the_agent_is(tmp_path):
 
 
 def test_the_engines_own_failures_reach_the_agent_without_their_text(inst):
-    set_config(inst, "runner", runtime_dir="/nonexistent-runtime-for-this-test")
     run_id = new_run(inst)
+    set_config(inst, "runner", runtime_dir="/nonexistent-runtime-for-this-test")
 
     async def work(client):
         return await call(client, "explore", {"code": "def explore(data):\n    return {'a': 1}\n"})

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+import engine.instance
 from engine import cli
 from engine.agents.settings import load_agents_config, load_budget
 from engine.config import Instance
@@ -32,6 +33,14 @@ from engine.upgrade import (
     template_config_files,
     validate_instance_configs,
 )
+
+
+@pytest.fixture(autouse=True, scope="module")
+def own_templates(templates_without_a_runtime):
+    """These tests compare instances with the real templates, and run no submitted code."""
+    engine.instance.TEMPLATES, copy = templates_without_a_runtime, engine.instance.TEMPLATES
+    yield
+    engine.instance.TEMPLATES = copy
 
 
 def _snapshot(root: Path) -> dict[str, bytes]:

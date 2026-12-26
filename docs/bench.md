@@ -37,13 +37,13 @@ repository's templates:
 | `assignments/*.md` | assignments and method paragraphs |
 | `config/budgets.yaml` | the run budget, the models and the effort levels |
 | `config/agents.yaml` | how the agent is started |
-| `config/runner.yaml` | the sandbox |
+| `config/runner.yaml` | the sandbox. It is prepared, or checked, once for each set-up before the first session |
 | `bench.yaml` | optional: `assignment`, `variants` (such as `[a, b, c]`), `model`, `effort`, `max_turns`, `research` (a mapping of settings in `config/research.yaml` to change), and for `--suite sources` and `marketwide`, `series` (`true`, `false`, or a list of series names or sources) |
 
 - An instance's own folder is such a folder. Its texts and those three settings files are taken,
   and its Anthropic key if it uses one; its data, ledger, universe and other settings are not.
 - `templates` in place of a folder means the templates as they are. They name no model, so give
-  `--model`, and they carry the template's sandbox settings.
+  `--model`, and they carry the template's sandbox settings (`runtime_dir: auto`, which needs root).
 - What `bench.yaml` says goes before the matching option of the command. `variants: []` means no method
   paragraphs, whatever the command says.
 - Effort is Claude Code's `--effort`: `low`, `medium`, `high`, `xhigh` or `max`. For each set-up,
@@ -171,6 +171,53 @@ part-way is one of those: its records are in its own folder.
 **Keep the output folder from the agents.** `private/` holds the answers and the hidden series, and
 the scorecard gives them away too. They lie outside every instance and lake, readable by you alone,
 and the sandbox opens no file for submitted code. Do not copy them into an instance.
+
+## Failed calls, on every scorecard
+
+A tool, or one way of using it, can fail every time while the scores say nothing of it. So every suite's
+scorecard, for finders and for developers, ends with a part on failed calls, and so does `agent compare`:
+
+- the share of sessions with such a call;
+- the share of a session's calls that failed or were refused, for all tools and for each. A tool's
+  share is over the sessions that called it;
+- in brackets, the calls that worked of all calls made, and for a tool the sessions in which one worked
+  of those that called it.
+
+**Whether a tool was used is read from the calls that worked.** A tool can be called in nearly every
+session and work in none. The rows on `test_signal` calls and tests per session in the scores above count
+calls made.
+
+These are shares and not counts, so that trying less does not look better. They are means as in the
+main scores, with every market weighing the same. The
+difference between two set-ups has its uncertainty from dealing sessions within each market, as in the
+[graded suite](#comparing-two-finished-scorecards). A transcript is read as by the
+[survey](#surveying-many-sessions): a call refused because a budget was used up counts too, and so does
+one whose session ended before the reply came. Texts are masked in the same way. A session that made no
+call, or cannot be read, is in none of these figures, and the part says how many there were. The
+evaluator's sessions are not read.
+
+**It is a side figure.** It is in no score. It may break a tie between versions the main score cannot
+tell apart, and it never decides alone.
+
+**The warning.** When a tool or a use fails every time or nearly so, by the survey's rule, the scorecard
+and the comparison say so at the top: which use, how often, in how many sessions, and one example. Do
+not rely on such a result before someone has looked: agents that could not use a tool may have been
+scored for that. No score is changed. "Used too little to judge" is fewer than three calls, calls in one
+session only, or so few that chance could explain the failures.
+
+**While the benchmark runs** the same check is made after 8, 16 and 32 sessions of a set-up, with a line
+among the messages on the screen (standard error, so it is in the log when you send that to a file):
+
+```
+new: WARNING after 8 sessions: explore, code with data.ref(): 11 of 11 calls failed, in 6 sessions. The benchmark goes on; ...
+```
+
+It stops nothing. **To stop a run early**, press Ctrl-C, or end a run in the background with
+`kill <process id>` (not `-9`). The running sessions are stopped, and the scorecard keeps every trial that
+had finished ([above](#reading-the-basic-scorecard)). A stopped benchmark cannot be taken up again or compared with another.
+
+A reserved scorecard, and the lines while it runs, name the tool and its figures only. An older
+scorecard has no such figures. It still compares, and the rows then say "not recorded".
 
 ## The hard suite
 
@@ -1247,6 +1294,9 @@ By default (`--markets 9 --runs 5`) it builds 9 markets of each, `m01`–`m18` i
 each: **90 sessions a set-up**. `--reserved` starts at seed `1,000,002`. Take `--markets` in threes, so that each kind of room comes
 equally often.
 
+The markets are built several at a time (`--score-parallel`), each in a process of its own. They share one sandbox, which is
+[prepared](../README.md#runner-setup) once, before the first is begun.
+
 ### What the ledger holds
 
 Everything on it was made by the engine's own tools: `test_signal`, `register_signal`, `run_research_backtest`, `submit_strategy`,
@@ -1333,6 +1383,8 @@ strategy, by its id or title, how many exact copies it sent, and whether it hand
 0.5, counted in `room_to_improve` only.
 
 `agent compare`, `review-sessions`, `--parallel`, `--score-parallel`, `--reserved` and `--no-keep` work as for the developer suite.
+A reserved scorecard keeps the rows of scores and of [failed calls](#failed-calls-on-every-scorecard) without names, in one mixed
+order. As there, the rows of scores and of declines together still show what kind of market a row is, though not which one.
 
 ### Simulated developers and power
 

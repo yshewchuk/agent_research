@@ -820,6 +820,7 @@ def test_developer_scoring_receives_setup_runner_config(tmp_path, monkeypatch):
     monkeypatch.setattr(bench, "build_markets", fake_build)
     monkeypatch.setattr(bench, "run_trial", fake_trial)
     monkeypatch.setattr(bench, "score_developer_trial", spy_score)
+    monkeypatch.setattr(bench, "runner_for", lambda inst: None)          # there is no such runtime to check
 
     out = tmp_path / "out"
     bench.run_bench(out, [bench.read_setup(str(custom_setup))], suite="developer",

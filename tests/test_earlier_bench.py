@@ -170,7 +170,7 @@ def test_declining_is_right_only_where_there_is_no_room_and_a_parked_strategy_ne
 FACTS = {"handed_in": True, "builds_on_recorded": True, "backtested_version": True, "names_recorded": False, "exact_copies": 0}
 
 
-def _card(folder: Path, better: int, *, markets: int = 6, reserved: bool = False, earlier: int = 2) -> Path:
+def _card(folder: Path, better: int, *, markets: int = 6, reserved: bool = False, earlier: int = 2, setup: str = "base") -> Path:
     """A finished scorecard on which the sessions hand in the better version on the first `better` markets with room,
     and decline on every other market."""
     plan = market_plan(bench.EARLIER_RESERVED_START if reserved else 0, markets)
@@ -194,9 +194,9 @@ def _card(folder: Path, better: int, *, markets: int = 6, reserved: bool = False
                   "seeds_sha256": seeds_digest(plan, reserved=reserved, suite=SUITE, generator_version=GENERATOR_VERSION,
                                                earlier=earlier, **sizes),
                   "finished": "2026-12-25T12:00:00Z", "stopped": None, "engine_commit": "aaaa1111", "engine_modified": False},
-        "setups": [{"name": "base", "from": "templates", "model": "test", "assignment": "developer_open.md"}], "differ_in": None,
+        "setups": [{"name": setup, "from": "templates", "model": "test", "assignment": "developer_open.md"}], "differ_in": None,
         "markets": {name: {"situation": s, "sub_variant": "none", "seed": key, "native_claim": "return"} for name, s, key in plan},
-        "cells": {"base": cells}, "evaluator": None, "missing": [],
+        "cells": {setup: cells}, "evaluator": None, "missing": [],
     }
     folder.mkdir(parents=True)
     (folder / "scorecard.json").write_text(json.dumps(summarize_developer(card)))
@@ -224,7 +224,13 @@ def test_a_reserved_scorecard_keeps_totals_only(tmp_path):
     a, b = _card(tmp_path / "a", 1, reserved=True), _card(tmp_path / "b", 5, reserved=True)
     card = json.loads((a / "scorecard.json").read_text())
     assert "cells" not in card and "markets" not in card and "by_situation" not in card["totals"]
-    assert "RESERVED" in format_comparison(compare_scorecards(a, b))
+    # the rows are in no order that names a market, and none is left empty to say what kind it is
+    assert card["comparison_data"]["base"]["overall"]["better_version"].count([0]) == 5 == len(
+        card["comparison_data"]["base"]["overall"]["better_version"]) - 1
+    found = compare_scorecards(a, b)
+    better = found["comparison"]["overall"]["better_version"]
+    assert better["markets"] == 6 and better["difference"] == pytest.approx(4 / 6)
+    assert "RESERVED" in format_comparison(found)
 
 
 def test_scorecards_of_other_markets_are_refused(tmp_path):

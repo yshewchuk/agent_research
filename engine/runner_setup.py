@@ -16,6 +16,8 @@ pyarrow is deliberately not installed: importing it starts a background thread, 
 must have exactly one thread when it locks itself down. Input tables reach the child as plain
 numpy files instead.
 
+The engine calls the same code for the runtimes it prepares itself (runtimes.py).
+
 Everything this module does to the machine goes through `System`, so that tests can build a
 runtime in a temporary directory without creating users or touching system paths. Running it
 again changes nothing that is already in place, and says so.
@@ -37,8 +39,10 @@ from pathlib import Path
 from typing import Callable
 
 from .runner import REPO_ROOT, RUNTIME_PACKAGE
+from .sandbox import lockdown
 
 DEFAULT_DIR = "/opt/research-runner"
+COMMAND_SECONDS = 900         # no one command of a setup takes longer: others may be waiting for it
 DEFAULT_USER = "research-runner"
 DEFAULT_PYTHON = "/usr/bin/python3"
 RUNTIME_ROOTS = ("numpy", "pandas")           # what the runtime holds, with whatever these need
@@ -66,11 +70,16 @@ class SetupError(Exception):
 
 
 class System:
-    """The few things setup does to the machine."""
+    """The few things setup, and the runtimes the engine prepares itself (runtimes.py), do to the
+    machine or ask of it."""
+
+    root_uid = 0                    # who must own a runtime
 
     def run(self, cmd: list[str]) -> str:
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True)
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=COMMAND_SECONDS)
+        except subprocess.TimeoutExpired:
+            raise SetupError(f"`{' '.join(cmd[:4])} ...` did not end within {COMMAND_SECONDS} seconds") from None
         except OSError as e:
             raise SetupError(f"could not run {cmd[0]}: {e}") from None
         if r.returncode != 0:
@@ -100,6 +109,23 @@ class System:
 
     def which(self, name: str) -> str | None:
         return shutil.which(name)
+
+    def interpreter(self, python: str) -> dict:
+        """Which interpreter this is: where it lies and its own full version text."""
+        version = self.run([python, "-I", "-S", "-c", "import sys; print(sys.version)"]).strip()
+        return {"path": python, "real": os.path.realpath(python), "version": version}
+
+    def kernel(self) -> dict:
+        """The kernel, and what the lockdown can rely on in it."""
+        u = os.uname()
+        return {"system": u.sysname, "release": u.release, "version": u.version, "machine": u.machine,
+                "support": lockdown.support()}
+
+    def prove(self, runner) -> dict:
+        """The full probes of `research check-runner`."""
+        from .runnercheck import check_runner
+
+        return check_runner(runner)
 
 
 # ---------- what goes into the runtime ----------
@@ -232,6 +258,29 @@ def _not_importable(report: dict) -> str:
     return "; ".join(f"{n} cannot be imported ({e})" for n, e in sorted(failed.items()))
 
 
+def check_user_name(user: str) -> None:
+    if not user or not user.replace("-", "").replace("_", "").isalnum():
+        raise SetupError("the runner user needs a plain name such as research-runner")
+
+
+def ensure_user(user: str, system: System, say: Callable[[str], None]) -> tuple[int, int]:
+    """The runner user's (uid, gid), after creating the user if there is none."""
+    check_user_name(user)
+    ident = system.find_user(user)
+    if ident is None:
+        system.run(["useradd", "--system", "--no-create-home", "--home-dir", "/nonexistent",
+                    "--shell", "/usr/sbin/nologin", "--user-group", user])
+        ident = system.find_user(user)
+        if ident is None:
+            raise SetupError(f"user {user} could not be created")
+        say(f"user {user}: created (uid {ident[0]}, gid {ident[1]})")
+    else:
+        say(f"user {user}: already exists (uid {ident[0]}, gid {ident[1]})")
+    if ident[0] == 0:
+        raise SetupError("the runner user must not be root")
+    return ident
+
+
 # ---------- the command ----------
 
 def setup_runner(directory: str | Path = DEFAULT_DIR, user: str = DEFAULT_USER, python: str = DEFAULT_PYTHON,
@@ -247,8 +296,7 @@ def setup_runner(directory: str | Path = DEFAULT_DIR, user: str = DEFAULT_USER, 
     directory = Path(directory).expanduser().resolve()
     if directory == REPO_ROOT or REPO_ROOT in directory.parents:
         raise SetupError("the runtime must live outside the repository")
-    if not user or not user.replace("-", "").replace("_", "").isalnum():
-        raise SetupError("the runner user needs a plain name such as research-runner")
+    check_user_name(user)
     if not system.is_root():
         raise SetupError("setup-runner must be run as root: it creates a system user and hands the jobs "
                          "directory to that user's group")
@@ -311,8 +359,9 @@ def setup_runner(directory: str | Path = DEFAULT_DIR, user: str = DEFAULT_USER, 
             raise SetupError("uv was not found on PATH; it is needed to install the locked packages")
         requirements = directory / "requirements.txt"
         requirements.write_text("\n".join(requirement_lines(packages)) + "\n")
+        # copies: a file linked from uv's cache could be changed through the cache
         install = [uv, "pip", "install", "--python", str(venv_python), "--no-deps", "--only-binary", ":all:",
-                   "-r", str(requirements)]
+                   "--link-mode", "copy", "-r", str(requirements)]
         system.run(install)
         after = report()
         shown = ", ".join(f"{n} {v}" for n, v in after["packages"].items() if v)
@@ -341,19 +390,7 @@ def setup_runner(directory: str | Path = DEFAULT_DIR, user: str = DEFAULT_USER, 
     say(f"permissions under {venv}: {'opened for reading on ' + str(changed) + ' entries' if changed else 'already readable'}")
 
     # 5. the user
-    ident = system.find_user(user)
-    if ident is None:
-        system.run(["useradd", "--system", "--no-create-home", "--home-dir", "/nonexistent",
-                    "--shell", "/usr/sbin/nologin", "--user-group", user])
-        ident = system.find_user(user)
-        if ident is None:
-            raise SetupError(f"user {user} could not be created")
-        say(f"user {user}: created (uid {ident[0]}, gid {ident[1]})")
-    else:
-        say(f"user {user}: already exists (uid {ident[0]}, gid {ident[1]})")
-    uid, gid = ident
-    if uid == 0:
-        raise SetupError("the runner user must not be root")
+    uid, gid = ensure_user(user, system, say)
 
     # 6. the jobs directory: root's, with the runner's group allowed to pass through
     jobs = directory / "jobs"

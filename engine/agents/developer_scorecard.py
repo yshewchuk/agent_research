@@ -20,7 +20,7 @@ import numpy as np
 from . import AgentError
 from .developer_market import DEV_BARS, FINDER_UNSEEN_BARS, GENERATOR_VERSION, HOLDOUT_BARS, SITUATIONS, UNSEEN_BARS
 from .developer_scoring import score_after_checks
-from .earlier_market import SITUATIONS as EARLIER_SITUATIONS, SUITE as EARLIER_SUITE
+from .earlier_market import ROOM, SITUATIONS as EARLIER_SITUATIONS, SUITE as EARLIER_SUITE
 from .graded_scorecard import ALPHA, DEALS, compare_graded
 from ..gates.core import INSUFFICIENT, NOT_RELEASED
 
@@ -167,6 +167,8 @@ def _comparison_vectors(card: dict, market_names: list[str], *, scramble: bool) 
         for m in ordered:
             c = cells.get(m)
             for k in keys:
+                if scramble and k == BETTER_VERSION and card["markets"][m]["situation"] != ROOM:
+                    continue                    # its empty row would say which markets have no better version
                 overall[k].append(_row_values(c, k) if c else [])
         entry: dict[str, Any] = {"overall": overall}
         if not scramble:

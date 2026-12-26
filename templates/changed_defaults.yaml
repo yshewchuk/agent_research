@@ -31,3 +31,18 @@ changes:
     why: >-
       Part of a measured edge is chance, so less of it is assumed to carry into the
       holdout when the evidence check asks whether the holdout is long enough.
+
+  - file: runner.yaml
+    setting: runtime_dir
+    old: ""
+    new: auto
+    why: >-
+      The engine now prepares and proves the sandbox itself, for exactly the code it runs. This needs
+      root, and a user: take this default together with that of `user`. Without root keep "".
+
+  - file: runner.yaml
+    setting: user
+    old: ""
+    new: research-runner
+    why: >-
+      Goes with `runtime_dir: auto`: submitted code runs as a system user that owns nothing.

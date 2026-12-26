@@ -38,6 +38,7 @@ import yaml
 from ..config import Instance
 from ..instance import TEXT_FOLDERS, init_instance
 from ..ledger import Ledger, now_utc, read_ledger
+from ..runner import runner_for
 from ..runs import ROLES, store_cap
 from ..storage import open_storage
 from ..workingcopy import STORE_ROOTS
@@ -210,8 +211,9 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
               parallel: int | None = None, model: str | None = None, max_turns: int | None = None,
               instances_dir: str | Path | None = None, keep: bool = True, say=print,
               seed_ledger: str | Path | None = None, *, each_strategy: bool = False,
-              allow_holdout: bool = False, totals_only: bool = False, effort: str | None = None) -> dict:
-    """Run a trial and return its manifest. Everything is written under `out`."""
+              allow_holdout: bool = False, totals_only: bool = False, effort: str | None = None, on_end=None) -> dict:
+    """Run a trial and return its manifest. Everything is written under `out`. `on_end` is called with
+    a run's entry in the manifest as soon as the run has ended, in the thread that ran it."""
     if role not in ROLES:
         raise AgentError(f"role must be one of: {', '.join(ROLES)}")
     if store not in STORES:
@@ -257,6 +259,7 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
         raise AgentError("--parallel must be at least 1")
     if (out / MANIFEST).exists():
         raise AgentError(f"{out} already holds a trial; choose another output folder")
+    runner_for(source)                   # the sandbox is ready before the first agent starts
     # Discovery, the queue in each copy and the ids given to the scorer must
     # all refer to the same submissions, even if the seed changes meanwhile.
     with _snapshot(seed) if evaluator else nullcontext(seed) as initial:
@@ -307,6 +310,8 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
             return
         entry.update(run=summary.get("run"), ended=summary.get("ended"), detail=summary.get("detail") or "",
                      summary=summary)
+        if on_end is not None:
+            on_end(entry)
 
     interrupted = None
     pool = ThreadPoolExecutor(max_workers=workers)

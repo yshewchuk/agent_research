@@ -540,6 +540,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
             os.chmod(f, 0o600)
         cmd = agent_command(executable, prompt, mcp_file, role_file, model, effort, turns, budget.max_usd)
         say(f"{run_id}: starting the {role} on the {store} store with {model} at {effort} effort")
+        clock = time.monotonic()             # the agent's time starts here: preparing the run took none of it
 
         ended, detail, exit_code = watch(
             cmd, env, work, private, out_dir / TRANSCRIPT_FILE, session, lambda event: check_init(event, role, work, record),
@@ -563,7 +564,9 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
     if interrupted is not None and not isinstance(interrupted, Exception):
         raise interrupted                       # Ctrl-C and the like: cleaned up, now pass it on
     if run_id is None:
-        raise AgentError(f"the run could not be started: {detail}")
+        # the whole message: it may say what to do about the sandbox
+        raise AgentError("the run could not be started: "
+                         + (f"{type(interrupted).__name__}: {interrupted}" if interrupted else detail))
     outcome = (f"{len(summary.get('evaluations', []))} evaluation(s)" if role == "evaluator"
                else f"{len(summary.get('signals_registered', []))} signal(s) registered")
     say(f"{run_id}: {summary['ended']}" + (f" ({summary['detail']})" if summary["detail"] else "")

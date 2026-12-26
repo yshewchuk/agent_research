@@ -44,7 +44,7 @@ import yaml
 from ..config import Instance
 from ..confirmation import confirmation, status_text
 from ..ledger import Ledger
-from ..runner import Runner, RunnerConfig, RunnerError
+from ..runner import RunnerError, runner_for
 from ..runs import offered_names
 from . import SERVER_NAME, AgentError
 from .bench import ANSWERS_FILE, SCORECARD_JSON, SEED_LIMIT, _private, _table
@@ -302,7 +302,7 @@ def recomputed_matches(done: Finished, market: str, sessions: list[Session],
         inst, seen, made = Instance(inst.path), {}, {}
         # the sessions of one market saw the same store, cap and series
         with store_data(inst, sessions[0].record) as data:
-            bars, runner = data.market(), Runner(RunnerConfig.from_instance(inst))
+            bars, runner = data.market(), runner_for(inst)
             references = {r.id: reference_series(bars, r, answers.windows, answers.hidden) for r in answers.relationships}
             for s, t in wanted:
                 key = (t["code_sha256"], json.dumps([t["outcome"], t.get("series")], sort_keys=True))

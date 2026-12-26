@@ -35,7 +35,9 @@ def out_json(capsys) -> dict:
 
 def test_init_copies_the_runner_and_research_settings(instance):
     inst = Instance(instance)
-    assert inst.load_config("runner") == {"runtime_dir": "", "user": "", "jobs_dir": "", "limits": {
+    assert inst.load_config("runner") == {"runtime_dir": "", "user": "", "jobs_dir": "",      # init copies auto and
+        "automatic": {"root": "/opt/research-runtimes", "python": "/usr/bin/python3",         # research-runner; see
+                      "copy_from_engine": False, "remove_after_days": 14}, "limits": {        # tests/conftest.py
         "wall_seconds": 60, "cpu_seconds": 30, "memory_mb": 1024, "file_size_mb": 64, "open_files": 64,
         "output_total_mb": 256, "output_files": 64, "decision_seconds": 10, "simulation_seconds": 300},
         "parallel_simulations": 4}
