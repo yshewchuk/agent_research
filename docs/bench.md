@@ -178,10 +178,16 @@ scorecard, for finders and for developers, ends with a part on failed calls, and
 
 - the share of sessions with such a call;
 - the share of a session's calls that failed or were refused, for all tools and for each. A tool's
-  share is over the sessions that called it.
+  share is over the sessions that called it;
+- in brackets, the calls that worked of all calls made, and for a tool the sessions in which one worked
+  of those that called it.
+
+**Whether a tool was used is read from the calls that worked.** A tool can be called in nearly every
+session and work in none. The rows on `test_signal` calls and tests per session in the scores above count
+calls made.
 
 These are shares and not counts, so that trying less does not look better. They are means as in the
-main scores, with every market weighing the same; the calls themselves stand in brackets. The
+main scores, with every market weighing the same. The
 difference between two set-ups has its uncertainty from dealing sessions within each market, as in the
 [graded suite](#comparing-two-finished-scorecards). A transcript is read as by the
 [survey](#surveying-many-sessions): a call refused because a budget was used up counts too, and so does

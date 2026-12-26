@@ -12,15 +12,16 @@ import pytest
 
 from engine.agents import bench, failed_calls
 from engine.agents.bench import Setup, run_bench
-from engine.agents.failed_calls import CHECKED_AT, KEY, NO_FAILURE, ONE_USE, WHOLE_TOOL, CallWatch, compare_calls
+from engine.agents.failed_calls import CHECKED_AT, KEY, NO_FAILURE, ONE_USE, WHOLE_TOOL, CallWatch, compare_calls, warning_lines
 from engine.agents.graded_scorecard import compare_graded, compare_scorecards, format_comparison
+from engine.agents.session_survey import ANY_USE
 from engine.cli import main
 from engine.config import Instance
 from engine.instance import init_instance
 from tests.agentkit import MODEL
 from tests.test_developer_bench import _fake_dev_card
 from tests.test_graded_bench import _fake_graded_card
-from tests.test_session_survey import NOTHING, UNIVERSE, by_ref, ok, plain, refused, write_session
+from tests.test_session_survey import NOTHING, OUTCOME, UNIVERSE, by_ref, ok, plain, refused, write_session
 from tests.test_sources_bench import _fake_sources_card
 
 SUITES = ["basic", "hard", "questions", "graded", "sources", "marketwide", "stocks", "developer"]
@@ -119,14 +120,15 @@ def test_every_suite_shows_the_shares_and_the_warning_and_its_scores_stay_as_the
     calls = card.pop(KEY)
     count = 4 * len(card["markets"])
     old, new = calls["setups"]["old"], calls["setups"]["new"]
-    assert old["failed_of_made"] == {"sessions": [0, count], "calls": [0, 4 * count],
-                                     "tools": {"explore": [0, 2 * count], "list_universe": [0, count], "test_signal": [0, count]}}
-    assert new["failed_of_made"]["sessions"] == [count, count] and new["failed_of_made"]["calls"] == [2 * count, 8 * count]
-    assert new["failed_of_made"]["tools"]["explore"] == [2 * count, 5 * count]
+    assert old["worked_of_made"] == {"calls": [4 * count, 4 * count],
+                                     "tools": {"explore": [2 * count, 2 * count], "list_universe": [count, count], "test_signal": [count, count]}}
+    assert (old["sessions"], old["touched"], new["touched"]) == (count, 0, count)
+    assert new["worked_of_made"]["calls"] == [6 * count, 8 * count] and new["worked_of_made"]["tools"]["explore"] == [3 * count, 5 * count]
     assert new["mean_share"]["sessions"] == 1.0 and new["mean_share"]["calls"] == 0.25 and new["mean_share"]["tools"]["explore"] == pytest.approx(0.4)
     assert calls["comparison"]["calls"]["difference"] == 0.25 and calls["comparison"]["tools"]["explore"]["verdict"] == "higher"
-    assert f"  0.0% (0 of {4 * count})  " in row(text, "calls, all tools") and f"  25.0% ({2 * count} of {8 * count})  " in row(text, "calls, all tools")
-    assert "+40.0 points" in row(text, "explore") and "No call failed: list_universe, report_nothing_found, test_signal" in text
+    line = row(text, "calls, all tools")
+    assert f"  0.0% ({4 * count} of {4 * count} worked)  " in line and f"  25.0% ({6 * count} of {8 * count} worked)  " in line
+    assert f"  40.0% ({3 * count} of {5 * count} worked, in {count} of {count} sessions)  " in row(text, "explore") and "+40.0 points" in row(text, "explore")
     # the warning stands above everything but the scorecard's first line
     assert text.splitlines()[2].startswith(WARNING) and f"explore, {REF}" in text and "No score was changed" in text
     assert f"new: {2 * count} of {2 * count} calls failed, in {count} of {count} sessions" in text and f"old: {NO_FAILURE}" in text
@@ -150,18 +152,34 @@ def test_the_shares_weigh_every_market_alike_and_a_tool_nobody_called_has_none(r
     def uneven(n):                                      # on the first market one session of four makes six calls more
         return failing(n) if n != 1 else [*failing(n), *[plain(n + i) for i in range(8)]]
     calls = ran({"only": uneven})[0][KEY]
-    assert calls["comparison"] is None and calls["setups"]["only"]["failed_of_made"]["calls"] == [16, 72]
+    assert calls["comparison"] is None and calls["setups"]["only"]["worked_of_made"]["calls"] == [56, 72]
     assert calls["setups"]["only"]["mean_share"]["calls"] == pytest.approx(((2 / 16 + 3 * 0.25) / 4 + 0.25) / 2)
-    text = ran({"old": fine, "new": lambda n: [UNIVERSE, plain(n)]}, name="two")[1]
-    assert "difference (second - first)" in text and WARNING not in text
-    assert "test_signal" in text[text.index("No call failed"):]
+    # a tool that one session called on the first market and four on the second
+    calls = ran({"only": lambda n: [UNIVERSE, *([by_ref(n)] if n == 1 else [plain(n)] if n > 4 else [])]}, name="two")[0][KEY]["setups"]["only"]
+    assert calls["mean_share"]["tools"]["explore"] == 0.5 and calls["worked_of_made"]["tools"]["explore"] == [4, 5]
+
+
+def test_a_tool_that_was_called_but_hardly_ever_worked_does_not_pass_for_one_that_was_used(ran):
+    chart = refused("chart", "no such series", {"code": "def chart(data): ..."})
+    card, text = ran({"only": lambda n: [UNIVERSE, *([chart, chart] if n < 8 else []), *([ok("chart", {"code": "def chart(data): ..."})] if n == 3 else [])]})
+    assert card[KEY]["setups"]["only"]["worked_in_of_called_in"]["chart"] == [1, 7]
+    assert "(1 of 15 worked, in 1 of 7 sessions)" in row(text, "chart") and "0.0% (8 of 8 worked, in 8 of 8 sessions)" in row(text, "list_universe")
+    # the tool that failed most comes first, on whichever side it did
+    text = ran({"old": lambda n: [UNIVERSE, chart, plain(n), plain(n + 1)], "new": lambda n: [UNIVERSE, plain(n), by_ref(n), ok("chart")]}, name="two")[1]
+    assert text.index("\n    chart ") < text.index("\n    explore ") < text.index("\n    list_universe ")
+
+
+def test_a_call_refused_because_a_budget_was_used_up_counts_but_gives_no_warning(ran):
+    spent = refused("test_signal", "the budget of 20 trials is used up", {"outcome": OUTCOME}, check="budget")
+    card, text = ran({"only": lambda n: [*fine(n), spent, spent]})
+    assert card[KEY]["setups"]["only"]["worked_of_made"]["tools"]["test_signal"] == [8, 24] and "WARNING" not in text
 
 
 def test_a_tool_that_one_side_never_called_is_not_compared(ran):
     card, text = ran({"old": fine, "new": lambda n: [UNIVERSE, plain(n), *([refused("chart", "no such series", {"code": "def chart(data): ..."})] if n == 1 else [])]})
     assert "chart" not in card[KEY]["comparison"]["tools"]
     line = row(text, "chart")
-    assert "not called" in line and "100.0% (1 of 1)" in line and line.endswith("nothing to compare")
+    assert "not called" in line and "100.0% (0 of 1 worked, in 0 of 1 sessions)" in line and line.endswith("nothing to compare")
 
 
 # ---------- the warning ----------
@@ -191,7 +209,7 @@ def test_a_side_on_which_the_whole_tool_fails_is_not_said_to_be_free_of_the_one_
 def test_a_use_with_too_little_to_judge_gives_no_warning_but_counts(ran, failures):
     card, text = ran({"only": lambda n: [*fine(n), *(by_ref(n + i) for i in range(failures.get(n, 0)))]})
     assert card[KEY]["setups"]["only"]["always_failing"] == [] and "WARNING" not in text
-    assert card[KEY]["setups"]["only"]["failed_of_made"]["tools"]["explore"] == [failures[1], 16 + failures[1]]
+    assert card[KEY]["setups"]["only"]["worked_of_made"]["tools"]["explore"] == [16, 16 + failures[1]]
     assert not any("WARNING" in line for line in ran.lines)
 
 
@@ -202,6 +220,24 @@ def test_the_example_is_masked_as_in_the_survey(ran):
     assert told["calls"] == 8 and told["message"].startswith("no series [name] for ")
     for raw in (text, json.dumps(card), *ran.lines):
         assert not re.search("QQXXYY|My secret idea|sig-0042|0\\.1234567", raw)
+
+
+def side(*rows: tuple) -> dict:
+    """A set-up of which only the warning is looked at: (tool, use, other names of the use)."""
+    figures = {"calls": 8, "failed": 8, "sessions": 8, "others": 0, "others_failed": 0, "told": None, "example": None}
+    return {"sessions": 8, "always_failing": [{"tool": tool, "use": use, "also": also, **figures} for tool, use, also in rows]}
+
+
+@pytest.mark.parametrize("old, new, entries", [
+    ([("chart", ANY_USE, [])], [("explore", ANY_USE, [])], 2),                            # two tools
+    ([("explore", "a", ["b"])], [("explore", "b", [])], 1),                              # one use under two of its names
+    ([("explore", "a", [])], [("explore", "b", [])], 2),
+    ([("explore", ONE_USE, []), ("explore", ONE_USE, [])], [("explore", ONE_USE, [])], 2),      # two uses of a reserved scorecard stay two
+])
+def test_an_entry_of_the_warning_is_one_use_of_one_tool(old, new, entries):
+    lines = warning_lines({"old": side(*old), "new": side(*new)})
+    assert sum(line.startswith("  ") and line[2] != " " and ", " in line and "ordinary" not in line for line in lines) == entries
+    assert sum("8 of 8 calls failed" in line for line in lines) == len(old) + len(new)
 
 
 # ---------- while it runs ----------
@@ -224,7 +260,7 @@ def sessions_in(root: Path, count: int, calls=failing) -> list[dict]:
 
 def test_sessions_that_end_together_are_checked_once(tmp_path):
     said: list[str] = []
-    watch, entries = CallWatch(say=said.append), sessions_in(tmp_path, 20)
+    watch, entries = CallWatch(say=lambda text: said.append(text if watch.lock.locked() else "said without the lock")), sessions_in(tmp_path, 20)
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(lambda e: watch.ended("mine", "planted", "finder", e), entries))
     assert [s.split(" sessions")[0] for s in said] == ["mine: WARNING after 8", "mine: WARNING after 16"]
@@ -242,7 +278,7 @@ def test_a_session_that_cannot_be_read_does_not_bring_the_last_check_up_again(tm
 def test_a_session_that_cannot_be_read_is_counted_apart_and_a_fault_stops_nothing(ran, tmp_path, monkeypatch):
     card, text = ran({"only": lambda n: failing(n) if n != 2 else []})
     only = card[KEY]["setups"]["only"]
-    assert (only["sessions"], only["left_out"], only["failed_of_made"]["sessions"]) == (7, 1, [7, 7])
+    assert (only["sessions"], only["left_out"], only["touched"]) == (7, 1, 7)
     assert "only: 1 session(s) are in none of these figures" in text
     assert not any("after 8 sessions" in line or "first 8 sessions" in line for line in ran.lines)      # seven were read
     said: list[str] = []
@@ -267,6 +303,7 @@ def test_a_reserved_scorecard_and_its_live_lines_name_the_tool_and_nothing_else(
     assert live and all(f"explore, {ONE_USE}: " in line for line in live)
     for raw in (text[text.index(WARNING):text.index("An ordinary benchmark, not a reserved one")], text[text.index(PART):], json.dumps(card[KEY]), *live):
         assert not re.search(r"data\.ref|KeyError|given to this code|trials/|transcript|planted|situation", raw)
+    assert all(x["use"] == ANY_USE for x in ran({"only": lambda n: [UNIVERSE, by_ref(n)]}, "graded", name="whole", reserved=True, markets=1)[0][KEY]["setups"]["only"]["always_failing"])
     # what `agent compare` needs is kept where such scorecards can be compared at all
     assert all(("shares" in x) is (suite not in ("hard", "questions")) for x in card[KEY]["setups"].values())
 
@@ -314,8 +351,7 @@ def test_two_scorecards_are_compared_and_old_ones_say_not_recorded(tmp_path, cap
     half = compare_scorecards(a, b)
     text = format_comparison(half)
     assert half[KEY]["first"] is None and half[KEY]["comparison"] is None and half[KEY]["second"]["mean_share"]["calls"] == 0.25
-    assert re.search(r"calls, all tools +not recorded +25\.0% \(24 of 96\) +nothing to compare", text)
-    assert "No call failed where recorded: list_universe" in text
+    assert re.search(r"calls, all tools +not recorded +25\.0% \(72 of 96 worked\) +nothing to compare", text)
     assert text.splitlines()[2].startswith(WARNING) and "first (v1): not recorded" in text and "second (v2): 24 of 24 calls failed" in text
     first = recorded(a, "v1", tmp_path / "sessions-a", fine, reserved)
     both = compare_scorecards(a, b)
@@ -323,8 +359,7 @@ def test_two_scorecards_are_compared_and_old_ones_say_not_recorded(tmp_path, cap
     calls = both.pop(KEY)
     assert calls["comparison"]["calls"]["difference"] == 0.25 and calls["comparison"]["calls"]["verdict"] == "higher"
     assert calls["comparison"]["sessions"]["difference"] == 1.0 and "shares" not in calls["first"] and "shares" in first[KEY]["setups"]["v1"]
-    assert re.search(r"calls, all tools +0\.0% \(0 of 48\) +25\.0% \(24 of 96\) +\+25\.0 points, ±\d+\.\d SE, 90% \[.*\], higher", text)
-    assert "No call failed: list_universe, report_nothing_found, test_signal" in text
+    assert re.search(r"calls, all tools +0\.0% \(48 of 48 worked\) +25\.0% \(72 of 96 worked\) +\+25\.0 points, ±\d+\.\d SE, 90% \[.*\], higher", text)
     assert f"first (v1): {NO_FAILURE}" in text and ("data.ref" in text) is not reserved
     # the scores and the verdict are what they were, to the last digit, and so is every line on them
     assert both == before and {k: v for k, v in half.items() if k != KEY} == before
@@ -340,4 +375,8 @@ def test_the_difference_is_dealt_as_the_scores_are():
     out = compare_calls(a, b)
     assert out["calls"] == out["tools"]["explore"] == compare_graded(list(zip(a["shares"]["calls"], b["shares"]["calls"])), directional=False)
     assert list(out["tools"]) == ["explore"] and out["sessions"]["difference"] == 0
+    c, (low, high) = out["calls"], out["calls"]["range_90"]                # shown in percentage points
+    assert c["se"] > 0.05 and low < 0.1 < high
+    assert failed_calls._difference(c) == f"{100 * c['difference']:+.1f} points, ±{100 * c['se']:.1f} SE, 90% [{100 * low:+.1f}, {100 * high:+.1f}], {c['verdict']}"
+    assert compare_calls(a, b, deals=7)["calls"]["deals"] == 7
     assert compare_calls(a, None) is None and compare_calls({**a, "shares": None}, b) is None

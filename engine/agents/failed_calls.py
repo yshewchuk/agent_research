@@ -9,6 +9,8 @@ the survey's own reading of a transcript (session_survey.py). From that come
 
 - the share of sessions with such a call and the share of a session's calls that failed, in all and
   by tool, for each set-up, and the difference between two (`compare_calls`);
+- for each tool the calls that worked beside the calls made, and the sessions in which one worked
+  beside those that called it, so that a tool that was only tried does not pass for one that was used;
 - a warning when a tool, or one way of using it, fails every time or nearly so. It stands at the top
   of the scorecard and of `agent compare`, and is looked for while the benchmark runs.
 
@@ -87,7 +89,7 @@ class CallWatch:
 def always_failing(read: dict[str, list], reserved: bool) -> list[dict]:
     """The survey's list of what fails every time or nearly so, for one set-up."""
     from .session_survey import ANY_USE, failing_uses
-    facts = [f for market in sorted(read) for f in sorted(read[market], key=lambda f: f.id) if not f.left_out]
+    facts = [f for market in sorted(read) for f in sorted(read[market], key=lambda f: f.id)]
     rows = []
     for x in failing_uses({"real": [], "benchmarks": facts}):
         at = x["benchmarks"]
@@ -108,17 +110,22 @@ def _figures(read: dict[str, list], markets: list[str], reserved: bool) -> dict:
         calls = [bool(c.reasons) for c in facts.calls if tool is None or c.tool == tool]
         return round(sum(calls) / len(calls), 6) if calls else None
 
-    def count(tool: str | None) -> list[int]:
-        calls = [bool(c.reasons) for f in sessions for c in f.calls if tool is None or c.tool == tool]
+    def worked(tool: str | None) -> list[int]:
+        calls = [not c.reasons for f in sessions for c in f.calls if tool is None or c.tool == tool]
         return [sum(calls), len(calls)]
+
+    def worked_in(tool: str) -> list[int]:
+        called = [any(not c.reasons for c in f.calls if c.tool == tool) for f in sessions if any(c.tool == tool for c in f.calls)]
+        return [sum(called), len(called)]
 
     tools = sorted({c.tool for f in sessions for c in f.calls})
     shares = {"sessions": [[float(any(c.reasons for c in f.calls)) for f in facts] for facts in order],
               "calls": [[share(f, None) for f in facts] for facts in order],
               "tools": {t: [[share(f, t) for f in facts] for facts in order] for t in tools}}
     return {"sessions": len(sessions), "left_out": sum(len(facts) for facts in read.values()) - len(sessions),
-            "failed_of_made": {"sessions": [int(sum(map(sum, shares["sessions"]))), len(sessions)], "calls": count(None),
-                               "tools": {t: count(t) for t in tools}},
+            "touched": int(sum(map(sum, shares["sessions"]))),
+            "worked_of_made": {"calls": worked(None), "tools": {t: worked(t) for t in tools}},
+            "worked_in_of_called_in": {t: worked_in(t) for t in tools},
             "mean_share": {"sessions": _mean(shares["sessions"]), "calls": _mean(shares["calls"]), "tools": {t: _mean(shares["tools"][t]) for t in tools}},
             "always_failing": always_failing(read, reserved), "shares": shares}
 
@@ -181,10 +188,16 @@ def warning_lines(sides: dict[str, dict | None]) -> list[str]:
 def _cell(side: dict | None, part: str, tool: str | None = None) -> str:
     if side is None:
         return "not recorded"
-    of, mean = side["failed_of_made"][part], side["mean_share"][part]
-    if tool is not None:
-        of, mean = of.get(tool), mean.get(tool)
-    return f"{mean:.1%} ({of[0]} of {of[1]})" if of and mean is not None else "not called" if part == "tools" else "no session"
+    if not side["sessions"]:
+        return "no session"
+    mean = side["mean_share"][part]
+    if part == "sessions":
+        return f"{mean:.1%} ({side['touched']} of {side['sessions']})"
+    if part == "calls":
+        return "{:.1%} ({} of {} worked)".format(mean, *side["worked_of_made"]["calls"])
+    if tool not in mean:
+        return "not called"
+    return "{:.1%} ({} of {} worked, in {} of {} sessions)".format(mean[tool], *side["worked_of_made"]["tools"][tool], *side["worked_in_of_called_in"][tool])
 
 
 def _difference(c: dict | None) -> str:
@@ -203,7 +216,8 @@ def part_lines(sides: dict[str, dict | None], comparison: dict | None) -> list[s
     from .bench import _table
     lines = ["Failed calls (a side figure, in no score)",
              "  It may break a tie between versions the main score cannot tell apart, and never decides alone. The share of a session's calls",
-             "  that failed or were refused, as a mean over sessions with every market weighing the same; in brackets, all calls together."]
+             "  that failed or were refused, as a mean over sessions with every market weighing the same. In brackets the calls that worked of",
+             "  all calls made, and for a tool the sessions in which one worked of those that called it."]
     two = len(sides) == 2
     if not any(sides.values()):
         return [*lines, "  not recorded"]
@@ -219,12 +233,10 @@ def part_lines(sides: dict[str, dict | None], comparison: dict | None) -> list[s
     worst: dict[str, float] = {}
     for side in filter(None, sides.values()):
         for tool, mean in side["mean_share"]["tools"].items():
-            worst[tool] = max(worst.get(tool, 0.0), mean or 0.0)
-    for tool in sorted((t for t in worst if worst[t]), key=lambda t: (-worst[t], t)):
+            worst[tool] = max(worst.get(tool, 0.0), mean)
+    for tool in sorted(worst, key=lambda t: (-worst[t], t)):
         add(f"  {tool}", "tools", tool)
     lines += _table(rows)
-    if (clean := sorted(t for t in worst if not worst[t])):
-        lines.append(f"  No call failed{'' if all(sides.values()) else ' where recorded'}: {', '.join(clean)}")
     for name, side in sides.items():
         if side and side["left_out"]:
             lines.append(f"  {name}: {side['left_out']} session(s) are in none of these figures: they made no call, or cannot be read")

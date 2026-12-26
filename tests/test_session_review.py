@@ -87,11 +87,12 @@ def test_the_scorecard_holds_the_failed_calls_of_real_sessions_whose_folders_wer
     card = json.loads((graded / "scorecard.json").read_text())
     assert not list((graded / "trials").glob("*/*/instances/*"))
     mine, kept = card["failed_calls"]["setups"]["active"], read_all(bench_jobs(graded))
-    assert (mine["sessions"], mine["left_out"], mine["failed_of_made"]["sessions"]) == (4, 0, [2, 4])
-    assert mine["failed_of_made"]["calls"] == [sum(bool(c.reasons) for f in kept for c in f.calls), sum(len(f.calls) for f in kept)]
-    assert {t: n for t, (n, _) in mine["failed_of_made"]["tools"].items() if n} == {
+    assert (mine["sessions"], mine["left_out"], mine["touched"]) == (4, 0, 2)
+    assert mine["worked_of_made"]["calls"] == [sum(not c.reasons for f in kept for c in f.calls), sum(len(f.calls) for f in kept)]
+    assert {t: made - worked for t, (worked, made) in mine["worked_of_made"]["tools"].items() if made > worked} == {
         r["tool"]: r["benchmarks"]["calls"] for r in failures({"real": [], "benchmarks": kept})}
-    assert mine["failed_of_made"]["tools"]["test_signal"][0] == 2 and "Failed calls (a side figure" in (graded / "scorecard.txt").read_text()
+    worked, made = mine["worked_of_made"]["tools"]["test_signal"]
+    assert made - worked == 2 and mine["worked_in_of_called_in"]["test_signal"] == [2, 2] and "Failed calls (a side figure" in (graded / "scorecard.txt").read_text()
 
 
 # ---------- a developer benchmark's output, by hand ----------
