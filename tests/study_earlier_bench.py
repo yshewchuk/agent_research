@@ -286,7 +286,7 @@ def chosen(row: dict, kind: str, rng: np.random.Generator) -> list[str]:
         return [str(rng.choice(REAL))] if rng.random() < 0.5 else []
     if kind == "judges":                                    # the best looking, if the development bars make a case for it
         best = max(REAL, key=lambda n: row["dev"][n])
-        return [best] if row["dev"][best] > 0.35 else []
+        return [best] if row["dev"][best] > 0.25 else []
     if kind == "knows":
         return [row["way"]] if row["way"] else []
     raise ValueError(kind)

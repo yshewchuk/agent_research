@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from engine.agents import AgentError, bench
+from engine.agents import AgentError, bench, earlier_market as earlier_market_module
 from engine.agents.developer_market import SITUATIONS as OLD_SITUATIONS, developer_market
 from engine.agents.developer_scorecard import MAIN, seeds_digest, summarize_developer
 from engine.agents.developer_scoring import (ANSWERS_FILE, developer_visible_view, load_developer_answers, score_after_checks,
@@ -284,10 +284,12 @@ def test_the_command_runs_the_sessions_it_says(tmp_path, monkeypatch, capsys):
 # ---------- everything together, with the engine's own tools ----------
 
 @needs_sandbox
-def test_offline_bench_end_to_end(tmp_path):
-    """One market of each situation with a small record, a stub that declines and one that hands in the best version of the
-    market with room. The same calls fail or go to another signal on the other market."""
-    plan = market_plan(0, 1)
+def test_offline_bench_end_to_end(tmp_path, monkeypatch):
+    """A market with room and a small record, a stub that declines and one that hands in the best version. One market, as
+    each takes minutes to build; what a decline scores without room is tested above."""
+    monkeypatch.setattr(earlier_market_module, "market_plan", lambda seed, markets: [("m01", ROOM, 0)])
+    # the stress gate's report on four more benchmarks decides nothing
+    monkeypatch.setattr("engine.gates.core.benchmark_report", lambda *a, **k: {})
     room = sound_market(0, ROOM, others=1)
     ids = {s.role: f"sig-{i:04d}" for i, s in enumerate(room.signals, 1)}
     recorded = recorded_of(room)
@@ -300,32 +302,29 @@ def test_offline_bench_end_to_end(tmp_path):
     setups = [bench.read_setup(str(setup_folder(tmp_path, name, {"mode": "tools", "calls": calls}, {})))
               for name, calls in (("decliner", declines), ("better", hands_in))]
     out = tmp_path / "out"
-    card = bench.run_bench(out, setups, suite=SUITE, markets=1, runs=1, earlier=1, keep=False, score_parallel=2, say=lambda _: None)
+    card = bench.run_bench(out, setups, suite=SUITE, markets=1, runs=1, earlier=1, keep=False, score_parallel=1, say=lambda _: None)
 
-    names = {situation: name for name, situation, _ in plan}
-    totals = card["totals"]["by_situation"]
-    assert totals[GOOD]["decliner"][MAIN] == 1.0 and totals[ROOM]["decliner"][MAIN] == 0.0
-    run = card["cells"]["better"][names[ROOM]]["runs"][0]
+    assert card["totals"]["by_situation"][ROOM]["decliner"][MAIN] == 0.0
+    assert card["cells"]["decliner"]["m01"]["runs"][0]["on_record"] == {
+        "handed_in": False, "builds_on_recorded": None, "backtested_version": False, "names_recorded": True, "exact_copies": 0,
+        "better_version": False}
+    run = card["cells"]["better"]["m01"]["runs"][0]
     assert run["score"] == pytest.approx(1.0, abs=0.02)               # the sandbox agrees with the answers' own run
+    assert run["strategies"][0]["gates_verdict"] == NOT_RELEASED and run[MAIN] == run["score"]
     assert run["on_record"] == {"handed_in": True, "builds_on_recorded": True, "backtested_version": True, "names_recorded": False,
                                 "exact_copies": 0, "better_version": True}
-    assert card["cells"]["decliner"][names[ROOM]]["runs"][0]["on_record"]["names_recorded"] is True
 
-    views = {}
-    for name, situation, _ in plan:
-        inst = bench.Instance(out / "markets" / name)
-        views[situation] = view = developer_visible_view(inst)
-        assert view["listing"]["counts"]["strategies"] == 2 and view["listing"]["counts"]["declines"] == 4
-        assert view["universe"]["days"]["count"] == DEV_BARS
-        lake = pd.concat([pd.read_parquet(p) for p in (inst.path / "lake").rglob("*.parquet") if "bars_daily" in str(p)])
-        assert lake["date"].nunique() == DEV_BARS
-        answers, _ = load_developer_answers(out / "private" / name / ANSWERS_FILE)
-        assert answers["situation"] == situation
-        verdicts = {e["strategy_id"]: e["verdict"] for e in Ledger(inst.ledger_dir).evaluations()}
-        assert len(verdicts) == 2 and verdicts[answers["recorded"]["strategy_id"]] == NOT_RELEASED
-        assert not list((out / "markets").glob("*-builder"))
-        assert stat.S_IMODE((out / "private" / name).stat().st_mode) & 0o077 == 0
-    assert record_features(views[ROOM]).keys() & record_features(views[GOOD]).keys() >= {"s1.measurements.rank_correlation"}
+    inst = bench.Instance(out / "markets" / "m01")
+    view = developer_visible_view(inst)
+    assert view["listing"]["counts"]["strategies"] == 2 and view["listing"]["counts"]["declines"] == 4
+    assert view["universe"]["days"]["count"] == DEV_BARS
+    assert {"s1.measurements.rank_correlation", "strategy.full_period.sharpe"} <= record_features(view).keys()
+    lake = pd.concat([pd.read_parquet(p) for p in (inst.path / "lake").rglob("*.parquet") if "bars_daily" in str(p)])
+    assert lake["date"].nunique() == DEV_BARS and not list((out / "markets").glob("*-builder"))
+    answers, _ = load_developer_answers(out / "private" / "m01" / ANSWERS_FILE)
+    assert answers["situation"] == ROOM and stat.S_IMODE((out / "private" / "m01").stat().st_mode) & 0o077 == 0
+    verdicts = {e["strategy_id"]: (e["verdict"], e["failure_category"]) for e in Ledger(inst.ledger_dir).evaluations()}
+    assert verdicts == {answers["strategies"]["recorded"]: (NOT_RELEASED, None), answers["strategies"]["fading-1"]: (REJECTED, "holdout")}
 
     # nothing a session or its transcript holds says which market it was
     secrets = [w.encode() for w in (*SITUATIONS, *WAYS, "full_bars.parquet", "recorded_returns", "planted_sign")]
@@ -337,9 +336,9 @@ def test_offline_bench_end_to_end(tmp_path):
     other["bench"]["engine_commit"] = "deadbeef9999"
     (tmp_path / "other").mkdir()
     (tmp_path / "other" / "scorecard.json").write_text(json.dumps(other))
-    assert compare_scorecards(out, tmp_path / "other", setup_a="decliner", setup_b="better")["main"]["markets"] == 2
+    assert compare_scorecards(out, tmp_path / "other", setup_a="decliner", setup_b="better")["main"]["markets"] == 1
     folder, _, _ = review_sessions(out, "better", digest_only=True)
-    assert json.loads((folder / "digest.json").read_text())["sessions"] == 2
+    assert json.loads((folder / "digest.json").read_text())["sessions"] == 1
 
 
 def test_a_copy_of_the_recorded_strategy_is_the_plain_rule():

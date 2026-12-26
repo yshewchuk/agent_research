@@ -100,7 +100,7 @@ def add_parsers(sub, add_instance) -> None:
                    "for developer and earlier-work; defaults: 9 earlier-work, 5 graded/sources/marketwide/stocks, "
                    "3 hard/questions/developer, 1 basic)")
     b.add_argument("--earlier", type=int, metavar="N",
-                   help="earlier-work suite: earlier strategies each ledger holds beside the recorded one, 1 to 5 "
+                   help="earlier-work suite: earlier strategies each ledger holds beside the recorded one, 1 to 4 "
                         "(default 2; each adds about 3 processor minutes a market)")
     b.add_argument("--reserved", action="store_true", help="final hard, questions, graded, sources, marketwide, stocks, developer or earlier-work check on separate seeds, totals only")
     b.add_argument("--seed", type=int, default=0, help="first market seed, or offset with --reserved (default 0)")

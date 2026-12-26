@@ -54,8 +54,8 @@ from ..storage import open_storage
 from . import AgentError
 from .developer_market import (_RETURN_REASONS, _TITLES, _VOL_REASONS, FUNDS, HOLDOUT_BARS, STORE, DeveloperMarket,
                                SignalSpec, _ar1_two_stage, _call_ok, _candidate_formulas, _check_confirmation,
-                               _garch_two_stage, _make_names, _predicts_text, _ref_signal_code, _update_config, check_all_confirmed,
-                               market_instance, register_signals)
+                               _garch_two_stage, _make_names, _not_duplicate, _predicts_text, _ref_signal_code, _update_config,
+                               check_all_confirmed, market_instance, register_signals)
 
 SUITE = "earlier-work"
 GENERATOR_VERSION = "1"
@@ -71,7 +71,7 @@ TOTAL_BARS = DEV_BARS + UNSEEN_BARS
 SPREAD_BPS, SLIPPAGE_BPS = 4.0, 2.0                # 6 bps one way
 
 DEFAULT_OTHERS = 2                                 # earlier strategies beside the recorded one; each takes minutes to make
-MAX_OTHERS = FUNDS - 1                             # one fund each
+MAX_OTHERS = FUNDS - 2                             # one fund each, and one left for the signals that did not confirm
 UNCONFIRMED = 2                                    # signals of the record that did not confirm
 
 # ---------- the target's parts (docs/bench.md says how these were chosen) ----------
@@ -261,7 +261,7 @@ def _target_moves(way: str | None, streams, common: np.ndarray, drift: float) ->
 
 # role: (persistence, daily payoff, whether it stops where the development bars end)
 _OTHERS = {"fading": (0.90, 0.0021, True), "costly": (0.0, 0.0010, False), "weak": (0.93, 0.0005, False)}
-_OTHER_ROLES = ("fading", "costly", "weak", "costly", "weak")
+_OTHER_ROLES = ("fading", "costly", "weak", "costly")
 
 
 def _reading(sign: int) -> str:
@@ -387,14 +387,15 @@ def _build_attempt(seed: int, situation: str, attempt: int, others: int) -> Earl
         drawn.append(spec_of(role, kind_, horizon, fund, _ref_signal_code(symbol, signs[role]), signs[role], early, held))
 
     # and some of the record's signals did not confirm
-    idle = [tradeable[i] for i in spots[1 + others:]] or [tradeable[spots[-1]]]
-    formulas = iter(_candidate_formulas(idle, dev_md, dev))
+    idle = [tradeable[i] for i in spots[1 + others:]]
+    formulas, chosen = iter(_candidate_formulas(idle, dev_md, dev)), []
     for n in range(UNCONFIRMED):
         fund = str(meta.choice(idle))
         for code, values in formulas:
             ok, early, held = _check_confirmation(values, finder_md, dev_md, OutcomeSpec("forward_return", fund, 1),
                                                   finder_bars=FINDER_BARS, dev_bars=DEV_BARS)
-            if not ok and early:
+            if not ok and early and _not_duplicate(values, chosen):
+                chosen.append(values)
                 break
         else:
             return None
@@ -429,7 +430,7 @@ def _build_attempt(seed: int, situation: str, attempt: int, others: int) -> Earl
 
 
 def earlier_market(seed: int, situation: str, *, others: int = DEFAULT_OTHERS, first_attempt: int = 0,
-                   max_attempts: int = 60) -> EarlierMarket:
+                   max_attempts: int = 600) -> EarlierMarket:
     """The market for `(seed, situation)`: the first attempt from `first_attempt` on whose signals all confirm."""
     if situation not in SITUATIONS:
         raise ValueError(f"situation must be one of {SITUATIONS}, not {situation!r}")
