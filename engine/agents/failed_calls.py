@@ -29,6 +29,7 @@ KEY = "failed_calls"                         # of a scorecard and of a compariso
 CHECKED_AT = (8, 16, 32)                     # sessions of a set-up after which a running benchmark is looked at
 ONE_USE = "one way of using it"              # what a reserved scorecard says instead of the use
 NO_FAILURE = "no such failure, or used too little to judge"
+WHOLE_TOOL = "every way of using it failed there, see the tool's own entry"
 STOPPING = "The benchmark goes on; Ctrl-C stops it and keeps what has finished"
 
 
@@ -154,7 +155,7 @@ def compare_docs(doc_a: dict, setup_a: str, doc_b: dict, setup_b: str, **how) ->
 
 def warning_lines(sides: dict[str, dict | None]) -> list[str]:
     """What fails every time on any side, or nothing."""
-    from .session_survey import _use_text
+    from .session_survey import ANY_USE, _use_text
     rows: list[dict] = []
     for name, side in sides.items():
         for x in (side or {}).get("always_failing", []):
@@ -167,8 +168,10 @@ def warning_lines(sides: dict[str, dict | None]) -> list[str]:
         return []
     lines = ["WARNING: a tool, or one way of using it, failed every time or nearly so. Do not rely on this result before",
              "someone has looked at why. No score was changed."]
-    count, missing = {n: x["sessions"] if x else 0 for n, x in sides.items()}, {n: NO_FAILURE if x else "not recorded" for n, x in sides.items()}
+    count = {name: side["sessions"] if side else 0 for name, side in sides.items()}
     for r in rows:
+        whole = {name for name, side in sides.items() if side and any((x["tool"], x["use"]) == (r["tool"], ANY_USE) for x in side["always_failing"])}
+        missing = {name: "not recorded" if side is None else WHOLE_TOOL if name in whole else NO_FAILURE for name, side in sides.items()}
         lines += _use_text({**dict.fromkeys(sides), **r}, count, list(sides), missing)[1:]
     if any(x["use"] == ONE_USE for x in rows):
         lines.append("  An ordinary benchmark, not a reserved one, shows which way of using it, and whether two set-ups fail in the same one.")

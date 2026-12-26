@@ -195,8 +195,8 @@ tell apart, and it never decides alone.
 **The warning.** When a tool or a use fails every time or nearly so, by the survey's rule, the scorecard
 and the comparison say so at the top: which use, how often, in how many sessions, and one example. Do
 not rely on such a result before someone has looked: agents that could not use a tool may have been
-scored for that. No score is changed. "Used too little to judge" is fewer than three calls, or calls in
-one session only.
+scored for that. No score is changed. "Used too little to judge" is fewer than three calls, calls in one
+session only, or so few that chance could explain the failures.
 
 **While the benchmark runs** the same check is made after 8, 16 and 32 sessions of a set-up, with a line
 among the messages on the screen (standard error, so it is in the log when you send that to a file):

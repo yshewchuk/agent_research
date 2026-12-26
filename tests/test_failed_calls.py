@@ -12,7 +12,7 @@ import pytest
 
 from engine.agents import bench, failed_calls
 from engine.agents.bench import Setup, run_bench
-from engine.agents.failed_calls import CHECKED_AT, KEY, NO_FAILURE, ONE_USE, CallWatch, compare_calls
+from engine.agents.failed_calls import CHECKED_AT, KEY, NO_FAILURE, ONE_USE, WHOLE_TOOL, CallWatch, compare_calls
 from engine.agents.graded_scorecard import compare_graded, compare_scorecards, format_comparison
 from engine.cli import main
 from engine.config import Instance
@@ -178,6 +178,13 @@ def test_a_use_that_fails_on_both_sides_is_one_entry_and_one_that_fails_on_one_s
     assert alone.startswith("whatever it is sent\n") and f"old: {NO_FAILURE}" in alone and "new: 8 of 8 calls failed, in 8 of 8 sessions" in alone
     assert [x["tool"] for x in card[KEY]["setups"]["old"]["always_failing"]] == ["explore"]
     assert sorted(x["tool"] for x in card[KEY]["setups"]["new"]["always_failing"]) == ["explore", "test_signal"]
+
+
+def test_a_side_on_which_the_whole_tool_fails_is_not_said_to_be_free_of_the_one_use(ran):
+    text = ran({"old": failing, "new": lambda n: [UNIVERSE, by_ref(n)]})[1]
+    one, whole = text[text.index(WARNING):text.index("\n\n", text.index("whatever it is sent"))].split("  explore, whatever it is sent\n")
+    assert f"explore, {REF}" in one and "old: 16 of 16" in one and f"new: {WHOLE_TOOL}" in one
+    assert f"old: {NO_FAILURE}" in whole and "new: 8 of 8 calls failed" in whole
 
 
 @pytest.mark.parametrize("failures", [{1: 2}, {1: 5}])      # too few calls; enough of them, but all in one session
