@@ -9,7 +9,8 @@ strategy", come from here. No model and no real data. From the repository root,
 `chance`: pairs of strategies of equal worth on made-up markets, with volatility that comes in spells and fat tails, and
 how often one is called clearly better or worse. `real`: the same for pairs of which the first is better. `falling`: both
 for the claim `falling_markets`, on markets with falling spells. `earlier`: versions of the recorded strategy on the markets
-of `--suite earlier-work`, on their development bars. `--seed` and `--workers` split a long run."""
+of `--suite earlier-work`, on their development bars. `--seed` and `--workers` split a long run; the
+figures for `falling` are from `--seed 1000`."""
 import argparse
 import math
 from collections import Counter
@@ -18,13 +19,13 @@ from functools import partial
 
 import numpy as np
 
-from engine.agents.earlier_market import DEV_BARS, GOOD, ROOM, WAYS, earlier_market, strategy_code
+from engine.agents.earlier_market import DEV_BARS, GOOD, ROOM, WAYS, sound_market, strategy_code
 from engine.agents.earlier_scoring import market_inputs, recorded_of, simulate_own, target_signals
 from engine.gates import cut_inputs, declines
 from engine.gates.claims import FALLING, LOWER_RISK, RETURN, STEADY
 from engine.gates.edge import block_length, daily_returns, holding_period
 from engine.tools import beside_earlier as view
-from tests.study_earlier_bench import NAMES, versions
+from tests.study_earlier_bench import NAMES, look, versions
 from tests.study_lower_risk import CASH, WARM, YEAR, account, by_risk, market, slow
 from tests.study_strategy_jobs import INVERSE, SETTINGS, STOCKS, found_declines, nothing, warned, world
 
@@ -164,10 +165,14 @@ def verdicts(pairs: dict, args) -> None:
 
 # ---------- the markets of the earlier-work suite ----------
 
-def versions_of(level: float, job: tuple[int, str]) -> tuple[str | None, dict[str, dict]]:
+TRULY_WORSE = -0.1               # Sharpe ratio on the unseen bars, on average over the markets of one kind
+
+
+def versions_of(level: float, job: tuple[int, str]) -> tuple[str | None, dict[str, dict], dict[str, float]]:
+    """(the kind of room, what is said of each version on the development bars, its true gain on the unseen bars)."""
     seed, situation = job
     view.LEVEL = level
-    market_ = earlier_market(seed, situation)
+    market_ = sound_market(seed, situation)
     inputs = cut_inputs(market_inputs(market_), DEV_BARS)
     values, recorded = target_signals(market_, inputs, NAMES), recorded_of(market_)
     codes = {"recorded": strategy_code(NAMES["s1"], market_.target, recorded.weight, recorded.sign), **versions(market_)}
@@ -179,21 +184,28 @@ def versions_of(level: float, job: tuple[int, str]) -> tuple[str | None, dict[st
         returns = np.stack([daily_returns(runs[n]) for n in (name, "recorded")])
         block = max(block_length(holding_period(runs[n], limits), SETTINGS["edge"]["min_block_bars"]) for n in (name, "recorded"))
         out[name] = view.judged(RETURN, returns, returns, cash, block, SETTINGS)
-    return market_.way, out
+    return market_.way, out, {"recorded": 0.0, **look(job)["unseen"]}
 
 
 def earlier(args) -> None:
     jobs = [(args.seed + s, situation) for s in range(args.pairs) for situation in (ROOM, GOOD)]
     with ProcessPoolExecutor(args.workers) as pool:
-        rows = list(pool.map(partial(versions_of, args.level), jobs))
-    print(f"{args.pairs} seeds a situation, {args.level:.0%} range, claim return: clearly better / clearly worse than the recorded strategy, "
-          "and the mean difference of Sharpe ratio")
+        show_versions(list(pool.map(partial(versions_of, args.level), jobs)), args.level)
+
+
+def show_versions(rows: list, level: float) -> None:
+    print(f"{level:.0%} range, claim return: clearly better / clearly worse than the recorded strategy, and the mean difference of "
+          "Sharpe ratio on the development bars and on the unseen ones")
+    best, worse, others = (Counter() for _ in range(3))
     for way in (*WAYS, None):
-        here = [found for w, found in rows if w == way]
-        for name in here[0] if here else ():
-            c = Counter(f[name]["verdict"] for f in here)
+        here = [(found, true) for w, found, true in rows if w == way]
+        for name in here[0][0] if here else ():
+            c, gain = Counter(f[name]["verdict"] for f, _ in here), np.mean([t[name] for _, t in here])
+            (best if name == way else worse if gain <= TRULY_WORSE else others).update(c)
             print(f"{way or GOOD:15s} {name:14s} {c[view.BETTER] / len(here):6.0%} /{c[view.WORSE] / len(here):5.0%}  "
-                  f"{np.mean([f[name]['judged_on']['difference'] for f in here]):+.2f}  ({len(here)} markets)")
+                  f"{np.mean([f[name]['judged_on']['difference'] for f, _ in here]):+.2f} {gain:+.2f}  ({len(here)} markets)")
+    for name, c in (("the planted better version", best), (f"versions truly worse by {-TRULY_WORSE} or more", worse)):
+        print(f"{name}: better {c[view.BETTER]}, worse {c[view.WORSE]}, of {c.total()}")
 
 
 # ---------- falling markets: they need a market with declines in it ----------
@@ -262,6 +274,6 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--workers", type=int, default=3)
     options = parser.parse_args()
-    options.pairs = options.pairs or {"chance": 500, "real": 200, "earlier": 30, "falling": 1000}[options.study]
+    options.pairs = options.pairs or {"chance": 500, "real": 200, "earlier": 60, "falling": 1000}[options.study]
     view.LEVEL = options.level
     {"chance": partial(verdicts, PAIRS), "real": partial(verdicts, DIFFERENT), "earlier": earlier, "falling": falling}[options.study](options)

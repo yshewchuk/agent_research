@@ -36,7 +36,9 @@ from .strategies import _factory, prepared
 BETTER, WORSE, UNCLEAR = "clearly better", "clearly worse", "cannot be told apart"
 COLUMNS = ("annualised_return", "annualised_volatility", "sharpe", "max_drawdown", "average_invested")
 RANGED = 3                       # how many of them, from the first, get a range
-LEVEL, SAMPLES, SEED, CHUNK = 0.98, 2000, 0, 250
+# 90%, as the engine's other ranges. A wider one gives fewer verdicts by chance, but misses more strategies that are truly
+# worse, and that costs more here than a verdict between two equal ones
+LEVEL, SAMPLES, SEED, CHUNK = 0.90, 2000, 0, 250
 LEAST_DAYS = 504                 # common returns: two years
 LEAST_BLOCKS = 10                # independent stretches behind a verdict
 FLAT = 1e-9                      # a daily spread below this is an account that only holds cash
@@ -61,7 +63,8 @@ NOTE = ("Both strategies over the same days, each from cash on the first of them
         f"difference lies in {LEVEL:.0%} of resamplings of the same stretches of days for both; the worst fall is a single "
         "event and gets none. better_years counts the years, part years included, in which this strategy earned more above "
         "cash for its swings. The verdict is about the claim alone and comes from the range in judged_on, whose figure does "
-        "not reward holding more or less of the same thing. \"Cannot be told apart\" is the usual answer for two "
+        "not reward holding more or less of the same thing. Chance alone gives two equally good strategies a verdict in about "
+        "one comparison in nine. \"Cannot be told apart\" is the usual answer for two "
         "versions of one idea and does not say that they are equal. This counts no trial.")
 
 

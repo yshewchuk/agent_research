@@ -434,7 +434,7 @@ TOOL_SPECS.update({
             "strategy. High risk is not a fault. A strategy that states a limit is held to it.\n\n"
             "`compare_with` is optional: the id of one strategy that search_ledger lists. That strategy is run again as "
             "recorded, on this run's data and account, and the reply gets `compared_with`, which sets both over exactly the "
-            "same days: return, swings, Sharpe ratio, worst fall and share invested, each difference with its range, how alike "
+            "same days: return, swings, Sharpe ratio, worst fall and share invested, each difference with its 90% range, how alike "
             "their daily returns are, and in how many years this one did better. `verdict` says whether this strategy is "
             "clearly better or clearly worse at the job it claims, or the two cannot be told apart. It judges the Sharpe ratio "
             "for `return`, the reduction in swings on falling days against its own fixed mix for `lower_risk`, the "

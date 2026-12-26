@@ -377,8 +377,7 @@ def test_offline_bench_end_to_end(tmp_path, monkeypatch):
     trials = [json.loads(line) for f in (out / "trials").rglob("*.jsonl") for line in f.read_text().splitlines()]
     (beside,) = [t["backtest"]["compared_with"] for t in trials if t.get("compare_with")]
     assert beside["strategy_id"] == earlier and beside["claim"] == "return" and "other_claim" not in beside
-    # the better version is ahead; whether clearly so is close to the edge on this market, so no verdict is asked for
-    assert beside["bars"] == DEV_BARS and beside["judged_on"]["difference"] > 0.2 and beside["verdict"] in ("clearly better", "cannot be told apart")
+    assert beside["bars"] == DEV_BARS and beside["judged_on"]["difference"] > 0.2 and beside["verdict"] == "clearly better"
 
     inst = bench.Instance(out / "markets" / "m01")
     view = developer_visible_view(inst)

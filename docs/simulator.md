@@ -338,7 +338,7 @@ for the call adds `compare_with` and `compare_seconds`.
 
 - `rows`, under `columns`: yearly return, volatility, Sharpe ratio, worst fall and average share
   invested of both, by the functions behind `full_period`, and the difference. `range_from` and
-  `range_to` are where the difference lies in 98% of 2,000 resamplings that draw the same blocks of
+  `range_to` are where the difference lies in 90% of 2,000 resamplings that draw the same blocks of
   days for both (`resample_rows`). The worst fall is a single event and the share invested is a
   choice, so they get none.
 - `daily_correlation`: how alike their daily returns are. `better_years` of `years`: the calendar
@@ -371,44 +371,68 @@ A verdict needs a range that leaves out zero and a difference of at least the si
 It also needs ten independent stretches as long as the strategies hold, and for `falling_markets` at
 least `min_declines` declines, or `verdict` is null. The comparison needs two years of common days.
 
-**How often chance gives a verdict.** Pairs of strategies of equal worth on made-up markets with
-spells of high volatility and fat tails, 8 years long, called clearly better / clearly worse
-(`tests/study_compare_with.py`, 500 pairs each):
+The range is 90%, as the engine's other ranges are. A wider one would give fewer verdicts by chance,
+but would miss more strategies that are truly worse. That costs more here: nobody needs a strategy
+that is merely equal to a recorded one.
+
+**How often chance gives a verdict.** About one comparison in nine, which the reply's note says.
+Pairs of strategies of equal worth on made-up markets with spells of high volatility and fat tails,
+8 years long, called clearly better / clearly worse (`tests/study_compare_with.py`, 500 pairs each):
 
 | Pairs | `return` | `lower_risk` | `steady_growth` |
 |---|---|---|---|
-| two equally good signals on one fund | 0.2% / 0.8% | 0% / 0% | 0.8% / 1.4% |
-| the same on two funds | 1.8% / 1.2% | 0% / 0% | 1.4% / 1.8% |
-| near copies of one signal | 0.6% / 0.8% | 0% / 0% | 0.6% / 1.4% |
-| two funds, always held | 2.4% / 2.0% | 0% / 0% | 2.6% / 2.6% |
-| in and out at random, for a quarter at a time | 1.6% / 1.6% | 0% / 0% | 1.2% / 1.8% |
-| in and out at random, in shorter spells | 1.0% / 1.2% | 0% / 0% | 1.4% / 1.8% |
-| two equally good volatility forecasts on one fund | 1.2% / 2.2% | 0% / 0.2% | 1.8% / 1.6% |
-| the same on two funds | 2.6% / 1.6% | 0.8% / 0.4% | 3.0% / 1.6% |
+| two equally good signals on one fund | 4.4% / 4.2% | 0% / 0% | 4.2% / 6.2% |
+| the same on two funds | 5.8% / 4.8% | 0% / 0% | 6.6% / 5.2% |
+| near copies of one signal | 5.4% / 6.0% | 0% / 0% | 4.6% / 6.0% |
+| two funds, always held | 6.2% / 6.8% | 0% / 0% | 6.6% / 6.4% |
+| in and out at random, for a quarter at a time | 6.4% / 6.4% | 0% / 0.4% | 6.4% / 7.8% |
+| in and out at random, in shorter spells | 4.6% / 5.4% | 0% / 0.2% | 5.6% / 5.0% |
+| two equally good volatility forecasts on one fund | 7.6% / 6.0% | 0.4% / 2.2% | 7.8% / 6.8% |
+| the same on two funds | 6.2% / 7.0% | 6.4% / 5.4% | 6.8% / 6.8% |
 | one strategy and the same at a third the size | 0% / 0% | 0% / 0% | 0% / 0% |
 
-Over 4, 8 and 16 years the worst sums are 4.4% for `return`, 3.0% for `lower_risk` and 5.2% for
-`steady_growth`. `lower_risk` is near zero where neither strategy does the job. With a 95% range the
-sums reach 9.7%, which is why the range is 98%.
+For `falling_markets`, on markets with falling spells and 1,000 pairs each, as shares of the pairs
+judged. In a third of the 8-year pairs the data held too few declines for a verdict:
 
-For `falling_markets`, on markets with falling spells and 1,000 pairs a case, two equally good
-shelters get a chance verdict in at most 5.5% of the pairs judged over 8 years and 4.4% over 16. In a
-third of the 8-year pairs the data held too few declines for a verdict. Without the rule that most
-declines must beat cash, one lucky decline could decide it, and the sums reached 8.6% and 10.9%.
+| Pairs | 8 years | 16 years |
+|---|---|---|
+| two equally good shelters | 7.0% / 5.2% | 5.3% / 5.0% |
+| each works in 3 of 4 falling spells | 5.9% / 7.2% | 5.1% / 6.2% |
+| each works in half of them | 4.6% / 6.1% | 5.7% / 3.9% |
+| each works in a quarter of them | 3.1% / 2.8% | 1.0% / 0.9% |
+| one shelter and the same at a third the size | 0% / 0% | 0% / 0% |
 
-**How often it sees a real difference.** Not often, so "cannot be told apart" does not mean equal:
+Better and worse together, the worst case of any length (4, 8 and 16 years; 8 and 16 for
+`falling_markets`) is 14.6% for `return`, 12.0% for `lower_risk`, 14.8% for `steady_growth` and 13.1%
+for `falling_markets`. `lower_risk` is near zero where neither strategy does the job. That most
+declines must beat cash keeps one lucky decline from deciding a `falling_markets` verdict.
+
+**How often it sees a real difference.** Many are still missed, so "cannot be told apart" does not
+mean equal. Called clearly better:
 
 | The first is truly better | Claim | 8 years | 16 years |
 |---|---|---|---|
-| a signal of twice the skill (0.5 of Sharpe ratio more) | `return` | 20.5% | 47.5% |
-| the same | `steady_growth` | 22.5% | 41.5% |
-| a volatility forecast, against always holding | `lower_risk` | 3% | 29% |
-| a good volatility forecast, against a poor one | `lower_risk` | 16% | 46% |
-| a shelter that works in every falling spell, against one that works in half | `falling_markets` | 12% | 15% |
-| the same, against one that works in a quarter | `falling_markets` | 28% | 29% |
+| a signal of twice the skill (0.5 of Sharpe ratio more) | `return` | 44.5% | 71.5% |
+| the same | `steady_growth` | 41.5% | 69.0% |
+| a volatility forecast, against always holding | `lower_risk` | 24.0% | 57.5% |
+| a good volatility forecast, against a poor one | `lower_risk` | 42.5% | 61.0% |
+| a shelter that works in every falling spell, against one that works in half | `falling_markets` | 22.4% | 27.8% |
+| the same, against one that works in a quarter | `falling_markets` | 35.1% | 41.7% |
+| a shelter warned on 80% of falling days, against one warned on 40% | `falling_markets` | 24.2% | 37.8% |
 
-On the markets of the `earlier-work` suite (4,000 bars) the planted better version is called clearly
-better than the recorded strategy in 20 of 30 markets with room, and never clearly worse.
+None of these was called clearly worse in more than 1% of pairs. On the markets of the `earlier-work`
+suite (4,000 development bars, 60 seeds a situation), by the claim `return`, against the recorded
+strategy:
+
+| Version | Sharpe ratio on the unseen bars | Clearly better | Clearly worse |
+|---|---|---|---|
+| the planted better version | +0.41 to +0.43 | 43 of 60 | 0 |
+| add smoothed S2, where that is worse | −0.12 to −0.16 | 0 | 35 of 100 |
+| size by V, where that is worse | −0.29 to −0.31 | 0 | 61 of 100 |
+| S2 alone | −0.32 to −0.42 | 0 | 86 of 120 |
+
+So the versions that are truly worse, by 0.1 or more, are called clearly worse in 182 of 320 cases and
+clearly better in none.
 
 **Time.** The comparison adds one simulation, or two when the earlier strategy starts later, to the
 backtest's own (18 without a grid in the store timed here). Each has the usual limits, `simulation_seconds`

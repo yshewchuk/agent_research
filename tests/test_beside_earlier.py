@@ -224,6 +224,15 @@ def test_the_rules_of_a_verdict():
     assert decide(-0.4, -0.7, -0.1, 0.05, (True, False))[0] == UNCLEAR
 
 
+def test_the_range_is_the_one_the_engine_reports_and_the_texts_say_so():
+    """90%, in the figures, in the reply's note and in the tool's description."""
+    assert view._ends(np.arange(101.0)) == pytest.approx([5, 95])
+    assert "in 90% of resamplings" in view.NOTE and "does not say that they are equal" in view.NOTE
+    assert "a verdict in about one comparison in nine" in view.NOTE              # tests/study_compare_with.py measures it
+    (backtest,) = [t for t in tool_definitions("developer", "curated") if t.name == "run_research_backtest"]
+    assert "each difference with its 90% range" in backtest.description
+
+
 def test_too_few_independent_stretches_give_figures_and_no_verdict():
     held = [run_of(Follows(np.ones(BARS), w), BARS - 700) for w in (0.5, 0.6)]           # bought once: the longest holding there is
     found = compared(*held)
