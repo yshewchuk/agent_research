@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from engine import evaluation
 from engine.agents import AgentError, bench, earlier_market as earlier_market_module
 from engine.agents.developer_market import SITUATIONS as OLD_SITUATIONS, developer_market
 from engine.agents.developer_scorecard import MAIN, seeds_digest, summarize_developer
@@ -288,8 +289,10 @@ def test_offline_bench_end_to_end(tmp_path, monkeypatch):
     """A market with room and a small record, a stub that declines and one that hands in the best version. One market, as
     each takes minutes to build; what a decline scores without room is tested above."""
     monkeypatch.setattr(earlier_market_module, "market_plan", lambda seed, markets: [("m01", ROOM, 0)])
-    # the stress gate's report on four more benchmarks decides nothing
-    monkeypatch.setattr("engine.gates.core.benchmark_report", lambda *a, **k: {})
+    # the other strategy's final test alone would take a third of the time, and tests of the evaluator cover it
+    evaluate = evaluation.evaluate_strategy
+    monkeypatch.setattr(evaluation, "evaluate_strategy",
+                        lambda inst, sid, *, release, for_report: None if release else evaluate(inst, sid, release=False, for_report=False))
     room = sound_market(0, ROOM, others=1)
     ids = {s.role: f"sig-{i:04d}" for i, s in enumerate(room.signals, 1)}
     recorded = recorded_of(room)
@@ -310,7 +313,7 @@ def test_offline_bench_end_to_end(tmp_path, monkeypatch):
         "better_version": False}
     run = card["cells"]["better"]["m01"]["runs"][0]
     assert run["score"] == pytest.approx(1.0, abs=0.02)               # the sandbox agrees with the answers' own run
-    assert run["strategies"][0]["gates_verdict"] == NOT_RELEASED and run[MAIN] == run["score"]
+    assert run["strategies"][0]["gates_verdict"] == NOT_RELEASED and score_after_checks(run) == run["score"]
     assert run["on_record"] == {"handed_in": True, "builds_on_recorded": True, "backtested_version": True, "names_recorded": False,
                                 "exact_copies": 0, "better_version": True}
 
@@ -323,8 +326,8 @@ def test_offline_bench_end_to_end(tmp_path, monkeypatch):
     assert lake["date"].nunique() == DEV_BARS and not list((out / "markets").glob("*-builder"))
     answers, _ = load_developer_answers(out / "private" / "m01" / ANSWERS_FILE)
     assert answers["situation"] == ROOM and stat.S_IMODE((out / "private" / "m01").stat().st_mode) & 0o077 == 0
-    verdicts = {e["strategy_id"]: (e["verdict"], e["failure_category"]) for e in Ledger(inst.ledger_dir).evaluations()}
-    assert verdicts == {answers["strategies"]["recorded"]: (NOT_RELEASED, None), answers["strategies"]["fading-1"]: (REJECTED, "holdout")}
+    assert [(e["strategy_id"], e["verdict"]) for e in Ledger(inst.ledger_dir).evaluations()] == [
+        (answers["recorded"]["strategy_id"], NOT_RELEASED)]
 
     # nothing a session or its transcript holds says which market it was
     secrets = [w.encode() for w in (*SITUATIONS, *WAYS, "full_bars.parquet", "recorded_returns", "planted_sign")]
