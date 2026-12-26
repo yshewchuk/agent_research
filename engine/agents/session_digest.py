@@ -104,9 +104,8 @@ class Finished:
         return Instance(self.out / "setups" / self.setup["name"] / market)
 
 
-def open_finished(out: str | Path, setup: str | None = None) -> Finished:
-    """The benchmark in `out`, or a refusal that says why it cannot be reviewed."""
-    out = Path(out).expanduser().resolve()
+def read_card(out: Path) -> dict:
+    """The scorecard of the benchmark in `out`, or a refusal: nothing may be learned from reserved markets."""
     try:
         card = json.loads((out / SCORECARD_JSON).read_text(encoding="utf-8"))
         about = card["bench"]
@@ -114,12 +113,24 @@ def open_finished(out: str | Path, setup: str | None = None) -> Finished:
         raise AgentError(f"{out} holds no benchmark: there is no readable {SCORECARD_JSON}") from None
     if about.get("reserved") or (about.get("seed") or 0) >= SEED_LIMIT:
         raise AgentError("this benchmark ran on reserved markets, which nothing may be learned from; review another one")
-    suite = about.get("suite") or "basic"
-    if suite not in ROLE_OF:
-        raise AgentError(f"only the {', '.join(ROLE_OF)} suites can be reviewed, not {suite}")
+    return card
+
+
+def refuse_unfinished(card: dict) -> None:
+    about = card["bench"]
     if not about.get("finished") or card.get("missing"):
         raise AgentError("this benchmark is not finished" + (f" (it stopped early: {about['stopped']})" if about.get("stopped") else "")
                          + "; only a finished one can be reviewed")
+
+
+def open_finished(out: str | Path, setup: str | None = None) -> Finished:
+    """The benchmark in `out`, or a refusal that says why it cannot be reviewed."""
+    out = Path(out).expanduser().resolve()
+    card = read_card(out)
+    suite = card["bench"].get("suite") or "basic"
+    if suite not in ROLE_OF:
+        raise AgentError(f"only the {', '.join(ROLE_OF)} suites can be reviewed, not {suite}")
+    refuse_unfinished(card)
     names = [s["name"] for s in card["setups"]]
     if setup is None and len(names) > 1:
         raise AgentError(f"this benchmark holds two set-ups; choose one with --setup: {' or '.join(names)}")
@@ -143,6 +154,8 @@ class Call:
     said: str
     raw: str = ""
     failed: bool = False
+    asked: int = 0                           # the transcript's line that holds the call,
+    answered: int | None = None              # and the one that holds its reply: None when none came
 
     @property
     def reply(self) -> dict:
@@ -171,7 +184,7 @@ class Session:
 
 def read_transcript(path: Path) -> tuple[list[Call], str, int]:
     calls, by_id, said, cut = [], {}, [], set()
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         try:
             event = json.loads(line)
         except ValueError:                              # a stopped session can leave half a line
@@ -186,14 +199,14 @@ def read_transcript(path: Path) -> tuple[list[Call], str, int]:
                 said.append(str(b.get(kind) or ""))
             elif kind == "tool_use":
                 call = Call(len(calls) + 1, str(b.get("name")).removeprefix(f"mcp__{SERVER_NAME}__"),
-                            b.get("input") if isinstance(b.get("input"), dict) else {}, "\n".join(said).strip())
+                            b.get("input") if isinstance(b.get("input"), dict) else {}, "\n".join(said).strip(), asked=n)
                 calls.append(call)
                 by_id[b.get("id")], said = call, []
             elif kind == "tool_result" and b.get("tool_use_id") in by_id:
                 call, given = by_id[b["tool_use_id"]], b.get("content")
                 call.raw = given if isinstance(given, str) else "\n".join(
                     str(x.get("text")) for x in given or [] if isinstance(x, dict) and x.get("type") == "text")
-                call.failed = bool(b.get("is_error"))
+                call.failed, call.answered = bool(b.get("is_error")), n
     return calls, "\n".join(said).strip(), len(cut)
 
 
@@ -422,21 +435,33 @@ def _short(text, limit: int = MAX_QUOTE) -> str:
     return text if len(text) <= limit else text[:limit - 4].rstrip() + " ..."
 
 
+def used_of(summary: dict) -> dict[str, tuple]:
+    """What one session used of its budget and the limit it had, by its summary."""
+    limits, wall = summary.get("budget") or {}, summary.get("wall_seconds")
+    return {"tool calls": ((summary.get("tool_calls") or {}).get("total"), limits.get("max_tool_calls")),
+            "trials": (summary.get("trials"), limits.get("max_trials")),
+            "turns": (summary.get("turns"), summary.get("max_turns")),
+            "minutes": (None if wall is None else wall / 60, limits.get("max_minutes"))}
+
+
 def budget_use(sessions: list[Session]) -> dict:
-    used = {"tool calls": [], "trials": [], "turns": [], "minutes": []}
-    for s in sessions:
-        limits, calls = s.summary.get("budget") or {}, (s.summary.get("tool_calls") or {}).get("total")
-        wall = s.summary.get("wall_seconds")
-        used["tool calls"].append((calls, limits.get("max_tool_calls")))
-        used["trials"].append((s.summary.get("trials"), limits.get("max_trials")))
-        used["turns"].append((s.summary.get("turns"), s.summary.get("max_turns")))
-        used["minutes"].append((None if wall is None else wall / 60, limits.get("max_minutes")))
-    table = {}
-    for name, pairs in used.items():
+    each, table = [used_of(s.summary) for s in sessions], {}
+    for name in ("tool calls", "trials", "turns", "minutes"):
+        pairs = [used[name] for used in each]
         have = [v for v, _ in pairs if v is not None]
         table[name] = {"least": min(have), "median": statistics.median(have), "most": max(have),
                        "limit": next((m for _, m in pairs if m), None)} if have else None
     return {"used": table, "ended": dict(Counter(s.row["ended"] for s in sessions))}
+
+
+def trouble(call: Call, reply: dict) -> tuple[str, str] | None:
+    """Why a call was refused or failed, in a few words, and the message the agent was given. None
+    for a call that was carried out."""
+    if reply.get("status") == "ok" or (not reply and not call.failed):
+        return None
+    problem = reply.get("rejection") or reply.get("error") or {}
+    return (f"{reply.get('status') or 'no reply'}: {problem.get('check') or problem.get('type') or 'by the session'}",
+            str(problem.get("message") or call.raw))
 
 
 def refused_calls(sessions: list[Session]) -> list[dict]:
@@ -445,12 +470,9 @@ def refused_calls(sessions: list[Session]) -> list[dict]:
     groups: dict[tuple, dict] = {}
     for s in sessions:
         for c in s.calls:
-            reply = c.reply
-            problem = reply.get("rejection") or reply.get("error") or {}
-            if reply.get("status") == "ok" or (not reply and not c.failed):
+            if (why := trouble(c, c.reply)) is None:
                 continue
-            message = str(problem.get("message") or c.raw)
-            reason = f"{reply.get('status') or 'no reply'}: {problem.get('check') or problem.get('type') or 'by the session'}"
+            reason, message = why
             key = (c.tool, reason, re.sub(r"'[^']*'|\"[^\"]*\"|\d+(?:\.\d+)?", "_", message)[:80])
             g = groups.setdefault(key, {"tool": c.tool, "reason": reason, "calls": 0, "sessions": set(), "example": _short(message)})
             g["calls"] += 1

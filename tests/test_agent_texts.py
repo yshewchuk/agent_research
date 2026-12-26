@@ -20,7 +20,7 @@ TEXTS = sorted((TEMPLATES / "roles").glob("*.md")) + sorted((TEMPLATES / "assign
 
 def test_the_texts_exist():
     assert [f.name for f in TEXTS] == ["developer.md", "developer_intraday.md", "evaluator.md",
-                                       "finder.md", "finder_intraday.md", "session_reviewer.md",
+                                       "finder.md", "finder_intraday.md", "session_reviewer.md", "session_sorter.md",
                                        "developer_intraday_open.md", "developer_one.md", "developer_open.md",
                                        "evaluator_one.md", "evaluator_open.md", "finder_intraday_method_a.md",
                                        "finder_intraday_method_b.md", "finder_intraday_method_c.md",

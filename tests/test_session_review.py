@@ -20,6 +20,7 @@ from engine.agents.session_digest import (SHOWN_QUOTES, STAGES, Call, Finished, 
                                           open_finished, read_sessions)
 from engine.agents.session_review import (BadAnswer, agent_texts, broken_rules, check_answer, make_message, power_passage,
                                           read_answer, review_sessions, to_look_at)
+from engine.agents.session_survey import survey_sessions
 from engine.agents.settings import effort_for
 from engine.agents.sources_market import sources_market
 from engine.cli import main
@@ -637,3 +638,16 @@ def test_the_reviewer_of_finders_is_given_neither_formulas_nor_hidden_series(gra
     answers = yaml.safe_load((out / "private" / "planted" / "answers.yaml").read_text())
     assert not any(r["note"] in message for r in answers["relationships"] if r["group"] == "planted")
     assert "Excerpt of planted/02-b" in message and "same sign in" in message and "Detection power" in message
+
+
+@needs_sandbox
+def test_the_survey_reads_the_sessions_a_benchmark_left(graded, tmp_path):
+    before = contents(graded)
+    folder, text = survey_sessions(None, [graded], out=tmp_path / "page")
+    finder = json.loads((folder / "survey.json").read_text())["roles"]["finder"]
+    assert finder["sessions"] == {"real": 0, "benchmarks": 4} and contents(graded) == before
+    (failure,) = finder["failures"]
+    assert (failure["tool"], failure["what"], failure["benchmarks"]["calls"], failure["benchmarks"]["sessions"]) == ("test_signal", "error: KeyError", 2, 2)
+    assert failure["message"] == "unknown symbol [name]; data.symbols lists the available ones" and "NOSUCH" not in text
+    assert finder["ends"]["benchmarks"]["ends"] == {"registered a signal": 2, "reported that nothing was found": 2, "handed in nothing and did not close": 0}
+    assert finder["tools"]["benchmarks"]["search_ledger"]["never_called"] == 4 and finder["budget"]["benchmarks"]["tool calls"]["limits"] == [400]

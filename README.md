@@ -152,10 +152,11 @@ read its terms and turned it on. See [docs/series.md](docs/series.md).
 | `research agent trial [--role R] --store S --out DIR [--seed-ledger DIR] [--runs N] [--variants a,b,c] [--each-strategy] [--allow-holdout] [--answers FILE] [--parallel K] [--no-keep]` | Give each agent its own throwaway instance and write a combined report. |
 | `research agent bench --out DIR [--setup [NAME=]DIR] [--setup [NAME=]DIR] [--runs N] [--seed S] [--model M] [--effort E] [--evaluator]` | Try one or two set-ups of texts and settings on made-up markets and score them ([docs/bench.md](docs/bench.md)). |
 | `research agent review-sessions OUT [--setup NAME] [--requests INSTANCE] [--model M] [--effort E] [--digest-only]` | Say where a finished bench's sessions lost points, and have one model session without tools propose one change ([docs/bench.md](docs/bench.md#reviewing-the-sessions-of-a-finished-benchmark)). Changes nothing. |
+| `research agent survey-sessions [--instance DIR] [--since DATE] [--bench OUT]... [--role finder\|developer] [--out DIR] [--parallel K] [--reasons [--model M] [--effort E]]` | Rank what gets in the agents' way over many sessions, of a real instance, of finished benches or both ([docs/bench.md](docs/bench.md#surveying-many-sessions)). Shows no results and changes nothing. No model, unless `--reasons` asks one to sort why sessions stopped. |
 | `research agent score RUN... --answers FILE --out DIR` | Compare what ended runs registered with the relationships known to be in a store. |
 | `research tool-server --run RUN --instance DIR` | Offer one run's tools over MCP on stdin and stdout. Started by the launcher; `--instance` is always given. |
 
-All commands except `init`, `check-repo`, `install-hook`, `setup-runner`, `agent control` and `agent intraday-market` take `--instance PATH` or `RESEARCH_INSTANCE`; there is no default. `tool-server` takes `--instance` only.
+All commands except `init`, `check-repo`, `install-hook`, `setup-runner`, `agent control` and `agent intraday-market` take `--instance PATH` or `RESEARCH_INSTANCE`; there is no default. `tool-server` and `agent survey-sessions` take `--instance` only.
 
 ### Upgrading an existing instance
 
@@ -288,7 +289,7 @@ An agent is a language model that works through one run's tools alone, with no f
 One-time setup:
 
 1. **Log in to Claude Code.** Install [Claude Code](https://code.claude.com/docs) and run `claude` once, as the user the engine runs as, to log in. The launcher uses that login. (`auth: api_key` in `config/agents.yaml` passes `ANTHROPIC_API_KEY` from the instance's `.env` instead. That path is untested.)
-2. **Set the model** in `config/budgets.yaml` under `models.signal_finder`, `models.strategy_developer` or `models.strategy_evaluator` (`models.session_reviewer` is for `agent review-sessions`). Until it is set, `agent run` refuses unless you pass `--model`. The effort level (`low`, `medium`, `high`, `xhigh` or `max`) is set the same way under `efforts.<role>`, or with `--effort` on `agent run`, `trial` and `bench`, which goes first. Where neither says, it is `medium`. It is always passed to Claude Code and recorded with the run.
+2. **Set the model** in `config/budgets.yaml` under `models.signal_finder`, `models.strategy_developer` or `models.strategy_evaluator` (`models.session_reviewer` is for `agent review-sessions` and `agent survey-sessions --reasons`). Until it is set, `agent run` refuses unless you pass `--model`. The effort level (`low`, `medium`, `high`, `xhigh` or `max`) is set the same way under `efforts.<role>`, or with `--effort` on `agent run`, `trial` and `bench`, which goes first. Where neither says, it is `medium`. It is always passed to Claude Code and recorded with the run.
 3. **Review the limits** under `per_run` in `config/budgets.yaml` (tool calls, trials, turns, minutes, optionally cost) and the settings in `config/agents.yaml`.
 
 For an older instance, run `uv run research upgrade-instance` to see missing settings, roles and assignments, then repeat with `--apply` to add them. The launcher uses template texts and default settings where the instance has none.
