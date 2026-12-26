@@ -1416,6 +1416,71 @@ that gave the idea.
 Everything is written to `OUT/private/review-<set-up>/`. **It holds the planted answers: never give
 any of it to a research agent.**
 
+## Surveying many sessions
+
+`review-sessions` explains one benchmark. Before a text or a tool is changed, look at what many
+sessions have in common, in real work too:
+
+```sh
+uv run research agent survey-sessions --instance ~/research-instance --since 2026-01-01 \
+    --bench ~/bench/graded-check --bench ~/bench/developer-check
+```
+
+It takes a real instance, any number of finished benchmarks of any suite, or both. `--role` keeps to
+one role. Without `--reasons` it uses no model, and about 700 sessions take a minute or so. Finders and developers stand
+apart. Real sessions and benchmark sessions stand side by side and are never added up, and every
+figure says how many sessions it rests on. Lists are ranked by the share of sessions touched. The
+evaluator's sessions are counted and not surveyed.
+
+1. **Fails every time, or nearly so.** A tool, or one way of using it, of which at least nine calls
+   in ten fail, in two sessions or more, while the tool's other calls work. A way of using a tool is
+   a field given, a kind of value in it, or what submitted code calls and with which kind of text.
+   All are tried, none is written down beforehand, and one is named only when chance would hardly
+   bring it up. Ways that always come together cannot be told apart and are named together.
+2. **Calls refused or failed**, by tool and reason. Names, ids and numbers in a message are blanked,
+   so that one reason is counted once. A call with several problems counts under each. Where a message
+   names something, the line says in how many calls that name was written out in the call's code, in
+   another field, or nowhere. The last means that the code put the name together or met it while it ran,
+   or that it is what the message misses. One reason can so have two causes that need different repairs.
+3. **The same failure again** after the session had read the message: the message does not help.
+4. **What is left unused**: the budget, tools never called, and when each tool is first called.
+5. **How sessions end**: handed in, declined or nothing found, not closed, cut off by a limit.
+6. **Tools asked for** with `request_tool`. A request that numbers or lists several wishes is split.
+   Wishes are then grouped by the words of their title and first sentences. Words that most of them use
+   count for little, and a wish must be like the group as a whole, not like one member. This goes by
+   wording only: the same wish in other words can stand in two groups. A group of five or more that is
+   not plainly about one thing shows its three most different titles.
+7. **By day** (UTC), for real sessions: the same figures, and the length of each tool's replies. What
+   grows with the ledger shows here.
+
+For a real instance each line of parts 1 to 3 says when the thing was last seen, how many sessions
+began after that, and how many of these used the tool, or used it in that way. Times are when a
+session began, in UTC. What none of the ten newest sessions of the role met stands apart, below the
+rest, as probably gone. Something that one session in four met would show up again within ten sessions
+19 times in 20. A rarer one may only not have come up, and one that nobody tried since may still be
+there.
+
+The page says how agents work and not what they found. Of a reply it uses the status, the reason of a
+refusal or failure and the length. Ids, tickers and numbers are masked in every text, sentences with a
+measured figure or a word for a result are left out, and a message that the agent's own code wrote is
+not shown. The masking goes by words: a fund's name in a tool request or a reason can remain. `--since` applies to
+the instance only.
+
+`--reasons` adds why sessions stop. One model session with no tools, started like the session
+reviewer (`models.session_reviewer` in `config/budgets.yaml`, or `--model`), sorts what agents wrote
+on declining, on finding nothing or in their final report into at most eight groups. The texts are
+masked in the same way, numbered and mixed, and the model is told neither the source nor the day. The
+engine checks that every number stands in exactly one group and does the counting, by kind of
+session, source and day. Up to three texts in a hundred that the model lost or used twice are counted
+apart as not sorted; with more, the answer is refused and the rest of the page stays. The model
+proposes nothing.
+
+It reads only. The page, `survey.txt`, and all rows, `survey.json`, go to
+`reports/session-survey/<time>/` in the instance, or to `--out`, readable by you alone. Sessions that
+are unfinished or cannot be read are left out of every figure and named at the end, and an unfinished
+benchmark is left out and named under the sources. `--reserved` benchmarks are refused, and the
+survey with them. **Never give the page to a research agent.**
+
 ## What a run costs
 
 - **Agents.** With two set-ups, basic takes 12 finder sessions with the default three runs
