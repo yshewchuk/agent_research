@@ -327,7 +327,7 @@ def test_a_request_with_several_wishes_is_split_and_a_list_of_what_one_thing_ret
     assert wishes_of("", "(a) Entry delay: start the outcome later. (b) Longer charts: show more bars.") == [
         ("Entry delay", "start the outcome later."), ("Longer charts", "show more bars.")]
     for need in ("A table that returns for each fifth: (1) the count of days there, (2) the mean outcome with its range.", "Allow lag 1. A lag of 2. is also fine",
-                 "A volume chart at lag 3) with a longer history and at lag 1) with a shorter history"):
+                 "A volume chart at lag 3) with a longer history and at lag 1) with a shorter history", "Allow lag 0: show current values. 9. More of them"):
         assert wishes_of("One", need) == [("One", need)]
     bench = write_bench(tmp_path / "bench", [{"calls": [ask("Three things", "(1) Entry delay: start the outcome a day later. (2) Pool the volatility tests of all funds. (3) Entry delay of the outcome by a day.")]},
                                              {"calls": [ask("Entry delay", "Start the outcome a day later."), ask("GLD 0.5", "It was confirmed.")]}])
@@ -337,6 +337,8 @@ def test_a_request_with_several_wishes_is_split_and_a_list_of_what_one_thing_ret
     # two wishes for one thing in a request are one request for it
     assert [(x["title"], x["wishes"], x["benchmarks"]["requests"]) for x in asked["groups"]] == [("Entry delay", 3, 2), ("Pool the volatility tests of all funds.", 1, 1)]
     assert "1 wish(es) stand in no group: nothing was left of them" in text
+    _, text = surveyed(tmp_path / "blank", None, [write_bench(tmp_path / "all-blank", [{"calls": [ask("GLD 0.5", "It was confirmed.")]}])])
+    assert "benchmarks: 1 request(s) with 1 wish(es); 0 group(s)" in text and "1 wish(es) stand in no group" in text
 
 
 def test_a_large_group_that_may_be_mixed_shows_its_most_different_titles(tmp_path):
@@ -479,6 +481,21 @@ def test_nothing_of_what_was_found_reaches_the_page(tmp_path, capsys):
     assert rows == {("explore", "error: ValueError"): "[written by the agent's own code]", ("run_research_backtest", "rejected: signals"): "[left out]",
                     ("run_research_backtest", "rejected: constraints"): "[left out]", ("chart", "error: KeyError"): "[name]",
                     ("submit_strategy", "rejected: submit"): "[left out]"}
+
+
+@pytest.mark.parametrize("raised, hidden", [
+    ("raise ValueError('silver leads')", True), ("problem = ValueError\n    raise problem('silver leads')", True), ("raise (ValueError)('silver leads')", True),
+    ("raise [ValueError][0]('silver leads')", True), ("raise KeyError('x')", False), ("try:\n        pass\n    except KeyError:\n        raise", False)])
+def test_a_message_the_code_may_have_written_is_not_shown(tmp_path, raised, hidden):
+    code = f"def explore(data):\n    {raised}\n"
+    doc, text = surveyed(tmp_path, None, [write_bench(tmp_path / "bench", [{"calls": [failed("explore", "silver leads", {"code": code})]}])])
+    (row,) = doc["roles"]["finder"]["failures"]
+    assert row["message"] == ("[written by the agent's own code]" if hidden else "silver leads") and ("silver" in text) != hidden
+
+
+def test_a_tool_the_agent_made_up_is_not_named(tmp_path):
+    doc, text = surveyed(tmp_path, None, [write_bench(tmp_path / "bench", [{"calls": [("gold_leads_0777", {}, "No such tool available"), plain(1)]}])])
+    assert "gold" not in text + json.dumps(doc["roles"]) and [r["tool"] for r in doc["roles"]["finder"]["failures"]] == ["[name]"]
 
 
 def test_blanking_by_hand():

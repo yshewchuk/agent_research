@@ -44,7 +44,7 @@ def _marks(text: str, pattern: re.Pattern) -> list[re.Match]:
     """The marks that count 1, 2, 3 and so on through the text: other figures in it are none."""
     found: list[re.Match] = []
     for m in pattern.finditer(text):
-        if ORDER[next(g for g in m.groups() if g).lower()] == len(found) + 1:
+        if ORDER.get(next(g for g in m.groups() if g).lower()) == len(found) + 1:
             found.append(m)
     return found
 

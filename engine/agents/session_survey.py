@@ -396,6 +396,27 @@ class Facts:
         return NOTHING
 
 
+def _raises(code: str, kind: str) -> bool:
+    """Whether the code may itself raise an exception of this type, and so have written its message. It
+    may when it names the type, or when what it raises is not plainly another of Python's own."""
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False                         # such code never ran
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Raise) and n.exc is not None:
+            what = n.exc.func if isinstance(n.exc, ast.Call) else n.exc
+            other = getattr(builtins, what.id, None) if isinstance(what, ast.Name) and what.id != kind else None
+            if not (isinstance(other, type) and issubclass(other, BaseException)):
+                return True
+    return False
+
+
+@cache
+def _tool_names() -> frozenset[str]:
+    return frozenset(tool.name for role in ROLES for store in (None, TRACK) for tool in tool_definitions(role, store))
+
+
 def _reasons(call: Call, reply: dict, symbols: frozenset[str]) -> dict[tuple[str, str], str | None]:
     """Why a call was not carried out: what happened and the message blanked, and for each where the
     call holds the name that the message gives."""
@@ -410,7 +431,7 @@ def _reasons(call: Call, reply: dict, symbols: frozenset[str]) -> dict[tuple[str
     kind, code = what.partition(": ")[2], str(call.input.get("code") or "")
     if re.search(rf"\bclass\s+{re.escape(kind)}\b", code):
         return {("error: one the agent's code defines", ""): None}
-    if re.search(rf"\braise\s+{re.escape(kind)}\b", code) or (kind == "AssertionError" and "assert" in code):
+    if "error" in reply and _raises(code, kind) or (kind == "AssertionError" and "assert" in code):
         return {(what, "[written by the agent's own code]"): None}
     several = (reply.get("rejection") or {}).get("problems")
     each = [p.get("message") if isinstance(p, dict) else None for p in several] if isinstance(several, list) else []
@@ -481,7 +502,8 @@ def read_session(job: Job) -> Facts:
                 symbols |= {str(s.get("symbol")).upper() for s in listed if isinstance(s, dict)} if isinstance(listed, list) else set()
             known = frozenset(symbols)
             why = _reasons(call, reply, known)
-            facts.calls.append(Made(call.tool, tuple(why), tuple(sorted(uses_of(call))), call.asked, call.answered, len(call.raw), tuple(why.values())))
+            tool = call.tool if call.tool in _tool_names() or call.tool in (facts.offered or ()) else "[name]"      # one the agent made up
+            facts.calls.append(Made(tool, tuple(why), tuple(sorted(uses_of(call))), call.asked, call.answered, len(call.raw), tuple(why.values())))
             if call.tool == "request_tool" and reply.get("status") == "ok":
                 facts.requests.append([{"title": blanked_prose(title, known), "need": blanked_prose(need, known)}
                                        for title, need in wishes_of(*(str(call.input.get(k) or "") for k in ("title", "need")))])
@@ -967,7 +989,7 @@ def _asked_text(asked: dict, kinds: list[str]) -> list[str]:
     groups = asked["groups"]
     lines = ["  " + "; ".join(f"{k}: {asked[k]['requests']} request(s) with {asked[k]['wishes']} wish(es)" for k in kinds)
              + (f"; {len(groups)} group(s), of which {n} hold one wish" if (n := sum(x["wishes"] == 1 for x in groups)) else f"; {len(groups)} group(s)")]
-    if not groups:
+    if not any(asked[k]["requests"] for k in kinds):
         return ["  none"]
     lines += ["  A group is by wording only: the same wish in other words can stand in two groups, and one group can hold two wishes."]
     if (n := sum(asked[k]["blanked_whole"] for k in kinds)):
