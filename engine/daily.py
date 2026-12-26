@@ -17,6 +17,7 @@ from .ingest.eodhd_sample import sample_settings
 from .ingest.funds import ingest_funds
 from .ingest.manifest import Manifest
 from .owner import Page
+from .runner import NotReady
 from .runs import _trading_days, matches_calendar
 from .sessions import EXCHANGE_TZ, last_completed, opens, schedule, sessions_between
 from .storage import open_storage
@@ -41,6 +42,8 @@ class Daily:
             return action()
         except ConfigError:
             self.attention.append(f"{name} configuration or credentials")
+        except NotReady:
+            self.attention.append(f"{name} stopped: the sandbox is not ready (research check-runner says why)")
         except Exception:
             self.attention.append(f"{name} failed")
         return None

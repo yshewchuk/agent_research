@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import contextlib
 import grp
+import hashlib
 import io
 import json
 import math
@@ -57,6 +58,19 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 ENGINE_MODULE = "engine.sandbox.child"
 RUNTIME_MODULE = "research_sandbox.child"
 RUNTIME_PACKAGE = "research_sandbox"
+AUTOMATIC = "auto"         # `runtime_dir` in config/runner.yaml: the engine prepares the runtime (engine/runtimes.py)
+
+
+def _contents(*files: Path) -> dict[str, str]:
+    return {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(files)}
+
+
+# The code this process runs, by content: the sandbox's own files, and the engine's side of the
+# isolation. Read once, as this module loads. A checkout that changes while a benchmark runs must
+# not make the benchmark's process take another sandbox than the one its code belongs to.
+SANDBOX_FILES = _contents(*(REPO_ROOT / "engine" / "sandbox").glob("*.py"))
+ENGINE_SIDE = _contents(*(REPO_ROOT / "engine" / f for f in ("runner.py", "runnercheck.py", "runner_setup.py",
+                                                             "sim/sandboxed.py")))
 
 # pyarrow is blocked before anything is imported: it starts a thread on import, and the child
 # must be single-threaded when it locks down.
@@ -84,6 +98,11 @@ BAR_COLUMNS = ("open", "high", "low", "close", "volume", "vwap")
 
 class RunnerError(Exception):
     """The runner itself could not do its job (not an error in submitted code)."""
+
+
+class NotReady(RunnerError):
+    """There is no sandbox that fits the code in use, or it could not be prepared or proven.
+    Nothing was started. The message says why, and what to do."""
 
 
 class StrategyError(Exception):
@@ -137,12 +156,39 @@ class Limits:
 
 
 @dataclass(frozen=True)
+class Automatic:
+    """`runtime_dir: auto`: where the engine keeps the runtimes it prepares, and how it builds them."""
+    root: Path
+    python: str = "/usr/bin/python3"
+    copy_from_engine: bool = False
+    remove_after_days: int = 14
+    jobs_dir: Path | None = None         # `jobs_dir` where the settings name one; else each runtime has its own
+
+    @classmethod
+    def from_mapping(cls, m: dict | None, jobs_dir: Path | None) -> "Automatic":
+        m = {} if m is None else m
+        known = {"root", "python", "copy_from_engine", "remove_after_days"}
+        if not isinstance(m, dict) or set(m) - known:
+            raise RunnerError(f"automatic (config/runner.yaml) may hold: {', '.join(sorted(known))}")
+        root = Path(str(m.get("root") or "/opt/research-runtimes")).expanduser()
+        python, copy, days = str(m.get("python") or cls.python), m.get("copy_from_engine", False), m.get("remove_after_days", 14)
+        if not root.is_absolute() or not Path(python).is_absolute():
+            raise RunnerError("automatic.root and automatic.python (config/runner.yaml) must be absolute paths")
+        if not isinstance(copy, bool):
+            raise RunnerError("automatic.copy_from_engine (config/runner.yaml) must be true or false")
+        if isinstance(days, bool) or not isinstance(days, int) or days < 1:
+            raise RunnerError("automatic.remove_after_days (config/runner.yaml) must be a whole number of at least 1")
+        return cls(root, python, copy, days, jobs_dir)
+
+
+@dataclass(frozen=True)
 class RunnerConfig:
     jobs_dir: Path
-    runtime_dir: Path | None = None
+    runtime_dir: Path | None = None      # in automatic mode None, until `runner_for` has chosen a runtime
     user: str | None = None
     limits: Limits = field(default_factory=Limits)
     parallel: int = 4                    # strategy simulations run at once by one tool call
+    automatic: Automatic | None = None
 
     @classmethod
     def from_mapping(cls, m: dict | None, default_jobs_dir: Path) -> "RunnerConfig":
@@ -150,9 +196,16 @@ class RunnerConfig:
         runtime = str(m.get("runtime_dir") or "").strip()
         user = str(m.get("user") or "").strip()
         jobs = str(m.get("jobs_dir") or "").strip()
-        runtime_dir = Path(runtime).expanduser() if runtime else None
+        automatic = None
+        if runtime == AUTOMATIC:
+            if not user:
+                raise RunnerError("runtime_dir: auto needs a user in config/runner.yaml (such as research-runner)")
+            automatic = Automatic.from_mapping(m.get("automatic"), Path(jobs).expanduser() if jobs else None)
+        runtime_dir = Path(runtime).expanduser() if runtime and automatic is None else None
         if jobs:
             jobs_dir = Path(jobs).expanduser()
+        elif automatic is not None:
+            jobs_dir = automatic.root / "jobs"         # there is none: each runtime has its own
         elif user and runtime_dir is not None:
             jobs_dir = runtime_dir / "jobs"
         else:
@@ -161,7 +214,7 @@ class RunnerConfig:
         if isinstance(parallel, bool) or not isinstance(parallel, int) or parallel < 1:
             raise RunnerError("parallel_simulations must be a whole number of at least 1")
         return cls(jobs_dir=jobs_dir, runtime_dir=runtime_dir, user=user or None,
-                   limits=Limits.from_mapping(m.get("limits")), parallel=parallel)
+                   limits=Limits.from_mapping(m.get("limits")), parallel=parallel, automatic=automatic)
 
     @classmethod
     def from_instance(cls, inst) -> "RunnerConfig":
@@ -580,7 +633,12 @@ def _ended(pid: int, timeout: float) -> bool:
 
 
 class Runner:
+    """Runs submitted code with a given configuration. The engine opens one with `runner_for`,
+    which first makes sure that the sandbox is the right one."""
+
     def __init__(self, config: RunnerConfig):
+        if config.automatic is not None and config.runtime_dir is None:
+            raise RunnerError("no runtime has been chosen: open the runner with runner_for")
         self.config = config
 
     # ----- how the child is started -----
@@ -1032,8 +1090,16 @@ def _start_strategy(runner: "Runner", code: str, market: MarketData, stop: int, 
         raise
 
 
-def runner_for(inst) -> Runner:
-    return Runner(RunnerConfig.from_instance(inst))
+def runner_for(inst, run: dict | None = None) -> Runner:
+    """Open an instance's runner. The engine has no other way to one: this is where the sandbox is
+    prepared, or checked against the code in use, before any submitted code runs (runtimes.py).
+    Raises NotReady when it does not fit.
+
+    `run` is an open run's record: its tool calls keep the runtime the run started with, and an
+    agent's call never makes the engine build one."""
+    from .runtimes import resolve
+
+    return Runner(resolve(RunnerConfig.from_instance(inst), run))
 
 
 def with_limits(limits: Limits, **changes) -> Limits:
