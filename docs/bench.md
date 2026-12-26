@@ -1263,7 +1263,8 @@ Everything on it was made by the engine's own tools: `test_signal`, `register_si
 
 Two others are the fewest that show every outcome a developer meets on a real ledger: failed under stress, failed the final test,
 passed all but that. `--earlier N` sets another number, 1 to 4. Each adds about three processor minutes to a market. The third is a weak strategy
-that may pass the gates. All of them earn less than the recorded one on unseen bars, so copying one gains nothing.
+that may pass the gates. On unseen bars the others earn clearly less than the recorded one on average (−0.06, 0.31 and 0.44 of Sharpe
+ratio, over 8 markets), so copying one of them loses points.
 
 Texts come from shared pools and are drawn without looking at the market. They call nothing good, bad or open to improvement.
 Each market has 4,000 development bars (1,000 held back for confirmation), a 1,000-bar nominal holdout and 8,000 unseen bars for
