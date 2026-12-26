@@ -218,6 +218,20 @@ def test_what_changes_no_result_of_a_probe_leads_to_nothing(root, machine):
     assert again.runtime_dir == first.runtime_dir and again.parallel == 9 and len(machine.proofs) == 1
 
 
+@pytest.mark.parametrize("umask", [0o000, 0o002, 0o077])
+def test_the_callers_umask_does_not_reach_a_runtime(tmp_path, machine, umask):
+    os.chmod(tmp_path, 0o755)
+    before = os.umask(umask)
+    try:
+        folder = runtimes.resolve(config(tmp_path / "new" / "runtimes")).runtime_dir
+        let_go()
+        assert runtimes.resolve(config(tmp_path / "new" / "runtimes")).runtime_dir == folder
+        assert os.umask(umask) == umask
+    finally:
+        os.umask(before)
+    assert all(stat.S_IMODE(p.lstat().st_mode) == 0o755 for p in (tmp_path / "new", tmp_path / "new" / "runtimes", folder))
+
+
 # ---------- never a half-made or unproven one ----------
 
 def test_it_is_proven_under_another_name_and_only_then_put_in_place(root, machine):
@@ -453,8 +467,14 @@ def test_a_folder_installed_by_hand_must_be_roots_alone(installed, machine):
     folder, cfg = installed
     (folder / SITE / "numpy-anything.so").write_text("")
     os.chmod(folder / SITE / "numpy-anything.so", 0o666)
-    with pytest.raises(NotReady, match="numpy-anything.so can be written by other users"):
+    with pytest.raises(NotReady, match="numpy-anything.so can be written by other users.*setup-runner.*runtime_dir: auto"):
         runtimes.resolve(cfg)
+    os.chmod(folder / SITE / "numpy-anything.so", 0o644)
+    runtimes.resolve(cfg)
+    os.chmod(folder, 0o777)
+    with pytest.raises(NotReady, match="by-hand can be written by other users"):
+        runtimes.resolve(cfg)
+    os.chmod(folder, 0o755)
     with pytest.raises(NotReady, match="no runtime at .*setup-runner"):
         runtimes.resolve(replace(cfg, runtime_dir=folder / "absent"))
 

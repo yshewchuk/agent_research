@@ -82,9 +82,20 @@ def resolve(config: RunnerConfig, run: dict | None = None, system: System | None
         if run is not None:
             raise NotReady("this run started before `runtime_dir: auto` was set in config/runner.yaml, so it has no "
                            "sandbox to keep. End the run and start a new one")
-        return _prepared(config, system)
+        with _own_umask():
+            return _prepared(config, system)
     except (OSError, SetupError) as e:
         raise NotReady(f"the sandbox could not be checked or prepared, and nothing was started: {e}") from None
+
+
+@contextlib.contextmanager
+def _own_umask():
+    """What is made here is root's to write and everyone's to read, whatever the caller's umask."""
+    before = os.umask(0o022)
+    try:
+        yield
+    finally:
+        os.umask(before)
 
 
 # ---------- automatic mode ----------
@@ -525,6 +536,11 @@ def _check_installed(config: RunnerConfig, system: System) -> None:
             f"the sandbox in {folder} is not the one this engine's code needs: {'; '.join(differ)}. Nothing was started. "
             f"Either update it, as root and while nothing uses it, with `{install}` (and the options it was installed "
             "with), or set `runtime_dir: auto` in config/runner.yaml: the engine then keeps one for each version of its code")
-    for where, dirs, names in os.walk(folder / "venv"):
-        for entry in ("", *dirs, *names):
-            _guarded(Path(where) / entry, system)
+    try:
+        _guarded(folder.resolve(), system)
+        for where, dirs, names in os.walk(folder / "venv"):
+            for entry in ("", *dirs, *names):
+                _guarded(Path(where) / entry, system)
+    except NotReady as e:
+        raise NotReady(f"{e}. A runtime must be root's alone to change. Either remove {folder} and install it again, as "
+                       f"root, with `{install}`, or set `runtime_dir: auto` in config/runner.yaml") from None
