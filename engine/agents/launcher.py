@@ -540,6 +540,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
             os.chmod(f, 0o600)
         cmd = agent_command(executable, prompt, mcp_file, role_file, model, effort, turns, budget.max_usd)
         say(f"{run_id}: starting the {role} on the {store} store with {model} at {effort} effort")
+        clock = time.monotonic()             # the agent's time starts here: preparing the run took none of it
 
         ended, detail, exit_code = watch(
             cmd, env, work, private, out_dir / TRANSCRIPT_FILE, session, lambda event: check_init(event, role, work, record),

@@ -550,12 +550,12 @@ def end_run(inst: Instance, run_id: str) -> dict:
     except Exception as e:
         raise RunError(str(e)) from None
     Cache.remove(_working_copy_path(inst, record))
-    jobs = runtimes.jobs_of(record, RunnerConfig.from_instance(inst))
-    if jobs.is_dir():
-        for left in jobs.glob(f"job-{run_id}-*"):
-            shutil.rmtree(left, ignore_errors=True)
-        if jobs.parent == inst.cache_dir and not any(jobs.iterdir()):
-            jobs.rmdir()
+    for jobs in runtimes.jobs_of(record, RunnerConfig.from_instance(inst)):
+        if jobs.is_dir():
+            for left in jobs.glob(f"job-{run_id}-*"):
+                shutil.rmtree(left, ignore_errors=True)
+            if jobs.parent == inst.cache_dir and not any(jobs.iterdir()):
+                jobs.rmdir()
     if record["status"] != "closed":
         record = ledger.update_run(run_id, f"run {run_id}: ended", status="closed", ended=now_utc(),
                                    totals=ledger.run_totals(run_id))

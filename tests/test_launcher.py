@@ -435,6 +435,30 @@ def test_a_sandbox_that_is_not_ready_stops_the_launch_and_says_all_of_why(inst, 
     assert why in str(e.value) and Ledger(inst.ledger_dir).runs() == []
 
 
+def test_the_agents_clocks_start_with_its_process_not_with_the_preparation(inst, work, tmp_path, monkeypatch):
+    """Preparing the run, its sandbox above all, takes longer here than the agent's whole time."""
+    use_stub(inst, tmp_path / "stub", SESSION, work)
+    late = [0.0]
+
+    class Clock:
+        sleep = staticmethod(time.sleep)
+
+        @staticmethod
+        def monotonic():
+            return time.monotonic() + late[0]
+
+    def slowly(*args, **kwargs):
+        record = runs.start_run(*args, **kwargs)
+        late[0] = 1_000_000.0
+        return record
+
+    monkeypatch.setattr(launcher_module, "time", Clock)
+    monkeypatch.setattr(launcher_module, "start_run", slowly)
+    summary = run_agent(inst, "finder", "disguised", "finder_open.md")
+    assert summary["ended"] == "finished", summary["detail"]
+    assert summary["wall_seconds"] < 1000
+
+
 def test_a_store_that_does_not_exist_leaves_nothing_behind(inst, work, tmp_path):
     use_stub(inst, tmp_path / "stub", SESSION, work)
     with pytest.raises(AgentError, match="could not be started"):

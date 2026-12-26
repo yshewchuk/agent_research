@@ -16,9 +16,9 @@ In automatic mode the root folder holds:
         runtime.json        removed. The marker: what it holds, what its proof depends on, when it
                             was proven, and the content of every file
     unfinished-<name>-*/    one being built, proven or removed. Never used
-    locks/<name>            held by every process that uses the runtime until it ends, and held alone
-                            by the one that builds or removes it. The system frees a lock when its
-                            holder ends, however it ends. Its time is when the runtime was last used
+    locks/<name>            shared by every process that uses the runtime, until it ends. Its time is
+                            when the runtime was last used
+    locks/<name>.build      held by the one that builds or removes the runtime, only while it does
     runs/<run>.json         the open runs, each with the runtime it started with
 
 A name has two parts, both checksums. The first stands for what the runtime holds: the files of
@@ -26,6 +26,11 @@ engine/sandbox/, the pinned packages, the interpreter, and how it is laid out. T
 what else the probes' result depends on: the kernel, the user, the limits, where jobs are made, and
 the engine's side of the isolation. When either changes the name does, so there is no runtime of that
 name, and one is built and proven.
+
+Nobody waits for ever. The system frees a lock when its holder ends, however it ends. A lock that a
+process keeps for its life is only ever shared: whoever wants such a lock alone (clean-up) tries once
+and does not wait. What is waited for, a build or a removal, ends by itself, and takes no lock that it
+would have to wait for. Within a process one thread at a time chooses or builds a runtime.
 """
 from __future__ import annotations
 
@@ -60,7 +65,7 @@ NAME = r"[0-9a-f]{16}-[0-9a-f]{8}"
 UNFINISHED = "unfinished-"
 SYSTEM = System()
 _HELD: dict[tuple[str, str], int] = {}          # the locks of the runtimes this process uses, until it ends
-_ONE = threading.Lock()
+_ONE = threading.RLock()                        # one thread at a time: see the end of the module text
 
 
 def _say(text: str) -> None:
@@ -82,7 +87,7 @@ def resolve(config: RunnerConfig, run: dict | None = None, system: System | None
         if run is not None:
             raise NotReady("this run started before `runtime_dir: auto` was set in config/runner.yaml, so it has no "
                            "sandbox to keep. End the run and start a new one")
-        with _own_umask():
+        with _ONE:
             return _prepared(config, system)
     except (OSError, SetupError) as e:
         raise NotReady(f"the sandbox could not be checked or prepared, and nothing was started: {e}") from None
@@ -90,7 +95,8 @@ def resolve(config: RunnerConfig, run: dict | None = None, system: System | None
 
 @contextlib.contextmanager
 def _own_umask():
-    """What is made here is root's to write and everyone's to read, whatever the caller's umask."""
+    """What is made here is root's to write and everyone's to read, whatever the caller's umask. It is
+    the whole process's, so it is set only while something is made, by one thread at a time."""
     before = os.umask(0o022)
     try:
         yield
@@ -130,10 +136,10 @@ def _prepared(config: RunnerConfig, system: System) -> RunnerConfig:
         if os.path.lexists(folder):
             _check(folder, _marker(folder, system), holds, proof, system)
             return _using(config, folder, proof)
-        _let_go(root, name)                       # it is not there: build it, unless another process just has
-        with _alone(root, name):
+        with _alone(root, f"{name}.build"):       # it is not there: build it, unless another process just has
             if not os.path.lexists(folder):
-                _build(config, folder, holds, proof, system)
+                with _own_umask():
+                    _build(config, folder, holds, proof, system)
         _clean(config.automatic, name, system)
 
 
@@ -219,7 +225,8 @@ def _root(automatic: Automatic, system: System) -> Path:
             raise NotReady(f"the sandbox cannot be kept in {root}: {parent} is not root's alone. Choose another "
                            "automatic.root in config/runner.yaml")
     if not root.is_dir():
-        root.mkdir(parents=True, exist_ok=True)
+        with _own_umask():
+            root.mkdir(parents=True, exist_ok=True)
     _guarded(root, system)
     for private in ("locks", "runs"):
         with contextlib.suppress(FileExistsError):
@@ -237,12 +244,12 @@ def _wait_for(fd: int, how: int) -> None:
     try:
         fcntl.flock(fd, how | fcntl.LOCK_NB)
     except BlockingIOError:
-        _say("Waiting for another process that is preparing or using this sandbox.")
+        _say("Waiting for another process that is preparing or removing this sandbox.")
         fcntl.flock(fd, how)
 
 
 def _hold(root: Path, name: str) -> None:
-    """Use a runtime until this process ends: nobody removes it meanwhile. Waits while it is built."""
+    """Use a runtime until this process ends: nobody removes it meanwhile. Waits only while one is removed."""
     with _ONE:
         key = (str(root), name)
         if key not in _HELD:
@@ -256,15 +263,9 @@ def _hold(root: Path, name: str) -> None:
         os.utime(_HELD[key])
 
 
-def _let_go(root: Path, name: str) -> None:
-    with _ONE:
-        fd = _HELD.pop((str(root), name), None)
-        if fd is not None:
-            os.close(fd)
-
-
 @contextlib.contextmanager
 def _alone(root: Path, name: str):
+    """Hold a lock alone, waiting for it. Only for locks that nobody keeps: never a runtime's own."""
     fd = _open_lock(root, name)
     try:
         _wait_for(fd, fcntl.LOCK_EX)
@@ -352,7 +353,7 @@ def _sandbox_in(files: dict[str, str], package: str) -> dict[str, str]:
 
 def _build(config: RunnerConfig, folder: Path, holds: dict, proof: dict, system: System) -> None:
     """Build a runtime under another name, prove it, and only then give it its own name. Called with
-    its lock held alone. Whatever goes wrong, nothing usable is left."""
+    its build lock held. Whatever goes wrong, nothing usable is left."""
     root, name, started = folder.parent, folder.name, time.monotonic()
     for left in root.glob(f"{UNFINISHED}{name}-*"):       # its builder is dead: it would hold the lock
         _remove(left, system)
@@ -413,7 +414,9 @@ def _prove(config: RunnerConfig, system: System) -> None:
 # ---------- the runs that keep a runtime, and clean-up ----------
 
 def keep_for(record: dict, inst: Instance, config: RunnerConfig) -> None:
-    """Note in a new run's record, and beside the runtimes, that the run keeps this one to its end."""
+    """Note in a new run's record where its jobs are made and, in automatic mode, there and beside the
+    runtimes, that the run keeps this one to its end."""
+    record["jobs_dir"] = str(config.jobs_dir)
     if config.automatic is None:
         return
     record["runtime"] = str(config.runtime_dir)
@@ -428,11 +431,10 @@ def ended(record: dict) -> None:
             (Path(record["runtime"]).parent / "runs" / f"{record['id']}.json").unlink(missing_ok=True)
 
 
-def jobs_of(record: dict, config: RunnerConfig) -> Path:
-    """Where a run's jobs were made."""
-    if record.get("runtime") and not (config.automatic and config.automatic.jobs_dir):
-        return Path(record["runtime"]) / "jobs"
-    return config.jobs_dir
+def jobs_of(record: dict, config: RunnerConfig) -> set[Path]:
+    """Where a run's jobs may lie: where they were made when it started and, since a run without a
+    runtime to keep follows config/runner.yaml, where they are made now."""
+    return {config.jobs_dir, Path(record.get("jobs_dir") or config.jobs_dir)}
 
 
 def _open_runs(root: Path) -> set[str]:
@@ -462,11 +464,11 @@ def _clean(automatic: Automatic, current: str, system: System) -> None:
         found = re.fullmatch(rf"({UNFINISHED})?({NAME})(-\w+)?", folder.name)
         if not found or bool(found[1]) != bool(found[3]) or found[2] == current:
             continue
-        name = found[2]
-        fd = None
+        name, held = found[2], []
         try:
-            fd = _open_lock(root, name)
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)          # in use, or being built: leave it
+            for lock in [f"{name}.build"] if found[1] else [f"{name}.build", name]:
+                held.append(fd := _open_lock(root, lock))
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)      # being built, or in use: leave it
             if found[1]:
                 _remove(folder, system)
             elif os.fstat(fd).st_mtime < limit and name not in _open_runs(root):
@@ -481,7 +483,7 @@ def _clean(automatic: Automatic, current: str, system: System) -> None:
         except (OSError, ValueError, KeyError, RunnerError) as e:
             _say(f"The old sandbox {folder} was left where it is: {e}")
         finally:
-            if fd is not None:
+            for fd in held:
                 os.close(fd)
 
 

@@ -5,6 +5,7 @@ made, no probe runs, and every folder is pytest's own. The locks, the files and 
 real. One test at the end builds and proves a real runtime in a temporary folder; it needs root.
 """
 import ast
+import fcntl
 import json
 import multiprocessing
 import os
@@ -14,6 +15,7 @@ import shutil
 import signal
 import stat
 import tempfile
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -379,32 +381,111 @@ def test_the_root_folder_must_be_out_of_other_users_reach(tmp_path, machine):
 
 # ---------- many starts at once ----------
 
-def _start(cfg, barrier, answers):
+def _start(configs, barrier, answers, done):
     let_go()
     barrier.wait(30)
-    answers.put(str(runtimes.resolve(cfg).runtime_dir))
+    answers.put([str(runtimes.resolve(c).runtime_dir) for c in configs])
+    done.wait(60)                                  # and it lives on, as a benchmark does, with what it holds
 
 
-def test_starts_at_the_same_time_build_once(root, machine, tmp_path):
+def test_starts_at_the_same_time_build_once_and_none_waits_for_another_to_end(root, machine, tmp_path):
+    """Four processes that need the same two versions, two of them in the other order. Each keeps what
+    it uses until all have started."""
     log = tmp_path / "proofs"
 
     def slowly(config):
         with open(log, "a") as fh:
             fh.write("one\n")
-        time.sleep(0.7)
+        time.sleep(0.2)
 
     machine.while_proving = slowly
-    root.mkdir()
-    barrier, answers = fork.Barrier(4), fork.Queue()
-    workers = [fork.Process(target=_start, args=(config(root), barrier, answers)) for _ in range(4)]
-    for w in workers:
-        w.start()
-    folders = {answers.get(timeout=60) for _ in workers}
-    for w in workers:
-        w.join(30)
-    assert [w.exitcode for w in workers] == [0] * 4
-    assert folders == {str(root / n) for n in finished(root)} and len(folders) == 1
-    assert log.read_text() == "one\n"
+    for round_ in range(5):
+        here = root / str(round_)
+        two = [config(here), config(here, limits={"memory_mb": 2048})]
+        barrier, answers, done = fork.Barrier(4), fork.Queue(), fork.Event()
+        workers = [fork.Process(target=_start, args=(two[::-1] if i % 2 else two, barrier, answers, done)) for i in range(4)]
+        try:
+            for w in workers:
+                w.start()
+            folders = [answers.get(timeout=20) for _ in workers]
+        finally:
+            done.set()
+            for w in workers:
+                w.join(5)
+                w.kill()
+        assert {f for got in folders for f in got} == {str(here / n) for n in finished(here)} and len(finished(here)) == 2
+        assert log.read_text() == "one\n" * 2 * (round_ + 1)
+
+
+def _late(cfg, looked, go, answers):
+    """A start that finds no runtime, and comes to the lock only after another process has built it."""
+    let_go()
+    alone = runtimes._alone
+
+    def after_the_other(*lock):
+        looked.set()
+        go.wait(30)
+        return alone(*lock)
+
+    runtimes._alone = after_the_other
+    answers.put(str(runtimes.resolve(cfg).runtime_dir))
+
+
+def test_a_start_does_not_wait_until_the_process_that_built_its_runtime_ends(root, machine):
+    looked, go, answers = fork.Event(), fork.Event(), fork.Queue()
+    late = fork.Process(target=_late, args=(config(root), looked, go, answers))
+    late.start()
+    try:
+        assert looked.wait(30)
+        folder = runtimes.resolve(config(root)).runtime_dir          # this process keeps it, as a benchmark does
+        go.set()
+        assert answers.get(timeout=20) == str(folder) and len(machine.proofs) == 1
+    finally:
+        late.join(5)
+        late.kill()
+
+
+def test_threads_that_start_at_the_same_time_build_once_and_none_waits_for_ever(root, machine):
+    before = os.umask(0o027)
+    try:
+        for round_ in range(30):
+            here, barrier, answers = root / str(round_), threading.Barrier(4), []
+
+            def start(cfg):
+                barrier.wait(30)
+                answers.append(runtimes.resolve(cfg).runtime_dir)
+
+            workers = [threading.Thread(target=start, args=(config(here),), daemon=True) for _ in range(4)]
+            for w in workers:
+                w.start()
+            until = time.monotonic() + 20
+            for w in workers:
+                w.join(max(0.0, until - time.monotonic()))
+            stuck = sum(w.is_alive() for w in workers)
+            assert not stuck, f"round {round_}: {stuck} of 4 threads wait for ever"
+            assert answers == [here / n for n in finished(here)] * 4 and len(machine.proofs) == round_ + 1
+        assert os.umask(0o027) == 0o027                       # threads that take turns put it back in order
+    finally:
+        os.umask(before)
+
+
+def test_a_runtime_deleted_by_hand_while_in_use_is_built_again_without_waiting(root, machine):
+    folder = runtimes.resolve(config(root)).runtime_dir
+    ready, done, answers = fork.Event(), fork.Event(), fork.Queue()
+    user = fork.Process(target=_use, args=(config(root), ready, done))
+    user.start()
+    try:
+        assert ready.wait(30)
+        shutil.rmtree(folder)
+        other = fork.Process(target=_start, args=([config(root)], fork.Barrier(1), answers, done))
+        other.start()
+        assert answers.get(timeout=20) == [str(folder)] and folder.is_dir()
+        assert runtimes.resolve(config(root)).runtime_dir == folder           # and by this one, which held it before
+    finally:
+        done.set()
+        for w in (user, other):
+            w.join(5)
+            w.kill()
 
 
 # ---------- rights ----------
@@ -533,6 +614,23 @@ def test_a_tool_call_never_builds_and_refuses_what_no_longer_holds(inst, root, m
     assert "started before" in call_tool(inst, record["id"], "explore", call)["error"]["message"]
 
 
+@pytest.mark.parametrize("mode", ["auto", ""])
+@pytest.mark.parametrize("later", ["", "elsewhere"])
+def test_a_runs_leftover_jobs_go_wherever_the_setting_points_at_its_end(inst, root, machine, tmp_path, mode, later):
+    if not mode:
+        set_config(inst, "runner", runtime_dir="", user="")
+    first, second = tmp_path / "first", tmp_path / "elsewhere"
+    set_config(inst, "runner", jobs_dir=str(first))
+    record = runs.start_run(inst, open_storage(inst), "finder", "disguised")
+    set_config(inst, "runner", jobs_dir=str(second) if later else "")
+    for folder in (first, second):
+        for job in (f"job-{record['id']}-left", "job-of-another-run"):
+            (folder / job).mkdir(parents=True)
+    runs.end_run(inst, record["id"])
+    assert [p.name for p in first.iterdir()] == ["job-of-another-run"]
+    assert (second / "job-of-another-run").is_dir() and (second / f"job-{record['id']}-left").exists() == (not later)
+
+
 def test_a_run_that_cannot_start_keeps_nothing(inst, root, machine, monkeypatch):
     monkeypatch.setattr(runs.Ledger, "write_run", lambda *a: (_ for _ in ()).throw(runs.RunError("disk full")))
     with pytest.raises(runs.RunError, match="disk full"):
@@ -596,6 +694,11 @@ def test_cleanup_removes_only_what_nothing_uses(inst, root, machine, monkeypatch
     dead.mkdir()
     (dead / "runtime.json").write_text(json.dumps({"made_by": runtimes.MADE_BY}))
     (dead / "elsewhere").symlink_to(precious)
+    building = root / ("unfinished-" + "2" * 16 + "-" + "2" * 8 + "-abc")           # by a process at work on it
+    building.mkdir()
+    (building / "runtime.json").write_text(json.dumps({"made_by": runtimes.MADE_BY}))
+    lock = runtimes._open_lock(root, "2" * 16 + "-" + "2" * 8 + ".build")
+    fcntl.flock(lock, fcntl.LOCK_EX)
     not_ours = root / f"unfinished-{names['unused']}-xyz"
     not_ours.mkdir()
     (not_ours / "file").write_text("x")
@@ -606,13 +709,14 @@ def test_cleanup_removes_only_what_nothing_uses(inst, root, machine, monkeypatch
     said = capsys.readouterr().err
     try:
         assert finished(root) == sorted([names["recent"], names["in use"], names["open run"], current, foreign, link])
-        assert not dead.exists() and not_ours.is_dir() and (precious / "file").is_file() and (root / "notes.txt").is_file()
+        assert not dead.exists() and building.is_dir() and not_ours.is_dir() and (precious / "file").is_file() and (root / "notes.txt").is_file()
         removed = re.findall(r"Removed the sandbox (\S+),", said)
         assert sorted(removed) == sorted(str(root / names[n]) for n in ("unused", "ended run"))
         assert said.count("was left where it is") == 3                         # the two folders and the link
     finally:
         done.set()
         user.join(30)
+        os.close(lock)
     # and once that process has ended
     new_code(monkeypatch, tmp_path, "# newer still\n")
     _age(root, names["in use"], 15)

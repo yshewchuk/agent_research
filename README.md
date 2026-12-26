@@ -206,7 +206,13 @@ Submitted code runs as a separate system user that owns nothing. That user canno
 | a folder | You install it with `research setup-runner`, again after each change of the sandbox | needed |
 | `""`, with `user: ""` | None: the engine's own Python and your own user, locked down as described above. The tests use it. | not needed |
 
-**Automatic.** Nothing to install: the first command that runs submitted code prepares the runtime, which takes about half a minute and is done once for each version of the sandbox. `uv` must be on the `PATH`. If you do not work as root, start such commands with `sudo env "PATH=$PATH"`; without root they stop and print the exact command. In `config/runner.yaml`:
+**Automatic.** Nothing to install: the first command that runs submitted code prepares the runtime, which takes about half a minute and is done once for each version of the sandbox. `uv` must be on the `PATH`. Without root, such a command stops and prints the same command for root, which has this form:
+
+```sh
+sudo env "PATH=$PATH" "RESEARCH_INSTANCE=$RESEARCH_INSTANCE" .venv/bin/research check-runner
+```
+
+(`sudo` passes no variables on by itself. With `--instance PATH` the second is not needed.) In `config/runner.yaml`:
 
 ```yaml
 runtime_dir: auto
@@ -235,7 +241,7 @@ It creates a virtual environment from `/usr/bin/python3` holding only numpy and 
 
 The engine never changes this folder. Before it runs submitted code it compares the sandbox files, the package versions and who can write there with its own code, and refuses if they differ, naming the difference. Then either run `setup-runner` again, while nothing uses the folder, or move to automatic mode.
 
-**Moving to automatic mode.** End open runs, set `runtime_dir: auto` and keep `user` in `config/runner.yaml`, and run `research check-runner` as root. `research upgrade-instance --apply` adds the `automatic` block with its defaults; without it the same defaults hold. The old folder is not used any more. Remove it yourself once no other instance names it.
+**Moving to automatic mode.** End open runs, set `runtime_dir: auto` and keep `user` in `config/runner.yaml`, and run `research check-runner` as root (the `sudo` line above). `research upgrade-instance --apply` adds the `automatic` block with its defaults; without it the same defaults hold. The old folder is not used any more. Remove it yourself once no other instance names it.
 
 Prove the sandbox at any time with:
 
@@ -327,8 +333,8 @@ This starts a run (as `research run start` does), starts a headless Claude Code 
 - **What the agent is told.** For this daily run the system prompt is `roles/finder.md`. Its first message is the assignment (`--assignment`: a file, or a name in `assignments/`), followed by an optional method paragraph (`--variant a` appends `assignments/finder_method_a.md`). The run's record in the ledger holds the exact text.
 - **What it has.** The tool server offers the finder's eight tools, the developer's nine or the [evaluator's seven](docs/evaluation.md#code-review). Claude Code is started with every built-in tool switched off, no user settings, no memory and no `CLAUDE.md` files, in a new, empty working directory under `work_dir` (default `/var/tmp/agent-work/<random>`), with an environment that holds only `PATH`, `HOME`, `LANG` and two switches.
 - **The gate.** The first thing a session reports is what it was given. The launcher requires exactly the role's tools, exactly the one tool server and connected, the prepared working directory and the permission mode it asked for. Anything else, and it kills the process at once, ends the run and fails with a message naming what was unexpected.
-- **Limits.** `per_run.max_turns` (or `--max-turns`), `per_run.max_minutes` of wall-clock time, `per_run.max_usd` if set, and the tool-call and trial budget enforced by the tool server.
-- **What is kept**, in `reports/runs/<run>/`: `transcript.jsonl` (every event of the session; picture data is replaced by its length and checksum), `agent_summary.json` (model, effort, method, checksums of the role and assignment texts, how it ended, turns, cost, token usage, tool calls by tool and status, trials, signals registered, whether nothing-found was reported, for a developer the backtests, the strategies submitted with their headline development results and the declines, wall time and the agent's final report) and the charts.
+- **Limits.** `per_run.max_turns` (or `--max-turns`), `per_run.max_minutes` of wall-clock time from the start of the agent's process, `per_run.max_usd` if set, and the tool-call and trial budget enforced by the tool server.
+- **What is kept**, in `reports/runs/<run>/`: `transcript.jsonl` (every event of the session; picture data is replaced by its length and checksum), `agent_summary.json` (model, effort, method, checksums of the role and assignment texts, how it ended, turns, cost, token usage, tool calls by tool and status, trials, signals registered, whether nothing-found was reported, for a developer the backtests, the strategies submitted with their headline development results and the declines, wall time (`wall_seconds`: from the start of the agent's process to its end, without the time the engine took to prepare the run and its sandbox) and the agent's final report) and the charts.
 
 The exit status is 0 when the agent finished by itself, 1 when it was stopped by a limit or failed, and 2 when it was stopped at the gate or could not be started.
 

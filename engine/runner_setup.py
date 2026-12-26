@@ -42,6 +42,7 @@ from .runner import REPO_ROOT, RUNTIME_PACKAGE
 from .sandbox import lockdown
 
 DEFAULT_DIR = "/opt/research-runner"
+COMMAND_SECONDS = 900         # no one command of a setup takes longer: others may be waiting for it
 DEFAULT_USER = "research-runner"
 DEFAULT_PYTHON = "/usr/bin/python3"
 RUNTIME_ROOTS = ("numpy", "pandas")           # what the runtime holds, with whatever these need
@@ -76,7 +77,9 @@ class System:
 
     def run(self, cmd: list[str]) -> str:
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True)
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=COMMAND_SECONDS)
+        except subprocess.TimeoutExpired:
+            raise SetupError(f"`{' '.join(cmd[:4])} ...` did not end within {COMMAND_SECONDS} seconds") from None
         except OSError as e:
             raise SetupError(f"could not run {cmd[0]}: {e}") from None
         if r.returncode != 0:
