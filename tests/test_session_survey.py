@@ -18,7 +18,7 @@ from engine.agents.session_reasons import MAX_GROUPS, numbered, read_groups
 from engine.agents.session_review import BadAnswer
 from engine.agents.session_survey import (ANY_USE, ELSEWHERE, GONE, IN_CODE, NOWHERE, PARTLY, bench_jobs, blanked, blanked_prose, instance_jobs,
                                           place_of_name, read_all, shape, survey_sessions, uses_of)
-from engine.agents.session_wishes import LARGE, MAX_WISH, alike, likeness, most_different, wishes_of, words
+from engine.agents.session_wishes import LARGE, alike, likeness, most_different, wishes_of, words
 from engine.cli import main
 from engine.config import Instance
 from engine.instance import REPO_ROOT, init_instance
@@ -316,7 +316,7 @@ def test_the_title_says_most_and_what_is_masked_or_stands_far_down_says_nothing(
     like = likeness([a, same_title, same_text])
     assert like[0, 1] > 2 * like[0, 2] > 0
     assert words("Breadth of [name], [id] and [left out] over [n] days") == words("breadths over a day")
-    far = [dict(w, need=w["need"].ljust(MAX_WISH) + " Copper beside silver.") for w in (a, same_title, same_text)]
+    far = [dict(w, need=w["need"].ljust(300) + " Copper beside silver.") for w in (a, same_title, same_text)]
     assert (likeness(far) == like).all()
 
 
