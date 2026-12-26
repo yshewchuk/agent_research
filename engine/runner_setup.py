@@ -16,6 +16,8 @@ pyarrow is deliberately not installed: importing it starts a background thread, 
 must have exactly one thread when it locks itself down. Input tables reach the child as plain
 numpy files instead.
 
+The engine calls the same code for the runtimes it prepares itself (runtimes.py).
+
 Everything this module does to the machine goes through `System`, so that tests can build a
 runtime in a temporary directory without creating users or touching system paths. Running it
 again changes nothing that is already in place, and says so.
