@@ -44,7 +44,7 @@ Write the name out in full. A job is given only the series its code names, so th
 
 ## Stock groups
 
-Set `stock_groups: true` in `config/research.yaml` to offer `stock_group` to daily finders with a [stock table](stock-table.md) at their cap. Leave it out to keep the tool off. `stock_group_minimum` defaults to 20 and must be at least two. Both settings are fixed at run start. Update any separately installed sandbox with `research setup-runner` before use.
+Set `stock_groups: true` in `config/research.yaml` to offer `stock_group` to daily finders with a [stock table](stock-table.md) at their cap. Leave it out to keep the tool off. `stock_group_minimum` defaults to 20 and must be at least two. Both settings are fixed at run start.
 
 Send `combine` and `code` together. The code contains two single-return functions. For example, with `combine` set to `mean`, the following illustrates the syntax.
 

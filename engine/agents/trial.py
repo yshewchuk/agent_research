@@ -38,6 +38,7 @@ import yaml
 from ..config import Instance
 from ..instance import TEXT_FOLDERS, init_instance
 from ..ledger import Ledger, now_utc, read_ledger
+from ..runner import runner_for
 from ..runs import ROLES, store_cap
 from ..storage import open_storage
 from ..workingcopy import STORE_ROOTS
@@ -258,6 +259,7 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
         raise AgentError("--parallel must be at least 1")
     if (out / MANIFEST).exists():
         raise AgentError(f"{out} already holds a trial; choose another output folder")
+    runner_for(source)                   # the sandbox is ready before the first agent starts
     # Discovery, the queue in each copy and the ids given to the scorer must
     # all refer to the same submissions, even if the seed changes meanwhile.
     with _snapshot(seed) if evaluator else nullcontext(seed) as initial:

@@ -34,6 +34,7 @@ begin at `discovery_start`, and `unseen_through` is the day before `strategy_tes
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import math
@@ -51,7 +52,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import yaml
 
-from . import __version__, intraday, measure, stock_groups
+from . import __version__, intraday, measure, runtimes, stock_groups
 from .cache import Cache
 from .config import ConfigError, Instance
 from .curated import schema_for
@@ -59,7 +60,7 @@ from .ingest.market_days import MANIFEST_KEY as MARKET_DAYS_KEY
 from .ledger import Ledger, now_utc
 from .lookahead import DEFAULT_BANDS, DEFAULT_REGISTRATION_BANDS
 from .outcomes import DEFAULT_MAX_HORIZON
-from .runner import JobData, Runner, RunnerConfig
+from .runner import JobData, Runner, RunnerConfig, runner_for
 from .sandbox.fills import DEFAULT_PLACEMENT_BARS
 from .sandbox.market import MarketData, day_keys
 from .storage import Storage, open_storage
@@ -410,9 +411,11 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
     chosen = offered_series(inst, storage, "curated", cap.isoformat(),
                             (b["finder_cap"].isoformat(), b["signal_test_end"].isoformat()))
     chosen_names = [e["name"] for e in chosen["offered"]]
+    sandbox = runner_for(inst).config        # prepared, or checked, before anything starts
     wc = build_working_copy(storage, Cache(inst), cap, "curated",
                             with_series(intraday.DATASETS, chosen_names), tickers, start=b["discovery_start"],
                             series=chosen_names)
+    record: dict = {}
     try:
         if wc.rows.get("bars_5m", 0) == 0:
             raise RunError(f"the curated zone holds no five-minute bars from {b['discovery_start']} to {cap}")
@@ -431,9 +434,11 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
             record["model"] = model
         if effort:
             record["effort"] = effort
+        runtimes.keep_for(record, inst, sandbox)
         Ledger(inst.ledger_dir).write_run(record, f"run {record['id']}: started ({role}, {intraday.TRACK})")
     except BaseException:
         Cache.remove(wc.path)
+        runtimes.ended(record)
         raise
     return record
 
@@ -489,8 +494,10 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
     tickers = inst.all_tickers if store == "curated" else None
     chosen = offered_series(inst, storage, store, _cap_text(cap), block)
     chosen_names = [e["name"] for e in chosen["offered"]]
+    sandbox = runner_for(inst).config        # prepared, or checked, before anything starts
     wc = build_working_copy(storage, Cache(inst), cap, store, with_series(DEFAULT_DATASETS, chosen_names), tickers,
                             series=chosen_names)
+    record: dict = {}
     try:
         if wc.rows.get("bars_daily", 0) == 0:
             raise RunError(f"the {store} store holds no bars up to its cap")
@@ -518,9 +525,11 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
             record["stock_groups"] = True
         if role == "evaluator":
             record.update(submissions=targets, reviews={}, evaluations_started=[])
+        runtimes.keep_for(record, inst, sandbox)
         ledger.write_run(record, f"run {record['id']}: started ({role}, {store})")
     except BaseException:
         Cache.remove(wc.path)
+        runtimes.ended(record)
         raise
     return record
 
@@ -541,15 +550,16 @@ def end_run(inst: Instance, run_id: str) -> dict:
     except Exception as e:
         raise RunError(str(e)) from None
     Cache.remove(_working_copy_path(inst, record))
-    jobs = RunnerConfig.from_instance(inst).jobs_dir
-    if jobs.is_dir():
-        for left in jobs.glob(f"job-{run_id}-*"):
-            shutil.rmtree(left, ignore_errors=True)
-        if jobs.parent == inst.cache_dir and not any(jobs.iterdir()):
-            jobs.rmdir()
+    for jobs in runtimes.jobs_of(record, RunnerConfig.from_instance(inst)):
+        if jobs.is_dir():
+            for left in jobs.glob(f"job-{run_id}-*"):
+                shutil.rmtree(left, ignore_errors=True)
+            if jobs.parent == inst.cache_dir and not any(jobs.iterdir()):
+                jobs.rmdir()
     if record["status"] != "closed":
         record = ledger.update_run(run_id, f"run {run_id}: ended", status="closed", ended=now_utc(),
                                    totals=ledger.run_totals(run_id))
+    runtimes.ended(record)
     return record
 
 
@@ -609,7 +619,6 @@ class RunContext:
         self.day_range = tuple(record["day_range"]) if record.get("day_range") else None
         self.interval: str = record.get("interval") or "1d"     # "5m" on the five-minute track
         self.settings = _run_settings(inst, record)
-        self.runner = Runner(RunnerConfig.from_instance(inst))
         self.submitted = SubmittedRunner(self)        # for code submitted in this call
         self.code_ran = False                         # whether such code has run on data in this call
         self.workdir = _working_copy_path(inst, record)
@@ -618,6 +627,11 @@ class RunContext:
         # the series this run may read, as decided when it started: {"offered", "not_offered"}
         self.series: dict = record.get("series") or {"offered": [], "not_offered": []}
         self.series_names: list[str] = offered_names(record)
+
+    @functools.cached_property
+    def runner(self) -> Runner:
+        """Opened at the call's first use of it: with the runtime the run started with."""
+        return runner_for(self.inst, self.record)
 
     @property
     def intraday_settings(self) -> dict:
@@ -818,13 +832,16 @@ def rebuilt(inst: Instance, record: dict, ledger: Ledger):
     start = date.fromisoformat(record["blocks"]["discovery"][0]) if five else None
     store = "curated" if five else record["store"]
     tickers = record.get("tickers") or (inst.all_tickers if store == "curated" else None)
+    runner = runner_for(inst)                # the owner's work, on today's sandbox: the run's own may be gone
     wc = build_working_copy(open_storage(inst), Cache(inst), parse_cap(record["cap"]), store,
                             with_series(intraday.DATASETS if five else DEFAULT_DATASETS, names), tickers,
                             start=start, series=names)
     try:
         frozen = record.get("measured_with") or {"settings": research_settings(inst)}
-        yield RunContext(inst, dict(record, working_copy=wc.path.name,
+        ctx = RunContext(inst, dict(record, working_copy=wc.path.name,
                                     measured_with=dict(frozen, store_index_sha256=wc.index_sha256)), ledger)
+        ctx.runner = runner
+        yield ctx
     finally:
         Cache.remove(wc.path)
 

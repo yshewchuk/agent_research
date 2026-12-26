@@ -6,13 +6,13 @@ import numpy as np
 import pytest
 
 from engine import tools
-from engine.agents import AgentError
+from engine.agents import AgentError, scoring
 from engine.agents.scoring import (NOT_ON_THE_LIST, Relationship, best_reference, check_output_dir, load_answers,
                                    outcome_fits, parse_run_spec, reference_series, score_runs)
 from engine.cli import main
 from engine.instance import REPO_ROOT
 from engine.ledger import Ledger
-from engine.runner import JobData
+from engine.runner import JobData, NotReady
 from engine.runs import end_run, start_run
 from engine.sandbox import lockdown
 from engine.storage import open_storage
@@ -131,6 +131,17 @@ def test_an_unrelated_registered_signal_is_listed_as_not_on_the_list(trial, tmp_
     assert f'{momentum["signal_id"]} "Momentum of CCC" (forward_return of CCC over 5 bars): not on the list' in text
     assert "but the outcome is another one" in text and '"Not on the list" does not mean wrong' in text
     assert "FAIL" not in text and "PASS" not in text
+
+
+@needs_sandbox
+def test_a_sandbox_that_is_not_ready_stops_the_scoring_and_is_no_result(trial, tmp_path, monkeypatch):
+    def refuse(_inst):
+        raise NotReady("the sandbox is not ready")
+
+    monkeypatch.setattr(scoring, "runner_for", refuse)
+    with pytest.raises(NotReady):
+        score_runs([(trial["inst"], trial["run"])], trial["answers"], tmp_path / "out")
+    assert not (tmp_path / "out" / "scorecard.json").exists()
 
 
 @needs_sandbox

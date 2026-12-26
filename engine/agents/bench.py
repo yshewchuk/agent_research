@@ -66,6 +66,7 @@ from ..curated import save_index, write_dataset, year_partition
 from ..ingest.market_days import MANIFEST_KEY as MARKET_DAYS_KEY
 from ..instance import TEXT_FOLDERS, init_instance
 from ..ledger import Ledger, LedgerError, now_utc
+from ..runner import RunnerError, runner_for
 from ..runs import RunError, check_settings, engine_commit
 from ..sandbox import build_market
 from ..storage import open_storage
@@ -695,6 +696,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                 brought[s.name] = apply_setup(source, s)
                 sources[s.name][name] = source
                 # everything a trial would refuse is found before the first agent starts
+                runner_for(source)           # the sandbox for this bench's code, prepared here once and kept to its end
                 load_agents_config(source)
                 model_for(source, role, s.model or model)
                 effort_for(source, role, s.effort or effort)
@@ -719,7 +721,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                 ledger = Ledger(source.ledger_dir)
                 if ledger.strategies():
                     sessions += len(review_queue(source, ledger, STORE))
-    except (AgentError, ConfigError, LedgerError, RunError):
+    except (AgentError, ConfigError, LedgerError, RunError, RunnerError):
         shutil.rmtree(out, ignore_errors=True)       # nothing has run yet: leave nothing half-made behind
         raise
 

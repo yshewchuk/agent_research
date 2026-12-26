@@ -36,13 +36,13 @@ repository's templates:
 | `assignments/*.md` | assignments and method paragraphs |
 | `config/budgets.yaml` | the run budget, the models and the effort levels |
 | `config/agents.yaml` | how the agent is started |
-| `config/runner.yaml` | the sandbox |
+| `config/runner.yaml` | the sandbox. It is prepared, or checked, once for each set-up before the first session |
 | `bench.yaml` | optional: `assignment`, `variants` (such as `[a, b, c]`), `model`, `effort`, `max_turns`, `research` (a mapping of settings in `config/research.yaml` to change), and for `--suite sources` and `marketwide`, `series` (`true`, `false`, or a list of series names or sources) |
 
 - An instance's own folder is such a folder. Its texts and those three settings files are taken,
   and its Anthropic key if it uses one; its data, ledger, universe and other settings are not.
 - `templates` in place of a folder means the templates as they are. They name no model, so give
-  `--model`, and they carry the template's sandbox settings.
+  `--model`, and they carry the template's sandbox settings (`runtime_dir: auto`, which needs root).
 - What `bench.yaml` says goes before the matching option of the command. `variants: []` means no method
   paragraphs, whatever the command says.
 - Effort is Claude Code's `--effort`: `low`, `medium`, `high`, `xhigh` or `max`. For each set-up,
