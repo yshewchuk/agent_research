@@ -95,8 +95,8 @@ from .marketwide_market import marketwide_market
 from .question_market import QuestionMarket, group_market, question_market
 from .question_scorecard import add_question_scores, format_questions, market_effects, summarize_questions
 from .scoring_jobs import ScoringJobs, default_limit
-from .settings import (BenchAPI, check_effort, check_outside, check_provider, effort_for, inside, instance_text,
-                       load_agents_config, model_for)
+from .settings import (BenchAPI, check_effort, check_outside, check_provider, inside, instance_text,
+                       load_agents_config, model_for, session_effort)
 from .rows import engine_digest, fingerprints, only_one, run_rows
 from .shared_record import (KEY as SHARED_RECORD, SESSIONS as ROW_SESSIONS, SUITES as SHARED_SUITES, confirmable, shared_lines,
                             summarize_shared, unfinished)
@@ -551,6 +551,8 @@ def finder_cell(manifest: dict, planted: list[str]) -> dict:
                "registered": None, "duplicates": None, "found": {}, "confirmed": {}, "built_in": None, "absent": None,
                "absent_confirmed": None, "absent_faint": None, "unscored": None, "nothing_found": None,
                "signals": []}
+        if "credits" in s:                   # of a ChatGPT plan: not dollars, and never added to them
+            row["credits"] = s["credits"]
         if r.get("scoring_problem"):
             row["scoring_problem"] = r["scoring_problem"]
         if card is not None:
@@ -832,11 +834,10 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                         apis[s.name] = BenchAPI.load(source, choice, s.path)
                 for check_role in ([role, "evaluator"] if evaluator else [role]):
                     chosen = model_for(source, check_role, s.model or model or (s.models or (None,))[0])
-                    if choice == "claude":
-                        effort_for(source, check_role, s.effort or effort)
-                    else:
+                    level = session_effort(apis.get(s.name), source, check_role, s.effort or effort)
+                    if choice != "claude":
                         for each in s.models or (chosen,):
-                            apis[s.name].check_model(each)
+                            apis[s.name].check_model(each, level)
                 for text in in_turn[s.name] if shared_record else [s.assignment or assignment or default_assignment]:
                     resolve_assignment(source, text)
                 for v in methods[s.name]:
@@ -858,13 +859,21 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                 ledger = Ledger(source.ledger_dir)
                 if ledger.strategies():
                     sessions += len(review_queue(source, ledger, STORE))
+        for s in setups:
+            if s.name in apis:               # what a provider can only find out by trying
+                trying = partial(apis[s.name].prepare, folder=out / "dry-run", parallel=parallel, say=say)
+                trying(sources[s.name][next(iter(markets))], role, store, in_turn[s.name][0] if shared_record else s.assignment or assignment
+                       or default_assignment, s.models or [s.model or model], s.effort or effort)
+                if evaluator:
+                    source = sources[s.name]["evaluator"]
+                    trying(source, "evaluator", STORE, "evaluator_open.md", [s.model or model], s.effort or effort, seed=source)
     except (AgentError, ConfigError, LedgerError, RunError, RunnerError):
         shutil.rmtree(out, ignore_errors=True)       # nothing has run yet: leave nothing half-made behind
         raise
 
     commit, modified = engine_commit()
     first_market = next(iter(markets))
-    efforts = {s.name: None if s.name in apis else effort_for(sources[s.name][first_market], role, s.effort or effort)
+    efforts = {s.name: session_effort(apis.get(s.name), sources[s.name][first_market], role, s.effort or effort)
                for s in setups}
     differ = (_differences(sources[setups[0].name][first_market], sources[setups[1].name][first_market])
               if len(setups) == 2 else None)

@@ -142,7 +142,7 @@ def _saved(out: Path) -> dict:
 
 
 def _extend(out: Path, add: int, stop_after: int | None, parallel: int | None, say) -> dict:
-    from .bench import SCORECARD_TEXT, _bring_key, _write_scorecard
+    from .bench import SCORECARD_TEXT, STORE, _bring_key, _write_scorecard
     from .failed_calls import CallWatch
 
     card = _saved(out)                      # as it is now that nothing else writes it
@@ -162,6 +162,8 @@ def _extend(out: Path, add: int, stop_after: int | None, parallel: int | None, s
             _bring_key(source, folder)      # it was removed when the benchmark ended
         if s["provider"] != "claude":
             apis[s["name"]] = BenchAPI.load(source, s["provider"], folder)
+            apis[s["name"]].prepare(source, "finder", STORE, s["assignments"][0], s["models"] or [s["model_id"]], s["effort"],
+                                    folder=out / "dry-run", parallel=parallel, say=say)
     watch = CallWatch(False, say)
     for s in card["setups"]:                # the sessions held before count in the figures on failed calls too
         for name, cell in card["cells"][s["name"]].items():
