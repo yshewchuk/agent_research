@@ -98,8 +98,11 @@ is `OPENAI_API_KEY`. Use an endpoint you trust with the set-up's texts and tool 
 - Only `agent bench` can use these APIs. A bench can build its own evaluator controls.
   With an API provider it refuses `--evaluator-control`. Both `agent run` and `agent trial`
   refuse API providers on every store, including disguised and noise.
-- Use a fixed model id. The runner checks the returned model and records the answering
-  hosts in order in `agent_summary.json`. Set `api.images: true` for a vision model.
+- Use a fixed model id. OpenRouter can [resolve an alias](https://openrouter.ai/docs/api_reference/models).
+  If the name differs, the runner checks the public catalog for the id or canonical slug.
+  A free model may also return its base id. Other compatible endpoints may append a date
+  in YYYY-MM-DD form. The returned id must stay the same throughout the session.
+  The runner records the response model and the answering hosts in order in `agent_summary.json`. Set `api.images: true` for a vision model.
   Otherwise the chart reply says why the picture is absent.
 - OpenRouter requests require tool support, deny data collection, request zero retention,
   disable web search and turn off fallback routing. The same rules apply to regional hosts. Use an account or guardrail set to

@@ -7,8 +7,10 @@ import asyncio
 import json
 import math
 import os
+import re
 import time
 from collections import Counter
+from datetime import date
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -80,6 +82,32 @@ async def _reply(http, api: BenchAPI, body: dict) -> dict:
         if pause is None:
             raise Failure(problem + " after retries")
         await asyncio.sleep(_retry_delay(retry_after, pause) if retry_after else pause)
+
+
+async def _same_model(http, api: BenchAPI, requested: str, returned: str) -> bool:
+    if returned == requested:
+        return True
+    if api.provider == "openrouter":
+        if requested.endswith(":free") and returned == requested.removesuffix(":free"):
+            return True
+        # Only consult the public catalog on a mismatch. It resolves aliases and variants.
+        try:
+            response = await http.get(f"{api.base_url}/model/{requested}", timeout=10)
+            if response.status_code == 200:
+                record = response.json()["data"]
+                return returned in (record["id"], record.get("canonical_slug"))
+        except (httpx2.HTTPError, ValueError, TypeError, KeyError):
+            pass
+        return False
+    # Compatible APIs can expand a name like gpt-4.1 to a dated snapshot.
+    stamp = r"-\d{4}-\d{2}-\d{2}"
+    if not re.search(stamp + "$", requested) and re.fullmatch(re.escape(requested) + stamp, returned):
+        try:
+            date.fromisoformat(returned[-10:])
+            return True
+        except ValueError:
+            pass
+    return False
 
 
 def _usage(doc: dict) -> tuple[dict, float | None]:
@@ -163,6 +191,7 @@ def run_session(api: BenchAPI, model: str, role_text: str, prompt: str, server: 
     messages = [dict(role="system", content=role_text), dict(role="user", content=prompt)]
     usage, hosts = Counter(), []
     spent, count = 0.0, 0
+    response_model = None
 
     def emit(event: dict) -> None:
         kept = without_pictures(event, pictures)
@@ -171,7 +200,7 @@ def run_session(api: BenchAPI, model: str, role_text: str, prompt: str, server: 
         session.take(kept)
 
     async def chat(client, http, tools, names):
-        nonlocal spent, count
+        nonlocal spent, count, response_model
         for count_turn in range(1, turns + 1):
             doc = await _reply(http, api, _request(api, model, messages, tools))
             count = count_turn
@@ -184,8 +213,15 @@ def run_session(api: BenchAPI, model: str, role_text: str, prompt: str, server: 
                 raise Failure("OpenRouter did not identify the host")
             host = host if isinstance(host, str) else urlsplit(api.base_url).hostname
             hosts.append(host)
-            if doc.get("model") != model and not (router and model.endswith(":free") and doc.get("model") == model[:-5]):
-                raise Failure("the API returned a different model")
+            returned = doc.get("model")
+            if not isinstance(returned, str) or not re.fullmatch(r"[\w./:@+~-]{1,200}", returned):
+                raise Failure("missing or invalid response model id")
+            if response_model is None:
+                if not await _same_model(http, api, model, returned):
+                    raise Failure(f"requested model {model}, API returned {returned}")
+                response_model = returned
+            elif returned != response_model:
+                raise Failure(f"requested model {model}, API switched from {response_model} to {returned}")
             if spent is None and (router or budget.max_usd is not None):
                 raise Failure("the API did not report cost")
             choice = doc["choices"][0]
@@ -201,7 +237,7 @@ def run_session(api: BenchAPI, model: str, role_text: str, prompt: str, server: 
                 raise Failure("incomplete or refused API reply")
             uses = _calls(calls, api.key)
             emit(dict(type="assistant", host=host, cost_usd=cost, message=dict(
-                id=str(count), model=model, content=blocks + uses, usage=tokens,
+                id=str(count), model=response_model, content=blocks + uses, usage=tokens,
                 stop_reason="tool_use" if calls else "end_turn")))
             if budget.max_usd is not None and spent >= budget.max_usd:
                 return "budget", "the session reached its cost limit"
@@ -273,5 +309,6 @@ def run_session(api: BenchAPI, model: str, role_text: str, prompt: str, server: 
                 "gate_failure", "could not verify MCP tools")
         subtype = {"finished": "success", "turn_limit": "error_max_turns", "budget": "error_max_budget_usd"}
         emit(dict(type="result", subtype=subtype.get(ended, "error"), is_error=ended != "finished",
-                  num_turns=count, total_cost_usd=spent, usage=dict(usage), hosts=hosts, result=session.final_text()))
+                  num_turns=count, total_cost_usd=spent, usage=dict(usage), hosts=hosts,
+                  response_model=response_model, result=session.final_text()))
     return ended, detail

@@ -59,6 +59,13 @@ def api(monkeypatch):
     requests, replies = [], []
 
     class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            assert self.path == f"/v1/model/{MODEL}"
+            assert "Authorization" not in self.headers
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(dict(data=dict(id=MODEL, canonical_slug=MODEL + "-20250101"))).encode())
+
         def do_POST(self):
             assert self.path == "/v1/chat/completions"
             assert self.headers.get("Authorization") == "Bearer " + KEY
@@ -122,6 +129,7 @@ def test_cli_session_through_stdio_mcp(tmp_path, api, monkeypatch, capsys):
     assert all(t["type"] == "function" for t in first["tools"])
     assert [m["tool_call_id"] for m in second["messages"] if m["role"] == "tool"] == ["c0", "c1", "c2", "c3"]
     assert second["messages"][-1]["content"][-1]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert summary["response_model"] == MODEL
     assert summary["hosts"] == ["one", "two"] and summary["pictures_seen"] == 1
     assert summary["usage"] == dict(input_tokens=20, cache_read_input_tokens=170, cache_creation_input_tokens=10,
                                     output_tokens=8)
@@ -172,15 +180,16 @@ def session(tmp_path, monkeypatch, api):
 
     monkeypatch.setattr(api_session, "Client", Peer)
 
-    def run(*responses, provider="openrouter", turns=3, cancel=None, **limits):
+    def run(*responses, provider="openrouter", model=MODEL, turns=3, cancel=None, **limits):
         replies.extend(responses)
         state = Session()
         settings = BenchAPI(provider, url, KEY)
         assert KEY not in repr(settings)
         transcript = tmp_path / "transcript.jsonl"
         ending, detail = api_session.run_session(
-            settings, MODEL, "role", "task", dict(command="local", args=[], env={}), tmp_path,
+            settings, model, "role", "task", dict(command="local", args=[], env={}), tmp_path,
             ["mcp__research__chart"], transcript, state, [], turns, Budget(**limits), 5, time.monotonic(), cancel)
+        run.detail = detail
         assert KEY not in transcript.read_text() + detail + repr(state.result)
         return ending, state.result, read_transcript(transcript)
     return run, requests, tools
@@ -204,6 +213,32 @@ def test_text_only_compatible_model_and_normal_stop(session):
     last = requests[1]["messages"][-1]
     assert last["role"] == "tool" and "cannot take images" in last["content"]
     assert "not for text models" not in json.dumps(requests)
+
+
+def test_compatible_alias_accepts_only_a_dated_snapshot_and_pins_it(session):
+    run, requests, _ = session
+    alias, snapshot = "gpt-4.1", "gpt-4.1-2025-04-14"
+    first = dict(reply(("chart", {})), model=snapshot)
+    last = dict(reply(text="done"), model=snapshot)
+    ending, result, _ = run(first, last, provider="openai-compatible", model=alias)
+    assert ending == "finished" and result["response_model"] == snapshot
+    assert [r["model"] for r in requests] == [alias, alias]
+    other = dict(last, model="gpt-4.1-2026-02-01")
+    assert run(first, other, provider="openai-compatible", model=alias)[0] == "error"
+    assert snapshot in run.detail and other["model"] in run.detail
+    for wrong in ("gpt-4.1-mini-2025-04-14", "gpt-4.1-2025-02-30", "gpt-4.1-2025-04-14-extra"):
+        assert run(dict(last, model=wrong), provider="openai-compatible", model=alias)[0] == "error"
+        assert alias in run.detail and wrong in run.detail
+
+
+def test_router_accepts_only_verified_alias_and_free_base(session):
+    run, _, _ = session
+    final = reply(text="done")
+    assert run(dict(final, model=MODEL + "-20250101"))[0] == "finished"
+    assert run(final, model=MODEL + ":free")[0] == "finished"
+    unrelated = MODEL + "-2025-04-14"
+    assert run(dict(final, model=unrelated))[0] == "error"
+    assert MODEL in run.detail and unrelated in run.detail
 
 
 def test_continuation_fields_go_only_to_the_api(session, tmp_path):
