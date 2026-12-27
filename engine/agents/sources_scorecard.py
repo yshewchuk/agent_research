@@ -440,7 +440,14 @@ def compare_sources_scorecards(doc_a: dict, path_a: Path, doc_b: dict, path_b: P
         raise AgentError("cannot compare scorecards without a seeds digest")
     if dig_a != dig_b:
         sa, sb = ba.get("seeds"), bb.get("seeds")
-        detail = f" ({sa} vs {sb})" if (sa is not None and sb is not None) else ""
+        ea = ba.get("empty_seeds") or ([ba["empty_seed"]] if ba.get("empty_seed") is not None else None)
+        eb = bb.get("empty_seeds") or ([bb["empty_seed"]] if bb.get("empty_seed") is not None else None)
+        if sa is not None and sb is not None and sa == sb and ea != eb:
+            detail = f" (empty seeds {ea} vs {eb})"
+        elif sa is not None and sb is not None:
+            detail = f" ({sa} vs {sb})"
+        else:
+            detail = ""
         raise AgentError(f"cannot compare scorecards built on different seeds{detail}")
 
     name_a = _pick_setup(doc_a, setup_a, "first")

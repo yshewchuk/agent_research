@@ -45,6 +45,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -126,18 +127,44 @@ def _request_number(path: Path) -> int:
     return int(path.stem.removeprefix("req-"))
 
 
+_HELD = threading.local()
+
+
+def _held() -> dict[str, int]:
+    held = getattr(_HELD, "locks", None)
+    if held is None:
+        held = _HELD.locks = {}
+    return held
+
+
+@contextlib.contextmanager
+def _shared_lock(path: Path) -> Iterator[None]:
+    """Hold the ledger's shared lock unless this thread already holds a lock on it."""
+    key = os.path.realpath(path / ".git" / "research-engine.lock")
+    held = _held()
+    if held.get(key):
+        yield
+        return
+    lock = os.open(path / ".git" / "research-engine.lock", os.O_CREAT | os.O_RDONLY, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        held[key] = 1
+        try:
+            yield
+        finally:
+            held.pop(key, None)
+    finally:
+        os.close(lock)
+
+
 @contextlib.contextmanager
 def read_ledger(path: Path) -> Iterator[Ledger]:
     """Read records and their Git history together, between committed writes."""
     # Ledger would initialise a new repository if the history were missing.
     if not (path / ".git").is_dir():
         raise LedgerError("the instance has no ledger history")
-    lock = os.open(path / ".git" / "research-engine.lock", os.O_CREAT | os.O_RDONLY, 0o600)
-    try:
-        fcntl.flock(lock, fcntl.LOCK_SH)
+    with _shared_lock(path):
         yield Ledger(path)
-    finally:
-        os.close(lock)
 
 
 class Ledger:
@@ -159,15 +186,24 @@ class Ledger:
         return r.stdout
 
     @contextlib.contextmanager
+    def _reading(self) -> Iterator[None]:
+        """Hold the ledger's shared lock so reads never see half-written or uncommitted files."""
+        with _shared_lock(self.path):
+            yield
+
+    @contextlib.contextmanager
     def _writing(self, message: str) -> Iterator[None]:
         """Hold the ledger's lock for a write, then commit it.
 
         All or nothing: if the write or the commit fails, the folder is put back to the last
         commit before the lock is let go, so a half-made write is never swept into the next
         commit under another write's message."""
+        key = os.path.realpath(self.path / ".git" / "research-engine.lock")
+        held = _held()
         lock = os.open(self.path / ".git" / "research-engine.lock", os.O_CREAT | os.O_RDWR, 0o600)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            held[key] = held.get(key, 0) + 1
             try:
                 yield
                 self._git("add", "-A")
@@ -176,6 +212,10 @@ class Ledger:
             except BaseException:
                 self._discard_uncommitted()
                 raise
+            finally:
+                held[key] -= 1
+                if not held[key]:
+                    del held[key]
         finally:
             os.close(lock)
 
@@ -243,14 +283,16 @@ class Ledger:
         return record
 
     def read_run(self, run_id: str) -> dict:
-        f = self.path / "runs" / f"{_check_id(run_id)}.json"
-        if not f.is_file():
-            raise LedgerError(f"no such run: {run_id}")
-        return json.loads(f.read_text())
+        with self._reading():
+            f = self.path / "runs" / f"{_check_id(run_id)}.json"
+            if not f.is_file():
+                raise LedgerError(f"no such run: {run_id}")
+            return json.loads(f.read_text())
 
     def runs(self) -> list[dict]:
-        d = self.path / "runs"
-        return [json.loads(f.read_text()) for f in sorted(d.glob("*.json"))] if d.is_dir() else []
+        with self._reading():
+            d = self.path / "runs"
+            return [json.loads(f.read_text()) for f in sorted(d.glob("*.json"))] if d.is_dir() else []
 
     # ----- submitted code -----
 
@@ -267,7 +309,8 @@ class Ledger:
     def read_code(self, sha: str) -> str:
         if not re.fullmatch(r"[0-9a-f]{64}", sha or ""):
             raise LedgerError("not a code hash")
-        return (self.path / "code" / f"{sha}.py").read_text()
+        with self._reading():
+            return (self.path / "code" / f"{sha}.py").read_text()
 
     # ----- the trial log -----
 
@@ -305,14 +348,16 @@ class Ledger:
         relative = trial.get("output")
         if not isinstance(relative, str) or not re.fullmatch(r"outputs/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.json", relative):
             return None
-        f = self.path / relative
-        return json.loads(f.read_text()) if f.is_file() else None
+        with self._reading():
+            f = self.path / relative
+            return json.loads(f.read_text()) if f.is_file() else None
 
     def trials(self, run_id: str) -> list[dict]:
-        log = self.path / "trials" / f"{_check_id(run_id)}.jsonl"
-        if not log.is_file():
-            return []
-        return [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+        with self._reading():
+            log = self.path / "trials" / f"{_check_id(run_id)}.jsonl"
+            if not log.is_file():
+                return []
+            return [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
 
     def find_trial(self, trial_id: str) -> dict | None:
         run_id = _run_of_trial(trial_id)
@@ -326,10 +371,11 @@ class Ledger:
     # ----- signal cards -----
 
     def signals(self) -> list[dict]:
-        d = self.path / "signals"
-        if not d.is_dir():
-            return []
-        return [self._card(p) for p in sorted(d.iterdir()) if (p / "card.json").is_file()]
+        with self._reading():
+            d = self.path / "signals"
+            if not d.is_dir():
+                return []
+            return [self._card(p) for p in sorted(d.iterdir()) if (p / "card.json").is_file()]
 
     @staticmethod
     def _card(folder: Path) -> dict:
@@ -340,10 +386,11 @@ class Ledger:
         return card
 
     def read_signal(self, signal_id: str) -> dict:
-        folder = self.path / "signals" / _check_id(signal_id)
-        if not (folder / "card.json").is_file():
-            raise LedgerError(f"no such signal: {signal_id}")
-        return self._card(folder)
+        with self._reading():
+            folder = self.path / "signals" / _check_id(signal_id)
+            if not (folder / "card.json").is_file():
+                raise LedgerError(f"no such signal: {signal_id}")
+            return self._card(folder)
 
     def add_recheck(self, signal_id: str, recheck: dict) -> bool:
         """Add the owner's re-check beside a signal card (engine/recheck.py). False, and nothing
@@ -400,16 +447,18 @@ class Ledger:
     # ----- strategy specs -----
 
     def strategies(self) -> list[dict]:
-        d = self.path / "strategies"
-        if not d.is_dir():
-            return []
-        return [json.loads((p / "spec.json").read_text()) for p in sorted(d.iterdir()) if (p / "spec.json").is_file()]
+        with self._reading():
+            d = self.path / "strategies"
+            if not d.is_dir():
+                return []
+            return [json.loads((p / "spec.json").read_text()) for p in sorted(d.iterdir()) if (p / "spec.json").is_file()]
 
     def read_strategy(self, strategy_id: str) -> dict:
-        f = self.path / "strategies" / _check_id(strategy_id) / "spec.json"
-        if not f.is_file():
-            raise LedgerError(f"no such strategy: {strategy_id}")
-        return json.loads(f.read_text())
+        with self._reading():
+            f = self.path / "strategies" / _check_id(strategy_id) / "spec.json"
+            if not f.is_file():
+                raise LedgerError(f"no such strategy: {strategy_id}")
+            return json.loads(f.read_text())
 
     def write_strategy(self, spec: dict, code: str, check=None, ideas: list[str] | None = None) -> tuple[dict, bool]:
         """Freeze a strategy spec in its own folder under the next id, with its code, and rebuild
@@ -446,10 +495,11 @@ class Ledger:
         return spec, True
 
     def read_strategy_code(self, strategy_id: str) -> str:
-        f = self.path / "strategies" / _check_id(strategy_id) / "code.py"
-        if not f.is_file():
-            raise LedgerError(f"no code for strategy {strategy_id}")
-        return f.read_text()
+        with self._reading():
+            f = self.path / "strategies" / _check_id(strategy_id) / "code.py"
+            if not f.is_file():
+                raise LedgerError(f"no code for strategy {strategy_id}")
+            return f.read_text()
 
     # ----- holdout releases -----
 
@@ -460,16 +510,19 @@ class Ledger:
 
     def holdout_release(self, checksum: str) -> dict | None:
         """The recorded holdout release for this checksum, or None."""
-        f = self._holdout_file(checksum)
-        return json.loads(f.read_text()) if f.is_file() else None
+        with self._reading():
+            f = self._holdout_file(checksum)
+            return json.loads(f.read_text()) if f.is_file() else None
 
     def holdout_releases(self) -> list[dict]:
-        d = self.path / "holdouts"
-        return [json.loads(f.read_text()) for f in sorted(d.glob("*.json"))] if d.is_dir() else []
+        with self._reading():
+            d = self.path / "holdouts"
+            return [json.loads(f.read_text()) for f in sorted(d.glob("*.json"))] if d.is_dir() else []
 
     def prior_holdout_runs(self, spec: dict) -> int:
         """Count each other release in any of this strategy's signal families once."""
-        return self._family_history(spec)[1]
+        with self._reading():
+            return self._family_history(spec)[1]
 
     def _family_history(self, spec: dict) -> tuple[set[str], int]:
         """The signals linked to any of the strategy's signals, and tests already used.
@@ -487,15 +540,16 @@ class Ledger:
         """Members and tests used for each distinct family, including every recorded release."""
         if not signals:
             return []
-        links, releases = self._family_links(signals)
-        seen, result = set(), []
-        for sid in sorted(signals):
-            if sid not in seen:
-                family = self._connected(links, {sid})
-                seen.update(family)
-                used = sum(1 for r in releases if family.intersection(r.get("signals") or []))
-                result.append((sorted(family), used))
-        return result
+        with self._reading():
+            links, releases = self._family_links(signals)
+            seen, result = set(), []
+            for sid in sorted(signals):
+                if sid not in seen:
+                    family = self._connected(links, {sid})
+                    seen.update(family)
+                    used = sum(1 for r in releases if family.intersection(r.get("signals") or []))
+                    result.append((sorted(family), used))
+            return result
 
     def _family_links(self, signals: set[str]) -> tuple[dict, list[dict]]:
         cards = self.signals()
@@ -572,16 +626,18 @@ class Ledger:
         return record
 
     def evaluations(self, strategy_id: str | None = None) -> list[dict]:
-        d = self.path / "evaluations"
-        files = sorted(d.glob("ev-*.json"), key=_evaluation_number)
-        found = [json.loads(f.read_text()) for f in files]
-        return found if strategy_id is None else [e for e in found if e.get("strategy_id") == strategy_id]
+        with self._reading():
+            d = self.path / "evaluations"
+            files = sorted(d.glob("ev-*.json"), key=_evaluation_number)
+            found = [json.loads(f.read_text()) for f in files]
+            return found if strategy_id is None else [e for e in found if e.get("strategy_id") == strategy_id]
 
     def read_evaluation(self, evaluation_id: str) -> dict:
-        f = self.path / "evaluations" / f"{_check_id(evaluation_id)}.json"
-        if not f.is_file():
-            raise LedgerError(f"no such evaluation: {evaluation_id}")
-        return json.loads(f.read_text())
+        with self._reading():
+            f = self.path / "evaluations" / f"{_check_id(evaluation_id)}.json"
+            if not f.is_file():
+                raise LedgerError(f"no such evaluation: {evaluation_id}")
+            return json.loads(f.read_text())
 
     # ----- declines -----
 
@@ -623,11 +679,12 @@ class Ledger:
     def ideas(self, run_id: str | None = None) -> list[dict]:
         """Ideas handed back to the finders, of one run or of all, in the order written. For the
         owner's pages: no agent tool returns them."""
-        d = self.path / "ideas"
-        if not d.is_dir():
-            return []
-        files = [d / f"{_check_id(run_id)}.jsonl"] if run_id is not None else sorted(d.glob("*.jsonl"))
-        return [json.loads(line) for f in files if f.is_file() for line in f.read_text().splitlines() if line.strip()]
+        with self._reading():
+            d = self.path / "ideas"
+            if not d.is_dir():
+                return []
+            files = [d / f"{_check_id(run_id)}.jsonl"] if run_id is not None else sorted(d.glob("*.jsonl"))
+            return [json.loads(line) for f in files if f.is_file() for line in f.read_text().splitlines() if line.strip()]
 
     # ----- tool requests -----
 
@@ -666,22 +723,25 @@ class Ledger:
     def tool_requests(self) -> list[dict]:
         """Every request, oldest first, with the owner's `marks` on it (oldest first) and its
         `status`: the last mark's, or open. For the owner's command: no agent tool returns them."""
-        base = self.path / "tool_requests"
-        found = [json.loads(f.read_text()) for f in sorted(base.glob("req-*.json"), key=_request_number)]
-        log = base / "marks.jsonl"
-        marks = [json.loads(line) for line in log.read_text().splitlines() if line.strip()] if log.is_file() else []
-        for request in found:
-            request["marks"] = [m for m in marks if m["request_id"] == request["request_id"]]
-            request["status"] = request["marks"][-1]["status"] if request["marks"] else OPEN_REQUEST
-        return found
+        with self._reading():
+            base = self.path / "tool_requests"
+            found = [json.loads(f.read_text()) for f in sorted(base.glob("req-*.json"), key=_request_number)]
+            log = base / "marks.jsonl"
+            marks = [json.loads(line) for line in log.read_text().splitlines() if line.strip()] if log.is_file() else []
+            for request in found:
+                request["marks"] = [m for m in marks if m["request_id"] == request["request_id"]]
+                request["status"] = request["marks"][-1]["status"] if request["marks"] else OPEN_REQUEST
+            return found
 
     def declines(self) -> list[dict]:
-        d = self.path / "declines"
-        return [json.loads(f.read_text()) for f in sorted(d.glob("dc-*.json"))] if d.is_dir() else []
+        with self._reading():
+            d = self.path / "declines"
+            return [json.loads(f.read_text()) for f in sorted(d.glob("dc-*.json"))] if d.is_dir() else []
 
     def index(self) -> list[dict]:
-        f = self.path / "index.jsonl"
-        return [json.loads(line) for line in f.read_text().splitlines()] if f.is_file() else []
+        with self._reading():
+            f = self.path / "index.jsonl"
+            return [json.loads(line) for line in f.read_text().splitlines()] if f.is_file() else []
 
     # ----- nothing-found reports -----
 
@@ -695,8 +755,9 @@ class Ledger:
         return report
 
     def nothing_found(self) -> list[dict]:
-        d = self.path / "nothing_found"
-        return [json.loads(f.read_text()) for f in sorted(d.glob("nf-*.json"))] if d.is_dir() else []
+        with self._reading():
+            d = self.path / "nothing_found"
+            return [json.loads(f.read_text()) for f in sorted(d.glob("nf-*.json"))] if d.is_dir() else []
 
     # ----- the two counts -----
 
@@ -717,16 +778,17 @@ class Ledger:
 
     def trials_behind_signal(self, signal_id: str) -> dict:
         """Trials behind a signal, through its ancestry: every trial the card descends from."""
-        card = self.read_signal(signal_id)
-        ids, total, missing = list(card.get("ancestry") or []), 0, []
-        logs: dict[str, dict[str, dict]] = {}              # each run's trial log is read once
-        for trial_id in ids:
-            run_id = _run_of_trial(trial_id)
-            if run_id is not None and run_id not in logs:
-                logs[run_id] = {t["id"]: t for t in self.trials(run_id)}
-            t = logs.get(run_id, {}).get(trial_id)
-            if t is None:
-                missing.append(trial_id)
-            else:
-                total += int(t.get("trials", 0))
-        return {"signal_id": signal_id, "trial_ids": ids, "trials": total, "missing": missing}
+        with self._reading():
+            card = self.read_signal(signal_id)
+            ids, total, missing = list(card.get("ancestry") or []), 0, []
+            logs: dict[str, dict[str, dict]] = {}              # each run's trial log is read once
+            for trial_id in ids:
+                run_id = _run_of_trial(trial_id)
+                if run_id is not None and run_id not in logs:
+                    logs[run_id] = {t["id"]: t for t in self.trials(run_id)}
+                t = logs.get(run_id, {}).get(trial_id)
+                if t is None:
+                    missing.append(trial_id)
+                else:
+                    total += int(t.get("trials", 0))
+            return {"signal_id": signal_id, "trial_ids": ids, "trials": total, "missing": missing}

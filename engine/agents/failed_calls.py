@@ -179,7 +179,22 @@ def warning_lines(sides: dict[str, dict | None]) -> list[str]:
     for r in rows:
         whole = {name for name, side in sides.items() if side and any((x["tool"], x["use"]) == (r["tool"], ANY_USE) for x in side["always_failing"])}
         missing = {name: "not recorded" if side is None else WHOLE_TOOL if name in whole else NO_FAILURE for name, side in sides.items()}
-        lines += _use_text(r, count, list(sides), {**dict.fromkeys(sides), **r["at"]}, missing)[1:]
+        row_count = {
+            name: r["at"][name]["listed_sessions"]
+            if (r["at"].get(name) and r["at"][name].get("listed_sessions") is not None)
+            else count[name]
+            for name in sides
+        }
+        lines += _use_text(r, row_count, list(sides), {**dict.fromkeys(sides), **r["at"]}, missing)[1:]
+        for name in sides:
+            at = r["at"].get(name)
+            if at and at.get("blocks_listed") is not None:
+                listed_s = at.get("listed_sessions")
+                sess_part = f" ({listed_s} of {count[name]} sessions)" if listed_s is not None else ""
+                lines.append(
+                    f"      {name}: figures cover only the {at['blocks_listed']} of {at['blocks_total']} "
+                    f"pooled runs{sess_part} that listed this use"
+                )
     if any(x["use"] == ONE_USE for x in rows):
         lines.append("  An ordinary benchmark, not a reserved one, shows which way of using it, and whether two set-ups fail in the same one.")
     return lines
