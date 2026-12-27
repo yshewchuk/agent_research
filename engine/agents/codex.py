@@ -138,10 +138,10 @@ def make_home(provider: Codex, folder: Path, model: str, effort: str, role_text:
 # ---------- was it given that and nothing else? ----------
 
 def _plain(schema):
-    """A schema without the limits Codex does not send, and without the order of its fields."""
+    """A schema without the limits Codex does not send, and without the empty list of fields it adds to an object that names none."""
     if isinstance(schema, dict):
         return {k: _plain(v) if k != "properties" else {n: _plain(p) for n, p in v.items()}
-                for k, v in schema.items() if k not in NOT_SENT}
+                for k, v in schema.items() if k not in NOT_SENT and (k, v) != ("properties", {})}
     return [_plain(v) for v in schema] if isinstance(schema, list) else schema
 
 

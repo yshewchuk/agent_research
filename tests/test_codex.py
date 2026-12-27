@@ -14,6 +14,7 @@ import pytest
 from engine.agents import AgentError, bench, codex, launcher
 from engine.agents.codex import AT_ONCE, Codex, credits
 from engine.agents.codex_session import Record, reset_time, safe
+from engine.agents.failed_calls import KEY as FAILED_CALLS
 from engine.agents.launcher import run_agent
 from engine.agents.session_digest import read_transcript
 from engine.agents.settings import BenchAPI, load_agents_config
@@ -316,6 +317,14 @@ def test_models_efforts_and_sessions_at_once(command, made, tmp_path):
         api.prepare(inst, "finder", "disguised", "finder_open.md", [MODEL], None, folder=tmp_path / "dry", parallel=AT_ONCE + 1)
 
 
+@pytest.mark.parametrize("role", ["finder", "developer", "evaluator"])
+def test_the_dry_run_of_each_role(command, made, tmp_path, role):
+    inst, api = made(command)
+    said = []
+    api.prepare(inst, role, "disguised", f"{role}_open.md", [MODEL], "low", folder=tmp_path / "dry", parallel=1, seed=inst, say=said.append)
+    assert said == [f"Codex dry run for the {role} with {MODEL}: exactly our tools and texts"] and not (tmp_path / "dry").exists()
+
+
 def test_one_benchmark_for_each_login(made, tmp_path, monkeypatch):
     inst, api = made(codex_stub.install(tmp_path / "bin"))
     api.hold()
@@ -375,7 +384,7 @@ def scripted(monkeypatch, tmp_path):
 
 def test_a_benchmark(command, tmp_path, scripted, capsys):
     answer, seen = scripted
-    answer([call("list_universe", {}), ], [NOTHING], ["Final report."])
+    answer([call("list_universe", {})], [call("chart", {"series": [{"symbol": "NOPE"}]})], [NOTHING], ["Final report."])
     out = tmp_path / "out"
     assert main(["agent", "bench", "--out", str(out), "--setup", str(set_up(tmp_path, command)), "--model", MODEL, "--provider", "codex",
                  "--effort", "high", "--smoke", "--parallel", "1"]) == 0, capsys.readouterr().err
@@ -388,6 +397,11 @@ def test_a_benchmark(command, tmp_path, scripted, capsys):
     assert "exactly our tools and texts" in printed.out + printed.err
     assert "credits of the ChatGPT plan: " in (out / "trials/setup/planted/report.txt").read_text()
     assert not any(SECRET.encode() in p.read_bytes() for p in out.rglob("*") if p.is_file())
+    # the readers of transcripts
+    assert card[FAILED_CALLS]["setups"]["setup"]["sessions"] == 1
+    assert main(["agent", "survey-sessions", "--bench", str(out), "--out", str(tmp_path / "survey"), "--parallel", "1"]) == 0
+    read = json.loads((tmp_path / "survey/survey.json").read_text())
+    assert "unknown symbo" in json.dumps(read) and "it has no transcript" not in json.dumps(read)
 
 
 def test_no_session_after_the_plans_limit(tmp_path, scripted, capsys):
