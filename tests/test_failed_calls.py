@@ -254,14 +254,14 @@ def test_setups_may_have_any_name(ran):
 
 def test_a_running_benchmark_is_checked_after_8_16_and_32_sessions_of_each_setup(ran):
     ran({"old": fine, "new": lambda n: fine(n) if n <= 8 else failing(n)}, runs=20)
-    looked = [(i, line) for i, line in enumerate(ran.lines) if re.match("(old|new): (WARNING|no tool)", line)]
-    assert [line.split(".")[0] for _, line in looked[:4]] == [f"old: no tool fails every time in its first {n} sessions" for n in CHECKED_AT] + [
-        "new: no tool fails every time in its first 8 sessions"]
-    assert looked[4][1] == (f"new: WARNING after 16 sessions: explore, {REF}: 16 of 16 calls failed, in 8 sessions. "
-                            "The benchmark goes on; Ctrl-C stops it and keeps what has finished.")
-    assert "after 32 sessions" in looked[5][1] and "48 of 48 calls failed, in 24 sessions" in looked[5][1] and len(looked) == 6
-    # said while the second market of the first set-up still ran, not at its end
-    assert looked[0][0] < ran.lines.index("old on the market 'none': 20 finder run(s)")
+    old, new = ([(i, line) for i, line in enumerate(ran.lines) if re.match(f"{name}: (WARNING|no tool)", line)] for name in ("old", "new"))
+    assert [line.split(".")[0] for _, line in old] == [f"old: no tool fails every time in its first {n} sessions" for n in CHECKED_AT]
+    assert new[0][1].startswith("new: no tool fails every time in its first 8 sessions") and len(new) == 3
+    assert new[1][1] == (f"new: WARNING after 16 sessions: explore, {REF}: 16 of 16 calls failed, in 8 sessions. "
+                         "The benchmark goes on; Ctrl-C stops it and keeps what has finished.")
+    assert "after 32 sessions" in new[2][1] and "48 of 48 calls failed, in 24 sessions" in new[2][1]
+    # said while the set-up's sessions on the second market were still to come, not at its end
+    assert old[0][0] < ran.lines.index("old on the market 'none': 20 finder run(s)")
 
 
 def sessions_in(root: Path, count: int, calls=failing) -> list[dict]:
