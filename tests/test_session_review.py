@@ -20,6 +20,7 @@ from engine.agents.session_digest import (SHOWN_QUOTES, STAGES, Call, Finished, 
                                           open_finished, read_sessions)
 from engine.agents.session_review import (BadAnswer, agent_texts, broken_rules, check_answer, make_message, power_passage,
                                           read_answer, review_sessions, to_look_at)
+from engine.agents.session_survey import survey_sessions
 from engine.agents.settings import effort_for
 from engine.agents.sources_market import sources_market
 from engine.cli import main
@@ -77,6 +78,21 @@ def graded(tmp_path_factory):
 
 def contents(folder: Path) -> dict:
     return {str(f.relative_to(folder)): f.read_bytes() for f in sorted(folder.rglob("*")) if f.is_file()}
+
+
+@needs_sandbox
+def test_the_scorecard_holds_the_failed_calls_of_real_sessions_whose_folders_were_cleared(graded):
+    """The same facts as the survey reads later from the transcripts the benchmark keeps."""
+    from engine.agents.session_survey import bench_jobs, failures, read_all
+    card = json.loads((graded / "scorecard.json").read_text())
+    assert not list((graded / "trials").glob("*/*/instances/*"))
+    mine, kept = card["failed_calls"]["setups"]["active"], read_all(bench_jobs(graded))
+    assert (mine["sessions"], mine["left_out"], mine["touched"]) == (4, 0, 2)
+    assert mine["worked_of_made"]["calls"] == [sum(not c.reasons for f in kept for c in f.calls), sum(len(f.calls) for f in kept)]
+    assert {t: made - worked for t, (worked, made) in mine["worked_of_made"]["tools"].items() if made > worked} == {
+        r["tool"]: r["benchmarks"]["calls"] for r in failures({"real": [], "benchmarks": kept})}
+    worked, made = mine["worked_of_made"]["tools"]["test_signal"]
+    assert made - worked == 2 and mine["worked_in_of_called_in"]["test_signal"] == [2, 2] and "Failed calls (a side figure" in (graded / "scorecard.txt").read_text()
 
 
 # ---------- a developer benchmark's output, by hand ----------
@@ -169,7 +185,7 @@ def digest_of(out: Path, scratch: Path, setup: str | None = None):
     (lambda c: c["bench"].update(seed=bench.DEVELOPER_RESERVED_START), "reserved markets"),
     (lambda c: c["bench"].update(finished=None, stopped="KeyboardInterrupt: "), "not finished .it stopped early"),
     (lambda c: c.update(missing=["mine on the market 'm05'"]), "not finished"),
-    (lambda c: c["bench"].update(suite="hard"), "only the graded, sources, marketwide, stocks, developer suites can be reviewed, not hard"),
+    (lambda c: c["bench"].update(suite="hard"), "only the graded, sources, marketwide, stocks, developer, earlier-work suites can be reviewed, not hard"),
     (lambda c: c["bench"].pop("suite"), "not basic"),
     (lambda c: c["setups"].append({"name": "other"}), "choose one with --setup: mine or other"),
     (lambda c: c["setups"][0].update(name="renamed"), "is gone"),
@@ -413,7 +429,7 @@ def test_a_different_role_text_of_the_setup_is_shown_as_a_difference(developer, 
     assert "+Try the opposite once." in make_message(done, digest, sessions, None)[0]
 
 
-@pytest.mark.parametrize("suite", ["graded", "sources", "developer"])
+@pytest.mark.parametrize("suite", ["graded", "sources", "developer", "earlier-work"])
 def test_the_guide_says_what_each_suite_can_detect(suite):
     assert "etection power" in power_passage(suite) and "sessions" in power_passage(suite) and "\n## " not in power_passage(suite)
 
@@ -637,3 +653,16 @@ def test_the_reviewer_of_finders_is_given_neither_formulas_nor_hidden_series(gra
     answers = yaml.safe_load((out / "private" / "planted" / "answers.yaml").read_text())
     assert not any(r["note"] in message for r in answers["relationships"] if r["group"] == "planted")
     assert "Excerpt of planted/02-b" in message and "same sign in" in message and "Detection power" in message
+
+
+@needs_sandbox
+def test_the_survey_reads_the_sessions_a_benchmark_left(graded, tmp_path):
+    before = contents(graded)
+    folder, text = survey_sessions(None, [graded], out=tmp_path / "page")
+    finder = json.loads((folder / "survey.json").read_text())["roles"]["finder"]
+    assert finder["sessions"] == {"real": 0, "benchmarks": 4} and contents(graded) == before
+    (failure,) = finder["failures"]
+    assert (failure["tool"], failure["what"], failure["benchmarks"]["calls"], failure["benchmarks"]["sessions"]) == ("test_signal", "error: KeyError", 2, 2)
+    assert failure["message"] == "unknown symbol [name]; data.symbols lists the available ones" and "NOSUCH" not in text
+    assert finder["ends"]["benchmarks"]["ends"] == {"registered a signal": 2, "reported that nothing was found": 2, "handed in nothing and did not close": 0}
+    assert finder["tools"]["benchmarks"]["search_ledger"]["never_called"] == 4 and finder["budget"]["benchmarks"]["tool calls"]["limits"] == [400]

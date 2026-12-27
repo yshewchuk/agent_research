@@ -140,25 +140,23 @@ class DeveloperMarket:
     signals: list[SignalSpec]    # 3 signals in shuffled registration order
     generator_version: str = GENERATOR_VERSION
     attempt: int = 0
+    dev_count: int = DEV_BARS
 
     @property
     def dev_bars(self) -> pd.DataFrame:
-        cap = int(self.days[DEV_BARS - 1])
-        return self.bars[self.bars["date"] <= cap].reset_index(drop=True)
+        return self.bars[self.bars["date"] <= self.cap_day].reset_index(drop=True)
 
     @property
     def dev_splits(self) -> pd.DataFrame:
-        cap = int(self.days[DEV_BARS - 1])
-        return self.splits[self.splits["known_date"] <= cap].reset_index(drop=True)
+        return self.splits[self.splits["known_date"] <= self.cap_day].reset_index(drop=True)
 
     @property
     def dev_dividends(self) -> pd.DataFrame:
-        cap = int(self.days[DEV_BARS - 1])
-        return self.dividends[self.dividends["known_date"] <= cap].reset_index(drop=True)
+        return self.dividends[self.dividends["known_date"] <= self.cap_day].reset_index(drop=True)
 
     @property
     def cap_day(self) -> int:
-        return int(self.days[DEV_BARS - 1])
+        return int(self.days[self.dev_count - 1])
 
 
 # ---------- causal process helpers ----------
@@ -211,19 +209,19 @@ def _make_names(rng: np.random.Generator, count: int) -> list[str]:
     return names
 
 
-def _check_confirmation(values: np.ndarray, finder_md, dev_md, spec: OutcomeSpec,
-                        min_abs_early: float = 0.035) -> tuple[bool, float, float]:
+def _check_confirmation(values: np.ndarray, finder_md, dev_md, spec: OutcomeSpec, min_abs_early: float = 0.035,
+                        finder_bars: int = FINDER_BARS, dev_bars: int = DEV_BARS) -> tuple[bool, float, float]:
     """Exact rule-2 confirmation check matching `engine/tools/signals.py` + `engine/heldback.py`."""
     y_f = outcome_values(finder_md, spec)
-    x_f = values[:FINDER_BARS]
+    x_f = values[:finder_bars]
     ok_f = np.isfinite(x_f) & np.isfinite(y_f)
     if int(ok_f.sum()) < max(100, MIN_INDEPENDENT_WINDOWS * spec.horizon):
         return False, 0.0, 0.0
     early = spearman(x_f[ok_f], y_f[ok_f])
     if early is None or not math.isfinite(early) or abs(early) < min_abs_early:
         return False, 0.0, 0.0
-    y_h = outcome_values(dev_md, spec)[FINDER_BARS:]
-    x_h = values[FINDER_BARS:DEV_BARS]
+    y_h = outcome_values(dev_md, spec)[finder_bars:]
+    x_h = values[finder_bars:dev_bars]
     ok_h = np.isfinite(x_h) & np.isfinite(y_h)
     if int(ok_h.sum()) < 100:
         return False, float(early), 0.0
@@ -231,7 +229,7 @@ def _check_confirmation(values: np.ndarray, finder_md, dev_md, spec: OutcomeSpec
     if late is None or not math.isfinite(late):
         return False, float(early), 0.0
     fst = heldback_stretch(finder_md, x_f, spec, 0)
-    hst = heldback_stretch(dev_md, values[:DEV_BARS], spec, FINDER_BARS)
+    hst = heldback_stretch(dev_md, values[:dev_bars], spec, finder_bars)
     judged = heldback_judge(spec, fst, hst, late)
     dec = confirmation({"measurements": {"rank_correlation": early}, "unseen": {"judged": judged}})
     return dec["status"] == CONFIRMED, float(early), float(late)
@@ -662,21 +660,20 @@ def _call_ok(inst: Instance, run_id: str, tool: str, **args) -> dict:
     return reply
 
 
-def write_developer_market(folder: Path, market: DeveloperMarket) -> tuple[Instance, dict[str, SignalSpec]]:
-    """Create a disguised market instance (DEV_BARS only in lake) and register all 3 signals via
-    the engine's own `test_signal` + `register_signal` pipeline.
-
-    Returns `(instance, {signal_id: SignalSpec})`. Every registered card is verified confirmed.
-    """
+def market_instance(folder: Path, market: DeveloperMarket, *, spread_bps: float = SPREAD_BPS,
+                    slippage_bps: float = SLIPPAGE_BPS, finder_unseen_bars: int = FINDER_UNSEEN_BARS,
+                    lake_bars: int | None = None) -> Instance:
+    """A disguised market instance with an empty ledger. Its lake holds the development bars only, or the first
+    `lake_bars` bars for a builder whose evaluations need the nominal holdout; the runs' cap is the same."""
     inst = Instance(init_instance(folder, "calibration"))
     _update_config(inst, "universe", tradeable=market.tradeable, non_traded=market.references,
                    benchmark_fund=market.tradeable[0], inverse_of={})
     _update_config(inst, "costs", commission_per_order=0.0, commission_per_share=0.0,
-                   spread_bps=SPREAD_BPS, slippage_bps=SLIPPAGE_BPS, spread_bps_by_fund={},
+                   spread_bps=spread_bps, slippage_bps=slippage_bps, spread_bps_by_fund={},
                    cash_rate_source=None, cash_rate_flat_annual=CASH_RATE_ANNUAL)
     _update_config(inst, "constraints", long_only=True, allow_shorting=False, allow_margin=False,
                    cash_allowed=True, max_orders_per_week=MAX_ORDERS_PER_WEEK, starting_cash=STARTING_CASH)
-    _update_config(inst, "research", finder_unseen_bars=FINDER_UNSEEN_BARS,
+    _update_config(inst, "research", finder_unseen_bars=finder_unseen_bars,
                    min_independent_windows=MIN_INDEPENDENT_WINDOWS, strategy_funds_from_signals=True)
     # Give steady_growth a valid plain_mix inside this disguised universe in case a developer chooses it.
     ev_cfg = inst.load_config("evaluation")
@@ -687,11 +684,16 @@ def write_developer_market(folder: Path, market: DeveloperMarket) -> tuple[Insta
 
     storage, root = open_storage(inst), STORE_ROOTS[STORE]
     index = {"build_version": "1", "files": [], "store": STORE}
-    # ONLY development bars enter the lake; unseen scoring bars never touch the instance!
+    bars, splits, dividends = market.dev_bars, market.dev_splits, market.dev_dividends
+    if lake_bars is not None:
+        last = int(market.days[lake_bars - 1])
+        bars, splits, dividends = (f[f["known_date"] <= last].reset_index(drop=True)
+                                   for f in (market.bars, market.splits, market.dividends))
+    # ONLY development bars enter a session's lake; unseen scoring bars never touch the instance!
     tables = {
-        "bars_daily": market.dev_bars.assign(trades=100),
-        "splits": market.dev_splits,
-        "dividends": market.dev_dividends.assign(currency="USD", dividend_type="CD", frequency=4),
+        "bars_daily": bars.assign(trades=100),
+        "splits": splits,
+        "dividends": dividends.assign(currency="USD", dividend_type="CD", frequency=4),
     }
     for name, frame in tables.items():
         write_dataset(
@@ -710,12 +712,15 @@ def write_developer_market(folder: Path, market: DeveloperMarket) -> tuple[Insta
     mapping_path = inst.secrets_dir / f"{STORE}_mapping.json"
     mapping_path.write_bytes(pretty_json({"funds": names}))
     mapping_path.chmod(0o600)
+    return inst
 
-    # Register all 3 signals in one clean finder run through the engine's own registration tools
-    run_id = start_run(inst, storage, "finder", STORE)["id"]
+
+def register_signals(inst: Instance, specs: list[SignalSpec]) -> dict[str, SignalSpec]:
+    """Register the signals in one finder run through the engine's own `test_signal` and `register_signal`."""
+    run_id = start_run(inst, open_storage(inst), "finder", STORE)["id"]
     registered: dict[str, SignalSpec] = {}
     try:
-        for spec in market.signals:
+        for spec in specs:
             tested = _call_ok(
                 inst, run_id, "test_signal",
                 code=spec.code,
@@ -734,15 +739,28 @@ def write_developer_market(folder: Path, market: DeveloperMarket) -> tuple[Insta
             registered[sid] = spec
     finally:
         end_run(inst, run_id)
+    return registered
 
-    # Verify every registered card is confirmed in the ledger
+
+def check_all_confirmed(inst: Instance, signal_ids) -> None:
     from ..ledger import Ledger
     ledger = Ledger(inst.ledger_dir)
-    for sid in registered:
+    for sid in signal_ids:
         card = ledger.read_signal(sid)
         conf = (card.get("confirmation") or {}).get("status")
         if conf != CONFIRMED:
             raise AgentError(f"developer bench market setup: {sid} did not confirm ({conf!r})")
+
+
+def write_developer_market(folder: Path, market: DeveloperMarket) -> tuple[Instance, dict[str, SignalSpec]]:
+    """Create a disguised market instance (DEV_BARS only in lake) and register all 3 signals via
+    the engine's own `test_signal` + `register_signal` pipeline.
+
+    Returns `(instance, {signal_id: SignalSpec})`. Every registered card is verified confirmed.
+    """
+    inst = market_instance(folder, market)
+    registered = register_signals(inst, market.signals)
+    check_all_confirmed(inst, registered)
     return inst, registered
 
 

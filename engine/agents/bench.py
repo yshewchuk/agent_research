@@ -2,7 +2,7 @@
 before it reaches a real instance.
 
     research agent bench --out DIR [--setup [NAME=]DIR] [--setup [NAME=]DIR] [--runs N] [--seed S]
-                         [--suite basic|hard|...] [--markets N] [--reserved] [--model M] [--evaluator] ...
+                         [--suite basic|hard|...] [--markets N] [--reserved] [--provider P] [--model M] [--evaluator] ...
 
 Basic builds two made-up markets from one seed (bench_market.py). Hard builds several
 planted markets and one control (hard_market.py), and its reserved mode publishes
@@ -20,7 +20,7 @@ A set-up is a folder laid out like an instance, holding only what differs from t
     config/budgets.yaml    the run budget and the models
     config/agents.yaml     how the agent process is started
     config/runner.yaml     the sandbox
-    bench.yaml             optional: assignment, variants, model, effort, max_turns, and research
+    bench.yaml             optional: assignment, variants, provider, model, effort, max_turns, and research
                            settings to change, key by key
 
 An instance's own folder is such a folder: `--setup current=~/research-instance` takes its
@@ -46,6 +46,7 @@ by side. The strategy developer is not benched: docs/bench.md says what that wou
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import itertools
 import json
@@ -54,7 +55,9 @@ import os
 import re
 import shutil
 import threading
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -65,12 +68,13 @@ from ..curated import save_index, write_dataset, year_partition
 from ..ingest.market_days import MANIFEST_KEY as MARKET_DAYS_KEY
 from ..instance import TEXT_FOLDERS, init_instance
 from ..ledger import Ledger, LedgerError, now_utc
+from ..runner import RunnerError, runner_for
 from ..runs import RunError, check_settings, engine_commit
 from ..sandbox import build_market
 from ..storage import open_storage
 from ..util import pretty_json
 from ..workingcopy import STORE_ROOTS
-from . import AgentError
+from . import AgentError, earlier_market
 from .bench_market import (BARS, HELD_BACK, MATCH_THRESHOLD, NONE, PLANTED, BenchMarket, bench_market, plain_search,
                            relationships)
 from .developer_market import (DEV_BARS as DEV_BENCH_BARS, FINDER_UNSEEN_BARS as DEV_FINDER_UNSEEN,
@@ -78,7 +82,10 @@ from .developer_market import (DEV_BARS as DEV_BENCH_BARS, FINDER_UNSEEN_BARS as
                                UNSEEN_BARS as DEV_UNSEEN_BARS, developer_market, market_plan, write_developer_market)
 from .developer_scorecard import (format_developer, seeds_digest as developer_seeds_digest, summarize_developer)
 from .developer_scoring import score_developer_trial, write_developer_answers
+from .earlier_scoring import write_earlier_answers
 from .graded_market import GENERATOR_VERSION as GRADED_GENERATOR_VERSION, GradedMarket, graded_market
+from .failed_calls import KEY as FAILED_CALLS
+from .failed_calls import CallWatch, with_failed_calls
 from .graded_scorecard import add_graded_scores, format_graded, seeds_digest, summarize_graded
 from .hard_market import HardMarket, hard_market
 from .hard_scorecard import add_scores, format_hard, planted_effects, summarize
@@ -86,9 +93,9 @@ from .launcher import resolve_assignment
 from .marketwide_market import marketwide_market
 from .question_market import QuestionMarket, group_market, question_market
 from .question_scorecard import add_question_scores, format_questions, market_effects, summarize_questions
-from .scoring_jobs import ScoringJobs
-from .settings import (check_effort, check_outside, effort_for, inside, instance_text, load_agents_config,
-                       model_for)
+from .scoring_jobs import ScoringJobs, default_limit
+from .settings import (BenchAPI, check_effort, check_outside, check_provider, effort_for, inside, instance_text,
+                       load_agents_config, model_for)
 from .sources_market import SourcesMarket, sources_market
 from .sources_scorecard import (FAMILIES, add_sources_scores, format_sources, seeds_digest as sources_seeds_digest,
                                 summarize_sources)
@@ -101,13 +108,15 @@ GRADED_RESERVED_START = 1_000_005  # Start on the first market of a balanced fiv
 SOURCES_RESERVED_START = 1_000_005  # Start on the first market of a balanced five-seed block.
 STOCKS_RESERVED_START = 1_000_005  # Start on the first market of a balanced five-seed block.
 DEVELOPER_RESERVED_START = 1_000_005  # Disjoint reserved seeds for `--suite developer`.
+EARLIER_RESERVED_START = 1_000_002  # Start on the first way of a balanced three-seed block (earlier_market.WAYS).
+EARLIER_MARKETS, EARLIER_RUNS = 9, 5  # The power of `--suite earlier-work` is worked out for these (docs/bench.md).
 STORE = "disguised"
 MARKETS = {"planted": PLANTED, "none": NONE}
 MARKET_TITLES = {"planted": "Market with planted effects", "none": "Market with no planted effect"}
 ANSWERS_FILE, HIDDEN_FILE = "answers.yaml", "hidden.npz"
 SCORECARD_JSON, SCORECARD_TEXT = "scorecard.json", "scorecard.txt"
 SETUP_FILE = "bench.yaml"
-SETUP_OPTIONS = ("assignment", "variants", "model", "effort", "max_turns", "research", "series")
+SETUP_OPTIONS = ("assignment", "variants", "provider", "model", "effort", "max_turns", "research", "series")
 SETUP_CONFIG = ("budgets", "agents", "runner")     # settings files a set-up may bring
 TEMPLATES = "templates"
 DAYS_PER_PARTITION = 250
@@ -227,10 +236,46 @@ def write_answers(folder: Path, market: BenchMarket | HardMarket | QuestionMarke
     return folder / ANSWERS_FILE
 
 
+def _build_earlier_market(job: tuple) -> dict:
+    out, name, situation, key, others = job
+    market = earlier_market.sound_market(key, situation, others=others)
+    inst, market, signals, strategies = earlier_market.write_earlier_market(out / "markets" / name, market)
+    answers, doc = write_earlier_answers(out / "private" / name, market, signals, strategies)
+    return {"instance": inst, "answers": answers, "plain": None, "planted": [], "situation": situation,
+            "sub_variant": market.sub_variant, "seed": key, "target": market.target, "native_claim": doc["native_claim"]}
+
+
+def _build_earlier_markets(out: Path, plan: list, others: int, workers: int | None, say) -> dict:
+    """Each market's record takes minutes of backtests and evaluations, so several are built at a time."""
+    jobs, built, workers = [(out, *entry, others) for entry in plan], {}, workers or default_limit()
+    # the sandbox, prepared here once: the processes find it, and nothing is built where there can be none
+    first = Instance(init_instance(out / "sandbox-check", "calibration"))
+    runner_for(first)
+    shutil.rmtree(first.path)
+    say(f"building {len(jobs)} markets with their records, {workers} at a time")
+
+    def keep(made) -> dict:
+        for (name, *_), market in zip(plan, made):
+            built[name] = market
+            say(f"market {name}: {earlier_market.DEV_BARS} dev bars ({earlier_market.FINDER_UNSEEN_BARS} held back), "
+                f"{earlier_market.UNSEEN_BARS} unseen scoring bars; instance {market['instance'].path}")
+        return built
+
+    if workers == 1:
+        return keep(map(_build_earlier_market, jobs))
+    with ProcessPoolExecutor(workers) as pool:
+        try:
+            return keep(pool.map(_build_earlier_market, jobs))
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+
+
 def build_markets(out: Path, seed: int, bars: int = BARS, held_back: int = HELD_BACK, *, samples: int | None = None,
                   hard_markets: int = 0, question_markets: int = 0, graded_markets: int = 0,
                   sources_markets: int = 0, marketwide_markets: int = 0, stocks_markets: int = 0,
-                  developer_markets: int = 0, say=print) -> dict:
+                  developer_markets: int = 0, earlier_markets: int = 0, earlier: int = earlier_market.DEFAULT_OTHERS,
+                  workers: int | None = None, smoke: bool = False, say=print) -> dict:
     """The markets starting at `seed` under `out`. {name: {"instance", "answers", "planted", "plain"}}."""
     built = {}
     if stocks_markets:
@@ -259,6 +304,8 @@ def build_markets(out: Path, seed: int, bars: int = BARS, held_back: int = HELD_
             say(f"market {name}: {len(market.days)} bars, {held_back} held back, "
                 f"{len(market.catalogue)} series; instance {inst.path}")
         return built
+    if earlier_markets:
+        return _build_earlier_markets(out, earlier_market.market_plan(seed, earlier_markets), earlier, workers, say)
     if developer_markets:
         plan = market_plan(seed, developer_markets)
         for name, situation, key in plan:
@@ -302,7 +349,7 @@ def build_markets(out: Path, seed: int, bars: int = BARS, held_back: int = HELD_
                            "planted": planted, "traps": traps, "market_kind": market.market_kind}
             say(f"market {name}: {len(market.days)} bars, {held_back} held back; instance {inst.path}")
         return built
-    plan = [("planted", seed), ("none", seed)]
+    plan = [("planted", seed)] if smoke else [("planted", seed), ("none", seed)]
     for i in range(1, hard_markets):
         plan.append((f"planted-{i+1}", seed+i))
     for name, key in plan:
@@ -336,6 +383,7 @@ class Setup:
     research: dict = field(default_factory=dict)      # research settings to change, key by key
     effort: str | None = None
     series: bool | tuple[str, ...] | None = None      # for sources and marketwide: True (all), False (none), or names/sources
+    provider: str | None = None
 
     def describe(self) -> str:
         return "the templates as they are" if self.path is None else str(self.path)
@@ -376,6 +424,8 @@ def read_setup(spec: str) -> Setup:
     for key in ("assignment", "model"):
         if options.get(key) is not None and not isinstance(options[key], str):
             raise AgentError(f"{name}: {key} must be text")
+    if options.get("provider") is not None:
+        check_provider(options["provider"])
     if options.get("effort") is not None:
         check_effort(options["effort"], f"{name}: bench.yaml")
     series_opt = options.get("series")
@@ -392,12 +442,12 @@ def read_setup(spec: str) -> Setup:
             raise AgentError(f"{name}: series must be true, false, or a list of series names or sources")
     else:
         series_val = None
-    return Setup(name, path, assignment=options.get("assignment"),
+    return Setup(name, path, assignment=options.get("assignment"), provider=options.get("provider"),
                  variants=None if variants is None else tuple(variants), model=options.get("model"),
                  max_turns=turns, research=dict(research), effort=options.get("effort"), series=series_val)
 
 
-def apply_setup(inst: Instance, setup: Setup) -> list[str]:
+def apply_setup(inst: Instance, setup: Setup, provider: str | None = None) -> list[str]:
     """Lay a set-up over an instance's texts and settings. Returns what it brought."""
     brought = []
     if setup.path is not None:
@@ -410,9 +460,12 @@ def apply_setup(inst: Instance, setup: Setup) -> list[str]:
             if f.is_file():
                 shutil.copyfile(f, inst.config_dir / f.name)
                 brought.append(f"config/{f.name}")
-        # with auth: api_key the agent's key comes from the instance's .env; nothing else of it is carried over
+    if setup.provider or provider:
+        _update(inst, "agents", provider=check_provider(setup.provider or provider))
+    config = load_agents_config(inst)
+    if setup.path and config.provider == "claude" and config.auth == "api_key":
         key = parse_env_file(setup.path / ".env").get("ANTHROPIC_API_KEY")
-        if key and load_agents_config(inst).auth == "api_key":
+        if key:
             with open(inst.path / ".env", "a", encoding="utf-8") as fh:
                 fh.write(f"\nANTHROPIC_API_KEY={key}\n")
     if setup.research:
@@ -436,6 +489,23 @@ def _differences(a: Instance, b: Instance) -> list[str]:
         if a.load_config(name) != b.load_config(name):
             out.append(f"config/{name}.yaml")
     return out
+
+
+def setup_fingerprint(inst: Instance) -> str:
+    """SHA-256 of the texts and config files the bench prepares for a set-up."""
+    h = hashlib.sha256()
+    for folder in TEXT_FOLDERS:
+        folder_path = inst.path / folder
+        if folder_path.is_dir():
+            for f in sorted(folder_path.glob("*.md")):
+                rel = f"{folder}/{f.name}".encode("utf-8")
+                data = f.read_bytes()
+                h.update(f"text:{len(rel)}:".encode("ascii") + rel + f":{len(data)}:".encode("ascii") + data)
+    for name in (*SETUP_CONFIG, "research"):
+        key = f"config/{name}.yaml".encode("utf-8")
+        payload = json.dumps(inst.load_config(name), sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+        h.update(f"cfg:{len(key)}:".encode("ascii") + key + f":{len(payload)}:".encode("ascii") + payload)
+    return h.hexdigest()
 
 
 # ---------- one cell: one set-up on one market ----------
@@ -565,18 +635,29 @@ def evaluator_cell(manifest: dict) -> dict:
 def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, seed: int = 0, assignment: str | None = None,
               variants: list[str] | None = None, model: str | None = None, max_turns: int | None = None,
               effort: str | None = None, parallel: int | None = None, keep: bool = True, evaluator: bool = False,
+              provider: str | None = None, smoke: bool = False,
               evaluator_control: str | Path | None = None, bars: int = BARS, held_back: int = HELD_BACK,
               samples: int | None = None, suite: str = "basic", markets: int | None = None, reserved: bool = False,
-              score_parallel: int | None = None, say=print) -> dict:
+              score_parallel: int | None = None, earlier: int | None = None, say=print) -> dict:
     """Run the bench and return its scorecard, which is also written under `out`."""
     setups = list(setups) or [Setup(TEMPLATES, None)]
+    if smoke:
+        if suite != "basic" or len(setups) != 1 or evaluator or evaluator_control or runs not in (None, 1):
+            raise AgentError("--smoke takes a single basic set-up, one run and no evaluator")
+        runs = 1
     if len(setups) > 2:
         raise AgentError("the bench takes one set-up, or two to compare")
     if len({s.name for s in setups}) != len(setups):
         raise AgentError("the two set-ups need different names: give them as NAME=DIR")
-    if suite not in ("basic", "hard", "questions", "graded", "sources", "marketwide", "stocks", "developer"):
-        raise AgentError("--suite must be basic, hard, questions, graded, sources, marketwide, stocks or developer")
-    developer = suite == "developer"
+    if suite not in ("basic", "hard", "questions", "graded", "sources", "marketwide", "stocks", "developer", earlier_market.SUITE):
+        raise AgentError("--suite must be basic, hard, questions, graded, sources, marketwide, stocks, developer or earlier-work")
+    earlier_suite = suite == earlier_market.SUITE
+    developer = earlier_suite or suite == "developer"      # the suites whose sessions are strategy developers
+    if earlier is not None and not earlier_suite:
+        raise AgentError("--earlier is only for --suite earlier-work")
+    earlier = earlier_market.DEFAULT_OTHERS if earlier is None else earlier
+    if isinstance(earlier, bool) or not isinstance(earlier, int) or not 1 <= earlier <= earlier_market.MAX_OTHERS:
+        raise AgentError(f"--earlier must be 1 to {earlier_market.MAX_OTHERS}")
     marketwide, stocks_suite = suite == "marketwide", suite == "stocks"
     sources_suite = marketwide or suite == "sources"      # the suites with series
     store = STOCKS_STORE if stocks_suite else STORE
@@ -606,7 +687,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                       for name, choice in zip(names, (False, True))]
         else:
             setups = [replace(s, research=dict({"stock_groups": True}, **s.research)) for s in setups]
-    runs = (1 if developer else 4 if sources_suite or stocks_suite else 2 if suite == "graded" else 3) if runs is None else runs
+    runs = (EARLIER_RUNS if earlier_suite else 1 if developer else 4 if sources_suite or stocks_suite else 2 if suite == "graded" else 3) if runs is None else runs
     if isinstance(runs, bool) or not isinstance(runs, int) or runs < 1:
         raise AgentError("--runs must be at least 1")
     if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
@@ -618,19 +699,22 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
     questions = suite == "questions"
     graded = suite == "graded"
     multi = hard or questions or graded or sources_suite or stocks_suite or developer
-    count = (5 if (graded or sources_suite or stocks_suite) else 3 if multi else 1) if markets is None else markets
+    count = (EARLIER_MARKETS if earlier_suite else 5 if (graded or sources_suite or stocks_suite) else 3 if multi else 1) if markets is None else markets
     if isinstance(count, bool) or not isinstance(count, int) or count < 1:
         raise AgentError("--markets must be at least 1")
     if not multi and (reserved or count != 1):
-        raise AgentError("--reserved and multiple markets require --suite hard, questions, graded, sources, marketwide, stocks or developer")
+        raise AgentError("--reserved and multiple markets require --suite hard, questions, graded, sources, marketwide, stocks, developer or earlier-work")
     if multi:
         if seed + count > SEED_LIMIT:
             raise AgentError(f"the entire --seed range must be below {SEED_LIMIT}, use --reserved for a final check")
         if reserved:
-            seed += (DEVELOPER_RESERVED_START if developer else SOURCES_RESERVED_START if sources_suite
+            seed += (EARLIER_RESERVED_START if earlier_suite else DEVELOPER_RESERVED_START if developer else SOURCES_RESERVED_START if sources_suite
                      else STOCKS_RESERVED_START if stocks_suite
                      else GRADED_RESERVED_START if graded else RESERVED_START)
         if (bars, held_back) != (BARS, HELD_BACK):
+            if earlier_suite:
+                raise AgentError(f"the earlier-work suite uses {earlier_market.DEV_BARS} development bars "
+                                 f"({earlier_market.FINDER_UNSEEN_BARS} held back) and {earlier_market.UNSEEN_BARS} unseen scoring bars")
             if developer:
                 raise AgentError(f"the developer suite uses {DEV_BENCH_BARS} development bars ({DEV_FINDER_UNSEEN} held back) "
                                  f"and {DEV_UNSEEN_BARS} unseen scoring bars")
@@ -668,7 +752,9 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                                 sources_markets=count if sources_suite and not marketwide else 0,
                                 marketwide_markets=count if marketwide else 0,
                                 stocks_markets=count if stocks_suite else 0,
-                                developer_markets=count if developer else 0, say=say)
+                                developer_markets=count if developer and not earlier_suite else 0,
+                                earlier_markets=count if earlier_suite else 0, earlier=earlier,
+                                workers=score_parallel, smoke=smoke, say=say)
         if sources_suite and any(s.series is False for s in setups):
             for name, market in markets.items():
                 market["instance_no_series"] = write_market(
@@ -676,6 +762,8 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                 )
         sources: dict[str, dict[str, Instance]] = {}
         brought: dict[str, list[str]] = {}
+        providers: dict[str, str] = {}
+        apis: dict[str, BenchAPI] = {}
         for s in setups:
             sources[s.name] = {}
             for name, market in markets.items():
@@ -689,18 +777,26 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                     )
                 else:
                     source = make_trial_instance(market["instance"], out / "setups" / s.name / name)
-                brought[s.name] = apply_setup(source, s)
+                brought[s.name] = apply_setup(source, s, provider)
                 sources[s.name][name] = source
                 # everything a trial would refuse is found before the first agent starts
-                load_agents_config(source)
-                model_for(source, role, s.model or model)
-                effort_for(source, role, s.effort or effort)
+                runner_for(source)           # the sandbox for this bench's code, prepared here once and kept to its end
+                choice = load_agents_config(source).provider
+                providers[s.name] = choice
+                if choice != "claude":
+                    if evaluator_control is not None:
+                        raise AgentError("other providers cannot use --evaluator-control, only controls made by this bench")
+                    if s.name not in apis:
+                        apis[s.name] = BenchAPI.load(source, choice, s.path)
+                for check_role in ([role, "evaluator"] if evaluator else [role]):
+                    chosen = model_for(source, check_role, s.model or model)
+                    if choice == "claude":
+                        effort_for(source, check_role, s.effort or effort)
+                    else:
+                        apis[s.name].check_model(chosen)
                 resolve_assignment(source, s.assignment or assignment or default_assignment)
                 for v in methods[s.name]:
                     instance_text(source, "assignments", f"{role}_method_{v}.md")
-                if evaluator:
-                    model_for(source, "evaluator", s.model or model)
-                    effort_for(source, "evaluator", s.effort or effort)
         sessions = len(setups) * len(markets) * runs
         if evaluator:
             from .controls import build_control
@@ -710,19 +806,19 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                 control = Instance(out / "control")
             for s in setups:
                 source = make_trial_instance(control, out / "setups" / s.name / "evaluator", control)
-                apply_setup(source, s)
-                load_agents_config(source)
+                apply_setup(source, s, provider)
                 sources[s.name]["evaluator"] = source
                 ledger = Ledger(source.ledger_dir)
                 if ledger.strategies():
                     sessions += len(review_queue(source, ledger, STORE))
-    except (AgentError, ConfigError, LedgerError, RunError):
+    except (AgentError, ConfigError, LedgerError, RunError, RunnerError):
         shutil.rmtree(out, ignore_errors=True)       # nothing has run yet: leave nothing half-made behind
         raise
 
     commit, modified = engine_commit()
     first_market = next(iter(markets))
-    efforts = {s.name: effort_for(sources[s.name][first_market], role, s.effort or effort) for s in setups}
+    efforts = {s.name: None if s.name in apis else effort_for(sources[s.name][first_market], role, s.effort or effort)
+               for s in setups}
     differ = (_differences(sources[setups[0].name][first_market], sources[setups[1].name][first_market])
               if len(setups) == 2 else None)
     if differ is not None and sources_suite and setups[0].series != setups[1].series:
@@ -730,14 +826,16 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
     if differ is not None and stocks_suite and setups[0].research["stock_groups"] != setups[1].research["stock_groups"]:
         differ.append("stock_group offered")
     card = {
-        "bench": {"seed": seed, "runs": runs, "bars": bars, "held_back": held_back, "efforts": efforts,
+        "bench": {"seed": seed, "runs": runs, "bars": bars, "held_back": held_back,
+                  "efforts": efforts, "providers": providers,
                   "started": started, "finished": None, "stopped": None, "out": str(out), "engine_commit": commit, "engine_modified": modified,
                   "match_threshold": MATCH_THRESHOLD, "spread_rule": SPREAD_RULE},
         "setups": [{"name": s.name, "from": s.describe(), "brought": brought[s.name],
                     "assignment": s.assignment or assignment or default_assignment,
-                    "variants": methods[s.name],
+                    "variants": methods[s.name], "provider": providers[s.name],
                     "model": model_for(sources[s.name][first_market], role, s.model or model),
                     "effort": efforts[s.name], "max_turns": s.max_turns or max_turns,
+                    "contents_sha256": setup_fingerprint(sources[s.name][first_market]),
                     **({"series": list(s.series) if isinstance(s.series, tuple) else s.series} if sources_suite else {}),
                     **({"stock_groups": s.research["stock_groups"]} if stocks_suite else {})}
                    for s in setups],
@@ -770,6 +868,16 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                 seeds_sha256=sources_seeds_digest(planted_seeds, seed, reserved=reserved, bars=bars, held_back=held_back,
                                                   suite=suite),
             )
+        elif earlier_suite:
+            sizes = dict(dev_bars=earlier_market.DEV_BARS, finder_unseen_bars=earlier_market.FINDER_UNSEEN_BARS,
+                         holdout_bars=earlier_market.HOLDOUT_BARS, unseen_bars=earlier_market.UNSEEN_BARS)
+            version = earlier_market.GENERATOR_VERSION
+            card["bench"].update(
+                generator_version=version, total_markets=len(markets), earlier=earlier, **sizes,
+                seeds_sha256=developer_seeds_digest(earlier_market.market_plan(seed, count), reserved=reserved, suite=suite,
+                                                    generator_version=version, earlier=earlier, **sizes),
+            )
+            del card["bench"]["bars"], card["bench"]["held_back"]
         elif developer:
             plan = market_plan(seed, count)
             card["bench"].update(
@@ -785,6 +893,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
         del card["bench"]["spread_rule"], card["bench"]["match_threshold"]
     # A developer market is scored in the background while the sessions of the next one run.
     jobs = ScoringJobs(score_parallel)
+    watch = CallWatch(reserved, say)
     writing = threading.Lock()
 
     def keep_cell(setup: str, market: str, cell: dict) -> None:
@@ -792,7 +901,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
         with writing:
             done = {**card["cells"][setup], market: cell}
             card["cells"][setup] = {m: done[m] for m in markets if m in done}     # in market order, whichever was first
-            _write_scorecard(out, card)
+            _write_scorecard(out, card, watch)
 
     def score_market(setup: str, market: str, manifest: dict) -> None:
         keep_cell(setup, market, score_developer_trial(manifest, sources[setup][market], markets[market]["answers"],
@@ -800,7 +909,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
 
     try:
         say(f"This command will run {sessions} agent sessions.")
-        _write_scorecard(out, card)
+        _write_scorecard(out, card, watch)
         for s in setups:
             for name, market in markets.items():
                 say(f"{s.name} on the market '{name}': {runs} {role} run(s)")
@@ -810,7 +919,8 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                         sources[s.name][name], trial, STORE, s.assignment or assignment, "developer",
                         methods[s.name] or None, runs, None, parallel,
                         s.model or model, s.max_turns or max_turns, keep=keep, effort=s.effort or effort,
-                        seed_ledger=market["instance"].path, totals_only=reserved,
+                        bench_api=apis.get(s.name), seed_ledger=market["instance"].path, totals_only=reserved,
+                        on_end=partial(watch.ended, s.name, name, role),
                         say=lambda text, where=f"{s.name}/{name}": say(f"{where}: {text}"),
                     )
                     jobs.later(score_market, s.name, name, manifest)
@@ -819,7 +929,8 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                     manifest = run_trial(sources[s.name][name], trial, store, s.assignment or assignment, "finder",
                                          methods[s.name] or None, runs, market["answers"], parallel,
                                          s.model or model, s.max_turns or max_turns, keep=keep, totals_only=reserved,
-                                         effort=s.effort or effort,
+                                         bench_api=apis.get(s.name), effort=s.effort or effort,
+                                         on_end=partial(watch.ended, s.name, name, role),
                                          say=lambda text, where=f"{s.name}/{name}": say(f"{where}: {text}"))
                     cell = finder_cell(manifest, [r["id"] for r in market["planted"]])
                     if hard:
@@ -840,16 +951,16 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                                      role="evaluator", answers_file=control.secrets_dir / ANSWERS, parallel=parallel,
                                      model=s.model or model, effort=s.effort or effort,
                                      max_turns=s.max_turns or max_turns, keep=keep,
-                                     each_strategy=True, totals_only=reserved,
+                                     bench_api=apis.get(s.name), each_strategy=True, totals_only=reserved,
                                      say=lambda text, where=f"{s.name}/evaluator": say(f"{where}: {text}"))
                 with writing:
                     card["evaluator"]["setups"][s.name] = evaluator_cell(manifest)
-                    _write_scorecard(out, card)
+                    _write_scorecard(out, card, watch)
         if jobs.waiting():
             say(f"all sessions have ended; {jobs.waiting()} market(s) are still being scored")
         jobs.finish()
         card["bench"]["finished"] = now_utc()
-        return _write_scorecard(out, card)
+        return _write_scorecard(out, card, watch)
     except BaseException as e:           # what was paid for is kept, and the error goes on its way
         with writing:
             card["bench"].update(finished=None, stopped=f"{type(e).__name__}: {e}"[:300])
@@ -860,7 +971,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                 if jobs.waiting():
                     say(f"the scoring of {jobs.waiting()} market(s) was stopped with it")
                 jobs.stop()
-            _write_scorecard(out, card)
+            _write_scorecard(out, card, watch)
             say(f"the bench stopped early; the scorecard of what had finished is {out / SCORECARD_TEXT}")
         except Exception as again:  # noqa: BLE001 - it must not hide the error that stopped the bench
             say(f"the bench stopped early, and its scorecard could not be brought up to date: {again}")
@@ -871,9 +982,11 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
             f.unlink()
 
 
-def _write_scorecard(out: Path, card: dict) -> dict:
+def _write_scorecard(out: Path, card: dict, watch: CallWatch | None = None) -> dict:
     """Bring the comparison and the list of missing parts up to date and write both files. It is
-    called after every part, so a bench that stops early leaves what it had measured."""
+    called after every part, so a bench that stops early leaves what it had measured. The figures on
+    failed calls are added last, beside what the suite worked out, and change nothing of it."""
+    calls = watch.figures(card) if watch else None
     names = [s["name"] for s in card["setups"]]
     cells, reviews = card["cells"], card["evaluator"]
     card["missing"] = [f"{n} on the market '{market}'" for n in names for market in card["markets"] if market not in cells[n]]
@@ -887,7 +1000,7 @@ def _write_scorecard(out: Path, card: dict) -> dict:
         card = summarize_graded(card)
     elif card["bench"].get("suite") in FAMILIES:
         card = summarize_sources(card)
-    elif card["bench"].get("suite") == "developer":
+    elif card["bench"].get("suite") in ("developer", earlier_market.SUITE):
         card = summarize_developer(card)
     elif len(names) == 2:
         first, second = (cells[n] for n in names)
@@ -895,6 +1008,8 @@ def _write_scorecard(out: Path, card: dict) -> dict:
             market: {key: compare(first[market]["values"][key], second[market]["values"][key])
                      for key, _, _ in measure_keys([r["id"] for r in m["planted"]])}
             for market, m in card["markets"].items() if market in first and market in second}
+    if calls is not None:
+        card = {**card, FAILED_CALLS: calls}
     texts = {SCORECARD_JSON: json.dumps(card, indent=2, ensure_ascii=False) + "\n", SCORECARD_TEXT: format_bench(card)}
     for name, text in texts.items():
         _private(out / f".{name}.new", text.encode())
@@ -929,6 +1044,11 @@ def _table(rows: list[list[str]], indent: str = "  ") -> list[str]:
 
 
 def format_bench(card: dict) -> str:
+    text, calls = _format_suite(card), card.get(FAILED_CALLS)
+    return with_failed_calls(text, calls["setups"], calls["comparison"]) if calls else text
+
+
+def _format_suite(card: dict) -> str:
     if card["bench"].get("suite") == "hard":
         return format_hard(card)
     if card["bench"].get("suite") == "questions":
@@ -937,7 +1057,7 @@ def format_bench(card: dict) -> str:
         return format_graded(card)
     if card["bench"].get("suite") in FAMILIES:
         return format_sources(card)
-    if card["bench"].get("suite") == "developer":
+    if card["bench"].get("suite") in ("developer", earlier_market.SUITE):
         return format_developer(card)
     b, names = card["bench"], [s["name"] for s in card["setups"]]
     two = len(names) == 2
@@ -955,7 +1075,7 @@ def format_bench(card: dict) -> str:
         text = f"  {s['name']}: {s['from']}"
         if s["brought"]:
             text += f" ({', '.join(s['brought'])})"
-        text += f"; model {s['model']}; effort {s.get('effort') or 'not recorded'}; assignment {s['assignment']}"
+        text += f"; provider {s.get('provider', 'claude')}; model {s['model']}; effort {s.get('effort') or 'not recorded'}; assignment {s['assignment']}"
         if s["variants"]:
             text += f", methods {', '.join(s['variants'])}"
         lines.append(text)
@@ -971,6 +1091,8 @@ def format_bench(card: dict) -> str:
                          f"{_figure(p['held_back_rank_correlation'])} on the held-back bars, "
                          + ("confirmed" if p["confirmed"] else "not confirmed"))
     for market, title in MARKET_TITLES.items():
+        if market not in card["markets"]:
+            continue
         planted = [r["id"] for r in card["markets"][market]["planted"]]
         rows = [[title, *names] + (["difference"] if two else [])]
         for key, label, how in measure_keys(planted):

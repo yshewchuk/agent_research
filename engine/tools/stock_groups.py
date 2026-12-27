@@ -3,10 +3,12 @@ Registration copies the definition onto the card, independent of the originating
 """
 from __future__ import annotations
 
+import re
+
 import numpy as np
 
 from .. import stock_groups
-from ..runner import series_named
+from ..runner import series_named, text_constants
 from ..sandbox.stock_groups import COMBINE, FIELDS, MAX_CODE, MAX_HISTORY, Program
 from ..series import SAME_DAY
 from ..stock_table import PARTS, REASONS
@@ -22,9 +24,11 @@ DESCRIPTION = (
     "The following example shows the form.\n"
     "def select(s): return s.low + 17 > s.high / 3\n"
     "def value(s): return s.open * 7 - s.close / 11\n"
-    'Returns a summary and ref. Use the literal ID in test_signal with data.ref("ID") or in chart '
-    'with {"series": [{"ref": "ID"}]}. Each version run counts one trial.'
+    'Returns a summary and ref. Read the number with data.ref("ID"), the literal ID written out, in the code of '
+    'explore, chart and test_signal, or plot it in chart with {"series": [{"ref": "ID"}]}. '
+    'Each version run counts one trial.'
 )
+REF = re.compile(r"SG\.[0-9A-F]{20}")            # as engine/stock_groups.py's `name_of` writes it
 SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["code", "combine"],
     "properties": {
@@ -65,9 +69,15 @@ def saved(ctx):
 
 
 def definitions(ctx, code=None, names=()):
+    """The run's own numbers that this code reads, or that `names` lists, by ref. A ref written in
+    the code that this run did not make is refused before the code runs."""
     trials = saved(ctx)
     if code is not None:
         names = series_named(code, trials)
+        unknown = sorted(c for c in text_constants(code) if REF.fullmatch(c) and c not in trials)
+        if unknown and ctx.record.get("stock_groups"):
+            raise Rejected("input", f"no stock_group call of this run returned {unknown[0]!r}; list_universe gives the "
+                                    "refs this run can read, under stock_group.saved_refs")
     return {name: {"code": ctx.ledger.read_code(t["code_sha256"]), "combine": t["combine"],
                    "minimum": t["minimum"]} for name in names if (t := trials.get(name))}
 

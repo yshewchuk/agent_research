@@ -4,7 +4,7 @@ import hashlib
 import json
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event
 
 import pytest
 
@@ -400,3 +400,28 @@ def test_trials_behind_a_signal_reads_each_runs_log_once(ledger, monkeypatch):
     assert behind == {"signal_id": "sig-0001", "trial_ids": ancestry, "trials": 1 + 6 + 3 + 4 + 5 + 2,
                       "missing": ["run-zzz-t0001", "not a trial id", "run-a-t0099", None]}
     assert sorted(read) == ["run-a", "run-b", "run-zzz"]              # once each, for ten ids
+
+
+def test_ledger_reads_wait_for_an_in_progress_write(ledger, monkeypatch):
+    import fcntl
+
+    card = ledger.write_signal({"title": "T", "status": "registered"}, "x = 1\n")
+    card_file = ledger.path / "signals" / card["signal_id"] / "card.json"
+    saved = card_file.read_text()
+    waiting, real_flock = Event(), fcntl.flock
+
+    def observe(fd, mode):
+        if mode == fcntl.LOCK_SH:
+            waiting.set()
+        return real_flock(fd, mode)
+
+    monkeypatch.setattr(fcntl, "flock", observe)
+    with ThreadPoolExecutor(1) as pool:
+        with ledger._writing("rewrite card"):
+            card_file.write_text("")                       # half-written file while lock is held
+            pending = pool.submit(lambda: Ledger(ledger.path).signals())
+            assert waiting.wait(timeout=5)
+            assert not pending.done()
+            card_file.write_text(saved)
+        got = pending.result(timeout=5)
+    assert [c["signal_id"] for c in got] == [card["signal_id"]]

@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from engine import runner_setup
 from engine.runner import REPO_ROOT, JobData, Runner, RunnerConfig, RunnerError
 from engine.runner_setup import (SetupError, System, _copy_from_engine, blocked_for_others, requirement_lines,
                                  runtime_packages, setup_runner)
@@ -370,3 +371,9 @@ def test_child_runs_as_the_configured_unprivileged_user(unprivileged_runtime):
     with pytest.raises(RunnerError, match="needs a runtime"):
         Runner(RunnerConfig(jobs_dir=jobs, user="nobody")).run("signal", "def signal(data):\n    return 1\n", data)
     assert sys.version_info[:2] == tuple(int(x) for x in info["python"].split("."))
+
+
+def test_a_command_that_never_ends_is_stopped(monkeypatch):
+    monkeypatch.setattr(runner_setup, "COMMAND_SECONDS", 0.2)
+    with pytest.raises(SetupError, match="did not end within 0.2 seconds"):
+        System().run(["sleep", "60"])

@@ -33,6 +33,8 @@ def hidden_strings(inst: Instance) -> list[str]:
         runner = RunnerConfig.from_instance(inst)
         add(runner.jobs_dir)
         add(runner.runtime_dir)
+        if runner.automatic is not None:
+            add(runner.automatic.root)
     with contextlib.suppress(Exception):
         storage = yaml.safe_load((inst.config_dir / "storage.yaml").read_text()) or {}
         lake = str((storage.get("local") or {}).get("lake_path") or "")

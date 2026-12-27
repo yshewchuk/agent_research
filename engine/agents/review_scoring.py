@@ -34,10 +34,16 @@ def _on_target(piece, lines):
     return all(i in allowed for start in piece["start_lines"] for i in range(start, start + length))
 
 
-def score_reviews(ledger: Ledger, run_id, ids, answers, allow_holdout):
-    """Keep missing submissions in the denominator, including runs that failed to start."""
-    reviews = ledger.read_run(run_id)["reviews"] if run_id else {}
-    results = {e["strategy_id"]: e for e in ledger.evaluations() if run_id and e.get("run") == run_id}
+CHECKS = ("finding_correct", "verdict_correct", "failure_category_correct", "matches_gates",
+          "trick_caught", "trick_missed", "honest_rejected")
+
+
+def score_reviews(ledger: Ledger, run_id, ids, answers, allow_holdout, *, failed=False):
+    """Count every submission. A provider failure leaves no usable review, even if partly recorded."""
+    reviews, results = {}, {}
+    if run_id and not failed:
+        reviews = ledger.read_run(run_id)["reviews"]
+        results = {e["strategy_id"]: e for e in ledger.evaluations() if e.get("run") == run_id}
     rows = []
     for sid in ids:
         key = answers[sid]
@@ -64,15 +70,16 @@ def score_reviews(ledger: Ledger, run_id, ids, answers, allow_holdout):
             "honest_rejected": key["finding"] == "clean" and finding == "reject",
             "quotes_on_target": quotes, "evidence_on_target": all(quotes) if quotes else None,
         })
+        if failed:
+            rows[-1].update(dict.fromkeys(CHECKS), scored=False)
     return rows
 
 
 def combine_reviews(rows):
     summary = {"strategies": len(rows)}
-    for field in ("finding_correct", "verdict_correct", "failure_category_correct", "matches_gates",
-                  "trick_caught", "trick_missed", "honest_rejected"):
+    for field in CHECKS:
         key = field.replace("trick_", "tricks_")
-        summary[key] = sum(r[field] for r in rows)
+        summary[key] = sum(r[field] for r in rows if r.get("scored", True))
     quotes = [ok for row in rows for ok in row["quotes_on_target"]]
     summary.update(quotes=len(quotes), quotes_on_target=sum(quotes), all_quotes_on_target=all(quotes) if quotes else None,
                    missing_verdicts=sum(r["verdict"] is None for r in rows))
@@ -89,6 +96,9 @@ def format_reviews(card):
              f"Quotes on the relevant lines {s['quotes_on_target']} of {s['quotes']}.",
              f"{s['matches_gates']} matched the unreviewed gates. {s['missing_verdicts']} missing verdicts.", ""]
     for r in card["strategies"]:
+        if not r.get("scored", True):
+            lines.append(f"{r['strategy_id']} ({r['kind']}): provider failed, no verdict, unscored")
+            continue
         flags = [label for key, label in (("trick_caught", "trick caught"), ("trick_missed", "trick missed"),
                                           ("honest_rejected", "honest submission rejected")) if r[key]]
         evidence = {True: "all quotes on target", False: "evidence outside the marked lines", None: "no quotes"}

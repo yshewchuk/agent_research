@@ -3,8 +3,8 @@ that fails after its code has run counts one too; see `common.trials_counted`). 
 `explore` call returns is kept in the ledger beside its trial line, so a search can be reviewed
 from the ledger alone.
 
-Both may read the run's series (engine/series.py) with `data.ref(name)`; the trial line records
-which ones the code named, under `series`."""
+Both may read the run's series (engine/series.py) and the numbers this run made with `stock_group`
+with `data.ref(name)`; the trial line records which ones the code named, under `series`."""
 from __future__ import annotations
 
 import ast
@@ -22,7 +22,7 @@ from ..sandbox.tables import CUT
 from ..sim.declared import SIGNAL_ID
 from .common import Inputs, Rejected, Reply, static_check
 from .signals import values_of
-from .stock_groups import definitions
+from .stock_groups import definitions, saved
 
 MAX_SIGNALS_READ = 10
 # a signal's id as code writes it; one that ranks a group is read as "sig-0001:AAA", a fund at a
@@ -45,14 +45,16 @@ def signals_named(code: str) -> list[str]:
 
 
 def data_for(ctx: RunContext, code: str):
-    """The run's tables, with the values of the registered signals the code names."""
+    """The run's tables, with the values of the registered signals and of the run's own
+    `stock_group` numbers that the code names."""
     ids = signals_named(code)
     if len(ids) > MAX_SIGNALS_READ:
         raise Rejected("input", f"the code names {len(ids)} signals; at most {MAX_SIGNALS_READ} can be read at once")
     if ids and ctx.interval == "5m" and ctx.role == "developer":
         from .strategies import check_confirmed
         check_confirmed(ctx, ids)
-    return ctx.data.with_signals(columns(values_of(ctx, ids))) if ids else ctx.data
+    data = ctx.signal_data({"stock_groups": definitions(ctx, code=code)})
+    return data.with_signals(columns(values_of(ctx, ids))) if ids else data
 
 
 def explore(ctx: RunContext, args: dict) -> Reply:
@@ -84,7 +86,7 @@ def explore(ctx: RunContext, args: dict) -> Reply:
 def series_record(ctx: RunContext, code: str) -> dict:
     """For the trial log: the series a piece of code names, if any ({"series": [...]} or {}). Kept
     for `common.call` too, which logs them when the call fails in a way that carries no record."""
-    names = ctx.cache["series_named"] = series_named(code, ctx.series_names)
+    names = ctx.cache["series_named"] = series_named(code, [*ctx.series_names, *saved(ctx)])
     return {"series": names} if names else {}
 
 

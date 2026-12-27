@@ -9,12 +9,14 @@ import time
 
 import pytest
 
+from engine import runs
 from engine.agents import AgentError
 from engine.agents import launcher as launcher_module
 from engine.agents.launcher import ALLOWED_EXTRA_TOOLS, check_init, run_agent, without_pictures
 from engine.cli import main
 from engine.instance import TEMPLATES
 from engine.ledger import Ledger
+from engine.runner import NotReady
 from tests import agent_stub
 from tests.agentkit import FINDER_TOOLS, MODEL, make_instance, set_budget, use_stub
 
@@ -418,6 +420,43 @@ def test_a_missing_executable_assignment_or_method_is_refused(inst, work, tmp_pa
     with pytest.raises(AgentError, match="Claude Code was not found"):
         run_agent(inst, "finder", "disguised", "finder_open.md")
     assert Ledger(inst.ledger_dir).runs() == []
+
+
+def test_a_sandbox_that_is_not_ready_stops_the_launch_and_says_all_of_why(inst, work, tmp_path, monkeypatch):
+    use_stub(inst, tmp_path / "stub", SESSION, work)
+    why = "the sandbox is not ready. " + "x" * 600 + " run this command"
+
+    def refuse(_inst):
+        raise NotReady(why)
+
+    monkeypatch.setattr(runs, "runner_for", refuse)
+    with pytest.raises(AgentError) as e:
+        run_agent(inst, "finder", "disguised", "finder_open.md")
+    assert why in str(e.value) and Ledger(inst.ledger_dir).runs() == []
+
+
+def test_the_agents_clocks_start_with_its_process_not_with_the_preparation(inst, work, tmp_path, monkeypatch):
+    """Preparing the run, its sandbox above all, takes longer here than the agent's whole time."""
+    use_stub(inst, tmp_path / "stub", SESSION, work)
+    late = [0.0]
+
+    class Clock:
+        sleep = staticmethod(time.sleep)
+
+        @staticmethod
+        def monotonic():
+            return time.monotonic() + late[0]
+
+    def slowly(*args, **kwargs):
+        record = runs.start_run(*args, **kwargs)
+        late[0] = 1_000_000.0
+        return record
+
+    monkeypatch.setattr(launcher_module, "time", Clock)
+    monkeypatch.setattr(launcher_module, "start_run", slowly)
+    summary = run_agent(inst, "finder", "disguised", "finder_open.md")
+    assert summary["ended"] == "finished", summary["detail"]
+    assert summary["wall_seconds"] < 1000
 
 
 def test_a_store_that_does_not_exist_leaves_nothing_behind(inst, work, tmp_path):

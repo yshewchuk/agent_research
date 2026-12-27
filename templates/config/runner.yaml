@@ -1,19 +1,27 @@
 # The runner for submitted code. Submitted code always runs in a separate process locked down
 # with Landlock, seccomp and resource limits (x86_64 Linux only; elsewhere the runner refuses).
-#
-# For the full setup, run once as root:   research setup-runner
-# then set runtime_dir and user below, and prove it with:   research check-runner
+# README.md, "Runner setup", explains these settings.
 
-# Folder holding the self-contained Python runtime built by `research setup-runner`
-# (its default is /opt/research-runner). Empty: use the engine's own interpreter, which is
-# allowed only when no user is set.
-runtime_dir: ""
+# The Python runtime submitted code runs in, holding numpy, pandas and the engine's sandbox files.
+#   auto       The engine prepares it: one for each version of its code, built and proven with the
+#              probes of `research check-runner` before it is first used. Needs root.
+#   a folder   One installed by hand with `research setup-runner`. The engine never changes it, and
+#              refuses to start when it does not match the engine's code.
+#   ""         None: the engine's own interpreter, allowed only when no user is set. No root needed.
+runtime_dir: auto
 
 # System user the child process runs as (the engine must then run as root, and runtime_dir
-# must be set). `research setup-runner` creates it; its default name is research-runner.
-user: ""
+# must be set). The engine, or `research setup-runner`, creates it.
+user: research-runner
 
-# Where job directories are created and deleted. Empty: <runtime_dir>/jobs when a user is set,
+# Only for runtime_dir: auto.
+automatic:
+  root: /opt/research-runtimes   # the folder that holds the runtimes
+  python: /usr/bin/python3       # interpreter to build from; every user must be able to read it
+  copy_from_engine: false        # true: copy numpy and pandas from the engine's own environment, not from the network
+  remove_after_days: 14          # a runtime not used for this long is removed when another one is built
+
+# Where job directories are created and deleted. Empty: inside the runtime when a user is set,
 # otherwise <instance>/cache/jobs.
 jobs_dir: ""
 

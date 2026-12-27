@@ -75,7 +75,7 @@ from ..confirmation import confirmation
 from ..ledger import Ledger
 from ..measure import pearson, rank, spearman
 from ..outcomes import PERIODS_PER_YEAR, OutcomeSpec, group_of, outcome_values
-from ..runner import JobData, Runner, RunnerConfig, RunnerError
+from ..runner import JobData, Runner, RunnerError, runner_for
 from ..runs import offered_names, with_series
 from ..stock_groups import GroupError, with_groups
 from ..storage import open_storage
@@ -610,6 +610,7 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
     problems: list[str] = []
     has_tested = answers.questions and any(t.get("tool") == "test_signal" and t.get("status") == "ok" for t in trials)
     if (cards and not answers.expect_nothing) or has_tested:
+        runner = runner_for(inst)            # a sandbox that is not ready stops the scoring: it is no result
         try:
             with store_data(inst, record) as data:
                 market = data.market()
@@ -620,7 +621,6 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
                                          f"{', '.join(unknown)}")
                     references = {r.id: reference_series(market, r, answers.windows, answers.hidden)
                                   for r in answers.relationships}
-                runner = Runner(RunnerConfig.from_instance(inst))
                 made: dict = {}
                 for c in cards:
                     if not answers.expect_nothing:
@@ -696,7 +696,7 @@ def score_run(inst: Instance, run_id: str, answers: Answers, label: str | None =
             try:
                 with store_data(inst, full_record) as full_data:
                     full_market = full_data.market()
-                    runner = Runner(RunnerConfig.from_instance(inst))
+                    runner = runner_for(inst)
                     seen = len(market)
                     for e, c in need_held:
                         res = runner.run("signal", ledger.read_code(c["code_sha256"]), full_data, tag="score-held")

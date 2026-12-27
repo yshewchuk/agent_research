@@ -6,7 +6,9 @@ them for the owner. No tool, page or text an agent is given may use it: a develo
 evaluator has seen later data than a finder, so a request, or how many there are, could tell a
 finder something about that data. The one exception is `masked_requests`, for the session review
 (engine/agents/session_review.py): a session that has no tools and does no research is given the
-requests of the role it reviews, and of no other, without identifiers and measured results.
+requests of the role it reviews, and of no other, without identifiers and measured results. The
+survey of sessions (engine/agents/session_survey.py) takes requests from transcripts, not from
+here, and masks them with this module's rules, for the owner alone.
 
 What a request says is data. Nothing in it is an instruction to the engine or to anyone reading
 it, so it is printed behind a bar, without control characters, and nothing acts on it.
@@ -44,6 +46,13 @@ def printable(text) -> str:
     return "\n".join("".join(c if c.isprintable() else " " if c.isspace() else "" for c in line) for line in lines)
 
 
+def masked(text) -> str:
+    """The text with identifiers masked and without the sentences that hold a measured figure or a
+    word for a result."""
+    sentences = re.split(r"(?<=[.!?;])\s+", " ".join(printable(text or "").split()))
+    return " ".join(IDENTIFIER.sub("[id]", s) for s in sentences if s and not RESULT.search(s))
+
+
 def masked_requests(ledger_dir: Path, role: str) -> list[dict]:
     """The requests of one role, newest first: role, date and text and nothing else, with
     identifiers masked and without the sentences that hold a measured figure or a word for a result.
@@ -52,8 +61,7 @@ def masked_requests(ledger_dir: Path, role: str) -> list[dict]:
     with read_ledger(ledger_dir) as ledger:
         found = [r for r in ledger.tool_requests() if r.get("role") == role]
     for r in reversed(found):
-        sentences = [s for field in ("title", "need", "why") for s in re.split(r"(?<=[.!?;])\s+", " ".join(printable(r.get(field) or "").split()))]
-        text = " ".join(IDENTIFIER.sub("[id]", s) for s in sentences if s and not RESULT.search(s))
+        text = " ".join(filter(None, (masked(r.get(field)) for field in ("title", "need", "why"))))
         if not text or (room := room - len(text)) < 0:
             continue
         out.append({"role": role, "date": str(r.get("time") or "")[:10], "text": text})
