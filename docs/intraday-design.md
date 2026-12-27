@@ -439,6 +439,14 @@ before opening either test.
   dense double fields in `MarketData` take about 377 MB before temporary arrays,
   indexes or the second frequency. These are sizing estimates. Actual compression,
   memory peaks and execution times for the owner's universe are unknown.
+- A finder session on 19 made-up funds, with four years of bars and six at a
+  registration, was measured in December 2026. The tool server holds about 0.3 GB
+  between calls, about 0.6 GB in a test and 0.8 GB in a registration. A job
+  takes about 0.26 GB, or 0.35 GB on the six years, and up to seven run at a time in
+  one session. A whole session peaks at 2.4 GB, without the agent's own process.
+  To keep it there, a call's tables must be unreachable when the call ends,
+  bars are read a month at a time, and `MarketData` works out each field at its
+  first reading (`tests/test_session_memory.py`).
 - `engine/ingest/intraday.py` requests at most one calendar month at a time.
   The 50,000 base-minute limit accommodates even 31 full days and an extra hour.
   The manifest records every trade month a response contributes to, so even
