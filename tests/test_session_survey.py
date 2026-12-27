@@ -559,7 +559,8 @@ def test_an_unfinished_benchmark_is_left_out_and_named(tmp_path):
     assert not (tmp_path / "other").exists()
 
 
-def test_the_survey_a_benchmark_writes_of_itself_is_the_one_the_command_gives(tmp_path):
+def test_the_survey_a_benchmark_writes_of_itself_is_the_one_the_command_gives(tmp_path, monkeypatch):
+    monkeypatch.setattr("engine.agents.session_survey.now_utc", lambda: "2026-01-02T03:04:05Z")     # both are written at one moment
     bench = write_bench(tmp_path / "bench", [{"calls": [refused("chart", "the title is missing"), NOTHING]}, {"calls": [SUBMIT]}], suite="earlier-work")
     before = contents(bench)
     for _ in range(2):                                      # a second one takes the place of the first
