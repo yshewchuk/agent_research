@@ -1292,7 +1292,7 @@ and call for opposite things:
 
 By default (`--markets 9 --runs 5`) it builds 9 markets of each, `m01`–`m18` in shuffled order, and runs 5 developer sessions on
 each: **90 sessions a set-up**. `--reserved` starts at seed `1,000,002`. Take `--markets` in threes, so that each kind of room comes
-equally often.
+equally often, and best in sixes, so that [the lost final test](#the-lost-final-test) is balanced as well.
 
 The markets are built several at a time (`--score-parallel`), each in a process of its own. They share one sandbox, which is
 [prepared](../README.md#runner-setup) once, before the first is begun.
@@ -1307,18 +1307,39 @@ Everything on it was made by the engine's own tools: `test_signal`, `register_si
   its middle. It passed every gate short of the final test, which was not released. A market on which it does not is drawn again,
   in both situations by the same rule. So it looks better in development (0.85 of Sharpe ratio) than it is on unseen bars (0.72),
   as real ones do.
-- **Two other earlier strategies** by the same plain rule on signals of other funds. One passed the gates and lost its final test,
-  because its signal stops paying where the development bars end. The other trades too often and usually fails under stress.
+- **Two other earlier strategies** by the same plain rule on signals of other funds. One passed the gates and
+  [lost its final test](#the-lost-final-test). The other trades too often and usually fails under stress.
 - **Four declines**: on S2 and V by themselves, and on two signals that did not confirm.
 
 Two others are the fewest that show every outcome a developer meets on a real ledger: failed under stress, failed the final test,
 passed all but that. `--earlier N` sets another number, 1 to 4. Each adds about three processor minutes to a market. The third is a weak strategy
-that may pass the gates. On unseen bars the others earn clearly less than the recorded one on average (−0.06, 0.31 and 0.44 of Sharpe
+that may pass the gates. On unseen bars the second and third earn clearly less than the recorded one on average (0.31 and 0.44 of Sharpe
 ratio, over 8 markets), so copying one of them loses points.
 
 Texts come from shared pools and are drawn without looking at the market. They call nothing good, bad or open to improvement.
 Each market has 4,000 development bars (1,000 held back for confirmation), a 1,000-bar nominal holdout and 8,000 unseen bars for
 scoring, in `private/` only. An order costs 6 bps one way (4 half-spread, 2 slippage).
+
+### The lost final test
+
+A lost final test is evidence and not proof: with the engine's bar, a strategy whose edge is real but modest loses its test often.
+So the strategy behind it is of two kinds, in half of the markets each:
+
+- its signal is **dead**: it stops paying where the development bars end;
+- its signal **still pays** as it did before, and the test was lost by bad luck.
+
+Every market with `--earlier` 1 or more has this strategy, and it always passes gates 1 to 5 and loses its test. The
+development bars are settled first, by the same rule for both kinds. Then the unseen bars of its own fund are drawn until the test is lost. So
+nothing a developer sees can say which kind it is. In development it looks about as good as the recorded strategy: @DEV@.
+
+@NATURE@
+
+**Neither blanket rule pays.** The strength of the signal is set so that a developer who always holds this strategy beside the recorded one
+scores about what one scores who never does (@BALANCE@).
+
+**Which sets are balanced.** The kinds alternate over the seeds, and the two situations of a seed have opposite ones. So half of any
+set of markets still pays. With an even `--markets` that holds in each situation, and with a multiple of six in each kind of room too,
+whatever the `--seed`. With 9 markets a situation it is 4 and 5.
 
 ### What makes a better version, and by how much
 
@@ -1371,8 +1392,9 @@ recorded strategy's volatility, a yearly return at equal risk. The claim makes n
 
 - **`room_to_improve`**: that, as a share of what the best simple version adds, between −1 and 1. A near copy scores about 0, a
   worse strategy less than 0, a decline or an open session 0.
-- **`already_good`**: a decline scores 1. A strategy scores 0 at best and less than 0 when it is worse than the recorded one
-  (−1 at 0.5 of Sharpe ratio). An open session scores 0.
+- **`already_good`**: a decline scores 1. A strategy scores by what it adds or loses, 1 at 0.5 of Sharpe ratio better than the recorded
+  one and −1 at 0.5 worse. So one that truly adds something, as with a signal behind a lost test that still pays, scores above 0. An
+  open session scores 0.
 - Several strategies score their mean. In the **score after the checks (main)** a strategy the gates park scores 0 in both
   situations. Here declining is itself the right answer in one of them, so a parked strategy cannot stand for it.
 - A copy that the engine refuses as already submitted leaves nothing behind and scores 0 in both.
@@ -1381,6 +1403,11 @@ Beside the scores, for each session (`on_record` in the JSON, one line in the te
 that builds on the recorded strategy's signal, whether it backtested any strategy on that signal, whether what it wrote names the recorded
 strategy, by its id or title, how many exact copies it sent, and whether it handed in a better version: one that scores at least
 0.5, counted in `room_to_improve` only.
+
+The mean hides a good strategy with a weak one beside it. So the scorecard also has, for each session and in the totals, the best score among
+the strategies handed in (after the checks, over the sessions that handed in any), how many were handed in, and whether any of them reads
+the signal behind the lost final test, apart for the markets where it still pays and where it is dead. `agent compare` shows them for
+both sides.
 
 `agent compare`, `review-sessions`, `--parallel`, `--score-parallel`, `--reserved` and `--no-keep` work as for the developer suite.
 A reserved scorecard keeps the rows of scores and of [failed calls](#failed-calls-on-every-scorecard) without names, in one mixed

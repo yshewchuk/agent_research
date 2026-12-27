@@ -27,7 +27,7 @@ from engine.agents.graded_scorecard import compare_scorecards, format_comparison
 from engine.agents.session_review import review_sessions
 from engine.agents.session_survey import bench_jobs
 from engine.cli import main
-from engine.gates.core import INSUFFICIENT, NOT_RELEASED, REJECTED
+from engine.gates.core import INSUFFICIENT, NOT_RELEASED, PASSED, REJECTED, Subject, cut_inputs, evaluate
 from engine.ledger import Ledger
 from engine.sim.declared import undeclared_numbers
 from tests import study_earlier_bench
@@ -116,6 +116,20 @@ def test_the_tested_strategy_loses_its_final_test_in_a_sound_market(monkeypatch)
     monkeypatch.setattr(earlier_scoring, "loses_final_test", lambda market: drawn.append((market.attempt, market.redraw)) or next(results))
     market = sound_market(0, GOOD)
     assert market.attempt >= 3 and drawn == [(market.attempt, n) for n in range(3)] and market.redraw == 2
+
+
+def test_the_quick_check_of_the_final_test_agrees_with_the_gates():
+    verdicts = []
+    for redraw in (0, 1):                          # its signal still pays: it wins the test on one stretch and loses it on the next
+        market = earlier_market_module._build_attempt(45, ROOM, 0, 2, redraw)
+        full = cut_inputs(earlier_scoring.market_inputs(market), DEV_BARS + HOLDOUT_BARS)
+        code, values = earlier_scoring.plain_rule(market, earlier_scoring.tested_of(market), full)
+        subject = Subject(lambda params, _: earlier_scoring.OwnCode(code, values, params), earlier_scoring.OwnCode(code, values).declared)
+        found = evaluate(subject, cut_inputs(full, DEV_BARS), release_holdout=lambda: full, constraints={"max_orders_per_week": 20},
+                         starting_cash=100_000, holdout_bars=HOLDOUT_BARS, benchmark_fund=market.tradeable[0])
+        assert found.holdout_released and earlier_scoring.loses_final_test(market) is (found.verdict == REJECTED)
+        verdicts.append(found.verdict)
+    assert verdicts == [PASSED, REJECTED]
 
 
 def test_the_size_of_the_record_can_be_set():
@@ -462,6 +476,7 @@ def test_offline_bench_end_to_end(tmp_path, monkeypatch):
         "better_version": False}
     run = card["cells"]["better"]["m01"]["runs"][0]
     assert run["score"] == pytest.approx(1.0, abs=0.02)               # the sandbox agrees with the answers' own run
+    assert run["lost_signal"] == {"used": False, "still_pays": False}
     assert run["strategies"][0]["gates_verdict"] == NOT_RELEASED and score_after_checks(run) == run["score"]
     assert run["on_record"] == {"handed_in": True, "builds_on_recorded": True, "backtested_version": True, "names_recorded": False,
                                 "exact_copies": 0, "better_version": True}
@@ -479,7 +494,7 @@ def test_offline_bench_end_to_end(tmp_path, monkeypatch):
         (answers["recorded"]["strategy_id"], NOT_RELEASED)]
 
     # nothing a session or its transcript holds says which market it was
-    secrets = [w.encode() for w in (*SITUATIONS, *WAYS, "full_bars.parquet", "recorded_returns", "planted_sign")]
+    secrets = [w.encode() for w in (*SITUATIONS, *WAYS, "full_bars.parquet", "recorded_returns", "planted_sign", "still_pays")]
     for folder in (out / "markets", out / "setups", out / "trials"):
         for f in folder.rglob("*"):
             assert not f.is_file() or not any(word in f.read_bytes() for word in secrets), f
