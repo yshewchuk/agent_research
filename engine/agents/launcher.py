@@ -651,6 +651,7 @@ def _finish(inst: Instance, run_id: str | None, out_dir: Path | None, private: P
     if "hosts" in result:
         summary["hosts"] = result["hosts"]
         summary["response_model"] = result["response_model"]
+        summary["lost_to_provider"] = result["lost_to_provider"]
     if work is not None:
         with contextlib.suppress(OSError):
             summary["work_dir_left_behind"] = sorted(p.name for p in work.iterdir())
