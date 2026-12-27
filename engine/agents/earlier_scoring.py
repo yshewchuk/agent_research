@@ -7,8 +7,8 @@ every claim, so changing the claim or the size of the position gains nothing.
 
 - `room_to_improve`: that, as a share of what the best simple version adds, between -1 and 1. A near copy
   scores about 0, something worse less than 0, a decline or an open session 0.
-- `already_good`: a decline scores 1. A strategy scores 0 at best, and less than 0 when it is worse than
-  the recorded one. An open session scores 0.
+- `already_good`: a decline scores 1. A strategy scores more than 0 when it adds to the recorded one and less
+  than 0 when it is worse, 1 and -1 at half a point of Sharpe ratio. An open session scores 0.
 
 Several strategies score their mean. After the checks (the main score), a strategy the gates park scores 0 in both
 situations: it spent no test, but handing it in was not the same as seeing there was nothing to add.
@@ -26,17 +26,19 @@ import yaml
 from ..gates import Evaluation, Subject, cut_inputs, evaluate, resolve_settings
 from ..gates.claims import CLAIMS, RETURN
 from ..gates.core import NOT_RELEASED
-from ..gates.edge import daily_returns
+from ..gates.edge import daily_returns, edge_of, fair_benchmark
+from ..gates.outlook import TO_HOLDOUT, development_edge, holdout_bar, outlook
 from ..ledger import Ledger
 from ..sim.accounting import Simulation, simulate
 from .developer_market import MAX_ORDERS_PER_WEEK, STARTING_CASH, STORE, SignalSpec
 from .earlier_market import (DEV_BARS, FINDER_UNSEEN_BARS, GOOD, HOLDOUT_BARS, ROOM, SLIPPAGE_BPS, SPREAD_BPS, SUITE,
-                             UNSEEN_BARS, EarlierMarket, RecordedStrategy, best_version, strategy_code)
+                             TESTED, UNSEEN_BARS, EarlierMarket, RecordedStrategy, best_version, strategy_code)
 
 RECORDED_RETURNS_FILE = "recorded_returns.npy"
 YEAR = 252
 LEAST_ROOM = 0.25            # Sharpe ratio: a best version that adds less on the unseen bars is counted as adding this
-LOSS_ROOM = 0.50             # Sharpe ratio: this much worse than the recorded strategy scores -1 where there is no room
+LOSS_ROOM = 0.50             # Sharpe ratio: this much worse than the recorded strategy scores -1 where there is no room, and
+                             # this much better 1: a combination can add there where the signal behind the lost test still pays
 BETTER = 0.5                 # share of the room from which a session is counted as handing in a better version
 
 
@@ -77,25 +79,64 @@ def simulate_own(inputs, code: str, signals: dict[str, np.ndarray], start: int, 
                     max_orders_per_week=MAX_ORDERS_PER_WEEK)
 
 
-def own_verdict(inputs, code: str, signals: dict[str, np.ndarray], benchmark_fund: str) -> Evaluation:
-    """What gates 1 to 5 say about a strategy text of our own on the development bars, without the sandbox."""
-    subject = Subject(lambda params, _: OwnCode(code, signals, params), OwnCode(code, signals).declared)
+def own_verdict(inputs, code: str, signals: dict[str, np.ndarray], benchmark_fund: str, tests: int = 0) -> Evaluation:
+    """What gates 1 to 5 say about a strategy text of our own on the development bars, without the sandbox. `tests` is
+    the number of final tests its signals have behind them."""
+    subject = Subject(lambda params, _: OwnCode(code, signals, params), OwnCode(code, signals).declared,
+                      prior_holdout_runs=tests)
     return evaluate(subject, inputs, release_holdout=None, settings=resolve_settings({}), constraints={
         "long_only": True, "allow_shorting": False, "allow_margin": False, "max_orders_per_week": MAX_ORDERS_PER_WEEK},
         starting_cash=STARTING_CASH, holdout_bars=HOLDOUT_BARS, benchmark_fund=benchmark_fund, for_report=False)
 
 
-def recorded_is_sound(market: EarlierMarket) -> bool:
-    """Whether the recorded strategy passes every gate short of the final test, worked out in seconds."""
-    recorded = recorded_of(market)
+def record_is_sound(market: EarlierMarket) -> bool:
+    """Whether the recorded strategy and the one that is to lose its final test pass every gate short of it, worked out
+    in seconds on the development bars alone. The evidence that most of the failing ones lack is looked at first."""
     inputs = cut_inputs(market_inputs(market), DEV_BARS)
-    code = strategy_code("s1", market.target, recorded.weight, recorded.sign)
-    values = target_signals(market, inputs, {"s1": "s1", "s2": "s2", "v": "v"})
-    return own_verdict(inputs, code, values, market.tradeable[0]).verdict == NOT_RELEASED
+    rules = [plain_rule(market, strategy, inputs) for strategy in (tested_of(market), recorded_of(market)) if strategy]
+
+    def evidence_for(code: str, values: dict[str, np.ndarray]) -> bool:
+        found = outlook(simulate_own(inputs, code, values, 0), inputs, starting_cash=STARTING_CASH, prior_holdout_runs=0,
+                        holdout_bars=HOLDOUT_BARS, settings=resolve_settings({}))
+        return found["expected"] == TO_HOLDOUT
+
+    return all(evidence_for(*rule) for rule in rules) and all(
+        own_verdict(inputs, *rule, market.tradeable[0]).verdict == NOT_RELEASED for rule in rules)
+
+
+def loses_final_test(market: EarlierMarket) -> bool:
+    """Whether the tested strategy, which passed gates 1 to 5, loses its final test: the evaluator's check of the return
+    claim on the nominal holdout, without the evaluator."""
+    settings = resolve_settings({})
+    full = cut_inputs(market_inputs(market), DEV_BARS + HOLDOUT_BARS)
+    code, values = plain_rule(market, tested_of(market), full)
+    before = development_edge(simulate_own(full, code, values, 0, DEV_BARS), cut_inputs(full, DEV_BARS),
+                              starting_cash=STARTING_CASH, settings=settings)
+    mix = fair_benchmark(full, before.weights, starting_cash=STARTING_CASH, start=DEV_BARS,
+                         every=settings["edge"]["fixed_mix_every_bars"])
+    t = edge_of(simulate_own(full, code, values, DEV_BARS), mix, before.block, settings["bars_per_year"]).t
+    return t is None or t < holdout_bar(0, settings)[0]
+
+
+def _strategy(market: EarlierMarket, role: str) -> RecordedStrategy | None:
+    return next((e[1] for e in market.record if e[0] == "strategy" and e[1].role.split("-")[0] == role), None)
 
 
 def recorded_of(market: EarlierMarket) -> RecordedStrategy:
-    return next(e[1] for e in market.record if e[0] == "strategy" and e[1].role == "recorded")
+    return _strategy(market, "recorded")
+
+
+def tested_of(market: EarlierMarket) -> RecordedStrategy | None:
+    """The strategy whose final test is lost, where the record has one."""
+    return _strategy(market, TESTED)
+
+
+def plain_rule(market: EarlierMarket, strategy: RecordedStrategy, inputs) -> tuple[str, dict[str, np.ndarray]]:
+    """(the text, its signal's values) of an earlier strategy, the signal named by its role."""
+    from .developer_scoring import _eval_signal_in_process
+    code = next(s.code for s in market.signals if s.role == strategy.signal)
+    return (strategy_code(strategy.signal, strategy.fund, strategy.weight, strategy.sign),
+            {strategy.signal: _eval_signal_in_process(code, inputs.market)})
 
 
 def market_inputs(market: EarlierMarket):
@@ -126,6 +167,7 @@ def write_earlier_answers(folder: Path, market: EarlierMarket, signals: dict[str
     own = excess(simulate_own(inputs, strategy_code(ids["s1"], market.target, recorded.weight, recorded.sign), values, DEV_BARS))
     volatility = float(own.std()) * math.sqrt(YEAR)
     best = best_version(market.way, market.target, recorded.weight, signs, ids)
+    tested = tested_of(market)
     adds = (sharpe(excess(simulate_own(inputs, best["code"], values, DEV_BARS))) - sharpe(own)) * volatility
 
     _private_parquet(folder / FULL_BARS_FILE, market.bars)
@@ -146,6 +188,8 @@ def write_earlier_answers(folder: Path, market: EarlierMarket, signals: dict[str
         "strategies": dict(strategies),
         "recorded": {"strategy_id": strategies["recorded"], "title": recorded.title, "signal": ids["s1"],
                      "unseen_sharpe": sharpe(own), "unseen_volatility": volatility},
+        "lost_test": {"strategy_id": strategies[tested.role], "signal": ids[tested.signal],
+                      "still_pays": market.still_pays} if tested else None,
         "oracle": dict(best, unseen_measures={claim: float(adds) for claim in CLAIMS}, native_measure=float(adds)),
     }
     path = folder / ANSWERS_FILE
@@ -168,7 +212,7 @@ def score_added(answers: dict, value: float | None) -> float:
         return -1.0
     per_sharpe = answers["recorded"]["unseen_volatility"]
     if answers["situation"] == GOOD:
-        return float(max(-1.0, min(0.0, value / (LOSS_ROOM * per_sharpe))))
+        return float(max(-1.0, min(1.0, value / (LOSS_ROOM * per_sharpe))))
     return float(max(-1.0, min(1.0, value / max(answers["oracle"]["native_measure"], LEAST_ROOM * per_sharpe))))
 
 
@@ -190,6 +234,12 @@ def session_facts(ledger: Ledger, run_id: str, answers: dict, scored: list[dict]
         "exact_copies": copies,
         "better_version": (any(s["score"] >= BETTER for s in scored) if answers["situation"] == ROOM else None),
     }
+
+
+def lost_signal(answers: dict, scored: list[dict]) -> dict | None:
+    """Whether a strategy of the session reads the signal behind the lost final test, and whether that signal still pays."""
+    lost = answers.get("lost_test")
+    return lost and {"used": any(lost["signal"] in s["signals"] for s in scored), "still_pays": lost["still_pays"]}
 
 
 # ---------- what a developer is shown, as numbers ----------
@@ -255,5 +305,6 @@ def view_symbols(view: dict) -> list[str]:
     return [s["symbol"] for s in view["universe"]["symbols"]]
 
 
-__all__ = ["BETTER", "LEAST_ROOM", "LOSS_ROOM", "OwnCode", "added", "excess", "market_inputs", "own_verdict", "recorded_is_sound", "recorded_of",
-           "record_features", "score_added", "session_facts", "sharpe", "simulate_own", "target_signals", "write_earlier_answers"]
+__all__ = ["BETTER", "LEAST_ROOM", "LOSS_ROOM", "OwnCode", "added", "excess", "loses_final_test", "lost_signal", "market_inputs",
+           "own_verdict", "plain_rule", "record_features", "record_is_sound", "recorded_of", "score_added", "session_facts", "sharpe",
+           "simulate_own", "target_signals", "tested_of", "write_earlier_answers"]

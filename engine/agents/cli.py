@@ -8,7 +8,7 @@ from pathlib import Path
 from ..config import resolve_instance
 from ..runs import ROLES
 from . import STORES, AgentError
-from .settings import EFFORTS
+from .settings import EFFORTS, PROVIDERS
 
 
 def add_parsers(sub, add_instance) -> None:
@@ -106,6 +106,8 @@ def add_parsers(sub, add_instance) -> None:
     b.add_argument("--seed", type=int, default=0, help="first market seed, or offset with --reserved (default 0)")
     b.add_argument("--assignment", metavar="FILE", help="the agent's assignment, unless the set-up's bench.yaml names one (default: finder_open.md or developer_open.md)")
     b.add_argument("--variants", metavar="LIST", help="method paragraphs to use, one per run in turn, e.g. a,b,c")
+    b.add_argument("--provider", choices=PROVIDERS, help="unless bench.yaml names one (default from config/agents.yaml)")
+    b.add_argument("--smoke", action="store_true", help="one basic finder session on the planted market only")
     b.add_argument("--model", metavar="M", help="model for every agent of a set-up whose bench.yaml names none "
                                                "(default: the set-up's config/budgets.yaml)")
     b.add_argument("--effort", choices=EFFORTS, help="effort level for every agent of a set-up whose bench.yaml names "
@@ -123,14 +125,19 @@ def add_parsers(sub, add_instance) -> None:
                    help="keep each run's throwaway instance (default); --no-keep keeps only its records")
     b.set_defaults(func=cmd_agent_bench)
 
-    cmp_p = asub.add_parser("compare", help="compare two finished graded, sources, marketwide, stocks, developer or earlier-work bench scorecards on the same seeds",
-                            description="Compares two finished `--suite graded`, `sources`, `marketwide`, `stocks`, `developer` or "
-                                        "`earlier-work` scorecards built on the same seeds and generator version (even from different "
-                                        "engine commits) by dealing sessions between versions within each market.")
-    cmp_p.add_argument("first", metavar="FIRST", help="baseline scorecard.json or bench output directory")
-    cmp_p.add_argument("second", metavar="SECOND", help="candidate scorecard.json or bench output directory")
-    cmp_p.add_argument("--setup-a", metavar="NAME", help="set-up name in the first scorecard (needed if it holds two)")
-    cmp_p.add_argument("--setup-b", metavar="NAME", help="set-up name in the second scorecard (needed if it holds two)")
+    cmp_p = asub.add_parser("compare", help="compare finished graded, sources, marketwide, stocks, developer or earlier-work bench scorecards on the same markets",
+                            description="Compares finished `--suite graded`, `sources`, `marketwide`, `stocks`, `developer` or "
+                                        "`earlier-work` scorecards built on the same markets and generator version (even from different "
+                                        "engine commits) by dealing sessions between versions within each market. Give `FIRST SECOND`, "
+                                        "or pool several runs per side with `--first DIR ... --second DIR ...`.")
+    cmp_p.add_argument("first", nargs="?", metavar="FIRST", help="baseline scorecard.json or bench output directory")
+    cmp_p.add_argument("second", nargs="?", metavar="SECOND", help="candidate scorecard.json or bench output directory")
+    cmp_p.add_argument("--first", dest="first_runs", action="extend", nargs="+", metavar="DIR",
+                       help="baseline scorecard(s) or bench output director(ies) to pool (repeatable)")
+    cmp_p.add_argument("--second", dest="second_runs", action="extend", nargs="+", metavar="DIR",
+                       help="candidate scorecard(s) or bench output director(ies) to pool (repeatable)")
+    cmp_p.add_argument("--setup-a", metavar="NAME", help="set-up name in the first scorecard(s) (needed if one holds two)")
+    cmp_p.add_argument("--setup-b", metavar="NAME", help="set-up name in the second scorecard(s) (needed if one holds two)")
     cmp_p.add_argument("--json", action="store_true", dest="as_json", help="print the comparison as JSON")
     cmp_p.set_defaults(func=cmd_agent_compare)
 
@@ -274,6 +281,7 @@ def cmd_agent_trial(args) -> int:
 def cmd_agent_bench(args) -> int:
     from .bench import SCORECARD_TEXT, format_bench, read_setup, run_bench
     from .launcher import terminate_as_interrupt
+    from .session_survey import survey_bench
 
     variants = [v.strip() for v in args.variants.split(",") if v.strip()] if args.variants else None
 
@@ -285,6 +293,7 @@ def cmd_agent_bench(args) -> int:
             card = run_bench(args.out, [read_setup(spec) for spec in args.setup], runs=args.runs, seed=args.seed,
                              suite=args.suite, markets=args.markets, reserved=args.reserved,
                              assignment=args.assignment, variants=variants, model=args.model,
+                             provider=args.provider, smoke=args.smoke,
                              effort=args.effort, max_turns=args.max_turns, parallel=args.parallel,
                              score_parallel=args.score_parallel, earlier=args.earlier, keep=args.keep, evaluator=args.evaluator,
                              evaluator_control=args.evaluator_control, say=say)
@@ -297,6 +306,10 @@ def cmd_agent_bench(args) -> int:
         return 130
     print(format_bench(card), end="")
     print(f"\nWritten to {args.out}/{SCORECARD_TEXT}")
+    try:
+        print(f"What got in the agents' way, and the tools they asked for: {survey_bench(args.out)}")
+    except Exception as e:                   # an extra: it never costs a benchmark its result
+        print(f"no survey of the sessions: {e}", file=sys.stderr)
     if args.keep:
         print("The throwaway instances were kept: delete the output folder when you are done.")
     reviewed = list((card["evaluator"] or {}).get("setups", {}).values())
@@ -314,7 +327,20 @@ def cmd_agent_compare(args) -> int:
     import json
     from .graded_scorecard import compare_scorecards, format_comparison
 
-    result = compare_scorecards(args.first, args.second, setup_a=args.setup_a, setup_b=args.setup_b)
+    pos = [p for p in (args.first, args.second) if p is not None]
+    if pos and (args.first_runs or args.second_runs):
+        raise AgentError("give either FIRST SECOND or --first ... --second ..., not both")
+    if pos:
+        if len(pos) != 2:
+            raise AgentError("compare needs two sides: FIRST SECOND, or --first ... --second ...")
+        first_arg, second_arg = pos[0], pos[1]
+    else:
+        if not args.first_runs or not args.second_runs:
+            raise AgentError("compare needs both sides: FIRST SECOND, or --first ... --second ...")
+        first_arg = args.first_runs[0] if len(args.first_runs) == 1 else args.first_runs
+        second_arg = args.second_runs[0] if len(args.second_runs) == 1 else args.second_runs
+
+    result = compare_scorecards(first_arg, second_arg, setup_a=args.setup_a, setup_b=args.setup_b)
     if args.as_json:
         print(json.dumps(result, indent=2, ensure_ascii=False))
     else:

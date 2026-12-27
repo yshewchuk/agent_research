@@ -5,8 +5,10 @@ A made-up store of two random walks: 240 bars for the finder and 60 held back. S
 in the sandbox, so these tests need Landlock and seccomp. Each test has its own ledger."""
 import json
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from engine import tools
@@ -162,3 +164,25 @@ def test_two_claims_registered_at_the_same_moment_leave_one_card(inst, monkeypat
     refused(next(d for d in docs if d["status"] == "rejected"))
     ledger = Ledger(inst.ledger_dir)
     assert len(ledger.signals()) == len(ledger.index()) == 1
+
+
+def test_signal_cache_write_is_never_seen_half_written(tmp_path, monkeypatch):
+    ctx = SimpleNamespace(registered_dir=tmp_path / "_registered")
+    values = np.arange(240, dtype=np.float64)
+    started, resume = Event(), Event()
+    real_save = np.save
+
+    def slow_save(fh, arr, *args, **kwargs):
+        started.set()
+        assert resume.wait(timeout=5)
+        return real_save(fh, arr, *args, **kwargs)
+
+    monkeypatch.setattr(signals_module.np, "save", slow_save)
+    with ThreadPoolExecutor(1) as pool:
+        writer = pool.submit(signals_module._cache, ctx, "sig-0001", values)
+        assert started.wait(timeout=5)
+        # before the atomic replace, a concurrent reader sees nothing rather than a partial .npy file
+        assert signals_module._cached(ctx, "sig-0001", (240,)) is None
+        resume.set()
+        writer.result(timeout=5)
+    assert np.array_equal(signals_module._cached(ctx, "sig-0001", (240,)), values)

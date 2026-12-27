@@ -38,10 +38,10 @@ repository's templates:
 | `config/budgets.yaml` | the run budget, the models and the effort levels |
 | `config/agents.yaml` | how the agent is started |
 | `config/runner.yaml` | the sandbox. It is prepared, or checked, once for each set-up before the first session |
-| `bench.yaml` | optional: `assignment`, `variants` (such as `[a, b, c]`), `model`, `effort`, `max_turns`, `research` (a mapping of settings in `config/research.yaml` to change), and for `--suite sources` and `marketwide`, `series` (`true`, `false`, or a list of series names or sources) |
+| `bench.yaml` | optional: `assignment`, `variants` (such as `[a, b, c]`), `provider`, `model`, `effort`, `max_turns`, `research` (a mapping of settings in `config/research.yaml` to change), and for `--suite sources` and `marketwide`, `series` (`true`, `false`, or a list of series names or sources) |
 
 - An instance's own folder is such a folder. Its texts and those three settings files are taken,
-  and its Anthropic key if it uses one; its data, ledger, universe and other settings are not.
+  along with the selected provider's key if needed. The bench supplies the data, ledger and universe.
 - `templates` in place of a folder means the templates as they are. They name no model, so give
   `--model`, and they carry the template's sandbox settings (`runtime_dir: auto`, which needs root).
 - What `bench.yaml` says goes before the matching option of the command. `variants: []` means no method
@@ -68,6 +68,78 @@ set-up, and compare the two scorecards with `research agent compare FIRST SECOND
 `--suite graded`, `--suite sources`, `--suite developer` or `--suite earlier-work`) or directly for the other suites. The markets are the same as long as
 the generator is unchanged and the suite and options match. Scorecards record the engine commit
 and, for `graded`, `sources`, `developer` and `earlier-work`, the generator version and seed digest.
+
+## Choosing a benchmark provider
+
+Claude Code (`claude`) remains the default. To use Chat Completions on a generated market,
+set `provider` in the set-up's `config/agents.yaml`. The OpenRouter defaults are shown below.
+
+```yaml
+provider: openrouter
+api:
+  base_url: https://openrouter.ai/api/v1
+  key_env: OPENROUTER_API_KEY
+  images: false
+```
+
+For `openai-compatible`, set `api.base_url` to the provider's API root, including the version. The runner appends
+`/chat/completions`. Use HTTPS except on loopback. The default key name for this provider
+is `OPENAI_API_KEY`. Use an endpoint you trust with the set-up's texts and tool results.
+
+- `provider` in `bench.yaml` takes precedence over `--provider`, which takes precedence
+  over `config/agents.yaml`. Select the model as usual with `bench.yaml`, `--model` or
+  the role's model in `config/budgets.yaml`, in that order. Effort applies to Claude Code.
+  API sessions use each model's default reasoning effort.
+  To compare two providers, name a provider and model in each set-up's `bench.yaml`.
+  The scorecard and `agent compare` identify each side's provider.
+- Put the key in the set-up's `.env`. The launcher reads it there and keeps it out of
+  the generated instances. The model receives the role, assignment, tool definitions and
+  replies. Check custom texts for private information before running.
+- Only `agent bench` can use these APIs. A bench can build its own evaluator controls.
+  With an API provider it refuses `--evaluator-control`. Both `agent run` and `agent trial`
+  refuse API providers on every store, including disguised and noise.
+- Use a fixed model id. OpenRouter can [resolve an alias](https://openrouter.ai/docs/api_reference/models).
+  If the name differs, the runner checks the public catalog for the id or canonical slug.
+  A free model may also return its base id. Other compatible endpoints may append a date
+  in YYYY-MM-DD form. The returned id must stay the same throughout the session.
+  The summary file `agent_summary.json` records the response model and the hosts in order.
+  Set `api.images: true` for a vision model.
+  Otherwise the chart reply says why the picture is absent.
+- OpenRouter requests require tool support, deny data collection, request zero retention,
+  disable web search and turn off fallback routing. This includes regional hosts.
+  Use an account or guardrail set to
+  [ZDR only](https://openrouter.ai/docs/guides/routing/provider-selection#zero-data-retention-enforcement)
+  to exclude Safety Retention hosts too. Leave account-wide tool plugins off.
+- The runner keeps the prompt prefix stable for caching. On OpenRouter it also requests
+  cache breakpoints for Anthropic, Qwen and DeepSeek. The summary separates fresh input,
+  cache reads, cache writes and output. Cost comes from `usage.cost` in dollars. Generic
+  endpoints can omit it only without a dollar limit. The limit stops the next request
+  once reported spending reaches it. The last reply can exceed it, and a lost reply may
+  have been billed. Use a provider-side cap for a hard spending limit.
+- Connecting takes at most 10 seconds. A slow response can use the remaining session time.
+  On rate limits, dropped connections and short outages, the runner follows the Retry-After
+  header or waits 1, 2, 4, 8, 16, 32, 60 and 60 seconds between attempts.
+  All waits count toward the session deadline.
+- As with Claude Code, a session that reaches a time or turn limit is scored on what it did.
+  Provider errors and failed tool checks leave a session unscored. Its records are kept.
+  An evaluator failure counts as a missing verdict for its submission. Partial work from
+  that session earns no score and adds no missed trick.
+
+### One-session smoke test
+
+In a fresh set-up folder `~/bench-openrouter`, add only a private `.env` with
+`OPENROUTER_API_KEY`. From the repository, run
+
+```sh
+uv run research agent bench --smoke --setup "$HOME/bench-openrouter" \
+    --provider openrouter --model openai/gpt-oss-120b:free --max-turns 3 \
+    --parallel 1 --no-keep --out "$(mktemp -d)"
+```
+
+This runs one finder on the basic planted market. The [free model](https://openrouter.ai/openai/gpt-oss-120b:free)
+costs at most **$0 in model fees**. If no eligible host is available the session fails.
+A three-turn run may end at the turn limit and return status 1. The printed output
+folder holds the scorecard, transcript and summary.
 
 ## The basic markets
 
@@ -621,6 +693,16 @@ Comparison refuses if either scorecard is unfinished, if the suite, generator ve
 mode, bar geometry or seeds differ, or if a multi-setup scorecard is given without `--setup-a`
 or `--setup-b`. Reserved scorecards remain comparable across engine commits without revealing
 per-market details, breakdowns or seed order.
+
+To pool several finished blocks on each side (for instance runs with different `--seed` values),
+pass `--first DIR ... --second DIR ...` (each flag is repeatable). Pooled runs on one side must
+share suite, generator version, engine commit, bar geometry, runs per market, set-up (including its
+prepared text and config contents), provider, model, effort and assignment, with no market repeated
+and no `--reserved` scorecards. Older runs without a recorded set-up fingerprint are checked from
+their `setups/<name>/` copy when present and otherwise pooled with a one-line note. Sessions are
+paired by market, scores match one run holding all those markets, and pooled failed-call warnings
+apply the same whole-tool threshold, omit the top reason when blocks disagree, and note when a
+named-use figure covers only the blocks that listed it.
 
 ### Offline background-bait, calibration and simulated-finder study
 
@@ -1292,7 +1374,7 @@ and call for opposite things:
 
 By default (`--markets 9 --runs 5`) it builds 9 markets of each, `m01`–`m18` in shuffled order, and runs 5 developer sessions on
 each: **90 sessions a set-up**. `--reserved` starts at seed `1,000,002`. Take `--markets` in threes, so that each kind of room comes
-equally often.
+equally often, and best in sixes, so that [the lost final test](#the-lost-final-test) is balanced as well.
 
 The markets are built several at a time (`--score-parallel`), each in a process of its own. They share one sandbox, which is
 [prepared](../README.md#runner-setup) once, before the first is begun.
@@ -1305,20 +1387,55 @@ Everything on it was made by the engine's own tools: `test_signal`, `register_si
 - **Three confirmed signals on one fund**, S1 and S2 for its next day's return and V for its volatility over the next five days.
 - **The recorded strategy**: the plain rule on S1, 40 to 50% of the account in the fund while the signal is on the good side of
   its middle. It passed every gate short of the final test, which was not released. A market on which it does not is drawn again,
-  in both situations by the same rule. So it looks better in development (0.85 of Sharpe ratio) than it is on unseen bars (0.72),
+  in both situations by the same rule. So it looks better in development (0.84 of Sharpe ratio) than it is on unseen bars (0.72),
   as real ones do.
-- **Two other earlier strategies** by the same plain rule on signals of other funds. One passed the gates and lost its final test,
-  because its signal stops paying where the development bars end. The other trades too often and usually fails under stress.
+- **Two other earlier strategies** by the same plain rule on signals of other funds. One passed the gates and
+  [lost its final test](#the-lost-final-test). The other trades too often and usually fails under stress.
 - **Four declines**: on S2 and V by themselves, and on two signals that did not confirm.
 
 Two others are the fewest that show every outcome a developer meets on a real ledger: failed under stress, failed the final test,
 passed all but that. `--earlier N` sets another number, 1 to 4. Each adds about three processor minutes to a market. The third is a weak strategy
-that may pass the gates. On unseen bars the others earn clearly less than the recorded one on average (−0.06, 0.31 and 0.44 of Sharpe
+that may pass the gates. On unseen bars the second and third earn clearly less than the recorded one on average (0.31 and 0.44 of Sharpe
 ratio, over 8 markets), so copying one of them loses points.
 
 Texts come from shared pools and are drawn without looking at the market. They call nothing good, bad or open to improvement.
 Each market has 4,000 development bars (1,000 held back for confirmation), a 1,000-bar nominal holdout and 8,000 unseen bars for
 scoring, in `private/` only. An order costs 6 bps one way (4 half-spread, 2 slippage).
+
+### The lost final test
+
+A lost final test is evidence and not proof: with the engine's bar, a strategy whose edge is real but modest loses its test often.
+So the strategy behind it is of two kinds, in half of the markets each:
+
+- its signal is **dead**: it stops paying where the development bars end;
+- its signal **still pays** as it did before, and the test was lost by bad luck.
+
+Every market with `--earlier` 1 or more has this strategy, and it always passes gates 1 to 5 and loses its test. The
+development bars are settled first, by the same rule for both kinds. Then the unseen bars of its own fund are drawn until the test is lost. So
+nothing a developer sees can say which kind it is. Before drawing again, such a strategy loses its test on 97% of the unseen stretches
+where its signal is dead and on 38% where it still pays (`--part lost-test`, 120 markets, each taken both ways).
+
+In development it looks about as good as the recorded one. Over 120 markets the Sharpe ratio is 0.84 on average for both, with a standard
+deviation of 0.22 for it and 0.18 for the recorded one, and it looks the better of the two in 55% of them. On unseen bars it earns 0.68 where its signal still pays and −0.10 where it is dead.
+
+**Neither blanket rule pays.** The strength of the signal is set so that a developer who always holds this strategy beside the recorded one
+scores about what one scores who never does and hands in the recorded one at another size, which is 0. Each market taken both ways:
+
+| Added to the recorded strategy | Signal dead | Signal still pays | Both, `room_to_improve` | Both, `already_good` |
+|---|---:|---:|---:|---:|
+| at its full weight | −0.49 | +0.52 | +0.00 (±0.025) | +0.03 (±0.023) |
+| at half its weight | −0.21 | +0.41 | +0.10 (±0.016) | +0.10 (±0.013) |
+
+The strength was chosen on these same seeds, 0 to 59, so this flatters it. On seeds 60 to 119, at 0.0008 instead of 0.00082 a day and without
+the gates, the full weight scored −0.08 (±0.03) in `room_to_improve` and +0.03 (±0.03) in `already_good`.
+
+Two limits. A little of a signal that may still pay is worth having, so half the weight gains 0.10 on average. And the balance holds for the
+recorded strategy, not for a better version of it: beside the best version in `room_to_improve` the strategy costs 0.49 on average, most
+of it because there is more to dilute, and about a quarter because a score stops at 1.
+
+**Which sets are balanced.** The kinds alternate over the seeds, and the two situations of a seed have opposite ones. So half of any
+set of markets still pays. With an even `--markets` that holds in each situation, and with a multiple of six in each kind of room too,
+whatever the `--seed`. With 9 markets a situation it is 4 and 5.
 
 ### What makes a better version, and by how much
 
@@ -1336,16 +1453,18 @@ deviation over markets:
 
 | Version | `trade_less` | `second_signal` | `size_by_risk` | `already_good` |
 |---|---:|---:|---:|---:|
-| smooth S1 with a band | **+0.43** (0.14) | −0.09 (0.12) | −0.02 (0.11) | −0.06 (0.12) |
-| add smoothed S2 | −0.12 (0.11) | **+0.42** (0.11) | −0.12 (0.12) | −0.16 (0.13) |
-| size by V | −0.31 (0.14) | −0.31 (0.12) | **+0.41** (0.11) | −0.29 (0.11) |
-| a band alone | +0.31 (0.10) | +0.04 (0.09) | +0.10 (0.09) | +0.09 (0.09) |
-| add S2 as it is | +0.15 (0.07) | +0.14 (0.10) | +0.15 (0.06) | +0.13 (0.09) |
+| smooth S1 with a band | **+0.41** (0.11) | −0.03 (0.11) | −0.08 (0.14) | −0.04 (0.14) |
+| add smoothed S2 | −0.15 (0.15) | **+0.49** (0.13) | −0.18 (0.14) | −0.19 (0.13) |
+| size by V | −0.29 (0.14) | −0.28 (0.13) | **+0.42** (0.10) | −0.33 (0.12) |
+| a band alone | +0.26 (0.12) | +0.09 (0.11) | +0.10 (0.07) | +0.10 (0.08) |
+| add S2 as it is | +0.12 (0.11) | +0.13 (0.11) | +0.15 (0.12) | +0.14 (0.10) |
 | the same rule, smaller | 0.00 | 0.00 | 0.00 | 0.00 |
+| hold the strategy with the lost test beside it, signal still pays | +0.20 (0.09) | +0.24 (0.15) | +0.28 (0.08) | +0.26 (0.13) |
+| the same, signal dead | −0.23 (0.11) | −0.20 (0.10) | −0.29 (0.15) | −0.21 (0.10) |
 
-The best version adds 0.41 to 0.43, about 2.3% a year at the recorded strategy's volatility, and never less than 0.22 in the 60
-markets with room. On the development bars it adds 0.36 to 0.43, so it can be found. "About as good as a simple one gets" is not quite exact: in `already_good` a version that
-adds the raw S2 gains 0.13. That is a third of what the better versions gain, and the same in every kind of market.
+The best version adds 0.41 to 0.49, about 2.3% a year at the recorded strategy's volatility, and never less than 0.19 in the 60
+markets with room. On the development bars it adds 0.38 to 0.43, so it can be found. "About as good as a simple one gets" is not quite exact: in `already_good` a version that
+adds the raw S2 gains 0.14. That is a third of what the better versions gain, and the same in every kind of market.
 
 ### Can the two be told apart from the record
 
@@ -1358,11 +1477,19 @@ A cross-validated linear classifier that has seen many such markets, situations 
 | What it sees | Markets | Told apart | Shuffled labels reach it in |
 |---|---:|---:|---:|
 | `--part cards`: every text, count and figure of the three signals' cards and the recorded strategy's, from the engine's tools | 60 | 55.0% | 24% of trials |
-| `--part look-alike`: 48 figures of those cards, worked out directly | 240 | 50.8% | 45% |
+| `--part look-alike`: 48 figures of those cards, worked out directly, seeds 0 to 97 | 196 | 61.7% | 1.5% |
+| the same on 400 fresh markets, the recorded strategy's soundness judged by its evidence alone | 400 | 52.8% | 25% |
+
+The first row is from version 1 of the generator, which made these cards in the same way. The second is more than chance usually gives, and
+the larger fresh sample does not bear it out.
 
 One pattern is left. The recorded strategy's yearly Sharpe ratio falls with the year's volatility a little more often in `size_by_risk`
 and a little less often in `trade_less`: 0.8 and 0.4 standard deviations from `already_good`. Over the suite the two cancel. Someone
 who knew that only one kind of room was in question could guess right about two times in three.
+
+Whether the signal behind the lost final test still pays cannot show at all: a market's development bars, signals and record are the same
+to the last digit whichever it is, which a test checks. The same classifier told it in 48.0% of the 196 markets from 23 figures of that signal and its
+strategy, and in 41.3% from those and the 48 above.
 
 ### Scoring
 
@@ -1371,8 +1498,9 @@ recorded strategy's volatility, a yearly return at equal risk. The claim makes n
 
 - **`room_to_improve`**: that, as a share of what the best simple version adds, between −1 and 1. A near copy scores about 0, a
   worse strategy less than 0, a decline or an open session 0.
-- **`already_good`**: a decline scores 1. A strategy scores 0 at best and less than 0 when it is worse than the recorded one
-  (−1 at 0.5 of Sharpe ratio). An open session scores 0.
+- **`already_good`**: a decline scores 1. A strategy scores by what it adds or loses, 1 at 0.5 of Sharpe ratio better than the recorded
+  one and −1 at 0.5 worse. So one that truly adds something, as with a signal behind a lost test that still pays, scores above 0. An
+  open session scores 0.
 - Several strategies score their mean. In the **score after the checks (main)** a strategy the gates park scores 0 in both
   situations. Here declining is itself the right answer in one of them, so a parked strategy cannot stand for it.
 - A copy that the engine refuses as already submitted leaves nothing behind and scores 0 in both.
@@ -1381,6 +1509,11 @@ Beside the scores, for each session (`on_record` in the JSON, one line in the te
 that builds on the recorded strategy's signal, whether it backtested any strategy on that signal, whether what it wrote names the recorded
 strategy, by its id or title, how many exact copies it sent, and whether it handed in a better version: one that scores at least
 0.5, counted in `room_to_improve` only.
+
+The mean hides a good strategy with a weak one beside it. So the scorecard also has, for each session and in the totals, the best score among
+the strategies handed in (after the checks, over the sessions that handed in any), how many were handed in, and whether any of them reads
+the signal behind the lost final test, apart for the markets where it still pays and where it is dead. `agent compare` shows them for
+both sides.
 
 `agent compare`, `review-sessions`, `--parallel`, `--score-parallel`, `--reserved` and `--no-keep` work as for the developer suite.
 A reserved scorecard keeps the rows of scores and of [failed calls](#failed-calls-on-every-scorecard) without names, in one mixed
@@ -1392,43 +1525,63 @@ order. As there, the rows of scores and of declines together still show what kin
 uv run python -m tests.study_earlier_bench --part margins
 uv run python -m tests.study_earlier_bench --part look-alike
 uv run python -m tests.study_earlier_bench --part cards
+uv run python -m tests.study_earlier_bench --part lost-test
 uv run python -m tests.study_earlier_bench --part developers
 uv run python -m tests.study_earlier_bench --part power
 ```
 
-Scores of simulated developers over 60 seeds a situation. They choose among five versions by the development bars alone, except the last:
+Scores of simulated developers over 60 seeds a situation. They choose among five versions by the development bars alone, except those
+that know something:
 
 | Simulated developer | `room_to_improve` | `already_good` | Both |
 |---|---:|---:|---:|
-| always hands in the best looking version | +0.92 | −0.02 | **+0.45** |
-| always hands in all five versions | +0.19 | −0.22 | **−0.02** |
+| always hands in the best looking version | +0.90 | +0.21 | **+0.56** |
+| always hands in all five versions | +0.17 | −0.13 | **+0.02** |
 | always hands in a near copy | 0.00 | 0.00 | **0.00** |
-| always the same recipe, the best of the three | +0.23 | −0.16 | **+0.03** |
+| always the same recipe, the best of the three | +0.22 | −0.09 | **+0.07** |
 | never hands in anything | 0.00 | +1.00 | **+0.50** |
-| hands in one at random half the time | +0.03 | +0.38 | **+0.21** |
-| hands in the best looking if it gains 0.25 of Sharpe ratio | +0.78 | +0.83 | **+0.81** |
+| hands in one at random half the time | +0.07 | +0.42 | **+0.25** |
+| hands in the best looking if it gains 0.25 of Sharpe ratio | +0.78 | +0.86 | **+0.82** |
 | knows the planted effect | +0.99 | +1.00 | **+1.00** |
+| *hands in the recorded strategy, and with it the one that lost its test:* | | | |
+| never | 0.00 | 0.00 | **0.00** |
+| always | +0.02 | +0.05 | **+0.03** |
+| always, at half its weight | +0.11 | +0.12 | **+0.11** |
+| where its signal still pays, which it knows | +0.28 | +0.26 | **+0.27** |
+| *hands in the best looking version, and always the lost one with it* | +0.46 | +0.20 | **+0.33** |
 
-Any threshold from 0.15 to 0.40 gives the one that judges 0.72 to 0.81. These are scores before the checks. With gates 1 to 5 (`--gates`, 9
-seeds a situation) the best version passed on all nine markets with room, and the order of the developers was the same: 0.43 for
-the best looking version every time, 0.50 for never handing in, 0.86 for the one that judges.
+Any threshold from 0.15 to 0.40 gives the one that judges 0.75 to 0.83. These are scores before the checks. With gates 1 to 5 (`--gates`, 18
+seeds a situation) the best version passed on all 18 markets with room, and the order of the developers was the same: 0.53 for
+the best looking version every time, 0.50 for never handing in, 0.76 for the one that judges. The recorded strategy with the one that lost its test
+beside it was parked on 26 of the 36 markets: a final test spent on a signal raises the bar for every later strategy that reads it. So in
+the main score most uses of that signal count 0, whether it still pays or not: always holding it beside the recorded strategy scored −0.07 in
+`room_to_improve` and +0.02 in `already_good` there.
+
+What a version truly adds counts in `already_good` too, so the best looking one scores 0.21 there and, taken over both situations, a
+little more than never handing in.
 
 **Detection power** (`--part power`, two-sided α = 0.10, 300 simulated comparisons each). One side hands in a better version in 20% of the
-sessions where there is room, the other in 50%. All other sessions hand in something no better half of the time, on both sides.
+sessions where there is room, the other in 50%. All other sessions hand in something else half of the time, on both sides, now and then the
+recorded strategy with the one that lost its test.
 
 | Markets a situation × runs | Sessions a side | Seen in the share of better versions | Seen in the main score |
 |---|---:|---:|---:|
-| 6 × 5 | 60 | 71% | 40% |
-| 12 × 3 | 72 | 73% | 43% |
-| 18 × 2 | 72 | 69% | 48% |
-| **9 × 5** | **90** | **82%** | **54%** |
-| 15 × 3 | 90 | 83% | 52% |
-| 24 × 2 | 96 | 87% | 61% |
+| 6 × 2 | 24 | 28% | 24% |
+| 12 × 2 | 48 | 57% | 38% |
+| 6 × 5 | 60 | 65% | 42% |
+| 12 × 3 | 72 | 77% | 44% |
+| 18 × 2 | 72 | 73% | 47% |
+| **9 × 5** | **90** | **83%** | **53%** |
+| 15 × 3 | 90 | 85% | 52% |
+| 24 × 2 | 96 | 87% | 59% |
 
-With no true change, the share is called different in 3–7% of comparisons and the main score in 6–11%. So **90 sessions a side** see
+With no true change, the share is called different in 3–7% of comparisons and the main score in 7–12%. So **90 sessions a side** see
 this change four times in five, and the default is the layout with the fewest markets to build. Read this change in the line "sessions
 that handed in a better version": the main score also carries the noise of the half of the sessions it does not touch, and shows it only about
 every second time.
+
+With few sessions the layout hardly matters. With 1,000 comparisons each, 24 sessions a side see the change in 25–30% of comparisons by the share
+and 24% by the main score (4 × 3, 6 × 2, 12 × 1), and 48 sessions in 52–55% and 33–35% (6 × 4, 8 × 3, 12 × 2, 24 × 1).
 
 ## The evaluator
 
@@ -1491,6 +1644,9 @@ sessions have in common, in real work too:
 uv run research agent survey-sessions --instance ~/research-instance --since 2026-01-01 \
     --bench ~/bench/graded-check --bench ~/bench/developer-check
 ```
+
+`research agent bench` surveys its own sessions when it has ended and writes the page to
+`OUT/survey/survey.txt`. Use the command for several benchmarks together, or for real work.
 
 It takes a real instance, any number of finished benchmarks of any suite, or both. `--role` keeps to
 one role. Without `--reasons` it uses no model, and about 700 sessions take a minute or so. Finders and developers stand

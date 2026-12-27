@@ -30,6 +30,7 @@ import hashlib
 import itertools
 import json
 import math
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -404,7 +405,7 @@ def summarize_graded(card: dict) -> dict:
         k: card["bench"][k]
         for k in ("suite", "generator_version", "reserved", "runs", "markets", "bars",
                   "held_back", "sessions", "finished", "seeds_sha256",
-                  "engine_commit", "engine_modified", "efforts")
+                  "engine_commit", "engine_modified", "efforts", "providers")
         if k in card["bench"]
     }
     return {
@@ -479,18 +480,31 @@ def _is_unfinished(doc: dict) -> str | None:
     return None
 
 
-def compare_scorecards(first: str | Path, second: str | Path, *,
+def _as_paths(arg: str | Path | Sequence[str | Path]) -> list[str | Path]:
+    return [arg] if isinstance(arg, (str, Path)) else list(arg)
+
+
+def compare_scorecards(first: str | Path | Sequence[str | Path], second: str | Path | Sequence[str | Path], *,
                        setup_a: str | None = None, setup_b: str | None = None,
                        deals: int = DEALS, alpha: float = ALPHA) -> dict:
-    """Compare two finished graded scorecards on the same seeds (second minus first).
+    """Compare two finished scorecards (or two pooled groups of runs) on the same markets (second minus first).
 
-    Two scorecards built by different engine commits are comparable. Refuses if
-    either scorecard is unfinished, or if suite, generator version, reserved
-    mode, bar geometry, or seeds differ.
+    Two sides built by different engine commits are comparable. Refuses if any
+    scorecard is unfinished, if pooled runs on one side do not fit or repeat a
+    market, or if suite, generator version, reserved mode, bar geometry, or
+    markets differ.
     """
-    doc_a, path_a = _load_scorecard(first)
-    doc_b, path_b = _load_scorecard(second)
-    result = _compare_suite(doc_a, path_a, doc_b, path_b, setup_a, setup_b, deals, alpha)
+    from .pool import pool_side
+
+    doc_a, paths_a, unchecked_a = pool_side(_as_paths(first), setup_a, "first")
+    doc_b, paths_b, unchecked_b = pool_side(_as_paths(second), setup_b, "second")
+    result = _compare_suite(doc_a, paths_a[0], doc_b, paths_b[0], setup_a, setup_b, deals, alpha)
+    for side, paths, unchecked in (("first", paths_a, unchecked_a), ("second", paths_b, unchecked_b)):
+        if len(paths) > 1:
+            result[side]["paths"] = [str(p) for p in paths]
+            result[side]["path"] = ", ".join(result[side]["paths"])
+        if unchecked:
+            result[side]["contents_unchecked"] = True
     calls = compare_docs(doc_a, result["first"]["setup"], doc_b, result["second"]["setup"], deals=deals, alpha=alpha)
     return {**result, FAILED_CALLS: calls}
 
@@ -536,7 +550,14 @@ def _compare_suite(doc_a: dict, path_a: Path, doc_b: dict, path_b: Path, setup_a
         raise AgentError("cannot compare scorecards without a seeds digest")
     if dig_a != dig_b:
         sa, sb = ba.get("seeds"), bb.get("seeds")
-        detail = f" ({sa} vs {sb})" if (sa is not None and sb is not None) else ""
+        ea = ba.get("empty_seeds") or ([ba["empty_seed"]] if ba.get("empty_seed") is not None else None)
+        eb = bb.get("empty_seeds") or ([bb["empty_seed"]] if bb.get("empty_seed") is not None else None)
+        if sa is not None and sb is not None and sa == sb and ea != eb:
+            detail = f" (empty seeds {ea} vs {eb})"
+        elif sa is not None and sb is not None:
+            detail = f" ({sa} vs {sb})"
+        else:
+            detail = ""
         raise AgentError(f"cannot compare scorecards built on different seeds{detail}")
 
     name_a = _pick_setup(doc_a, setup_a, "first")
@@ -583,6 +604,7 @@ def _compare_suite(doc_a: dict, path_a: Path, doc_b: dict, path_b: Path, setup_a
         "first": {
             "path": str(path_a),
             "setup": name_a,
+            "provider": (ba.get("providers") or {}).get(name_a),
             "effort": (ba.get("efforts") or {}).get(name_a),
             "engine_commit": ba.get("engine_commit"),
             "engine_modified": ba.get("engine_modified"),
@@ -592,6 +614,7 @@ def _compare_suite(doc_a: dict, path_a: Path, doc_b: dict, path_b: Path, setup_a
         "second": {
             "path": str(path_b),
             "setup": name_b,
+            "provider": (bb.get("providers") or {}).get(name_b),
             "effort": (bb.get("efforts") or {}).get(name_b),
             "engine_commit": bb.get("engine_commit"),
             "engine_modified": bb.get("engine_modified"),
@@ -629,9 +652,15 @@ def _fmt_comp(c: dict | None) -> str:
 
 
 def format_comparison(result: dict) -> str:
+    text = _format_suite_comparison(result)
+    unchecked = [f"{side} ({result[side]['setup']})" for side in ("first", "second") if result[side].get("contents_unchecked")]
+    if unchecked:
+        note = f"Note: set-up contents could not be compared for {' and '.join(unchecked)}."
+        head, sep, tail = text.partition("\n\n")
+        text = f"{head}\n{note}{sep}{tail}" if sep else f"{text.rstrip()}\n{note}\n"
     calls = result[FAILED_CALLS]
     sides = {f"{side} ({result[side]['setup']})": calls[side] for side in ("first", "second")}
-    return with_failed_calls(_format_suite_comparison(result), sides, calls["comparison"])
+    return with_failed_calls(text, sides, calls["comparison"])
 
 
 def _format_suite_comparison(result: dict) -> str:
@@ -651,9 +680,9 @@ def _format_suite_comparison(result: dict) -> str:
         f"Generator v{result['generator_version']}, {result['markets']} planted market(s), "
         f"seeds digest {result['seeds_sha256'][:12]}.",
         f"  first:  {a['setup']} from {a['path']} (engine {a['engine_commit'] or 'unknown'}"
-        + (", modified" if a.get("engine_modified") else "") + f", effort {a.get('effort') or 'not recorded'})",
+        + (", modified" if a.get("engine_modified") else "") + f", provider {a.get('provider') or 'claude'}, effort {a.get('effort') or 'not recorded'})",
         f"  second: {b['setup']} from {b['path']} (engine {b['engine_commit'] or 'unknown'}"
-        + (", modified" if b.get("engine_modified") else "") + f", effort {b.get('effort') or 'not recorded'})",
+        + (", modified" if b.get("engine_modified") else "") + f", provider {b.get('provider') or 'claude'}, effort {b.get('effort') or 'not recorded'})",
         "",
         f"Main score: {a['score']:.4f} -> {b['score']:.4f} (difference {m['difference']:+.4f})",
     ]
@@ -712,7 +741,7 @@ def format_graded(card: dict) -> str:
     if not b["reserved"]:
         lines.append(f"First seed {b['seed']}. Engine {b['engine_commit']}.")
         for s in card["setups"]:
-            lines.append(f"  {s['name']} from {s['from']}, model {s['model']}, effort {s.get('effort') or 'not recorded'}, assignment {s['assignment']}")
+            lines.append(f"  {s['name']} from {s['from']}, provider {s.get('provider', 'claude')}, model {s['model']}, effort {s.get('effort') or 'not recorded'}, assignment {s['assignment']}")
         if len(names) == 2:
             lines.append("They differ in " + (", ".join(card["differ_in"]) or "nothing the bench compares"))
 

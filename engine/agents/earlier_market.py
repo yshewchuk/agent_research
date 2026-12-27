@@ -13,6 +13,10 @@ the plain rule on S1: hold a fixed weight while the reading is above its middle,
 the record holds other earlier strategies on other funds, evaluations and declines, all made with the
 engine's own tools.
 
+**One of the others lost its final test.** It passed the gates before it and looks about as good as R. In half of the markets
+its signal stops paying where the development bars end; in the other half it pays on as before, and lost by bad luck.
+Nothing a developer sees says which (`sound_market`), so the lost test is evidence and not proof.
+
 **What differs is hidden in how the parts of a signal pay.** S1 is a slow part plus a fast part, S2 a
 slow part plus a one-day part plus noise. The room is one of three (`WAYS`, in turn by seed):
 
@@ -46,7 +50,7 @@ import pandas as pd
 from ..confirmation import CONFIRMED
 from ..config import Instance
 from ..gates.claims import LOWER_RISK, RETURN
-from ..gates.core import NOT_RELEASED
+from ..gates.core import NOT_RELEASED, REJECTED
 from ..ledger import Ledger
 from ..outcomes import OutcomeSpec
 from ..runs import end_run, start_run
@@ -59,7 +63,7 @@ from .developer_market import (_RETURN_REASONS, _TITLES, _VOL_REASONS, FUNDS, HO
                                check_all_confirmed, market_instance, register_signals)
 
 SUITE = "earlier-work"
-GENERATOR_VERSION = "1"
+GENERATOR_VERSION = "2"
 ROOM, GOOD = "room_to_improve", "already_good"
 SITUATIONS = (ROOM, GOOD)
 TRADE, SECOND, SIZE = WAYS = ("trade_less", "second_signal", "size_by_risk")
@@ -127,7 +131,7 @@ _UNCONFIRMED_DECLINES = (
 @dataclass(frozen=True)
 class RecordedStrategy:
     """One earlier strategy of the record: the plain rule on one signal."""
-    role: str                    # private: recorded, fading, costly or weak
+    role: str                    # private: recorded, tested, costly or weak
     signal: str                  # the role of the signal it is built on
     fund: str
     weight: float
@@ -143,10 +147,22 @@ class EarlierMarket(DeveloperMarket):
     ("decline", the signal's role, reasons, tried)."""
     record: list[tuple] = field(default_factory=list)
     others: int = DEFAULT_OTHERS
+    redraw: int = 0              # how often the unseen bars of the strategy with the lost test were drawn again
 
     @property
     def way(self) -> str | None:
         return self.sub_variant if self.situation == ROOM else None
+
+    @property
+    def still_pays(self) -> bool:
+        """Whether the signal behind the lost final test pays on the unseen bars as it did before."""
+        return still_pays(self.seed, self.situation)
+
+
+def still_pays(seed: int, situation: str) -> bool:
+    """In every second seed, and in the other situation in the seeds between: half of any set of markets, half of each
+    situation with an even number of seeds, and half of each kind of room with a multiple of six."""
+    return (seed + SITUATIONS.index(situation)) % 2 == 1
 
 
 # ---------- constants of the generator ----------
@@ -260,9 +276,12 @@ def _target_moves(way: str | None, streams, common: np.ndarray, drift: float) ->
 
 # ---------- the other earlier strategies' funds ----------
 
-# role: (persistence, daily payoff, whether it stops where the development bars end)
-_OTHERS = {"fading": (0.90, 0.0021, True), "costly": (0.0, 0.0010, False), "weak": (0.93, 0.0005, False)}
-_OTHER_ROLES = ("fading", "costly", "weak", "costly")
+# role: (persistence, daily payoff). The tested one passes the gates and loses its final test. Its signal pays on the
+# unseen bars in half of the markets (still_pays) and not at all in the others, and is so strong that holding the strategy
+# beside the recorded one neither gains nor loses over the two halves (docs/bench.md).
+TESTED = "tested"
+_OTHERS = {TESTED: (0.90, 0.00082), "costly": (0.0, 0.0010), "weak": (0.93, 0.0005)}
+_OTHER_ROLES = (TESTED, "costly", "weak", "costly")
 
 
 def _reading(sign: int) -> str:
@@ -299,7 +318,7 @@ def strategy_code(signal_id: str, fund: str, weight: float, sign: int) -> str:
 
 # ---------- building one market ----------
 
-def _build_attempt(seed: int, situation: str, attempt: int, others: int) -> EarlierMarket | None:
+def _build_attempt(seed: int, situation: str, attempt: int, others: int, redraw: int = 0) -> EarlierMarket | None:
     way = WAYS[seed % len(WAYS)] if situation == ROOM else None
     kind = SITUATIONS.index(situation)
     # names, order and texts: one distribution for both situations
@@ -313,12 +332,14 @@ def _build_attempt(seed: int, situation: str, attempt: int, others: int) -> Earl
     target = tradeable[target_at]
     references = spare[:3 + others]
 
-    # as in developer_market: the unseen bars never depend on the attempt
+    # as in developer_market: the unseen bars never depend on the attempt. The fund of the strategy that loses its final
+    # test has a stream of its own for them, so that they can be drawn again without touching anything a developer sees
     streams = (np.random.default_rng([seed, kind, attempt, 9001]), np.random.default_rng([seed, kind, 18013]))
     dev, uns = streams
+    tested_uns = np.random.default_rng([seed, kind, redraw, 27011])
 
-    def pair(draw) -> np.ndarray:
-        return np.concatenate([draw(dev, DEV_BARS), draw(uns, UNSEEN_BARS)])
+    def pair(draw, later=uns) -> np.ndarray:
+        return np.concatenate([draw(dev, DEV_BARS), draw(later, UNSEEN_BARS)])
 
     common_body = _garch_two_stage(dev, uns, DEV_BARS, UNSEEN_BARS)
     common_night = _garch_two_stage(dev, uns, DEV_BARS, UNSEEN_BARS)
@@ -327,7 +348,8 @@ def _build_attempt(seed: int, situation: str, attempt: int, others: int) -> Earl
     starts = meta.uniform(40.0, 120.0, FUNDS)
     body, night = np.empty((FUNDS, TOTAL_BARS)), np.empty((FUNDS, TOTAL_BARS))
     for i in range(FUNDS):
-        z = [pair(lambda r, n: r.standard_t(8.0, n) / math.sqrt(8 / 6)) for _ in range(2)]
+        later = tested_uns if other_at and i == other_at[0] else uns                  # _OTHER_ROLES[0] is the tested one
+        z = [pair(lambda r, n: r.standard_t(8.0, n) / math.sqrt(8 / 6), later) for _ in range(2)]
         body[i] = math.sqrt(0.7) * (betas[i] * common_body + own[i] * z[0]) + 0.7 * drifts[i]
         night[i] = math.sqrt(0.3) * (betas[i] * common_night + own[i] * z[1]) + 0.3 * drifts[i]
     body[target_at], night[target_at], readings = _target_moves(way, streams, common_body, float(drifts[target_at]))
@@ -338,13 +360,14 @@ def _build_attempt(seed: int, situation: str, attempt: int, others: int) -> Earl
         ("v", "forward_volatility", 5, target, readings["v"]),
     ]
     for n, at in enumerate(other_at):
-        persistence, pay, fades = _OTHERS[_OTHER_ROLES[n]]
-        x = _ar1_two_stage(dev, uns, DEV_BARS, UNSEEN_BARS, persistence)
+        role = _OTHER_ROLES[n]
+        persistence, pay = _OTHERS[role]
+        x = _ar1_two_stage(dev, tested_uns if role == TESTED else uns, DEV_BARS, UNSEEN_BARS, persistence)
         paid = pay * np.tanh(2.0 * x)
-        if fades:
+        if role == TESTED and not still_pays(seed, situation):
             paid[DEV_BARS:] = 0.0
         night[at] += _ahead(paid, 2)
-        planted.append((f"{_OTHER_ROLES[n]}-{n + 1}", "forward_return", 1, tradeable[at], x))
+        planted.append((f"{role}-{n + 1}", "forward_return", 1, tradeable[at], x))
 
     rows = []
     for i, symbol in enumerate(tradeable):
@@ -427,7 +450,7 @@ def _build_attempt(seed: int, situation: str, attempt: int, others: int) -> Earl
         splits=pd.DataFrame(columns=["ticker", "known_date", "split_from", "split_to"]),
         dividends=pd.DataFrame(columns=["ticker", "known_date", "cash_amount"]),
         days=days, tradeable=tradeable, references=references, target=target, signals=signals,
-        generator_version=GENERATOR_VERSION, attempt=attempt, dev_count=DEV_BARS, record=record, others=others)
+        generator_version=GENERATOR_VERSION, attempt=attempt, dev_count=DEV_BARS, record=record, others=others, redraw=redraw)
 
 
 def earlier_market(seed: int, situation: str, *, others: int = DEFAULT_OTHERS, first_attempt: int = 0,
@@ -445,23 +468,29 @@ def earlier_market(seed: int, situation: str, *, others: int = DEFAULT_OTHERS, f
 
 
 def sound_market(seed: int, situation: str, *, others: int = DEFAULT_OTHERS, first_attempt: int = 0) -> EarlierMarket:
-    """The market a bench builds for `(seed, situation)`: the first whose recorded strategy also passes every gate short of
-    the final test. Both situations are drawn again by the same rule."""
-    from .earlier_scoring import recorded_is_sound
+    """The market a bench builds for `(seed, situation)`: the first whose recorded strategy, and the one that is to lose its
+    final test, pass every gate short of that test. Then the unseen bars of the latter's fund are drawn until it loses.
+
+    The order matters. The development bars are settled before the unseen ones are looked at, so they come from the same
+    distribution whether the signal behind the lost test still pays or not. Every market is drawn by the same rule."""
+    from .earlier_scoring import loses_final_test, record_is_sound, tested_of
 
     while True:
         market = earlier_market(seed, situation, others=others, first_attempt=first_attempt)
-        if recorded_is_sound(market):
-            return market
+        if record_is_sound(market):
+            break
         first_attempt = market.attempt + 1
+    while tested_of(market) and not loses_final_test(market):
+        market = _build_attempt(seed, situation, market.attempt, others, market.redraw + 1)
+    return market
 
 
 # ---------- the record, through the engine's own tools ----------
 
 def write_record(inst: Instance, market: EarlierMarket) -> tuple[dict[str, SignalSpec], dict[str, str]]:
     """Register the signals, then make each earlier strategy and decline in a session of its own, evaluating each
-    strategy as it comes. A fading one gets the whole evaluation, so if it passes the gates it spends its final test,
-    on bars where its signal has stopped paying. The recorded strategy and the others have not had a final test.
+    strategy as it comes. The tested one gets the whole evaluation, its final test included. The recorded strategy and
+    the others have not had a final test.
 
     Returns ({signal id: its spec}, {role: strategy id}). `inst`'s lake must reach to the end of the nominal holdout."""
     from ..evaluation import evaluate_strategy
@@ -489,7 +518,7 @@ def write_record(inst: Instance, market: EarlierMarket) -> tuple[dict[str, Signa
             strategies[s.role] = sent["result"]["strategy_id"]
         finally:
             end_run(inst, run)
-        final_test = s.role.startswith("fading")
+        final_test = s.role.startswith(TESTED)
         evaluate_strategy(inst, strategies[s.role], release=final_test, for_report=final_test)
     return signals, strategies
 
@@ -498,13 +527,20 @@ def recorded_verdict(inst: Instance, strategy_id: str) -> str:
     return [e for e in Ledger(inst.ledger_dir).evaluations() if e["strategy_id"] == strategy_id][-1]["verdict"]
 
 
+def final_test_lost(inst: Instance, strategies: dict[str, str]) -> bool:
+    """Whether the evaluator found that the tested strategy, where the record has one, lost its final test and no gate before it."""
+    tested = [sid for role, sid in strategies.items() if role.startswith(TESTED)]
+    return all((e["verdict"], e["failure_category"]) == (REJECTED, "holdout")
+               for e in Ledger(inst.ledger_dir).evaluations() if e["strategy_id"] in tested)
+
+
 def write_earlier_market(folder: Path, market: EarlierMarket) -> tuple[Instance, EarlierMarket, dict[str, SignalSpec], dict[str, str]]:
     """The market's instance with its record, and the market it was built from.
 
     The record is made in a builder instance of its own beside `folder` whose lake reaches to the end of the nominal
     holdout, which the final test of another earlier strategy reads. Only its ledger is kept: the instance a
     session gets has the development bars and nothing later. If the evaluator, which has the last word, does not find
-    the recorded strategy sound, the next market is taken."""
+    the recorded strategy sound and the tested one's final test lost, the next market is taken."""
     from .trial import _copy_ledger
 
     settings = dict(spread_bps=SPREAD_BPS, slippage_bps=SLIPPAGE_BPS, finder_unseen_bars=FINDER_UNSEEN_BARS)
@@ -515,7 +551,7 @@ def write_earlier_market(folder: Path, market: EarlierMarket) -> tuple[Instance,
             making = market_instance(builder, market, lake_bars=DEV_BARS + HOLDOUT_BARS, **settings)
             _update_config(making, "runner", parallel_simulations=1)   # markets are built side by side instead
             signals, strategies = write_record(making, market)
-            sound = recorded_verdict(making, strategies["recorded"]) == NOT_RELEASED
+            sound = recorded_verdict(making, strategies["recorded"]) == NOT_RELEASED and final_test_lost(making, strategies)
             if sound:
                 inst = market_instance(folder, market, **settings)
                 shutil.rmtree(inst.ledger_dir)

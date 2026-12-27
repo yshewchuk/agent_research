@@ -14,9 +14,12 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import tempfile
 from collections.abc import Callable
 from datetime import date
 from functools import partial
+from pathlib import Path
 
 import numpy as np
 
@@ -64,9 +67,11 @@ def values_shape(bars: int, group: tuple[str, ...] | None) -> tuple[int, ...]:
 
 def _cached(ctx: RunContext, signal_id: str, shape: tuple[int, ...]) -> np.ndarray | None:
     f = ctx.registered_dir / f"{signal_id}.npy"
-    if not f.is_file():
+    try:
+        raw = f.read_bytes()
+    except FileNotFoundError:
         return None
-    arr = np.load(io.BytesIO(f.read_bytes()), allow_pickle=False)
+    arr = np.load(io.BytesIO(raw), allow_pickle=False)
     return arr if arr.dtype == np.float64 and arr.shape == shape else None
 
 
@@ -74,9 +79,17 @@ def _cache(ctx: RunContext, signal_id: str, values: np.ndarray | None) -> None:
     ctx.registered_dir.mkdir(exist_ok=True)
     if values is None:
         (ctx.registered_dir / f"{signal_id}.failed").write_text("")
-    else:
-        with open(ctx.registered_dir / f"{signal_id}.npy", "wb") as fh:
+        return
+    # atomic rename so another call reading the run's cache at the same moment never sees a half-written file
+    fd, name = tempfile.mkstemp(dir=ctx.registered_dir, prefix=f".{signal_id}.", suffix=".npy")
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
             np.save(fh, np.asarray(values, dtype=np.float64), allow_pickle=False)
+        os.replace(tmp, ctx.registered_dir / f"{signal_id}.npy")
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _recompute(ctx, card, group):

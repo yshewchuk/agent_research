@@ -20,7 +20,6 @@ import time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -199,11 +198,10 @@ def _eval_source_unseen(env: MarketEnv, make_source, claim: str, *, run_gates: b
     verdict = None
     if run_gates:
         subj = Subject(make_source=lambda params, market: make_source(), declared={}, claim=claim)
-        # the stress gate's report on four more benchmarks decides nothing and takes half the time
-        with mock.patch("engine.gates.core.benchmark_report", lambda *a, **k: {}):
-            verdict = evaluate(subj, env.dev_inputs, release_holdout=None, settings=env.settings,
-                               constraints=CONSTRAINTS, starting_cash=STARTING_CASH,
-                               holdout_bars=HOLDOUT_BARS, benchmark_fund=env.benchmark_fund).verdict
+        verdict = evaluate(subj, env.dev_inputs, release_holdout=None, settings=env.settings,
+                           constraints=CONSTRAINTS, starting_cash=STARTING_CASH,
+                           holdout_bars=HOLDOUT_BARS, benchmark_fund=env.benchmark_fund,
+                           for_report=False).verdict
     return {"score": sc, "claim": claim, "measure": m, "details": det, "gates_verdict": verdict}
 
 

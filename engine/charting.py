@@ -153,6 +153,15 @@ def _line(fig, xs, ys, colour, width):
     return Line2D(xs, ys, transform=fig.transFigure, color=colour, linewidth=width, solid_capstyle="round")
 
 
+def load_matplotlib() -> None:
+    """Import what `render_chart` draws with. Something in a first import of matplotlib keeps the frames of
+    whoever asked for it, and so everything they hold, until Python next looks for unused objects. A server
+    imports it before a call has loaded its tables."""
+    import matplotlib.dates  # noqa: F401
+    from matplotlib.backends.backend_agg import FigureCanvasAgg  # noqa: F401
+    from matplotlib.figure import Figure  # noqa: F401
+
+
 def render_chart(path: str | Path, keys: np.ndarray, calendar: bool, series: list[tuple[str, np.ndarray]],
                  rebase: bool = False, log: bool = False, ratio: tuple[int, int] | None = None,
                  title: str | None = None, minutes: bool = False) -> dict:

@@ -71,7 +71,7 @@ def _table(input_dir: str, name: str) -> dict:
 
 def _load_market(input_dir: str, job: dict):
     from .fills import DEFAULT_PLACEMENT_BARS
-    from .market import market_from_columns
+    from .market import FIELDS, market_from_columns
 
     ids = list(job.get("signals") or [])
     signals = {}
@@ -86,6 +86,10 @@ def _load_market(input_dir: str, job: dict):
                                  signals, clock, series, names, job.get("placement_bars", DEFAULT_PLACEMENT_BARS))
     if job["entry"] in READS_LATER:
         market.offered = frozenset(job["offered"])
+    # every field is worked out here, before the limits: a job's memory limit is for its own code. In this
+    # order (a price beside the same price as traded) each column of the bars is soon let go.
+    for field in sorted(FIELDS, key=lambda f: f.removeprefix("raw_")):
+        market.arrays[field]
     return market
 
 

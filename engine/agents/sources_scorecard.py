@@ -395,7 +395,7 @@ def summarize_sources(card: dict) -> dict:
         k: card["bench"][k]
         for k in ("suite", "generator_version", "reserved", "runs", "markets", "bars",
                   "held_back", "sessions", "finished", "seeds_sha256",
-                  "engine_commit", "engine_modified", "efforts")
+                  "engine_commit", "engine_modified", "efforts", "providers")
         if k in card["bench"]
     }
     return {
@@ -440,7 +440,14 @@ def compare_sources_scorecards(doc_a: dict, path_a: Path, doc_b: dict, path_b: P
         raise AgentError("cannot compare scorecards without a seeds digest")
     if dig_a != dig_b:
         sa, sb = ba.get("seeds"), bb.get("seeds")
-        detail = f" ({sa} vs {sb})" if (sa is not None and sb is not None) else ""
+        ea = ba.get("empty_seeds") or ([ba["empty_seed"]] if ba.get("empty_seed") is not None else None)
+        eb = bb.get("empty_seeds") or ([bb["empty_seed"]] if bb.get("empty_seed") is not None else None)
+        if sa is not None and sb is not None and sa == sb and ea != eb:
+            detail = f" (empty seeds {ea} vs {eb})"
+        elif sa is not None and sb is not None:
+            detail = f" ({sa} vs {sb})"
+        else:
+            detail = ""
         raise AgentError(f"cannot compare scorecards built on different seeds{detail}")
 
     name_a = _pick_setup(doc_a, setup_a, "first")
@@ -487,6 +494,7 @@ def compare_sources_scorecards(doc_a: dict, path_a: Path, doc_b: dict, path_b: P
         "first": {
             "path": str(path_a),
             "setup": name_a,
+            "provider": (ba.get("providers") or {}).get(name_a),
             "effort": (ba.get("efforts") or {}).get(name_a),
             "engine_commit": ba.get("engine_commit"),
             "engine_modified": ba.get("engine_modified"),
@@ -498,6 +506,7 @@ def compare_sources_scorecards(doc_a: dict, path_a: Path, doc_b: dict, path_b: P
         "second": {
             "path": str(path_b),
             "setup": name_b,
+            "provider": (bb.get("providers") or {}).get(name_b),
             "effort": (bb.get("efforts") or {}).get(name_b),
             "engine_commit": bb.get("engine_commit"),
             "engine_modified": bb.get("engine_modified"),
@@ -544,9 +553,9 @@ def format_sources_comparison(result: dict) -> str:
         f"Generator v{result['generator_version']}, {result['markets']} planted market(s), "
         f"seeds digest {result['seeds_sha256'][:12]}.",
         f"  first:  {a['setup']} from {a['path']} (engine {a['engine_commit'] or 'unknown'}"
-        + (", modified" if a.get("engine_modified") else "") + f", effort {a.get('effort') or 'not recorded'})",
+        + (", modified" if a.get("engine_modified") else "") + f", provider {a.get('provider') or 'claude'}, effort {a.get('effort') or 'not recorded'})",
         f"  second: {b['setup']} from {b['path']} (engine {b['engine_commit'] or 'unknown'}"
-        + (", modified" if b.get("engine_modified") else "") + f", effort {b.get('effort') or 'not recorded'})",
+        + (", modified" if b.get("engine_modified") else "") + f", provider {b.get('provider') or 'claude'}, effort {b.get('effort') or 'not recorded'})",
         "",
         f"Main score:     {_fmt_val(a['score'])} -> {_fmt_val(b['score'])} ({_fmt_comp(m)})",
         f"{family.title + ' capture:':<15} {_fmt_val(a[capture])} -> {_fmt_val(b[capture])} ({_fmt_comp(sr)})",
@@ -591,7 +600,7 @@ def format_sources(card: dict) -> str:
             offered = (f"stock_group {'on' if s.get('stock_groups') else 'off'}" if own == "stocks"
                        else f"series {_fmt_setup_series(s)}")
             lines.append(f"  {s['name']} from {s['from']}, {offered}, "
-                         f"model {s['model']}, effort {s.get('effort') or 'not recorded'}, assignment {s['assignment']}")
+                         f"provider {s.get('provider', 'claude')}, model {s['model']}, effort {s.get('effort') or 'not recorded'}, assignment {s['assignment']}")
         if len(names) == 2:
             lines.append("They differ in " + (", ".join(card["differ_in"]) or "nothing the bench compares"))
 

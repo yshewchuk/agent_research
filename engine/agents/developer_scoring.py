@@ -208,6 +208,12 @@ def score_after_checks(run: dict) -> float | None:
     """
     if run["action"] != "submitted":
         return run["score"]
+    scores = strategy_scores_after_checks(run)
+    return None if scores is None else score_session_outcome(run["situation"], scores, declined=False)[0]
+
+
+def strategy_scores_after_checks(run: dict) -> list[float] | None:
+    """What each strategy of the run counts for in its score after the checks."""
     strategies = run.get("strategies")
     if not strategies or any(k not in s for s in strategies for k in ("gates_verdict", "unseen_measure", "score")):
         return None
@@ -215,8 +221,7 @@ def score_after_checks(run: dict) -> float | None:
         as_decline = 0.0             # earlier_scoring.py: declining is itself the right answer in one of these
     else:
         as_decline, _ = score_session_outcome(run["situation"], [], declined=True)
-    scores = [as_decline if s["gates_verdict"] == INSUFFICIENT else s["score"] for s in strategies]
-    return score_session_outcome(run["situation"], scores, declined=False)[0]
+    return [as_decline if s["gates_verdict"] == INSUFFICIENT else s["score"] for s in strategies]
 
 
 # ---------- full-market input builder & oracle measurement ----------
@@ -610,7 +615,7 @@ def score_developer_trial(manifest: dict, market_instance: Instance, answers_pat
     With `jobs` (a scoring_jobs.ScoringJobs) every strategy is scored in a process of its own, several at a
     time; without it, one after another in this process. The result is the same.
     """
-    from .earlier_scoring import session_facts
+    from .earlier_scoring import lost_signal, session_facts
 
     answers, _ = load_developer_answers(answers_path)
     situation = answers["situation"]
@@ -642,6 +647,9 @@ def score_developer_trial(manifest: dict, market_instance: Instance, answers_pat
             "strategies": [],
             "declines": [],
         }
+        if r.get("scoring_problem"):
+            row["scoring_problem"] = r["scoring_problem"]
+            return row
         if not run_id:
             return row
 
@@ -673,6 +681,7 @@ def score_developer_trial(manifest: dict, market_instance: Instance, answers_pat
                 )
                 if answers.get("suite") == EARLIER_SUITE:
                     row["on_record"] = session_facts(ledger, run_id, answers, strat_rows)
+                    row["lost_signal"] = lost_signal(answers, strat_rows)
         except ScoringJobFailed as exc:
             row["scoring_problem"] = str(exc)[:300]
         except Exception as exc:  # noqa: BLE001

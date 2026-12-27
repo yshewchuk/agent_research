@@ -1080,20 +1080,36 @@ def survey_sessions(instance: str | Path | None = None, benches: list[str | Path
         host = inst or _setup_instance(paths[0])
         model, effort = ready(host, model, effort)
     say(f"reading {len(jobs)} session(s)")
-    read = [f for f in read_all(jobs, parallel) if role is None or f.role in ("", role)]
-    for s in sources:
-        mine = [f for f in read if f.source == s["name"]]
-        s.update({r: sum(f.role == r and not f.left_out for f in mine) for r in ROLES}, left_out=sum(bool(f.left_out) for f in mine))
-    doc = dict(survey(read, sources), since=since, role=role, left_out_benchmarks=[{"benchmark": str(p), "why": why} for p, why in left.items()])
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(folder, 0o700)
+    read, doc = _surveyed(jobs, sources, parallel, role)
+    doc = dict(doc, since=since, role=role, left_out_benchmarks=[{"benchmark": str(p), "why": why} for p, why in left.items()])
     text = _write(folder, doc)
     if reasons:
         text = _write(folder, dict(doc, reasons=sort_reasons(host, read, folder, model, effort, say)))
     return folder, text
 
 
+def survey_bench(out: str | Path) -> Path:
+    """The page of one benchmark, in its own output folder: `research agent bench` writes it when it
+    has ended. No model is used. Refused, as ever, for reserved markets and for an unfinished benchmark."""
+    out = Path(out).expanduser().resolve()
+    _, doc = _surveyed(bench_jobs(out), [{"name": str(out), "kind": "benchmarks"}], PARALLEL)
+    folder = out / "survey"
+    _write(folder, dict(doc, since=None, role=None, left_out_benchmarks=[]))
+    return folder / "survey.txt"
+
+
+def _surveyed(jobs: list[Job], sources: list[dict], parallel: int, role: str | None = None) -> tuple[list[Facts], dict]:
+    """The sessions as they were read, and the survey of them; `sources` gets how many each one gave."""
+    read = [f for f in read_all(jobs, parallel) if role is None or f.role in ("", role)]
+    for s in sources:
+        mine = [f for f in read if f.source == s["name"]]
+        s.update({r: sum(f.role == r and not f.left_out for f in mine) for r in ROLES}, left_out=sum(bool(f.left_out) for f in mine))
+    return read, survey(read, sources)
+
+
 def _write(folder: Path, doc: dict) -> str:
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(folder, 0o700)
     text = format_survey(doc)
     _private(folder / "survey.json", (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode())
     _private(folder / "survey.txt", text.encode())

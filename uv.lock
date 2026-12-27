@@ -29,6 +29,7 @@ source = { editable = "." }
 dependencies = [
     { name = "boto3" },
     { name = "exchange-calendars" },
+    { name = "httpx2" },
     { name = "matplotlib" },
     { name = "mcp" },
     { name = "pandas" },
@@ -48,6 +49,7 @@ dev = [
 requires-dist = [
     { name = "boto3", specifier = ">=1.34" },
     { name = "exchange-calendars", specifier = ">=4.9" },
+    { name = "httpx2", specifier = ">=2,<3" },
     { name = "matplotlib", specifier = ">=3.8" },
     { name = "mcp", specifier = ">=2,<3" },
     { name = "pandas", specifier = ">=2.2" },
