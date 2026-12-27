@@ -183,6 +183,7 @@ def daily_calls():
         "finder": [("list_universe", {}), ("search_ledger", {}), ("explore", explore), ("chart", chart),
                    ("test_signal", {"code": SIGNAL.replace("AAA", "CCC"), "outcome": outcome}),
                    ("register_signal", {"trial_id": "$last", "title": "T", "predicts": "p", "reason": "r"}),
+                   ("correct_signal", {"signal_id": "sig-0002", "correction": "c"}),
                    ("search_ledger", {"id": "sig-0002"}), ("search_ledger", {"id": "str-0001"}),
                    ("report_nothing_found", {"summary": "s", "reasons": "r", "tried": "t"}), ("explore", explore)],
         "developer": [("list_universe", {}), ("search_ledger", {"id": "sig-0001"}), ("explore", read), ("chart", chart),
