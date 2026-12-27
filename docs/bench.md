@@ -89,6 +89,7 @@ is `OPENAI_API_KEY`. Use an endpoint you trust with the set-up's texts and tool 
 - `provider` in `bench.yaml` takes precedence over `--provider`, which takes precedence
   over `config/agents.yaml`. Select the model as usual with `bench.yaml`, `--model` or
   the role's model in `config/budgets.yaml`, in that order. Effort applies to Claude Code.
+  API sessions use each model's default reasoning effort.
   To compare two providers, name a provider and model in each set-up's `bench.yaml`.
   The scorecard and `agent compare` identify each side's provider.
 - Put the key in the set-up's `.env`. The launcher reads it there and keeps it out of
@@ -101,7 +102,7 @@ is `OPENAI_API_KEY`. Use an endpoint you trust with the set-up's texts and tool 
   hosts in order in `agent_summary.json`. Set `api.images: true` for a vision model.
   Otherwise the chart reply says why the picture is absent.
 - OpenRouter requests require tool support, deny data collection, request zero retention,
-  disable web search and turn off fallback routing. Use an account or guardrail set to
+  disable web search and turn off fallback routing. The same rules apply to regional hosts. Use an account or guardrail set to
   [ZDR only](https://openrouter.ai/docs/guides/routing/provider-selection#zero-data-retention-enforcement)
   to exclude Safety Retention hosts too. Leave account-wide tool plugins off.
 - The runner keeps the prompt prefix stable for caching. On OpenRouter it also requests
@@ -110,9 +111,10 @@ is `OPENAI_API_KEY`. Use an endpoint you trust with the set-up's texts and tool 
   endpoints can omit it only without a dollar limit. The limit stops the next request
   once reported spending reaches it. The last reply can exceed it, and a lost reply may
   have been billed. Use a provider-side cap for a hard spending limit.
-- Rate limits, dropped connections and short outages get three retries with increasing
-  waits. A failed session keeps its records and stays out of the scores. A turn limit
-  still counts as a benchmark outcome.
+- Connecting takes at most 10 seconds. A slow response can use the remaining session time.
+  On rate limits, dropped connections and short outages, the runner follows the Retry-After
+  header or waits 1, 2, 4, 8, 16, 32, 60 and 60 seconds between attempts.
+  All waits count toward the session deadline.
 
 ### One-session smoke test
 

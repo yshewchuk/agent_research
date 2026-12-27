@@ -166,7 +166,8 @@ class BenchAPI:
         if (not parsed.hostname or parsed.username is not None or parsed.query or parsed.fragment
                 or not (local or parsed.scheme == "https")):
             raise ConfigError("set api.base_url to an HTTPS API root (HTTP only on loopback)")
-        if not router and parsed.hostname.rstrip(".") in ("openrouter.ai", "www.openrouter.ai"):
+        host = parsed.hostname.rstrip(".")
+        if not router and (host == "openrouter.ai" or host.endswith(".openrouter.ai")):
             raise ConfigError("use provider openrouter for OpenRouter")
         key = parse_env_file(setup / ".env").get(name) if setup else None
         if not key:

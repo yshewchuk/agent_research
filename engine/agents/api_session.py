@@ -9,6 +9,7 @@ import math
 import os
 import time
 from collections import Counter
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -20,7 +21,7 @@ from .launcher import POLL_SECONDS, Session, without_pictures
 from .settings import BenchAPI, Budget
 
 PREFIX = f"mcp__{SERVER_NAME}__"
-PAUSES = (1, 2, 4)
+PAUSES = (1, 2, 4, 8, 16, 32, 60, 60)
 
 
 class Failure(Exception):
@@ -44,8 +45,19 @@ def _request(api: BenchAPI, model: str, messages: list, tools: list) -> dict:
     return body
 
 
+def _retry_delay(header: str, fallback: float) -> float:
+    """Retry-After is a number of seconds or an HTTP date."""
+    try:
+        if header.isdecimal():
+            return int(header)
+        return max(0, parsedate_to_datetime(header).timestamp() - time.time())
+    except (ValueError, OverflowError, OSError):
+        return fallback
+
+
 async def _reply(http, api: BenchAPI, body: dict) -> dict:
     for pause in (*PAUSES, None):
+        retry_after = ""
         try:
             response = await http.post(api.base_url + "/chat/completions", json=body,
                                        headers={"Authorization": "Bearer " + api.key})
@@ -60,13 +72,14 @@ async def _reply(http, api: BenchAPI, body: dict) -> dict:
             if not isinstance(status, int) or not 100 <= status <= 599:
                 raise Failure("invalid API response")
             problem = f"API error {status}"
+            retry_after = response.headers.get("Retry-After", "").strip()
             if status not in (408, 429) and status < 500:
                 raise Failure(problem)
         except (httpx2.TransportError, ValueError):
             problem = "connection failed or incomplete API reply"
         if pause is None:
             raise Failure(problem + " after retries")
-        await asyncio.sleep(pause)
+        await asyncio.sleep(_retry_delay(retry_after, pause) if retry_after else pause)
 
 
 def _usage(doc: dict) -> tuple[dict, float | None]:
@@ -194,15 +207,16 @@ def run_session(api: BenchAPI, model: str, role_text: str, prompt: str, server: 
                 return "budget", "the session reached its cost limit"
             if not calls:
                 return "finished", ""
-            # Some hosts require signed reasoning details on the following turn.
-            messages.append({k: message[k] for k in ("role", "content", "tool_calls", "reasoning_details") if k in message})
+            # Return provider continuation fields only to the API. Keep them out of the transcript.
+            fields = ("role", "content", "tool_calls", "reasoning_details", "reasoning_content")
+            messages.append({k: message[k] for k in fields if k in message})
             results = []
             for use in uses:
                 result, closed = await _call(client, use, names, api.images)
+                emit(dict(type="user", message=dict(content=[result])))
                 results.append(result)
                 if closed:
                     break
-            emit(dict(type="user", message=dict(content=results)))
             if closed:
                 return "finished", "assignment closed"
             _return_tools(messages, results)
@@ -221,7 +235,10 @@ def run_session(api: BenchAPI, model: str, role_text: str, prompt: str, server: 
             session.init = dict(type="system", subtype="init", model=model, provider=api.provider, tools=actual,
                                 mcp_servers=[dict(name=SERVER_NAME, status="connected")], cwd=str(work))
             emit(session.init)
-            async with httpx2.AsyncClient(trust_env=False, follow_redirects=False, timeout=120) as http:
+            # The session clock bounds reads, including a slow first token. A read timeout
+            # would replay a request that may still be running and billable.
+            timeout = httpx2.Timeout(None, connect=10)
+            async with httpx2.AsyncClient(trust_env=False, follow_redirects=False, timeout=timeout) as http:
                 try:
                     return await chat(client, http, tools, set(names))
                 except Failure as e:

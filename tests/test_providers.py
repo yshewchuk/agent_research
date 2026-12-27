@@ -2,6 +2,7 @@
 import json
 import threading
 import time
+from email.utils import formatdate
 from functools import partial
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -17,6 +18,7 @@ from engine.agents.launcher import Session
 from engine.agents.session_digest import read_transcript
 from engine.agents.settings import BenchAPI, Budget
 from engine.cli import main
+from engine.config import ConfigError
 from tests.agentkit import FINDER_TOOLS
 from tests.stores import set_config
 
@@ -64,7 +66,10 @@ def api(monkeypatch):
             item = replies.pop(0) if replies else 400
             if item == "drop":
                 return
+            item, headers = item if isinstance(item, tuple) else (item, {})
             self.send_response(item if isinstance(item, int) else 200)
+            for key, value in headers.items():
+                self.send_header(key, value)
             self.end_headers()
             self.wfile.write(item if isinstance(item, bytes) else json.dumps(item).encode())
 
@@ -159,6 +164,8 @@ def session(tmp_path, monkeypatch, api):
 
         async def call_tool(self, name, args):
             assert name == "chart"
+            if args.get("fail"):
+                raise RuntimeError("tool server stopped")
             return SimpleNamespace(is_error=False, content=[
                 SimpleNamespace(text=json.dumps(dict(status="ok", result=dict(picture="attached")))),
                 SimpleNamespace(type="image", mime_type="image/png", data="not for text models")])
@@ -197,6 +204,55 @@ def test_text_only_compatible_model_and_normal_stop(session):
     last = requests[1]["messages"][-1]
     assert last["role"] == "tool" and "cannot take images" in last["content"]
     assert "not for text models" not in json.dumps(requests)
+
+
+def test_continuation_fields_go_only_to_the_api(session, tmp_path):
+    run, requests, _ = session
+    first = reply(("chart", {}))
+    continuation = dict(reasoning_content="private string", reasoning_details=[{"data": "opaque signature"}])
+    first["choices"][0]["message"].update(continuation)
+    assert run(first, reply(text="Done"), provider="openai-compatible")[0] == "finished"
+    assistant = requests[1]["messages"][2]
+    for key, value in continuation.items():
+        assert assistant[key] == value
+    transcript = (tmp_path / "transcript.jsonl").read_text()
+    assert "private string" not in transcript and "opaque signature" not in transcript
+
+
+def test_completed_tool_result_survives_a_later_failure(session):
+    run, _, _ = session
+    ending, _, (calls, _, _) = run(reply(("chart", {}), ("chart", {"fail": True})))
+    assert ending == "error" and len(calls) == 2
+    assert calls[0].answered and calls[0].reply["status"] == "ok"
+    assert calls[1].answered is None
+
+
+def test_only_connect_has_a_separate_timeout(session, monkeypatch):
+    run, _, _ = session
+    client, used = api_session.httpx2.AsyncClient, []
+
+    def inspect(**kwargs):
+        used.append(kwargs["timeout"])
+        return client(**kwargs)
+
+    monkeypatch.setattr(api_session.httpx2, "AsyncClient", inspect)
+    assert run(reply(text="Done"))[0] == "finished"
+    timeout, = used
+    assert 0 < timeout.connect <= 15 and timeout.read is None
+
+
+def test_retry_schedule_and_http_dates(monkeypatch):
+    pauses = api_session.PAUSES
+    assert sum(pauses) >= 180 and sorted(pauses) == list(pauses) and pauses[-1] == 60
+    monkeypatch.setattr(time, "time", lambda: 100)
+    assert api_session._retry_delay(formatdate(130, usegmt=True), 2) == 30
+    assert api_session._retry_delay("malformed", 4) == 4
+
+
+def test_retry_after_respects_session_deadline(session):
+    run, requests, _ = session
+    assert run((429, {"Retry-After": "75"}), reply(text="too early"), max_minutes=0.01)[0] == "time_limit"
+    assert len(requests) == 1
 
 
 def test_rate_limit_and_outages_exhaust_retries(session):
@@ -253,6 +309,19 @@ def test_failed_benchmark_is_unscored(tmp_path, api, monkeypatch):
     assert cell["started"] == 1 and cell["scored"] == 0 and cell["finished"] == 0
     row, = cell["runs"]
     assert row["ended"] == "error" and row["registered"] is None and row["cost_usd"] == 0.01
+
+
+def test_openrouter_subdomains_require_router_controls(calibration_instance, monkeypatch):
+    inst = calibration_instance
+    monkeypatch.setattr("engine.config.parse_env_file", lambda path: {"OPENAI_API_KEY": KEY, "OPENROUTER_API_KEY": KEY})
+    for host in ("openrouter.ai", "EU.OpenRouter.AI.", "us.openrouter.ai", "nested.eu.openrouter.ai"):
+        set_config(inst, "agents", api={"base_url": f"https://{host}/api/v1"})
+        with pytest.raises(ConfigError, match="use provider openrouter"):
+            BenchAPI.load(inst, "openai-compatible", inst.path)
+        assert BenchAPI.load(inst, "openrouter", inst.path).provider == "openrouter"
+    for host in ("otheropenrouter.ai", "openrouter.ai.example.org"):
+        set_config(inst, "agents", api={"base_url": f"https://{host}/v1"})
+        assert BenchAPI.load(inst, "openai-compatible", inst.path).provider == "openai-compatible"
 
 
 def test_key_must_come_from_setup_and_model_must_be_fixed(calibration_instance, monkeypatch):
