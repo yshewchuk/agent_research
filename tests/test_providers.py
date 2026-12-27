@@ -100,12 +100,13 @@ def test_cli_session_through_stdio_mcp(tmp_path, api, monkeypatch, capsys):
               ("list_universe", {}), host="two")])
     monkeypatch.setattr(bench, "run_bench", partial(bench.run_bench, **SMALL))
     result = main(["agent", "bench", "--out", str(out), "--setup", str(folder), "--model", MODEL,
-                   "--provider", "openrouter", "--smoke", "--no-keep"])
+                   "--provider", "openrouter", "--smoke", "--max-turns", "3", "--parallel", "1", "--no-keep"])
     card = json.loads((out / "scorecard.json").read_text())
     row, = card["cells"]["setup"]["planted"]["runs"]
     records = Path(row["records"])
     summary = json.loads((records / "agent_summary.json").read_text())
     assert result == 0, summary["detail"]
+    assert summary["max_turns"] == 3 and not (out / "markets/none").exists()
     assert len(requests) == 5 and requests[:3] == [requests[3]] * 3
     first, second = requests[-2:]
     assert [m["role"] for m in first["messages"]] == ["system", "user"]
@@ -264,3 +265,39 @@ def test_key_must_come_from_setup_and_model_must_be_fixed(calibration_instance, 
         with pytest.raises(AgentError):
             config.check_model(model)
     config.check_model("openai/gpt-oss-120b:free")
+
+
+def test_two_providers_in_one_comparison(tmp_path, monkeypatch, capsys):
+    folder = setup_api(tmp_path, monkeypatch, "http://127.0.0.1:8000/v1")
+    config = folder / "config/agents.yaml"
+    config.write_text(config.read_text() + "provider: openai-compatible\n")
+    out = tmp_path / "comparison"
+    seen = []
+
+    def trial(source, target, *args, bench_api, **kwargs):
+        seen.append(bench_api.provider if bench_api else "claude")
+        run = dict(label="01", run="example", ended="finished", instance="example", summary={"turns": 1})
+        row = dict(label="01", signals=[], nothing_found_reported=True)
+        return dict(runs=[run], scorecard=dict(runs=[row]))
+
+    monkeypatch.setattr(bench, "run_trial", trial)
+    assert main(["agent", "bench", "--suite", "graded", "--markets", "1", "--runs", "1", "--reserved",
+                 "--out", str(out), "--setup", "first=templates", "--setup", f"second={folder}",
+                 "--model", MODEL]) == 0
+    assert seen == ["claude", "claude", "openai-compatible", "openai-compatible"]
+    capsys.readouterr()
+    assert main(["agent", "compare", str(out), str(out), "--setup-a", "first", "--setup-b", "second"]) == 0
+    text = capsys.readouterr().out
+    assert "provider claude" in text and "provider openai-compatible" in text
+
+
+def test_prebuilt_control_never_goes_to_an_api(calibration_instance, tmp_path, monkeypatch):
+    from engine.agents.controls import ANSWERS
+
+    folder = setup_api(tmp_path, monkeypatch, "http://127.0.0.1:8000/v1")
+    calibration_instance.secrets_dir.mkdir(exist_ok=True)
+    (calibration_instance.secrets_dir / ANSWERS).write_text("{}")
+    monkeypatch.setattr(bench, "run_trial", lambda *a, **kw: pytest.fail("started a trial"))
+    with pytest.raises(AgentError, match="--evaluator-control"):
+        bench.run_bench(tmp_path / "out", [bench.read_setup(str(folder))], model=MODEL, provider="openrouter",
+                        evaluator_control=calibration_instance.path, **SMALL)

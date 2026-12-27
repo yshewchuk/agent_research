@@ -2,7 +2,7 @@
 before it reaches a real instance.
 
     research agent bench --out DIR [--setup [NAME=]DIR] [--setup [NAME=]DIR] [--runs N] [--seed S]
-                         [--suite basic|hard|...] [--markets N] [--reserved] [--model M] [--evaluator] ...
+                         [--suite basic|hard|...] [--markets N] [--reserved] [--provider P] [--model M] [--evaluator] ...
 
 Basic builds two made-up markets from one seed (bench_market.py). Hard builds several
 planted markets and one control (hard_market.py), and its reserved mode publishes
@@ -274,7 +274,7 @@ def build_markets(out: Path, seed: int, bars: int = BARS, held_back: int = HELD_
                   hard_markets: int = 0, question_markets: int = 0, graded_markets: int = 0,
                   sources_markets: int = 0, marketwide_markets: int = 0, stocks_markets: int = 0,
                   developer_markets: int = 0, earlier_markets: int = 0, earlier: int = earlier_market.DEFAULT_OTHERS,
-                  workers: int | None = None, say=print) -> dict:
+                  workers: int | None = None, smoke: bool = False, say=print) -> dict:
     """The markets starting at `seed` under `out`. {name: {"instance", "answers", "planted", "plain"}}."""
     built = {}
     if stocks_markets:
@@ -348,7 +348,7 @@ def build_markets(out: Path, seed: int, bars: int = BARS, held_back: int = HELD_
                            "planted": planted, "traps": traps, "market_kind": market.market_kind}
             say(f"market {name}: {len(market.days)} bars, {held_back} held back; instance {inst.path}")
         return built
-    plan = [("planted", seed), ("none", seed)]
+    plan = [("planted", seed)] if smoke else [("planted", seed), ("none", seed)]
     for i in range(1, hard_markets):
         plan.append((f"planted-{i+1}", seed+i))
     for name, key in plan:
@@ -735,9 +735,8 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                                 marketwide_markets=count if marketwide else 0,
                                 stocks_markets=count if stocks_suite else 0,
                                 developer_markets=count if developer and not earlier_suite else 0,
-                                earlier_markets=count if earlier_suite else 0, earlier=earlier, workers=score_parallel, say=say)
-        if smoke:
-            markets = {"planted": markets["planted"]}
+                                earlier_markets=count if earlier_suite else 0, earlier=earlier,
+                                workers=score_parallel, smoke=smoke, say=say)
         if sources_suite and any(s.series is False for s in setups):
             for name, market in markets.items():
                 market["instance_no_series"] = write_market(

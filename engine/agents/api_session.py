@@ -54,7 +54,7 @@ async def _reply(http, api: BenchAPI, body: dict) -> dict:
                 doc = response.json()
                 if not isinstance(doc, dict) or api.key in json.dumps(doc, ensure_ascii=False):
                     raise Failure("unsafe or invalid API reply")
-                if "error" not in doc:
+                if doc.get("error") is None:
                     return doc
                 status = doc["error"].get("code")
             if not isinstance(status, int) or not 100 <= status <= 599:
@@ -123,9 +123,9 @@ async def _call(client, block: dict, names: set, images: bool) -> tuple[dict, bo
     if picture:
         content.append(picture)
     # Bench evaluators have one submission. The other closing tools say so in their result.
-    result = doc.get("result")
-    closed = doc.get("status") == "ok" and (name == "evaluate" or
-                                             isinstance(result, dict) and result.get("assignment") == "closed")
+    closing = name in ("report_nothing_found", "decline", "nothing_to_evaluate")
+    closed = doc.get("status") == "ok" and (
+        name == "evaluate" or closing and doc["result"].get("assignment") == "closed")
     return dict(type="tool_result", tool_use_id=block["id"], content=content, is_error=failed), closed
 
 

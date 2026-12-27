@@ -1,5 +1,6 @@
-"""The launcher: one agent for one run, as a headless Claude Code process that has the run's
-tools and nothing else.
+"""The launcher starts one agent with the run's tools and nothing else.
+By default it runs headless Claude Code. A benchmark on a generated market can instead
+use api_session, which checks the MCP tool list directly before making a model request.
 
     research agent run --role finder --store STORE --assignment FILE [--variant a|b|c] [--model M] [--effort E] [--max-turns N]
 
