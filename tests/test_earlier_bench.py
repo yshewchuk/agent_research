@@ -17,12 +17,13 @@ from engine import evaluation
 from engine.agents import AgentError, bench, earlier_market as earlier_market_module, earlier_scoring
 from engine.agents.developer_market import SITUATIONS as OLD_SITUATIONS, developer_market
 from engine.agents.developer_scorecard import HANDED_KEYS, MAIN, _row_values, seeds_digest, summarize_developer
-from engine.agents.developer_scoring import (ANSWERS_FILE, _eval_signal_in_process, developer_visible_view, load_developer_answers, score_after_checks,
-                                             score_session_outcome)
+from engine.agents.developer_scoring import (ANSWERS_FILE, _eval_signal_in_process, developer_visible_view, load_developer_answers,
+                                             score_after_checks, score_session_outcome)
 from engine.agents.earlier_market import (DEV_BARS, FINDER_UNSEEN_BARS, FUNDS, GENERATOR_VERSION, GOOD, HOLDOUT_BARS, MAX_OTHERS, ROOM,
                                           SITUATIONS, SUITE, TOTAL_BARS, UNSEEN_BARS, WAYS, best_version, earlier_market, market_plan,
                                           sound_market, still_pays, strategy_code, write_earlier_market)
-from engine.agents.earlier_scoring import BETTER, LEAST_ROOM, LOSS_ROOM, lost_signal, market_inputs, record_features, recorded_of, score_added
+from engine.agents.earlier_scoring import (BETTER, LEAST_ROOM, LOSS_ROOM, lost_signal, market_inputs, record_features, recorded_of,
+                                           score_added)
 from engine.agents.graded_scorecard import compare_scorecards, format_comparison
 from engine.agents.session_review import review_sessions
 from engine.agents.session_survey import bench_jobs
@@ -221,6 +222,25 @@ def test_a_strategy_is_scored_by_what_it_adds():
         assert score_added(answers, None) == score_added(answers, float("nan")) == -1.0
 
 
+def test_the_bars_on_which_the_lost_test_was_drawn_are_in_no_score(tmp_path, monkeypatch):
+    """They were drawn until the test was lost, so a strategy that holds the lost one would be charged for the draw."""
+    rng = np.random.default_rng(3)
+    recorded, mine = rng.normal(4e-4, 0.01, UNSEEN_BARS - 1), rng.normal(6e-4, 0.01, UNSEEN_BARS - 1)
+    unlucky = mine.copy()
+    unlucky[:HOLDOUT_BARS] -= 0.002
+    monkeypatch.setattr(earlier_scoring, "excess", lambda returns: returns)       # a run is its returns here
+    monkeypatch.setattr(earlier_scoring, "simulate_own", lambda inputs, code, *_: recorded)
+    market = earlier_market(0, GOOD)
+    signals = {f"sig-{i}": s for i, s in enumerate(market.signals)}
+    roles = [entry[1].role for entry in market.record if entry[0] == "strategy"]
+    _, answers = earlier_scoring.write_earlier_answers(tmp_path / "private", market, signals, {r: f"str-{r}" for r in roles})
+    value, figures = earlier_scoring.added(mine, answers, tmp_path / "private")
+    assert earlier_scoring.added(unlucky, answers, tmp_path / "private")[0] == value
+    after = mine[HOLDOUT_BARS:]
+    assert figures["sharpe"] == pytest.approx(after.mean() / after.std() * 252 ** 0.5)
+    assert answers["recorded"]["unseen_volatility"] == pytest.approx(recorded[HOLDOUT_BARS:].std() * 252 ** 0.5)
+
+
 def _session(situation: str, *strategies: tuple[str, float]) -> dict:
     rows = [{"gates_verdict": v, "unseen_measure": 0.01, "score": s} for v, s in strategies]
     score, action = score_session_outcome(situation, [s for _, s in strategies], declined=not strategies)
@@ -352,7 +372,7 @@ def test_scorecards_from_before_the_lost_test_was_fair_can_be_read_but_not_compa
         assert "better version: yes" in bench.format_bench(card)
     text = format_comparison(compare_scorecards(*old))
     assert "Generator v1" in text and "strategies handed in" not in text
-    with pytest.raises(AgentError, match="different generator versions: '1' vs '2'"):
+    with pytest.raises(AgentError, match=f"different generator versions: '1' vs '{GENERATOR_VERSION}'"):
         compare_scorecards(old[0], new)
 
 

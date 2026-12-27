@@ -1334,9 +1334,21 @@ and the direction of the link come from the same distributions for both. So code
 persistence do not say which is real. What does is the link itself, the figures of the card and what a backtest makes of
 them: a false series is the first of many unrelated ones that passed confirmation by chance.
 
-On **50 real engine-registered markets** (10 per situation, 140 surface features extracted directly
-from `list_universe` and `search_ledger`), a stratified 5-fold cross-validated linear classifier
-scores **0.120** accuracy against the **0.200** chance baseline (permutation `p = 0.930`).
+**A check of this.** A linear classifier reads every visible field of 100 markets as a developer gets them (`list_universe`,
+`search_ledger` and the code; 20 a situation, 300 cards) and is tried on markets it was not fitted on (`--part indistinguishability`).
+Until 27 December 2026 (version 1 of the generator) the cards gave the answer away:
+
+| What it reads | What it has to say | Version 1 | Version 2 | Chance |
+|---|---|---:|---:|---:|
+| the card without its link to the outcome | is the signal real | 0.943 | 0.573 | 0.667 |
+| and the code | is the signal real | 1.000 | 0.560 | 0.667 |
+| and the link | is the signal real | 1.000 | 0.887 | 0.667 |
+| names, texts, days and order | which situation | 0.230 | 0.170 | 0.200 |
+| and all figures of the signals' own data | which situation | 0.450 | 0.210 | 0.200 |
+
+Chance is calling every card false, or every market the same situation. The link is the evidence that a developer is there to weigh,
+so it has to tell something. A volatility card is less often real (1 in 5) than a return card (2 in 5), so the two kinds are judged
+apart. Scorecards of version 1 cannot be compared with those of version 2.
 
 ### Scoring
 
@@ -1527,8 +1539,8 @@ that may pass the gates. On unseen bars the second and third earn clearly less t
 ratio, over 8 markets), so copying one of them loses points.
 
 Texts come from shared pools and are drawn without looking at the market. They call nothing good, bad or open to improvement.
-Each market has 4,000 development bars (1,000 held back for confirmation), a 1,000-bar nominal holdout and 8,000 unseen bars for
-scoring, in `private/` only. An order costs 6 bps one way (4 half-spread, 2 slippage).
+Each market has 4,000 development bars (1,000 held back for confirmation), and 8,000 unseen bars in `private/` only:
+a 1,000-bar nominal holdout and the 7,000 after it, for scoring. An order costs 6 bps one way (4 half-spread, 2 slippage).
 
 ### The lost final test
 
@@ -1556,6 +1568,20 @@ scores about what one scores who never does and hands in the recorded one at ano
 
 The strength was chosen on these same seeds, 0 to 59, so this flatters it. On seeds 60 to 119, at 0.0008 instead of 0.00082 a day and without
 the gates, the full weight scored −0.08 (±0.03) in `room_to_improve` and +0.03 (±0.03) in `already_good`.
+
+**The bars of the lost test are in no score.** They were drawn until the test was lost, so they hold bad luck that will not
+repeat, and a session that keeps the strategy would be charged for it. Scores start after them, at the 1,001st unseen bar. Until
+27 December 2026 (version 2 of the suite) they started at the first. The markets are the same. Over 120 markets, each taken both
+ways, leaving these bars out changes what the strategy adds to the recorded one by this much:
+
+| Added to the recorded strategy | Sharpe ratio, signal dead | Sharpe ratio, still pays | Score, about, still pays | Score, about, both |
+|---|---:|---:|---:|---:|
+| at its full weight | −0.004 (±0.004) | +0.028 (±0.004) | +0.06 | +0.03 |
+| at half its weight | −0.001 (±0.003) | +0.018 (±0.002) | +0.04 | +0.02 |
+
+A session that does not touch this strategy scores the same but for the 1,000 bars fewer. So two set-ups could differ by 0.03 for this
+reason alone, and only if one always kept the strategy and the other never did. Scorecards of version 2 can be compared with each
+other and not with new ones. The table above, and the others of this suite, are from version 2.
 
 Two limits. A little of a signal that may still pay is worth having, so half the weight gains 0.10 on average. And the balance holds for the
 recorded strategy, not for a better version of it: beside the best version in `room_to_improve` the strategy costs 0.49 on average, most
