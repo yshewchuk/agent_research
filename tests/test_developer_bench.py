@@ -6,6 +6,7 @@ Landlock/seccomp isolation is unavailable.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import shutil
 import stat
@@ -64,7 +65,7 @@ from engine.agents.graded_scorecard import compare_scorecards, format_comparison
 from engine.agents.session_review import review_sessions
 from engine.cli import main
 from engine.gates.claims import LOWER_RISK, RETURN, STEADY
-from engine.gates.core import INSUFFICIENT, NOT_RELEASED, REJECTED, resolve_settings
+from engine.gates.core import INSUFFICIENT, NOT_RELEASED, REJECTED, cut_inputs, resolve_settings
 from engine.sim.accounting import simulate
 from engine.sim.decisions import InProcessSource
 from engine.sim.declared import read_declarations, undeclared_numbers
@@ -204,16 +205,22 @@ def test_after_the_checks_several_submissions_are_averaged_with_each_verdict_tre
 
 def test_simulated_developers_come_out_in_order():
     totals = {name: [] for name in ("always_buy", "always_decline", "simple_signal", "know_answer")}
+    gated = None
     for sit in SITUATIONS:
         for seed in range(3):
             env = build_env(seed, sit)
             for name in totals:
                 totals[name].append(run_simulated_developer(env, name)["score"])
+            if gated is None:
+                small = dataclasses.replace(env, dev_inputs=cut_inputs(env.dev_inputs, 200))
+                gated = run_simulated_developer(small, "always_buy", gates=True)
     means = {k: float(np.mean(v)) for k, v in totals.items()}
     assert means["always_buy"] < means["always_decline"] < means["simple_signal"] < means["know_answer"]
     assert means["always_decline"] == pytest.approx(0.40)
     assert means["know_answer"] >= 0.99
     assert abs(means["always_buy"]) < 0.05
+    # exercises study_developer_bench's gate-evaluation path (evaluate(..., for_report=False))
+    assert gated["strategies"][0]["gates_verdict"] == REJECTED and MAIN in gated
 
 
 # ---------- indistinguishability classifier on developer-visible surface ----------
