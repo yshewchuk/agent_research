@@ -105,7 +105,7 @@ from .sources_market import SourcesMarket, sources_market
 from .sources_scorecard import (FAMILIES, add_sources_scores, format_sources, seeds_digest as sources_seeds_digest,
                                 summarize_sources)
 from .stocks_market import STORE as STOCKS_STORE, StocksMarket, stocks_market
-from .trial import make_trial_instance, review_queue, run_trial
+from .trial import make_trial_instance, remove_keys, review_queue, run_trial
 
 SEED_LIMIT = 1_000_000
 RESERVED_START = 1_000_002  # Start on the first market of a balanced three-seed block.
@@ -1039,8 +1039,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
         raise
     finally:
         jobs.stop()
-        for f in (out / "setups").glob("*/*/.env"):      # it may hold a set-up's API key, which nothing needs any more
-            f.unlink()
+        remove_keys(out)
         held.close()
 
 

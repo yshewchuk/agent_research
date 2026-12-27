@@ -28,7 +28,7 @@ from . import AgentError
 from .settings import BenchAPI, check_outside, load_agents_config
 from .shared_record import KEY, add_record_scores, confirmed_in, deal, levelled
 from .sources_scorecard import FAMILIES, add_sources_scores
-from .trial import resolve_assignment, run_trial, runner_for
+from .trial import remove_keys, resolve_assignment, run_trial, runner_for
 
 LOCK = ".rows.lock"
 
@@ -128,8 +128,7 @@ def extend(out: str | Path, add: int, *, stop_after: int | None = None, parallel
         try:
             return _extend(out, add, stop_after, parallel, say)
         finally:                            # also when it was refused half-way: a set-up's API key may be among them
-            for f in (out / "setups").glob("*/*/.env"):
-                f.unlink()
+            remove_keys(out)
 
 
 def _saved(out: Path) -> dict:

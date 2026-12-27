@@ -3,6 +3,7 @@ instance with an empty ledger. The stub's calls run no submitted code, so no san
 import json
 import shutil
 import stat
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,7 +19,7 @@ from engine.instance import REPO_ROOT
 from engine.ledger import Ledger
 from engine.purge import purge_data
 from engine.storage import open_storage
-from tests.agentkit import MODEL, make_instance, use_stub
+from tests.agentkit import MODEL, holding, make_instance, use_stub
 
 SESSION = {"mode": "tools", "calls": [
     ["list_universe", {}], ["search_ledger", {}],
@@ -303,3 +304,28 @@ def test_a_session_is_scored_unless_it_was_lost_whichever_its_provider(source, t
     monkeypatch.setattr(trial, "format_scorecard", lambda *a: "")
     entry, = run_trial(source, tmp_path / "out", "disguised", model=MODEL, answers_file="answers", bench_api=api)["runs"]
     assert ("scoring_problem" in entry) is not counts
+
+
+@pytest.mark.parametrize("role", ["finder", "developer", "evaluator"])
+@pytest.mark.parametrize("ends", ["finished", "turn_limit", RuntimeError("it broke"), KeyboardInterrupt()], ids=["finished", "limit", "failure", "stop"])
+def test_a_kept_instance_has_no_api_key_once_its_session_ended(source, tmp_path, monkeypatch, role, ends):
+    from engine.agents import trial
+    from tests.test_review import submit
+
+    key, had = "sk-made-up-" + "for-this-test", []
+    (source.path / ".env").write_text(f"MASSIVE_API_KEY=another\nANTHROPIC_API_KEY={key}\n")
+    submit(Ledger(source.ledger_dir))
+
+    def session(inst, *args, **kwargs):
+        had.append(inst.env.get("ANTHROPIC_API_KEY"))
+        if isinstance(ends, BaseException):
+            raise ends
+        return {"ended": ends}
+
+    monkeypatch.setattr(trial, "run_agent", session)
+    out, stopped = tmp_path / "out", isinstance(ends, KeyboardInterrupt)
+    with pytest.raises(KeyboardInterrupt) if stopped else nullcontext():
+        run_trial(source, out, "disguised", role=role, model=MODEL, runs=1 if role == "evaluator" else 3, parallel=1, keep=True)
+    assert set(had) == {key} and holding(out, key) == []
+    kept = list((out / "instances").glob("i-*/.env"))
+    assert len(kept) == (1 if role == "evaluator" else 3) and all("MASSIVE_API_KEY=another" in f.read_text() for f in kept)

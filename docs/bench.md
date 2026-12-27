@@ -246,6 +246,10 @@ part-way is one of those: its records are in its own folder.
 
 `trials/<set-up>/<market>/` holds each trial's own report, scorecard and transcripts.
 
+**An API key for Claude Code** (`auth: api_key` in a set-up) is in a session's instance while the session runs,
+and is taken out when it ends, also after a failure or Ctrl-C. Kept instances have none. Only a bench that was
+killed outright can leave one: look for `.env` files below `setups/` and `trials/`, and delete them.
+
 **Keep the output folder from the agents.** `private/` holds the answers and the hidden series, and
 the scorecard gives them away too. They lie outside every instance and lake, readable by you alone,
 and the sandbox opens no file for submitted code. Do not copy them into an instance.

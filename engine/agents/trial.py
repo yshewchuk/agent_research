@@ -127,6 +127,22 @@ def make_trial_instance(source: Instance, target: Path, seed: Instance | Ledger 
     return Instance(path)
 
 
+def _drop_key(inst: str | Path) -> None:
+    """Take Claude's API key out of a throwaway instance. Its session needs the key, and nothing after it does."""
+    env = Path(inst) / ".env"
+    if env.is_file():
+        lines = env.read_text().splitlines()
+        rest = [line for line in lines if line.partition("=")[0].strip() != "ANTHROPIC_API_KEY"]
+        if rest != lines:
+            _replace(env, "\n".join(rest) + "\n")
+
+
+def remove_keys(out: Path) -> None:
+    """Leave no API key of a set-up in a benchmark's output folder, however the benchmark ended."""
+    for f in (*(out / "setups").glob("*/*/.env"), *(out / "trials").glob("*/*/instances/*/.env")):
+        f.unlink()
+
+
 def _write(path: Path, text: str) -> None:
     with open(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
         fh.write(text)
@@ -388,6 +404,8 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
         except Exception as e:  # noqa: BLE001 - one run's failure must not take the others down
             entry.update(ended="error", detail=f"{type(e).__name__}: {e}"[:300])
             return
+        finally:
+            _drop_key(entry["instance"])
         entry.update(run=summary.get("run"), ended=summary.get("ended"), detail=summary.get("detail") or "",
                      summary=summary)
         if summary["ended"] in FAILED_ENDS:
@@ -477,6 +495,9 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
         cancel.set()
     finally:
         pool.shutdown(wait=True)
+        for entry in entries:           # those that never started have it still
+            if entry["instance"]:
+                _drop_key(entry["instance"])
 
     reviews = []
     for entry in entries if rows is None else ():
