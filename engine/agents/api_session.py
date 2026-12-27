@@ -97,7 +97,8 @@ async def _reply(http, api: BenchAPI, body: dict, failing: list) -> dict:
         failing.append(problem)
         if pause is None:
             raise ProviderFailure(problem + " after retries")
-        await asyncio.sleep(min(_retry_delay(retry_after, pause), LONGEST_WAIT) if retry_after else pause)
+        # never less than the pause: a host that keeps answering "in a second" would use up every try at once
+        await asyncio.sleep(min(max(_retry_delay(retry_after, pause), pause), LONGEST_WAIT) if retry_after else pause)
 
 
 async def _same_model(http, api: BenchAPI, requested: str, returned: str) -> bool:

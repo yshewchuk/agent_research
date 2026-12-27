@@ -305,6 +305,20 @@ def test_a_host_cannot_ask_for_a_wait_beyond_the_bound(session, monkeypatch):
     assert [w for w in waits if w >= 1] == [60, 60, 5]
 
 
+def test_a_host_that_says_at_once_gets_the_usual_pauses(session, monkeypatch):
+    run, requests, _ = session
+    waits, sleep = [], api_session.asyncio.sleep
+
+    async def note(seconds):
+        waits.append(seconds)
+        await sleep(0)
+
+    monkeypatch.setattr(api_session, "PAUSES", (2, 4, 8))
+    monkeypatch.setattr(api_session.asyncio, "sleep", note)
+    assert run(*[(429, {"Retry-After": "1"})] * 3, reply(text="done"))[0] == "finished"
+    assert [w for w in waits if w >= 1] == [2, 4, 8]
+
+
 def test_rate_limit_and_outages_exhaust_retries(session):
     run, requests, _ = session
     ending, result, _ = run(503, 429, 500, 502)
