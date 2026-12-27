@@ -56,7 +56,8 @@ repository's templates:
 
 `--seed` chooses the starting market (default 0), `--runs` the sessions per set-up and market (default 1
 for `developer`, 5 for `earlier-work`, 2 for `graded`, 4 for `sources`, `marketwide` and `stocks`, 3 otherwise), `--parallel`
-how many work at once, `--score-parallel` how much is scored at once in the
+how many work at once, over all markets and set-ups: when a market has no session left to start, the free place goes
+to the next one. `--score-parallel` is how much is scored at once in the
 [developer suites](#scoring-while-sessions-run). `--no-keep` deletes each run's
 throwaway instance and keeps its records. The output folder must be new or empty and outside the
 repository. The exit status is 0 when every agent finished, 1 when one did not, 2 when the command
@@ -236,7 +237,8 @@ or two can qualify by luck: look for lines that agree, and repeat with another `
 
 **If the bench stops early**, by an error or by Ctrl-C, the scorecard keeps every trial that had finished.
 It is marked INCOMPLETE at the top and names the parts that are missing. A trial that was stopped
-part-way is one of those: its records are in its own folder.
+part-way is one of those: its records are in its own folder. Two or more can be open at once, as the free
+places of one market go to the next.
 
 `trials/<set-up>/<market>/` holds each trial's own report, scorecard and transcripts.
 
@@ -1066,7 +1068,7 @@ uv run research agent extend-shared ~/bench/row --add 5
 ```
 
 - `--runs` is the sessions in a row (default 7) and `--rows` the rows a market, each with its own record. Up to
-  `--parallel` rows run at a time. Series are offered unless the set-up says `series: false`; one set-up stays one.
+  `--parallel` sessions run at a time, over all rows and markets. Series are offered unless the set-up says `series: false`; one set-up stays one.
 - A session sees what the tools show in the real system: earlier signals, not whether they were confirmed, and
   nothing about a benchmark. A session that failed leaves nothing, and the next goes on from the last sound ledger.
 - `assignments: [one.md, two.md]` in `bench.yaml` deals assignments out in turn, starting one further on in each
@@ -1805,7 +1807,7 @@ survey with them. **Never give the page to a research agent.**
 - **Time.** Building the markets takes seconds, except for earlier-work: its records take about nine
   processor minutes a market, so the default 18 markets take about 40 minutes with `--score-parallel 4`. The
   control set takes several minutes. The rest is
-  the sessions, `--parallel` at a time, one trial after another; one may take up to `max_minutes`.
+  the sessions, `--parallel` at a time until none is left; one may take up to `max_minutes`.
   The developer suite scores its strategies meanwhile (`--score-parallel`).
 - **Disk.** Stocks writes about 70 MB for each market. The throwaway instances stay unless you say `--no-keep`. Delete the output folder when
   you are done.

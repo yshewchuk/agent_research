@@ -302,7 +302,7 @@ def test_the_next_sessions_start_while_a_market_is_scored_and_the_scorecard_keep
 
     monkeypatch.setattr(bench, "run_trial", trial)
     monkeypatch.setattr(bench, "score_developer_trial", score)
-    card = bench.run_bench(tmp_path / "out", [], suite="developer", markets=1, runs=1, model=MODEL, say=lambda text: None)
+    card = bench.run_bench(tmp_path / "out", [], suite="developer", markets=1, runs=1, parallel=1, model=MODEL, say=lambda text: None)
     assert list(card["cells"]["templates"]) == five_markets and card["missing"] == []
     assert card["cells"]["templates"][five_markets[0]]["report"].endswith(f"trials/templates/{five_markets[0]}/report.txt")
 

@@ -92,6 +92,7 @@ from .hard_market import HardMarket, hard_market
 from .hard_scorecard import add_scores, format_hard, planted_effects, summarize
 from .launcher import resolve_assignment
 from .marketwide_market import marketwide_market
+from .places import run_parts
 from .question_market import QuestionMarket, group_market, question_market
 from .question_scorecard import add_question_scores, format_questions, market_effects, summarize_questions
 from .scoring_jobs import ScoringJobs, default_limit
@@ -686,8 +687,6 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
             raise AgentError(f"--shared-record is for --suite {' or '.join(SHARED_SUITES)}, not {suite}")
         if reserved or evaluator or evaluator_control:
             raise AgentError("--shared-record goes with neither --reserved nor the evaluator's control set")
-        if parallel is not None and parallel < 1:
-            raise AgentError("--parallel must be at least 1")
         if stop_after is not None and runs is None:
             raise AgentError("with --stop-after also say how many sessions a row may have at most: --runs")
         if stop_after is not None and (isinstance(stop_after, bool) or not isinstance(stop_after, int) or stop_after < 1):
@@ -736,6 +735,8 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
     if score_parallel is not None and (isinstance(score_parallel, bool) or not isinstance(score_parallel, int)
                                        or score_parallel < 1):
         raise AgentError("--score-parallel must be at least 1")
+    if parallel is not None and (isinstance(parallel, bool) or not isinstance(parallel, int) or parallel < 1):
+        raise AgentError("--parallel must be at least 1")
     hard = suite == "hard"
     questions = suite == "questions"
     graded = suite == "graded"
@@ -845,6 +846,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
         if shared_record:
             for market in markets.values():
                 market["confirmable"] = confirmable(market["market_obj"], held_back)
+        reviews: dict[str, int] = {}             # each set-up's evaluator sessions
         if evaluator:
             from .controls import build_control
             if control is None:
@@ -856,8 +858,10 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                 apply_setup(source, s, provider)
                 sources[s.name]["evaluator"] = source
                 ledger = Ledger(source.ledger_dir)
-                if ledger.strategies():
-                    sessions += len(review_queue(source, ledger, STORE))
+                reviews[s.name] = len(review_queue(source, ledger, STORE)) if ledger.strategies() else 0
+                sessions += reviews[s.name]
+        # sessions at once, whichever set-up and market they are of
+        places = parallel or min(load_agents_config(source).parallel for each in sources.values() for source in each.values())
     except (AgentError, ConfigError, LedgerError, RunError, RunnerError):
         shutil.rmtree(out, ignore_errors=True)       # nothing has run yet: leave nothing half-made behind
         raise
@@ -966,57 +970,54 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
     held = contextlib.ExitStack()
     if shared_record:
         held.enter_context(only_one(out))
+    stop = threading.Event()
+
+    def trial_of(s: Setup, where: str, gate, *args, **kwargs) -> dict:
+        """One trial, beside the others: `gate` and `stop` are shared with them (places.py)."""
+        return run_trial(sources[s.name][where], out / "trials" / s.name / where, *args, parallel=places, keep=keep,
+                         model=s.model or model, max_turns=s.max_turns or max_turns, effort=s.effort or effort,
+                         bench_api=apis.get(s.name), totals_only=reserved, gate=gate, cancel=stop,
+                         say=lambda text: say(f"{s.name}/{where}: {text}"), **kwargs)
+
+    def on_market(s: Setup, name: str, gate) -> None:
+        say(f"{s.name} on the market '{name}': {runs} {role} run(s)")
+        market = markets[name]
+        given = (s.assignment or assignment, role, methods[s.name] or None, runs)
+        ended = partial(watch.ended, s.name, name, role)
+        if developer:
+            manifest = trial_of(s, name, gate, STORE, *given, seed_ledger=market["instance"].path, on_end=ended)
+            jobs.later(score_market, s.name, name, manifest)
+            jobs.check()
+            return
+        manifest = trial_of(s, name, gate, store, *given, answers_file=market["answers"], on_end=ended)
+        cell = finder_cell(manifest, [r["id"] for r in market["planted"]])
+        if hard:
+            add_scores(cell, market["planted"])
+        elif questions:
+            add_question_scores(cell, market["planted"], market["traps"])
+        elif graded:
+            add_graded_scores(cell, market["planted"])
+        elif sources_suite or stocks_suite:
+            add_sources_scores(cell, market["planted"], source_family=FAMILIES[suite].source, parts=FAMILIES[suite].parts)
+        keep_cell(s.name, name, cell)
+
+    def on_controls(s: Setup, gate) -> None:
+        from .controls import ANSWERS
+        say(f"{s.name} on the evaluator's control set")
+        manifest = trial_of(s, "evaluator", gate, STORE, role="evaluator", answers_file=control.secrets_dir / ANSWERS,
+                            each_strategy=True)
+        with writing:
+            card["evaluator"]["setups"][s.name] = evaluator_cell(manifest)
+            _write_scorecard(out, card, watch)
+
     try:
         say(f"This command will run {'at most ' if stop_after else ''}{sessions} agent sessions.")
         _write_scorecard(out, card, watch)
         if shared_record:
             run_rows(out, card, sources, apis, watch, parallel=parallel, say=say)
-        for s in setups if not shared_record else ():
-            for name, market in markets.items():
-                say(f"{s.name} on the market '{name}': {runs} {role} run(s)")
-                trial = out / "trials" / s.name / name
-                if developer:
-                    manifest = run_trial(
-                        sources[s.name][name], trial, STORE, s.assignment or assignment, "developer",
-                        methods[s.name] or None, runs, None, parallel,
-                        s.model or model, s.max_turns or max_turns, keep=keep, effort=s.effort or effort,
-                        bench_api=apis.get(s.name), seed_ledger=market["instance"].path, totals_only=reserved,
-                        on_end=partial(watch.ended, s.name, name, role),
-                        say=lambda text, where=f"{s.name}/{name}": say(f"{where}: {text}"),
-                    )
-                    jobs.later(score_market, s.name, name, manifest)
-                    jobs.check()
-                else:
-                    manifest = run_trial(sources[s.name][name], trial, store, s.assignment or assignment, "finder",
-                                         methods[s.name] or None, runs, market["answers"], parallel,
-                                         s.model or model, s.max_turns or max_turns, keep=keep, totals_only=reserved,
-                                         bench_api=apis.get(s.name), effort=s.effort or effort,
-                                         on_end=partial(watch.ended, s.name, name, role),
-                                         say=lambda text, where=f"{s.name}/{name}": say(f"{where}: {text}"))
-                    cell = finder_cell(manifest, [r["id"] for r in market["planted"]])
-                    if hard:
-                        add_scores(cell, market["planted"])
-                    elif questions:
-                        add_question_scores(cell, market["planted"], market["traps"])
-                    elif graded:
-                        add_graded_scores(cell, market["planted"])
-                    elif sources_suite or stocks_suite:
-                        add_sources_scores(cell, market["planted"], source_family=FAMILIES[suite].source,
-                                           parts=FAMILIES[suite].parts)
-                    keep_cell(s.name, name, cell)
-        if evaluator:
-            from .controls import ANSWERS
-            for s in setups:
-                say(f"{s.name} on the evaluator's control set")
-                manifest = run_trial(sources[s.name]["evaluator"], out / "trials" / s.name / "evaluator", STORE,
-                                     role="evaluator", answers_file=control.secrets_dir / ANSWERS, parallel=parallel,
-                                     model=s.model or model, effort=s.effort or effort,
-                                     max_turns=s.max_turns or max_turns, keep=keep,
-                                     bench_api=apis.get(s.name), each_strategy=True, totals_only=reserved,
-                                     say=lambda text, where=f"{s.name}/evaluator": say(f"{where}: {text}"))
-                with writing:
-                    card["evaluator"]["setups"][s.name] = evaluator_cell(manifest)
-                    _write_scorecard(out, card, watch)
+        else:
+            run_parts([*((runs, partial(on_market, s, name)) for s in setups for name in markets),
+                       *((count, partial(on_controls, s)) for s in setups if (count := reviews.get(s.name)) is not None)], places, stop)
         if jobs.waiting():
             say(f"all sessions have ended; {jobs.waiting()} market(s) are still being scored")
         jobs.finish()

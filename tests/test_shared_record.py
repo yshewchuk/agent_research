@@ -200,7 +200,7 @@ def test_assignments_are_dealt_in_turn_and_shifted_by_market_and_row(tmp_path, m
                      "none": ["two.md", "one.md", "two.md", "one.md", "two.md", "one.md"]}
     assert sorted(s["assignment"] for s in agents.saw["planted"]) == ["one.md"] * 3 + ["two.md"] * 3
     assert card["setups"][0]["assignments"] == ["one.md", "two.md"] and card["bench"]["sessions"] == 12
-    assert [len(s["runs"]) for s in agents.saw["planted"]] == [0, 1, 2] * 2 and agents.most == 1       # rows apart, one at a time
+    assert sorted(len(s["runs"]) for s in agents.saw["planted"]) == [0, 0, 1, 1, 2, 2] and agents.most == 1       # rows apart, one at a time
 
 
 def test_the_methods_still_go_round(tmp_path, monkeypatch, markets, one_market, quiet):
@@ -309,6 +309,54 @@ def test_an_interrupted_benchmark_is_taken_up_where_it_stopped(tmp_path, monkeyp
     assert [r["ended"] for r in cell["runs"]] == ["finished"] * 4 and cell["rows"][0]["confirmed"] == sorted([a, b])
     assert [r["started_from"] for r in cell["runs"]] == [None, "r1-01", "r1-02", "r1-03"]       # the one cut off was held again
     assert len(card["cells"]["templates"]["none"]["runs"]) == 4 and card["missing"] == [] and card["bench"]["stopped"] is None
+
+
+def test_sessions_cut_off_on_two_markets_at_once_are_both_held_again(tmp_path, monkeypatch, markets, one_market, quiet):
+    a, b, c = ids(markets)[:3]
+    cut, both = threading.Event(), threading.Barrier(2)
+
+    def play(market, n):
+        if n == 2 and not cut.is_set():
+            if both.wait(30) == 0:
+                os.kill(os.getpid(), SIGINT)
+            assert agents.cancel.wait(30)
+            return "error", [signal(c, confirmed=True)]
+        return [signal([a, None, b][n - 1], confirmed=True)] if market == "planted" and n != 2 else []
+
+    agents, out = Agents(monkeypatch, play), tmp_path / "out"
+    with pytest.raises(KeyboardInterrupt):
+        run_bench(out, [], runs=2, parallel=2, **quiet)
+    card = json.loads((out / "scorecard.json").read_text())
+    assert "KeyboardInterrupt" in card["bench"]["stopped"] and "INCOMPLETE" in (out / "scorecard.txt").read_text()
+    for market in ("planted", "none"):
+        assert [r["scored"] for r in card["cells"]["templates"][market]["runs"]] == [True, False]
+    cut.set()
+    card = rows.extend(out, 0, parallel=2, say=lambda _: None)
+    assert card["missing"] == [] and card["bench"]["stopped"] is None and agents.most == 2
+    for market in ("planted", "none"):
+        runs = card["cells"]["templates"][market]["runs"]
+        assert [(r["ended"], r["started_from"]) for r in runs] == [("finished", None), ("finished", "r1-01")]
+        assert [len(s["runs"]) for s in agents.saw[market]] == [0, 1, 1]
+    assert card["cells"]["templates"]["planted"]["rows"][0]["confirmed"] == sorted([a, b])
+
+
+def test_a_place_is_taken_while_another_row_is_scored(tmp_path, monkeypatch, markets, one_market, quiet):
+    """One place, two rows: the session of the second begins while the first one's is still being scored."""
+    begun = threading.Event()
+
+    def play(market, n):
+        begun.set() if len(agents.saw) == 2 else None
+        return []
+
+    agents = Agents(monkeypatch, play)
+
+    def score(*args):
+        assert begun.wait(30)
+        return Agents.score(*args)
+
+    monkeypatch.setattr(trial, "score_run", score)
+    card = run_bench(tmp_path / "out", [], runs=2, parallel=1, **quiet)
+    assert agents.most == 1 and card["missing"] == [] and all(r["scored"] for c in card["cells"]["templates"].values() for r in c["runs"])
 
 
 def test_a_benchmark_killed_outright_is_taken_up_from_the_last_session_that_ended(tmp_path, monkeypatch, markets, one_market, quiet):

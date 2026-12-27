@@ -1,0 +1,173 @@
+"""The sessions of a benchmark fill its places across markets and set-ups: `--parallel N` sessions run whenever
+N are left, a failure or Ctrl-C keeps what had ended, and the order they end in changes no result."""
+import json
+import os
+import re
+import threading
+import time
+from random import Random
+from signal import SIGINT
+
+import pytest
+
+from engine.agents import bench, trial
+from engine.agents.bench import Setup, read_setup, run_bench
+from engine.agents.places import run_parts
+from engine.config import Instance
+from engine.ledger import Ledger
+from tests.agent_stub import observed
+from tests.agentkit import MODEL
+from tests.test_bench import NOTHING, SMALL, needs_sandbox, setup_folder
+
+LONG = 120
+
+
+class Held:
+    """Sessions that end when the test lets them, as (part, number)."""
+
+    def __init__(self):
+        self.changed, self.running, self.ended, self.free = threading.Condition(), [], [], set()
+
+    def session(self, which) -> None:
+        with self.changed:
+            self.running.append(which)
+            self.changed.notify_all()
+            assert self.changed.wait_for(lambda: which in self.free, LONG), which
+            self.running.remove(which)
+            self.ended.append(which)
+            self.changed.notify_all()
+
+    def let_go(self, which) -> None:
+        with self.changed:
+            self.free.add(which)
+            self.changed.notify_all()
+            assert self.changed.wait_for(lambda: which in self.ended, LONG)
+
+    def wait_for(self, running: int) -> list:
+        with self.changed:
+            assert self.changed.wait_for(lambda: len(self.running) == running, LONG), (running, self.running)
+            return sorted(self.running)
+
+
+def part(held: Held, name: str, sessions: int):
+    def run(gate) -> None:
+        def one(n: int) -> None:
+            with gate:
+                held.session((name, n))
+        threads = [threading.Thread(target=one, args=(n,)) for n in range(sessions)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    return sessions, run
+
+
+def in_background(parts, places: int):
+    raised: list = [None]
+
+    def run() -> None:
+        try:
+            run_parts(parts, places, threading.Event())
+        except BaseException as e:  # noqa: BLE001 - looked at by the test
+            raised[0] = e
+    thread = threading.Thread(target=run)
+    thread.start()
+    return thread, raised
+
+
+def test_every_place_is_taken_while_sessions_are_left_whichever_market_they_are_on():
+    held, sizes = Held(), {"a": 2, "b": 2, "c": 1, "d": 5, "e": 0, "f": 2}
+    thread, raised = in_background([part(held, name, n) for name, n in sizes.items()], 3)
+    assert {name for name, _ in held.wait_for(3)} == {"a", "b"}                # the third place goes to the next market at once
+    for left in range(sum(sizes.values()), 0, -1):
+        running = held.wait_for(min(3, left))
+        held.let_go(running[-1] if left % 2 else running[0])
+    thread.join(LONG)
+    assert not thread.is_alive() and raised == [None]
+
+
+def test_a_part_that_fails_lets_those_begun_finish_and_begins_no_other():
+    held, begun = Held(), []
+
+    def failing(gate) -> None:
+        with gate:
+            held.session(("bad", 0))
+        raise OSError("disk full")
+
+    thread, raised = in_background([part(held, "a", 1), (1, failing), (1, lambda gate: begun.append("c"))], 2)
+    held.wait_for(2)
+    held.let_go(("bad", 0))
+    thread.join(0.3)
+    assert thread.is_alive()
+    held.let_go(("a", 0))
+    thread.join(LONG)
+    assert isinstance(raised[0], OSError) and begun == []
+
+
+# ---------- in the bench ----------
+
+QUIET = {"model": MODEL, "say": lambda text: None, **SMALL}
+
+
+def test_the_order_in_which_sessions_end_changes_no_result(tmp_path, monkeypatch):
+    lock, now, most = threading.Lock(), [0], [0]
+
+    def results(name: str, parallel: int, seed: int) -> str:
+        draw, most[0] = Random(seed), 0
+
+        def run_agent(inst, role, store, assignment, variant, *args, **kwargs):
+            setup, market = inst.path.parts[-4:-2]
+            with lock:
+                now[0] += 1
+                most[0] = max(most[0], now[0])
+                seconds = draw.random() / 2
+            time.sleep(seconds)
+            with lock:
+                now[0] -= 1
+            return {"run": f"run-{variant}", "ended": "finished", "trials": sum(map(ord, setup + market + variant)), "turns": 3, "cost_usd": 0.5}
+
+        monkeypatch.setattr(trial, "run_agent", run_agent)
+        card = run_bench(tmp_path / name, [Setup("one", None), Setup("two", None)], runs=2, variants=["a", "b"], parallel=parallel, **QUIET)
+        assert most[0] == parallel
+        for key in ("started", "finished", "out"):
+            del card["bench"][key]
+        return re.sub(r"i-[0-9a-f]{8}", "i", json.dumps(card)).replace(str(tmp_path / name), "")
+
+    assert results("one", 1, 0) == results("three", 3, 1) == results("eight", 8, 2)
+
+
+@needs_sandbox
+def test_ctrl_c_with_sessions_on_two_markets_stops_them_and_keeps_what_had_ended(tmp_path):
+    """The real launcher and processes: `quick` has ended on both markets when `stuck` is cut off on both at once."""
+    quick = setup_folder(tmp_path, "quick", {"mode": "tools", "calls": [NOTHING]}, {})
+    stuck = setup_folder(tmp_path, "stuck", {"mode": "tools", "calls": [NOTHING], "then": "hang"}, {})
+    out = tmp_path / "out"
+
+    def interrupt() -> None:
+        until = time.monotonic() + 5 * LONG
+        while time.monotonic() < until and not (
+                len(list((out / "trials" / "stuck").glob("*/instances/*/reports/runs/*/transcript.jsonl"))) == 2
+                and all((out / "trials" / "quick" / m / "report.txt").is_file() for m in ("planted", "none"))):
+            time.sleep(0.1)
+        time.sleep(1)
+        os.kill(os.getpid(), SIGINT)                                   # as Ctrl-C does, while the main thread waits
+
+    helper = threading.Thread(target=interrupt)
+    helper.start()
+    with pytest.raises(KeyboardInterrupt):
+        run_bench(out, [read_setup(str(quick)), read_setup(str(stuck))], runs=1, parallel=2, **QUIET)
+    helper.join()
+    card = json.loads((out / bench.SCORECARD_JSON).read_text())
+    assert card["missing"] == ["stuck on the market 'planted'", "stuck on the market 'none'"]
+    assert card["bench"]["finished"] is None and "KeyboardInterrupt" in card["bench"]["stopped"]
+    assert "INCOMPLETE" in (out / bench.SCORECARD_TEXT).read_text()
+    assert [c["scored"] for c in card["cells"]["quick"].values()] == [1, 1] and card["cells"]["stuck"] == {}
+    for market in ("planted", "none"):
+        manifest = json.loads((out / "trials" / "stuck" / market / trial.MANIFEST).read_text())
+        run, = manifest["runs"]
+        assert run["ended"] == "error" and run["records"] and manifest["finished"]
+        assert Ledger(Instance(run["instance"]).ledger_dir).read_run(run["run"])["status"] == "closed"
+    for seen in observed(tmp_path / "stub-stuck"):
+        with pytest.raises(ProcessLookupError):
+            os.kill(seen["pid"], 0)
+    assert not list((out / "setups").rglob(".env"))

@@ -119,8 +119,8 @@ def add_parsers(sub, add_instance) -> None:
     b.add_argument("--effort", choices=EFFORTS, help="effort level for every agent of a set-up whose bench.yaml names "
                                                     "none (default: the set-up's config/budgets.yaml, else medium)")
     b.add_argument("--max-turns", type=int, metavar="N", help="turns for every agent, unless the set-up's bench.yaml says")
-    b.add_argument("--parallel", type=int, metavar="K", help="agents at once within a trial, or over all rows with "
-                                                             "--shared-record (default: config/agents.yaml)")
+    b.add_argument("--parallel", type=int, metavar="K", help="agents at once, over all markets and set-ups "
+                                                             "(default: config/agents.yaml)")
     b.add_argument("--score-parallel", type=int, metavar="K",
                    help="developer and earlier-work suites: strategy replays at once while scoring, which goes on while "
                         "sessions run, and earlier-work markets built at once (default: a third of the processors)")
@@ -155,7 +155,7 @@ def add_parsers(sub, add_instance) -> None:
     ex.add_argument("--add", type=int, required=True, metavar="N",
                     help="sessions to add to every row; 0 only holds those that an interruption left out")
     ex.add_argument("--stop-after", type=int, metavar="S", help="a new stop rule for the rows, 0 for none (without it: the rule they have)")
-    ex.add_argument("--parallel", type=int, metavar="K", help="rows at once (default: config/agents.yaml)")
+    ex.add_argument("--parallel", type=int, metavar="K", help="agents at once, over all rows (default: config/agents.yaml)")
     ex.set_defaults(func=cmd_agent_extend_shared)
 
     sh = asub.add_parser("compare-shared", help="set finder sessions that share a record against independent ones on the same markets",

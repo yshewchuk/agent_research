@@ -55,6 +55,7 @@ from .scoring import check_output_dir, combine, format_scorecard, load_answers, 
 from .settings import BenchAPI, check_outside, effort_for, instance_text, load_agents_config, model_for, require_claude
 
 COPY_MARK = "trial_copy_of"
+_SCORING = threading.Lock()   # trials may run side by side, and the scoring of a run holds its market's tables in memory: one at a time
 MANIFEST, REPORT = "trial.json", "report.txt"
 FAILED_ENDS = ("error", "gate_failure", "not run")      # any other session is scored on what it did, a limit reached or not
 ROWS = "rows.json"            # what a trial of rows has so far, written after every session, to go on from
@@ -264,10 +265,12 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
     record, each session as (assignment, method, model). Each is scored before the next of its row starts,
     and `on_scored` is then called with the manifest as it stands. `enough` is asked before each session,
     with the scorecards of the row so far (None for one without), whether to leave out the rest of the row.
-    `gate` is held while a row runs, so that several trials can keep to one number of sessions at a time.
     When the caller sets `cancel`, the sessions are stopped and the manifest of what had ended is returned.
     `go_on`: `out` holds such a trial. Its sessions are kept, and what `rows` has beyond them is run; a
-    session that was cut off with the trial is run again."""
+    session that was cut off with the trial is run again.
+
+    For trials side by side, each in a thread: `gate` is held while a session runs, so that all of them keep to one
+    number of sessions at a time (places.py). Without `rows`, setting `cancel` does what Ctrl-C does to one alone."""
     config = load_agents_config(source)
     if bench_api is None:
         require_claude(config)
@@ -377,6 +380,10 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
             raise AgentError(f"{out} holds sessions that are not in the plan: {', '.join(had)}")
     writing = threading.Lock()
 
+    def in_its_place(entry: dict) -> None:
+        with gate or nullcontext():
+            one(entry)
+
     def one(entry: dict, text: Path = assignment_file) -> None:
         if cancel.is_set():
             return
@@ -416,18 +423,20 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
     def one_after_another(row: list[tuple[dict, Path]]) -> None:
         """The sessions of a row, each on a copy of the ledger that the last sound one left."""
         sound = next((e for e, _ in reversed(row) if e.get("carried_on")), None)
-        with gate or nullcontext():
-            for at, (entry, text) in enumerate(row):
-                if entry.get("carried_on") is not None:         # held before: the trial goes on from it
-                    continue
-                if cancel.is_set():
+        for at, (entry, text) in enumerate(row):
+            if entry.get("carried_on") is not None:         # held before: the trial goes on from it
+                continue
+            if cancel.is_set():
+                break
+            left_by = sound["label"] if sound else None
+            if entry["ended"] == "not run":
+                if enough is not None and enough([cards.get(e["label"]) for e, _ in row[:at]]):
+                    say(f"row {entry['row']} ends after {at} session(s) by the stop rule")
+                    for later, _ in row[at:]:
+                        later["ended"] = "left out"
                     break
-                left_by = sound["label"] if sound else None
-                if entry["ended"] == "not run":
-                    if enough is not None and enough([cards.get(e["label"]) for e, _ in row[:at]]):
-                        say(f"row {entry['row']} ends after {at} session(s) by the stop rule")
-                        for later, _ in row[at:]:
-                            later["ended"] = "left out"
+                with gate or nullcontext():
+                    if cancel.is_set():
                         break
                     try:
                         inst = make_trial_instance(source, homes / f"i-{secrets.token_hex(4)}",
@@ -439,36 +448,36 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
                     say(f"run {entry['label']}: instance {inst.path}, "
                         + (f"with the ledger left by {left_by}" if left_by else "with an empty ledger"))
                     one(entry, text)
-                elif on_end is not None:
-                    on_end(entry)
-                inst = Instance(entry["instance"])
-                problem = _why_unsound(inst, entry)
-                if problem is None:
-                    sound = entry
-                    entry["refused_as_known"] = _refused_as_known(inst, entry["run"])
-                else:
-                    entry["scoring_problem"] = problem
-                    entry["cut_off"] = cancel.is_set()
-                    say(f"run {entry['label']}: {problem}. The row goes on "
-                        + (f"from the ledger left by {left_by}" if left_by else "with an empty ledger"))
-                if entry["run"]:
-                    shutil.rmtree(out / "runs" / entry["label"], ignore_errors=True)      # of a try that was cut off
-                    keep_and_score(entry)
-                entry["carried_on"] = problem is None    # last: other rows save this entry too, and this says that it is judged
-                with writing:
-                    _replace(out / ROWS, json.dumps({"runs": entries, "cards": cards}, ensure_ascii=False) + "\n")
-                    if on_scored is not None:
-                        on_scored(as_it_stands())
-            if not keep:              # only now, and never the last sound one: the row may be made longer from it
-                for entry, _ in row:
-                    if entry["instance_kept"] and entry is not sound:
-                        shutil.rmtree(entry["instance"], ignore_errors=True)
-                        entry["instance_kept"] = False
+            elif on_end is not None:
+                on_end(entry)
+            inst = Instance(entry["instance"])
+            problem = _why_unsound(inst, entry)
+            if problem is None:
+                sound = entry
+                entry["refused_as_known"] = _refused_as_known(inst, entry["run"])
+            else:
+                entry["scoring_problem"] = problem
+                entry["cut_off"] = cancel.is_set()
+                say(f"run {entry['label']}: {problem}. The row goes on "
+                    + (f"from the ledger left by {left_by}" if left_by else "with an empty ledger"))
+            if entry["run"]:
+                shutil.rmtree(out / "runs" / entry["label"], ignore_errors=True)      # of a try that was cut off
+                keep_and_score(entry)
+            entry["carried_on"] = problem is None    # last: other rows save this entry too, and this says that it is judged
+            with writing:
+                _replace(out / ROWS, json.dumps({"runs": entries, "cards": cards}, ensure_ascii=False) + "\n")
+                if on_scored is not None:
+                    on_scored(as_it_stands())
+        if not keep:              # only now, and never the last sound one: the row may be made longer from it
+            for entry, _ in row:
+                if entry["instance_kept"] and entry is not sound:
+                    shutil.rmtree(entry["instance"], ignore_errors=True)
+                    entry["instance_kept"] = False
 
-    pool = ThreadPoolExecutor(max_workers=workers if gate is None else len(rows))
+    pool = ThreadPoolExecutor(max_workers=workers if rows is None or gate is None else len(rows))
     try:
         if rows is None:
-            list(pool.map(one, entries))
+            list(pool.map(in_its_place, entries))
         else:
             each = zip(entries, texts)
             list(pool.map(one_after_another, [[next(each) for _ in row] for row in rows]))
@@ -480,9 +489,12 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
 
     reviews = []
     for entry in entries if rows is None else ():
+        if interrupted is None and cancel.is_set():
+            interrupted = KeyboardInterrupt()
         inst = Instance(entry["instance"])
         if entry["run"]:
-            keep_and_score(entry)
+            with _SCORING:
+                keep_and_score(entry)
         if review_answers is not None and interrupted is None:
             failed = bool(bench_api and (not entry["run"] or entry.get("scoring_problem")))
             reviews.extend(score_reviews(Ledger(inst.ledger_dir), entry["run"], entry["submissions"],
