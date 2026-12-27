@@ -44,7 +44,7 @@ def failing(n: int) -> list:
 
 def names_of(suite: str, count: int, seed: int) -> dict[str, str]:
     """The markets, and the situation of each."""
-    if suite in ("developer", "earlier"):
+    if suite in ("developer", "earlier-work"):
         plan = bench.market_plan if suite == "developer" else earlier_market.market_plan
         return {name: situation for name, situation, _ in plan(seed, count)}
     return dict.fromkeys([*("planted" if i == 0 else f"planted-{i + 1}" for i in range(count)), "none"], "")
@@ -65,10 +65,8 @@ def ran(tmp_path, monkeypatch):
     gives the calls of its n-th session; the figures the scores come from are the session's own."""
     lines: list[str] = []
 
-    def build(out, seed, *args, **counts):
-        suite = next((k.removesuffix("_markets") for k, n in counts.items() if k.endswith("_markets") and n), "basic").replace("question", "questions")
+    def build(out, seed, *args, suite, count, **kwargs):
         built = {}
-        count = counts.get(f"{suite.removesuffix('s') if suite == 'questions' else suite}_markets") or 1
         for name, situation in names_of(suite, count, seed).items():
             built[name] = {"instance": Instance(init_instance(out / "markets" / name, "calibration")), "answers": out / "none.yaml", "plain": None,
                            "planted": [], "traps": [], "market_kind": "core", "situation": situation, "sub_variant": "", "seed": 0,
@@ -102,7 +100,7 @@ def ran(tmp_path, monkeypatch):
         monkeypatch.setattr(bench, "score_developer_trial", score)
         options = {"series": True} if suite in ("sources", "marketwide") else {}
         card = run_bench(tmp_path / name, [Setup(s, None, **options) for s in sessions], suite=suite, runs=runs, model=MODEL, keep=keep,
-                         say=lines.append, **more)
+                         parallel=1, say=lines.append, **more)
         assert card == json.loads((tmp_path / name / "scorecard.json").read_text())
         return card, (tmp_path / name / "scorecard.txt").read_text()
 

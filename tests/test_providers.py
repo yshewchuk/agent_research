@@ -387,7 +387,7 @@ def test_two_providers_in_one_comparison(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(bench, "run_trial", trial)
     assert main(["agent", "bench", "--suite", "graded", "--markets", "1", "--runs", "1", "--reserved",
                  "--out", str(out), "--setup", "first=templates", "--setup", f"second={folder}",
-                 "--model", MODEL]) == 0
+                 "--model", MODEL, "--parallel", "1"]) == 0
     assert seen == ["claude", "claude", "openai-compatible", "openai-compatible"]
     capsys.readouterr()
     assert main(["agent", "compare", str(out), str(out), "--setup-a", "first", "--setup-b", "second"]) == 0

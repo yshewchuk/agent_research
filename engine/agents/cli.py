@@ -123,7 +123,11 @@ def add_parsers(sub, add_instance) -> None:
                                                              "(default: config/agents.yaml)")
     b.add_argument("--score-parallel", type=int, metavar="K",
                    help="developer and earlier-work suites: strategy replays at once while scoring, which goes on while "
-                        "sessions run, and earlier-work markets built at once (default: a third of the processors)")
+                        "sessions run (default: a third of the processors)")
+    b.add_argument("--market-store", metavar="DIR", help="where built markets are kept to be used again, or `none` to build "
+                   "every market anew (default: the folder market-store beside the output folder; none with --smoke)")
+    b.add_argument("--build-parallel", type=int, metavar="K", help="markets built at once "
+                   "(default: --score-parallel, else a third of the processors)")
     b.add_argument("--evaluator", action="store_true",
                    help="also review the evaluator's control set under each set-up (builds it first: several minutes)")
     b.add_argument("--evaluator-control", metavar="DIR",
@@ -310,8 +314,10 @@ def cmd_agent_trial(args) -> int:
 def cmd_agent_bench(args) -> int:
     from .bench import SCORECARD_TEXT, format_bench, read_setup, run_bench
     from .launcher import terminate_as_interrupt
+    from .scoring_jobs import default_limit
     from .session_survey import survey_bench
 
+    store = args.market_store or ("none" if args.smoke else Path(args.out).expanduser().resolve().parent / "market-store")
     variants = [v.strip() for v in args.variants.split(",") if v.strip()] if args.variants else None
 
     def say(text: str) -> None:
@@ -326,7 +332,9 @@ def cmd_agent_bench(args) -> int:
                              effort=args.effort, max_turns=args.max_turns, parallel=args.parallel,
                              score_parallel=args.score_parallel, earlier=args.earlier, shared_record=args.shared_record,
                              rows=args.rows, stop_after=args.stop_after, keep=args.keep, evaluator=args.evaluator,
-                             evaluator_control=args.evaluator_control, say=say)
+                             evaluator_control=args.evaluator_control, market_store=None if store == "none" else store,
+                             build_parallel=default_limit() if args.build_parallel is args.score_parallel is None else args.build_parallel,
+                             say=say)
     except KeyboardInterrupt:
         # the folder run_bench wrote to; its first scorecard comes before the first agent, so one does not mean any ran
         scorecard = Path(args.out).expanduser().resolve() / SCORECARD_TEXT

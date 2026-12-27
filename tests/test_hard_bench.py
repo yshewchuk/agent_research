@@ -211,7 +211,7 @@ def test_command_counts_and_compares_separate_markets(tmp_path, monkeypatch, cap
     calls, out = [], tmp_path/"out"
     monkeypatch.setattr(bench, "run_trial", stand_in_trial(calls))
     assert main(["agent", "bench", "--suite", "hard", "--out", str(out), "--model", "test", "--setup",
-                 "old=templates", "--setup", "new=templates"]) == 0
+                 "old=templates", "--setup", "new=templates", "--parallel", "1"]) == 0
     err = capsys.readouterr().err
     assert err.index("will run 24 agent sessions") < err.index("finder run")
     card = json.loads((out/"scorecard.json").read_text())

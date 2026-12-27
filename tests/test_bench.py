@@ -389,7 +389,7 @@ def test_a_bench_that_stops_early_keeps_what_was_paid_for_and_says_what_is_missi
     monkeypatch.setattr(bench, "run_trial", stand_in_trial(calls, fail_at, error))
     with pytest.raises(type(error)):
         run_bench(tmp_path / "out", [Setup("old", None), Setup("new", None)], model=MODEL, say=lambda text: None,
-                  evaluator_control=control.path, **SMALL)
+                  evaluator_control=control.path, parallel=1, **SMALL)
     parts = ["old on the market 'planted'", "old on the market 'none'", "new on the market 'planted'",
              "new on the market 'none'", "old on the evaluator's control set", "new on the evaluator's control set"]
     card = json.loads((tmp_path / "out" / "scorecard.json").read_text())

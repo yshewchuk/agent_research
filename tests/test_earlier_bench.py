@@ -365,14 +365,14 @@ def test_options_are_checked_before_anything_is_built(tmp_path, options, message
 def test_the_command_runs_the_sessions_it_says(tmp_path, monkeypatch, capsys):
     asked, sessions, out = {}, [], tmp_path / "out"
 
-    def fake_build(out_dir, seed, *args, earlier_markets=0, earlier=None, workers=None, **kwargs):
+    def fake_build(out_dir, seed, *args, suite, count, earlier, workers, **kwargs):
         from engine.config import Instance
         from engine.instance import init_instance
-        asked.update(markets=earlier_markets, earlier=earlier, workers=workers, developer=kwargs["developer_markets"])
+        asked.update(suite=suite, markets=count, earlier=earlier, workers=workers)
         return {name: {"instance": Instance(init_instance(out_dir / "markets" / name, "calibration")),
                        "answers": out_dir / "private" / name / ANSWERS_FILE, "plain": None, "planted": [], "situation": situation,
                        "sub_variant": "none", "seed": key, "target": "AAAAAA", "native_claim": "return"}
-                for name, situation, key in market_plan(seed, earlier_markets)}
+                for name, situation, key in market_plan(seed, count)}
 
     def fake_trial(source, target, store, assignment=None, role="finder", *args, seed_ledger=None, **kwargs):
         sessions.append((role, seed_ledger is not None))
@@ -390,7 +390,7 @@ def test_the_command_runs_the_sessions_it_says(tmp_path, monkeypatch, capsys):
     assert main(["agent", "bench", "--suite", SUITE, "--out", str(out), "--model", "test", "--setup", "old=templates",
                  "--setup", "new=templates", "--markets", "3", "--runs", "1", "--earlier", "3", "--score-parallel", "2"]) == 0
     assert "will run 12 agent sessions" in capsys.readouterr().err
-    assert asked == {"markets": 3, "earlier": 3, "workers": 2, "developer": 0}
+    assert asked == {"suite": SUITE, "markets": 3, "earlier": 3, "workers": 2}
     assert sessions == [("developer", True)] * 12
     card = json.loads((out / "scorecard.json").read_text())
     assert card["bench"]["suite"] == SUITE and card["bench"]["earlier"] == 3 and card["bench"]["dev_bars"] == DEV_BARS
@@ -468,7 +468,8 @@ def test_offline_bench_end_to_end(tmp_path, monkeypatch):
     setups = [bench.read_setup(str(setup_folder(tmp_path, name, {"mode": "tools", "calls": calls}, {})))
               for name, calls in (("decliner", declines), ("better", hands_in))]
     out = tmp_path / "out"
-    card = bench.run_bench(out, setups, suite=SUITE, markets=1, runs=1, earlier=1, keep=False, score_parallel=1, say=lambda _: None)
+    options = dict(suite=SUITE, markets=1, runs=1, earlier=1, keep=False, score_parallel=1, market_store=tmp_path / "store", say=lambda _: None)
+    card = bench.run_bench(out, setups, **options)
 
     assert card["totals"]["by_situation"][ROOM]["decliner"][MAIN] == 0.0
     assert card["cells"]["decliner"]["m01"]["runs"][0]["on_record"] == {
@@ -507,6 +508,15 @@ def test_offline_bench_end_to_end(tmp_path, monkeypatch):
     folder, _, _ = review_sessions(out, "better", digest_only=True)
     assert json.loads((folder / "digest.json").read_text())["sessions"] == 1
     assert {job.role for job in bench_jobs(out)} == {"developer"}
+
+    # the market comes from the store with its record, and the same session on it has the same result
+    monkeypatch.setattr(bench, "_build_market", lambda *args: pytest.fail("the market was built again"))
+    second = bench.run_bench(tmp_path / "again", setups[1:], **options)
+    assert second["markets"]["m01"]["native_claim"] == card["markets"]["m01"]["native_claim"]
+    rerun = second["cells"]["better"]["m01"]["runs"][0]
+    assert all(rerun[k] == run[k] for k in ("score", "lost_signal", "on_record", "gates_passed", "claims"))
+    ledgers = [[p.read_bytes() for p in sorted((folder / "markets" / "m01" / "ledger").rglob("*.json*"))] for folder in (out, tmp_path / "again")]
+    assert ledgers[0] == ledgers[1] and len(ledgers[0]) > 5
 
 
 def test_a_copy_of_the_recorded_strategy_is_the_plain_rule():

@@ -329,7 +329,7 @@ def test_ctrl_c_stops_the_scoring_too_and_keeps_what_had_been_scored(tmp_path, m
     monkeypatch.setattr(bench, "run_trial", trial)
     monkeypatch.setattr(bench, "score_developer_trial", score)
     with pytest.raises(KeyboardInterrupt):
-        bench.run_bench(tmp_path / "out", [], suite="developer", markets=1, runs=1, model=MODEL, say=said.append)
+        bench.run_bench(tmp_path / "out", [], suite="developer", markets=1, runs=1, parallel=1, model=MODEL, say=said.append)
     with pytest.raises(ProcessLookupError):
         os.kill(int(pid.read_text()), 0)
     card = json.loads((tmp_path / "out" / "scorecard.json").read_text())

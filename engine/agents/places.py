@@ -54,7 +54,7 @@ def run_parts(parts: list[tuple[int, Callable]], places: int, stop: threading.Ev
                     changed.wait_for(lambda: failed.is_set() or sum(left) < places)
                     if failed.is_set():
                         break
-                    left[at] = sessions
+                    left[at] = max(1, sessions)
                 begun.append(pool.submit(run, at, part))
             wait(begun)
         except BaseException:
