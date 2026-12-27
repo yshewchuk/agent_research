@@ -615,8 +615,8 @@ INTRADAY_DESCRIPTIONS = {
         "    return {'sessions': data.clock()['session'].nunique()}\n\n"
         f"{_STUDY_NOTE.replace(f'{MAX_TRIED} comp', f'{MAX_TRIED_INTRADAY} comp')} With placeholders for the values:\n\n"
         + _study_example("{'kind': 'forward_return', 'symbol': data.symbols, 'window': 'to_close'}") +
-        "Use data.signal with a literal signal id to read a registered signal, and data.ref(\"NAME\") with a "
-        "literal name to read a series that list_universe offers. A daily value is there from the next session "
+        "Use data.signal with a literal signal id to read a registered signal, and data.ref(\"NAME\") to "
+        "read a series that list_universe offers. A daily value is there from the next session "
         f"on. Costs one trial once code runs. {_FREE} "
         + _CODE_NOTE),
     "chart": (

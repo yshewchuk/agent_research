@@ -81,9 +81,12 @@ def _load_market(input_dir: str, job: dict):
     clock = _table(input_dir, "clock") if job.get("interval") == "5m" else None
     names = list(job.get("series") or [])
     series = _table(input_dir, "series") if names else None
-    return market_from_columns(list(job["symbols"]), bool(job["calendar"]), job["store_kind"],
-                               _table(input_dir, "bars"), _table(input_dir, "splits"), _table(input_dir, "dividends"),
-                               signals, clock, series, names, job.get("placement_bars", DEFAULT_PLACEMENT_BARS))
+    market = market_from_columns(list(job["symbols"]), bool(job["calendar"]), job["store_kind"],
+                                 _table(input_dir, "bars"), _table(input_dir, "splits"), _table(input_dir, "dividends"),
+                                 signals, clock, series, names, job.get("placement_bars", DEFAULT_PLACEMENT_BARS))
+    if job["entry"] in READS_LATER:
+        market.offered = frozenset(job["offered"])
+    return market
 
 
 def _load_book(input_dir: str, job: dict):
@@ -291,6 +294,14 @@ def _run(code: str, job: dict, data) -> dict:
                                        "line": _line_in_submitted(e)}}
 
 
+def _asked_for(names: list[str]) -> dict:
+    """The answer of a job whose code asked for series it had not been given: which, and no result, since
+    made-up numbers stood in for them (`MarketData.not_given`)."""
+    return {"ok": False, "asked": names, "error": {"type": "KeyError", "line": None, "message": (
+        f"series {names[0]!r} was not given to this code, which kept asking for further series each time it was run again; "
+        "write their names out in full in the code")}}
+
+
 def main(job_dir: str, status_fd: int) -> int:
     sys.dont_write_bytecode = True
     input_dir = os.path.join(job_dir, "input")
@@ -359,6 +370,8 @@ def main(job_dir: str, status_fd: int) -> int:
                                               "message": "the stock functions could not be evaluated"}}
     else:
         result = _run(code, job, data)
+        if market.asked:
+            result = _asked_for(market.asked)
     try:
         text = json.dumps(result, allow_nan=False)
     except (TypeError, ValueError) as e:

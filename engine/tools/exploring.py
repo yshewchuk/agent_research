@@ -4,7 +4,10 @@ that fails after its code has run counts one too; see `common.trials_counted`). 
 from the ledger alone.
 
 Both may read the run's series (engine/series.py) and the numbers this run made with `stock_group`
-with `data.ref(name)`; the trial line records which ones the code named, under `series`."""
+with `data.ref(name)`; the trial line records which ones the code was given, under `series`. A job is
+given the series its code names. Code that puts a name together from parts asks for one it was not
+given: the engine then hands it over and runs the code again (`run_code`), all in one call and one
+trial."""
 from __future__ import annotations
 
 import ast
@@ -25,6 +28,7 @@ from .signals import values_of
 from .stock_groups import definitions, saved
 
 MAX_SIGNALS_READ = 10
+MAX_RUNS = 3               # times one call runs its code, when that asks for series it was not given
 # a signal's id as code writes it; one that ranks a group is read as "sig-0001:AAA", a fund at a
 # time, and the fund may be filled in when the code runs
 SIGNAL_READ = re.compile(rf"({SIGNAL_ID.pattern})(?::\S*)?")
@@ -57,6 +61,20 @@ def data_for(ctx: RunContext, code: str):
     return data.with_signals(columns(values_of(ctx, ids))) if ids else data
 
 
+def run_code(ctx: RunContext, entry: str, code: str):
+    """(the result, the series it read for the trial log). A run in which the code asked for series it
+    had not been given has no result, whatever the code did, and is repeated with them."""
+    record, also = series_record(ctx, code), []
+    data = data_for(ctx, code)
+    for left in reversed(range(MAX_RUNS)):
+        run = ctx.submitted.run(entry, code, data, tag=ctx.run_id, also=also)
+        more = [name for name in run.asked if name in ctx.series_names and name not in also]
+        if not more or not left:
+            return run, record
+        also += more
+        record = series_record(ctx, code, also)
+
+
 def _left_out(call: str, shown: int = 0, of: int = 0, made: int = 0, asked: int = 0) -> str:
     if asked:
         return (f"study.{call} made the first {made} of {asked} comparisons, the most one call may make; "
@@ -78,8 +96,7 @@ def explore(ctx: RunContext, args: dict) -> Reply:
     code = inp.code("explore")
     inp.check()
     static_check(ctx, code, reads_later=True)
-    record = series_record(ctx, code)
-    run = ctx.submitted.run("explore", code, data_for(ctx, code), tag=ctx.run_id)
+    run, record = run_code(ctx, "explore", code)
     if not run.ok:
         return Reply(status="error", error=run.error, record=record)
     result = dict(run.payload)                 # "table", or "tables" by name
@@ -94,10 +111,12 @@ def explore(ctx: RunContext, args: dict) -> Reply:
     return Reply(result=result, trials=1, output=result, record=record)
 
 
-def series_record(ctx: RunContext, code: str) -> dict:
-    """For the trial log: the series a piece of code names, if any ({"series": [...]} or {}). Kept
-    for `common.call` too, which logs them when the call fails in a way that carries no record."""
-    names = ctx.cache["series_named"] = series_named(code, [*ctx.series_names, *saved(ctx)])
+def series_record(ctx: RunContext, code: str, also: list[str] | tuple = ()) -> dict:
+    """For the trial log: the series a piece of code names or was given besides, if any ({"series":
+    [...]} or {}). Kept for `common.call` too, which logs them when the call fails in a way that carries
+    no record."""
+    named = series_named(code, [*ctx.series_names, *saved(ctx)])
+    names = ctx.cache["series_named"] = [*named, *(name for name in also if name not in named)]
     return {"series": names} if names else {}
 
 
@@ -197,8 +216,7 @@ def chart(ctx: RunContext, args: dict) -> Reply:
     read = {}
     if code is not None:
         static_check(ctx, code, reads_later=True)
-        read = series_record(ctx, code)
-        run = ctx.submitted.run("chart", code, data_for(ctx, code), tag=ctx.run_id)
+        run, read = run_code(ctx, "chart", code)
         if not run.ok:
             return Reply(status="error", error=run.error, record=read)
         named = [(name, run.arrays[f"series_{i}"]) for i, name in enumerate(run.payload["names"])]

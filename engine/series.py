@@ -50,8 +50,8 @@ SLACK = {"days": 7, "day_numbers": 5}       # how far short of the block's end a
 SAME_DAY = "the same day, after the close"
 HOW_TO_READ = ("data.ref(name, bars=None) gives a series' values indexed like data.days. Each value sits on the "
                "first bar on or after the day it became known, so it can be used on that bar like a close; a bar "
-               "on which nothing new became known holds NaN (.ffill() carries the last value forward). Write the "
-               "name out in full in the code: a job is given only the series its code names. A series cannot be "
+               "on which nothing new became known holds NaN (.ffill() carries the last value forward). In a "
+               "signal write each name out in full, since its record lists what it reads. A series cannot be "
                "an outcome's fund and cannot be held.")
 
 
