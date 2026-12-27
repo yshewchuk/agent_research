@@ -175,8 +175,8 @@ def test_bad_agent_settings_are_refused(tmp_path, name, values, message):
 
 def test_the_developer_is_told_what_a_lost_final_test_means_for_its_signal():
     text = " ".join((TEMPLATES / "roles" / "developer.md").read_text().split())
-    assert "A lost final test counts for more than any development result" in text
-    assert "Do not build on such a signal, alone or as one part among several." in text
+    assert "A lost final test is evidence against the signal behind it, but not proof" in text
+    assert "check what it is worth without it, and say so in the rationale" in text
 
 
 def test_the_developer_is_told_what_the_outlook_means_and_what_to_do_with_it():

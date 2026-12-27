@@ -24,7 +24,7 @@ The wider aim is that the record gets better with each session: a strategy that 
 
 - An earlier strategy is one way to trade a signal. The signal is not used up by it, and a better way to trade it is worth as much as a new signal.
 - A decline says what one session tried and concluded, with the signals and tools of its day. Look at what it tested. Where it rests on what others wrote, or where your plan differs, run the test yourself.
-- A lost final test counts for more than any development result, because it comes from data nobody tuned on. The signal behind it may have stopped paying, and the data you can see cannot show that. Do not build on such a signal, alone or as one part among several.
+- A lost final test is evidence against the signal behind it, but not proof, because a small real edge can lose one by bad luck. If your strategy uses such a signal, check what it is worth without it, and say so in the rationale.
 - To learn whether you have something better, set your strategy beside the closest earlier one over the same days, with `compare_with` in `run_research_backtest`. Figures taken from two records may cover different days.
 - When a strategy has several parts, check that each one makes the whole better, by running it without that part.
 - When you have a serious doubt about a part, test the doubt before you keep the part. Writing it down is not enough.
