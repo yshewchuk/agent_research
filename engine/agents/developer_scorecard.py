@@ -23,7 +23,7 @@ from .developer_scoring import STOPPED_BY_THE_GATES, score_after_checks, strateg
 from .earlier_market import ROOM, SITUATIONS as EARLIER_SITUATIONS, SUITE as EARLIER_SUITE, still_pays
 from .endings import LIMITED, count_cells, limits_line, recounted, without_lost
 from .graded_scorecard import (ALPHA, DEALS, _is_unfinished, bound_line, compare_graded, compare_scores, compared_scored,
-                               compared_totals, scored_of, side_by_side, unscored_line)
+                               compared_totals, markets_line, scored_of, side_by_side, unscored_line)
 from ..gates.core import INSUFFICIENT, NOT_RELEASED
 
 MAIN = "score_after_checks"
@@ -479,7 +479,7 @@ def _score_lines(name: str, a: float, b: float, m: dict) -> list[str]:
             unc += f", p = {m['chance']:.4f}"
         lines.append(unc)
     lines.append(f"  Verdict: {m['verdict']}" + (f" ({m['reason']})" if m.get("reason") else ""))
-    return lines
+    return lines + ["  " + line for line in markets_line(m)]
 
 
 def format_developer_comparison(result: dict) -> str:
@@ -563,6 +563,7 @@ def format_developer(card: dict) -> str:
         for k, name in SCORES.items():
             m = card["comparison"]["overall"][k]
             lines.append(f"  {name}: {_fmt_comp(m)}" + (f" ({m['reason']})" if m.get("reason") else ""))
+            lines += ["    " + line for line in markets_line(m)]
 
     cells = card["totals"]["overall"]
     comparisons = (card.get("comparison") or {}).get("overall")

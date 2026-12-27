@@ -701,6 +701,16 @@ computes:
   layouts): shift-adjusted randomisation standard error, exact 90% shift-inverted randomisation
   interval, and equal-tailed two-sided p-value;
 - a plain verdict at the two-sided 10% level: **`better`**, **`worse`**, or **`cannot tell`**.
+- beside the verdict, a 90% range over markets: each market is one number, its own difference, and the range
+  follows from how much these numbers differ (Student's t).
+
+The verdict and its range hold **on these markets**: they say whether the versions differ on the markets that
+were run, however large the luck of the sessions. The second range says what to expect **on markets like
+these**, and is the one to read before saying that a version is better in general. With 5 markets it is wide.
+It decides no verdict. When the two disagree the text says so: a `better` whose second range reaches 0 may rest
+on one or two markets. In the developer suites the markets of all situations count as one group, so there the
+range also holds the differences between situations and is a little too wide. The two lines stand beside the
+main score of `graded`, `sources`, `marketwide`, `stocks`, `developer` and `earlier-work`.
 
 **Sessions without a score.** A comparison goes on without them, in every suite, and says so in its first
 lines: how many there are on each side, and the least and the most the difference in the main score could be if

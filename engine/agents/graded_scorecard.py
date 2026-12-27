@@ -46,6 +46,7 @@ from .failed_calls import KEY as FAILED_CALLS
 from .failed_calls import compare_docs, with_failed_calls
 from .graded_market import GENERATOR_VERSION, KINDS, TIERS
 from .graded_scoring import FULL, PART
+from .shared_record import T95
 
 DEALS = 20_000
 ALPHA = 0.10
@@ -158,6 +159,7 @@ def compare_graded(pairs: list[tuple[list, list]], *, deals: int = DEALS, alpha:
         difference   candidate mean minus baseline mean (or None if nothing to compare)
         se           shift-adjusted within-market randomisation standard error
         range_90     exact 90% shift-inverted randomisation interval [lo, hi], or None
+        over_markets 90% range [lo, hi] of the difference over markets like these, or None. It decides no verdict
         chance       equal-tailed two-sided randomisation p-value
         verdict      'better'/'worse' (or 'higher'/'lower'), or 'cannot tell'
         deals        number of within-market deals evaluated
@@ -176,7 +178,7 @@ def compare_graded(pairs: list[tuple[list, list]], *, deals: int = DEALS, alpha:
             blocks.append((np.array(a + b, dtype=np.float64), len(a), len(b)))
     if not blocks:
         return {
-            "difference": None, "se": None, "range_90": None, "chance": None,
+            "difference": None, "se": None, "range_90": None, "over_markets": None, "chance": None,
             "verdict": "cannot tell", "reason": "nothing to compare",
             "deals": 0, "exact": True, "markets": 0, "sessions_a": 0, "sessions_b": 0, "mean_a": None, "mean_b": None,
         }
@@ -263,6 +265,7 @@ def compare_graded(pairs: list[tuple[list, list]], *, deals: int = DEALS, alpha:
         "difference": diff,
         "se": se,
         "range_90": range_90,
+        "over_markets": range_over_markets([float(x[n:].mean() - x[:n].mean()) for x, n, _ in blocks]),
         "chance": None if too_few else chance,
         "verdict": verdict,
         "deals": w_total,
@@ -276,6 +279,37 @@ def compare_graded(pairs: list[tuple[list, list]], *, deals: int = DEALS, alpha:
     if reason is not None:
         out["reason"] = reason
     return out
+
+
+def range_over_markets(differences: Sequence[float]) -> list[float] | None:
+    """The 90% range of a mean difference over markets like those that were run, by Student's t: each market is one
+    number. None for one market, and where all have the same difference, which says nothing of how far others vary."""
+    n = len(differences)
+    spread = float(np.std(differences, ddof=1)) if n > 1 else 0.0
+    if spread < 1e-12:
+        return None
+    mean, half = float(np.mean(differences)), T95[min(n - 1, len(T95)) - 1] * spread / math.sqrt(n)
+    return [mean - half, mean + half]
+
+
+def markets_line(c: dict) -> list[str]:
+    """The verdict on the markets that were run beside what the comparison says of other markets of the same kind."""
+    if c["difference"] is None or "over_markets" not in c:
+        return []
+    def shown(r: list[float] | None) -> str:
+        return f"[{r[0]:+.4f}, {r[1]:+.4f}]" if r else "none"
+
+    line = f"On these markets: {c['verdict']}, 90% range {shown(c['range_90'])}. On markets like these: 90% range {shown(c['over_markets'])}"
+    if not c["over_markets"]:
+        return [line + (", from one market." if c["markets"] == 1 else ", as all markets have the same difference.")]
+    line += f", from {c['markets']} markets, each as one number."
+    low, high = c["over_markets"]
+    sure = 1 if low > 0 else -1 if high < 0 else 0
+    said = 0 if c["verdict"] == "cannot tell" else 1 if c["difference"] > 0 else -1
+    if sure == said:
+        return [line]
+    return [line + (" The two disagree: the verdict holds for the markets that were run, and other markets of this kind could turn it."
+                    if said else " The two disagree: the markets agree on a direction, and dealing the sessions within them gives no verdict.")]
 
 
 def compare_scores(pairs: list[tuple[list, list]], *, low: float = 0.0, high: float = 1.0, deals: int = DEALS,
@@ -764,7 +798,7 @@ def _format_suite_comparison(result: dict) -> str:
     verdict_line = f"Verdict: {m['verdict']}"
     if m.get("reason"):
         verdict_line += f" ({m['reason']})"
-    lines.append(verdict_line)
+    lines += [verdict_line, *markets_line(m)]
 
     rows = [["planted markets", label_a, label_b, "difference (second - first)"]]
     ta, tb = a["totals"]["planted"], b["totals"]["planted"]
@@ -826,6 +860,7 @@ def format_graded(card: dict) -> str:
         else:
             lines.append(f"Headline ({names[1]} vs {names[0]}): {_fmt_comp(m)}"
                          + (f" ({m['reason']})" if m.get("reason") else ""))
+            lines += markets_line(m)
 
     for group, title in (("planted", "Planted markets"), ("none", "Empty market")):
         cells = card["totals"].get(group) or {}

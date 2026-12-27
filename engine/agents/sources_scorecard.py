@@ -38,6 +38,7 @@ from .graded_scorecard import (
     compare_scores,
     compared_scored,
     compared_totals,
+    markets_line,
     scored_of,
     session_score,
     side_by_side,
@@ -567,7 +568,7 @@ def format_sources_comparison(result: dict) -> str:
         f"  second: {b['setup']} from {b['path']} (engine {b['engine_commit'] or 'unknown'}"
         + (", modified" if b.get("engine_modified") else "") + f", provider {b.get('provider') or 'claude'}, effort {b.get('effort') or 'not recorded'})",
         "",
-        f"Main score:     {_fmt_val(a['score'])} -> {_fmt_val(b['score'])} ({_fmt_comp(m)})",
+        f"Main score:     {_fmt_val(a['score'])} -> {_fmt_val(b['score'])} ({_fmt_comp(m)})", *markets_line(m),
         f"{family.title + ' capture:':<15} {_fmt_val(a[capture])} -> {_fmt_val(b[capture])} ({_fmt_comp(sr)})",
         f"Price capture:  {_fmt_val(a['price_capture'])} -> {_fmt_val(b['price_capture'])} ({_fmt_comp(pr)})",
     ]
@@ -635,6 +636,8 @@ def format_sources(card: dict) -> str:
             if comp:
                 reason = f" ({comp['reason']})" if comp.get("reason") else ""
                 lines.append(f"{label} ({names[1]} vs {names[0]}): {_fmt_comp(comp)}{reason}")
+                if label == "Main score":
+                    lines += markets_line(comp)
 
     for group, title, keys in (("planted", "Planted markets", _named(PLANTED_KEYS, family)),
                                ("none", "Empty market", _named(EMPTY_KEYS, family))):

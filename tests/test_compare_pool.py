@@ -301,6 +301,8 @@ def test_sessions_that_a_limit_stopped_count_with_their_number(tmp_path, suite):
     assert (f"Stopped by a limit of turns, time or cost, and scored on what they did: first (base): 0 of {planned}, "
             f"second (base): 2 of {planned}.") in text
     assert "INCOMPLETE" not in text
+    # the range over markets stands beside the verdict of each main score
+    assert text.count("On these markets: ") == text.count("On markets like these: ") == (2 if suite in ("developer", EARLIER_SUITE) else 1)
 
 
 @pytest.mark.parametrize("suite", SUITES)

@@ -33,6 +33,7 @@ from engine.agents.graded_scorecard import (
     compare_scorecards,
     format_comparison,
     format_graded,
+    markets_line,
     seeds_digest,
     session_score,
     summarize_graded,
@@ -677,6 +678,29 @@ def test_compare_scorecards_refusals(tmp_path, capsys):
     # Missing file refused
     with pytest.raises(AgentError, match="cannot find"):
         compare_scorecards(good, tmp_path / "does_not_exist")
+
+
+def test_a_range_over_markets_stands_beside_the_verdict():
+    # each market is one number: 0.0, 0.1, 0.2, 0.3 and 0.4, whose mean is 0.2 +- 2.132 (Student's t, 4 degrees) x 0.0707
+    steady = [([0.5, 0.5], [0.5 + d, 0.5 + d]) for d in (0.0, 0.1, 0.2, 0.3, 0.4)]
+    c = compare_graded(steady)
+    assert c["over_markets"] == pytest.approx([0.2 - 0.1508, 0.2 + 0.1508], abs=1e-3) and c["verdict"] == "better"
+    line, = markets_line(c)
+    assert line.startswith("On these markets: better, 90% range [") and "On markets like these: 90% range [+0.0492, +0.3508]" in line
+    assert "disagree" not in line
+
+    # better on three markets by one of them alone, and no word on others
+    one = compare_graded([([0.10, 0.11, 0.12, 0.13], [0.60, 0.61, 0.62, 0.63]), *[([0.10, 0.11, 0.12, 0.13], [0.10, 0.11, 0.12, 0.14])] * 2])
+    assert one["verdict"] == "better" and one["over_markets"][0] < 0 < one["over_markets"][1]
+    assert "The two disagree: the verdict holds for the markets that were run" in markets_line(one)[0]
+
+    # the other way round: three markets that agree, with too few sessions to deal
+    few = compare_graded([([0.1], [0.3]), ([0.2], [0.41]), ([0.3], [0.52])])
+    assert few["verdict"] == "cannot tell" and few["over_markets"][0] > 0
+    assert "The two disagree: the markets agree on a direction" in markets_line(few)[0]
+
+    assert compare_graded([([0.1, 0.2], [0.3, 0.4])])["over_markets"] is None
+    assert "from one market" in markets_line(compare_graded([([0.1, 0.2], [0.3, 0.4])]))[0]
 
 
 # ---------- CLI defaults, session counts, and seed-range validation ----------
