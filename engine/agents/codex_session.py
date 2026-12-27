@@ -33,6 +33,7 @@ ORDINARY = {"reasoning", "function_call", "function_call_output", "compaction", 
 # Refusals of what was sent. Any other failed request is the provider's.
 ABOUT_THE_REQUEST = {"context_window_exceeded", "bad_request", "invalid_prompt", "cyber_policy", "bio_policy",
                      "misalignment_policy_violation"}
+BROKEN_OFF = ("stream disconnected", "request timed out", "error sending request", "Failed to refresh token")     # how Codex words a service out of reach
 
 
 def safe(text) -> str:
@@ -244,6 +245,8 @@ def run_session(api: Codex, model: str, effort: str, role_text: str, prompt: str
         home = make_home(api, private, model, effort, role_text, server, sorted(names), startup, budget.max_minutes)
         record = Record(home)
         env = environment(home)
+        if api.stand_in:                                 # so that even a made-up login is renewed on this machine only
+            env["CODEX_REFRESH_TOKEN_URL_OVERRIDE"] = api.stand_in.url + "/oauth/token"
         cmd = [api.command, "exec", "--json", "--skip-git-repo-check", "--strict-config", "--", prompt]
         with open(private / "codex.err", "wb") as errors:
             proc = subprocess.Popen(cmd, cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors,
@@ -327,13 +330,16 @@ def run_session(api: Codex, model: str, effort: str, role_text: str, prompt: str
             if final is None:
                 detail = "Codex ended without a result"
             elif final["type"] == "turn.failed":
+                said = safe((final.get("error") or {}).get("message"))[:400]
                 lost = record.cause not in ABOUT_THE_REQUEST
+                if record.cause in ("", "other") and not said.startswith(BROKEN_OFF):
+                    lost = None                          # Codex puts a refused request there too, so nobody can tell
                 if record.cause == "usage_limit_exceeded":
                     again = reset_time(record.limits)
                     detail = "the plan's usage limit was reached" + (f"; it resets at {again}" if again else "")
                 else:
                     detail = f"the request failed ({record.cause or 'no reason given'})"
-                detail += ". Codex: " + safe((final.get("error") or {}).get("message"))[:400]
+                detail += ". Codex: " + said
             elif not session.init:
                 ended, detail = "gate_failure", "Codex did not record what the session was given"
             else:

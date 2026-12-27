@@ -28,7 +28,7 @@ NOT_SENT = {"default", "exclusiveMinimum", "maxItems", "maxLength", "maximum", "
 EFFORTS = [{"effort": e} for e in ("low", "medium", "high", "xhigh")]
 MODELS = {"models": [{"slug": "gpt-6.2-sol", "use_responses_lite": True, "visibility": "list", "supported_reasoning_levels": EFFORTS},
                      {"slug": "gpt-5.5", "use_responses_lite": False, "visibility": "list", "supported_reasoning_levels": EFFORTS}]}
-CAUSES = {"usage_limit_reached": "usage_limit_exceeded", 400: "bad_request", 401: "unauthorized"}
+CAUSES = {"usage_limit_reached": "usage_limit_exceeded", 400: "other", 401: "unauthorized"}
 
 
 def install(folder: Path, **odd) -> Path:
