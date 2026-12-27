@@ -204,3 +204,43 @@ def test_an_interrupted_benchmark_keeps_every_session_that_had_ended(tmp_path, m
     assert "1 session(s) of templates on the market 'planted'" in card["missing"] and card["bench"]["finished"] is None
     assert len(agents.saw["planted"]) == 3
     assert "INCOMPLETE" in (tmp_path / "out" / "scorecard.txt").read_text()
+
+
+@needs_sandbox
+def test_a_row_from_the_tools_to_the_scorecard(tmp_path, markets, one_market):
+    """Four sessions a market: one registers an effect, one the same again, one fails, one finds the effect in another form."""
+    market = markets[True]
+    after = next(e for e in market.effects if e.kind == "event_after")
+    since, look = f"data.ref('{after.source}.SINCE')", ["search_ledger", {}]
+    first = register("After the event", f"{after.sign} * ({since} < {after.window}) * 1.0", **outcome_of(after))
+    twin = register("Something else altogether", f"{after.sign} * ({since} < {after.window}) * 2.0", **outcome_of(after))
+    other = register("A third idea", f"{-after.sign} * {since} * 1.0", **outcome_of(after))
+    plays = {"alpha-one": [look, *first], "beta-two": [look, *twin], "delta-four": [look, *other]}        # nothing for the third: it breaks
+    texts = {f"assignments/finder_method_{m}.md": f"Method {name}.\n"
+             for m, name in zip("abcd", ("alpha-one", "beta-two", "gamma-three", "delta-four"))}
+    setup = setup_folder(tmp_path, "keen", {"mode": "tools", "calls_by_strategy": plays}, texts, variants=["a", "b", "c", "d"])
+    out = tmp_path / "out"
+    card = run_bench(out, [read_setup(str(setup))], suite="marketwide", shared_record=True, markets=1, runs=4, parallel=2,
+                     say=lambda _: None)
+
+    planted, empty = (card["cells"]["keen"][m]["runs"] for m in ("planted", "none"))
+    assert [r["ended"] for r in planted] == ["finished", "finished", "error", "finished"]
+    assert [r["on_record"]["did"] for r in planted] == ["new", "again", "failed", "again"]
+    assert planted[1]["signals"][0]["status"] == "duplicate" and planted[3]["signals"][0]["status"] == "registered"
+    assert planted[3]["found"][after.id] == 1 and planted[3]["on_record"]["new_found"] == 0          # its own score is as ever
+    assert [r["variant"] for r in empty] == ["b", "c", "d", "a"]
+    assert [r["on_record"]["did"] for r in empty] == ["false", "failed", "false", "again"]
+    row, = card["cells"]["keen"]["planted"]["rows"]
+    assert row["found"] == [after.id] and [p["found"] for p in row["places"]] == [1, 1, 1, 1]
+    assert [p["false_registered"] for p in card["cells"]["keen"]["none"]["rows"][0]["places"]] == [1, 1, 2, 2]
+
+    replies = []
+    for r in planted:
+        lines = [json.loads(line) for line in (Path(r["records"]) / "transcript.jsonl").read_text().splitlines()]
+        replies.append([json.loads(b["content"][0]["text"]) for e in lines if e.get("type") == "user" for b in e["message"]["content"]])
+        assert "confirm" not in json.dumps(replies[-1][:1]) and not any(e.id in json.dumps(lines) for e in market.effects)
+    assert ledger_rows(replies[0][0]["result"]) == {}
+    assert "After the event" in json.dumps(replies[1][0]) and "Something else altogether" in json.dumps(replies[3][0])
+    text = (out / "scorecard.txt").read_text()
+    assert "1 added a planted effect; 2 registered only what was on record; 1 failed" in text
+    assert "started with the ledger left by r1-02" in (out / "trials" / "keen" / "planted" / "report.txt").read_text()
