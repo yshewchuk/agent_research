@@ -1476,42 +1476,39 @@ markets (15 rejected, 1 parked), and a rejected one counts 0 since 27 December 2
 would pass there was not tried. Read the score before the checks beside a low score in `lower_risk`.
 
 **Detection power** (`--part power --seeds 30`, 150 markets, two-sided α = 0.10 within-market dealing
-around a stochastic developer who submits in 343 of 600 sessions; of those strategies 241 pass gates
-1–5, 89 are parked and 13 rejected). All shifted session scores are clipped to the scorer's `[-1, 1]`
+around a stochastic developer who submits in 348 of 600 sessions; of those strategies 259 pass gates
+1–5, 72 are parked and 17 rejected). All shifted session scores are clipped to the scorer's `[-1, 1]`
 range and `True Δ` is measured on the clipped distribution. A change is given as a share of the
 baseline's mean, so the same share is a larger step in the main score.
 
-Score after the checks (main), baseline mean **0.6896**, within-market SD **0.2816**, total SD **0.4347**:
+Score after the checks (main), baseline mean **0.7369**, within-market SD **0.2343**, total SD **0.3924**:
 
 | True change vs baseline | True Δ | At 15 sess. | At 20 | At 30 | At 50 | At 75 | At 100 | At 150 | Sessions for 80% |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| identical (0%) | 0.0000 | 8% | 8% | 10% | 17% | 10% | 10% | 12% | — |
-| gain +25% (quarter) | +0.1724 | 59% | 71% | 88% | 96% | 100% | 100% | 100% | **30** |
-| loss −25% (quarter) | −0.1724 | 56% | 63% | 80% | 89% | 98% | 99% | 100% | **50** |
-| gain +50% (half) | +0.3104 | 100% | 100% | 100% | 100% | 100% | 100% | 100% | **10** |
-| loss −50% (half) | −0.3448 | 94% | 96% | 100% | 100% | 100% | 100% | 100% | **10** |
+| identical (0%) | 0.0000 | 6% | 12% | 10% | 10% | 8% | 12% | 10% | — |
+| gain +25% (quarter) | +0.1842 | 76% | 86% | 96% | 99% | 100% | 100% | 100% | **20** |
+| loss −25% (quarter) | −0.1842 | 65% | 77% | 89% | 98% | 100% | 100% | 100% | **30** |
+| gain +50% (half) | +0.2631 | 100% | 100% | 100% | 100% | 100% | 100% | 100% | **10** |
+| loss −50% (half) | −0.3684 | 97% | 98% | 100% | 100% | 100% | 100% | 100% | **10** |
 
-The 17% for identical versions at 50 sessions is a chance draw of the study's 400 experiments: 7,000
-more on the same simulated sessions gave 10.2%, which is what the test allows.
-
-Score before the checks, baseline mean **0.5880**, within-market SD **0.3921**, total SD **0.5308**:
+Score before the checks, baseline mean **0.6398**, within-market SD **0.3653**, total SD **0.4978**:
 
 | True change vs baseline | True Δ | At 15 sess. | At 20 | At 30 | At 50 | At 75 | At 100 | At 150 | Sessions for 80% |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| identical (0%) | 0.0000 | 12% | 12% | 9% | 12% | 13% | 9% | 9% | — |
-| gain +25% (quarter) | +0.1470 | 37% | 42% | 52% | 68% | 76% | 90% | 98% | **100** |
-| loss −25% (quarter) | −0.1470 | 41% | 43% | 47% | 56% | 75% | 84% | 95% | **100** |
-| gain +50% (half) | +0.2940 | 74% | 86% | 96% | 100% | 100% | 100% | 100% | **20** |
-| loss −50% (half) | −0.2940 | 68% | 71% | 86% | 98% | 100% | 100% | 100% | **30** |
+| identical (0%) | 0.0000 | 9% | 8% | 8% | 10% | 14% | 11% | 9% | — |
+| gain +25% (quarter) | +0.1600 | 34% | 48% | 58% | 80% | 91% | 96% | 100% | **50** |
+| loss −25% (quarter) | −0.1600 | 34% | 45% | 50% | 64% | 81% | 93% | 98% | **75** |
+| gain +50% (half) | +0.3199 | 85% | 94% | 100% | 100% | 100% | 100% | 100% | **15** |
+| loss −50% (half) | −0.3199 | 78% | 82% | 96% | 100% | 100% | 100% | 100% | **20** |
 
 By the main score, the default 15 sessions per version (`--markets 3 --runs 1`) show a **half change**
-(94–100% power) and miss a **quarter change** more than four times in ten. With 30 sessions per version
-(`--markets 6 --runs 1`) a quarter change is found about 80–88% of the time. The score before the checks
-is noisier, because it also holds the luck of the parked strategies: it needs 20–30 sessions per version
-for a half change and about 100 for a quarter change.
+(97–100% power) and miss a **quarter change** about three times in ten. With 30 sessions per version
+(`--markets 6 --runs 1`) a quarter change is found about 90–95% of the time. The score before the checks
+is noisier, because it also holds the luck of the strategies the gates stop: it needs 15–20 sessions per
+version for a half change and 50–75 for a quarter change.
 
 These figures are for a change that moves every session's score by the same amount. A change that only
-affects strategies that are parked does not move the main score at all, however many sessions there are.
+affects strategies that the gates stop does not move the main score at all, however many sessions there are.
 
 ## The earlier-work suite
 
