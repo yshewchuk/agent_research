@@ -26,10 +26,13 @@ its rows and its independent sessions, and the 90% range is Student's t over the
 the rows, that of the sessions they are set against, and how much markets differ. It is never narrower than if
 one market had come out one effect differently, since a few markets can agree by chance.
 
-Which answer. A gain over a model's own independent sessions does not say how much of its shortfall was a lack
-of coordination. With a stronger model's independent sessions beside it the question has two sides of the same
-size: does the row stand nearer to the stronger model or to the model's own independent sessions? The range of
-its distance from halfway answers, or says that these markets cannot.
+Which answer. Whether a model lacks coordination or reaches its own limit is read from the effects *found*. The
+effects confirmed say what a row is worth, but not why: a finder that leaves alone what is on record never gets a
+second try at an effect whose first signal was not confirmed, and most effects beyond the easy ones are too weak
+to be confirmed, so even perfect coordination need not confirm more (tests/study_shared_record.py). A row that
+finds surely more than the model's own independent sessions shows a lack of coordination. How much of the model's
+shortfall that was needs a stronger model's independent sessions beside it: does the row stand nearer to them or
+to the model's own? The range of its distance from halfway answers, or says that these markets cannot.
 """
 from __future__ import annotations
 
@@ -91,34 +94,37 @@ def levelled(sessions: list[set[str] | None], stop_after: int | None) -> bool:
 
 # ---------- what could be confirmed at all ----------
 
+def full_and_seen(market, held_back: int) -> tuple:
+    """A made-up market as the engine reads it: all of it, and the part a finder sees."""
+    last = market.days[len(market.days) - held_back - 1]
+    seen = (market.bars[market.bars["date"] <= last], market.series[market.series["known_date"] <= last])
+    return tuple(JobData.from_frames(bars, market.splits, market.dividends, "disguised", series, sorted(market.catalogue)).market()
+                 for bars, series in ((market.bars, market.series), seen))
+
+
+def confirms(e, x, full, seen) -> bool:
+    """Whether the engine confirms the signal `x` (all bars; one array a fund for a group) for the effect `e`:
+    found on the bars a finder sees, measured on the held-back ones, judged by the engine's own rule."""
+    cap = len(seen.days)
+    if e.kind == "group":
+        spec = GroupSpec(tuple(sorted(e.funds)), e.horizon)
+        x = np.column_stack([x[s] for s in spec.symbols])
+        y = np.column_stack([outcome_values(full, OutcomeSpec("forward_return", s, e.horizon)) for s in spec.symbols])
+        last = cap - e.horizon - 1
+        rho = float(np.mean(daily_correlations(x[:last], y[:last])))
+        unseen = {"measurements": {"rank_correlation_range_90": date_range(daily_correlations(x[cap:], y[cap:]), e.horizon)}}
+    else:
+        spec = (OutcomeSpec("forward_relative_return", e.funds[0], e.horizon, e.funds[1]) if e.kind == "pair"
+                else OutcomeSpec(e.predicts or "forward_return", e.target, e.horizon))
+        rho, later = (_rank_correlation(x[a:b], outcome_values(data, spec)[a:b]) for data, a, b in ((seen, 0, cap), (full, cap, len(x))))
+        unseen = {"judged": judge(spec, stretch(seen, x[:cap], spec), stretch(full, x, spec, cap), later)}
+    return confirmation({"outcome": spec.as_dict(), "measurements": {"rank_correlation": rho}, "unseen": unseen})["status"] == CONFIRMED
+
+
 def confirmable(market, held_back: int) -> list[str]:
-    """The planted effects of a market whose ideal signal the engine confirms: found on the bars a finder sees,
-    measured on the held-back ones, and judged by the engine's own rule. Many a planted effect is too weak."""
-    cap, series = len(market.days) - held_back, market.series
-    seen_days = market.bars["date"] <= market.days[cap - 1]
-    full, seen = (JobData.from_frames(bars, market.splits, market.dividends, "disguised", rows, sorted(market.catalogue)).market()
-                  for bars, rows in ((market.bars, series),
-                                     (market.bars[seen_days], series[series["known_date"] <= market.days[cap - 1]])))
-    out = []
-    for e in market.effects:
-        x = observable(e, full)
-        if e.kind == "group":
-            spec = GroupSpec(tuple(sorted(e.funds)), e.horizon)
-            x = np.column_stack([x[s] for s in spec.symbols])
-            y = np.column_stack([outcome_values(full, OutcomeSpec("forward_return", s, e.horizon)) for s in spec.symbols])
-            last = cap - e.horizon - 1
-            rho = float(np.mean(daily_correlations(x[:last], y[:last])))
-            unseen = {"measurements": {"rank_correlation_range_90": date_range(daily_correlations(x[cap:], y[cap:]), e.horizon)}}
-        else:
-            spec = (OutcomeSpec("forward_relative_return", e.funds[0], e.horizon, e.funds[1]) if e.kind == "pair"
-                    else OutcomeSpec(e.predicts or "forward_return", e.target, e.horizon))
-            rho, later = (_rank_correlation(x[a:b], outcome_values(market_, spec)[a:b])
-                          for market_, a, b in ((seen, 0, cap), (full, cap, len(x))))
-            unseen = {"judged": judge(spec, stretch(seen, x[:cap], spec), stretch(full, x, spec, cap), later)}
-        card = {"outcome": spec.as_dict(), "measurements": {"rank_correlation": rho}, "unseen": unseen}
-        if confirmation(card)["status"] == CONFIRMED:
-            out.append(e.id)
-    return out
+    """The planted effects of a market whose ideal signal the engine confirms. Many a planted effect is too weak."""
+    full, seen = full_and_seen(market, held_back)
+    return [e.id for e in market.effects if confirms(e, observable(e, full), full, seen)]
 
 
 def _rank_correlation(x: np.ndarray, y: np.ndarray) -> float | None:
@@ -541,7 +547,9 @@ def compare_shared(shared_path: str | Path, own: list, other: list | None = None
     compared = {what: set_against([_rows_of(cell, what, length) for cell in here],
                                   {name: [[e for r in side["runs"][m] if (e := reached(r, what)) is not None] for m in markets]
                                    for name, side in sides.items()})
-                for what in ("confirmed", "found")}
+                for what in ("found", "confirmed")}
+    for key in ("gap", "from_halfway"):             # what holds a model back is read from the effects found alone
+        compared["confirmed"].pop(key, None)
     curves = compared["confirmed"]["curves"]
     spent = {name: _spending(here, length) if name == "shared" else
              _spending_alone([sides[name]["runs"][m] for m in markets], len(values)) for name, values in curves.items()}
@@ -572,9 +580,10 @@ def compare_shared(shared_path: str | Path, own: list, other: list | None = None
 
 READINGS = {
     "nearer to the other model": "Sharing the record closes more than half of the gap: mostly a lack of coordination.",
-    "nearer to its own": "Sharing the record closes less than half of the gap: mostly the model itself.",
+    "nearer to its own": "Sharing the record closes less than half of the gap: mostly the model itself, or it took no notice of the record "
+                         "(its scorecard says how many sessions registered only what was on record).",
     "cannot tell": "These markets cannot tell whether coordination or the model accounts for most of the gap.",
-    "no sure gap": "The other model's independent sessions do not surely reach more here, so there is no gap to divide.",
+    "no sure gap": "The other model's independent sessions do not surely find more here, so there is no gap to divide.",
 }
 
 
@@ -610,7 +619,7 @@ def format_shared_comparison(result: dict) -> str:
         return ["", *_table([[title, *after], *([label, *(_n(v, digits) for v in values), *["-"] * (len(after) - len(values))]
                                                 for label, values in rows.items())], "")]
 
-    for what in ("confirmed", "found"):
+    for what in ("found", "confirmed"):
         lines += table(f"different effects {what}, mean a market, after", {names[n]: v for n, v in result[what]["curves"].items()})
     lines.append(f"Planted a market: {_n(_mean(result['planted']))}. Confirmed by the engine in their true form: "
                  f"{_n(_mean(result['confirmable']))} ({', '.join(map(str, result['confirmable']))}).")
@@ -622,12 +631,13 @@ def format_shared_comparison(result: dict) -> str:
         rows.append([f"{r['effects']} effect(s)", *("not reached" if r[n] is None else f"{r[n]['sessions']} sessions, US$ {r[n]['cost_usd']:.2f}, "
                                                     f"{r[n]['minutes']:.0f} min" for n in names)])
     lines += ["", *_table(rows, ""), ""]
-    for what in ("confirmed", "found"):
+    for what in ("found", "confirmed"):
         for name, c in result[what]["against"].items():
             lines.append(f"{what.capitalize()} after {c['sessions']} sessions, shared record minus {name}: {_ranged(c)}: {c['verdict']}")
-    if "gap" in result["confirmed"]:
-        gap, middle = result["confirmed"]["gap"], result["confirmed"]["from_halfway"]
-        lines += [f"The gap between the two models' independent sessions, after {gap['sessions']}: {_ranged(gap)}: {gap['verdict']}",
+    if "gap" in result["found"]:
+        gap, middle = result["found"]["gap"], result["found"]["from_halfway"]
+        lines += ["What holds the model back is read from the effects found:",
+                  f"The gap between the two models' independent sessions, after {gap['sessions']}: {_ranged(gap)}: {gap['verdict']}",
                   f"The shared record's distance from halfway: {_ranged(middle)}: {middle['verdict']}",
                   READINGS[middle["verdict"]]]
     for name, side in sides.items():

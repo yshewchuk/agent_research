@@ -499,7 +499,7 @@ def test_a_shared_record_against_independent_sessions(cards, markets, capsys):
     confirmed = result["confirmed"]
     assert confirmed["curves"] == {"shared": [1, 2, 2], "own": [1, 1, 1], "other": [4, 4, 4]}
     assert confirmed["against"]["own"]["mean"] == 1 and confirmed["against"]["own"]["verdict"] == "cannot tell"       # one market
-    assert confirmed["from_halfway"]["mean"] == pytest.approx(2 - 2.5)
+    assert result["found"]["from_halfway"]["mean"] == pytest.approx(2 - 2.5) and "from_halfway" not in confirmed
     money = result["money"]
     assert money["shared"]["cost_usd"] == pytest.approx([0.5, 1.5, 2.0])             # the failed session is paid for too
     assert money["shared"]["so_far"] == pytest.approx([0.5, 0.75, 1.0]) and money["shared"]["further"] == [0.5, 1.0, None]
