@@ -372,7 +372,7 @@ def summarize_sources(card: dict) -> dict:
             if group == "planted" and not reserved:
                 stats["breakdown"] = _breakdown(card["markets"], subset, family)
             totals[group][setup] = stats
-        if len(setup_names) == 2:
+        if len(setup_names) == 2 and not card["bench"].get("shared_record"):     # the sessions of a row are not independent
             a, b = (card["cells"][s] for s in setup_names)
             comparison[group] = {
                 k: compare_graded(

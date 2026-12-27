@@ -102,6 +102,10 @@ def add_parsers(sub, add_instance) -> None:
     b.add_argument("--earlier", type=int, metavar="N",
                    help="earlier-work suite: earlier strategies each ledger holds beside the recorded one, 1 to 4 "
                         "(default 2; each adds about 3 processor minutes a market)")
+    b.add_argument("--shared-record", action="store_true",
+                   help="marketwide suite: the sessions of a market run one after the other, each starting with the ledger "
+                        "the one before left; --runs is then the sessions in a row (default 7)")
+    b.add_argument("--rows", type=int, metavar="N", help="with --shared-record: rows of sessions on each market (default 1)")
     b.add_argument("--reserved", action="store_true", help="final hard, questions, graded, sources, marketwide, stocks, developer or earlier-work check on separate seeds, totals only")
     b.add_argument("--seed", type=int, default=0, help="first market seed, or offset with --reserved (default 0)")
     b.add_argument("--assignment", metavar="FILE", help="the agent's assignment, unless the set-up's bench.yaml names one (default: finder_open.md or developer_open.md)")
@@ -113,7 +117,8 @@ def add_parsers(sub, add_instance) -> None:
     b.add_argument("--effort", choices=EFFORTS, help="effort level for every agent of a set-up whose bench.yaml names "
                                                     "none (default: the set-up's config/budgets.yaml, else medium)")
     b.add_argument("--max-turns", type=int, metavar="N", help="turns for every agent, unless the set-up's bench.yaml says")
-    b.add_argument("--parallel", type=int, metavar="K", help="agents at once within a trial (default: config/agents.yaml)")
+    b.add_argument("--parallel", type=int, metavar="K", help="agents at once within a trial, or over all rows with "
+                                                             "--shared-record (default: config/agents.yaml)")
     b.add_argument("--score-parallel", type=int, metavar="K",
                    help="developer and earlier-work suites: strategy replays at once while scoring, which goes on while "
                         "sessions run, and earlier-work markets built at once (default: a third of the processors)")
@@ -140,6 +145,18 @@ def add_parsers(sub, add_instance) -> None:
     cmp_p.add_argument("--setup-b", metavar="NAME", help="set-up name in the second scorecard(s) (needed if one holds two)")
     cmp_p.add_argument("--json", action="store_true", dest="as_json", help="print the comparison as JSON")
     cmp_p.set_defaults(func=cmd_agent_compare)
+
+    sh = asub.add_parser("compare-shared", help="set finder sessions that share a record against independent ones on the same markets",
+                         description="Sets the different planted effects that a row of sessions on one record reaches against what "
+                                     "as many independent sessions reach, of the same model (--own) and of another (--other). "
+                                     "See docs/bench.md, \"Sessions that share a record\".")
+    sh.add_argument("shared", metavar="OUT", help="a finished `agent bench --shared-record`")
+    sh.add_argument("--own", nargs="+", default=[], metavar="DIR", help="finished benchmark(s) of the same model without --shared-record")
+    sh.add_argument("--other", nargs="+", default=[], metavar="DIR", help="the same for another model, to say what accounts for the gap")
+    for name, what in (("--setup", "the shared record"), ("--own-setup", "--own"), ("--other-setup", "--other")):
+        sh.add_argument(name, metavar="NAME", help=f"set-up of {what} (needed if it holds two)")
+    sh.add_argument("--json", action="store_true", dest="as_json", help="print the comparison as JSON")
+    sh.set_defaults(func=cmd_agent_compare_shared)
 
     v = asub.add_parser("review-sessions", help="say where a finished bench's sessions lost points, and propose one change",
                         description="Follows every session of a finished graded, sources, marketwide, stocks, developer or earlier-work bench and writes where "
@@ -295,7 +312,8 @@ def cmd_agent_bench(args) -> int:
                              assignment=args.assignment, variants=variants, model=args.model,
                              provider=args.provider, smoke=args.smoke,
                              effort=args.effort, max_turns=args.max_turns, parallel=args.parallel,
-                             score_parallel=args.score_parallel, earlier=args.earlier, keep=args.keep, evaluator=args.evaluator,
+                             score_parallel=args.score_parallel, earlier=args.earlier, shared_record=args.shared_record,
+                             rows=args.rows, keep=args.keep, evaluator=args.evaluator,
                              evaluator_control=args.evaluator_control, say=say)
     except KeyboardInterrupt:
         # the folder run_bench wrote to; its first scorecard comes before the first agent, so one does not mean any ran
@@ -345,6 +363,15 @@ def cmd_agent_compare(args) -> int:
         print(json.dumps(result, indent=2, ensure_ascii=False))
     else:
         print(format_comparison(result), end="")
+    return 0
+
+
+def cmd_agent_compare_shared(args) -> int:
+    import json
+    from .shared_record import compare_shared, format_shared_comparison
+
+    result = compare_shared(args.shared, args.own, args.other, setup=args.setup, own_setup=args.own_setup, other_setup=args.other_setup)
+    print(json.dumps(result, indent=2, ensure_ascii=False) + "\n" if args.as_json else format_shared_comparison(result), end="")
     return 0
 
 
