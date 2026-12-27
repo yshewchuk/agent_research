@@ -211,7 +211,7 @@ class MarketData:
         except (KeyError, TypeError):
             if isinstance(symbol, str) and symbol in FIELDS:
                 right = f'data.frame("{symbol}")' if reader == "frame" else f'data.{reader}({A_FUND}, "{symbol}")'
-                raise KeyError(f"{symbol} is a field of a fund's bars, not a fund; write {right}") from None
+                raise KeyError(f"{symbol} is one of data.fields, not a fund; write {right}") from None
             raise KeyError(f"unknown symbol {symbol!r}; data.symbols lists the available ones") from None
 
     def session_label(self, i: int) -> str:

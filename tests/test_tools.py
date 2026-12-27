@@ -408,7 +408,7 @@ def test_one_rejection_names_every_missing_or_invalid_field(cal, run):
         "such as [0, 1]",
         "unknown symbol 'ZZZ'; list_universe gives the symbols"]
     assert problems("chart", {"series": [{"symbol": "low"}]}) == [
-        'low is a field of a fund\'s bars, not a fund; send {"symbol": "<fund>", "field": "low"}']
+        'low is a field, not a fund; send {"symbol": "<fund>", "field": "low"}']
     assert problems("chart", {"series": [{"symbol": "AAA"}], "ratio": True}) == [
         "ratio must be true (first series over second) or the positions of two different series, counted from 0, "
         "such as [0, 1]; there is 1 series"]
@@ -424,7 +424,7 @@ def test_one_rejection_names_every_missing_or_invalid_field(cal, run):
 
 def test_a_field_asked_for_as_a_fund_is_answered_with_the_right_call(cal, run):
     code = "def signal(data):\n    return ta.atr(data.series('high'), data.series('low'), data.series('close'), 5)\n"
-    said = "high is a field of a fund's bars, not a fund; write data.series({}, \"high\")"
+    said = "high is one of data.fields, not a fund; write data.series({}, \"high\")"
     for outcome, fund in ((OUTCOME, '"AAA"'), ({"kind": "forward_relative_return", "symbol": "AAA", "symbol_b": "BBB", "horizon": 3}, '"<fund>"')):
         doc = tools.test_signal(cal, run, {"code": code, "outcome": outcome})
         assert doc["status"] == "error" and said.format(fund) in doc["error"]["message"] and doc["error"]["line"] == 2
@@ -1009,28 +1009,6 @@ def test_every_call_is_in_the_trial_log_and_every_write_is_a_commit(cal, run):
 
 # ---------- report_nothing_found and run end ----------
 
-def test_a_report_without_tried_holds_the_engine_s_count(cal):
-    """And whoever reads such a record gets it like any other; one of an older engine may have no `tried` at all."""
-    ledger = Ledger(cal.ledger_dir)
-    for work, counted in ((False, "none"), (True, "explore 1, test_signal 3")):
-        rid = start_run(cal, open_storage(cal), "finder", "disguised")["id"]
-        tools.list_universe(cal, rid)
-        if work:
-            assert tools.explore(cal, rid, {"code": "def explore(data):\n    return 1\n"})["status"] == "ok"
-            assert tools.test_signal(cal, rid, {"code": SOUND, "outcome": OUTCOME})["status"] == "ok"
-        done = tools.report_nothing_found(cal, rid, {"summary": "Nothing held up", "reasons": "too thin", "tried": " "})
-        assert done["status"] == "ok" and done["result"]["assignment"] == "closed"
-        report = ledger.nothing_found()[-1]
-        assert report["tried"] == f"Not described by the agent. The engine's count of its trials, by tool: {counted}."
-        assert tools.search_ledger(cal, rid, {"id": report["report_id"]})["result"]["item"]["tried"] == report["tried"]
-        end_run(cal, rid)
-    old = ledger.write_nothing_found({"run": rid, "store": "disguised", "seen_through": CAP_DAY, "summary": "Old", "reasons": "r"})
-    rid = start_run(cal, open_storage(cal), "finder", "disguised")["id"]
-    assert tools.search_ledger(cal, rid, {"id": old["report_id"]})["result"]["item"]["tried"] is None
-    assert tools.search_ledger(cal, rid, {"fund": "AAA", "group": "nothing_found"})["status"] == "ok"
-    end_run(cal, rid)
-
-
 def test_report_nothing_found_closes_the_assignment_and_run_end_leaves_nothing_behind(cal):
     ledger = Ledger(cal.ledger_dir)
     assignment = cal.path / "assignment.txt"
@@ -1076,6 +1054,28 @@ def test_run_end_of_the_main_run_leaves_the_cache_empty(cal, run):
     assert list(cal.cache_dir.iterdir()) == []                        # no working copy, no jobs folder
     with pytest.raises(RunError):
         end_run(cal, "run-19990101T000000Z-ffffff")
+
+
+def test_a_report_without_tried_holds_the_engine_s_count(cal):
+    """And whoever reads such a record gets it like any other; one of an older engine may have no `tried` at all."""
+    ledger = Ledger(cal.ledger_dir)
+    for work, counted in ((False, "none"), (True, "explore 1, test_signal 3")):
+        rid = start_run(cal, open_storage(cal), "finder", "disguised")["id"]
+        tools.list_universe(cal, rid)
+        if work:
+            assert tools.explore(cal, rid, {"code": "def explore(data):\n    return 1\n"})["status"] == "ok"
+            assert tools.test_signal(cal, rid, {"code": SOUND, "outcome": OUTCOME})["status"] == "ok"
+        done = tools.report_nothing_found(cal, rid, {"summary": "Nothing held up", "reasons": "too thin", "tried": " "})
+        assert done["status"] == "ok" and done["result"]["assignment"] == "closed"
+        report = ledger.nothing_found()[-1]
+        assert report["tried"] == f"Not described by the agent. The engine's count of its trials, by tool: {counted}."
+        assert tools.search_ledger(cal, rid, {"id": report["report_id"]})["result"]["item"]["tried"] == report["tried"]
+        end_run(cal, rid)
+    old = ledger.write_nothing_found({"run": rid, "store": "disguised", "seen_through": CAP_DAY, "summary": "Old", "reasons": "r"})
+    rid = start_run(cal, open_storage(cal), "finder", "disguised")["id"]
+    assert tools.search_ledger(cal, rid, {"id": old["report_id"]})["result"]["item"]["tried"] is None
+    assert tools.search_ledger(cal, rid, {"fund": "AAA", "group": "nothing_found"})["status"] == "ok"
+    end_run(cal, rid)
 
 
 # ---------- search_ledger: visibility follows the cap ----------

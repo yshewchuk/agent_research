@@ -143,7 +143,7 @@ def _named_pairs(ctx: RunContext, pairs) -> list[tuple[str, np.ndarray]]:
         symbol, field = p.get("symbol"), p.get("field", "close")
         if symbol not in market.symbols:
             if isinstance(symbol, str) and symbol in FIELDS:
-                raise Rejected("input", f'{symbol} is a field of a fund\'s bars, not a fund; send {{"symbol": {A_FUND}, "field": "{symbol}"}}')
+                raise Rejected("input", f'{symbol} is a field, not a fund; send {{"symbol": {A_FUND}, "field": "{symbol}"}}')
             raise Rejected("input", f"unknown symbol {str(symbol)[:MAX_TEXT]!r}; list_universe gives the symbols")
         if field not in FIELDS:
             raise Rejected("input", f"unknown field {str(field)[:MAX_TEXT]!r}; list_universe gives the fields")

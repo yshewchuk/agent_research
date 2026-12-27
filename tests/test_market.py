@@ -275,7 +275,7 @@ def test_a_symbol_with_no_bar_yet_is_a_column_of_nan_when_the_symbols_are_given(
                        (lambda: view.frame("high", symbols=["high"]), 'data.frame("high")')):
         with pytest.raises(KeyError) as refused:
             ask()
-        assert "is a field of a fund's bars, not a fund; write " + right in str(refused.value)
+        assert "is one of data.fields, not a fund; write " + right in str(refused.value)
     # the list must cover the bars, and name each symbol once
     for bad in (["AAA"], ["AAA", "BBB", "AAA"]):
         with pytest.raises(ValueError, match="list of symbols"):
