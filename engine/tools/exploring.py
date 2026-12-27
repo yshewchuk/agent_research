@@ -57,12 +57,21 @@ def data_for(ctx: RunContext, code: str):
     return data.with_signals(columns(values_of(ctx, ids))) if ids else data
 
 
+def _left_out(call: str, shown: int = 0, of: int = 0, made: int = 0, asked: int = 0) -> str:
+    if asked:
+        return (f"study.{call} made the first {made} of {asked} comparisons, the most one call may make; "
+                "tried and luck cover those. Ask for the others in another call")
+    return (f"study.{call} shows the strongest {shown} of {of} rows, as many as fit; tried and luck cover everything it "
+            "worked out")
+
+
 def explore(ctx: RunContext, args: dict) -> Reply:
     """Input: {"code": text of `explore(data)`}.
 
     Output: {"table": {"columns": [...], "index": [...], "rows": [[...], ...]}}: at most 400
     cells, each a number, true/false, null or a string of at most 40 characters. A dict that holds
-    several tables gives {"tables": {name: table, ...}} instead (engine/sandbox/tables.py). The same is
+    several tables gives {"tables": {name: table, ...}} instead (engine/sandbox/tables.py). When `study`
+    had more than fits, `left_out` says in a line for each call what is not there. The same is
     kept in the ledger, outputs/<run id>/<trial id>.json.
     """
     inp = Inputs(args, "code")
@@ -74,6 +83,8 @@ def explore(ctx: RunContext, args: dict) -> Reply:
     if not run.ok:
         return Reply(status="error", error=run.error, record=record)
     result = dict(run.payload)                 # "table", or "tables" by name
+    if "left_out" in result:
+        result["left_out"] = [_left_out(**said) for said in result.pop("left_out")]
     shown = list(result["tables"].values()) if "tables" in result else [result["table"]]
     if any(isinstance(v, str) and len(v) == MAX_TEXT and v.endswith(CUT)
            for t in shown for row in (t["columns"], t["index"], *t["rows"]) for v in row):

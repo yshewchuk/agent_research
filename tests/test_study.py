@@ -298,24 +298,79 @@ def test_nothing_to_compare_gives_empty_figures_and_not_an_error():
 
 # ---------- limits, and what is said when a call is wrong ----------
 
-def test_every_table_fits_a_reply_or_says_what_to_ask_less_of():
+@pytest.fixture
+def left_out():
+    """What `study` says it left out since the test began (a job has a process of its own)."""
+    study._made.clear()
+    study._not_made.clear()
+    return study._left_out
+
+
+def test_every_table_fits_a_reply_and_keeps_its_strongest_rows(left_out):
     many = {f"v{i}": X.shift(i) for i in range(60)}
     everything = {**RET, "symbol": D.symbols}
     for t in (study.screen(D, many, everything), study.screen(D, many, everything, rows=500), study.levels(D, X, everything, 9),
               study.path(D, X < -1, "AAA", 120, 120, "return"), study.states(D, X > 0, everything, value=X, periods=2)):
         assert t.size <= 400
-    for call in (lambda: study.levels(D, {"a": X, "b": A, "c": A}, RET, 9), lambda: study.lags(D, X, everything, range(60)),
-                 lambda: study.screen(D, many, everything, periods=2)):
-        with pytest.raises(ValueError, match="an explore reply holds 400 cells. Ask for fewer"):
-            call()
-    for call in (lambda: study.screen(D, {f"v{i}": X for i in range(200)}, everything), lambda: study.lags(D, X, everything, range(200))):
-        with pytest.raises(ValueError, match="at most 500 are made in one call"):
-            call()
+    assert left_out() == []                                            # these fit, or show what was asked for
+    # by period: every pair is there for all of its periods or for none, and the ones kept are the strongest
+    t = study.screen(D, many, everything, periods=2)
+    assert t.size <= 400 and set(t["tried"]) == {60 * 3 * 2} and left_out() == [{"call": "screen", "shown": len(t), "of": 360}]
+    assert set(zip(t.index, t["outcome"], t["period"])) == {(v, o, p) for v, o in zip(t.index, t["outcome"]) for p in set(t["period"])}
+
+    def strengths(table):
+        table = table.assign(weighted=table["rank_correlation"] * table["bars"]).reset_index(names="value")
+        of = table.groupby(["value", "outcome"])[["weighted", "bars"]].sum()
+        return (of["weighted"] / of["bars"]).abs()
+
+    parts = [study.screen(D, dict(list(many.items())[k:k + 9]), everything, periods=2) for k in range(0, 60, 9)]
+    every = strengths(pd.concat(parts)).sort_values(ascending=False)
+    assert len(every) == 180 and set(strengths(t).index) == set(every.index[:len(t) // 2])
+    t = study.lags(D, X, everything, range(60))
+    assert t.size <= 400 and set(t["tried"]) == {180} and list(t["outcome"]) == sorted(t["outcome"])       # in the order asked for
 
 
-def test_a_grid_too_large_to_show_is_refused_before_it_is_worked_out(monkeypatch):
+def test_levels_too_many_to_show_keep_whole_tables_or_the_strongest_cells_and_the_row_of_all(left_out, monkeypatch):
+    many = {**RET, "symbol": D.symbols, "horizon": [1, 3, 5]}
+    t = study.levels(D, X, many, 9)
+    assert t.size <= 400 and set(t["tried"]) == {81} and list(t.index) == [*(f"{k} of 9" for k in range(1, 10)), "all"] * (len(t) // 10)
+    grid = {"a": X, "b": A, "c": D.series("CCC")}
+    t = study.levels(D, grid, RET, 9)
+    assert t.size <= 400 and t.index[-1] == "all" and len(t) == 400 // t.shape[1]
+    assert left_out() == [{"call": "levels", "shown": 30, "of": 90}, {"call": "levels", "shown": len(t), "of": 730}]
+    monkeypatch.setattr(study, "MAX_CELLS", 10 ** 6)
+    whole = study.levels(D, grid, RET, 9)
+    strongest = ((whole["mean"] - whole.loc["all", "mean"]).abs() / whole["luck"]).sort_values(ascending=False).index[:len(t) - 1]
+    assert t.equals(whole[whole.index.isin([*strongest, "all"])])
+
+
+def test_luck_counts_what_a_cut_table_does_not_show(monkeypatch, left_out):
+    many = {f"v{i}": X.shift(i) for i in range(60)}
+    monkeypatch.setattr(study, "MAX_CELLS", 10 ** 6)
+    whole = study.screen(D, many, RET, periods=2)
+    monkeypatch.undo()
+    cut = study.screen(D, many, RET, periods=2)
+    assert len(cut) < len(whole) == 120 and set(cut["tried"]) == {120}
+    pd.testing.assert_frame_equal(cut.reset_index(), whole.reset_index().merge(cut.reset_index()[["index", "period"]]), check_dtype=False)
+
+
+def test_more_comparisons_than_one_call_may_make_are_made_as_far_as_it_goes(monkeypatch, left_out):
+    everything, many = {**RET, "symbol": D.symbols}, {f"v{i}": X.shift(i) for i in range(30)}
+    monkeypatch.setattr(study, "MAX_TRIED", 40)
+    t = study.screen(D, many, everything)
+    assert len(t) == 40 and set(t["tried"]) == {40} and set(t.index) == {f"v{i}" for i in range(14)}
+    first = study.screen(D, dict(list(many.items())[:13]), everything)
+    assert t.loc["v5", "rank_correlation"].tolist() == first.loc["v5", "rank_correlation"].tolist()
+    assert list(study.lags(D, X, RET, range(100)).index) == [f"lag {k}" for k in range(40)]
+    asked = []
+    assert len(study.nearby(D, lambda n: asked.append(n) or X.shift(n), range(100), RET, periods=5)) == 40 and asked == list(range(8))
+    assert left_out() == [{"call": "screen", "made": 40, "asked": 90}, {"call": "lags", "made": 40, "asked": 100},
+                          {"call": "nearby", "made": 40, "asked": 500}]
+
+
+def test_a_grid_too_large_is_refused_before_it_is_worked_out(monkeypatch):
     monkeypatch.setattr(study, "_Ask", None)                          # nothing may be compared
-    with pytest.raises(ValueError, match="the table would have 8001 rows of 8 columns"):
+    with pytest.raises(ValueError, match="8000 comparisons; at most 2000 are made in one call. Ask for fewer levels, outcomes or periods"):
         study.levels(D, {"a": X, "b": A, "c": D.series("CCC")}, RET, 20)
 
 
@@ -354,6 +409,30 @@ def test_a_mistake_is_answered_with_what_was_wrong_and_a_correct_call(call, said
     message = str(e.value)
     assert said in message and "A correct call: study." in message and len(message) <= 600
     assert type(e.value).__name__ in ("TypeError", "ValueError")
+
+
+@needs_sandbox
+def test_a_reply_says_what_was_left_out_and_several_tables_share_its_room(inst, finder):
+    outcome = {"kind": "forward_return", "symbol": ["AAA", "BBB", "CCC"], "horizon": [1, 5]}
+    many = f"{{f'v{{i}}': {VALUE}.shift(i) for i in range(20)}}"
+    doc = tools.explore(inst, finder, {"code": f"def explore(data):\n    return study.screen(data, {many}, {outcome}, periods=3)\n"})
+    table = doc["result"]["table"]
+    assert doc["status"] == "ok" and len(table["rows"]) == 57 and {r[table["columns"].index("tried")] for r in table["rows"]} == {360}
+    assert doc["result"]["left_out"] == ["study.screen shows the strongest 57 of 360 rows, as many as fit; tried and luck cover "
+                                         "everything it worked out"]
+    code = (f"def explore(data):\n    v = {many}\n    return {{'a': study.screen(data, v, {outcome}), 'b': study.levels(data, v['v1'], {outcome}, 5),\n"
+            f"            'c': study.screen(data, v['v0'], {outcome}, rows=2), 'n': 7}}\n")
+    doc = tools.explore(inst, finder, {"code": code})
+    tables = doc["result"]["tables"]
+    cells = {k: len(t["rows"]) * len(t["columns"]) for k, t in tables.items()}
+    assert sum(cells.values()) <= 400 and len(tables["c"]["rows"]) == 2 and cells["a"] > 150 and len(tables["b"]["rows"]) == 12
+    assert [s.split(",")[0] for s in doc["result"]["left_out"]] == [f"study.screen shows the strongest {len(tables['a']['rows'])} of 40 rows",
+                                                                    "study.levels shows the strongest 12 of 36 rows"]
+    kept = [abs(r[tables["a"]["columns"].index("rank_correlation")]) for r in tables["a"]["rows"]]
+    assert kept == sorted(kept, reverse=True)
+    # a table of the code's own is never cut
+    doc = tools.explore(inst, finder, {"code": "def explore(data):\n    t = data.frame().iloc[:60]\n    return {'a': t, 'b': t * 2, 'c': t * 3}\n"})
+    assert doc["status"] == "error" and "at most 400 are returned" in doc["error"]["message"] and "left_out" not in str(doc)
 
 
 # ---------- luck ----------

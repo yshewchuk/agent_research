@@ -143,7 +143,7 @@ def test_list_universe_says_what_the_store_is_and_what_is_allowed(cal, run):
     assert r["limits"]["explore"] == {"max_cells": 400, "max_text_length": 40}
     assert r["limits"]["session"] == {"tool_calls": 400, "trials": 300, "minutes": 90.0, "turns": 150,
                                       "note": r["limits"]["session"]["note"]}
-    assert r["limits"]["study"]["comparisons_per_call"] == 500 and r["limits"]["signals_per_code"] == 10
+    assert r["limits"]["study"]["comparisons_per_call"] == 2000 and r["limits"]["signals_per_code"] == 10
     assert r["limits"]["register_signal"]["max_sources"] == 20 and "uses up no tool call" in r["counting"]
     assert r["limits"]["chart"] == {"max_series": 6} and r["limits"]["test_signal"]["max_free_form_values"] == 20
     assert "sma(s, n)" in r["interface"]["ta"]["averages and lines"] and r["interface"]["imports_allowed"][0] == "numpy"
