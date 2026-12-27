@@ -30,6 +30,7 @@ import hashlib
 import itertools
 import json
 import math
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -479,18 +480,29 @@ def _is_unfinished(doc: dict) -> str | None:
     return None
 
 
-def compare_scorecards(first: str | Path, second: str | Path, *,
+def _as_paths(arg: str | Path | Sequence[str | Path]) -> list[str | Path]:
+    return [arg] if isinstance(arg, (str, Path)) else list(arg)
+
+
+def compare_scorecards(first: str | Path | Sequence[str | Path], second: str | Path | Sequence[str | Path], *,
                        setup_a: str | None = None, setup_b: str | None = None,
                        deals: int = DEALS, alpha: float = ALPHA) -> dict:
-    """Compare two finished graded scorecards on the same seeds (second minus first).
+    """Compare two finished scorecards (or two pooled groups of runs) on the same markets (second minus first).
 
-    Two scorecards built by different engine commits are comparable. Refuses if
-    either scorecard is unfinished, or if suite, generator version, reserved
-    mode, bar geometry, or seeds differ.
+    Two sides built by different engine commits are comparable. Refuses if any
+    scorecard is unfinished, if pooled runs on one side do not fit or repeat a
+    market, or if suite, generator version, reserved mode, bar geometry, or
+    markets differ.
     """
-    doc_a, path_a = _load_scorecard(first)
-    doc_b, path_b = _load_scorecard(second)
-    result = _compare_suite(doc_a, path_a, doc_b, path_b, setup_a, setup_b, deals, alpha)
+    from .pool import pool_side
+
+    doc_a, paths_a = pool_side(_as_paths(first), setup_a, "first")
+    doc_b, paths_b = pool_side(_as_paths(second), setup_b, "second")
+    result = _compare_suite(doc_a, paths_a[0], doc_b, paths_b[0], setup_a, setup_b, deals, alpha)
+    for side, paths in (("first", paths_a), ("second", paths_b)):
+        if len(paths) > 1:
+            result[side]["paths"] = [str(p) for p in paths]
+            result[side]["path"] = ", ".join(result[side]["paths"])
     calls = compare_docs(doc_a, result["first"]["setup"], doc_b, result["second"]["setup"], deals=deals, alpha=alpha)
     return {**result, FAILED_CALLS: calls}
 
@@ -536,7 +548,14 @@ def _compare_suite(doc_a: dict, path_a: Path, doc_b: dict, path_b: Path, setup_a
         raise AgentError("cannot compare scorecards without a seeds digest")
     if dig_a != dig_b:
         sa, sb = ba.get("seeds"), bb.get("seeds")
-        detail = f" ({sa} vs {sb})" if (sa is not None and sb is not None) else ""
+        ea = ba.get("empty_seeds") or ([ba["empty_seed"]] if ba.get("empty_seed") is not None else None)
+        eb = bb.get("empty_seeds") or ([bb["empty_seed"]] if bb.get("empty_seed") is not None else None)
+        if sa is not None and sb is not None and sa == sb and ea != eb:
+            detail = f" (empty seeds {ea} vs {eb})"
+        elif sa is not None and sb is not None:
+            detail = f" ({sa} vs {sb})"
+        else:
+            detail = ""
         raise AgentError(f"cannot compare scorecards built on different seeds{detail}")
 
     name_a = _pick_setup(doc_a, setup_a, "first")

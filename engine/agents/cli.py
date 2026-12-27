@@ -123,14 +123,19 @@ def add_parsers(sub, add_instance) -> None:
                    help="keep each run's throwaway instance (default); --no-keep keeps only its records")
     b.set_defaults(func=cmd_agent_bench)
 
-    cmp_p = asub.add_parser("compare", help="compare two finished graded, sources, marketwide, stocks, developer or earlier-work bench scorecards on the same seeds",
-                            description="Compares two finished `--suite graded`, `sources`, `marketwide`, `stocks`, `developer` or "
-                                        "`earlier-work` scorecards built on the same seeds and generator version (even from different "
-                                        "engine commits) by dealing sessions between versions within each market.")
-    cmp_p.add_argument("first", metavar="FIRST", help="baseline scorecard.json or bench output directory")
-    cmp_p.add_argument("second", metavar="SECOND", help="candidate scorecard.json or bench output directory")
-    cmp_p.add_argument("--setup-a", metavar="NAME", help="set-up name in the first scorecard (needed if it holds two)")
-    cmp_p.add_argument("--setup-b", metavar="NAME", help="set-up name in the second scorecard (needed if it holds two)")
+    cmp_p = asub.add_parser("compare", help="compare finished graded, sources, marketwide, stocks, developer or earlier-work bench scorecards on the same markets",
+                            description="Compares finished `--suite graded`, `sources`, `marketwide`, `stocks`, `developer` or "
+                                        "`earlier-work` scorecards built on the same markets and generator version (even from different "
+                                        "engine commits) by dealing sessions between versions within each market. Give `FIRST SECOND`, "
+                                        "or pool several runs per side with `--first DIR ... --second DIR ...`.")
+    cmp_p.add_argument("first", nargs="?", metavar="FIRST", help="baseline scorecard.json or bench output directory")
+    cmp_p.add_argument("second", nargs="?", metavar="SECOND", help="candidate scorecard.json or bench output directory")
+    cmp_p.add_argument("--first", dest="first_runs", action="extend", nargs="+", metavar="DIR",
+                       help="baseline scorecard(s) or bench output director(ies) to pool (repeatable)")
+    cmp_p.add_argument("--second", dest="second_runs", action="extend", nargs="+", metavar="DIR",
+                       help="candidate scorecard(s) or bench output director(ies) to pool (repeatable)")
+    cmp_p.add_argument("--setup-a", metavar="NAME", help="set-up name in the first scorecard(s) (needed if one holds two)")
+    cmp_p.add_argument("--setup-b", metavar="NAME", help="set-up name in the second scorecard(s) (needed if one holds two)")
     cmp_p.add_argument("--json", action="store_true", dest="as_json", help="print the comparison as JSON")
     cmp_p.set_defaults(func=cmd_agent_compare)
 
@@ -314,7 +319,20 @@ def cmd_agent_compare(args) -> int:
     import json
     from .graded_scorecard import compare_scorecards, format_comparison
 
-    result = compare_scorecards(args.first, args.second, setup_a=args.setup_a, setup_b=args.setup_b)
+    pos = [p for p in (args.first, args.second) if p is not None]
+    if pos and (args.first_runs or args.second_runs):
+        raise AgentError("give either FIRST SECOND or --first ... --second ..., not both")
+    if pos:
+        if len(pos) != 2:
+            raise AgentError("compare needs two sides: FIRST SECOND, or --first ... --second ...")
+        first_arg, second_arg = pos[0], pos[1]
+    else:
+        if not args.first_runs or not args.second_runs:
+            raise AgentError("compare needs both sides: FIRST SECOND, or --first ... --second ...")
+        first_arg = args.first_runs[0] if len(args.first_runs) == 1 else args.first_runs
+        second_arg = args.second_runs[0] if len(args.second_runs) == 1 else args.second_runs
+
+    result = compare_scorecards(first_arg, second_arg, setup_a=args.setup_a, setup_b=args.setup_b)
     if args.as_json:
         print(json.dumps(result, indent=2, ensure_ascii=False))
     else:
