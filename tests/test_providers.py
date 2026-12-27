@@ -1,20 +1,23 @@
 """Benchmark providers. Only generated markets and a local HTTP server."""
 import json
 import threading
+import time
+from functools import partial
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
-from engine.agents import api_session, bench
+from engine.agents import AgentError, STORES, api_session, bench
 from engine.agents.bench_market import bench_market
-from engine.agents.session_digest import read_transcript
 from engine.agents.failed_calls import KEY as FAILED_CALLS
-from tests.agentkit import FINDER_TOOLS
-
-from engine.agents import STORES
+from engine.agents.launcher import Session
+from engine.agents.session_digest import read_transcript
+from engine.agents.settings import BenchAPI, Budget
 from engine.cli import main
+from tests.agentkit import FINDER_TOOLS
 from tests.stores import set_config
 
 
@@ -66,7 +69,7 @@ def api(monkeypatch):
             self.wfile.write(item if isinstance(item, bytes) else json.dumps(item).encode())
 
     with HTTPServer(("127.0.0.1", 0), Handler) as server:
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
         worker.start()
         monkeypatch.setattr(api_session, "PAUSES", (0.001, 0.002, 0.004))
         try:
@@ -95,7 +98,6 @@ def test_cli_session_through_stdio_mcp(tmp_path, api, monkeypatch, capsys):
         ("explore", "{oops"), ("shell", {}), text="Looking."),
         reply(("report_nothing_found", dict(summary="nothing held up", reasons="looked at a chart", tried="one")),
               ("list_universe", {}), host="two")])
-    from functools import partial
     monkeypatch.setattr(bench, "run_bench", partial(bench.run_bench, **SMALL))
     result = main(["agent", "bench", "--out", str(out), "--setup", str(folder), "--model", MODEL,
                    "--provider", "openrouter", "--smoke", "--no-keep"])
@@ -108,6 +110,7 @@ def test_cli_session_through_stdio_mcp(tmp_path, api, monkeypatch, capsys):
     first, second = requests[-2:]
     assert [m["role"] for m in first["messages"]] == ["system", "user"]
     assert first["provider"] == dict(data_collection="deny", zdr=True, allow_fallbacks=False, require_parameters=True)
+    assert first["plugins"] == [dict(id="web", enabled=False)]
     assert first["cache_control"] == {"type": "ephemeral"}
     assert ["mcp__research__" + t["function"]["name"] for t in first["tools"]] == FINDER_TOOLS
     assert all(t["type"] == "function" for t in first["tools"])
@@ -129,3 +132,135 @@ def test_cli_session_through_stdio_mcp(tmp_path, api, monkeypatch, capsys):
     for path in out.rglob("*"):
         if path.suffix in (".json", ".jsonl", ".txt", ".yaml"):
             assert KEY not in path.read_text()
+
+
+@pytest.fixture
+def session(tmp_path, monkeypatch, api):
+    """A tiny MCP peer for exercising the HTTP loop without starting a server for every fault."""
+    url, requests, replies = api
+    tools = ["chart"]
+
+    class Peer:
+        server_info = SimpleNamespace(name="research")
+
+        def __init__(self, params):
+            assert KEY not in repr(params)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            pass
+
+        async def list_tools(self):
+            return SimpleNamespace(next_cursor=None, tools=[
+                SimpleNamespace(name=t, description="chart", input_schema={"type": "object"}) for t in tools])
+
+        async def call_tool(self, name, args):
+            assert name == "chart"
+            return SimpleNamespace(is_error=False, content=[
+                SimpleNamespace(text=json.dumps(dict(status="ok", result=dict(picture="attached")))),
+                SimpleNamespace(type="image", mime_type="image/png", data="not for text models")])
+
+    monkeypatch.setattr(api_session, "Client", Peer)
+
+    def run(*responses, provider="openrouter", turns=3, cancel=None, **limits):
+        replies.extend(responses)
+        state = Session()
+        settings = BenchAPI(provider, url, KEY)
+        assert KEY not in repr(settings)
+        transcript = tmp_path / "transcript.jsonl"
+        ending, detail = api_session.run_session(
+            settings, MODEL, "role", "task", dict(command="local", args=[], env={}), tmp_path,
+            ["mcp__research__chart"], transcript, state, [], turns, Budget(**limits), 5, time.monotonic(), cancel)
+        assert KEY not in transcript.read_text() + detail + repr(state.result)
+        return ending, state.result, read_transcript(transcript)
+    return run, requests, tools
+
+
+def test_gate_before_http(session):
+    run, requests, tools = session
+    tools.append("shell")
+    assert run()[0] == "gate_failure"
+    assert not requests
+
+
+def test_text_only_compatible_model_and_normal_stop(session):
+    run, requests, _ = session
+    final = reply(text="Done.")
+    del final["usage"]["cost"], final["provider"]
+    ending, result, (calls, closing, _) = run(reply(("chart", {})), final, provider="openai-compatible")
+    assert ending == "finished" and result["total_cost_usd"] is None
+    assert len(calls) == 1 and closing == "Done."
+    assert set(requests[0]) == {"model", "messages", "tools", "stream"}
+    last = requests[1]["messages"][-1]
+    assert last["role"] == "tool" and "cannot take images" in last["content"]
+    assert "not for text models" not in json.dumps(requests)
+
+
+def test_rate_limit_and_outages_exhaust_retries(session):
+    run, requests, _ = session
+    assert run(503, 429, 500, 502)[0] == "error"
+    assert len(requests) == 4 and requests[0] == requests[-1]
+
+
+@pytest.mark.parametrize("bad", [
+    reply(text=KEY), 401, {"error": {"message": KEY, "code": 403}},
+    dict(reply(text="done"), model="different"), reply(text="done", host=None),
+    reply(text="partial", reason="length"), reply(text="refused", reason="content_filter"),
+    dict(reply(text="done"), usage={"prompt_tokens": 4, "completion_tokens": 3}),
+])
+def test_unsafe_or_incomplete_replies_are_failures(session, bad):
+    run, requests, _ = session
+    ending, result, (_, _, cut) = run(bad)
+    assert ending == "error" and len(requests) == 1
+    if isinstance(bad, dict) and bad.get("choices", [{}])[0].get("finish_reason") == "length":
+        assert cut == 1 and result["total_cost_usd"] == 0.01
+
+
+def test_limits(session):
+    run, requests, _ = session
+    call = reply(("chart", {}))
+    assert run(call, turns=1)[0] == "turn_limit"
+    assert run(call, max_usd=0.01)[0] == "budget"
+    no_cost = reply(text="done")
+    del no_cost["usage"]["cost"]
+    assert run(no_cost, provider="openai-compatible", max_usd=1)[0] == "error"
+    assert len(requests) == 3
+    cancel = threading.Event()
+    cancel.set()
+    assert run(cancel=cancel)[0] == "error"
+    assert len(requests) == 3
+
+
+def test_deadline_includes_retry_delay(session, monkeypatch):
+    run, requests, _ = session
+    monkeypatch.setattr(api_session, "PAUSES", (60,))
+    assert run(503, max_minutes=0.01)[0] == "time_limit"
+    assert len(requests) == 1
+
+
+def test_failed_benchmark_is_unscored(tmp_path, api, monkeypatch):
+    url, requests, replies = api
+    folder = setup_api(tmp_path, monkeypatch, url)
+    (folder / "bench.yaml").write_text("provider: openrouter\n")
+    replies.extend([reply(text="cut off", reason="length")])
+    card = bench.run_bench(tmp_path / "out", [bench.read_setup(str(folder))], provider="claude",
+                           smoke=True, model=MODEL, **SMALL)
+    assert len(requests) == 1 and card["bench"]["providers"] == {"setup": "openrouter"}
+    cell = card["cells"]["setup"]["planted"]
+    assert cell["started"] == 1 and cell["scored"] == 0 and cell["finished"] == 0
+    row, = cell["runs"]
+    assert row["ended"] == "error" and row["registered"] is None and row["cost_usd"] == 0.01
+
+
+def test_key_must_come_from_setup_and_model_must_be_fixed(calibration_instance, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "ambient")
+    monkeypatch.setattr("engine.config.parse_env_file", lambda path: {})
+    with pytest.raises(AgentError, match="OPENROUTER_API_KEY"):
+        BenchAPI.load(calibration_instance, "openrouter", calibration_instance.path)
+    config = BenchAPI("openrouter", "https://openrouter.ai/api/v1", KEY)
+    for model in ("openrouter/auto", "openrouter/free", "vendor/model:online", "@preset"):
+        with pytest.raises(AgentError):
+            config.check_model(model)
+    config.check_model("openai/gpt-oss-120b:free")

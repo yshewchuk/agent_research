@@ -93,8 +93,8 @@ from .marketwide_market import marketwide_market
 from .question_market import QuestionMarket, group_market, question_market
 from .question_scorecard import add_question_scores, format_questions, market_effects, summarize_questions
 from .scoring_jobs import ScoringJobs, default_limit
-from .settings import (BenchAPI, check_effort, check_outside, check_provider, effort_for, inside, instance_text, load_agents_config,
-                       model_for)
+from .settings import (BenchAPI, check_effort, check_outside, check_provider, effort_for, inside, instance_text,
+                       load_agents_config, model_for)
 from .sources_market import SourcesMarket, sources_market
 from .sources_scorecard import (FAMILIES, add_sources_scores, format_sources, seeds_digest as sources_seeds_digest,
                                 summarize_sources)
@@ -771,14 +771,15 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                         raise AgentError("other providers cannot use --evaluator-control, only controls made by this bench")
                     if s.name not in apis:
                         apis[s.name] = BenchAPI.load(source, choice, s.path)
-                model_for(source, role, s.model or model)
-                effort_for(source, role, s.effort or effort)
+                for check_role in ([role, "evaluator"] if evaluator else [role]):
+                    chosen = model_for(source, check_role, s.model or model)
+                    if choice == "claude":
+                        effort_for(source, check_role, s.effort or effort)
+                    else:
+                        apis[s.name].check_model(chosen)
                 resolve_assignment(source, s.assignment or assignment or default_assignment)
                 for v in methods[s.name]:
                     instance_text(source, "assignments", f"{role}_method_{v}.md")
-                if evaluator:
-                    model_for(source, "evaluator", s.model or model)
-                    effort_for(source, "evaluator", s.effort or effort)
         sessions = len(setups) * len(markets) * runs
         if evaluator:
             from .controls import build_control
@@ -799,7 +800,8 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
 
     commit, modified = engine_commit()
     first_market = next(iter(markets))
-    efforts = {s.name: None if s.name in apis else effort_for(sources[s.name][first_market], role, s.effort or effort) for s in setups}
+    efforts = {s.name: None if s.name in apis else effort_for(sources[s.name][first_market], role, s.effort or effort)
+               for s in setups}
     differ = (_differences(sources[setups[0].name][first_market], sources[setups[1].name][first_market])
               if len(setups) == 2 else None)
     if differ is not None and sources_suite and setups[0].series != setups[1].series:
@@ -899,7 +901,8 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                         sources[s.name][name], trial, STORE, s.assignment or assignment, "developer",
                         methods[s.name] or None, runs, None, parallel,
                         s.model or model, s.max_turns or max_turns, keep=keep, effort=s.effort or effort,
-                        bench_api=apis.get(s.name), seed_ledger=market["instance"].path, totals_only=reserved, on_end=partial(watch.ended, s.name, name, role),
+                        bench_api=apis.get(s.name), seed_ledger=market["instance"].path, totals_only=reserved,
+                        on_end=partial(watch.ended, s.name, name, role),
                         say=lambda text, where=f"{s.name}/{name}": say(f"{where}: {text}"),
                     )
                     jobs.later(score_market, s.name, name, manifest)
@@ -908,7 +911,8 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                     manifest = run_trial(sources[s.name][name], trial, store, s.assignment or assignment, "finder",
                                          methods[s.name] or None, runs, market["answers"], parallel,
                                          s.model or model, s.max_turns or max_turns, keep=keep, totals_only=reserved,
-                                         bench_api=apis.get(s.name), effort=s.effort or effort, on_end=partial(watch.ended, s.name, name, role),
+                                         bench_api=apis.get(s.name), effort=s.effort or effort,
+                                         on_end=partial(watch.ended, s.name, name, role),
                                          say=lambda text, where=f"{s.name}/{name}": say(f"{where}: {text}"))
                     cell = finder_cell(manifest, [r["id"] for r in market["planted"]])
                     if hard:

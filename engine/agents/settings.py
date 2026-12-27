@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from urllib.parse import urlsplit
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -139,6 +139,13 @@ class BenchAPI:
     key: str = field(repr=False)
     images: bool = False
 
+    def check_model(self, model: str) -> None:
+        if self.provider == "openrouter":
+            # Routing aliases, presets and :online can change the model or add tools.
+            if (model.startswith("openrouter/")
+                    or not re.fullmatch(r"[\w.-]+/[\w.-]+(:free)?", model)):
+                raise AgentError("use a fixed OpenRouter model id (author/model or author/model:free)")
+
     @classmethod
     def load(cls, inst: Instance, provider: str, setup: Path | None) -> BenchAPI:
         from ..config import parse_env_file
@@ -159,7 +166,7 @@ class BenchAPI:
         if (not parsed.hostname or parsed.username is not None or parsed.query or parsed.fragment
                 or not (local or parsed.scheme == "https")):
             raise ConfigError("set api.base_url to an HTTPS API root (HTTP only on loopback)")
-        if not router and parsed.hostname == "openrouter.ai":
+        if not router and parsed.hostname.rstrip(".") in ("openrouter.ai", "www.openrouter.ai"):
             raise ConfigError("use provider openrouter for OpenRouter")
         key = parse_env_file(setup / ".env").get(name) if setup else None
         if not key:

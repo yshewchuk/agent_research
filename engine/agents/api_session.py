@@ -31,6 +31,7 @@ def _request(api: BenchAPI, model: str, messages: list, tools: list) -> dict:
     # Keep the prefix stable across turns for providers with automatic prompt caching.
     body = dict(model=model, messages=messages, tools=tools, stream=False)
     if api.provider == "openrouter":
+        body["plugins"] = [{"id": "web", "enabled": False}]
         body["provider"] = dict(data_collection="deny", zdr=True, require_parameters=True, allow_fallbacks=False)
         if model.startswith("anthropic/"):
             body["cache_control"] = {"type": "ephemeral"}
@@ -121,7 +122,10 @@ async def _call(client, block: dict, names: set, images: bool) -> tuple[dict, bo
     content = [dict(type="text", text=json.dumps(doc, ensure_ascii=False))]
     if picture:
         content.append(picture)
-    closed = doc.get("status") == "ok" and (name == "evaluate" or (doc.get("result") or {}).get("assignment") == "closed")
+    # Bench evaluators have one submission. The other closing tools say so in their result.
+    result = doc.get("result")
+    closed = doc.get("status") == "ok" and (name == "evaluate" or
+                                             isinstance(result, dict) and result.get("assignment") == "closed")
     return dict(type="tool_result", tool_use_id=block["id"], content=content, is_error=failed), closed
 
 
@@ -179,7 +183,7 @@ def run_session(api: BenchAPI, model: str, role_text: str, prompt: str, server: 
             if reason == "length":
                 emit(dict(type="assistant", message=dict(id=str(count), content=blocks, stop_reason="max_tokens")))
                 raise Failure("API reply cut off at its token limit")
-            if (reason != ("tool_calls" if calls else "stop") or message.get("role") != "assistant"
+            if (reason != ("tool_calls" if calls else "stop") or message.get("role") != "assistant" or message.get("refusal")
                     or not (calls or blocks)):
                 raise Failure("incomplete or refused API reply")
             uses = _calls(calls, api.key)

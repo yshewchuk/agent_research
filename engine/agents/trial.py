@@ -293,7 +293,7 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
             say(f"run {entries[-1]['label']}: instance {inst.path}")
 
     manifest = {"store": store, "role": role, "provider": config.provider,
-                 "assignment": assignment_file.name, "model": chosen_model, "effort": chosen_effort,
+                "assignment": assignment_file.name, "model": chosen_model, "effort": chosen_effort,
                 "max_turns": max_turns, "parallel": workers, "source": str(source.path), "started": now_utc(),
                 "finished": None, "answers": answers.as_dict() if answers else None,
                 "seed_ledger": str(seed.path) if seed else None, "runs": entries}
@@ -315,7 +315,7 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
             return
         entry.update(run=summary.get("run"), ended=summary.get("ended"), detail=summary.get("detail") or "",
                      summary=summary)
-        if bench_api and summary["ended"] in ("gate_failure", "error"):
+        if bench_api and summary["ended"] in ("gate_failure", "error", "time_limit"):
             entry["scoring_problem"] = "provider session failed"
         if on_end is not None:
             on_end(entry)
@@ -343,7 +343,8 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
                     cards.append(score_run(inst, entry["run"], answers, entry["label"]))
                 except Exception as e:  # noqa: BLE001 - reported, and the other runs are still scored
                     entry["scoring_problem"] = f"{type(e).__name__}: {e}"[:300]
-        if review_answers is not None and interrupted is None and not (bench_api and (not entry["run"] or entry.get("scoring_problem"))):
+        failed = bench_api and (not entry["run"] or entry.get("scoring_problem"))
+        if review_answers is not None and interrupted is None and not failed:
             rows.extend(score_reviews(Ledger(inst.ledger_dir), entry["run"], entry["submissions"],
                                       review_answers, allow_holdout))
         if not keep:
