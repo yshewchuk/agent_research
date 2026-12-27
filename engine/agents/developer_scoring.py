@@ -642,6 +642,9 @@ def score_developer_trial(manifest: dict, market_instance: Instance, answers_pat
             "strategies": [],
             "declines": [],
         }
+        if r.get("scoring_problem"):
+            row["scoring_problem"] = r["scoring_problem"]
+            return row
         if not run_id:
             return row
 

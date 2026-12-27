@@ -56,7 +56,7 @@ from ..ledger import Ledger, LedgerError, now_utc
 from ..runs import ROLES, end_run, start_run
 from ..storage import open_storage
 from . import SERVER_NAME, AgentError, agent_tool_names, text_prefix
-from .settings import (AgentsConfig, Budget, check_outside, instance_text, load_agents_config, load_budget,
+from .settings import (AgentsConfig, BenchAPI, Budget, check_outside, instance_text, load_agents_config, load_budget,
                        effort_for, model_for, require_claude)
 
 ALLOWED_EXTRA_TOOLS = ("EndConversation",)     # Claude Code may add it and it cannot be switched off
@@ -70,13 +70,19 @@ MAX_STDERR_TAIL = 4_000
 
 # ---------- what the agent process is given ----------
 
+def _base_environment() -> dict[str, str]:
+    return {
+        "PATH": os.environ.get("PATH") or "/usr/local/bin:/usr/bin:/bin",
+        "HOME": str(Path.home()),
+        "LANG": os.environ.get("LANG") or "C.UTF-8",
+    }
+
+
 def agent_environment(inst: Instance, config: AgentsConfig) -> dict[str, str]:
     """The agent process's whole environment. Built from nothing: of the launcher's own
     variables only PATH, HOME and LANG are carried over."""
     env = {
-        "PATH": os.environ.get("PATH") or "/usr/local/bin:/usr/bin:/bin",
-        "HOME": str(Path.home()),
-        "LANG": os.environ.get("LANG") or "C.UTF-8",
+        **_base_environment(),
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
         "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
     }
@@ -481,7 +487,7 @@ def fill_signal(inst: Instance, role: str, store: str, text: str, signal_id: str
 def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, variant: str | None = None,
               model: str | None = None, max_turns: int | None = None, cancel: threading.Event | None = None,
               say=None, *, effort: str | None = None, strategy_id: str | None = None,
-              signal_id: str | None = None) -> dict:
+              signal_id: str | None = None, bench_api: BenchAPI | None = None) -> dict:
     """Run one agent for one new run and return its summary (also written beside the
     transcript). Raises AgentError when the run could not be set up at all. A session that
     started and then failed, the gate included, is reported in the summary's `ended`."""
@@ -489,18 +495,21 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
     if role not in ROLES:
         raise AgentError(f"role must be one of: {', '.join(ROLES)}")
     config = load_agents_config(inst)
-    require_claude(config)
+    if bench_api is None:
+        require_claude(config)
+    elif bench_api.provider != config.provider:
+        raise AgentError("benchmark provider changed during setup")
     prefix = text_prefix(role, store)
     assignment_source, assignment_text = resolve_assignment(inst, assignment)
     assignment_text = fill_signal(inst, role, store, assignment_text, signal_id)
     budget = load_budget(inst)
     model = model_for(inst, role, model)
-    effort = effort_for(inst, role, effort)
+    effort = None if bench_api else effort_for(inst, role, effort)
     turns = int(max_turns) if max_turns else budget.max_turns
     if turns < 1:
         raise AgentError("--max-turns must be at least 1")
-    env = agent_environment(inst, config)
-    executable = _executable(config, env)
+    env = _base_environment() if bench_api else agent_environment(inst, config)
+    executable = None if bench_api else _executable(config, env)
     role_source, role_text = instance_text(inst, "roles", f"{prefix}.md")
     if strategy_id is not None:
         if role != "evaluator" or "{strategy_id}" not in assignment_text:
@@ -509,7 +518,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
     elif role == "evaluator" and "{strategy_id}" in assignment_text:
         raise AgentError("this assignment needs --strategy or a trial with --each-strategy")
     prompt, method_source = assignment_text.strip() + "\n", None
-    if prompt.startswith("-"):
+    if not bench_api and prompt.startswith("-"):
         raise AgentError(f"the assignment in {assignment_source.name} begins with '-', which Claude Code would read as "
                          "an option on its command line; begin it with a word")
     if variant:
@@ -536,24 +545,32 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         out_dir = inst.reports_dir / "runs" / run_id
         out_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(out_dir, 0o700)
-        mcp_file = private / "mcp.json"
-        mcp_file.write_text(json.dumps(mcp_configuration(inst, run_id, env)))
-        for f in (role_file, prompt_file, mcp_file):
-            os.chmod(f, 0o600)
-        cmd = agent_command(executable, prompt, mcp_file, role_file, model, effort, turns, budget.max_usd)
-        say(f"{run_id}: starting the {role} on the {store} store with {model} at {effort} effort")
-        clock = time.monotonic()             # the agent's time starts here: preparing the run took none of it
-
-        ended, detail, exit_code = watch(
-            cmd, env, work, private, out_dir / TRANSCRIPT_FILE, session, lambda event: check_init(event, role, work, record),
-            startup_seconds=config.startup_seconds, max_minutes=budget.max_minutes, clock=clock, cancel=cancel, pictures=pictures)
+        servers = mcp_configuration(inst, run_id, env)
+        how = f"via {config.provider}" if bench_api else f"at {effort} effort"
+        say(f"{run_id}: starting the {role} on the {store} store with {model} {how}")
+        clock = time.monotonic()             # preparing the run took none of the agent's time
+        if bench_api:
+            from .api_session import run_session
+            ended, detail = run_session(
+                bench_api, model, role_text, prompt, servers["mcpServers"][SERVER_NAME], work,
+                agent_tool_names(role, record), out_dir / TRANSCRIPT_FILE, session, pictures,
+                turns, budget, config.startup_seconds, clock, cancel)
+        else:
+            mcp_file = private / "mcp.json"
+            mcp_file.write_text(json.dumps(servers))
+            for f in (role_file, prompt_file, mcp_file):
+                os.chmod(f, 0o600)
+            cmd = agent_command(executable, prompt, mcp_file, role_file, model, effort, turns, budget.max_usd)
+            ended, detail, exit_code = watch(
+                cmd, env, work, private, out_dir / TRANSCRIPT_FILE, session, lambda event: check_init(event, role, work, record),
+                startup_seconds=config.startup_seconds, max_minutes=budget.max_minutes, clock=clock, cancel=cancel, pictures=pictures)
     except BaseException as e:
         interrupted = e
         ended = "error"
         detail = "interrupted" if isinstance(e, KeyboardInterrupt) else f"{type(e).__name__}: {e}"[:300]
     finally:
         summary = _finish(inst, run_id, out_dir, private, work, session, {
-            "run": run_id, "role": role, "store": store, "model": model, "effort": effort, "variant": variant,
+            "provider": config.provider, "run": run_id, "role": role, "store": store, "model": model, "effort": effort, "variant": variant,
             "assignment": {"file": assignment_source.name, "sha256": _sha256(assignment_text),
                            "method_file": method_source.name if method_source else None,
                            "prompt_sha256": _sha256(prompt)},
@@ -630,6 +647,8 @@ def _finish(inst: Instance, run_id: str | None, out_dir: Path | None, private: P
     with contextlib.suppress(OSError):
         tail = (private / "stderr.log").read_bytes()[-MAX_STDERR_TAIL:].decode("utf-8", "replace").strip()
         summary["stderr_tail"] = tail or None
+    if "hosts" in result:
+        summary["hosts"] = result["hosts"]
     if work is not None:
         with contextlib.suppress(OSError):
             summary["work_dir_left_behind"] = sorted(p.name for p in work.iterdir())
