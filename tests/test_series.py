@@ -379,7 +379,7 @@ def test_a_test_whose_look_ahead_check_breaks_off_is_still_logged_with_its_serie
 def test_code_gets_no_series_it_does_not_name_in_full(inst, run_id):
     hidden = 'def signal(data):\n    return data.ref("LE" + "AD")\n'
     reply = tools.test_signal(inst, run_id, {"code": hidden, "outcome": OUTCOME})
-    assert reply["status"] == "error" and "was not given to this code" in reply["error"]["message"]
+    assert reply["status"] == "error" and "was not given to this code; write every name out in full" in reply["error"]["message"]
     reply = tools.test_signal(inst, run_id, {"code": HONEST.format(name="UNBORN"), "outcome": OUTCOME})
     assert reply["status"] == "error" and "was not given to this code" in reply["error"]["message"]
 
@@ -405,6 +405,65 @@ def test_explore_and_chart_read_series_and_record_which(inst, run_id):
         assert Ledger(inst.ledger_dir).find_trial(reply["trial_id"])["series"] == ["LEAD"], what
     reply = tools.chart(inst, run_id, {"series": [{"ref": "UNBORN"}]})
     assert reply["status"] == "rejected" and "unknown series" in reply["rejection"]["message"]
+
+
+@needs_sandbox
+def test_explore_and_chart_are_given_series_whose_names_the_code_puts_together(inst, run_id, monkeypatch):
+    from engine.runner import Runner
+
+    jobs, run = [], Runner.run
+    monkeypatch.setattr(Runner, "run", lambda self, *a, also=(), **k: jobs.append(list(also)) or run(self, *a, also=also, **k))
+    ledger = Ledger(inst.ledger_dir)
+
+    def cells(reply):
+        assert reply["status"] == "ok" and reply["trials"] == 1, reply
+        return dict(zip(reply["result"]["table"]["index"], (r[0] for r in reply["result"]["table"]["rows"])))
+
+    before = len(ledger.trials(run_id))
+    built = tools.explore(inst, run_id, {"code": (
+        'def explore(data):\n    parts = {"LE": "AD", "TR": "AP", "YOU": "NG"}\n'
+        '    return {a + b: float(data.ref(a + b).dropna().iloc[-1]) for a, b in parts.items()}\n')})
+    assert jobs == [[], ["LEAD", "TRAP", "YOUNG"]], "all three are found in one run"
+    in_full = tools.explore(inst, run_id, {"code": (
+        'def explore(data):\n    return {n: float(data.ref(n).dropna().iloc[-1]) for n in ("LEAD", "TRAP", "YOUNG")}\n')})
+    assert cells(built) == cells(in_full) and len(ledger.trials(run_id)) == before + 2 and len(jobs) == 3
+    assert ledger.find_trial(built["trial_id"])["series"] == ledger.find_trial(in_full["trial_id"])["series"] == ["LEAD", "TRAP", "YOUNG"]
+
+    # code that takes the refusal for an answer is given the series too, and a name can depend on another series
+    jobs.clear()
+    chain = ('def explore(data):\n    try:\n        first = data.ref("LE" + "AD").notna().sum()\n    except KeyError:\n        return {"n": -1}\n'
+             f'    return {{"n": int(data.ref("TR" + "AP").notna().sum()) if first == {CAPPED - HELD - 1} else 0}}\n')
+    assert cells(tools.explore(inst, run_id, {"code": chain})) == {"n": CAPPED - HELD - 1}
+    assert jobs == [[], ["LEAD"], ["LEAD", "TRAP"]]
+    # what the made-up numbers of the first run lead to is not the answer, a failure included
+    jobs.clear()
+    fails = 'def explore(data):\n    top = data.ref("LE" + "AD").max()\n    if top > 0.5:\n        raise ValueError(top)\n    return {"n": 1}\n'
+    assert cells(tools.explore(inst, run_id, {"code": fails})) == {"n": 1} and jobs == [[], ["LEAD"]]
+    # but not without end
+    jobs.clear()
+    endless = chain.replace('int(data.ref("TR" + "AP").notna().sum())', 'int(data.ref("YO" + "UNG").sum() if data.ref("TR" + "AP").isna().iloc[0] else 0)')
+    reply = tools.explore(inst, run_id, {"code": endless})
+    assert reply["status"] == "error" and reply["trials"] == 1 and len(jobs) == 3
+    assert "'YOUNG' was not given to this code, which kept asking" in reply["error"]["message"]
+    assert ledger.find_trial(reply["trial_id"])["series"] == ["LEAD", "TRAP"]
+
+    # a name the run may not read is no reason to run again
+    jobs.clear()
+    reply = tools.explore(inst, run_id, {"code": 'def explore(data):\n    return data.ref("UN" + "BORN").describe()\n'})
+    assert reply["status"] == "error" and "not among those this run may read" in reply["error"]["message"] and len(jobs) == 1
+
+    reply = tools.chart(inst, run_id, {"code": 'def chart(data):\n    return {"a": data.ref("LE" + "AD")}\n'})
+    assert reply["status"] == "ok" and reply["trials"] == 1 and reply["result"]["series"][0]["points"] == CAPPED - HELD - 1
+    assert ledger.find_trial(reply["trial_id"])["series"] == ["LEAD"]
+
+
+@needs_sandbox
+def test_a_job_that_was_not_given_a_series_it_asked_for_has_no_result(inst, run_id):
+    ctx = open_run(inst, run_id)
+    ran = ctx.runner.run("explore", 'def explore(data):\n    return {"n": len(data.ref("LE" + "AD"))}\n', ctx.data)
+    assert not ran.ok and ran.asked == ["LEAD"] and not ran.payload
+    ran = ctx.runner.run("signal", 'def signal(data):\n    return data.ref("LE" + "AD")\n', ctx.data)
+    assert not ran.ok and ran.asked == [] and ran.error["type"] == "KeyError"
 
 
 @needs_sandbox

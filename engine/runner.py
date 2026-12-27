@@ -51,7 +51,7 @@ from typing import Any
 import numpy as np
 import yaml
 
-from .sandbox import lockdown
+from .sandbox import lockdown, study
 from .sandbox.fills import DEFAULT_PLACEMENT_BARS
 from .sandbox.market import CLOCK_FIELDS, FIELDS, MarketData, day_keys, market_from_columns
 from .sandbox.strategy import HEADER, MAX_REPLY_BYTES, write_frame
@@ -91,6 +91,8 @@ MAX_EXTRAS = 1000          # hard bound on what is parsed; tools apply their own
 MAX_CELLS = 400
 MAX_TEXT = 40
 MAX_SERIES = 6
+MAX_ASKED = 10_000         # series a job may ask for beyond those it was given: a bound on what is parsed
+MAX_LEFT_OUT = 10          # calls of `study` in one job of which a reply says what they left out
 ENTRIES = ("signal", "explore", "chart", "probe")     # one job, one result (a strategy has its own way in)
 MIN_OUTPUT_FILES = MAX_SERIES + 2    # what a chart job writes: result.json and one file per series, and one to spare
 OUTPUT_POLL_SECONDS = 0.2            # how often the parent looks at a running job's output folder
@@ -318,10 +320,12 @@ class JobData:
                                  m.clock, m.reference, m.placement_bars)
         return out
 
-    def naming(self, code: str) -> "JobData":
-        """The same tables, with only the series whose names the code writes out in full. A job
-        is given no other series, so which ones a piece of code read is known from its text."""
-        wanted = series_named(code, self.series_names)
+    def naming(self, code: str, also: list[str] | tuple = ()) -> "JobData":
+        """The same tables, with only the series whose names the code writes out in full, and those in
+        `also`. A job is given no other series, so which ones a piece of code read is known from its
+        text, or, in explore and chart, from what it asked for (engine/tools/exploring.py)."""
+        named = series_named(code, self.series_names)
+        wanted = [name for name in self.series_names if name in named or name in also]
         if wanted == self.series_names:
             return self
         keep_codes = [i for i, name in enumerate(self.series_names) if name in wanted]
@@ -459,6 +463,7 @@ class JobResult:
     arrays: dict = field(default_factory=dict)
     lockdown: dict = field(default_factory=dict)
     seconds: float = 0.0
+    asked: list = field(default_factory=list)    # series the code asked for and was not given (then not ok)
 
 
 class _BadOutput(Exception):
@@ -566,6 +571,16 @@ def _check_table(t) -> tuple[dict, int]:
             max(1, len(rows), len(cols), len(rows) * len(cols)))
 
 
+def _check_left_out(given) -> list[dict]:
+    """What `study` left out (engine/sandbox/study.py, `_left_out`): names of its functions and counts, no text."""
+    fields = ({"call", "shown", "of"}, {"call", "made", "asked"})
+    if not isinstance(given, list) or len(given) > MAX_LEFT_OUT or not all(
+            isinstance(d, dict) and set(d) in fields and d["call"] in study.__all__
+            and all(type(v) is int and 0 <= v < 10 ** 9 for k, v in d.items() if k != "call") for d in given):
+        raise _BadOutput("the note on what was left out is malformed")
+    return given
+
+
 def _check_error(e) -> dict:
     if not isinstance(e, dict):
         raise _BadOutput("the error report is malformed")
@@ -584,7 +599,10 @@ def _validate(entry: str, doc, output: Path, bars: int, columns: int | None = No
     if not isinstance(doc, dict) or not isinstance(doc.get("ok"), bool):
         raise _BadOutput("result.json is malformed")
     if not doc["ok"]:
-        return JobResult(ok=False, error=_check_error(doc.get("error")))
+        asked = doc.get("asked", [])
+        if not isinstance(asked, list) or len(asked) > MAX_ASKED or not all(isinstance(n, str) and len(n) <= MAX_NAME for n in asked):
+            raise _BadOutput("the list of series asked for is malformed")
+        return JobResult(ok=False, error=_check_error(doc.get("error")), asked=asked)
     if entry == "stock_group":
         if set(doc) != {"ok"}:
             raise _BadOutput("unexpected stock group output")
@@ -608,15 +626,16 @@ def _validate(entry: str, doc, output: Path, bars: int, columns: int | None = No
         arrays = {f"series_{i}": _load_array(output / f"series_{i}.npy", bars) for i in range(len(names))}
         return JobResult(ok=True, arrays=arrays, payload={"names": list(names)})
     if entry == "explore":
+        note = {"left_out": _check_left_out(doc["left_out"])} if "left_out" in doc else {}
         if "tables" not in doc:
-            return JobResult(ok=True, payload={"table": _check_table(doc.get("table"))[0]})
+            return JobResult(ok=True, payload={"table": _check_table(doc.get("table"))[0], **note})
         given = doc["tables"]
         if not isinstance(given, dict) or not 1 <= len(given) <= MAX_CELLS or not all(len(k) <= MAX_NAME for k in given):
             raise _BadOutput("the tables are malformed")
         checked = {name: _check_table(t) for name, t in given.items()}
         if sum(cells for _, cells in checked.values()) > MAX_CELLS:
             raise _BadOutput(f"the tables have more than {MAX_CELLS} cells")
-        return JobResult(ok=True, payload={"tables": {name: t for name, (t, _) in checked.items()}})
+        return JobResult(ok=True, payload={"tables": {name: t for name, (t, _) in checked.items()}, **note})
     if entry == "probe":
         return JobResult(ok=True, payload={"value": doc.get("value")})
     raise _BadOutput("unknown entry")
@@ -743,22 +762,25 @@ class Runner:
     # ----- one job -----
 
     def run(self, entry: str, code: str, data: JobData, tag: str = "", limits: Limits | None = None,
-            group: tuple[str, ...] | None = None) -> JobResult:
+            group: tuple[str, ...] | None = None, also: list[str] | tuple = ()) -> JobResult:
         """Run `entry(data)` from the submitted code on exactly the tables in `data`. `group`, for
         a signal that ranks funds: those funds; the values then have one column for each, in
-        that order, in place of one value per bar."""
+        that order, in place of one value per bar. `also`: series to hand over beside those the
+        code names. A result with `asked` says which others explore or chart code asked for."""
         if entry not in ENTRIES:
             raise RunnerError(f"unknown entry {entry!r}")
-        data = data.naming(code)            # of the series, only those the code names
+        offered = data.series_names
+        data = data.naming(code, also)      # of the series, only those the code names
         # The five-minute schedule already gives the exact row count. Avoid building
         # a second full market in the parent for every shortened look-ahead job.
         bars = len(data.clock["key"]) if data.clock is not None else len(data.market())
         job = {
             "entry": entry, "symbols": data.symbols, "calendar": data.calendar,
             "store_kind": data.store_kind, "signals": list(data.signals), "series": data.series_names,
+            "offered": [name for name in offered if name not in data.series_names],
             **({"group": list(group)} if group else {}),
             "interval": data.interval, "placement_bars": data.placement_bars,
-            "max_cells": MAX_CELLS, "max_text": MAX_TEXT, "max_series": MAX_SERIES,
+            "max_cells": MAX_CELLS, "max_text": MAX_TEXT, "max_series": MAX_SERIES, "max_left_out": MAX_LEFT_OUT,
         }
         with contextlib.nullcontext() if data.clock is None else FIVE_MINUTE_JOBS:
             return self._one_job(code, job, data.write, tag, limits or self.config.limits, bars, len(group) if group else None)
