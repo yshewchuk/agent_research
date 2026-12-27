@@ -465,13 +465,14 @@ def report_real_or_false(results: list[tuple[str, dict, dict]], perm_samples: in
     with the signal's code, and with those figures, which are the evidence a developer has to weigh."""
     found = {}
     for name, with_code, link in (("the card without its link", False, False), ("and the code", True, False), ("and the link", True, True)):
-        rows, real = [], []
-        for _, view, signals in results:
+        rows, real, markets = [], [], []
+        for market, (_, view, signals) in enumerate(results):
             for i, card in enumerate(view["cards"]):
                 is_real, code = signals[card["signal_id"]]
                 rows.append(card_features(view, i, code if with_code else "", link=link))
                 real.append(is_real)
-        chk = found[name] = real_or_false_check(rows, real, perm_samples=perm_samples)
+                markets.append(market)
+        chk = found[name] = real_or_false_check(rows, real, markets, perm_samples=perm_samples)
         print(f"  Real or false, by {name}: {chk['n_features']} features, {len(rows)} cards | accuracy {chk['accuracy']:.3f} vs "
               f"chance {chk['chance']:.3f} (perm p = {chk['p_value']:.3f})")
     return found

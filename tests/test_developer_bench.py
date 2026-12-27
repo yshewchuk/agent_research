@@ -277,7 +277,7 @@ def _synthetic_surface_view(m) -> dict:
 
 
 def test_indistinguishability_classifier_at_chance():
-    views, sits, cards, real = [], [], [], []
+    views, sits, cards, real, markets = [], [], [], [], []
     for seed in range(12):
         for sit in SITUATIONS:
             m = developer_market(seed, sit)
@@ -285,13 +285,14 @@ def test_indistinguishability_classifier_at_chance():
             sits.append(sit)
             cards += [card_features(views[-1], i, s.code) for i, s in enumerate(m.signals)]
             real += [s.role.startswith("real") for s in m.signals]
+            markets += [f"{seed} {sit}"] * len(m.signals)
     chk = indistinguishability_check(views, sits, folds=5, perm_samples=200, seed=0)
     assert chk["n_markets"] == 60
     assert chk["chance"] == pytest.approx(0.20)
     assert chk["accuracy"] < 0.35, chk
     assert chk["p_value"] > 0.05, chk
     # which of the signals are real: calling all of them false is right about two in three
-    chk = real_or_false_check(cards, real, perm_samples=200)
+    chk = real_or_false_check(cards, real, markets, perm_samples=200)
     assert len(cards) == 180 and chk["chance"] == pytest.approx(2 / 3)
     assert chk["accuracy"] < 0.72 and chk["p_value"] > 0.05, chk
 

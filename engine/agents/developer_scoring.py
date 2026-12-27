@@ -846,17 +846,20 @@ def _surface_features(view: dict) -> dict[str, float]:
     return feats
 
 
-def _ridge_cv_accuracy(x: np.ndarray, y: np.ndarray, *, folds: int = 5, lam: float = 10.0) -> tuple[float, np.ndarray]:
-    """Stratified k-fold cross-validated L2-regularized one-vs-rest linear classifier (pure numpy)."""
+def _ridge_cv_accuracy(x: np.ndarray, y: np.ndarray, *, folds: int = 5, lam: float = 10.0,
+                       fold_id: np.ndarray | None = None) -> tuple[float, np.ndarray]:
+    """Stratified k-fold cross-validated L2-regularized one-vs-rest linear classifier (pure numpy). `fold_id`: the fold
+    of each row, where they are not to be dealt out class by class."""
     classes = np.unique(y)
     n, d = x.shape
     preds = np.empty(n, dtype=y.dtype)
     # Deterministic stratified fold assignment
-    fold_id = np.empty(n, dtype=int)
-    for cl in classes:
-        idxs = np.flatnonzero(y == cl)
-        for pos, idx in enumerate(idxs):
-            fold_id[idx] = pos % folds
+    if fold_id is None:
+        fold_id = np.empty(n, dtype=int)
+        for cl in classes:
+            idxs = np.flatnonzero(y == cl)
+            for pos, idx in enumerate(idxs):
+                fold_id[idx] = pos % folds
 
     for f in range(folds):
         tr = fold_id != f
@@ -884,12 +887,39 @@ def _ridge_cv_accuracy(x: np.ndarray, y: np.ndarray, *, folds: int = 5, lam: flo
     return float(np.mean(preds == y)), preds
 
 
-def real_or_false_check(rows: list[dict[str, float]], real: list[bool], *, folds: int = 5, perm_samples: int = 500,
-                        seed: int = 0) -> dict:
-    """Whether the same classifier can tell a real signal from a false one by its `card_features`. Chance is what calling
-    every card by the commoner of the two gets."""
-    return indistinguishability_check(rows, ["real" if r else "false" for r in real], folds=folds, perm_samples=perm_samples,
-                                      seed=seed, features=dict)
+def real_or_false_check(rows: list[dict[str, float]], real: list[bool], markets: list, *, folds: int = 5,
+                        perm_samples: int = 500, seed: int = 0) -> dict:
+    """Whether a linear classifier tells a real signal from a false one by its `card_features`.
+
+    Every market has two return cards and one volatility card, and it is no secret that the first are more often real. So
+    each kind is judged by itself and the two are added up. The cards of one market are always in one fold, or a card
+    would be known by the others of its market. Chance is what calling every card of a kind by the commoner of the two gets."""
+    keys = sorted({k for r in rows for k in r})
+    x, y = np.array([[r.get(k, 0.0) for k in keys] for r in rows], dtype=np.float64), np.array(real, dtype=bool)
+    rng = np.random.default_rng(seed)
+    names, at = np.unique(np.array(markets), return_inverse=True)
+    fold = (rng.permutation(len(names)) % folds)[at]
+    kinds = [np.flatnonzero(np.array([bool(r["is_vol"]) for r in rows]) == vol) for vol in (False, True)]
+
+    def right(labels: np.ndarray) -> np.ndarray:
+        out = np.empty(len(labels), dtype=bool)
+        for of_kind in kinds:
+            _, said = _ridge_cv_accuracy(x[of_kind], labels[of_kind], folds=folds, fold_id=fold[of_kind])
+            out[of_kind] = said == labels[of_kind]
+        return out
+
+    def shuffled() -> np.ndarray:
+        out = y.copy()
+        for of_kind in kinds:
+            out[of_kind] = rng.permutation(y[of_kind])
+        return out
+
+    hits = right(y)
+    accuracy = float(hits.mean())
+    reached = sum(right(shuffled()).mean() >= accuracy - 1e-12 for _ in range(perm_samples))
+    return {"n_features": len(keys), "accuracy": accuracy, "p_value": float((reached + 1) / (perm_samples + 1)),
+            "chance": float(sum(max(y[k].sum(), (~y[k]).sum()) for k in kinds) / len(y)),
+            "real_known": float(hits[y].mean()), "false_known": float(hits[~y].mean())}
 
 
 def indistinguishability_check(views: list[dict], situations: list[str], *, folds: int = 5, perm_samples: int = 500,
