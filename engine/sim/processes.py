@@ -36,6 +36,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from multiprocessing import Pipe
 from multiprocessing.connection import Connection
+from typing import BinaryIO
 
 from engine.runner import REPO_ROOT, Runner, RunnerError
 from .accounting import Inputs
@@ -85,14 +86,24 @@ class Processes:
         except OSError as exc:
             self._control.close()
             raise RunnerError(f"cannot start an engine process for the simulations: {exc}") from exc
-        # the helper takes a moment to start, in which the caller can go on
+        # The work is taken down here, before the caller goes on: a simulation it runs itself adds to what the market
+        # keeps. The arrays, which nothing changes, are not copied. Sending can take its time: the helper has to start.
+        arrays: list[pickle.PickleBuffer] = []
+        try:
+            text = pickle.dumps(work, protocol=5, buffer_callback=arrays.append)
+        except BaseException:
+            self._control.close()                    # which ends the helper
+            self._helper.wait()
+            raise
         starter = ThreadPoolExecutor(max_workers=1)
-        self._ready = starter.submit(self._hand_over, work)
+        self._ready = starter.submit(self._hand_over, text, [a.raw() for a in arrays])
         starter.shutdown(wait=False)
 
-    def _hand_over(self, work: Work) -> None:
+    def _hand_over(self, text: bytes, arrays: list[memoryview]) -> None:
         with self._control.makefile("wb") as stream:
-            pickle.dump(work, stream, protocol=pickle.HIGHEST_PROTOCOL)
+            pickle.dump((text, [a.nbytes for a in arrays]), stream)
+            for a in arrays:
+                stream.write(a)
         if not self._control.recv(1):
             raise EOFError
 
@@ -160,6 +171,19 @@ def _one(work: Work, caller: Connection) -> None:
     caller.send((found, error, funds.targeted if funds else set(), funds.breach if funds else None))
 
 
+def _taken_in(stream: BinaryIO) -> Work:
+    """The work as `Processes._hand_over` sends it: written by the engine itself, its arrays after it."""
+    text, sizes = pickle.load(stream)
+    arrays = [bytearray(size) for size in sizes]     # which can be written to, as the caller's can
+    for a in arrays:
+        view = memoryview(a)
+        while view:
+            if not (got := stream.readinto(view)):
+                raise EOFError
+            view = view[got:]
+    return pickle.loads(text, buffers=arrays)
+
+
 def _still(running: set[int]) -> set[int]:
     return {pid for pid in running if os.waitpid(pid, os.WNOHANG)[0] == 0}
 
@@ -182,7 +206,7 @@ def main() -> int:
     signal.signal(signal.SIGTERM, stop)
     control = socket.socket(fileno=int(sys.argv[1]))
     with control.makefile("rb") as stream:
-        work = pickle.load(stream)                   # written by the engine itself
+        work = _taken_in(stream)
     gc.collect()
     gc.freeze()                                      # what every fork shares stays shared
     control.sendall(b"+")

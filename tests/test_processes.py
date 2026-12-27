@@ -111,6 +111,21 @@ def test_what_a_task_raises_is_raised_in_the_caller(inputs, config, kind, error,
         assert apart(where)[1] == 160
 
 
+def test_the_work_is_taken_down_before_the_caller_goes_on(inputs, config):
+    """A simulation of the caller's own adds to the market, which must not happen while another thread reads it."""
+    taken = []
+
+    class Noted(dict):
+        def __reduce__(self):
+            taken.append(threading.get_ident())
+            return dict, (dict(self),)
+
+    with Processes(Work(inputs, CODE, Noted(), Runner(config), "run-0001"), lambda: None) as apart:
+        assert taken == [threading.get_ident()]
+        assert apart(where)[1] == 160
+    assert len(taken) == 1
+
+
 def test_the_record_of_the_funds_takes_in_what_each_simulation_saw(inputs, config):
     funds = FundRecord(frozenset({"AAA"}))
     with Processes(work(inputs, config, allowed=funds.allowed), lambda: None, funds) as apart:
