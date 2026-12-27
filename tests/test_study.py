@@ -312,7 +312,8 @@ def test_every_table_fits_a_reply_and_keeps_its_strongest_rows(left_out):
     for t in (study.screen(D, many, everything), study.screen(D, many, everything, rows=500), study.levels(D, X, everything, 9),
               study.path(D, X < -1, "AAA", 120, 120, "return"), study.states(D, X > 0, everything, value=X, periods=2)):
         assert t.size <= 400
-    assert left_out() == []                                            # these fit, or show what was asked for
+    assert left_out() == [{"call": "screen", "shown": 66, "of": 180}]  # 500 rows were asked for; the others fit, or show what was
+    study._made.clear()
     # by period: every pair is there for all of its periods or for none, and the ones kept are the strongest
     t = study.screen(D, many, everything, periods=2)
     assert t.size <= 400 and set(t["tried"]) == {60 * 3 * 2} and left_out() == [{"call": "screen", "shown": len(t), "of": 360}]
@@ -366,6 +367,21 @@ def test_more_comparisons_than_one_call_may_make_are_made_as_far_as_it_goes(monk
     assert len(study.nearby(D, lambda n: asked.append(n) or X.shift(n), range(100), RET, periods=5)) == 40 and asked == list(range(8))
     assert left_out() == [{"call": "screen", "made": 40, "asked": 90}, {"call": "lags", "made": 40, "asked": 100},
                           {"call": "nearby", "made": 40, "asked": 500}]
+
+
+def test_a_table_leaves_room_for_the_smallest_part_another_can_be_shown_in(left_out):
+    many = {f"v{i}": X.shift(i) for i in range(40)}
+    wide = study.screen(D, many, RET, rows=40)                         # 40 rows of 6 columns
+    long = study.screen(D, X, RET, periods=40)                         # one comparison: shown for all of its periods or not at all
+    assert (wide.size, long.size) == (240, 280)
+    one, two = study._fitted([wide, long], 400)
+    assert len(one) == 20 and len(two) == 40 and left_out() == [{"call": "screen", "shown": 20, "of": 40}]
+    assert study._fitted([long, study.screen(D, A, RET, periods=40)], 400) is None      # two that cannot be cut
+
+
+def test_settings_no_call_could_ever_try_are_not_written_out_first(left_out):
+    t = study.nearby(D, lambda n: X.shift(n % 7), range(10 ** 12), RET, periods=5)
+    assert set(t["tried"]) == {500} and left_out()[-1] == {"call": "nearby", "made": 500, "asked": 5 * 10 ** 12}
 
 
 def test_a_grid_too_large_is_refused_before_it_is_worked_out(monkeypatch):

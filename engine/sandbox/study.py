@@ -76,6 +76,7 @@ import inspect as _inspect
 from collections import Counter as _Counter
 from dataclasses import dataclass as _dataclass
 from dataclasses import replace as _replace
+from itertools import islice as _islice
 
 import numpy as np
 import pandas as pd
@@ -675,6 +676,12 @@ def _fit(made: _Made, cells: int) -> pd.DataFrame | None:
     return out
 
 
+def _least(made: _Made) -> int:
+    """The cells `_fit` needs to show anything of this table."""
+    strongest = max(made.blocks, key=lambda b: max(made.strength[k] for k in b), default=[])
+    return min(len(made.table), len(strongest) if made.whole else 2) * max(made.table.shape[1], 1)
+
+
 def _fitted(tables: list, cells: int) -> list | None:
     """These tables, those made here cut so that all of them hold at most `cells` cells together; None when
     that cannot be done. One that the code has changed since is its own. For what `explore` returns (tables.py)."""
@@ -686,9 +693,13 @@ def _fitted(tables: list, cells: int) -> list | None:
         if id(t) in _made and t.equals(_made[id(t)].first):
             ours.setdefault(id(t), []).append(k)
     todo = sum(map(len, ours.values()))
+    least = {key: _least(_made[key]) for key in ours}
+    kept = sum(least[key] * len(places) for key, places in ours.items())        # for the tables still to come
     left, out = cells - sum(size(t) for t in tables if id(t) not in ours), list(tables)
     for key, places in sorted(ours.items(), key=lambda item: size(tables[item[1][0]])):
-        fitted = _fit(_made[key], left // todo)               # a small one leaves its share to the larger
+        kept -= least[key] * len(places)
+        # a small one leaves its share to the larger, and none takes what another needs to be shown at all
+        fitted = _fit(_made[key], min(max(left // todo, least[key]), (left - kept) // len(places)))
         if fitted is None:
             return None
         for k in places:
@@ -1203,12 +1214,12 @@ def baseline(data, outcome):
     return pd.DataFrame(dict(zip(labels, series)), index=bars.days)
 
 
-def _first(bars: _Bars, call: str, pairs: list[tuple[int, int]], periods: int) -> list[tuple[int, int]]:
-    """As many of the pairs as one call may compare, from the first on."""
+def _first(bars: _Bars, call: str, pairs, asked: int, periods: int) -> list[tuple[int, int]]:
+    """As many of the `asked` pairs as one call may compare, from the first on; the rest are never made."""
     most = bars.most // _count(periods)
-    if len(pairs) > most:
-        _not_made.append({"call": call, "made": most * int(periods), "asked": len(pairs) * int(periods)})
-    return pairs[:most]
+    if asked > most:
+        _not_made.append({"call": call, "made": most * int(periods), "asked": asked * int(periods)})
+    return list(_islice(pairs, most))
 
 
 def _relate(bars: _Bars, values: list[_Column], outcomes: list[_Column], pairs: list[tuple[int, int]],
@@ -1267,7 +1278,7 @@ def screen(data, values, outcome, same_fund=False, periods=1, rows=40, pool=Fals
              if not same_fund or (v.fund is not None and v.fund == y.fund)]
     if not pairs:
         raise ValueError("same_fund needs values as a DataFrame with a column per fund, and outcomes of those funds")
-    return _strongest(_relate(bars, values, outcomes, _first(bars, "screen", pairs, periods), periods), periods, rows)
+    return _strongest(_relate(bars, values, outcomes, _first(bars, "screen", pairs, len(pairs), periods), periods), periods, rows)
 
 
 def _strongest(found: list[dict], periods: int, rows: int, pools: list[str] = ()) -> pd.DataFrame:
@@ -1278,7 +1289,7 @@ def _strongest(found: list[dict], periods: int, rows: int, pools: list[str] = ()
                        key=lambda r: -abs(r["rank_correlation"]) if np.isfinite(r["rank_correlation"]) else 1.0)
         place = {r["value"]: k for k, r in reversed(list(enumerate(first)))}
         others = [r for r in found if pools and r["outcome"] not in pools]
-        found = (first + sorted(others, key=lambda r: place[r["value"]]))[:min(int(rows), MAX_CELLS // 7)]
+        found = (first + sorted(others, key=lambda r: place[r["value"]]))[:int(rows)]
     return _show("screen", found)
 
 
@@ -1516,7 +1527,8 @@ def lags(data, value, outcome, lags, periods=1):
     if len(values) > 1:
         raise ValueError("lags takes one value at a time")
     lags = list(dict.fromkeys(lags))
-    pairs = _first(bars, "lags", [(i, j) for j in range(len(outcomes)) for i in range(len(lags))], periods)
+    pairs = _first(bars, "lags", ((i, j) for j in range(len(outcomes)) for i in range(len(lags))),
+                   len(lags) * len(outcomes), periods)
     moved = [_Column(f"lag {k}", pd.Series(values[0].x).shift(int(k)).to_numpy()) for k in lags[:len(pairs)]]
     return _show("lags", _relate(bars, moved, outcomes, pairs, periods))
 
@@ -1531,7 +1543,8 @@ def nearby(data, calculate, settings, outcome, periods=1):
     if not isinstance(settings, (list, tuple, range)) or not len(settings):
         raise ValueError("settings must be a list of settings to try, such as [18, 20, 22]")
     outcomes = _outcomes(bars, outcome)
-    pairs = _first(bars, "nearby", [(i, j) for j in range(len(outcomes)) for i in range(len(settings))], periods)
+    pairs = _first(bars, "nearby", ((i, j) for j in range(len(outcomes)) for i in range(len(settings))),
+                   len(settings) * len(outcomes), periods)
     values = [_Column(str(s)[:MAX_NAME], bars.column(calculate(*s) if isinstance(s, tuple) else calculate(s),
                                                      "what calculate returns")) for s in settings[:len(pairs)]]
     return _show("nearby", _relate(bars, values, outcomes, pairs, periods))
