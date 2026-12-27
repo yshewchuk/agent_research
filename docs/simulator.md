@@ -346,6 +346,10 @@ for the call adds `compare_with` and `compare_seconds`.
   the swings of its whole period.
 - `judged_on`: the one figure behind the verdict, with its difference and range. `verdict`, and
   `why` when it is missing or is not what the range alone would give.
+- `lost_final_test`, first in the section, when the earlier strategy was rejected on the holdout: that
+  these figures all come from the days before it and cannot show whether its signal still pays, and
+  which of its signals this strategy reads too. It repeats the verdict that `search_ledger` shows and
+  gives no figure.
 - `other_claim`, when the earlier strategy claims another job. The verdict is about this one's.
 
 | Claim | Judged on | Least difference |

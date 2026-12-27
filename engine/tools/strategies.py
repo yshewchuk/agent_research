@@ -64,7 +64,7 @@ from ..sim.walkforward import nearby_parameters, walk_forward
 from ..staticcheck import check_code
 from .beside_mix import beside_mix
 from .common import Inputs, Rejected, Reply, no_later, static_check
-from .records import _confirmation
+from .records import _confirmation, lost_final_test
 from .signals import values_of
 from .universe import store_names
 
@@ -321,6 +321,20 @@ def take_compare_with(ctx: RunContext, inp: Inputs) -> str | None:
     elif ctx.interval == "5m":
         inp.problem("compare_with is not available on five-minute bars, only on daily bars so far; leave it out")
     return wanted
+
+
+def _with_lost_test(ctx: RunContext, beside: dict, ids: list[str]) -> dict:
+    """The section, saying first when the earlier strategy lost its final test. search_ledger shows that verdict too;
+    nothing else of the evaluation is read. A comparison that could not be made is left as it is."""
+    earlier = beside["strategy_id"]
+    if "unavailable" in beside or not lost_final_test(ctx, earlier):
+        return beside
+    shared = [i for i in ids if i in (ctx.ledger.read_strategy(earlier).get("signals") or [])]
+    note = (f"{earlier} was rejected on the holdout, on days after all of these. Every figure and the verdict here come from the days "
+            "before, so they cannot show whether the signal behind it still pays.")
+    if shared:
+        note += f" This strategy reads that signal too: {', '.join(shared)}."
+    return {"strategy_id": earlier, "lost_final_test": note, **beside}
 
 
 def _started(ctx: RunContext):
@@ -590,7 +604,8 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     if earlier is not None:
         from .beside_earlier import beside_earlier      # here: it imports this module
         clock = time.perf_counter()
-        result["compared_with"] = beside_earlier(ctx, earlier, full, make_source, declared, inputs, local, claim, measures)
+        beside = beside_earlier(ctx, earlier, full, make_source, declared, inputs, local, claim, measures)
+        result["compared_with"] = _with_lost_test(ctx, beside, ids)
         record.update(compare_with=earlier, compare_seconds=round(time.perf_counter() - clock, 3))
     result["outlook"] = outlook
     record["backtest"] = result

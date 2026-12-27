@@ -454,6 +454,29 @@ def test_nothing_after_the_cap_and_nothing_of_a_final_test_reaches_the_section(i
     write_market(inst)
 
 
+@pytest.mark.parametrize("verdict, category, lost", [("rejected", "holdout", True), ("rejected", "stress", False), ("passed", None, False),
+                                                     ("rejected", "signal_used_later_data", False)])
+def test_the_section_says_when_the_earlier_strategy_lost_its_final_test(inst, verdict, category, lost):
+    ledger, rid = Ledger(inst.ledger_dir), developer(inst)
+    sid = recorded(inst, NEW.replace("0.8", "0.7"), ["sig-0001"], title=f"{verdict} {category}")       # one of its own for each case
+    beside = {"strategy_id": sid, "claim": RETURN, "verdict": UNCLEAR}
+    assert strategies._with_lost_test(open_run(inst, rid), beside, ["sig-0001"]) == beside
+    ledger.write_evaluation({"strategy_id": sid, "checksum": ledger.read_strategy(sid)["checksum"], "verdict": verdict,
+                             "failure_category": category, "holdout_released": True, "report": {"holdout": {"sharpe": SECRET}},
+                             "holdout": {"sharpe": SECRET}})
+    now = strategies._with_lost_test(open_run(inst, rid), beside, ["sig-0001", "sig-0002"])
+    assert {k: v for k, v in now.items() if k != "lost_final_test"} == beside and ("lost_final_test" in now) == lost
+    failed = {"strategy_id": sid, "unavailable": "why"}
+    assert strategies._with_lost_test(open_run(inst, rid), failed, ["sig-0001"]) == failed
+    if lost:
+        assert list(now)[:2] == ["strategy_id", "lost_final_test"] and str(SECRET) not in now["lost_final_test"]
+        assert "rejected on the holdout" in now["lost_final_test"] and now["lost_final_test"].endswith("reads that signal too: sig-0001.")
+        assert "reads that signal" not in strategies._with_lost_test(open_run(inst, rid), beside, ["sig-0002"])["lost_final_test"]
+        doc = tools.run_research_backtest(inst, rid, {"code": NEW, "compare_with": sid})["result"]["compared_with"]
+        assert doc["lost_final_test"] == now["lost_final_test"] and doc["verdict"] == UNCLEAR and str(SECRET) not in json.dumps(doc)
+    end_run(inst, rid)
+
+
 def test_when_the_two_cannot_be_compared_the_backtest_stands_and_the_section_says_why(inst):
     rid = developer(inst)
     doc = tools.run_research_backtest(inst, rid, {"code": NEW, "compare_with": "str-9999"})

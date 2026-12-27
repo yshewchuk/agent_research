@@ -94,6 +94,11 @@ def _verdicts(ctx: RunContext, strategy_id: str) -> list[dict]:
             for e in ctx.cache["evaluations"] if e.get("strategy_id") == strategy_id]
 
 
+def lost_final_test(ctx: RunContext, strategy_id: str) -> bool:
+    """Whether a strategy was rejected on the holdout, which its developer-visible verdicts already say."""
+    return any(e["verdict"] == "rejected" and e["failure_category"] == "holdout" for e in _verdicts(ctx, strategy_id))
+
+
 def _entries(ctx: RunContext) -> list[tuple[str, str, dict]]:
     """(kind, id, record) for every item of the run's own store, in ledger order."""
     out = []

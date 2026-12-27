@@ -173,6 +173,12 @@ def test_bad_agent_settings_are_refused(tmp_path, name, values, message):
         load_agents_config(inst) if name == "agents" else load_budget(inst)
 
 
+def test_the_developer_is_told_what_a_lost_final_test_means_for_its_signal():
+    text = " ".join((TEMPLATES / "roles" / "developer.md").read_text().split())
+    assert "A lost final test counts for more than any development result" in text
+    assert "Do not build on such a signal, alone or as one part among several." in text
+
+
 def test_the_developer_is_told_what_the_outlook_means_and_what_to_do_with_it():
     text = (TEMPLATES / "roles" / "developer.md").read_text()
     for phrase in ("ends with an outlook", "The screen is a fixed level", "no count of trials enters it",

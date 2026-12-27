@@ -5,7 +5,8 @@ The recorded strategy is run again, with its recorded code, parameters, signals 
 run's own capped data and account. Both start from cash on the later of their two first measured days, so
 the new strategy is run again too when the earlier one starts later. Nothing else is read of the earlier
 strategy but the claim it made: not its recorded results, and nothing of its evaluations or of a
-holdout. These runs count no trial and write nothing to the ledger.
+holdout. These runs count no trial and write nothing to the ledger. That the earlier strategy lost its final test,
+which search_ledger shows, is added by the caller (strategies._with_lost_test).
 
 Two strategies nearly always differ, mostly by chance, so each difference has a range from resampling
 the same blocks of days for both (engine.gates.edge.resample_rows), and the verdict follows from the
