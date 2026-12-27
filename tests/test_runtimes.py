@@ -753,7 +753,7 @@ def test_the_engine_opens_a_runner_in_one_place():
                     opened.add(name)
     assert made == {"runner.py": 1, "runtimes.py": 1}
     assert opened == {"cli.py", "evaluation.py", "paper.py", "runs.py", "agents/bench.py", "agents/developer_scoring.py",
-                      "agents/scoring.py", "agents/session_digest.py", "agents/trial.py"}
+                      "agents/rows.py", "agents/scoring.py", "agents/session_digest.py", "agents/trial.py"}
 
 
 def test_a_runner_without_a_chosen_runtime_cannot_be_made(root):
