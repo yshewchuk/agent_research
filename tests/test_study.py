@@ -377,12 +377,12 @@ def test_more_comparisons_than_one_call_may_make_are_made_as_far_as_it_goes(monk
 
 
 def test_a_table_leaves_room_for_the_smallest_part_another_can_be_shown_in(left_out):
-    many = {f"v{i}": X.shift(i) for i in range(40)}
-    wide = study.screen(D, many, RET, rows=40)                         # 40 rows of 6 columns
+    many = {f"v{i}": X.shift(i) for i in range(50)}
+    wide = study.screen(D, many, RET, rows=50)                         # 50 rows of 6 columns
     long = study.screen(D, X, RET, periods=40)                         # one comparison: shown for all of its periods or not at all
-    assert (wide.size, long.size) == (240, 280)
+    assert (wide.size, long.size) == (300, 280)
     one, two = study._fitted([wide, long], 400)
-    assert len(one) == 20 and len(two) == 40 and left_out() == [{"call": "screen", "shown": 20, "of": 40}]
+    assert len(one) == 20 and len(two) == 40 and left_out() == [{"call": "screen", "shown": 20, "of": 50}]
     assert study._fitted([long, study.screen(D, A, RET, periods=40)], 400) is None      # two that cannot be cut
 
 
@@ -472,6 +472,12 @@ def test_a_reply_says_what_was_left_out_and_several_tables_share_its_room(inst, 
                                                                     "study.levels shows the strongest 12 of 36 rows"]
     kept = [abs(r[tables["a"]["columns"].index("rank_correlation")]) for r in tables["a"]["rows"]]
     assert kept == sorted(kept, reverse=True)
+    # a pair in 40 periods is shown whole or not at all, and leaves its room to the 50 single rows beside it
+    code = (f"def explore(data):\n    v = {{f'v{{i}}': {VALUE}.shift(i) for i in range(50)}}\n    one = {{**{outcome}, 'symbol': 'AAA', 'horizon': 1}}\n"
+            "    return {'periods': study.screen(data, v['v0'], one, periods=40), 'rows': study.screen(data, v, one, rows=50)}\n")
+    doc = tools.explore(inst, finder, {"code": code})
+    assert {k: len(t["rows"]) for k, t in doc["result"]["tables"].items()} == {"periods": 40, "rows": 20}
+    assert [s.split(",")[0] for s in doc["result"]["left_out"]] == ["study.screen shows the strongest 20 of 50 rows"]
     # a table of the code's own is never cut
     doc = tools.explore(inst, finder, {"code": "def explore(data):\n    t = data.frame().iloc[:60]\n    return {'a': t, 'b': t * 2, 'c': t * 3}\n"})
     assert doc["status"] == "error" and "at most 400 are returned" in doc["error"]["message"] and "left_out" not in str(doc)

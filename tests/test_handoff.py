@@ -115,6 +115,8 @@ def test_nothing_found(calibration_instance, capsys):
     for part in ("Assignment closed by**  report_nothing_found", "nothing_found/nf-0001.json", "No lead",
                  "It faded", "Longer windows", "developer_open.md"):
         assert part in text
+    ledger.write_nothing_found(dict(run="f", summary="No lead", reasons="It faded"))        # a record without `tried`
+    assert "nothing_found/nf-0002.json" in page(inst, capsys, "f")
 
 
 def test_submission_and_decline(calibration_instance, capsys):

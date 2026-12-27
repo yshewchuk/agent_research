@@ -78,6 +78,7 @@ from .fills import DEFAULT_PLACEMENT_BARS
 ADJUSTED_PRICE_FIELDS = ("open", "high", "low", "close", "vwap")
 RAW_PRICE_FIELDS = ("raw_open", "raw_high", "raw_low", "raw_close")
 FIELDS = ADJUSTED_PRICE_FIELDS + ("volume",) + RAW_PRICE_FIELDS + ("raw_volume", "dividend")
+A_FUND = '"<fund>"'        # in a refusal that shows the right call; test_signal puts its outcome's fund there
 
 FIELD_NOTES = {
     "open": "adjusted for splits and dividends (total return), anchored at the symbol's first bar",
@@ -204,10 +205,13 @@ class MarketData:
                "it is not among those this run may read, which list_universe gives")
         raise KeyError(f"series {str(name)[:40]!r} was not given to this code; {why} (given: {given})")
 
-    def _column_of(self, symbol: str) -> int:
+    def _column_of(self, symbol: str, reader: str = "series") -> int:
         try:
             return self._col[symbol]
         except (KeyError, TypeError):
+            if isinstance(symbol, str) and symbol in FIELDS:
+                right = f'data.frame("{symbol}")' if reader == "frame" else f'data.{reader}({A_FUND}, "{symbol}")'
+                raise KeyError(f"{symbol} is a field of a fund's bars, not a fund; write {right}") from None
             raise KeyError(f"unknown symbol {symbol!r}; data.symbols lists the available ones") from None
 
     def session_label(self, i: int) -> str:
@@ -301,7 +305,7 @@ class DataView:
         """One value, `back` bars ago (0 is the current bar). NaN before the first bar."""
         if isinstance(back, bool) or not isinstance(back, (int, np.integer)) or back < 0:
             raise ValueError("back must be 0 or more: later bars are not available")
-        col = self._m._column_of(symbol)
+        col = self._m._column_of(symbol, "price")
         _check_field(field)
         i = self._asof - int(back)
         if i < 0:
@@ -312,7 +316,7 @@ class DataView:
               bars: int | None = None) -> pd.DataFrame:
         """One column per symbol (all symbols when None), the last `bars` rows up to now."""
         names = self.symbols if symbols is None else list(symbols)
-        cols = [self._m._column_of(s) for s in names]
+        cols = [self._m._column_of(s, "frame") for s in names]
         stop = self._asof + 1
         start = stop - _check_bars(bars, stop)
         values = np.array(self._m.arrays[_check_field(field)][start:stop][:, cols], dtype=np.float64)

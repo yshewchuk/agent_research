@@ -36,6 +36,7 @@ from ..outcomes import (FIRST_DEFINITION, RETURN_KINDS, GroupSpec, baseline_name
 from ..payoff import displayed, fuller_reply, group_delay
 from ..runner import RunnerError, series_named
 from ..runs import RunContext, UnseenUnavailable
+from ..sandbox.market import A_FUND
 from ..series import SAME_DAY
 from ..sim.accounting import load_costs
 from ..sim.funds import inverse_in_store
@@ -357,6 +358,8 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
     if frozen:
         record["stock_groups"] = frozen
     if test.error:
+        if "symbol" in outcome and "symbol_b" not in outcome:          # about one fund: a call shown to the agent names it
+            test.error["message"] = test.error["message"].replace(A_FUND, json.dumps(outcome["symbol"]))
         return Reply(status="error", error=test.error, outcome=outcome, record=record)
     if not test.passed:
         raise Rejected("look_ahead", test.message, outcome=outcome, record=record)

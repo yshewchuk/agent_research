@@ -374,11 +374,10 @@ def test_one_rejection_names_every_missing_or_invalid_field(cal, run):
 
     # everything missing at once, not one field per call
     assert problems("report_nothing_found", {}) == [
-        "summary is required and must be text", "reasons is required and must be text",
-        "tried is required and must be text"]
+        "summary is required and must be text", "reasons is required and must be text"]
     assert problems("report_nothing_found", {"summary": "s", "tried": ["a", "list"], "extra": 1}) == [
         "unknown input field(s): extra; this tool takes: summary, reasons, tried",
-        "reasons is required and must be text", "tried is required and must be text"]
+        "reasons is required and must be text", "tried is optional, and must be text when given"]
     assert problems("report_nothing_found", {"summary": "s" * 121, "reasons": "r", "tried": "t"}) == [
         "summary is longer than 120 characters"]
     assert problems("register_signal", {"title": 5, "sources": "one text", "notes": 7}) == [
@@ -408,6 +407,8 @@ def test_one_rejection_names_every_missing_or_invalid_field(cal, run):
         "ratio must be true (first series over second) or the positions of two different series, counted from 0, "
         "such as [0, 1]",
         "unknown symbol 'ZZZ'; list_universe gives the symbols"]
+    assert problems("chart", {"series": [{"symbol": "low"}]}) == [
+        'low is a field of a fund\'s bars, not a fund; send {"symbol": "<fund>", "field": "low"}']
     assert problems("chart", {"series": [{"symbol": "AAA"}], "ratio": True}) == [
         "ratio must be true (first series over second) or the positions of two different series, counted from 0, "
         "such as [0, 1]; there is 1 series"]
@@ -419,6 +420,16 @@ def test_one_rejection_names_every_missing_or_invalid_field(cal, run):
     assert problems("search_ledger", {"query": 5, "limit": 3}) == [
         "unknown input field(s): limit; this tool takes: group, fund, outcome_kind, query, after, id",
         "query is optional, and must be text when given"]
+
+
+def test_a_field_asked_for_as_a_fund_is_answered_with_the_right_call(cal, run):
+    code = "def signal(data):\n    return ta.atr(data.series('high'), data.series('low'), data.series('close'), 5)\n"
+    said = "high is a field of a fund's bars, not a fund; write data.series({}, \"high\")"
+    for outcome, fund in ((OUTCOME, '"AAA"'), ({"kind": "forward_relative_return", "symbol": "AAA", "symbol_b": "BBB", "horizon": 3}, '"<fund>"')):
+        doc = tools.test_signal(cal, run, {"code": code, "outcome": outcome})
+        assert doc["status"] == "error" and said.format(fund) in doc["error"]["message"] and doc["error"]["line"] == 2
+    doc = tools.explore(cal, run, {"code": "def explore(data):\n    return data.price('close')\n"})
+    assert 'write data.price("<fund>", "close")' in doc["error"]["message"]
 
 
 def test_a_blank_optional_text_field_is_the_same_as_leaving_it_out():
@@ -997,6 +1008,28 @@ def test_every_call_is_in_the_trial_log_and_every_write_is_a_commit(cal, run):
 
 
 # ---------- report_nothing_found and run end ----------
+
+def test_a_report_without_tried_holds_the_engine_s_count(cal):
+    """And whoever reads such a record gets it like any other; one of an older engine may have no `tried` at all."""
+    ledger = Ledger(cal.ledger_dir)
+    for work, counted in ((False, "none"), (True, "explore 1, test_signal 3")):
+        rid = start_run(cal, open_storage(cal), "finder", "disguised")["id"]
+        tools.list_universe(cal, rid)
+        if work:
+            assert tools.explore(cal, rid, {"code": "def explore(data):\n    return 1\n"})["status"] == "ok"
+            assert tools.test_signal(cal, rid, {"code": SOUND, "outcome": OUTCOME})["status"] == "ok"
+        done = tools.report_nothing_found(cal, rid, {"summary": "Nothing held up", "reasons": "too thin", "tried": " "})
+        assert done["status"] == "ok" and done["result"]["assignment"] == "closed"
+        report = ledger.nothing_found()[-1]
+        assert report["tried"] == f"Not described by the agent. The engine's count of its trials, by tool: {counted}."
+        assert tools.search_ledger(cal, rid, {"id": report["report_id"]})["result"]["item"]["tried"] == report["tried"]
+        end_run(cal, rid)
+    old = ledger.write_nothing_found({"run": rid, "store": "disguised", "seen_through": CAP_DAY, "summary": "Old", "reasons": "r"})
+    rid = start_run(cal, open_storage(cal), "finder", "disguised")["id"]
+    assert tools.search_ledger(cal, rid, {"id": old["report_id"]})["result"]["item"]["tried"] is None
+    assert tools.search_ledger(cal, rid, {"fund": "AAA", "group": "nothing_found"})["status"] == "ok"
+    end_run(cal, rid)
+
 
 def test_report_nothing_found_closes_the_assignment_and_run_end_leaves_nothing_behind(cal):
     ledger = Ledger(cal.ledger_dir)

@@ -365,7 +365,7 @@ TOOL_SPECS: dict[str, dict] = {
             "summary": _text("One short line.", 120),
             "reasons": _text("Why nothing held up.", 4000),
             "tried": _text("What was looked at and tested.", 4000),
-        }, ("summary", "reasons", "tried")),
+        }, ("summary", "reasons")),
     },
 }
 

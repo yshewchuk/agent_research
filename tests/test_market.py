@@ -270,6 +270,12 @@ def test_a_symbol_with_no_bar_yet_is_a_column_of_nan_when_the_symbols_are_given(
     assert np.isnan(view.price("BBB")) and view.frame().columns.tolist() == ["AAA", "BBB"]
     with pytest.raises(KeyError, match="unknown symbol"):
         view.series("CCC")
+    # a field asked for as if it were a fund: the refusal shows the right call, for each reader
+    for ask, right in ((lambda: view.series("low"), 'data.series("<fund>", "low")'), (lambda: view.price("close"), 'data.price("<fund>", "close")'),
+                       (lambda: view.frame("high", symbols=["high"]), 'data.frame("high")')):
+        with pytest.raises(KeyError) as refused:
+            ask()
+        assert "is a field of a fund's bars, not a fund; write " + right in str(refused.value)
     # the list must cover the bars, and name each symbol once
     for bad in (["AAA"], ["AAA", "BBB", "AAA"]):
         with pytest.raises(ValueError, match="list of symbols"):
