@@ -102,10 +102,12 @@ is `OPENAI_API_KEY`. Use an endpoint you trust with the set-up's texts and tool 
   If the name differs, the runner checks the public catalog for the id or canonical slug.
   A free model may also return its base id. Other compatible endpoints may append a date
   in YYYY-MM-DD form. The returned id must stay the same throughout the session.
-  The runner records the response model and the answering hosts in order in `agent_summary.json`. Set `api.images: true` for a vision model.
+  The summary file `agent_summary.json` records the response model and the hosts in order.
+  Set `api.images: true` for a vision model.
   Otherwise the chart reply says why the picture is absent.
 - OpenRouter requests require tool support, deny data collection, request zero retention,
-  disable web search and turn off fallback routing. The same rules apply to regional hosts. Use an account or guardrail set to
+  disable web search and turn off fallback routing. This includes regional hosts.
+  Use an account or guardrail set to
   [ZDR only](https://openrouter.ai/docs/guides/routing/provider-selection#zero-data-retention-enforcement)
   to exclude Safety Retention hosts too. Leave account-wide tool plugins off.
 - The runner keeps the prompt prefix stable for caching. On OpenRouter it also requests
@@ -118,6 +120,10 @@ is `OPENAI_API_KEY`. Use an endpoint you trust with the set-up's texts and tool 
   On rate limits, dropped connections and short outages, the runner follows the Retry-After
   header or waits 1, 2, 4, 8, 16, 32, 60 and 60 seconds between attempts.
   All waits count toward the session deadline.
+- As with Claude Code, a session that reaches a time or turn limit is scored on what it did.
+  Provider errors and failed tool checks leave a session unscored. Its records are kept.
+  An evaluator failure counts as a missing verdict for its submission. Partial work from
+  that session earns no score and adds no missed trick.
 
 ### One-session smoke test
 

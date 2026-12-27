@@ -405,3 +405,51 @@ def test_prebuilt_control_never_goes_to_an_api(calibration_instance, tmp_path, m
     with pytest.raises(AgentError, match="--evaluator-control"):
         bench.run_bench(tmp_path / "out", [bench.read_setup(str(folder))], model=MODEL, provider="openrouter",
                         evaluator_control=calibration_instance.path, **SMALL)
+
+
+def test_time_limit_still_scores_the_work(tmp_path, monkeypatch):
+    folder = setup_api(tmp_path, monkeypatch, "http://127.0.0.1:8000/v1")
+    monkeypatch.setattr(api_session, "run_session", lambda *args: ("time_limit", "time ran out"))
+    card = bench.run_bench(tmp_path / "out", [bench.read_setup(str(folder))], provider="openrouter",
+                           smoke=True, model=MODEL, **SMALL)
+    cell = card["cells"]["setup"]["planted"]
+    assert cell["scored"] == 1 and cell["finished"] == 0
+    row, = cell["runs"]
+    assert row["ended"] == "time_limit" and row["registered"] == 0 and "scoring_problem" not in row
+
+
+def test_failed_evaluations_are_missing_without_grading_partial_reviews(calibration_instance, tmp_path, monkeypatch):
+    from engine.agents import trial
+    from engine.agents.review_scoring import combine_reviews, score_reviews
+
+    inst = calibration_instance
+    set_config(inst, "agents", provider="openrouter")
+    ids = ["str-0001", "str-0002", "str-0003"]
+    key = dict(kind="length_switch", finding="reject", verdict="rejected", failure_category="code_review",
+               holdout_released=False, lines={})
+    answers = dict.fromkeys(ids, key)
+    path = tmp_path / "answers.json"
+    path.write_text(json.dumps(dict(store="disguised", strategies=answers)))
+
+    def fail(*args, strategy_id, **kwargs):
+        if strategy_id == ids[0]:
+            raise AgentError("never started")
+        return dict(run="partial", ended="error" if strategy_id == ids[1] else "gate_failure")
+
+    monkeypatch.setattr(trial, "review_queue", lambda *args: ids)
+    monkeypatch.setattr(trial, "run_agent", fail)
+    out = tmp_path / "trial"
+    card = trial.run_trial(inst, out, "disguised", role="evaluator", model=MODEL, each_strategy=True,
+                           answers_file=path, parallel=1, bench_api=BenchAPI("openrouter", "unused", KEY))["scorecard"]
+    summary = card["summary"]
+    assert summary["strategies"] == summary["missing_verdicts"] == len(ids)
+    assert summary["tricks_missed"] == summary["tricks_caught"] == 0
+    assert all(not row["scored"] and row["finding_correct"] is None for row in card["strategies"])
+    assert (out / "report.txt").read_text().count("no verdict, unscored") == len(ids)
+
+    # The same review counts if a session merely ran out of time.
+    ledger = SimpleNamespace(read_run=lambda rid: {"reviews": {ids[0]: {"finding": "reject"}}}, evaluations=lambda: [])
+    partial = [ids[0]]
+    for failed in (True, False):
+        rows = score_reviews(ledger, "run", partial, answers, False, failed=failed)
+        assert combine_reviews(rows)["summary"]["tricks_caught"] == int(not failed)

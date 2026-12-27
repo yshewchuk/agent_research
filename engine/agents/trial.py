@@ -315,7 +315,7 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
             return
         entry.update(run=summary.get("run"), ended=summary.get("ended"), detail=summary.get("detail") or "",
                      summary=summary)
-        if bench_api and summary["ended"] in ("gate_failure", "error", "time_limit"):
+        if bench_api and summary["ended"] in ("gate_failure", "error"):
             entry["scoring_problem"] = "provider session failed"
         if on_end is not None:
             on_end(entry)
@@ -343,10 +343,10 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
                     cards.append(score_run(inst, entry["run"], answers, entry["label"]))
                 except Exception as e:  # noqa: BLE001 - reported, and the other runs are still scored
                     entry["scoring_problem"] = f"{type(e).__name__}: {e}"[:300]
-        failed = bench_api and (not entry["run"] or entry.get("scoring_problem"))
-        if review_answers is not None and interrupted is None and not failed:
+        if review_answers is not None and interrupted is None:
+            failed = bool(bench_api and (not entry["run"] or entry.get("scoring_problem")))
             rows.extend(score_reviews(Ledger(inst.ledger_dir), entry["run"], entry["submissions"],
-                                      review_answers, allow_holdout))
+                                      review_answers, allow_holdout, failed=failed))
         if not keep:
             shutil.rmtree(inst.path, ignore_errors=True)
             entry["instance_kept"] = False
