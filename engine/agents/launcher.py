@@ -57,7 +57,7 @@ from ..runs import ROLES, end_run, start_run
 from ..storage import open_storage
 from . import SERVER_NAME, AgentError, agent_tool_names, text_prefix
 from .settings import (AgentsConfig, Budget, check_outside, instance_text, load_agents_config, load_budget,
-                       effort_for, model_for)
+                       effort_for, model_for, require_claude)
 
 ALLOWED_EXTRA_TOOLS = ("EndConversation",)     # Claude Code may add it and it cannot be switched off
 ENDINGS = ("finished", "turn_limit", "time_limit", "budget", "gate_failure", "error")
@@ -488,10 +488,12 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
     say = say or (lambda text: print(text, file=sys.stderr, flush=True))
     if role not in ROLES:
         raise AgentError(f"role must be one of: {', '.join(ROLES)}")
+    config = load_agents_config(inst)
+    require_claude(config)
     prefix = text_prefix(role, store)
     assignment_source, assignment_text = resolve_assignment(inst, assignment)
     assignment_text = fill_signal(inst, role, store, assignment_text, signal_id)
-    budget, config = load_budget(inst), load_agents_config(inst)
+    budget = load_budget(inst)
     model = model_for(inst, role, model)
     effort = effort_for(inst, role, effort)
     turns = int(max_turns) if max_turns else budget.max_turns

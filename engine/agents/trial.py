@@ -46,7 +46,7 @@ from . import STORES, AgentError, text_prefix
 from .launcher import resolve_assignment, run_agent
 from .review_scoring import combine_reviews, load_review_answers, score_reviews
 from .scoring import check_output_dir, combine, format_scorecard, load_answers, score_run, write_scorecard
-from .settings import check_outside, effort_for, instance_text, load_agents_config, model_for
+from .settings import check_outside, effort_for, instance_text, load_agents_config, model_for, require_claude
 
 COPY_MARK = "trial_copy_of"
 MANIFEST, REPORT = "trial.json", "report.txt"
@@ -214,6 +214,8 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
               allow_holdout: bool = False, totals_only: bool = False, effort: str | None = None, on_end=None) -> dict:
     """Run a trial and return its manifest. Everything is written under `out`. `on_end` is called with
     a run's entry in the manifest as soon as the run has ended, in the thread that ran it."""
+    config = load_agents_config(source)
+    require_claude(config)
     if role not in ROLES:
         raise AgentError(f"role must be one of: {', '.join(ROLES)}")
     if store not in STORES:
@@ -254,7 +256,7 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
         raise AgentError("use {strategy_id} in the assignment exactly when using --each-strategy")
     for v in {v for v in plan if v}:
         instance_text(source, "assignments", f"{prefix}_method_{v}.md")
-    workers = int(parallel) if parallel else load_agents_config(source).parallel
+    workers = int(parallel) if parallel else config.parallel
     if workers < 1:
         raise AgentError("--parallel must be at least 1")
     if (out / MANIFEST).exists():

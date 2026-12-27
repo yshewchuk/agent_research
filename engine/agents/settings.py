@@ -3,7 +3,9 @@ and how the agent process is started (config/agents.yaml). Both files are option
 key: an instance made before a key existed gets the default."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 from pathlib import Path
 
 import yaml
@@ -15,6 +17,7 @@ from . import AgentError
 PLACEHOLDER = "REPLACE_WITH"
 MODEL_KEYS = {"finder": "signal_finder", "developer": "strategy_developer", "evaluator": "strategy_evaluator",
               "session_reviewer": "session_reviewer"}
+PROVIDERS = ("claude", "openrouter", "openai-compatible")
 AUTH_MODES = ("login", "api_key")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")     # what `claude --effort` takes
 DEFAULT_EFFORT = "medium"
@@ -114,6 +117,54 @@ class AgentsConfig:
     command: str = "claude"                      # the Claude Code executable
     startup_seconds: float = 120.0               # how long the session may take to report what it was given
     parallel: int = 3                            # agents a trial runs at once
+    provider: str = "claude"
+
+
+def check_provider(value: str) -> str:
+    if value not in PROVIDERS:
+        raise AgentError(f"provider must be one of: {', '.join(PROVIDERS)}")
+    return value
+
+
+def require_claude(config: AgentsConfig) -> None:
+    if config.provider != "claude":
+        raise AgentError("other providers are only allowed on markets made by agent bench")
+
+
+@dataclass(frozen=True)
+class BenchAPI:
+    """Kept only by the bench, outside the instances copied for tool servers."""
+    provider: str
+    base_url: str
+    key: str = field(repr=False)
+    images: bool = False
+
+    @classmethod
+    def load(cls, inst: Instance, provider: str, setup: Path | None) -> BenchAPI:
+        from ..config import parse_env_file
+
+        api = _mapping(inst, "agents").get("api", {})
+        if not isinstance(api, dict):
+            raise ConfigError("config/agents.yaml api must be a mapping")
+        router = provider == "openrouter"
+        url = api.get("base_url") or ("https://openrouter.ai/api/v1" if router else "")
+        name = api.get("key_env") or ("OPENROUTER_API_KEY" if router else "OPENAI_API_KEY")
+        images = api.get("images", False)
+        if not isinstance(images, bool):
+            raise ConfigError("api.images must be true or false")
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", name):
+            raise ConfigError("api.key_env must name an environment variable")
+        parsed = urlsplit(url if isinstance(url, str) else "")
+        local = parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1", "::1")
+        if (not parsed.hostname or parsed.username is not None or parsed.query or parsed.fragment
+                or not (local or parsed.scheme == "https")):
+            raise ConfigError("set api.base_url to an HTTPS API root (HTTP only on loopback)")
+        if not router and parsed.hostname == "openrouter.ai":
+            raise ConfigError("use provider openrouter for OpenRouter")
+        key = parse_env_file(setup / ".env").get(name) if setup else None
+        if not key:
+            raise AgentError(f"set {name} in the set-up's .env and pass --setup DIR")
+        return cls(provider, url.rstrip("/"), key, images)
 
 
 def load_agents_config(inst: Instance) -> AgentsConfig:
@@ -127,7 +178,7 @@ def load_agents_config(inst: Instance) -> AgentsConfig:
     if auth not in AUTH_MODES:
         raise ConfigError(f"{where}: auth must be one of: {', '.join(AUTH_MODES)}")
     command = str(m.get("command") or d.command).strip()
-    return AgentsConfig(work_dir=work, auth=auth, command=command,
+    return AgentsConfig(provider=check_provider(m.get("provider", d.provider)), work_dir=work, auth=auth, command=command,
                         startup_seconds=_number(m, "startup_seconds", d.startup_seconds, float, 1, where),
                         parallel=_number(m, "parallel", d.parallel, int, 1, where))
 
