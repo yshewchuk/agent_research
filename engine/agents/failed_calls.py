@@ -22,6 +22,7 @@ A fault in here never stops a benchmark. The scorecard is then written without t
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 
 import numpy as np
 
@@ -48,7 +49,7 @@ class CallWatch:
         """Read a session that has ended (an entry of the trial's manifest); called from the trial's threads."""
         from .session_survey import Job, read_session
         try:
-            folder = Instance(entry["instance"]).reports_dir / "runs" / str(entry["run"])
+            folder = Path(entry["records"] or Instance(entry["instance"]).reports_dir / "runs" / str(entry["run"]))
             facts = read_session(Job("benchmarks", setup, f"trials/{setup}/{market}/runs/{entry['label']}", folder, role))
             with self.lock:
                 mine = self.read.setdefault(setup, {})

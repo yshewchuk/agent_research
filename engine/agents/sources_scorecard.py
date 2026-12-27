@@ -365,6 +365,8 @@ def summarize_sources(card: dict) -> dict:
             subset = {m: cells[m] for m in mlist if m in cells}
             stats: dict[str, Any] = {k: sum(c[k] for c in subset.values()) for k in ("finished", "started", "scored")}
             stats["sessions"] = len(mlist) * card["bench"]["runs"]
+            if card["bench"].get("shared_record"):               # its rows may end early, by the stop rule
+                stats["sessions"] = sum(len(c["runs"]) for c in subset.values())
             for k in keys:
                 stats[k] = _mean_across_markets(subset, k) if k in mean_keys else _sum_across_markets(subset, k)
             stats["total_cost_usd"] = _sum_across_markets(subset, "cost_usd")

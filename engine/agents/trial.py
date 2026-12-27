@@ -57,6 +57,7 @@ from .settings import BenchAPI, check_outside, effort_for, instance_text, load_a
 COPY_MARK = "trial_copy_of"
 MANIFEST, REPORT = "trial.json", "report.txt"
 FAILED_ENDS = ("error", "gate_failure", "not run")      # any other session is scored on what it did, a limit reached or not
+ROWS = "rows.json"            # what a trial of rows has so far, written after every session, to go on from
 
 
 def _copy_ledger(source: Path, dest: Path) -> Ledger:
@@ -129,6 +130,12 @@ def make_trial_instance(source: Instance, target: Path, seed: Instance | Ledger 
 def _write(path: Path, text: str) -> None:
     with open(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
         fh.write(text)
+
+
+def _replace(path: Path, text: str) -> None:
+    """As `_write`, but never leaves half a file."""
+    _write(path.with_name(f".{path.name}.new"), text)
+    os.replace(path.with_name(f".{path.name}.new"), path)
 
 
 def _keep_records(inst: Instance, run_id: str, target: Path, with_ledger: bool) -> None:
@@ -248,16 +255,19 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
               instances_dir: str | Path | None = None, keep: bool = True, say=print,
               seed_ledger: str | Path | None = None, *, each_strategy: bool = False,
               allow_holdout: bool = False, totals_only: bool = False, effort: str | None = None, on_end=None,
-              bench_api: BenchAPI | None = None, rows: list[list[tuple[str | None, str | None]]] | None = None,
-              cancel: threading.Event | None = None, gate=None, on_scored=None) -> dict:
+              bench_api: BenchAPI | None = None, rows: list[list[tuple]] | None = None, go_on: bool = False,
+              enough=None, cancel: threading.Event | None = None, gate=None, on_scored=None) -> dict:
     """Run a trial and return its manifest. Everything is written under `out`. `on_end` is called with
     a run's entry in the manifest as soon as the run has ended, in the thread that ran it.
 
     `rows` (finders, in place of `assignment`, `variants` and `runs`): rows of sessions that share a
-    record, each session as (assignment, method). Each is scored before the next of its row starts, and
-    `on_scored` is then called with the manifest as it stands. `gate` is held while a row runs, so that
-    several trials can keep to one number of sessions at a time. When the caller sets `cancel`, the
-    sessions are stopped and the manifest of what had ended is returned."""
+    record, each session as (assignment, method, model). Each is scored before the next of its row starts,
+    and `on_scored` is then called with the manifest as it stands. `enough` is asked before each session,
+    with the scorecards of the row so far (None for one without), whether to leave out the rest of the row.
+    `gate` is held while a row runs, so that several trials can keep to one number of sessions at a time.
+    When the caller sets `cancel`, the sessions are stopped and the manifest of what had ended is returned.
+    `go_on`: `out` holds such a trial. Its sessions are kept, and what `rows` has beyond them is run; a
+    session that was cut off with the trial is run again."""
     config = load_agents_config(source)
     if bench_api is None:
         require_claude(config)
@@ -279,7 +289,7 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
     count = int(runs) if runs else len(variants)
     if count < 1:
         raise AgentError("a trial needs at least one run")
-    plan = [variants[i % len(variants)] for i in range(count)] if rows is None else [v for row in rows for _, v in row]
+    plan = [variants[i % len(variants)] for i in range(count)] if rows is None else [v for row in rows for _, v, _ in row]
 
     # everything that can be checked is checked before any instance is made
     out = check_outside(Path(out), source, "the output folder")
@@ -300,7 +310,7 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
     chosen_model = model_for(source, role, model)
     chosen_effort = None if bench_api else effort_for(source, role, effort)
     assignment_file, assignment_text = resolve_assignment(source, assignment)
-    given = {a: resolve_assignment(source, a or default)[0] for row in rows or () for a, _ in row}
+    given = {a: resolve_assignment(source, a or default)[0] for row in rows or () for a, _, _ in row}
     if evaluator and each_strategy != ("{strategy_id}" in assignment_text):
         raise AgentError("use {strategy_id} in the assignment exactly when using --each-strategy")
     for v in {v for v in plan if v}:
@@ -308,7 +318,7 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
     workers = int(parallel) if parallel else config.parallel
     if workers < 1:
         raise AgentError("--parallel must be at least 1")
-    if (out / MANIFEST).exists():
+    if not go_on and ((out / MANIFEST).exists() or (out / ROWS).exists()):
         raise AgentError(f"{out} already holds a trial; choose another output folder")
     runner_for(source)                   # the sandbox is ready before the first agent starts
     # Discovery, the queue in each copy and the ids given to the scorer must
@@ -329,9 +339,9 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
         os.chmod(homes, 0o700)
 
         entries = [{"label": f"r{r}-{place:02d}" + (f"-{variant}" if variant else ""), "variant": variant, "row": r,
-                    "place": place, "assignment": given[a].name, "instance": "", "instance_kept": False, "run": None,
-                    "ended": "not run", "detail": "", "summary": None, "records": None}
-                   for r, row in enumerate(rows or (), 1) for place, (a, variant) in enumerate(row, 1)]
+                    "place": place, "assignment": given[a].name, "model": own_model or chosen_model, "instance": "",
+                    "instance_kept": False, "run": None, "ended": "not run", "detail": "", "summary": None, "records": None}
+                   for r, row in enumerate(rows or (), 1) for place, (a, variant, own_model) in enumerate(row, 1)]
         for i, variant in enumerate(plan if rows is None else (), 1):
             inst = make_trial_instance(source, homes / f"i-{secrets.token_hex(4)}", initial,
                                        evaluator_holdout=allow_holdout if evaluator else None)
@@ -353,9 +363,16 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
         manifest.update(each_strategy=each_strategy, allow_holdout=allow_holdout)
     if rows is not None:
         manifest["shared_record"] = True
-        texts = [given[a] for row in rows for a, _ in row]
+        texts = [given[a] for row in rows for a, _, _ in row]
     cancel, interrupted = cancel or threading.Event(), None
     cards: dict[str, dict] = {}
+    if go_on and (out / ROWS).exists():
+        before = json.loads((out / ROWS).read_text(encoding="utf-8"))
+        cards.update(before["cards"])
+        had = {e["label"]: e for e in before["runs"] if e["ended"] not in ("not run", "left out") and not e.get("cut_off")}
+        entries[:] = [had.pop(e["label"], e) for e in entries]
+        if had:
+            raise AgentError(f"{out} holds sessions that are not in the plan: {', '.join(had)}")
     writing = threading.Lock()
 
     def one(entry: dict, text: Path = assignment_file) -> None:
@@ -363,7 +380,7 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
             return
         try:
             summary = run_agent(Instance(entry["instance"]), role, store, text, entry["variant"],
-                                chosen_model, max_turns, cancel=cancel, effort=chosen_effort, bench_api=bench_api,
+                                entry.get("model") or chosen_model, max_turns, cancel=cancel, effort=chosen_effort, bench_api=bench_api,
                                 strategy_id=entry["submissions"][0] if each_strategy else None,
                                 say=lambda text, label=entry["label"]: say(f"run {label}: {text}"))
         except Exception as e:  # noqa: BLE001 - one run's failure must not take the others down
@@ -391,17 +408,29 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
         done = [cards[e["label"]] for e in entries if e["label"] in cards]
         return combine(done, answers) if done else None
 
+    def as_it_stands() -> dict:
+        return dict(manifest, runs=[e for e in entries if e["ended"] != "left out"], scorecard=scored_so_far())
+
     def one_after_another(row: list[tuple[dict, Path]]) -> None:
         """The sessions of a row, each on a copy of the ledger that the last sound one left."""
-        record, left_by = None, None
+        sound = next((e for e, _ in reversed(row) if e.get("carried_on")), None)
         with gate or nullcontext():
-            for entry, text in row:
+            for at, (entry, text) in enumerate(row):
+                if entry["ended"] != "not run":         # the trial goes on from it
+                    continue
                 if cancel.is_set():
                     break
+                if enough is not None and enough([cards.get(e["label"]) for e, _ in row[:at]]):
+                    say(f"row {entry['row']} ends after {at} session(s) by the stop rule")
+                    for later, _ in row[at:]:
+                        later["ended"] = "left out"
+                    break
+                left_by = sound["label"] if sound else None
                 try:
-                    inst = make_trial_instance(source, homes / f"i-{secrets.token_hex(4)}", record)
+                    inst = make_trial_instance(source, homes / f"i-{secrets.token_hex(4)}",
+                                               Instance(sound["instance"]) if sound else None)
                 except Exception as e:  # noqa: BLE001 - the next session of the row is still tried
-                    entry.update(ended="error", detail=f"{type(e).__name__}: {e}"[:300])
+                    entry.update(ended="error", detail=f"{type(e).__name__}: {e}"[:300], carried_on=False)
                     continue
                 entry.update(instance=str(inst.path), instance_kept=True, started_from=left_by)
                 say(f"run {entry['label']}: instance {inst.path}, "
@@ -409,21 +438,24 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
                 one(entry, text)
                 problem = _why_unsound(inst, entry)
                 if problem is None:
-                    record, left_by = inst, entry["label"]
+                    sound = entry
                     entry["refused_as_known"] = _refused_as_known(inst, entry["run"])
                 else:
                     entry["scoring_problem"] = problem
+                    entry["cut_off"] = cancel.is_set()
                     say(f"run {entry['label']}: {problem}. The row goes on "
                         + (f"from the ledger left by {left_by}" if left_by else "with an empty ledger"))
                 entry["carried_on"] = problem is None
                 if entry["run"]:
+                    shutil.rmtree(out / "runs" / entry["label"], ignore_errors=True)      # of a try that was cut off
                     keep_and_score(entry)
-                if on_scored is not None:
-                    with writing:
-                        on_scored(dict(manifest, scorecard=scored_so_far()))
-            if not keep:                    # only now: a session is started from the instance of the one before
+                with writing:
+                    _replace(out / ROWS, json.dumps({"runs": entries, "cards": cards}, ensure_ascii=False) + "\n")
+                    if on_scored is not None:
+                        on_scored(as_it_stands())
+            if not keep:              # only now, and never the last sound one: the row may be made longer from it
                 for entry, _ in row:
-                    if entry["instance"]:
+                    if entry["instance_kept"] and entry is not sound:
                         shutil.rmtree(entry["instance"], ignore_errors=True)
                         entry["instance_kept"] = False
 
@@ -452,6 +484,10 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
         if not keep:
             shutil.rmtree(inst.path, ignore_errors=True)
             entry["instance_kept"] = False
+    if rows is not None:
+        with writing:
+            _replace(out / ROWS, json.dumps({"runs": entries, "cards": cards}, ensure_ascii=False) + "\n")
+        manifest["runs"] = as_it_stands()["runs"]
     scorecard = scored_so_far()
     if review_answers is not None and interrupted is None:
         scorecard = combine_reviews(reviews)

@@ -2,23 +2,23 @@
 next, what each is given, how a row is scored, and how it is set against independent sessions. No model is called."""
 from __future__ import annotations
 
-import copy
 import itertools
 import json
 import os
+import shutil
 import threading
 from pathlib import Path
 from signal import SIGINT
 
 import pytest
 
-from engine.agents import AgentError, bench, shared_record, trial
+from engine.agents import AgentError, bench, rows, trial
 from engine.agents.bench import Setup, read_setup, run_bench
 from engine.agents.bench_market import HELD_BACK
 from engine.agents.graded_scorecard import compare_scorecards
 from engine.agents.marketwide_market import marketwide_market
-from engine.agents.shared_record import (add_record_scores, compare_shared, confirmable, curve, deal, expected_different,
-                                         format_shared_comparison, over_markets, side_of_zero)
+from engine.agents.shared_record import (compare_shared, confirmable, curve, deal, expected_different, format_shared_comparison,
+                                         levelled, over_markets, rates, set_against, to_reach)
 from engine.cli import main
 from engine.config import Instance
 from engine.ledger import Ledger
@@ -39,16 +39,36 @@ def one_market(markets, monkeypatch):
 
 # ---------- what each session is given ----------
 
+def names(row):
+    return [assignment for assignment, _, _ in row]
+
+
 def test_assignments_go_round_and_no_place_in_the_row_keeps_the_same_one():
-    rows = [deal(["x", "y", "z"], [], 1, 7, market)[0] for market in range(6)]
-    assert [a for a, _ in rows[0]] == ["x", "y", "z", "x", "y", "z", "x"]
-    assert [a for a, _ in rows[1]] == ["y", "z", "x", "y", "z", "x", "y"]
+    rows_ = [names(deal(["x", "y", "z"], [], 1, 7, market)[0]) for market in range(6)]
+    assert rows_[:2] == [["x", "y", "z", "x", "y", "z", "x"], ["y", "z", "x", "y", "z", "x", "y"]]
     for place in range(7):
-        assert sorted(row[place][0] for row in rows) == ["x", "x", "y", "y", "z", "z"]
-    assert deal(["x", "y"], [], 2, 2, 0) == [[("x", None), ("y", None)], [("y", None), ("x", None)]]      # and from row to row
+        assert sorted(row[place] for row in rows_) == ["x", "x", "y", "y", "z", "z"]
+    assert [names(row) for row in deal(["x", "y"], [], 2, 2, 0)] == [["x", "y"], ["y", "x"]]            # and from row to row
     both = deal(["x", "y"], ["a", "b", "c"], 1, 6, 0)[0]
     assert len(set(both)) == 6                                                      # every assignment with every method
-    assert deal(["x"], [], 1, 3, 4) == [[("x", None)] * 3]
+    assert deal(["x"], [], 1, 3, 4) == [[("x", None, None)] * 3]
+    for shift in range(3):                                                          # a longer row starts as the shorter one did
+        assert deal(["x", "y"], ["a", "b"], 2, 9, shift)[1][:5] == deal(["x", "y"], ["a", "b"], 2, 5, shift)[1]
+
+
+def test_models_go_by_place_alone_and_the_last_one_stays():
+    for market in range(3):
+        row, = deal(["x", "y"], [], 1, 5, market, ("cheap", "cheap", "strong"))
+        assert [model for _, _, model in row] == ["cheap", "cheap", "strong", "strong", "strong"]
+
+
+def test_the_stop_rule_counts_sessions_that_add_nothing():
+    a, b, c = {"a"}, {"b"}, {"c"}
+    assert levelled([a, a, set()], 2) and not levelled([a, a, set()], 3)
+    assert not levelled([a, set(), b], 1) and not levelled([], 1)
+    assert not levelled([a, a, a | c], 2) and levelled([a, a | c, a, c], 2)         # new is new to the row
+    assert not levelled([a, set(), None, None], 2) and levelled([a, set(), None, set()], 2)          # a failed one says nothing
+    assert not levelled([set()] * 50, None) and not levelled([set()] * 50, 0)
 
 
 # ---------- the sessions of a row, with a stand-in for the agent ----------
@@ -80,7 +100,7 @@ class Agents:
             files = sorted(p.name for p in inst.path.iterdir())
             left = [p.name for folder in (inst.reports_dir, inst.cache_dir) for p in folder.iterdir()]
             self.saw.setdefault(market, []).append(dict(runs=seen, signals=[c["title"] for c in ledger.signals()], files=files,
-                                                        left=left, assignment=assignment.name, variant=variant))
+                                                        left=left, assignment=assignment.name, variant=variant, model=model))
             does = self.plays(market, len(self.saw[market]))
             if isinstance(does, BaseException):
                 raise does
@@ -135,7 +155,8 @@ def test_the_ledger_and_nothing_else_goes_from_one_session_to_the_next(tmp_path,
         for n, r in enumerate(runs, 1):                              # an earlier session's own ledger is left as it was
             assert len(Ledger(Instance(r["instance"]).ledger_dir).runs()) == n
     assert not set(agents.saw["planted"][2]["signals"]) & set(agents.saw["none"][2]["signals"])           # each market its own record
-    assert card["bench"]["shared_record"] == {"rows": 1, "sessions": 3} and card["bench"]["sessions"] == 6
+    about = card["bench"]["shared_record"]
+    assert (about["rows"], about["sessions"], about["stop_after"]) == (1, 3, None) and card["bench"]["sessions"] == 6
     assert [s["series"] for s in card["setups"]] == [True]                                 # one set-up stays one, with series
     text = (tmp_path / "out" / "scorecard.txt").read_text()
     assert "Sessions that share a record: 1 row(s) of 3 a market" in text and card["missing"] == []
@@ -154,12 +175,13 @@ def test_a_failed_session_leaves_nothing_and_the_row_goes_on(tmp_path, monkeypat
     assert [r["scored"] for r in cell["runs"]] == [True, False, False, False, True, True]
     assert "the session failed" in cell["runs"][1]["scoring_problem"] and "was not closed" in cell["runs"][3]["scoring_problem"]
     row, = cell["rows"]
-    assert row["counted"] == 3 and row["failed"] == ["r1-02", "r1-03", "r1-04"] and row["confirmed"] == sorted([a, d])
+    assert row["counted"] == 3 and not row["stopped"] and row["failed"] == ["r1-02", "r1-03", "r1-04"] and row["confirmed"] == sorted([a, d])
     assert [p["confirmed"] for p in row["places"]] == [1, 1, 1, 1, 2, 2]
     assert row["places"][-1]["cost_usd"] == pytest.approx(2.5)                   # what a failed session cost is counted
     assert "3 session(s) failed. They left nothing" in (tmp_path / "out" / "scorecard.txt").read_text()
-    for r in cell["runs"]:                                          # --no-keep: the ledgers' files are kept, not the instances
+    for r in cell["runs"][:-1]:                    # --no-keep: the ledgers' files are kept, and only the last instance to go on from
         assert not r["instance"] or not Path(r["instance"]).exists()
+    assert Path(cell["runs"][-1]["instance"]).is_dir()
     assert (Path(cell["runs"][5]["records"]) / "ledger-copy" / "signals" / "sig-0002" / "card.json").is_file()
 
 
@@ -206,6 +228,160 @@ def test_an_interrupted_benchmark_keeps_every_session_that_had_ended(tmp_path, m
     assert "INCOMPLETE" in (tmp_path / "out" / "scorecard.txt").read_text()
 
 
+# ---------- the stop rule, and rows made longer ----------
+
+def test_a_row_ends_by_the_stop_rule_and_is_level_from_there_on(tmp_path, monkeypatch, markets, one_market, quiet):
+    a, b = ids(markets)[:2]
+    plays = {1: [signal(a, confirmed=True)], 2: [signal(b)], 3: ("error", []), 4: [signal(a, "duplicate", confirmed=True)]}
+    agents = Agents(monkeypatch, lambda market, n: plays[n] if market == "planted" else [signal()])
+    card = run_bench(tmp_path / "out", [], runs=9, stop_after=2, **quiet)
+    cell = card["cells"]["templates"]["planted"]
+    assert len(agents.saw["planted"]) == 4 and len(agents.saw["none"]) == 2          # found is not confirmed, a failed one does not count
+    assert cell["rows"][0]["stopped"] and [p["confirmed"] for p in cell["rows"][0]["places"]] == [1, 1, 1, 1]
+    assert card["missing"] == [] and card["totals"]["planted"]["templates"]["sessions"] == 4
+    text = (tmp_path / "out" / "scorecard.txt").read_text()
+    assert "Stop rule: a row ends after 2 sessions in a row that add no confirmed effect." in text
+    assert "1 of 1 row(s) ended by the stop rule" in text and "not proof that nothing was left to find" in text
+    # what a session is given does not depend on the rule, so nothing tells it
+    agents = Agents(monkeypatch, lambda market, n: [signal()])
+    run_bench(tmp_path / "plain", [], runs=2, **quiet)
+    given = [{**s, "signals": None, "runs": len(s["runs"])} for s in agents.saw["none"]]
+    agents = Agents(monkeypatch, lambda market, n: [signal()])
+    run_bench(tmp_path / "ruled", [], runs=2, stop_after=2, **quiet)
+    assert [{**s, "signals": None, "runs": len(s["runs"])} for s in agents.saw["none"]] == given
+    configs = [sorted((f.name, f.read_text().replace(str(out), "OUT")) for f in Path(json.loads(
+        (out / "scorecard.json").read_text())["cells"]["templates"]["none"]["runs"][1]["instance"], "config").glob("*.yaml"))
+        for out in (tmp_path / "plain", tmp_path / "ruled")]
+    assert configs[0] == configs[1]
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_a_finished_row_is_made_longer_and_scored_whole(tmp_path, monkeypatch, markets, one_market, quiet, keep):
+    a, b, c = ids(markets)[:3]
+    plays = {1: [signal(a, confirmed=True)], 2: [], 3: [signal(b, confirmed=True)], 4: [signal(b, "duplicate", confirmed=True)], 5: [], 6: [],
+             7: [signal(c, confirmed=True)]}
+    agents = Agents(monkeypatch, lambda market, n: plays[n] if market == "planted" else [])
+    out = tmp_path / "out"
+    first = run_bench(out, [], runs=2, keep=keep, **quiet)
+    card = rows.extend(out, 2, say=lambda _: None)
+    cell = card["cells"]["templates"]["planted"]
+    assert [r["label"] for r in cell["runs"]] == ["r1-01", "r1-02", "r1-03", "r1-04"]
+    assert [r["started_from"] for r in cell["runs"]] == [None, "r1-01", "r1-02", "r1-03"]
+    assert [s["signals"] for s in agents.saw["planted"]] == [[], [a], [a], [a, b]]
+    assert [p["confirmed"] for p in cell["rows"][0]["places"]] == [1, 1, 2, 2] and cell["runs"][3]["on_record"]["did"] == "again"
+    assert cell["runs"][:2] == [{**r, "instance": cell["runs"][i]["instance"]} for i, r in enumerate(first["cells"]["templates"]["planted"]["runs"])]
+    assert card["bench"]["finished"] and card["missing"] == [] and card["bench"]["shared_record"]["sessions"] == 4
+    assert "Made longer by 2 session(s) a row" in (out / "scorecard.txt").read_text()
+    # with a rule the whole row is looked at: one of its last sessions had already added nothing
+    card = rows.extend(out, 5, stop_after=2, say=lambda _: None)
+    assert len(agents.saw["planted"]) == 5 and card["cells"]["templates"]["planted"]["rows"][0]["stopped"]
+    # the rule it has holds until another is given, and a stopped row goes on without one
+    rows.extend(out, 3, say=lambda _: None)
+    assert len(agents.saw["planted"]) == 5
+    card = rows.extend(out, 0, stop_after=3, say=lambda _: None)
+    assert len(agents.saw["planted"]) == 6
+    about = card["bench"]["shared_record"]
+    assert about["sessions"] == 12 and [x["stop_after"] for x in about["extended"]] == [None, 2, 2, 3]
+
+
+def test_an_interrupted_benchmark_is_taken_up_where_it_stopped(tmp_path, monkeypatch, markets, one_market, quiet):
+    a, b = ids(markets)[:2]
+    cut = []
+
+    def play(market, n):
+        if market == "planted" and n == 3 and not cut:
+            cut.append(1)
+            os.kill(os.getpid(), SIGINT)
+            assert agents.cancel.wait(30)
+            return "error", [signal(b, confirmed=True)]
+        return [signal([a, None, b, None][n - 1 - len(cut) * (n > 3)], confirmed=True)] if market == "planted" else []
+
+    agents = Agents(monkeypatch, play)
+    out = tmp_path / "out"
+    with pytest.raises(KeyboardInterrupt):
+        run_bench(out, [], runs=4, parallel=1, **quiet)
+    with pytest.raises(AgentError, match="not finished"):
+        compare_shared(out, [out])
+    card = rows.extend(out, 0, say=lambda _: None)
+    cell = card["cells"]["templates"]["planted"]
+    assert [r["ended"] for r in cell["runs"]] == ["finished"] * 4 and cell["rows"][0]["confirmed"] == sorted([a, b])
+    assert [r["started_from"] for r in cell["runs"]] == [None, "r1-01", "r1-02", "r1-03"]       # the one cut off was held again
+    assert len(card["cells"]["templates"]["none"]["runs"]) == 4 and card["missing"] == [] and card["bench"]["stopped"] is None
+
+
+def test_a_benchmark_killed_outright_is_taken_up_from_the_last_session_that_ended(tmp_path, monkeypatch, markets, one_market, quiet):
+    a, b = ids(markets)[:2]
+    agents = Agents(monkeypatch, lambda market, n: [signal([a, b][n % 2], confirmed=True)] if market == "planted" else [])
+    out = tmp_path / "out"
+    run_bench(out, [], runs=2, **quiet)
+    trial_folder = out / "trials" / "templates" / "planted"
+    kept = json.loads((trial_folder / "rows.json").read_text())
+    for name in ("trial.json", "scorecard.json", "report.txt"):                             # as if it had died during the second session
+        (trial_folder / name).unlink(missing_ok=True)
+    kept["cards"].pop("r1-02")
+    kept["runs"][1] = {**kept["runs"][1], "ended": "not run", "run": None, "carried_on": None, "summary": None}
+    (trial_folder / "rows.json").write_text(json.dumps(kept))
+    card = json.loads((out / "scorecard.json").read_text())
+    card["bench"]["finished"] = None
+    del card["cells"]["templates"]["none"]                                                  # its first session had not ended
+    (out / "scorecard.json").write_text(json.dumps(card))
+    shutil.rmtree(out / "trials" / "templates" / "none")
+    card = rows.extend(out, 0, say=lambda _: None)
+    assert [len(s["runs"]) for s in agents.saw["planted"]] == [0, 1, 1] and card["missing"] == []
+    assert [r["scored"] for r in card["cells"]["templates"]["planted"]["runs"]] == [True, True]
+
+
+def test_a_row_is_not_made_longer_with_other_texts_settings_or_engine(tmp_path, monkeypatch, markets, one_market, quiet):
+    agents = Agents(monkeypatch, lambda market, n: [])
+    mine = tmp_path / "mine.md"
+    mine.write_text("Look for anything.\n")
+    out = tmp_path / "out"
+    run_bench(out, [], runs=1, assignment=str(mine), **quiet)
+    before = (out / "scorecard.json").read_text()
+
+    def refused(match, **kw):
+        with pytest.raises(AgentError, match=match):
+            rows.extend(out, 1, say=lambda _: None, **kw)
+        assert (out / "scorecard.json").read_text() == before and len(agents.saw["planted"]) == 1
+
+    refused("--stop-after must be at least 1", stop_after=-1)
+    refused("--parallel", parallel=0)
+    with rows.only_one(out):
+        refused("still running")
+    mine.write_text("Look for something else.\n")
+    refused("assignments changed since .*templates/planted")
+    mine.write_text("Look for anything.\n")
+    settings = out / "setups" / "templates" / "none" / "config" / "budgets.yaml"
+    held = settings.read_text()
+    settings.write_text(held + "\nextra: 1\n")
+    refused("changed since these rows were run: templates/none$")
+    settings.write_text(held)
+    monkeypatch.setattr(rows, "engine_digest", lambda: "another")
+    refused("the engine or its templates changed")
+    with pytest.raises(AgentError, match="--add must be 0 or more"):
+        rows.extend(out, -1)
+    monkeypatch.undo()
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "scorecard.json").write_text(json.dumps({"bench": {"suite": "marketwide"}}))
+    with pytest.raises(AgentError, match="no benchmark run with --shared-record"):
+        rows.extend(plain, 1)
+
+
+def test_a_row_can_change_model_on_its_way(tmp_path, monkeypatch, markets, one_market, quiet):
+    agents = Agents(monkeypatch, lambda market, n: [])
+    folder = tmp_path / "mixed"
+    folder.mkdir()
+    (folder / "bench.yaml").write_text("models: [cheap-1, cheap-1, strong-1]\n")
+    del quiet["model"]
+    out = tmp_path / "out"
+    card = run_bench(out, [read_setup(str(folder))], runs=2, **quiet)
+    rows.extend(out, 2, say=lambda _: None)
+    assert [s["model"] for s in agents.saw["planted"]] == [s["model"] for s in agents.saw["none"]] == ["cheap-1", "cheap-1", "strong-1", "strong-1"]
+    assert card["setups"][0]["model"] == "cheap-1, cheap-1, strong-1"
+    assert "models by place in the row: cheap-1, cheap-1, strong-1" in (out / "scorecard.txt").read_text()
+
+
 @needs_sandbox
 def test_a_row_from_the_tools_to_the_scorecard(tmp_path, markets, one_market):
     """Four sessions a market: one registers an effect, one the same again, one fails, one finds the effect in another form."""
@@ -244,3 +420,170 @@ def test_a_row_from_the_tools_to_the_scorecard(tmp_path, markets, one_market):
     text = (out / "scorecard.txt").read_text()
     assert "1 added a planted effect; 2 registered only what was on record; 1 failed" in text
     assert "started with the ledger left by r1-02" in (out / "trials" / "keen" / "planted" / "report.txt").read_text()
+
+
+# ---------- a row and independent sessions ----------
+
+def test_the_expected_curve_of_independent_sessions_by_hand():
+    # three sessions: {a, b}, {a}, {}. One: (2 + 1 + 0) / 3. Two: ab+a = 2, ab+none = 2, a+none = 1. All three: 2.
+    sessions = [{"a", "b"}, {"a"}, set()]
+    assert [expected_different(sessions, k) for k in (1, 2, 3)] == pytest.approx([1, 5 / 3, 2])
+    for k in range(1, 6):                                            # and against every choice, counted out
+        many = [{"a"}, {"a", "b"}, {"c"}, set(), {"b", "d"}, {"a"}]
+        chosen = list(itertools.combinations(many, k))
+        assert expected_different(many, k) == pytest.approx(sum(len(set().union(*c)) for c in chosen) / len(chosen))
+    assert curve([{"a"}, {"a"}, {"b", "c"}]) == [1, 1, 3]
+
+
+def test_the_range_is_never_narrower_than_one_effect_in_one_market():
+    assert over_markets([1.0])["range_90"] is None
+    five = over_markets([1.0] * 5)                                   # all agree: the floor sqrt(1/5), over sqrt(5), times t of 4
+    assert five["range_90"] == pytest.approx([1 - 2.132 / 5, 1 + 2.132 / 5])
+    apart = over_markets([0.0, 1.0, 2.0, 3.0, 4.0])
+    assert apart["range_90"][1] == pytest.approx(2 + 2.132 * 1.5811388 / 5 ** 0.5)
+
+
+def test_where_a_row_stands_between_two_models():
+    own, other = [[{"a"}] * 4] * 5, [[{"a", "b", "c", "d", "e"}] * 4] * 5
+
+    def stands(row):
+        return set_against([[row]] * 5, {"own": own, "other": other})["from_halfway"]["verdict"]
+
+    assert stands([{"a"}, {"b"}, {"c"}, {"d"}]) == "nearer to the other model"
+    assert stands([{"a"}, {"a"}, {"b"}, set()]) == "nearer to its own"
+    assert stands([{"a"}, {"b"}, {"c"}, set()]) == "cannot tell"
+    same = set_against([[[{"a"}] * 4]] * 5, {"own": own, "other": own})
+    assert same["gap"]["verdict"] == "cannot tell" and same["from_halfway"]["verdict"] == "no sure gap"
+    against = set_against([[[{"a"}, {"b"}]]] * 5, {"own": own})
+    assert against["curves"] == {"shared": [1, 2], "own": [1, 1]} and against["against"]["own"]["verdict"] == "more"
+    assert "gap" not in against
+
+
+def test_what_an_effect_costs():
+    money = rates([1.0, 1.0, 2.0], [0.5, 1.0, 1.5])
+    assert money == {"so_far": [0.5, 1.0, 0.75], "further": [0.5, None, 0.5]}
+    assert rates([0.0, 1.0], [0.5, 1.0])["so_far"] == [None, 1.0]
+    spent = {"cost_usd": [0.5, 1.0, 1.5], "minutes": [2.0, 4.0, 6.0]}
+    assert to_reach([1.0, 1.0, 2.0], spent, 2) == {"sessions": 3, "cost_usd": 1.5, "minutes": 6.0}
+    assert to_reach([1.0, 1.0, 2.0], spent, 3) is None
+
+
+@pytest.fixture
+def cards(tmp_path, monkeypatch, markets, one_market, quiet):
+    """A shared record of a weak model, and its own and a stronger model's independent sessions, on one market."""
+    a, b, c, d = ids(markets)[:4]
+    row = {1: [signal(a, confirmed=True)], 2: ("error", []), 3: [signal(a, "duplicate", confirmed=True), signal(b, confirmed=True)], 4: []}
+    Agents(monkeypatch, lambda market, n: row[n] if market == "planted" else [signal(confirmed=n == 1)])
+    run_bench(tmp_path / "shared", [], runs=4, stop_after=None, **quiet)
+
+    alone = {k: v for k, v in quiet.items() if k != "shared_record"}
+    setup = tmp_path / "with"
+    setup.mkdir()
+    (setup / "bench.yaml").write_text("series: true\n")
+    for name, model, gets in (("own", MODEL, [a]), ("other", "strong-1", [a, b, c, d])):
+        Agents(monkeypatch, lambda market, n, gets=gets: [signal(e, confirmed=True) for e in gets] if market == "planted" else [signal()])
+        run_bench(tmp_path / name, [read_setup(str(setup))], runs=3, **{**alone, "model": model})
+    return tmp_path
+
+
+def rewritten(folder: Path, name: str, change) -> Path:
+    doc = json.loads((folder / "own" / "scorecard.json").read_text())
+    change(doc)
+    (folder / name).mkdir()
+    (folder / name / "scorecard.json").write_text(json.dumps(doc))
+    return folder / name
+
+
+def test_a_shared_record_against_independent_sessions(cards, markets, capsys):
+    result = compare_shared(cards / "shared", [cards / "own"], [cards / "other"])
+    confirmed = result["confirmed"]
+    assert confirmed["curves"] == {"shared": [1, 2, 2], "own": [1, 1, 1], "other": [4, 4, 4]}
+    assert confirmed["against"]["own"]["mean"] == 1 and confirmed["against"]["own"]["verdict"] == "cannot tell"       # one market
+    assert confirmed["from_halfway"]["mean"] == pytest.approx(2 - 2.5)
+    money = result["money"]
+    assert money["shared"]["cost_usd"] == pytest.approx([0.5, 1.5, 2.0])             # the failed session is paid for too
+    assert money["shared"]["so_far"] == pytest.approx([0.5, 0.75, 1.0]) and money["shared"]["further"] == [0.5, 1.0, None]
+    assert money["own"]["cost_usd"] == pytest.approx([0.5, 1.0, 1.5]) and money["own"]["minutes"] == pytest.approx([2, 4, 6])
+    assert result["to_reach"][1] == {"effects": 2, "own": None, "shared": {"sessions": 2, "cost_usd": 1.5, "minutes": 6.0},
+                                     "other": {"sessions": 1, "cost_usd": 0.5, "minutes": 2.0}}
+    assert result["sides"]["own"]["false"]["none"]["false_registered"] == {"shared": 4, "independent_a_session": 1}
+    assert result["confirmable"] == [len(confirmable(markets[True], HELD_BACK))]
+    assert result["sides"]["own"]["differs_in"] == ["texts or settings files"] or result["sides"]["own"]["differs_in"] == []
+    assert any(d.startswith("model (") for d in result["sides"]["other"]["differs_in"])
+
+    assert main(["agent", "compare-shared", str(cards / "shared"), "--own", str(cards / "own"), "--other", str(cards / "other")]) == 0
+    text = capsys.readouterr().out
+    assert "one market gives no range: cannot tell" in text and "so there is no gap to divide" in text
+    assert "whose cost is counted all the same: shared record 1" in text
+    assert "False signals over a row, empty market: shared record 4.0 (1.0 confirmed) in 4.0 sessions; own, in as many: 4.0 (0.0 confirmed)" in text
+    assert main(["agent", "compare-shared", str(cards / "shared"), "--own", str(cards / "own"), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["confirmed"]["against"]["own"]["mean"] == 1
+    assert format_shared_comparison(compare_shared(cards / "shared", [], [cards / "other"])).count("other, independent (expected)") == 7
+
+
+def test_a_stopped_row_is_level_in_the_comparison(cards, tmp_path, monkeypatch, markets, one_market, quiet):
+    a = ids(markets)[0]
+    Agents(monkeypatch, lambda market, n: [signal(a, confirmed=True)] if market == "planted" and n == 1 else [])
+    run_bench(tmp_path / "stopped", [], runs=9, stop_after=1, **quiet)
+    result = compare_shared(tmp_path / "stopped", [], [cards / "other"])                 # two sessions held, three to compare with
+    assert result["confirmed"]["curves"]["shared"] == [1, 1, 1] and result["money"]["shared"]["cost_usd"] == [0.5, 1.0, 1.0]
+    assert "1 of 1 rows ended by the stop rule (1 sessions without a new effect) and are taken as level" in format_shared_comparison(result)
+
+
+def test_what_cannot_be_compared_is_refused(cards, tmp_path):
+    shared, own, other = (cards / n for n in ("shared", "own", "other"))
+    for match, args in (("holds independent sessions", (own, [own])), ("give independent sessions", (shared, [])),
+                        ("holds rows that share a record", (shared, [shared])), ("given twice", (shared, [own, own])),
+                        ("--own takes sessions of the model", (shared, [other])), ("differ in model", (shared, [], [own, other])),
+                        ("no set-up named", (shared, [own], None))):
+        with pytest.raises(AgentError, match=match):
+            compare_shared(*args, **({"own_setup": "nobody"} if match == "no set-up named" else {}))
+    for name, match, change in (
+            ("seeds", r"different markets \(seeds\)", lambda d: d["bench"].update(seeds=[1])),
+            ("version", "different generator versions", lambda d: d["bench"].update(generator_version="0")),
+            ("suite", "is of --suite sources", lambda d: d["bench"].update(suite="sources")),
+            ("half", "is not finished", lambda d: d["bench"].update(finished=None)),
+            ("reserved", "reserved benchmark", lambda d: d["bench"].update(reserved=True))):
+        with pytest.raises(AgentError, match=match):
+            compare_shared(shared, [rewritten(cards, name, change)])
+    old = rewritten(cards, "older", lambda d: d["bench"].update(engine_commit="0" * 40))
+    assert any(d.startswith("engine (") for d in compare_shared(shared, [old])["sides"]["own"]["differs_in"])             # named, not refused
+    with pytest.raises(AgentError, match="compare-shared"):
+        compare_scorecards(shared, own)
+
+
+@pytest.mark.parametrize("match, kw", [
+    ("--shared-record is for --suite marketwide, not graded", dict(suite="graded")),
+    ("--shared-record is for --suite marketwide, not developer", dict(suite="developer")),
+    ("goes with neither --reserved", dict(reserved=True)),
+    ("goes with neither --reserved", dict(evaluator=True)),
+    ("--rows must be at least 1", dict(rows=0)),
+    ("--parallel must be at least 1", dict(parallel=0)),
+    ("also say how many sessions a row may have at most: --runs", dict(stop_after=3)),
+    ("--stop-after must be at least 1", dict(stop_after=0, runs=5)),
+    ("only for --shared-record", dict(shared_record=False, rows=2)),
+    ("only for --shared-record", dict(shared_record=False, stop_after=2)),
+])
+def test_a_benchmark_that_cannot_share_a_record_is_refused(tmp_path, quiet, match, kw):
+    with pytest.raises(AgentError, match=match):
+        run_bench(tmp_path / "out", [], **{**quiet, **kw})
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("text, match", [
+    ("assignments: []", "must be a list of assignment files"), ("assignments: [a.md]\nassignment: b.md", "in place of assignment"),
+    ("models: strong-1", "must be a list of model ids"), ("models: [x]\nmodel: y", "in place of model")])
+def test_a_set_up_with_a_bad_list_is_refused(tmp_path, text, match):
+    (tmp_path / "s").mkdir()
+    (tmp_path / "s" / "bench.yaml").write_text(text)
+    with pytest.raises(AgentError, match=match):
+        read_setup(str(tmp_path / "s"))
+
+
+def test_lists_need_a_shared_record_and_every_assignment_must_exist(tmp_path, quiet, one_market):
+    for key in ("assignments", "models"):
+        with pytest.raises(AgentError, match=f"'{key}' is only for --shared-record"):
+            run_bench(tmp_path / "out", [Setup("mine", None, **{key: ("x",)})], suite="marketwide")
+    with pytest.raises(AgentError, match="nowhere.md"):
+        run_bench(tmp_path / "out", [Setup("mine", None, assignments=("finder_open.md", "nowhere.md"))], **quiet)
+    assert not (tmp_path / "out").exists()

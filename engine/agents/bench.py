@@ -20,8 +20,8 @@ A set-up is a folder laid out like an instance, holding only what differs from t
     config/budgets.yaml    the run budget and the models
     config/agents.yaml     how the agent process is started
     config/runner.yaml     the sandbox
-    bench.yaml             optional: assignment (or assignments, for sessions that share a record), variants,
-                           provider, model, effort, max_turns, and research settings to change, key by key
+    bench.yaml             optional: assignment, variants, provider, model, effort, max_turns, and research
+                           settings to change, key by key; assignments and models, for sessions that share a record
 
 An instance's own folder is such a folder: `--setup current=~/research-instance` takes its
 texts and those three settings files and nothing else. The word `templates` in place of a
@@ -55,7 +55,7 @@ import os
 import re
 import shutil
 import threading
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
@@ -96,8 +96,9 @@ from .question_scorecard import add_question_scores, format_questions, market_ef
 from .scoring_jobs import ScoringJobs, default_limit
 from .settings import (BenchAPI, check_effort, check_outside, check_provider, effort_for, inside, instance_text,
                        load_agents_config, model_for)
-from .shared_record import (KEY as SHARED_RECORD, SESSIONS as ROW_SESSIONS, SUITES as SHARED_SUITES, add_record_scores,
-                            confirmable, deal, shared_lines, summarize_shared)
+from .rows import engine_digest, fingerprints, run_rows
+from .shared_record import (KEY as SHARED_RECORD, SESSIONS as ROW_SESSIONS, SUITES as SHARED_SUITES, confirmable, shared_lines,
+                            summarize_shared, unfinished)
 from .sources_market import SourcesMarket, sources_market
 from .sources_scorecard import (FAMILIES, add_sources_scores, format_sources, seeds_digest as sources_seeds_digest,
                                 summarize_sources)
@@ -118,7 +119,7 @@ MARKET_TITLES = {"planted": "Market with planted effects", "none": "Market with 
 ANSWERS_FILE, HIDDEN_FILE = "answers.yaml", "hidden.npz"
 SCORECARD_JSON, SCORECARD_TEXT = "scorecard.json", "scorecard.txt"
 SETUP_FILE = "bench.yaml"
-SETUP_OPTIONS = ("assignment", "assignments", "variants", "provider", "model", "effort", "max_turns", "research", "series")
+SETUP_OPTIONS = ("assignment", "assignments", "variants", "provider", "model", "models", "effort", "max_turns", "research", "series")
 SETUP_CONFIG = ("budgets", "agents", "runner")     # settings files a set-up may bring
 TEMPLATES = "templates"
 DAYS_PER_PARTITION = 250
@@ -386,7 +387,9 @@ class Setup:
     effort: str | None = None
     series: bool | tuple[str, ...] | None = None      # for sources and marketwide: True (all), False (none), or names/sources
     provider: str | None = None
-    assignments: tuple[str, ...] | None = None        # for sessions that share a record: dealt out along a row in turn
+    # for sessions that share a record: assignments dealt out along a row in turn, and a model for each place in it
+    assignments: tuple[str, ...] | None = None
+    models: tuple[str, ...] | None = None
 
     def describe(self) -> str:
         return "the templates as they are" if self.path is None else str(self.path)
@@ -420,10 +423,13 @@ def read_setup(spec: str) -> Setup:
     turns = options.get("max_turns")
     if variants is not None and (not isinstance(variants, list) or not all(isinstance(v, str) and v for v in variants)):
         raise AgentError(f"{name}: variants must be a list of method names, such as [a, b, c]")
-    several = options.get("assignments")
-    if several is not None and (not isinstance(several, list) or not several or options.get("assignment") is not None
-                                or not all(isinstance(a, str) and a for a in several)):
-        raise AgentError(f"{name}: assignments must be a list of assignment files, in place of assignment")
+    several = {}
+    for key, one, what in (("assignments", "assignment", "assignment files"), ("models", "model", "model ids")):
+        given = options.get(key)
+        if given is not None and (not isinstance(given, list) or not given or options.get(one) is not None
+                                  or not all(isinstance(x, str) and x for x in given)):
+            raise AgentError(f"{name}: {key} must be a list of {what}, in place of {one}")
+        several[key] = None if given is None else tuple(given)
     if not isinstance(research, dict) or "finder_unseen_bars" in research:
         raise AgentError(f"{name}: research must map settings to values, and the bars held back are the bench's own")
     if turns is not None and (isinstance(turns, bool) or not isinstance(turns, int) or turns < 1):
@@ -451,8 +457,7 @@ def read_setup(spec: str) -> Setup:
         series_val = None
     return Setup(name, path, assignment=options.get("assignment"), provider=options.get("provider"),
                  variants=None if variants is None else tuple(variants), model=options.get("model"),
-                 max_turns=turns, research=dict(research), effort=options.get("effort"), series=series_val,
-                 assignments=None if several is None else tuple(several))
+                 max_turns=turns, research=dict(research), effort=options.get("effort"), series=series_val, **several)
 
 
 def apply_setup(inst: Instance, setup: Setup, provider: str | None = None) -> list[str]:
@@ -471,17 +476,23 @@ def apply_setup(inst: Instance, setup: Setup, provider: str | None = None) -> li
     if setup.provider or provider:
         _update(inst, "agents", provider=check_provider(setup.provider or provider))
     config = load_agents_config(inst)
-    if setup.path and config.provider == "claude" and config.auth == "api_key":
-        key = parse_env_file(setup.path / ".env").get("ANTHROPIC_API_KEY")
-        if key:
-            with open(inst.path / ".env", "a", encoding="utf-8") as fh:
-                fh.write(f"\nANTHROPIC_API_KEY={key}\n")
+    _bring_key(inst, setup.path)
     if setup.research:
         merged = dict(inst.load_config("research"), **setup.research)
         check_settings(merged, f"the research settings of set-up {setup.name}")
         (inst.config_dir / "research.yaml").write_text(yaml.safe_dump(merged))
         brought.append("research settings: " + ", ".join(sorted(setup.research)))
     return brought
+
+
+def _bring_key(inst: Instance, folder: Path | None) -> None:
+    """Give the instance the API key a set-up's folder holds for Claude, where the settings ask for one."""
+    config = load_agents_config(inst)
+    if folder and config.provider == "claude" and config.auth == "api_key":
+        key = parse_env_file(folder / ".env").get("ANTHROPIC_API_KEY")
+        if key:
+            with open(os.open(inst.path / ".env", os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600), "a", encoding="utf-8") as fh:
+                fh.write(f"\nANTHROPIC_API_KEY={key}\n")
 
 
 def _differences(a: Instance, b: Instance) -> list[str]:
@@ -647,9 +658,10 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
               evaluator_control: str | Path | None = None, bars: int = BARS, held_back: int = HELD_BACK,
               samples: int | None = None, suite: str = "basic", markets: int | None = None, reserved: bool = False,
               score_parallel: int | None = None, earlier: int | None = None, shared_record: bool = False,
-              rows: int | None = None, say=print) -> dict:
+              rows: int | None = None, stop_after: int | None = None, say=print) -> dict:
     """Run the bench and return its scorecard, which is also written under `out`. With `shared_record` the
-    sessions of a market form `rows` rows of `runs` that build on one record (shared_record.py)."""
+    sessions of a market form `rows` rows of `runs` that build on one record (shared_record.py), and a row ends
+    once `stop_after` sessions in a row have added no confirmed effect."""
     setups = list(setups) or [Setup(TEMPLATES, None)]
     if smoke:
         if suite != "basic" or len(setups) != 1 or evaluator or evaluator_control or runs not in (None, 1):
@@ -675,10 +687,14 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
             raise AgentError("--shared-record goes with neither --reserved nor the evaluator's control set")
         if parallel is not None and parallel < 1:
             raise AgentError("--parallel must be at least 1")
-    elif rows is not None:
-        raise AgentError("--rows is only for --shared-record")
-    elif bad := [s.name for s in setups if s.assignments is not None]:
-        raise AgentError(f"{bad[0]}: bench.yaml option 'assignments' is only for --shared-record")
+        if stop_after is not None and runs is None:
+            raise AgentError("with --stop-after also say how many sessions a row may have at most: --runs")
+        if stop_after is not None and (isinstance(stop_after, bool) or not isinstance(stop_after, int) or stop_after < 1):
+            raise AgentError("--stop-after must be at least 1")
+    elif rows is not None or stop_after is not None:
+        raise AgentError("--rows and --stop-after are only for --shared-record")
+    elif bad := [(s.name, key) for s in setups for key in ("assignments", "models") if getattr(s, key) is not None]:
+        raise AgentError(f"{bad[0][0]}: bench.yaml option {bad[0][1]!r} is only for --shared-record")
     rows = 1 if rows is None else rows
     if isinstance(rows, bool) or not isinstance(rows, int) or rows < 1:
         raise AgentError("--rows must be at least 1")
@@ -814,11 +830,12 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                     if s.name not in apis:
                         apis[s.name] = BenchAPI.load(source, choice, s.path)
                 for check_role in ([role, "evaluator"] if evaluator else [role]):
-                    chosen = model_for(source, check_role, s.model or model)
+                    chosen = model_for(source, check_role, s.model or model or (s.models or (None,))[0])
                     if choice == "claude":
                         effort_for(source, check_role, s.effort or effort)
                     else:
-                        apis[s.name].check_model(chosen)
+                        for each in s.models or (chosen,):
+                            apis[s.name].check_model(each)
                 for text in in_turn[s.name] if shared_record else [s.assignment or assignment or default_assignment]:
                     resolve_assignment(source, text)
                 for v in methods[s.name]:
@@ -862,10 +879,14 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
         "setups": [{"name": s.name, "from": s.describe(), "brought": brought[s.name],
                     "assignment": s.assignment or assignment or default_assignment,
                     "variants": methods[s.name], "provider": providers[s.name],
-                    "model": model_for(sources[s.name][first_market], role, s.model or model),
+                    "model": (", ".join(s.models) if s.models
+                              else model_for(sources[s.name][first_market], role, s.model or model)),
                     "effort": efforts[s.name], "max_turns": s.max_turns or max_turns,
                     "contents_sha256": setup_fingerprint(sources[s.name][first_market]),
-                    **({"assignment": ", ".join(in_turn[s.name]), "assignments": in_turn[s.name]} if shared_record else {}),
+                    **({"assignment": ", ".join(in_turn[s.name]), "assignments": in_turn[s.name],
+                        "models": list(s.models or ()), "path": s.path and str(s.path),
+                        "model_id": s.models[-1] if s.models else model_for(sources[s.name][first_market], role, s.model or model)}
+                       if shared_record else {}),
                     **({"series": list(s.series) if isinstance(s.series, tuple) else s.series} if sources_suite else {}),
                     **({"stock_groups": s.research["stock_groups"]} if stocks_suite else {})}
                    for s in setups],
@@ -882,7 +903,9 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
     }
     if multi:
         card["bench"].update(suite=suite, markets=count, reserved=reserved, sessions=sessions,
-                             **({SHARED_RECORD: {"rows": rows, "sessions": runs}} if shared_record else {}))
+                             **({SHARED_RECORD: {"rows": rows, "sessions": runs, "stop_after": stop_after, "keep": keep, "extended": [],
+                                                 "engine_sha256": engine_digest(), "given": fingerprints(sources, card["setups"])}}
+                                if shared_record else {}))
         if graded:
             planted_seeds = [seed + i for i in range(count)]
             card["bench"].update(
@@ -939,40 +962,11 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
         keep_cell(setup, market, score_developer_trial(manifest, sources[setup][market], markets[market]["answers"],
                                                        jobs=jobs))
 
-    stop = threading.Event()
-    gate = threading.Semaphore(parallel or min(load_agents_config(sources[s.name][first_market]).parallel for s in setups))
-
-    def run_rows(s: Setup, name: str, shift: int) -> None:
-        """One set-up's rows on one market. The scorecard is brought up to date after every session."""
-        planted = markets[name]["planted"]
-
-        def scored(manifest: dict) -> None:
-            cell = finder_cell(manifest, [r["id"] for r in planted])
-            add_sources_scores(cell, planted, source_family=FAMILIES[suite].source, parts=FAMILIES[suite].parts)
-            add_record_scores(cell, manifest)
-            keep_cell(s.name, name, cell)
-
-        scored(run_trial(sources[s.name][name], out / "trials" / s.name / name, store, answers_file=markets[name]["answers"],
-                         model=s.model or model, max_turns=s.max_turns or max_turns, keep=keep, effort=s.effort or effort,
-                         bench_api=apis.get(s.name), rows=deal(in_turn[s.name], methods[s.name], rows, runs, shift),
-                         cancel=stop, gate=gate, on_scored=scored, on_end=partial(watch.ended, s.name, name, role),
-                         say=lambda text, where=f"{s.name}/{name}": say(f"{where}: {text}")))
-
-    def run_all_rows() -> None:
-        with ThreadPoolExecutor(len(setups) * len(markets)) as pool:
-            going = [pool.submit(run_rows, s, name, i) for s in setups for i, name in enumerate(markets)]
-            try:
-                for done in as_completed(going):
-                    done.result()
-            except BaseException:           # the running sessions are stopped; what had ended is in the scorecard
-                stop.set()
-                raise
-
     try:
-        say(f"This command will run {sessions} agent sessions.")
+        say(f"This command will run {'at most ' if stop_after else ''}{sessions} agent sessions.")
         _write_scorecard(out, card, watch)
         if shared_record:
-            run_all_rows()
+            run_rows(out, card, sources, apis, watch, parallel=parallel, say=say)
         for s in setups if not shared_record else ():
             for name, market in markets.items():
                 say(f"{s.name} on the market '{name}': {runs} {role} run(s)")
@@ -1057,7 +1051,7 @@ def _write_scorecard(out: Path, card: dict, watch: CallWatch | None = None) -> d
         card["missing"] += [f"{n} on the evaluator's control set" for n in names if n not in reviews["setups"]]
     shared = card["bench"].get(SHARED_RECORD)
     if shared:
-        left = {(n, m): sum(r["ended"] == "not run" for r in cell["runs"]) for n in names for m, cell in cells[n].items()}
+        left = {(n, m): unfinished(cell, shared) for n in names for m, cell in cells[n].items()}
         card["missing"] += [f"{k} session(s) of {n} on the market '{m}'" for (n, m), k in left.items() if k]
         if calls:                       # that comparison deals single sessions, and those of a row are not independent
             calls["comparison"] = None
