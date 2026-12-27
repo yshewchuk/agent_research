@@ -19,13 +19,14 @@ import numpy as np
 
 from . import AgentError
 from .developer_market import DEV_BARS, FINDER_UNSEEN_BARS, GENERATOR_VERSION, HOLDOUT_BARS, SITUATIONS, UNSEEN_BARS
-from .developer_scoring import score_after_checks, strategy_scores_after_checks
+from .developer_scoring import STOPPED_BY_THE_GATES, score_after_checks, strategy_scores_after_checks, without_errors
 from .earlier_market import ROOM, SITUATIONS as EARLIER_SITUATIONS, SUITE as EARLIER_SUITE, still_pays
 from .graded_scorecard import (ALPHA, DEALS, bound_line, compare_graded, compare_scores, compared_scored, scored_of,
                                side_by_side, unscored_line)
 from ..gates.core import INSUFFICIENT, NOT_RELEASED
 
 MAIN = "score_after_checks"
+SCORE_RULE = 2                   # how the main score counts. 1, which no scorecard names: a rejected strategy kept its score
 SCORES = {MAIN: "score after the checks (MAIN)", "score": "score before the checks"}
 OVERALL_KEYS = (
     *SCORES, "submitted", "declined", "unclosed", "gates_passed", "strategies_passed", "passed_but_lost",
@@ -218,8 +219,16 @@ def _compare_key(key: str, pairs: list[tuple[list, list]], **how) -> dict:
     return compare_graded(pairs, directional=_directional(key), **how)
 
 
+def _recounted(cell: dict) -> dict:
+    """The cell, with no score for a session whose evaluation ended in an error. Older scorecards gave it one."""
+    runs = [without_errors(r) for r in cell["runs"]]
+    return dict(cell, runs=runs, scored=sum(bool(r.get("scored")) for r in runs))
+
+
 def summarize_developer(card: dict) -> dict:
     """Build public aggregates for a developer suite. Reserved mode keeps totals only."""
+    card = dict(card, bench=dict(card["bench"], score_rule=SCORE_RULE),
+                cells={name: {m: _recounted(c) for m, c in cells.items()} for name, cells in card["cells"].items()})
     suite = card["bench"].get("suite") or "developer"
     keys = _keys(suite)
     reserved = bool(card["bench"]["reserved"])
@@ -276,7 +285,8 @@ def summarize_developer(card: dict) -> dict:
         k: card["bench"][k]
         for k in ("suite", "generator_version", "reserved", "runs", "markets", "total_markets",
                   "dev_bars", "finder_unseen_bars", "holdout_bars", "unseen_bars",
-                  "sessions", "finished", "seeds_sha256", "earlier", "engine_commit", "engine_modified", "efforts", "providers")
+                  "sessions", "finished", "seeds_sha256", "earlier", "engine_commit", "engine_modified", "efforts", "providers",
+                  "score_rule")
         if k in card["bench"]
     }
     return {
@@ -331,18 +341,19 @@ def _is_unfinished(doc: dict) -> str | None:
 
 
 def _with_main_score(doc: dict, label: str) -> dict:
-    """The scorecard, with the main score worked out from its rows if it was written before there was one."""
-    if all(MAIN in stats for stats in doc["totals"]["overall"].values()):
+    """The scorecard, with the main score worked out again from its rows if it was written under an earlier rule."""
+    if doc["bench"].get("score_rule") == SCORE_RULE:
         return doc
     if not doc.get("cells"):
         why = "a reserved scorecard keeps no strategies"
     elif any(r.get("scored") and score_after_checks(r) is None
-             for cells in doc["cells"].values() for c in cells.values() for r in c["runs"]):
+             for cells in doc["cells"].values() for c in cells.values() for r in _recounted(c)["runs"]):
         why = "a submitted strategy has no gate verdict, unseen measure or score in it"
     else:
         return summarize_developer(doc)
-    raise AgentError(f"the {label} scorecard was written before the score after the checks, which cannot be worked "
-                     f"out from it ({why}); the score before the checks is not compared in its place")
+    raise AgentError(f"the {label} scorecard was written before a rejected strategy counted as a decline in the score "
+                     f"after the checks, which cannot be worked out again from it ({why}); its old figure is not compared "
+                     "in its place")
 
 
 def compare_developer_scorecards(doc_a: dict, path_a: Path, doc_b: dict, path_b: Path, *,
@@ -543,6 +554,8 @@ def format_developer_comparison(result: dict) -> str:
 
 def format_developer(card: dict) -> str:
     from .bench import _evaluator_lines, _table
+    if card.get("cells") and card["bench"].get("score_rule") != SCORE_RULE:
+        card = summarize_developer(card)
 
     b = card["bench"]
     suite = b.get("suite") or "developer"
@@ -613,15 +626,15 @@ def format_developer(card: dict) -> str:
         "Score before the checks: what a session's strategies add to the recorded one on the unseen bars, as a share of what "
         "the best simple version adds. In already_good a decline is 1.0, and a strategy scores by what it adds or loses, 1.0 "
         "at 0.5 of Sharpe ratio; in room_to_improve a decline is 0.0. Worse than the recorded strategy scores < 0.",
-        "Score after the checks (MAIN): the same, except that a strategy the gates would park as insufficient evidence "
+        "Score after the checks (MAIN): the same, except that a strategy the gates reject or park as insufficient evidence "
         "scores 0.0.",
         f"The record holds the recorded strategy and {b['earlier']} other earlier strateg" + ("y." if b["earlier"] == 1 else "ies."),
     ] if earlier else [
         "",
         "Score before the checks: unseen performance as a share of the best simple oracle after costs (by the strategy's "
         "claim); declining is 1.0 in too_costly and false_confirmed and 0.0 elsewhere; losing against the fixed mix scores < 0.",
-        "Score after the checks (MAIN): the same, except that a strategy the gates would park as insufficient evidence "
-        "counts as a decline, because parking spends no test.",
+        "Score after the checks (MAIN): the same, except that a strategy the gates reject or park as insufficient evidence "
+        "counts as a decline, because it goes no further and spends no test.",
     ]
 
     if not b["reserved"]:
@@ -639,8 +652,9 @@ def format_developer(card: dict) -> str:
                         lines.append(f"  Could not score this run. {r['scoring_problem']}")
                     for st in r.get("strategies") or []:
                         why = st.get("gates_failure_category") or st.get("gates_verdict")
-                        gt = ("pass" if st["gates_passed"] else f"parked ({why}), counts as " + ("0" if earlier else "a decline")
-                              if st["gates_verdict"] == INSUFFICIENT else f"fail ({why})")
+                        gt = ("pass" if st["gates_passed"] else
+                              ("parked" if st["gates_verdict"] == INSUFFICIENT else "rejected") + f" ({why}), counts as "
+                              + ("0" if earlier else "a decline") if st["gates_verdict"] in STOPPED_BY_THE_GATES else f"fail ({why})")
                         um = "-" if st.get("unseen_measure") is None else f"{st['unseen_measure']:+.4f}"
                         om = "-" if st.get("oracle_measure") is None else f"{st['oracle_measure']:+.4f}"
                         lines.append(

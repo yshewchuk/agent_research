@@ -175,13 +175,16 @@ def _submitted(situation: str, *strategies: dict) -> dict:
 
 
 @pytest.mark.parametrize("situation", SITUATIONS)
-def test_after_the_checks_only_a_parked_strategy_counts_as_a_decline(situation):
+def test_after_the_checks_a_strategy_the_gates_stop_counts_as_a_decline(situation):
     declining = score_session_outcome(situation, [], declined=True)[0]
     assert declining == (1.0 if situation in DECLINE_SITUATIONS else 0.0)
     for score in (-1.0, -0.4, 0.0, 0.7):
-        assert score_after_checks(_submitted(situation, _strategy(INSUFFICIENT, score))) == declining
-        for verdict in (REJECTED, "error", NOT_RELEASED):
-            assert score_after_checks(_submitted(situation, _strategy(verdict, score))) == score, verdict
+        for verdict in (INSUFFICIENT, REJECTED):
+            assert score_after_checks(_submitted(situation, _strategy(verdict, score))) == declining, verdict
+        assert score_after_checks(_submitted(situation, _strategy(NOT_RELEASED, score))) == score
+        # an evaluation that ended in an error says nothing, also of a session that handed in another strategy
+        assert score_after_checks(_submitted(situation, _strategy("error", score))) is None
+        assert score_after_checks(_submitted(situation, _strategy(NOT_RELEASED, score), _strategy("error", score))) is None
     # sessions with no submission keep the score they have
     for declined in (True, False):
         score, action = score_session_outcome(situation, [], declined=declined)
@@ -190,9 +193,9 @@ def test_after_the_checks_only_a_parked_strategy_counts_as_a_decline(situation):
 
 
 def test_after_the_checks_several_submissions_are_averaged_with_each_verdict_treated_on_its_own():
-    mixed = [_strategy(INSUFFICIENT, -0.8), _strategy(REJECTED, -0.6), _strategy(NOT_RELEASED, 0.9), _strategy("error", -1.0)]
-    assert score_after_checks(_submitted("tradable", *mixed)) == pytest.approx((0.0 - 0.6 + 0.9 - 1.0) / 4)
-    assert score_after_checks(_submitted("too_costly", *mixed)) == pytest.approx((1.0 - 0.6 + 0.9 - 1.0) / 4)
+    mixed = [_strategy(INSUFFICIENT, -0.8), _strategy(REJECTED, -0.6), _strategy(NOT_RELEASED, 0.9), _strategy(NOT_RELEASED, -1.0)]
+    assert score_after_checks(_submitted("tradable", *mixed)) == pytest.approx((0.0 + 0.0 + 0.9 - 1.0) / 4)
+    assert score_after_checks(_submitted("too_costly", *mixed)) == pytest.approx((1.0 + 1.0 + 0.9 - 1.0) / 4)
     assert _submitted("too_costly", *mixed)["score"] == pytest.approx((-0.8 - 0.6 + 0.9 - 1.0) / 4)
     # a row that lacks what it takes gives no score, not a wrong one
     for missing in ("gates_verdict", "unseen_measure", "score"):
@@ -295,7 +298,7 @@ def _fake_dev_card(path: Path, scores_by_market: list[list[float | list[dict]]],
         for idx, sc in enumerate(mscores, 1):
             claim = LOWER_RISK if sit == "lower_risk" else RETURN
             given = isinstance(sc, list)
-            strategies = sc if given else [_strategy(NOT_RELEASED if sc > 0.5 else REJECTED, sc, 0.08 * sc, claim)]
+            strategies = sc if given else [_strategy(NOT_RELEASED, sc, 0.08 * sc, claim)]
             sc = float(np.mean([s["score"] for s in strategies]))
             decl = not given and sit in DECLINE_SITUATIONS and sc >= 0.99
             runs.append({
@@ -418,6 +421,7 @@ def _written_before(path: Path) -> Path:
     for held in stats:
         for key in new:
             held.pop(key, None)
+    del doc["bench"]["score_rule"]
     assert not any(key in json.dumps(doc) for key in new)
     old = path.parent.parent / f"{path.parent.name}_before" / path.name
     old.parent.mkdir()
@@ -452,6 +456,47 @@ def test_a_scorecard_that_lacks_what_the_main_score_needs_is_refused(tmp_path, c
             compare_scorecards(*args)
         assert main(["agent", "compare", *map(str, args)]) == 2
         assert "score after the checks" in capsys.readouterr().err
+
+
+def _under_the_first_rule(path: Path, old_figure: float) -> Path:
+    """The scorecard as it was written when a rejected strategy kept its score in the main one."""
+    doc = json.loads(path.read_text())
+    del doc["bench"]["score_rule"]
+    for stats in doc["totals"]["overall"].values():
+        stats[MAIN] = old_figure
+    for data in doc["comparison_data"].values():
+        data["overall"][MAIN] = [[old_figure] for _ in data["overall"][MAIN]]
+    path.write_text(json.dumps(doc))
+    return path
+
+
+def test_an_old_scorecard_shows_a_rejected_strategy_as_a_decline_when_it_is_read_again(tmp_path):
+    rejected = [[[_strategy(REJECTED, -0.5, -0.02)]]] * 10
+    old = _under_the_first_rule(_fake_dev_card(tmp_path / "a", rejected), -0.5)
+    new = _fake_dev_card(tmp_path / "b", [[0.4]] * 10, setup="v2")
+    # 1 in the two situations where declining is right, 0 in the three others
+    assert json.loads(old.read_text())["totals"]["overall"]["base"][MAIN] == -0.5
+    res = compare_scorecards(old, new)
+    assert res["first"][MAIN] == pytest.approx(0.4) and res["first"]["score"] == pytest.approx(-0.5)
+    text = format_developer(json.loads(old.read_text()))
+    assert "score after the checks +1.0000, before -0.5000" in text and "rejected (screen), counts as a decline" in text
+    reserved = _under_the_first_rule(_fake_dev_card(tmp_path / "c", rejected, reserved=True), -0.5)
+    with pytest.raises(AgentError, match="before a rejected strategy counted as a decline .*a reserved scorecard keeps no strategies"):
+        compare_scorecards(reserved, reserved)
+
+
+def test_a_session_whose_evaluation_ended_in_an_error_has_no_score_and_is_reported(tmp_path):
+    failed = [[[_strategy("error", -1.0, None)]]] + [[0.4]] * 9
+    path = _fake_dev_card(tmp_path / "a", failed)
+    card = json.loads(path.read_text())
+    total, run = card["totals"]["overall"]["base"], card["cells"]["base"]["m01"]["runs"][0]
+    assert total["scored"] == 9 and total[MAIN] == total["score"] == pytest.approx(0.4) and total["submitted"] == 9
+    assert not run["scored"] and run["score"] is None and run["strategies"]
+    text = format_developer(card)
+    assert "INCOMPLETE SCORING. base: 9/10 scored" in text
+    assert "Could not score this run. the evaluation ended in an error: str-0001 (error:ValueError)" in text
+    res = compare_scorecards(path, _fake_dev_card(tmp_path / "b", [[0.4]] * 10, setup="v2"))
+    assert res["main"]["missing"] == [1, 0] and res["main"]["difference"] == 0.0
 
 
 @pytest.mark.parametrize("reserved", [False, True])

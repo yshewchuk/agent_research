@@ -10,8 +10,8 @@ every claim, so changing the claim or the size of the position gains nothing.
 - `already_good`: a decline scores 1. A strategy scores more than 0 when it adds to the recorded one and less
   than 0 when it is worse, 1 and -1 at half a point of Sharpe ratio. An open session scores 0.
 
-Several strategies score their mean. After the checks (the main score), a strategy the gates park scores 0 in both
-situations: it spent no test, but handing it in was not the same as seeing there was nothing to add.
+Several strategies score their mean. After the checks (the main score), a strategy the gates reject or park scores 0 in
+both situations: it spent no test, but handing it in was not the same as seeing there was nothing to add.
 """
 from __future__ import annotations
 

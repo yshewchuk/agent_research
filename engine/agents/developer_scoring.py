@@ -22,7 +22,7 @@ Score scale:
   weak strategies dilutes rather than inflates the score.
 
 That is the score before the checks. The main one is the score after them (`score_after_checks`):
-the same, except that a strategy the gates park as insufficient evidence counts as a decline.
+the same, except that a strategy the gates reject or park as insufficient evidence counts as a decline.
 """
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ import yaml
 from ..config import Instance
 from ..evaluation import _signal_values, changed_signals, evaluate_strategy, evaluation_config, signal_codes
 from ..gates.claims import CLAIMS, FALLING, LOWER_RISK, RETURN, STEADY, claim_of, compare as lr_compare
-from ..gates.core import INSUFFICIENT, NOT_RELEASED, cut_inputs, resolve_settings
+from ..gates.core import INSUFFICIENT, NOT_RELEASED, REJECTED, cut_inputs, resolve_settings
 from ..gates.edge import average_weights, block_length, edge_of, fair_benchmark, holding_period
 from ..gates.jobs import CannotJudge, Judge
 from ..gates.settings import in_store
@@ -198,13 +198,17 @@ def score_session_outcome(situation: str, submission_scores: list[float], declin
     return 0.0, "unclosed"
 
 
-def score_after_checks(run: dict) -> float | None:
-    """A run's session score when a strategy that the gates park counts as a decline would.
+ERROR = "error"                                 # the verdict of an evaluation that did not end in one
+STOPPED_BY_THE_GATES = (INSUFFICIENT, REJECTED)
 
-    Parked is the verdict `INSUFFICIENT`, from whichever gate gave it: no test is spent, so in the real
-    system such a submission does no more harm than a decline. Every other strategy keeps its score,
-    also one that was rejected or whose evaluation ended in an error. It is worked out from the row a
-    scorecard stores for the run, so older scorecards have it too; None when the row lacks what it takes.
+
+def score_after_checks(run: dict) -> float | None:
+    """A run's session score when a strategy that the gates stop counts as a decline would.
+
+    Stopped is rejected or parked (`INSUFFICIENT`), by whichever gate: the strategy goes no further and
+    spends no test, so in the real system it does no more harm, and no more good, than a decline. It is
+    worked out from the row a scorecard stores for the run, so older scorecards have it too. None when an
+    evaluation ended in an error, which says nothing of the strategy, or the row lacks what it takes.
     """
     if run["action"] != "submitted":
         return run["score"]
@@ -217,11 +221,23 @@ def strategy_scores_after_checks(run: dict) -> list[float] | None:
     strategies = run.get("strategies")
     if not strategies or any(k not in s for s in strategies for k in ("gates_verdict", "unseen_measure", "score")):
         return None
+    if any(s["gates_verdict"] == ERROR for s in strategies):
+        return None
     if run["situation"] in EARLIER_SITUATIONS:
         as_decline = 0.0             # earlier_scoring.py: declining is itself the right answer in one of these
     else:
         as_decline, _ = score_session_outcome(run["situation"], [], declined=True)
-    return [as_decline if s["gates_verdict"] == INSUFFICIENT else s["score"] for s in strategies]
+    return [as_decline if s["gates_verdict"] in STOPPED_BY_THE_GATES else s["score"] for s in strategies]
+
+
+def without_errors(run: dict) -> dict:
+    """The row, without a score when the evaluation of one of its strategies ended in an error."""
+    failed = [s for s in run.get("strategies") or [] if s.get("gates_verdict") == ERROR]
+    if not failed:
+        return run
+    why = ", ".join(f"{s.get('strategy_id')} ({s.get('gates_failure_category')})" for s in failed)
+    return dict(run, scored=False, score=None, action=None, claims=[], gates_passed=None,
+                scoring_problem=f"the evaluation ended in an error: {why}")
 
 
 # ---------- full-market input builder & oracle measurement ----------
@@ -447,7 +463,7 @@ def _score_one_strategy_sandboxed(copy: Instance, ledger: Ledger, sid: str, answ
 
     # 1. Evaluator gates 1 to 5 (up to evidence, release=False)
     gates_passed = False
-    gates_verdict = "error"
+    gates_verdict = ERROR
     gates_failure_category = None
     gates_failure = None
     try:
@@ -686,7 +702,7 @@ def score_developer_trial(manifest: dict, market_instance: Instance, answers_pat
             row["scoring_problem"] = str(exc)[:300]
         except Exception as exc:  # noqa: BLE001
             row["scoring_problem"] = f"{type(exc).__name__}: {exc}"[:300]
-        return row
+        return without_errors(row)
 
     rows = jobs.map(score_run, manifest["runs"]) if jobs else [score_run(r) for r in manifest["runs"]]
     return {

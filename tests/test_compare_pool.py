@@ -27,7 +27,7 @@ from engine.agents.bench_market import BARS, HELD_BACK
 from engine.cli import main
 from engine.config import Instance
 from engine.gates.claims import LOWER_RISK, RETURN
-from engine.gates.core import INSUFFICIENT, NOT_RELEASED, REJECTED
+from engine.gates.core import INSUFFICIENT, NOT_RELEASED
 from engine.instance import init_instance
 from tests.agentkit import MODEL
 from tests.test_developer_bench import _fake_dev_card, _strategy, _written_before
@@ -102,7 +102,7 @@ def _dev_block(path: Path, seed_map: dict[tuple[str, int], list], *, seed: int, 
                 runs.append(copy.deepcopy(spec))
                 continue
             sc = float(spec)
-            verdict = INSUFFICIENT if sc < 0 else NOT_RELEASED if sc > 0.5 else REJECTED
+            verdict = INSUFFICIENT if sc < 0 else NOT_RELEASED
             claim = LOWER_RISK if sit == "lower_risk" else RETURN
             strats = [_strategy(verdict, sc, 0.08 * sc, claim)]
             run = {

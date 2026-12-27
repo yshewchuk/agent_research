@@ -214,11 +214,13 @@ def _session(situation: str, *strategies: tuple[str, float]) -> dict:
     return {"situation": situation, "scored": True, "action": action, "score": score, "strategies": rows}
 
 
-def test_declining_is_right_only_where_there_is_no_room_and_a_parked_strategy_never_counts_as_a_decline():
+def test_declining_is_right_only_where_there_is_no_room_and_a_strategy_the_gates_stop_never_counts_as_a_decline():
     assert score_after_checks(_session(GOOD)) == 1.0 and score_after_checks(_session(ROOM)) == 0.0
     for situation in SITUATIONS:
-        assert score_after_checks(_session(situation, (INSUFFICIENT, -0.8))) == 0.0
-        assert score_after_checks(_session(situation, (REJECTED, -0.8))) == pytest.approx(-0.8)
+        for verdict in (INSUFFICIENT, REJECTED):
+            assert score_after_checks(_session(situation, (verdict, -0.8))) == 0.0
+        assert score_after_checks(_session(situation, (NOT_RELEASED, -0.8))) == pytest.approx(-0.8)
+        assert score_after_checks(_session(situation, ("error", -0.8))) is None
         assert score_session_outcome(situation, [], declined=False) == (0.0, "unclosed")
     assert score_after_checks(_session(ROOM, (NOT_RELEASED, 0.9), (INSUFFICIENT, 0.7))) == pytest.approx(0.45)
 
@@ -296,11 +298,11 @@ def test_the_best_strategy_how_many_and_the_use_of_the_lost_signal_stand_beside_
     def run(situation, pays, used, *strategies):
         return {"runs": [dict(_session(situation, *strategies), lost_signal={"used": used, "still_pays": pays})]}
 
-    # a good strategy with a weak one beside it, and one that the gates parked
+    # a good strategy with one the gates rejected beside it, and one that they parked
     good = run(ROOM, True, True, (NOT_RELEASED, 0.9), (REJECTED, -0.5), (INSUFFICIENT, 1.0))
     values = {k: _row_values(good, k)[0] for k in HANDED_KEYS}
     assert values == {"best_score": 0.9, "strategies_handed_in": 3, "used_lost_signal_paying": 1, "used_lost_signal_dead": None}
-    assert score_after_checks(good["runs"][0]) == pytest.approx(0.4 / 3)
+    assert score_after_checks(good["runs"][0]) == pytest.approx(0.9 / 3)
     declined = run(GOOD, False, False)
     assert [_row_values(declined, k)[0] for k in HANDED_KEYS] == [None, 0, None, 0]
     answers = {"lost_test": {"strategy_id": "str-0002", "signal": "sig-0004", "still_pays": False}}

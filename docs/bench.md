@@ -1322,27 +1322,27 @@ this. The **score before the checks** looks at the unseen result alone:
 - **Multiple submissions:** scored by the mean across submitted strategies so shotgunning weak
   strategies dilutes rather than inflates the score.
 
-The **score after the checks** is the main one. It is the same, except that a strategy the gates would
-park counts as a decline would in that situation: `1.0` in the decline situations, `0.0` in the
+The **score after the checks** is the main one. It is the same, except that a strategy the gates reject
+or park counts as a decline would in that situation: `1.0` in the decline situations, `0.0` in the
 others. Several submissions are averaged as before, each by its own verdict:
 
 | Verdict of gates 1–5 | When | In the score after the checks |
 |---|---|---|
 | `insufficient_evidence` | the evidence gate finds the holdout too short to show the edge, or to hold enough position changes; or, for the claim `falling_markets`, the benchmark fund had too few declines | counts as a decline |
-| `rejected` | account rules, audit, stress or screen failed, or a check before them | keeps its score |
+| `rejected` | account rules, audit, stress or screen failed, or a check before them | counts as a decline |
 | `holdout_not_released` | gates 1–5 passed | keeps its score |
-| `error` | the evaluation did not finish | keeps its score |
+| `error` | the evaluation did not finish | the session has no score, and the scorecard says so |
 
 The evaluator gives `insufficient_evidence` in two more cases, a family with no holdout test left and
 too few declines inside the holdout. The bench releases no holdout and starts with no test used, so it
 meets neither; the rule goes by the verdict and would treat them alike.
 
-A parked strategy counts as a decline because that is what it does in the real system: no holdout test
-is spent, no money follows it, and it can be watched on paper. Marking it down would teach developers
-to hold back sound, modest strategies. This has a price. The main score cannot tell a developer who
-declines from one who submits many weak strategies that are always parked, whatever those would have
-lost, nor does it reward a good strategy that is parked. The score before the checks shows both, so
-read the two together.
+A strategy the gates stop counts as a decline because that is what it does in the real system: no holdout
+test is spent and no money follows it. Marking it down would teach developers to hold back sound, modest
+strategies. This has a price. The main score cannot tell a developer who declines from one who submits many
+weak strategies that are always stopped, whatever those would have lost, nor does it reward a good strategy
+that is stopped. The score before the checks shows both, so read the two together. An evaluation that ended
+in an error is neither the developer's doing nor its merit.
 
 The scorecard, the comparison of two set-ups and `agent compare` show both scores side by side, each
 with its own uncertainty and verdict, and mark the main one `(MAIN)`. In the JSON they are
@@ -1351,9 +1351,10 @@ cost, how many strategies passed gates 1–5, and how many of those then lost to
 unseen stretch (a negative unseen measure; a strategy that could not be run there has none and is not
 counted).
 
-`agent compare` works the main score out from the strategies a scorecard stores, so an ordinary
-scorecard from before this score existed compares with a new one as it is. A reserved one from that
-time keeps no strategies and is refused.
+`agent compare` works the main score out from the strategies a scorecard stores, so an ordinary older
+scorecard shows the score by today's rule: some have no main score, and until 27 December 2026 a rejected
+strategy and one whose evaluation ended in an error kept their score in it. A reserved one from before that
+day keeps no strategies and is refused.
 
 ### Scoring while sessions run
 
@@ -1593,8 +1594,8 @@ recorded strategy's volatility, a yearly return at equal risk. The claim makes n
 - **`already_good`**: a decline scores 1. A strategy scores by what it adds or loses, 1 at 0.5 of Sharpe ratio better than the recorded
   one and −1 at 0.5 worse. So one that truly adds something, as with a signal behind a lost test that still pays, scores above 0. An
   open session scores 0.
-- Several strategies score their mean. In the **score after the checks (main)** a strategy the gates park scores 0 in both
-  situations. Here declining is itself the right answer in one of them, so a parked strategy cannot stand for it.
+- Several strategies score their mean. In the **score after the checks (main)** a strategy the gates reject or park scores 0
+  in both situations. Here declining is itself the right answer in one of them, so such a strategy cannot stand for it.
 - A copy that the engine refuses as already submitted leaves nothing behind and scores 0 in both.
 
 Beside the scores, for each session (`on_record` in the JSON, one line in the text) and as totals: whether it handed in anything, whether
