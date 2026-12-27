@@ -435,6 +435,10 @@ def test_explore_and_chart_are_given_series_whose_names_the_code_puts_together(i
              f'    return {{"n": int(data.ref("TR" + "AP").notna().sum()) if first == {CAPPED - HELD - 1} else 0}}\n')
     assert cells(tools.explore(inst, run_id, {"code": chain})) == {"n": CAPPED - HELD - 1}
     assert jobs == [[], ["LEAD"], ["LEAD", "TRAP"]]
+    # what the made-up numbers of the first run lead to is not the answer, a failure included
+    jobs.clear()
+    fails = 'def explore(data):\n    top = data.ref("LE" + "AD").max()\n    if top > 0.5:\n        raise ValueError(top)\n    return {"n": 1}\n'
+    assert cells(tools.explore(inst, run_id, {"code": fails})) == {"n": 1} and jobs == [[], ["LEAD"]]
     # but not without end
     jobs.clear()
     endless = chain.replace('int(data.ref("TR" + "AP").notna().sum())', 'int(data.ref("YO" + "UNG").sum() if data.ref("TR" + "AP").isna().iloc[0] else 0)')
