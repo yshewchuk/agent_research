@@ -1075,6 +1075,7 @@ uv run research agent extend-shared ~/bench/row --add 5
   of one provider.
 - `--stop-after S` ends a row once S sessions in a row have added no confirmed effect; `--runs` is then the most it
   may have and must be given. A stopped row counts as level from there on, and the scorecard says that it was stopped.
+  On the empty market nothing can be added, so every row ends after S sessions.
 - `extend-shared OUT --add N` adds sessions to every row, after holding any that an interruption left out (`--add 0`
   holds only those). It uses the markets, texts and settings kept in OUT and refuses if they or the engine changed. The
   rows keep their stop rule unless `--stop-after` gives another (0 for none).

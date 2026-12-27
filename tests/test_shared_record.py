@@ -422,6 +422,22 @@ def test_a_row_from_the_tools_to_the_scorecard(tmp_path, markets, one_market):
     assert "started with the ledger left by r1-02" in (out / "trials" / "keen" / "planted" / "report.txt").read_text()
 
 
+def test_the_commands(tmp_path, monkeypatch, markets, one_market, quiet, capsys):
+    a = ids(markets)[0]
+    agents = Agents(monkeypatch, lambda market, n: [signal(a, confirmed=True)] if market == "planted" and n == 1 else [])
+    out = tmp_path / "out"
+    assert main(["agent", "bench", "--suite", "marketwide", "--shared-record", "--markets", "1", "--rows", "2", "--runs", "4", "--stop-after", "2",
+                 "--model", MODEL, "--out", str(out)]) == 0
+    text = capsys.readouterr().out
+    assert "2 row(s) of up to 4 a market" in text and "2 of 2 row(s) ended by the stop rule" in text
+    assert len(agents.saw["planted"]) == 3 + 2 and len(agents.saw["none"]) == 2 + 2          # the effect is found by the first row alone
+    assert main(["agent", "extend-shared", str(out), "--add", "1", "--stop-after", "0"]) == 0
+    assert "Made longer by 1 session(s) a row" in capsys.readouterr().out and len(agents.saw["planted"]) == len(agents.saw["none"]) == 2 * 5
+    assert main(["agent", "extend-shared", str(tmp_path / "nowhere"), "--add", "1"]) == 2
+    with pytest.raises(SystemExit):
+        main(["agent", "extend-shared", str(out)])                  # how many has to be said
+
+
 # ---------- a row and independent sessions ----------
 
 def test_the_expected_curve_of_independent_sessions_by_hand():
