@@ -30,7 +30,7 @@ from typing import ClassVar
 
 from ..config import ConfigError, Instance
 from . import SERVER_NAME, AgentError
-from .settings import _mapping, check_outside, inside, load_agents_config
+from .settings import _mapping, check_outside, inside, load_agents_config, load_budget
 
 TESTED = ("0.180.0",)
 SYSTEM_SETTINGS = Path("/etc/codex")       # read by every session, whatever its home: settings, requirements, skills
@@ -301,6 +301,7 @@ class Codex:
         if not isinstance(about, dict) or not isinstance(about.get("home"), str) or not about["home"].strip():
             raise ConfigError("set codex.home in config/agents.yaml to the folder that holds the login (docs/bench.md)")
         given = cls(Path(about["home"].strip()).expanduser(), str(about.get("command") or "codex").strip(), {})
+        given.command = os.path.abspath(given._executable())
         given.check()
         with tempfile.TemporaryDirectory(prefix="research-codex-") as folder:
             listing = given._ask(Path(folder), "debug", "models", "--bundled")
@@ -315,13 +316,16 @@ class Codex:
             raise AgentError("Codex did not list its models") from None
         return given
 
-    def _ask(self, home: Path, *args: str) -> subprocess.CompletedProcess:
-        env = environment(home)
-        executable = shutil.which(self.command, path=env["PATH"])
-        if executable is None:
+    def _executable(self) -> str:
+        found = shutil.which(self.command, path=environment(self.home)["PATH"])
+        if found is None:
             raise AgentError(f"Codex was not found ({self.command!r}); install version {TESTED[-1]} or set codex.command in config/agents.yaml")
+        return found
+
+    def _ask(self, home: Path, *args: str) -> subprocess.CompletedProcess:
         try:
-            return subprocess.run([executable, *args], cwd=home, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            return subprocess.run([self._executable(), *args], cwd=home, env=environment(home), stdin=subprocess.DEVNULL, capture_output=True,
+                                  text=True, timeout=60)
         except (OSError, subprocess.TimeoutExpired):
             raise AgentError(f"Codex did not answer ({args[0]})") from None
 
@@ -365,6 +369,8 @@ class Codex:
 
         if (parallel or load_agents_config(source).parallel) > AT_ONCE:
             raise AgentError(f"at most {AT_ONCE} sessions at once may share one ChatGPT login: pass --parallel {AT_ONCE} or less")
+        if load_budget(source).max_usd is not None:
+            raise AgentError("a ChatGPT plan has no dollar limit to hold: leave per_run.max_usd in config/budgets.yaml empty for this set-up")
         self.hold()
         for model in models:
             try:

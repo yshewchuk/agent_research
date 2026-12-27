@@ -2,6 +2,7 @@
 stub of Codex and, where Codex is installed, on Codex itself without a way to any other machine."""
 import json
 import os
+import signal
 import subprocess
 import threading
 import time
@@ -12,13 +13,13 @@ from pathlib import Path
 
 import pytest
 
-from engine.agents import AgentError, bench, codex, launcher
+from engine.agents import AgentError, bench, codex
 from engine.agents.codex import AT_ONCE, Codex, credits
 from engine.agents.codex_session import Record, reset_time, safe
 from engine.agents.failed_calls import KEY as FAILED_CALLS
 from engine.agents.launcher import run_agent
 from engine.agents.session_digest import read_transcript
-from engine.agents.settings import BenchAPI, load_agents_config
+from engine.agents.settings import BenchAPI
 from engine.cli import main
 from engine.config import ConfigError
 from engine.instance import TEMPLATES
@@ -26,6 +27,7 @@ from tests import codex_stub
 from tests.agentkit import FINDER_TOOLS, make_instance, set_budget
 from tests.codexkit import SECRET, Script, call, make_login, offline_codex
 from tests.stores import set_config
+from tests.test_bench import needs_sandbox
 
 MODEL = "gpt-6.2-sol"
 SMALL = dict(bars=900, held_back=300, samples=100)
@@ -63,24 +65,36 @@ def hold(inst, api, *steps, **options):
     return summary, events, model.requests
 
 
-def processes(marker: str) -> list[int]:
-    """The processes with `marker` in their command line."""
+def processes(folder: Path) -> list[int]:
+    """The processes that work in `folder` or name it: Codex and the tool server of a test. Others may run on this machine."""
     found = []
     for entry in Path("/proc").iterdir():
         if entry.name.isdigit() and int(entry.name) != os.getpid():
             try:
-                if marker.encode() in (entry / "cmdline").read_bytes():
+                if os.readlink(entry / "cwd").startswith(str(folder)) or str(folder).encode() in (entry / "cmdline").read_bytes():
                     found.append(int(entry.name))
             except OSError:
                 pass
     return found
 
 
-def none_left(marker: str, within: float = 5) -> bool:
+def sandboxes(folder: Path) -> list[int]:
+    """What the tool servers among them have started to run submitted code."""
+    found = []
+    for pid in processes(folder):
+        try:
+            found += [int(child) for task in Path(f"/proc/{pid}/task").iterdir() for child in (task / "children").read_text().split()
+                      if "sandbox" in Path(f"/proc/{child}/cmdline").read_text()]
+        except OSError:
+            pass
+    return found
+
+
+def none_left(folder: Path, within: float = 5) -> bool:
     end = time.monotonic() + within
-    while processes(marker) and time.monotonic() < end:
+    while processes(folder) and time.monotonic() < end:
         time.sleep(0.05)
-    return not processes(marker)
+    return not processes(folder)
 
 
 # ---------- a session ----------
@@ -126,10 +140,11 @@ def test_a_session_leaves_the_records_of_the_other_providers(command, made, tmp_
     assert set(seen["env"]) - {"CODEX_REFRESH_TOKEN_URL_OVERRIDE"} == {"PATH", "LANG", "HOME", "CODEX_HOME"} and seen["env"]["HOME"] == seen["env"]["CODEX_HOME"]
     assert seen["entries"] == [] and seen["home"] == {"auth.json": False, "config.toml": False, "models.json": False, "role.md": False}
     assert not Path(seen["env"]["CODEX_HOME"]).exists() and str(inst.path) not in str(seen["work"])
-    assert none_left(summary["run"])
+    assert none_left(tmp_path)
 
 
-def test_a_long_reply_reaches_the_model_whole(command, made, monkeypatch):
+@needs_sandbox
+def test_a_long_reply_reaches_the_model_whole(command, made):
     inst, api = made(command)
     code = "result = {'numbers': [[i, i * 7] for i in range(4000)]}"
     summary, events, requests = hold(inst, api, [call("explore", {"code": code})], ["Done."])
@@ -166,39 +181,40 @@ def test_the_login_is_linked_and_seen_nowhere(command, made, tmp_path, monkeypat
 
 # ---------- the limits of a session, and its end ----------
 
-def test_the_most_turns(command, made):
+def test_the_most_turns(command, made, tmp_path):
     inst, api = made(command)
     summary, events, requests = hold(inst, api, [call("list_universe", {})], max_turns=3)
     assert summary["ended"] == "turn_limit" and summary["turns"] == 3
     assert summary["tool_calls"]["total"] == 3 or summary["tool_calls"]["by_tool"]["list_universe"]["ok"] == 3
-    assert events[-1]["subtype"] == "error_max_turns" and none_left(summary["run"])
+    assert events[-1]["subtype"] == "error_max_turns" and none_left(tmp_path)
 
 
+@needs_sandbox
 @pytest.mark.parametrize("end", ["time", "cancel", "killed"])
-def test_nothing_is_left_running(command, made, end, monkeypatch):
+def test_nothing_is_left_running(command, made, end, tmp_path):
     """Stopped while a tool runs submitted code, which has a session of its own."""
     inst, api = made(command)
     if end == "time":
         set_budget(inst, max_minutes=0.12)
-    cancel, sandboxes = threading.Event(), []
+    cancel, seen = threading.Event(), []
 
     def meanwhile():
         until = time.monotonic() + 40
-        while not sandboxes and time.monotonic() < until:
-            sandboxes.extend(processes("engine.sandbox") or processes("/job-"))
-            time.sleep(0.05)
+        while not seen and time.monotonic() < until:
+            seen.extend(sandboxes(tmp_path))
+            time.sleep(0.02)
         if end == "cancel":
             cancel.set()
         elif end == "killed":
-            os.kill(next(p for p in processes("--strict-config") if "exec" in Path(f"/proc/{p}/cmdline").read_text()), 9)
+            os.kill(next(p for p in processes(tmp_path) if "--strict-config" in Path(f"/proc/{p}/cmdline").read_text()), 9)
 
     watcher = threading.Thread(target=meanwhile)
     watcher.start()
     summary, events, _ = hold(inst, api, [call("explore", {"code": "while True:\n    pass"})], cancel=cancel)
     watcher.join()
-    assert sandboxes and summary["ended"] == ("time_limit" if end == "time" else "error"), summary["detail"]
+    assert seen and summary["ended"] == ("time_limit" if end == "time" else "error"), summary["detail"]
     assert summary["lost_to_provider"] is False and summary["run_ended"] and summary["work_dir_removed"]
-    assert none_left(summary["run"]) and all(not Path(f"/proc/{pid}").exists() or "Z" in Path(f"/proc/{pid}/stat").read_text() for pid in sandboxes)
+    assert none_left(tmp_path) and not any(Path(f"/proc/{pid}/cmdline").exists() and Path(f"/proc/{pid}/cmdline").read_bytes() for pid in seen)
 
 
 def test_waiting_for_the_model_at_the_time_limit(command, made, monkeypatch):
@@ -252,7 +268,7 @@ def test_whatever_is_not_ours_ends_the_session(made, tmp_path, odd, said):
         set_config(inst, "agents", startup_seconds=3)
     summary, _, _ = hold(inst, api, [call("list_universe", {})], [call("list_universe", {})], ["Done."])
     assert summary["ended"] == ("error" if "error" in str(odd) else "gate_failure") and said in summary["detail"], summary["detail"]
-    assert none_left(summary["run"])
+    assert none_left(tmp_path)
     if "tool" in odd or "text" in odd:
         assert summary["tool_calls"]["total"] == 0
         with pytest.raises(AgentError, match="no session was started"):
@@ -316,6 +332,9 @@ def test_models_efforts_and_sessions_at_once(command, made, tmp_path):
             api.check_model(model, effort)
     with pytest.raises(AgentError, match="at most 3 sessions at once"):
         api.prepare(inst, "finder", "disguised", "finder_open.md", [MODEL], None, folder=tmp_path / "dry", parallel=AT_ONCE + 1)
+    set_budget(inst, max_usd=2)
+    with pytest.raises(AgentError, match="no dollar limit"):
+        api.prepare(inst, "finder", "disguised", "finder_open.md", [MODEL], None, folder=tmp_path / "dry", parallel=1)
 
 
 @pytest.mark.parametrize("role", ["finder", "developer", "evaluator"])
@@ -410,6 +429,24 @@ def test_a_benchmark(command, tmp_path, scripted, capsys):
     assert main(["agent", "survey-sessions", "--bench", str(out), "--out", str(tmp_path / "survey"), "--parallel", "1"]) == 0
     read = json.loads((tmp_path / "survey/survey.json").read_text())
     assert "unknown symbo" in json.dumps(read) and "it has no transcript" not in json.dumps(read)
+
+
+@needs_sandbox
+def test_ctrl_c_leaves_nothing_running(command, tmp_path, scripted, capsys):
+    answer, seen = scripted
+    answer([call("explore", {"code": "while True:\n    pass"})])
+    folder = set_up(tmp_path, command)
+
+    def press():
+        until = time.monotonic() + 60
+        while not sandboxes(tmp_path) and time.monotonic() < until:
+            time.sleep(0.02)
+        os.kill(os.getpid(), signal.SIGINT)
+
+    threading.Thread(target=press).start()
+    assert main(["agent", "bench", "--out", str(tmp_path / "out"), "--setup", str(folder), "--model", MODEL, "--provider", "codex",
+                 "--smoke", "--parallel", "1"]) == 130
+    assert none_left(tmp_path) and list((tmp_path / "work").iterdir()) == []
 
 
 def test_no_session_after_the_plans_limit(tmp_path, scripted, capsys):

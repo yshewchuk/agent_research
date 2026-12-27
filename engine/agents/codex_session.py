@@ -56,7 +56,8 @@ class Record:
 
     def __init__(self, home: Path):
         self.home, self.file, self.rest = home, None, b""
-        self.given: list[dict] = []                    # what the model was given to begin with
+        self.given: list[dict] = []                    # what the model was given to begin with, until it is `checked`
+        self.checked = False
         self.settings: dict | None = None              # model, effort and permissions, as Codex took them
         self.replies = self.asked = self.asked_last = self.shortened = 0
         self.usage: Counter = Counter()
@@ -90,7 +91,7 @@ class Record:
             what, role = body.get("type"), body.get("role")
             if what == "additional_tools" or what == "message" and role != "assistant":
                 item = {k: body.get(k) for k in ("type", "role", "tools", "content")}
-                if not self.replies:
+                if not self.checked:
                     self.given.append(item)
                 elif item not in self.given:           # it may be given again after the conversation was shortened
                     self.foreign = self.foreign or f"a text or tool given to the model later on ({what}, {role})"[:200]
@@ -172,7 +173,7 @@ def run_session(api: Codex, model: str, effort: str, role_text: str, prompt: str
                 clock: float, cancel) -> tuple[str, str, int | None]:
     """How the session ended, the detail and Codex's exit status. `api.wait_turn` was called before."""
     proc, record, waiting_turn = None, None, True
-    ended, detail, lost, final = "error", "", False, None
+    ended, detail, lost, final, final_at = "error", "", False, None, None
     names = {t.name for t in tools}
     open_calls: set[str] = set()
     answered = 0
@@ -204,7 +205,9 @@ def run_session(api: Codex, model: str, effort: str, role_text: str, prompt: str
         want = {"model": model, "effort": effort, "approval_policy": "never", "cwd": str(work)}
         problems += [f"its {k} is {str(v)[:80]!r}" for k, v in record.settings.items() if v != want[k]]
         if problems:
+            api.stopped = api.stopped or f"a session was not given exactly our tools and texts: {'; '.join(problems)}"[:1000]
             return "; ".join(problems)[:1000]
+        record.checked = True
         session.init = {"type": "system", "subtype": "init", "model": model, "effort": effort, "provider": api.provider,
                         "tools": [PREFIX + t.name for t in tools], "mcp_servers": [{"name": SERVER_NAME, "status": "connected"}],
                         "cwd": str(work)}
@@ -263,12 +266,12 @@ def run_session(api: Codex, model: str, effort: str, role_text: str, prompt: str
 
         threading.Thread(target=listen, daemon=True).start()
         deadline = clock + budget.max_minutes * 60
-        stopped, shortened = True, 0                     # stopped by us, unless Codex ends by itself
+        stopped, patience, shortened = True, AFTER_RESULT_SECONDS, 0      # stopped by us, unless Codex ends by itself
         while True:
             now = time.monotonic()
             record.read()
             if not session.init and (wrong := gate(must=False)):
-                ended, detail, api.stopped = "gate_failure", wrong, api.stopped or f"a session was not given what it should be: {wrong}"
+                ended, detail = "gate_failure", wrong
                 break
             if record.replies or now >= clock + TURN_SECONDS:
                 turn_over()
@@ -281,14 +284,18 @@ def run_session(api: Codex, model: str, effort: str, role_text: str, prompt: str
             if cancel is not None and cancel.is_set():
                 detail = "the launcher was told to stop"
                 break
-            if not session.init and now >= min(clock + startup, deadline):
+            if final_at is not None:
+                if now >= final_at + AFTER_RESULT_SECONDS:       # it has said how it ended, and lingers
+                    stopped, patience = False, 0
+                    break
+            elif not session.init and now >= min(clock + startup, deadline):
                 ended, detail = "gate_failure", f"Codex did not record what the session was given within {startup:g} seconds of starting"
                 break
-            if now >= deadline:
+            elif now >= deadline:
                 ended, detail = "time_limit", f"the session ran past its limit of {budget.max_minutes:g} minutes and was stopped"
                 lost = not open_calls and (failed or now - since >= STALLED)
                 break
-            if final is None and record.replies >= turns and record.asked_last and not open_calls and answered >= record.asked:
+            elif record.replies >= turns and record.asked_last and not open_calls and answered >= record.asked:
                 ended, detail = "turn_limit", "the session reached its limit of turns"
                 break
             try:
@@ -321,14 +328,16 @@ def run_session(api: Codex, model: str, effort: str, role_text: str, prompt: str
                 failed = True
                 emit({"type": "system", "subtype": "api_retry", "text": safe(event.get("message"))[:1000]})
             elif kind in ("turn.completed", "turn.failed"):
-                final = event
+                final, final_at = event, time.monotonic()
             elif kind not in ("thread.started", "turn.started"):
                 ended, detail = "gate_failure", f"an event of an unknown kind: {str(kind)[:80]}"
                 break
         if not stopped:
-            _ended(proc.pid, AFTER_RESULT_SECONDS)
+            _ended(proc.pid, patience)
             record.read()
-            if final is None:
+            if record.foreign:
+                ended, detail = "gate_failure", f"the session held something that is not ours: {record.foreign}"
+            elif final is None:
                 detail = "Codex ended without a result"
             elif final["type"] == "turn.failed":
                 said = safe((final.get("error") or {}).get("message"))[:400]
