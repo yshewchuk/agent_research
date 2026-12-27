@@ -1392,11 +1392,19 @@ A cross-validated linear classifier that has seen many such markets, situations 
 | What it sees | Markets | Told apart | Shuffled labels reach it in |
 |---|---:|---:|---:|
 | `--part cards`: every text, count and figure of the three signals' cards and the recorded strategy's, from the engine's tools | 60 | 55.0% | 24% of trials |
-| `--part look-alike`: 48 figures of those cards, worked out directly | 240 | 50.8% | 45% |
+| `--part look-alike`: 48 figures of those cards, worked out directly, seeds 0 to 97 | 196 | 61.7% | 1.5% |
+| the same on 400 fresh markets, the recorded strategy's soundness judged by its evidence alone | 400 | 52.8% | 25% |
+
+The first row is from version 1 of the generator, which made these cards in the same way. The second is more than chance usually gives, and
+the larger fresh sample does not bear it out.
 
 One pattern is left. The recorded strategy's yearly Sharpe ratio falls with the year's volatility a little more often in `size_by_risk`
 and a little less often in `trade_less`: 0.8 and 0.4 standard deviations from `already_good`. Over the suite the two cancel. Someone
 who knew that only one kind of room was in question could guess right about two times in three.
+
+Whether the signal behind the lost final test still pays cannot show at all: a market's development bars, signals and record are the same
+to the last digit whichever it is, which a test checks. The same classifier told it in 48.0% of the 196 markets from 23 figures of that signal and its
+strategy, and in 41.3% from those and the 48 above.
 
 ### Scoring
 
