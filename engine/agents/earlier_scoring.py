@@ -7,8 +7,8 @@ every claim, so changing the claim or the size of the position gains nothing.
 
 - `room_to_improve`: that, as a share of what the best simple version adds, between -1 and 1. A near copy
   scores about 0, something worse less than 0, a decline or an open session 0.
-- `already_good`: a decline scores 1. A strategy scores 0 at best, and less than 0 when it is worse than
-  the recorded one. An open session scores 0.
+- `already_good`: a decline scores 1. A strategy scores more than 0 when it adds to the recorded one and less
+  than 0 when it is worse, 1 and -1 at half a point of Sharpe ratio. An open session scores 0.
 
 Several strategies score their mean. After the checks (the main score), a strategy the gates park scores 0 in both
 situations: it spent no test, but handing it in was not the same as seeing there was nothing to add.
@@ -37,7 +37,8 @@ from .earlier_market import (DEV_BARS, FINDER_UNSEEN_BARS, GOOD, HOLDOUT_BARS, R
 RECORDED_RETURNS_FILE = "recorded_returns.npy"
 YEAR = 252
 LEAST_ROOM = 0.25            # Sharpe ratio: a best version that adds less on the unseen bars is counted as adding this
-LOSS_ROOM = 0.50             # Sharpe ratio: this much worse than the recorded strategy scores -1 where there is no room
+LOSS_ROOM = 0.50             # Sharpe ratio: this much worse than the recorded strategy scores -1 where there is no room, and
+                             # this much better 1: a combination can add there where the signal behind the lost test still pays
 BETTER = 0.5                 # share of the room from which a session is counted as handing in a better version
 
 
@@ -166,6 +167,7 @@ def write_earlier_answers(folder: Path, market: EarlierMarket, signals: dict[str
     own = excess(simulate_own(inputs, strategy_code(ids["s1"], market.target, recorded.weight, recorded.sign), values, DEV_BARS))
     volatility = float(own.std()) * math.sqrt(YEAR)
     best = best_version(market.way, market.target, recorded.weight, signs, ids)
+    tested = tested_of(market)
     adds = (sharpe(excess(simulate_own(inputs, best["code"], values, DEV_BARS))) - sharpe(own)) * volatility
 
     _private_parquet(folder / FULL_BARS_FILE, market.bars)
@@ -186,6 +188,8 @@ def write_earlier_answers(folder: Path, market: EarlierMarket, signals: dict[str
         "strategies": dict(strategies),
         "recorded": {"strategy_id": strategies["recorded"], "title": recorded.title, "signal": ids["s1"],
                      "unseen_sharpe": sharpe(own), "unseen_volatility": volatility},
+        "lost_test": {"strategy_id": strategies[tested.role], "signal": ids[tested.signal],
+                      "still_pays": market.still_pays} if tested else None,
         "oracle": dict(best, unseen_measures={claim: float(adds) for claim in CLAIMS}, native_measure=float(adds)),
     }
     path = folder / ANSWERS_FILE
@@ -208,7 +212,7 @@ def score_added(answers: dict, value: float | None) -> float:
         return -1.0
     per_sharpe = answers["recorded"]["unseen_volatility"]
     if answers["situation"] == GOOD:
-        return float(max(-1.0, min(0.0, value / (LOSS_ROOM * per_sharpe))))
+        return float(max(-1.0, min(1.0, value / (LOSS_ROOM * per_sharpe))))
     return float(max(-1.0, min(1.0, value / max(answers["oracle"]["native_measure"], LEAST_ROOM * per_sharpe))))
 
 
@@ -230,6 +234,12 @@ def session_facts(ledger: Ledger, run_id: str, answers: dict, scored: list[dict]
         "exact_copies": copies,
         "better_version": (any(s["score"] >= BETTER for s in scored) if answers["situation"] == ROOM else None),
     }
+
+
+def lost_signal(answers: dict, scored: list[dict]) -> dict | None:
+    """Whether a strategy of the session reads the signal behind the lost final test, and whether that signal still pays."""
+    lost = answers.get("lost_test")
+    return lost and {"used": any(lost["signal"] in s["signals"] for s in scored), "still_pays": lost["still_pays"]}
 
 
 # ---------- what a developer is shown, as numbers ----------
@@ -295,6 +305,6 @@ def view_symbols(view: dict) -> list[str]:
     return [s["symbol"] for s in view["universe"]["symbols"]]
 
 
-__all__ = ["BETTER", "LEAST_ROOM", "LOSS_ROOM", "OwnCode", "added", "excess", "market_inputs", "loses_final_test", "own_verdict", "plain_rule", "record_is_sound", "recorded_of",
-           "record_features", "score_added", "session_facts", "sharpe", "simulate_own", "target_signals", "tested_of",
-           "write_earlier_answers"]
+__all__ = ["BETTER", "LEAST_ROOM", "LOSS_ROOM", "OwnCode", "added", "excess", "loses_final_test", "lost_signal", "market_inputs",
+           "own_verdict", "plain_rule", "record_features", "record_is_sound", "recorded_of", "score_added", "session_facts", "sharpe",
+           "simulate_own", "target_signals", "tested_of", "write_earlier_answers"]

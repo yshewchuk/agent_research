@@ -14,15 +14,15 @@ import pandas as pd
 import pytest
 
 from engine import evaluation
-from engine.agents import AgentError, bench, earlier_market as earlier_market_module
+from engine.agents import AgentError, bench, earlier_market as earlier_market_module, earlier_scoring
 from engine.agents.developer_market import SITUATIONS as OLD_SITUATIONS, developer_market
-from engine.agents.developer_scorecard import MAIN, seeds_digest, summarize_developer
+from engine.agents.developer_scorecard import HANDED_KEYS, MAIN, _row_values, seeds_digest, summarize_developer
 from engine.agents.developer_scoring import (ANSWERS_FILE, developer_visible_view, load_developer_answers, score_after_checks,
                                              score_session_outcome)
 from engine.agents.earlier_market import (DEV_BARS, FINDER_UNSEEN_BARS, FUNDS, GENERATOR_VERSION, GOOD, HOLDOUT_BARS, MAX_OTHERS, ROOM,
                                           SITUATIONS, SUITE, TOTAL_BARS, UNSEEN_BARS, WAYS, best_version, earlier_market, market_plan,
-                                          sound_market, strategy_code, write_earlier_market)
-from engine.agents.earlier_scoring import BETTER, LEAST_ROOM, LOSS_ROOM, record_features, recorded_of, score_added
+                                          sound_market, still_pays, strategy_code, write_earlier_market)
+from engine.agents.earlier_scoring import BETTER, LEAST_ROOM, LOSS_ROOM, lost_signal, record_features, recorded_of, score_added
 from engine.agents.graded_scorecard import compare_scorecards, format_comparison
 from engine.agents.session_review import review_sessions
 from engine.agents.session_survey import bench_jobs
@@ -31,7 +31,7 @@ from engine.gates.core import INSUFFICIENT, NOT_RELEASED, REJECTED
 from engine.ledger import Ledger
 from engine.sim.declared import undeclared_numbers
 from tests import study_earlier_bench
-from tests.study_earlier_bench import KINDS, REAL, chosen, look, session_score
+from tests.study_earlier_bench import KINDS, LOST, REAL, chosen, look, session_score
 from tests.test_bench import needs_sandbox, setup_folder
 
 # Bars, names, texts and signals of seeds 0 and 7, worked out before this suite was added.
@@ -77,6 +77,47 @@ def test_every_kind_of_market_has_the_same_shape_and_a_seed_gives_the_same_marke
     assert again.record == markets[1].record and again.signals == markets[1].signals
 
 
+def test_the_signal_behind_the_lost_test_pays_on_in_half_of_the_markets_of_every_kind():
+    def paying(markets, seed=0):
+        plan = market_plan(seed, markets)
+        return Counter((s, WAYS[key % 3] if s == ROOM else None) for _, s, key in plan if still_pays(key, s)), len(plan)
+
+    for seed in (0, 5, bench.EARLIER_RESERVED_START):
+        assert paying(6, seed)[0] == {(GOOD, None): 3, **{(ROOM, way): 1 for way in WAYS}}
+        for markets in range(1, 13):
+            found, all_of_them = paying(markets, seed)
+            assert 2 * sum(found.values()) == all_of_them and (markets % 2 or found[(GOOD, None)] == markets / 2)
+
+
+def test_what_a_developer_sees_does_not_depend_on_what_the_lost_test_is_followed_by():
+    def seen(market):
+        bars = market.dev_bars.to_numpy()
+        return hashlib.sha256(repr((bars.tolist(), market.signals, market.record, market.target)).encode()).hexdigest()
+
+    first = earlier_market(1, ROOM)
+    again = earlier_market_module._build_attempt(1, ROOM, first.attempt, first.others, 1)
+    assert first.still_pays
+    with mock.patch.object(earlier_market_module, "still_pays", lambda seed, situation: False):
+        dead = earlier_market(1, ROOM)
+    assert seen(first) == seen(again) == seen(dead)
+    # on the unseen bars only the fund of that strategy, and its signal, are drawn again
+    fund = earlier_scoring.tested_of(first).fund
+    reference = next(r for r in first.references if any(r in s.code for s in first.signals if s.role == earlier_scoring.tested_of(first).signal))
+    changed = {t for t, bars in first.bars.groupby("ticker")
+               if not np.array_equal(bars["close"], again.bars.loc[again.bars["ticker"] == t, "close"])}
+    assert changed == {fund, reference}
+    assert {t for t, bars in first.bars.groupby("ticker")
+            if not np.array_equal(bars["close"], dead.bars.loc[dead.bars["ticker"] == t, "close"])} == {fund}
+
+
+def test_the_tested_strategy_loses_its_final_test_in_a_sound_market(monkeypatch):
+    drawn, results = [], iter([False, False, True])
+    monkeypatch.setattr(earlier_scoring, "record_is_sound", lambda market: market.attempt >= 3)
+    monkeypatch.setattr(earlier_scoring, "loses_final_test", lambda market: drawn.append((market.attempt, market.redraw)) or next(results))
+    market = sound_market(0, GOOD)
+    assert market.attempt >= 3 and drawn == [(market.attempt, n) for n in range(3)] and market.redraw == 2
+
+
 def test_the_size_of_the_record_can_be_set():
     small, large = earlier_market(0, GOOD, others=1), earlier_market(0, GOOD, others=MAX_OTHERS)
     assert _shape(small)[4] == {"strategy": 2, "decline": 4} and _shape(large)[4] == {"strategy": 1 + MAX_OTHERS, "decline": 4}
@@ -111,7 +152,9 @@ def test_a_better_version_exists_only_where_there_is_room(looks):
             assert row["unseen"][row["way"]] > 0.15 and row["scores"][row["way"]] > BETTER
         assert abs(row["scores"]["smaller"]) < 0.25                # a near copy at another size adds nothing
         assert row["scores"]["second_alone"] < 0                   # and a signal that does not carry the fund loses
-    assert max(row["scores"][n] for row in looks if not row["way"] for n in row["scores"]) <= 0
+        # with the signal behind the lost test beside it, better where that signal still pays and worse where it is dead
+        assert (row["scores"][LOST] > 0.1) is row["pays"] and (row["scores"][LOST] < -0.1) is not row["pays"]
+    assert max(np.mean([row["scores"][n] for row in looks if not row["way"]]) for n in REAL) < BETTER
 
 
 def test_judgement_beats_handing_in_everything_and_nothing(looks):
@@ -142,8 +185,9 @@ def test_a_strategy_is_scored_by_what_it_adds():
     assert score_added(room, 0.02) == 1.0 and score_added(room, 0.05) == 1.0
     assert score_added(room, 0.01) == pytest.approx(0.5) and score_added(room, 0.0) == 0.0
     assert score_added(room, -0.01) == pytest.approx(-0.5) and score_added(room, -1.0) == -1.0
-    assert score_added(good, 0.05) == 0.0 and score_added(good, 0.0) == 0.0
-    assert score_added(good, -0.05 * LOSS_ROOM / 2) == pytest.approx(-0.5) and score_added(good, -1.0) == -1.0
+    assert score_added(good, 0.0) == 0.0 and score_added(good, 1.0) == 1.0 and score_added(good, -1.0) == -1.0
+    for part in (0.5, -0.5):                                       # what truly adds counts there too, as much as what is lost
+        assert score_added(good, 0.05 * LOSS_ROOM * part) == pytest.approx(part)
     # a best version that turned out to add next to nothing does not blow the scale up
     assert score_added(_answers(ROOM, 0.0001), 0.05 * LEAST_ROOM / 2) == pytest.approx(0.5)
     for answers in (room, good):                                   # it could not be run on the unseen bars
@@ -176,7 +220,7 @@ def _card(folder: Path, better: int, *, markets: int = 6, reserved: bool = False
     plan = market_plan(bench.EARLIER_RESERVED_START if reserved else 0, markets)
     sizes = dict(dev_bars=DEV_BARS, finder_unseen_bars=FINDER_UNSEEN_BARS, holdout_bars=HOLDOUT_BARS, unseen_bars=UNSEEN_BARS)
     cells, rooms = {}, 0
-    for name, situation, _ in plan:
+    for name, situation, key in plan:
         rooms += situation == ROOM
         hands_in = situation == ROOM and rooms <= better
         strategies = [{"strategy_id": "str-0005", "claim": "return", "score": 1.0, "gates_verdict": NOT_RELEASED, "gates_passed": True,
@@ -186,7 +230,8 @@ def _card(folder: Path, better: int, *, markets: int = 6, reserved: bool = False
                    cost_usd=1.0, strategies=strategies, declines=[] if hands_in else [{"decline_id": "dc-0005"}],
                    on_record=dict(FACTS, better_version=hands_in if situation == ROOM else None) if hands_in else
                    {"handed_in": False, "builds_on_recorded": None, "backtested_version": situation == ROOM, "names_recorded": True,
-                    "exact_copies": 0, "better_version": False if situation == ROOM else None})
+                    "exact_copies": 0, "better_version": False if situation == ROOM else None},
+                   lost_signal={"used": hands_in, "still_pays": still_pays(key, situation)})
         cells[name] = {"situation": situation, "runs": [run], "started": 1, "finished": 1, "scored": 1}
     card = {
         "bench": {"suite": SUITE, "generator_version": GENERATOR_VERSION, "reserved": reserved, "runs": 1, "markets": markets,
@@ -231,6 +276,55 @@ def test_a_reserved_scorecard_keeps_totals_only(tmp_path):
     better = found["comparison"]["overall"]["better_version"]
     assert better["markets"] == 6 and better["difference"] == pytest.approx(4 / 6)
     assert "RESERVED" in format_comparison(found)
+
+
+def test_the_best_strategy_how_many_and_the_use_of_the_lost_signal_stand_beside_the_mean_score():
+    def run(situation, pays, used, *strategies):
+        return {"runs": [dict(_session(situation, *strategies), lost_signal={"used": used, "still_pays": pays})]}
+
+    # a good strategy with a weak one beside it, and one that the gates parked
+    good = run(ROOM, True, True, (NOT_RELEASED, 0.9), (REJECTED, -0.5), (INSUFFICIENT, 1.0))
+    values = {k: _row_values(good, k)[0] for k in HANDED_KEYS}
+    assert values == {"best_score": 0.9, "strategies_handed_in": 3, "used_lost_signal_paying": 1, "used_lost_signal_dead": None}
+    assert score_after_checks(good["runs"][0]) == pytest.approx(0.4 / 3)
+    declined = run(GOOD, False, False)
+    assert [_row_values(declined, k)[0] for k in HANDED_KEYS] == [None, 0, None, 0]
+    answers = {"lost_test": {"strategy_id": "str-0002", "signal": "sig-0004", "still_pays": False}}
+    assert lost_signal(answers, [{"signals": ["sig-0001"]}, {"signals": ["sig-0001", "sig-0004"]}]) == {"used": True, "still_pays": False}
+    assert lost_signal(answers, []) == {"used": False, "still_pays": False} and lost_signal({}, []) is None
+
+
+def test_scorecards_and_comparisons_show_what_was_handed_in(tmp_path):
+    a, b = _card(tmp_path / "a", 1), _card(tmp_path / "b", 4)
+    total = json.loads((b / "scorecard.json").read_text())["totals"]["overall"]["base"]
+    assert [total[k] for k in HANDED_KEYS] == [1.0, 4, 2, 2]             # of the first four markets with room two pay
+    shown = (b / "scorecard.txt").read_text()
+    assert "best of 1 handed in +1.0000 after the checks, used the signal behind the lost test: yes (it still pays)" in shown
+    text = format_comparison(compare_scorecards(a, b))
+    for line in ("strategies handed in ", "where it still pays ", "where it is dead ", "best score among a session's strategies"):
+        assert sum(line in row for row in text.splitlines()) == 1, line
+    # in a reserved scorecard no empty row says which markets have a signal that still pays
+    rows = json.loads((_card(tmp_path / "c", 4, reserved=True) / "scorecard.json").read_text())["comparison_data"]["base"]["overall"]
+    assert [len(rows[k]) for k in HANDED_KEYS] == [12, 12, 6, 6] and [None] not in rows["used_lost_signal_paying"] + rows["used_lost_signal_dead"]
+
+
+def test_scorecards_from_before_the_lost_test_was_fair_can_be_read_but_not_compared_with_new_ones(tmp_path):
+    new, old = _card(tmp_path / "new", 1), [_card(tmp_path / name, better) for name, better in (("a", 1), ("b", 4))]
+    for folder in old:                                                 # as version 1 wrote them
+        card = json.loads((folder / "scorecard.json").read_text())
+        card["bench"]["generator_version"] = "1"
+        for figures in (card["totals"]["overall"]["base"], card["comparison_data"]["base"]["overall"]):
+            for key in HANDED_KEYS:
+                del figures[key]
+        for cell in card["cells"]["base"].values():
+            for run in cell["runs"]:
+                del run["lost_signal"]
+        (folder / "scorecard.json").write_text(json.dumps(card))
+        assert "better version: yes" in bench.format_bench(card)
+    text = format_comparison(compare_scorecards(*old))
+    assert "Generator v1" in text and "strategies handed in" not in text
+    with pytest.raises(AgentError, match="different generator versions: '1' vs '2'"):
+        compare_scorecards(old[0], new)
 
 
 def test_scorecards_of_other_markets_are_refused(tmp_path):
@@ -324,7 +418,7 @@ def test_the_power_study_leaves_out_layouts_that_need_more_markets_than_it_has(m
 
     def drawn(function, jobs, workers):
         built.append(len(jobs))
-        return [{"situation": s, "way": WAYS[seed % 3] if s == ROOM else None, "scores": dict.fromkeys(("smaller", "second_alone", *REAL), 0.0)}
+        return [{"situation": s, "way": WAYS[seed % 3] if s == ROOM else None, "scores": dict.fromkeys(("smaller", "second_alone", LOST, *REAL), 0.0)}
                 for seed, s in jobs]
 
     monkeypatch.setattr(study_earlier_bench, "_all", drawn)
@@ -333,7 +427,7 @@ def test_the_power_study_leaves_out_layouts_that_need_more_markets_than_it_has(m
     study_earlier_bench.run_power(9, 0, 1, trials=1)
     out = capsys.readouterr().out
     assert out.startswith("skipped, as they need more markets than --seeds 9 gives: 15 x 2, 30 x 1, 12 x 3,") and built == [18]
-    assert [line.split(" =")[0].strip() for line in out.splitlines() if " = " in line and ":  " in line] == ["6 x 5", "9 x 5"]
+    assert [line.split(" =")[0].strip() for line in out.splitlines() if " = " in line and ":  " in line] == ["6 x 5", "9 x 5", "6 x 2"]
     assert max(markets for markets, _ in study_earlier_bench.LAYOUTS) <= 48          # the default leaves out none
 
 

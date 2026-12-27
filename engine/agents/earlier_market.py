@@ -13,6 +13,10 @@ the plain rule on S1: hold a fixed weight while the reading is above its middle,
 the record holds other earlier strategies on other funds, evaluations and declines, all made with the
 engine's own tools.
 
+**One of the others lost its final test.** It passed the gates before it and looks about as good as R. In half of the markets
+its signal stops paying where the development bars end; in the other half it pays on as before, and lost by bad luck.
+Nothing a developer sees says which (`sound_market`), so the lost test is evidence and not proof.
+
 **What differs is hidden in how the parts of a signal pay.** S1 is a slow part plus a fast part, S2 a
 slow part plus a one-day part plus noise. The room is one of three (`WAYS`, in turn by seed):
 
@@ -275,7 +279,7 @@ def _target_moves(way: str | None, streams, common: np.ndarray, drift: float) ->
 # role: (persistence, daily payoff). The tested one passes the gates and loses its final test. Its signal pays on the
 # unseen bars in half of the markets (still_pays) and not at all in the others.
 TESTED = "tested"
-_OTHERS = {TESTED: (0.90, 0.00075), "costly": (0.0, 0.0010), "weak": (0.93, 0.0005)}
+_OTHERS = {TESTED: (0.90, 0.00082), "costly": (0.0, 0.0010), "weak": (0.93, 0.0005)}
 _OTHER_ROLES = (TESTED, "costly", "weak", "costly")
 
 
