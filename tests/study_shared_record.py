@@ -159,9 +159,12 @@ def run_curves(lib: list) -> None:
                       + "  ".join(f"{np.mean([len(set().union(*only(i, r)[:k])) for r in held[name]]):4.1f}" for k in at))
 
 
+# planted markets, rows, sessions a row, independent sessions a market of the model itself and of the stronger one
+DESIGNS = [(5, 1, 7, 7, 7), (5, 2, 7, 7, 7), (5, 3, 7, 7, 7), (5, 1, 7, 4, 4), (5, 3, 7, 4, 4), (10, 1, 7, 7, 7), (5, 1, 14, 14, 14)]
+
+
 def run_compare(lib: list, experiments: int, workers: int) -> None:
-    designs = [(5, 1, 7, 7, 7), (5, 2, 7, 7, 7), (5, 3, 7, 7, 7), (5, 1, 7, 4, 4), (5, 3, 7, 4, 4), (10, 1, 7, 7, 7), (5, 1, 14, 14, 14)]
-    jobs = [(lib, name, *d, experiments) for d in designs for name in ("ignores", "skips", "half skips", "limited")]
+    jobs = [(lib, name, *d, experiments) for d in DESIGNS for name in ("ignores", "skips", "half skips", "limited")]
     print(f"\n{experiments} made-up benchmarks each, so that a share is good to about {1.645 * (0.25 / experiments) ** 0.5:.0%}.")
     print("`own` and `other`: independent sessions a market of the model itself and of the stronger one.")
     print("markets rows sessions own other  finder      effects     row minus own  surely more  fewer | gap sure  nearer other  nearer own  cannot tell")
@@ -212,6 +215,10 @@ def main() -> None:
     parser.add_argument("--experiments", type=int, default=150)
     parser.add_argument("--workers", type=int, default=2)
     args = parser.parse_args()
+    if min(args.markets, args.experiments, args.workers) < 1:
+        parser.error("--markets, --experiments and --workers must be at least 1")
+    if args.part in ("compare", "all") and args.markets < (most := max(d[0] for d in DESIGNS)):
+        parser.error(f"--part {args.part} draws benchmarks of up to {most} markets: --markets must be at least {most}")
     lib = library(args.markets, args.forms, args.workers)
     for tier in SEES:
         each = [f for m in lib for t, f in m if t == tier]

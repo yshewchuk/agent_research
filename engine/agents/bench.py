@@ -46,6 +46,7 @@ by side. The strategy developer is not benched: docs/bench.md says what that wou
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import itertools
@@ -96,7 +97,7 @@ from .question_scorecard import add_question_scores, format_questions, market_ef
 from .scoring_jobs import ScoringJobs, default_limit
 from .settings import (BenchAPI, check_effort, check_outside, check_provider, effort_for, inside, instance_text,
                        load_agents_config, model_for)
-from .rows import engine_digest, fingerprints, run_rows
+from .rows import engine_digest, fingerprints, only_one, run_rows
 from .shared_record import (KEY as SHARED_RECORD, SESSIONS as ROW_SESSIONS, SUITES as SHARED_SUITES, confirmable, shared_lines,
                             summarize_shared, unfinished)
 from .sources_market import SourcesMarket, sources_market
@@ -962,6 +963,9 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
         keep_cell(setup, market, score_developer_trial(manifest, sources[setup][market], markets[market]["answers"],
                                                        jobs=jobs))
 
+    held = contextlib.ExitStack()
+    if shared_record:
+        held.enter_context(only_one(out))
     try:
         say(f"This command will run {'at most ' if stop_after else ''}{sessions} agent sessions.")
         _write_scorecard(out, card, watch)
@@ -1037,6 +1041,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
         jobs.stop()
         for f in (out / "setups").glob("*/*/.env"):      # it may hold a set-up's API key, which nothing needs any more
             f.unlink()
+        held.close()
 
 
 def _write_scorecard(out: Path, card: dict, watch: CallWatch | None = None) -> dict:

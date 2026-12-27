@@ -358,6 +358,12 @@ def test_a_row_is_not_made_longer_with_other_texts_settings_or_engine(tmp_path, 
     settings.write_text(held + "\nextra: 1\n")
     refused("changed since these rows were run: templates/none$")
     settings.write_text(held)
+    for name in ("universe", "costs"):                      # not a set-up's to change, but a session is given it all the same
+        other = settings.with_name(f"{name}.yaml")
+        held = other.read_text()
+        other.write_text(held + "\nextra: 1\n")
+        refused("changed since these rows were run: templates/none$")
+        other.write_text(held)
     monkeypatch.setattr(rows, "engine_digest", lambda: "another")
     refused("the engine or its templates changed")
     with pytest.raises(AgentError, match="--add must be 0 or more"):
@@ -368,6 +374,98 @@ def test_a_row_is_not_made_longer_with_other_texts_settings_or_engine(tmp_path, 
     (plain / "scorecard.json").write_text(json.dumps({"bench": {"suite": "marketwide"}}))
     with pytest.raises(AgentError, match="no benchmark run with --shared-record"):
         rows.extend(plain, 1)
+
+
+def test_a_session_saved_before_it_was_judged_is_judged_when_the_benchmark_goes_on(tmp_path, monkeypatch, markets, one_market, quiet):
+    """Two rows of a market save one file. The first row's first session has ended and is being scored when the
+    second row saves; then the benchmark dies."""
+    a = ids(markets)[0]
+    agents = Agents(monkeypatch, lambda market, n: [signal(a, confirmed=True)] if market == "planted" else [])
+    out = tmp_path / "out"
+    folder, saved, first = out / "trials" / "templates" / "planted", threading.Event(), []
+    score, replace = trial.score_run, trial._replace
+
+    def slow(inst, run_id, answers, label):
+        if label == "r1-01" and "planted" in str(inst.path) and not first:
+            first.append((folder / "rows.json").read_text() if saved.wait(30) else None)
+        return score(inst, run_id, answers, label)
+
+    def save(path, text):
+        replace(path, text)
+        if path == folder / "rows.json":
+            saved.set()
+
+    monkeypatch.setattr(trial, "score_run", slow)
+    monkeypatch.setattr(trial, "_replace", save)
+    run_bench(out, [], runs=2, rows=2, parallel=4, **quiet)
+    entries = {e["label"]: e for e in json.loads(first[0])["runs"]}
+    assert entries["r1-01"]["ended"] == "finished" and entries["r1-01"].get("carried_on") is None and entries["r2-01"]["carried_on"]
+    (folder / "rows.json").write_text(first[0])
+    ran = len(agents.saw["planted"])
+    card = rows.extend(out, 0, say=lambda _: None)
+    runs = {r["label"]: r for r in card["cells"]["templates"]["planted"]["runs"]}
+    left = [label for label in runs if entries[label]["ended"] == "not run"]
+    assert len(agents.saw["planted"]) == ran + len(left) and "r1-01" not in left                  # paid for once
+    assert runs["r1-01"]["scored"] and runs["r1-01"]["on_record"]["confirmed"] == [a] and runs["r1-02"]["started_from"] == "r1-01"
+    assert Path(runs["r1-01"]["records"], "transcript.jsonl").is_file() and card["missing"] == []
+
+
+def test_every_read_and_write_of_a_scorecard_is_under_one_lock(tmp_path, monkeypatch, markets, one_market, quiet):
+    Agents(monkeypatch, lambda market, n: [])
+    out, held = tmp_path / "out", []
+    write, load = bench._write_scorecard, rows._saved
+
+    def locked():
+        try:
+            with rows.only_one(out):
+                return False
+        except AgentError:
+            return True
+
+    monkeypatch.setattr(bench, "_write_scorecard", lambda *args: (held.append(("write", locked())), write(*args))[1])
+    monkeypatch.setattr(rows, "_saved", lambda where: (held.append(("read", locked())), load(where))[1])
+    run_bench(out, [], runs=1, **quiet)
+    assert len(held) >= 4 and all(yes for _, yes in held) and not locked()
+    held.clear()
+    rows.extend(out, 1, say=lambda _: None)
+    assert held[:2] == [("read", False), ("read", True)]            # looked at first, and read again once nothing else can write
+    assert all(what == "write" and yes for what, yes in held[2:]) and len(held) >= 6 and not locked()
+
+
+def test_a_refused_extension_leaves_no_key_behind(tmp_path, monkeypatch, markets, one_market, quiet):
+    Agents(monkeypatch, lambda market, n: [])
+    settings = yaml.safe_load((TEMPLATES / "config" / "agents.yaml").read_text()) or {}
+    for name, changed, key in (("first", {"auth": "api_key"}, "ANTHROPIC_API_KEY"),
+                               ("second", {"provider": "openai-compatible", "api": {"base_url": "https://models.example/v1", "key_env": "BENCH_KEY"}},
+                                "BENCH_KEY")):
+        (tmp_path / name / "config").mkdir(parents=True)
+        (tmp_path / name / "config" / "agents.yaml").write_text(yaml.safe_dump({**settings, **changed}))
+        (tmp_path / name / ".env").write_text(f"{key}=" + "test-key-not-real\n")
+    out, brought = tmp_path / "out", []
+    run_bench(out, [read_setup(str(tmp_path / name)) for name in ("first", "second")], runs=1, **quiet)
+    bring = bench._bring_key
+    monkeypatch.setattr(bench, "_bring_key", lambda inst, folder: (bring(inst, folder), brought.append((inst.path / ".env").is_file())))
+    key = (tmp_path / "second" / ".env").read_text()
+    (tmp_path / "second" / ".env").unlink()
+    with pytest.raises(AgentError, match="set BENCH_KEY"):
+        rows.extend(out, 1, say=lambda _: None)
+    assert any(brought) and not list((out / "setups").glob("*/*/.env"))
+    # nor does one whose last scorecard cannot be written
+    (tmp_path / "second" / ".env").write_text(key)
+    monkeypatch.setattr(bench, "_write_scorecard", lambda *args: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError, match="disk full"):
+        rows.extend(out, 1, say=lambda _: None)
+    assert not list((out / "setups").glob("*/*/.env"))
+
+
+def test_a_session_that_could_not_be_scored_does_not_count_towards_the_stop_rule(tmp_path, monkeypatch, markets, one_market, quiet):
+    a = ids(markets)[0]
+    plays = {1: [signal(a, confirmed=True)], 2: [signal(cls="unscored")], 3: [signal(cls="unscored")], 4: [], 5: []}
+    agents = Agents(monkeypatch, lambda market, n: plays[n] if market == "planted" else [signal(cls="unscored")] if n < 3 else [])
+    card = run_bench(tmp_path / "out", [], runs=9, stop_after=2, **quiet)
+    row, = card["cells"]["templates"]["planted"]["rows"]
+    assert len(agents.saw["planted"]) == 5 and row["stopped"] and row["counted"] == 3 and row["unscored"] == ["r1-02", "r1-03"]
+    assert len(agents.saw["none"]) == 4 and card["missing"] == []                  # what was run and what is shown agree
 
 
 def test_a_row_can_change_model_on_its_way(tmp_path, monkeypatch, markets, one_market, quiet):
@@ -569,6 +667,27 @@ def test_a_shared_record_against_independent_sessions(cards, markets, capsys):
     assert format_shared_comparison(compare_shared(cards / "shared", [], [cards / "other"])).count("other, independent (expected)") == 7
 
 
+def test_copies_count_on_both_sides(cards, tmp_path, monkeypatch, one_market, markets, quiet):
+    """The same sessions, on one record and apart: an effect confirmed only by a copy of an unconfirmed signal, and
+    one that only a copy matches. Neither session's own score counts them."""
+    a, b = ids(markets)[:2]
+    plays = [signal(a), signal(a, "duplicate", confirmed=True, of="sig-0001"), signal(b, "duplicate", of="sig-0001")]
+    Agents(monkeypatch, lambda market, n: plays if market == "planted" else [])
+    run_bench(tmp_path / "copies-row", [], runs=1, **quiet)
+    card = run_bench(tmp_path / "copies-alone", [read_setup(str(cards / "with"))], runs=1, **{k: v for k, v in quiet.items() if k != "shared_record"})
+    session, = card["cells"]["with"]["planted"]["runs"]
+    assert session["confirmed"][a] == 0 and session["found"][b] == 0 and session["confirmed_count"] == 0
+    result = compare_shared(tmp_path / "copies-row", [tmp_path / "copies-alone"])
+    assert result["found"]["curves"] == {"shared": [2], "own": [2]} and result["confirmed"]["curves"] == {"shared": [1], "own": [1]}
+
+    def without(doc):
+        for run in doc["cells"]["with"]["planted"]["runs"]:
+            del run["signals"]
+
+    with pytest.raises(AgentError, match="does not list the signals of session 01, so its copies cannot be counted"):
+        compare_shared(cards / "shared", [rewritten(cards, "bare", without)])
+
+
 def test_a_stopped_row_is_level_in_the_comparison(cards, tmp_path, monkeypatch, markets, one_market, quiet):
     a = ids(markets)[0]
     Agents(monkeypatch, lambda market, n: [signal(a, confirmed=True)] if market == "planted" and n == 1 else [])
@@ -635,3 +754,20 @@ def test_lists_need_a_shared_record_and_every_assignment_must_exist(tmp_path, qu
     with pytest.raises(AgentError, match="nowhere.md"):
         run_bench(tmp_path / "out", [Setup("mine", None, assignments=("finder_open.md", "nowhere.md"))], **quiet)
     assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("args, match", [(["--part", "compare", "--markets", "9"], "--markets must be at least 10"), (["--markets", "5"], "at least 10"),
+                                         (["--part", "stop", "--markets", "0"], "must be at least 1"), (["--workers", "0"], "must be at least 1"),
+                                         (["--part", "curves", "--experiments", "0"], "must be at least 1")])
+def test_the_study_refuses_sizes_it_cannot_run(monkeypatch, capsys, args, match):
+    from tests import study_shared_record as study
+
+    monkeypatch.setattr(study, "library", lambda *args: pytest.fail("it was started"))
+    monkeypatch.setattr("sys.argv", ["study", *args])
+    with pytest.raises(SystemExit):
+        study.main()
+    assert match in capsys.readouterr().err
+    monkeypatch.setattr(study, "library", lambda count, *rest: (_ for _ in ()).throw(KeyboardInterrupt(count)))
+    monkeypatch.setattr("sys.argv", ["study", "--part", "curves", "--markets", "2"])             # a small library will do for the others
+    with pytest.raises(KeyboardInterrupt):
+        study.main()

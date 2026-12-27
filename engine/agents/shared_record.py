@@ -139,8 +139,11 @@ def _effects_of(signals: list[dict]) -> set[str]:
 
 
 def confirmed_in(card: dict | None) -> set[str] | None:
-    """The effects a session confirmed, from the card of its scored signals (scoring.py)."""
-    return None if card is None else _effects_of([s for s in card["signals"] if s.get("confirmation") == "confirmed"])
+    """The effects a session confirmed, from the card of its scored signals (scoring.py). None without one, and
+    where a signal could not be recomputed: such a session is not scored either (sources_scorecard.py)."""
+    if card is None or any(s.get("class") == "unscored" and s.get("status") != "duplicate" for s in card["signals"]):
+        return None
+    return _effects_of([s for s in card["signals"] if s.get("confirmation") == "confirmed"])
 
 
 def _sum(values) -> float | None:
@@ -154,7 +157,7 @@ def add_record_scores(cell: dict, manifest: dict, stop_after: int | None = None)
     rows: dict[int, list[dict]] = {}
     for entry, run in zip(manifest["runs"], cell["runs"]):
         run.update({k: entry.get(k) for k in ("row", "place", "assignment", "model", "started_from", "carried_on")})
-        if run["ended"] == "not run":
+        if run["ended"] == "not run" or entry.get("carried_on") is None:        # or its ledger and score are not in yet
             continue
         rows.setdefault(entry["row"], []).append(run)
         run["on_record"] = {"did": "failed"}
@@ -209,12 +212,17 @@ def _did(r: dict, run: dict) -> str:
 # ---------- rows and independent sessions, as sets of effects ----------
 
 def reached(run: dict, what: str = "confirmed") -> set[str] | None:
-    """The effects a session of any scorecard found or confirmed; None for one that does not count."""
+    """The effects a session of any scorecard found or confirmed, copies counted; None for one that does not
+    count. An independent session's `found` and `confirmed` leave copies out, so its signals are read instead."""
     if not run.get("scored") or run.get("ended") in FAILED_ENDS:
         return None
     if "on_record" in run:
         return set(run["on_record"][what])
-    return {e for e, yes in (run.get(what) or {}).items() if yes}
+    if run.get("signals") is None:
+        raise AgentError(f"the scorecard does not list the signals of session {run.get('label')}, so its copies cannot be counted as those "
+                         "of a row are")
+    return {s["closest"]["relationship"] for s in run["signals"]
+            if s.get("class") == "planted" and (what == "found" or s.get("confirmation") == "confirmed")}
 
 
 def curve(sessions: list[set[str]]) -> list[int]:

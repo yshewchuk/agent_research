@@ -1075,7 +1075,8 @@ uv run research agent extend-shared ~/bench/row --add 5
   of one provider.
 - `--stop-after S` ends a row once S sessions in a row have added no confirmed effect; `--runs` is then the most it
   may have and must be given. A stopped row counts as level from there on, and the scorecard says that it was stopped.
-  On the empty market nothing can be added, so every row ends after S sessions.
+  A session that failed or could not be scored does not count towards S. On the empty market nothing can be added,
+  so a row ends there after S sessions that count.
 - `extend-shared OUT --add N` adds sessions to every row, after holding any that an interruption left out (`--add 0`
   holds only those). It uses the markets, texts and settings kept in OUT and refuses if they or the engine changed. The
   rows keep their stop rule unless `--stop-after` gives another (0 for none).
@@ -1088,6 +1089,7 @@ another form), only false signals, or nothing.
 **The comparison.** `compare-shared` takes scorecards of the same markets without `--shared-record`; several of one
 model are put together. The curve of independent sessions is the number of different effects to expect after k
 sessions, the mean over all choices of k of a market's sessions; money and minutes are the mean a session times k.
+A copy of a signal counts on both sides, though not in a session's own score.
 Each market gives one number, the difference between its rows and that expectation after the most sessions both have,
 and the 90% range is Student's t over the markets, never narrower than if one market had come out one effect
 differently. Other markets, generator versions or suites are refused; other engines, texts or settings are named.

@@ -369,7 +369,9 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
     if go_on and (out / ROWS).exists():
         before = json.loads((out / ROWS).read_text(encoding="utf-8"))
         cards.update(before["cards"])
-        had = {e["label"]: e for e in before["runs"] if e["ended"] not in ("not run", "left out") and not e.get("cut_off")}
+        # one that ended well just before the trial was stopped, and was not judged yet, is judged below
+        had = {e["label"]: e for e in before["runs"] if e["ended"] not in ("not run", "left out") and not e.get("cut_off")
+               and (e.get("carried_on") is not None or e["ended"] not in FAILED_ENDS)}
         entries[:] = [had.pop(e["label"], e) for e in entries]
         if had:
             raise AgentError(f"{out} holds sessions that are not in the plan: {', '.join(had)}")
@@ -416,26 +418,30 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
         sound = next((e for e, _ in reversed(row) if e.get("carried_on")), None)
         with gate or nullcontext():
             for at, (entry, text) in enumerate(row):
-                if entry["ended"] != "not run":         # the trial goes on from it
+                if entry.get("carried_on") is not None:         # held before: the trial goes on from it
                     continue
                 if cancel.is_set():
                     break
-                if enough is not None and enough([cards.get(e["label"]) for e, _ in row[:at]]):
-                    say(f"row {entry['row']} ends after {at} session(s) by the stop rule")
-                    for later, _ in row[at:]:
-                        later["ended"] = "left out"
-                    break
                 left_by = sound["label"] if sound else None
-                try:
-                    inst = make_trial_instance(source, homes / f"i-{secrets.token_hex(4)}",
-                                               Instance(sound["instance"]) if sound else None)
-                except Exception as e:  # noqa: BLE001 - the next session of the row is still tried
-                    entry.update(ended="error", detail=f"{type(e).__name__}: {e}"[:300], carried_on=False)
-                    continue
-                entry.update(instance=str(inst.path), instance_kept=True, started_from=left_by)
-                say(f"run {entry['label']}: instance {inst.path}, "
-                    + (f"with the ledger left by {left_by}" if left_by else "with an empty ledger"))
-                one(entry, text)
+                if entry["ended"] == "not run":
+                    if enough is not None and enough([cards.get(e["label"]) for e, _ in row[:at]]):
+                        say(f"row {entry['row']} ends after {at} session(s) by the stop rule")
+                        for later, _ in row[at:]:
+                            later["ended"] = "left out"
+                        break
+                    try:
+                        inst = make_trial_instance(source, homes / f"i-{secrets.token_hex(4)}",
+                                                   Instance(sound["instance"]) if sound else None)
+                    except Exception as e:  # noqa: BLE001 - the next session of the row is still tried
+                        entry.update(ended="error", detail=f"{type(e).__name__}: {e}"[:300], carried_on=False)
+                        continue
+                    entry.update(instance=str(inst.path), instance_kept=True, started_from=left_by)
+                    say(f"run {entry['label']}: instance {inst.path}, "
+                        + (f"with the ledger left by {left_by}" if left_by else "with an empty ledger"))
+                    one(entry, text)
+                elif on_end is not None:
+                    on_end(entry)
+                inst = Instance(entry["instance"])
                 problem = _why_unsound(inst, entry)
                 if problem is None:
                     sound = entry
@@ -445,10 +451,10 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
                     entry["cut_off"] = cancel.is_set()
                     say(f"run {entry['label']}: {problem}. The row goes on "
                         + (f"from the ledger left by {left_by}" if left_by else "with an empty ledger"))
-                entry["carried_on"] = problem is None
                 if entry["run"]:
                     shutil.rmtree(out / "runs" / entry["label"], ignore_errors=True)      # of a try that was cut off
                     keep_and_score(entry)
+                entry["carried_on"] = problem is None    # last: other rows save this entry too, and this says that it is judged
                 with writing:
                     _replace(out / ROWS, json.dumps({"runs": entries, "cards": cards}, ensure_ascii=False) + "\n")
                     if on_scored is not None:

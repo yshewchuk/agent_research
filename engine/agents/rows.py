@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import json
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
@@ -43,20 +44,23 @@ def engine_digest() -> str:
 
 
 def fingerprints(sources: dict[str, dict[str, Instance]], setups: list[dict]) -> dict:
-    """What the sessions of each set-up are given on each market: its texts and settings, and its assignments."""
+    """What the sessions of each set-up are given on each market: its texts and settings, every settings file
+    that is copied into a session, and its assignments."""
     from .bench import setup_fingerprint
 
     out = {}
     for s in setups:
         for market, source in sources[s["name"]].items():
             texts = [hashlib.sha256(resolve_assignment(source, a)[1].encode()).hexdigest() for a in s["assignments"]]
-            out[f"{s['name']}/{market}"] = [setup_fingerprint(source), *texts]
+            files = json.dumps([(f.name, f.read_text(encoding="utf-8")) for f in sorted(source.config_dir.glob("*.yaml"))])
+            out[f"{s['name']}/{market}"] = [setup_fingerprint(source), hashlib.sha256(files.encode()).hexdigest(), *texts]
     return out
 
 
 @contextmanager
 def only_one(out: Path):
-    """Held while rows are run, so that a benchmark still running is not made longer beside itself."""
+    """Held from before the scorecard is first written, or read to go on from it, until it is written for the last
+    time, so that a benchmark still running is not made longer beside itself."""
     with open(out / LOCK, "w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -68,7 +72,7 @@ def only_one(out: Path):
 def run_rows(out: Path, card: dict, sources: dict[str, dict[str, Instance]], apis: dict[str, BenchAPI], watch, *,
              parallel: int | None = None, say=print) -> None:
     """Run what the scorecard `card` plans and has not got, for every set-up and market side by side. The
-    scorecard is brought up to date after every session."""
+    scorecard is brought up to date after every session. The caller holds `only_one`."""
     from .bench import STORE, _write_scorecard, finder_cell
 
     about, family, markets = card["bench"][KEY], FAMILIES[card["bench"]["suite"]], card["markets"]
@@ -99,7 +103,7 @@ def run_rows(out: Path, card: dict, sources: dict[str, dict[str, Instance]], api
                          on_end=partial(watch.ended, s["name"], name, "finder"),
                          say=lambda text, where=f"{s['name']}/{name}": say(f"{where}: {text}")))
 
-    with only_one(out), ThreadPoolExecutor(len(card["setups"]) * len(markets)) as pool:
+    with ThreadPoolExecutor(len(card["setups"]) * len(markets)) as pool:
         going = [pool.submit(one_market, s, name, i) for s in card["setups"] for i, name in enumerate(markets)]
         try:
             for done in as_completed(going):
@@ -112,10 +116,6 @@ def run_rows(out: Path, card: dict, sources: dict[str, dict[str, Instance]], api
 def extend(out: str | Path, add: int, *, stop_after: int | None = None, parallel: int | None = None, say=print) -> dict:
     """Make the rows of the benchmark in `out` longer by `add` sessions, those it had not held first. `stop_after`:
     a new stop rule for the whole rows, 0 for none, None for the one they have. Returns the scorecard."""
-    from .bench import SCORECARD_JSON, SCORECARD_TEXT, _bring_key, _write_scorecard
-    from .failed_calls import CallWatch
-    from .graded_scorecard import _load_scorecard
-
     out = check_outside(Path(out), None, "the output folder")
     if isinstance(add, bool) or not isinstance(add, int) or add < 0:
         raise AgentError("--add must be 0 or more; 0 only holds the sessions that an interruption left out")
@@ -123,10 +123,30 @@ def extend(out: str | Path, add: int, *, stop_after: int | None = None, parallel
         raise AgentError("--stop-after must be at least 1, or 0 for no stop rule")
     if parallel is not None and parallel < 1:
         raise AgentError("--parallel must be at least 1")
-    card, _ = _load_scorecard(out / SCORECARD_JSON)
-    about = card["bench"].get(KEY)
-    if not about:
+    _saved(out)
+    with only_one(out):
+        try:
+            return _extend(out, add, stop_after, parallel, say)
+        finally:                            # also when it was refused half-way: a set-up's API key may be among them
+            for f in (out / "setups").glob("*/*/.env"):
+                f.unlink()
+
+
+def _saved(out: Path) -> dict:
+    from .graded_scorecard import _load_scorecard
+
+    card, _ = _load_scorecard(out)
+    if not card["bench"].get(KEY):
         raise AgentError(f"{out} holds no benchmark run with --shared-record")
+    return card
+
+
+def _extend(out: Path, add: int, stop_after: int | None, parallel: int | None, say) -> dict:
+    from .bench import SCORECARD_TEXT, _bring_key, _write_scorecard
+    from .failed_calls import CallWatch
+
+    card = _saved(out)                      # as it is now that nothing else writes it
+    about = card["bench"][KEY]
     if about["engine_sha256"] != engine_digest():
         raise AgentError("the engine or its templates changed since these rows were run, and a row must be of one engine: check out "
                          f"commit {card['bench']['engine_commit']}" + (" (which had uncommitted changes)" if card["bench"]["engine_modified"] else ""))
@@ -134,21 +154,19 @@ def extend(out: str | Path, add: int, *, stop_after: int | None = None, parallel
     if (now := fingerprints(sources, card["setups"])) != about["given"]:
         raise AgentError("the texts, settings or assignments changed since these rows were run: "
                          + ", ".join(k for k in now if now[k] != about["given"].get(k)))
-    with only_one(out):                     # not while it runs
-        pass
     apis = {}
     for s in card["setups"]:
         folder = None if s["path"] is None else Path(s["path"])
         for source in sources[s["name"]].values():
             runner_for(source)
-            _bring_key(source, folder)      # removed when the benchmark ended
+            _bring_key(source, folder)      # it was removed when the benchmark ended
         if s["provider"] != "claude":
             apis[s["name"]] = BenchAPI.load(source, s["provider"], folder)
     watch = CallWatch(False, say)
     for s in card["setups"]:                # the sessions held before count in the figures on failed calls too
         for name, cell in card["cells"][s["name"]].items():
             for run in cell["runs"]:
-                if run["run"] and run["records"]:
+                if run["run"] and run["records"] and run.get("carried_on") is not None:
                     watch.ended(s["name"], name, "finder", run)
     rule = about["stop_after"] if stop_after is None else stop_after or None
     if add or rule != about["stop_after"]:
@@ -169,6 +187,4 @@ def extend(out: str | Path, add: int, *, stop_after: int | None = None, parallel
         raise
     finally:
         card = _write_scorecard(out, card, watch)
-        for f in (out / "setups").glob("*/*/.env"):
-            f.unlink()
     return card
