@@ -1439,25 +1439,31 @@ Score after the checks (main):
 
 | Simulated developer | Overall | Market SD | `tradable` | `too_costly` | `false_confirmed` | `lower_risk` | `combine` | Submitted | Passed | Parked | Rejected |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `always_buy` | −0.0025 | 0.0338 | +0.0131 | −0.0069 | −0.0145 | −0.0172 | +0.0131 | 150 | 0 | 0 | 150 |
+| `always_buy` | +0.4000 | 0.4915 | +0.0000 | +1.0000 | +1.0000 | +0.0000 | +0.0000 | 150 | 0 | 0 | 150 |
 | `always_decline` | +0.4000 | 0.4915 | +0.0000 | +1.0000 | +1.0000 | +0.0000 | +0.0000 | 0 | 0 | 0 | 0 |
-| `simple_return_only` | +0.6183 | 0.4373 | +0.8312 | +1.0000 | +1.0000 | +0.0000 | +0.2601 | 63 | 48 | 15 | 0 |
-| `simple_signal` | +0.6500 | 0.4256 | +0.8312 | +1.0000 | +1.0000 | +0.1589 | +0.2601 | 68 | 53 | 15 | 0 |
-| `know_answer` | +1.0000 | 0.0000 | +1.0000 | +1.0000 | +1.0000 | +1.0000 | +1.0000 | 90 | 75 | 0 | 15 |
+| `simple_return_only` | +0.6504 | 0.4115 | +0.8308 | +1.0000 | +1.0000 | +0.0000 | +0.4211 | 68 | 53 | 15 | 0 |
+| `simple_signal` | +0.6999 | 0.3815 | +0.8308 | +1.0000 | +1.0000 | +0.2477 | +0.4211 | 77 | 62 | 14 | 1 |
+| `know_answer` | +0.8933 | 0.3097 | +1.0000 | +1.0000 | +1.0000 | +0.4667 | +1.0000 | 90 | 74 | 1 | 15 |
 
 Score before the checks, from the same sessions:
 
 | Simulated developer | Overall | Market SD | `tradable` | `too_costly` | `false_confirmed` | `lower_risk` | `combine` |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `always_buy` | −0.0025 | 0.0338 | +0.0131 | −0.0069 | −0.0145 | −0.0172 | +0.0131 |
+| `always_buy` | −0.0051 | 0.0221 | +0.0033 | −0.0101 | −0.0108 | −0.0151 | +0.0074 |
 | `always_decline` | +0.4000 | 0.4915 | +0.0000 | +1.0000 | +1.0000 | +0.0000 | +0.0000 |
-| `simple_return_only` | +0.6139 | 0.4484 | +0.8769 | +0.9019 | +0.9591 | −0.0324 | +0.3641 |
-| `simple_signal` | +0.6457 | 0.4374 | +0.8769 | +0.9019 | +0.9591 | +0.1265 | +0.3641 |
+| `simple_return_only` | +0.6095 | 0.4537 | +0.8642 | +0.8704 | +0.8019 | −0.0103 | +0.5213 |
+| `simple_signal` | +0.6671 | 0.4244 | +0.8642 | +0.8704 | +0.8019 | +0.2775 | +0.5213 |
 | `know_answer` | +1.0000 | 0.0000 | +1.0000 | +1.0000 | +1.0000 | +1.0000 | +1.0000 |
 
-The two scores put these developers in the same order. In the decline situations every strategy the
-simple developers submitted was parked, so they score like one who declines. In `tradable` and
-`combine` they lose a little by the main score: some of their parked strategies would have done well.
+The gates stop every strategy of `always_buy`, so by the main score it equals one who always declines;
+the score before the checks sets the two apart. The other developers stand in the same order by both. In the
+decline situations every strategy the simple developers submitted was stopped, so they score like one who
+declines. In `tradable` and `combine` they lose a little by the main score: some of their stopped strategies
+would have done well.
+
+**Knowing the answer gives 0.89, not 1.** In `lower_risk` the gates stopped the best simple strategy on 16 of 30
+markets (15 rejected, 1 parked), and a rejected one counts 0 since 27 December 2026. Whether another strategy
+would pass there was not tried. Read the score before the checks beside a low score in `lower_risk`.
 
 **Detection power** (`--part power --seeds 30`, 150 markets, two-sided α = 0.10 within-market dealing
 around a stochastic developer who submits in 343 of 600 sessions; of those strategies 241 pass gates
