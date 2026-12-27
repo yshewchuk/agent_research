@@ -16,11 +16,23 @@ def scale_costs(inputs: Inputs, multiple: float) -> Inputs:
     return replace(inputs, costs=costs)
 
 
-def break_even_cost(inputs: Inputs, make_source, *, claim: str, start: int, starting_cash: float,
-                    settings: dict | None, base_edge: float | None, runs=()) -> dict:
-    """Re-use the base and any cost checks. Each new point gets a fresh strategy and a
+def _edge_at(inputs: Inputs, make_source, params, multiple: float, start: int, starting_cash: float, settings: dict) -> float:
+    """A task (engine/sim/walkforward.py): the yearly edge at a multiple of the costs."""
+    scaled = scale_costs(inputs, multiple)
+    source = make_source(params)
+    try:
+        run = simulate(scaled, source, start=start, starting_cash=starting_cash)
+    finally:
+        close_source(source)
+    return development_edge(run, scaled, starting_cash=starting_cash, settings=settings).edge.annual_mean
+
+
+def break_even_cost(inputs: Inputs, make_source, params=None, *, claim: str, start: int, starting_cash: float,
+                    settings: dict | None, base_edge: float | None, runs=(), submit=None) -> dict:
+    """Re-use the base and any cost checks. Each new point gets a fresh strategy, `make_source(params)`, and a
     fixed mix at that run's own weights, from the first measured bar as in the stress gate.
-    A failed simulation tells us nothing about the sign of the edge."""
+    A failed simulation tells us nothing about the sign of the edge. With `submit`, a `Pool`'s, the
+    points that are always needed run side by side."""
     if claim != RETURN:
         return {"breaks_even_at_cost_multiple": None,
                 "break_even_note": f"Does not apply to {claim}. Its screen has its own rules."}
@@ -31,25 +43,23 @@ def break_even_cost(inputs: Inputs, make_source, *, claim: str, start: int, star
     known[1] = base_edge
     zero_rates = all(cost.rate == 0 for cost in inputs.costs.values())
 
-    def edge_at(multiple):
-        scaled = scale_costs(inputs, multiple)
-        source = make_source()
-        try:
-            run = simulate(scaled, source, start=start, starting_cash=starting_cash)
-        finally:
-            close_source(source)
-        dev = development_edge(run, scaled, starting_cash=starting_cash, settings=settings)
-        return dev.edge.annual_mean
+    def begun(multiple):
+        """What gives the edge at this multiple when it is called."""
+        if zero_rates:
+            return lambda: base_edge
+        args = params, multiple, start, starting_cash, settings
+        return submit(_edge_at, *args).result if submit else lambda: _edge_at(inputs, make_source, *args)
 
-    def measure(multiple):
-        if multiple not in known:
+    def measure(*multiples):
+        for multiple, edge in [(m, begun(m)) for m in multiples if m not in known]:
             try:
-                known[multiple] = base_edge if zero_rates else edge_at(multiple)
+                known[multiple] = edge()
             except Exception:  # a breach or a strategy error here cannot fail a backtest or a gate
                 known[multiple] = None
-        edge = known[multiple]
+        edge = known[multiples[-1]]
         return edge if edge is not None and math.isfinite(edge) else None
 
+    measure(0, 1, 2)
     edges = {str(m): measure(m) for m in (0, 1, 2)}
 
     def result(multiple, note):

@@ -121,6 +121,9 @@ class StrategyError(Exception):
         self.error = error
         super().__init__(f"{error.get('type')}: {error.get('message')}")
 
+    def __reduce__(self):                        # so that it can come from another process
+        return type(self), (self.error,), self.__dict__
+
 
 @dataclass(frozen=True)
 class Limits:

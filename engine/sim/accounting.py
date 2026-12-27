@@ -290,6 +290,9 @@ class RuleBreach(ValueError):
         self.detail = detail
         super().__init__(f"bar {bar}: {rule}: {detail}")
 
+    def __reduce__(self):                        # so that it can come from another process
+        return type(self), (self.bar, self.rule, self.detail), self.__dict__
+
 
 def _targets(bar: int, decision: Decision, inputs: Inputs, shares) -> dict[str, float] | None:
     """Check a decision when it is made. None leaves the holdings alone."""
