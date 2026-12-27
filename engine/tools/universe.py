@@ -159,8 +159,8 @@ DATA_INTERFACE = {
                                                     "one fund at a time, as data.signal(\"sig-0001:AAA\")",
     "ref(name, bars=None)": "a series that is read and never held (see `series`), as a Series indexed like "
                             "data.days: each value on the first bar on or after the day it became known, NaN where "
-                            "nothing new became known; name it written out in the code, such as data.ref(\"VIX\")",
-    "ref_names": "the series this code was given: those it names",
+                            "nothing new became known; in a signal, name it written out in full, such as data.ref(\"VIX\")",
+    "ref_names": "the series this code was given",
 }
 # what the data object adds on five-minute bars (engine/sandbox/market.py, IntradayView)
 INTRADAY_INTERFACE = {
