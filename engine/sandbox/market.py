@@ -70,6 +70,7 @@ from typing import Iterable
 import numpy as np
 import pandas as pd
 
+from . import exchange_days
 from .fills import DEFAULT_PLACEMENT_BARS
 
 ADJUSTED_PRICE_FIELDS = ("open", "high", "low", "close", "vwap")
@@ -241,6 +242,8 @@ class DataView:
         data.signal(signal_id, bars=None)               -> Series, a registered signal's values up to now
         data.ref(name, bars=None)                       -> Series, a series that is read and never held
         data.ref_names                                  -> the series this code was given
+        data.next_session(k=1, bars=None)               -> DataFrame, what is known of the k-th session to come
+                                                           (real days only)
 
     Day labels are calendar dates in a real store and whole numbers in a disguised one.
     """
@@ -348,6 +351,20 @@ class DataView:
         stop = self._asof + 1
         start = stop - _check_bars(bars, stop)
         return pd.Series(np.array(values[start:stop], dtype=np.float64), index=self._m.index(stop, start), name=name)
+
+    def next_session(self, k: int = 1, bars: int | None = None) -> pd.DataFrame:
+        """What is known at each bar of the k-th session after its own, by the exchange's rules alone
+        (exchange_days.py): weekday (0 for Monday), day and month, left_in_month (sessions of its month
+        that follow it), after_holiday (a holiday on a weekday lies just before it) and short (it closes
+        early). Not where days are numbers: weekdays and holidays would say which days they are."""
+        if not self._m.calendar:
+            raise ValueError("data.next_session needs calendar dates, and the days of this store are numbers")
+        if isinstance(k, bool) or not isinstance(k, (int, np.integer)) or not 1 <= k <= exchange_days.MOST_AHEAD:
+            raise ValueError(f"k must be a whole number from 1 (the next session) to {exchange_days.MOST_AHEAD}")
+        stop = self._asof + 1
+        start = stop - _check_bars(bars, stop)
+        days = (self._m.keys if self._m.clock is None else self._m.clock["session"])[start:stop]
+        return pd.DataFrame(exchange_days.coming(days, int(k)), index=self._m.index(stop, start))
 
 
 class IntradayView(DataView):

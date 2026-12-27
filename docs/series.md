@@ -44,6 +44,14 @@ In `explore` and `chart` a name may also be put together from parts, such as a f
 
 **On five-minute bars** a daily value is there from the session after the one in which it became known, and holds for every bar of that session. A count of days to an event is therefore the one of the session before: `OPEX.TO` reads 1 on expiry day.
 
+## Coming sessions
+
+`data.next_session(k=1, bars=None)` says what is known at each bar of the *k*-th session after it, *k* from 1 to 60. It gives `weekday` (0 for Monday), `day`, `month`, `left_in_month` (sessions of that month after it), `after_holiday` (a holiday on a weekday lies just before it) and `short` (it closes early). It is not a series: it needs no setting and no name written out, and signals and strategies may read it like prices.
+
+It is worked out from the bar's own date and the exchange's rules for holidays and early closes (`engine/sandbox/exchange_days.py`), never from the days that have bars. A session cancelled at short notice, as after 11 September 2001, for a storm or for a day of mourning, is therefore still announced on the days before it. The rules reach back to 1981. Three early closes that followed no rule are not marked: 26 December 1997, 31 December 1999 and 26 December 2003.
+
+A disguised store does not offer it, and the call fails there. Its days are numbers without gaps for weekends or holidays; the weekdays, the length of the months and the place of the holidays would say which days they are.
+
 ## Stock groups
 
 Set `stock_groups: true` in `config/research.yaml` to offer `stock_group` to daily finders with a [stock table](stock-table.md) at their cap. Leave it out to keep the tool off. `stock_group_minimum` defaults to 20 and must be at least two. Both settings are fixed at run start.
