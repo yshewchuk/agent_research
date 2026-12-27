@@ -1,4 +1,11 @@
-# How agent processes are started by `research agent run` and `research agent trial`.
+# Claude Code is the default and the only provider outside agent bench.
+provider: claude
+# For generated benchmark markets only, choose openrouter or openai-compatible.
+# Use models in budgets.yaml or --model. The key stays in the set-up's .env.
+api:
+  base_url:              # OpenRouter defaults to https://openrouter.ai/api/v1
+  key_env:               # OPENROUTER_API_KEY or OPENAI_API_KEY
+  images: false          # set true for a model that takes pictures
 
 # Each run gets a new, empty working directory under this folder, named with random characters
 # and removed afterwards. The agent is shown its path, so keep it neutral, and keep it outside

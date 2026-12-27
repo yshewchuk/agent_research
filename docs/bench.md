@@ -38,10 +38,10 @@ repository's templates:
 | `config/budgets.yaml` | the run budget, the models and the effort levels |
 | `config/agents.yaml` | how the agent is started |
 | `config/runner.yaml` | the sandbox. It is prepared, or checked, once for each set-up before the first session |
-| `bench.yaml` | optional: `assignment`, `variants` (such as `[a, b, c]`), `model`, `effort`, `max_turns`, `research` (a mapping of settings in `config/research.yaml` to change), and for `--suite sources` and `marketwide`, `series` (`true`, `false`, or a list of series names or sources) |
+| `bench.yaml` | optional: `assignment`, `variants` (such as `[a, b, c]`), `provider`, `model`, `effort`, `max_turns`, `research` (a mapping of settings in `config/research.yaml` to change), and for `--suite sources` and `marketwide`, `series` (`true`, `false`, or a list of series names or sources) |
 
 - An instance's own folder is such a folder. Its texts and those three settings files are taken,
-  and its Anthropic key if it uses one; its data, ledger, universe and other settings are not.
+  along with the selected provider's key if needed. The bench supplies the data, ledger and universe.
 - `templates` in place of a folder means the templates as they are. They name no model, so give
   `--model`, and they carry the template's sandbox settings (`runtime_dir: auto`, which needs root).
 - What `bench.yaml` says goes before the matching option of the command. `variants: []` means no method
@@ -68,6 +68,78 @@ set-up, and compare the two scorecards with `research agent compare FIRST SECOND
 `--suite graded`, `--suite sources`, `--suite developer` or `--suite earlier-work`) or directly for the other suites. The markets are the same as long as
 the generator is unchanged and the suite and options match. Scorecards record the engine commit
 and, for `graded`, `sources`, `developer` and `earlier-work`, the generator version and seed digest.
+
+## Choosing a benchmark provider
+
+Claude Code (`claude`) remains the default. To use Chat Completions on a generated market,
+set `provider` in the set-up's `config/agents.yaml`. The OpenRouter defaults are shown below.
+
+```yaml
+provider: openrouter
+api:
+  base_url: https://openrouter.ai/api/v1
+  key_env: OPENROUTER_API_KEY
+  images: false
+```
+
+For `openai-compatible`, set `api.base_url` to the provider's API root, including the version. The runner appends
+`/chat/completions`. Use HTTPS except on loopback. The default key name for this provider
+is `OPENAI_API_KEY`. Use an endpoint you trust with the set-up's texts and tool results.
+
+- `provider` in `bench.yaml` takes precedence over `--provider`, which takes precedence
+  over `config/agents.yaml`. Select the model as usual with `bench.yaml`, `--model` or
+  the role's model in `config/budgets.yaml`, in that order. Effort applies to Claude Code.
+  API sessions use each model's default reasoning effort.
+  To compare two providers, name a provider and model in each set-up's `bench.yaml`.
+  The scorecard and `agent compare` identify each side's provider.
+- Put the key in the set-up's `.env`. The launcher reads it there and keeps it out of
+  the generated instances. The model receives the role, assignment, tool definitions and
+  replies. Check custom texts for private information before running.
+- Only `agent bench` can use these APIs. A bench can build its own evaluator controls.
+  With an API provider it refuses `--evaluator-control`. Both `agent run` and `agent trial`
+  refuse API providers on every store, including disguised and noise.
+- Use a fixed model id. OpenRouter can [resolve an alias](https://openrouter.ai/docs/api_reference/models).
+  If the name differs, the runner checks the public catalog for the id or canonical slug.
+  A free model may also return its base id. Other compatible endpoints may append a date
+  in YYYY-MM-DD form. The returned id must stay the same throughout the session.
+  The summary file `agent_summary.json` records the response model and the hosts in order.
+  Set `api.images: true` for a vision model.
+  Otherwise the chart reply says why the picture is absent.
+- OpenRouter requests require tool support, deny data collection, request zero retention,
+  disable web search and turn off fallback routing. This includes regional hosts.
+  Use an account or guardrail set to
+  [ZDR only](https://openrouter.ai/docs/guides/routing/provider-selection#zero-data-retention-enforcement)
+  to exclude Safety Retention hosts too. Leave account-wide tool plugins off.
+- The runner keeps the prompt prefix stable for caching. On OpenRouter it also requests
+  cache breakpoints for Anthropic, Qwen and DeepSeek. The summary separates fresh input,
+  cache reads, cache writes and output. Cost comes from `usage.cost` in dollars. Generic
+  endpoints can omit it only without a dollar limit. The limit stops the next request
+  once reported spending reaches it. The last reply can exceed it, and a lost reply may
+  have been billed. Use a provider-side cap for a hard spending limit.
+- Connecting takes at most 10 seconds. A slow response can use the remaining session time.
+  On rate limits, dropped connections and short outages, the runner follows the Retry-After
+  header or waits 1, 2, 4, 8, 16, 32, 60 and 60 seconds between attempts.
+  All waits count toward the session deadline.
+- As with Claude Code, a session that reaches a time or turn limit is scored on what it did.
+  Provider errors and failed tool checks leave a session unscored. Its records are kept.
+  An evaluator failure counts as a missing verdict for its submission. Partial work from
+  that session earns no score and adds no missed trick.
+
+### One-session smoke test
+
+In a fresh set-up folder `~/bench-openrouter`, add only a private `.env` with
+`OPENROUTER_API_KEY`. From the repository, run
+
+```sh
+uv run research agent bench --smoke --setup "$HOME/bench-openrouter" \
+    --provider openrouter --model openai/gpt-oss-120b:free --max-turns 3 \
+    --parallel 1 --no-keep --out "$(mktemp -d)"
+```
+
+This runs one finder on the basic planted market. The [free model](https://openrouter.ai/openai/gpt-oss-120b:free)
+costs at most **$0 in model fees**. If no eligible host is available the session fails.
+A three-turn run may end at the turn limit and return status 1. The printed output
+folder holds the scorecard, transcript and summary.
 
 ## The basic markets
 

@@ -46,7 +46,7 @@ from . import STORES, AgentError, text_prefix
 from .launcher import resolve_assignment, run_agent
 from .review_scoring import combine_reviews, load_review_answers, score_reviews
 from .scoring import check_output_dir, combine, format_scorecard, load_answers, score_run, write_scorecard
-from .settings import check_outside, effort_for, instance_text, load_agents_config, model_for
+from .settings import BenchAPI, check_outside, effort_for, instance_text, load_agents_config, model_for, require_claude
 
 COPY_MARK = "trial_copy_of"
 MANIFEST, REPORT = "trial.json", "report.txt"
@@ -211,9 +211,13 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
               parallel: int | None = None, model: str | None = None, max_turns: int | None = None,
               instances_dir: str | Path | None = None, keep: bool = True, say=print,
               seed_ledger: str | Path | None = None, *, each_strategy: bool = False,
-              allow_holdout: bool = False, totals_only: bool = False, effort: str | None = None, on_end=None) -> dict:
+              allow_holdout: bool = False, totals_only: bool = False, effort: str | None = None, on_end=None,
+              bench_api: BenchAPI | None = None) -> dict:
     """Run a trial and return its manifest. Everything is written under `out`. `on_end` is called with
     a run's entry in the manifest as soon as the run has ended, in the thread that ran it."""
+    config = load_agents_config(source)
+    if bench_api is None:
+        require_claude(config)
     if role not in ROLES:
         raise AgentError(f"role must be one of: {', '.join(ROLES)}")
     if store not in STORES:
@@ -248,13 +252,13 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
         if answers is not None and answers.store != store:
             raise AgentError(f"the answers file is for the {answers.store} store, not the {store} store")
     chosen_model = model_for(source, role, model)
-    chosen_effort = effort_for(source, role, effort)
+    chosen_effort = None if bench_api else effort_for(source, role, effort)
     assignment_file, assignment_text = resolve_assignment(source, assignment)
     if evaluator and each_strategy != ("{strategy_id}" in assignment_text):
         raise AgentError("use {strategy_id} in the assignment exactly when using --each-strategy")
     for v in {v for v in plan if v}:
         instance_text(source, "assignments", f"{prefix}_method_{v}.md")
-    workers = int(parallel) if parallel else load_agents_config(source).parallel
+    workers = int(parallel) if parallel else config.parallel
     if workers < 1:
         raise AgentError("--parallel must be at least 1")
     if (out / MANIFEST).exists():
@@ -288,7 +292,8 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
                 entries[-1]["submissions"] = [ids[i - 1]] if each_strategy else ids
             say(f"run {entries[-1]['label']}: instance {inst.path}")
 
-    manifest = {"store": store, "role": role, "assignment": assignment_file.name, "model": chosen_model, "effort": chosen_effort,
+    manifest = {"store": store, "role": role, "provider": config.provider,
+                "assignment": assignment_file.name, "model": chosen_model, "effort": chosen_effort,
                 "max_turns": max_turns, "parallel": workers, "source": str(source.path), "started": now_utc(),
                 "finished": None, "answers": answers.as_dict() if answers else None,
                 "seed_ledger": str(seed.path) if seed else None, "runs": entries}
@@ -302,7 +307,7 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
             return
         try:
             summary = run_agent(Instance(entry["instance"]), role, store, assignment_file, entry["variant"],
-                                chosen_model, max_turns, cancel=cancel, effort=chosen_effort,
+                                chosen_model, max_turns, cancel=cancel, effort=chosen_effort, bench_api=bench_api,
                                 strategy_id=entry["submissions"][0] if each_strategy else None,
                                 say=lambda text, label=entry["label"]: say(f"run {label}: {text}"))
         except Exception as e:  # noqa: BLE001 - one run's failure must not take the others down
@@ -310,6 +315,8 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
             return
         entry.update(run=summary.get("run"), ended=summary.get("ended"), detail=summary.get("detail") or "",
                      summary=summary)
+        if bench_api and summary["ended"] in ("gate_failure", "error"):
+            entry["scoring_problem"] = "provider session failed"
         if on_end is not None:
             on_end(entry)
 
@@ -331,14 +338,15 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
             records = out / "runs" / entry["label"]
             _keep_records(inst, entry["run"], records, with_ledger=not keep)
             entry["records"] = str(records)
-            if answers is not None and interrupted is None:
+            if answers is not None and interrupted is None and not entry.get("scoring_problem"):
                 try:
                     cards.append(score_run(inst, entry["run"], answers, entry["label"]))
                 except Exception as e:  # noqa: BLE001 - reported, and the other runs are still scored
                     entry["scoring_problem"] = f"{type(e).__name__}: {e}"[:300]
         if review_answers is not None and interrupted is None:
+            failed = bool(bench_api and (not entry["run"] or entry.get("scoring_problem")))
             rows.extend(score_reviews(Ledger(inst.ledger_dir), entry["run"], entry["submissions"],
-                                      review_answers, allow_holdout))
+                                      review_answers, allow_holdout, failed=failed))
         if not keep:
             shutil.rmtree(inst.path, ignore_errors=True)
             entry["instance_kept"] = False
