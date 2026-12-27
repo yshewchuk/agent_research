@@ -1344,6 +1344,9 @@ scores about what one scores who never does and hands in the recorded one at ano
 | at its full weight | −0.49 | +0.52 | +0.00 (±0.025) | +0.03 (±0.023) |
 | at half its weight | −0.21 | +0.41 | +0.10 (±0.016) | +0.10 (±0.013) |
 
+The strength was chosen on these same seeds, 0 to 59, so this flatters it. On seeds 60 to 119, at 0.0008 instead of 0.00082 a day and without
+the gates, the full weight scored −0.08 (±0.03) in `room_to_improve` and +0.03 (±0.03) in `already_good`.
+
 Two limits. A little of a signal that may still pay is worth having, so half the weight gains 0.10 on average. And the balance holds for the
 recorded strategy, not for a better version of it: beside the best version in `room_to_improve` the strategy costs 0.49 on average, most
 of it because there is more to dilute, and about a quarter because a score stops at 1.
@@ -1469,7 +1472,8 @@ Any threshold from 0.15 to 0.40 gives the one that judges 0.75 to 0.83. These ar
 seeds a situation) the best version passed on all 18 markets with room, and the order of the developers was the same: 0.53 for
 the best looking version every time, 0.50 for never handing in, 0.76 for the one that judges. The recorded strategy with the one that lost its test
 beside it was parked on 26 of the 36 markets: a final test spent on a signal raises the bar for every later strategy that reads it. So in
-the main score most uses of that signal count 0, whether it still pays or not.
+the main score most uses of that signal count 0, whether it still pays or not: always holding it beside the recorded strategy scored −0.07 in
+`room_to_improve` and +0.02 in `already_good` there.
 
 What a version truly adds counts in `already_good` too, so the best looking one scores 0.21 there and, taken over both situations, a
 little more than never handing in.
@@ -1493,6 +1497,9 @@ With no true change, the share is called different in 3–7% of comparisons and 
 this change four times in five, and the default is the layout with the fewest markets to build. Read this change in the line "sessions
 that handed in a better version": the main score also carries the noise of the half of the sessions it does not touch, and shows it only about
 every second time.
+
+With few sessions the layout hardly matters. With 1,000 comparisons each, 24 sessions a side see the change in 25–30% of comparisons by the share
+and 24% by the main score (4 × 3, 6 × 2, 12 × 1), and 48 sessions in 52–55% and 33–35% (6 × 4, 8 × 3, 12 × 2, 24 × 1).
 
 ## The evaluator
 
