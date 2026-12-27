@@ -120,7 +120,7 @@ _STUDY_NOTE = ("Here the code also receives `study`, which works out how values 
                "over many values and funds at once, beyond the baseline or columns of yours (`beyond`), by level of a "
                "value or of two together, inside and outside a state, around an event, by period, and gives any "
                "outcome and the engine's baseline for it. "
-               f"A call may make up to {MAX_TRIED} comparisons and split the history into up to {MAX_PERIODS} periods. "
+               f"A call may make up to {MAX_TRIED} comparisons (fewer on a long history) and split the history into up to {MAX_PERIODS} periods. "
                "A table too large for the reply keeps its strongest rows, and `left_out` says how many are missing. "
                "list_universe gives every call.")
 
@@ -630,7 +630,7 @@ INTRADAY_DESCRIPTIONS = {
         f"be a number, true or false, null, or text up to {MAX_TEXT} characters. A dict of tables comes back as `tables`, each under its name. To read the schedule, try\n\n"
         "def explore(data):\n"
         "    return {'sessions': data.clock()['session'].nunique()}\n\n"
-        f"{_STUDY_NOTE.replace(f'{MAX_TRIED} comp', f'{MAX_TRIED_INTRADAY} comp')} With placeholders for the values:\n\n"
+        f"{_STUDY_NOTE.replace(f'{MAX_TRIED} comparisons (fewer on a long history)', f'{MAX_TRIED_INTRADAY} comparisons')} With placeholders for the values:\n\n"
         + _study_example("{'kind': 'forward_return', 'symbol': data.symbols, 'window': 'to_close'}") +
         "Use data.signal with a literal signal id to read a registered signal, and data.ref(\"NAME\") to "
         "read a series that list_universe offers. A daily value is there from the next session "

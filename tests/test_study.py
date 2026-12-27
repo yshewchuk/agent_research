@@ -386,6 +386,11 @@ def test_a_table_leaves_room_for_the_smallest_part_another_can_be_shown_in(left_
     assert study._fitted([long, study.screen(D, A, RET, periods=40)], 400) is None      # two that cannot be cut
 
 
+def test_a_call_makes_fewer_comparisons_on_a_long_history():
+    assert [study._most(n, False) for n in (90, 2500, 5000, 8400, 40_000)] == [2000, 2000, 1000, 595, 500]
+    assert study._most(90, True) == study._most(10 ** 6, True) == 500
+
+
 def test_settings_no_call_could_ever_try_are_not_written_out_first(left_out):
     t = study.nearby(D, lambda n: X.shift(n % 7), range(10 ** 12), RET, periods=5)
     assert set(t["tried"]) == {2000} and left_out()[-1] == {"call": "nearby", "made": 2000, "asked": 5 * 10 ** 12}

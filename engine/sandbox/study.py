@@ -86,8 +86,9 @@ from . import ta as _ta
 
 MAX_CELLS = 400               # what an explore reply holds (the runner's own limit)
 MAX_NAME = 40
-MAX_TRIED = 2000              # comparisons one call may make: about 9 s of the sandbox's 30 on 2,500 daily bars
-MAX_TRIED_INTRADAY = 500      # the same on five-minute bars, where 500 on 1,000 sessions take 19 s
+MAX_TRIED = 2000              # comparisons one call may make on up to 2,500 daily bars: 10 to 20 s of the sandbox's 30
+MAX_TRIED_BARS = 5_000_000    # comparisons times daily bars: on a longer history a call may make fewer (`_most`)
+MAX_TRIED_INTRADAY = 500      # on five-minute bars, where 500 on 1,000 sessions take 19 s; on daily bars never fewer
 MAX_PERIODS = 40              # stretches of the history in one call
 MAX_PARTS = 20                # levels of one value
 MAX_LEVELLED = 3              # values taken together by level
@@ -126,6 +127,11 @@ def _offer(line: str):
     return wrap
 
 
+def _most(bars: int, intraday: bool) -> int:
+    """The comparisons one call may make on this many bars, so that the largest stays within the sandbox's time."""
+    return MAX_TRIED_INTRADAY if intraday else min(MAX_TRIED, max(MAX_TRIED_INTRADAY, MAX_TRIED_BARS // bars))
+
+
 # ---------- the bars, and what may be put on them ----------
 
 class _Bars:
@@ -149,7 +155,7 @@ class _Bars:
             self.row = self.at = np.arange(self.count)
             self.width = 1
         self.rows = int(self.row[-1]) + 1
-        self.most = MAX_TRIED_INTRADAY if self.intraday else MAX_TRIED
+        self.most = _most(self.count, self.intraday)
 
     def column(self, x, what: str) -> np.ndarray:
         """One value per bar, from a Series on data.days (or some of them) or an array."""

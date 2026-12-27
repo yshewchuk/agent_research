@@ -112,7 +112,7 @@ def _session_limits(ctx: RunContext) -> dict:
 
 
 def _study_limits(ctx: RunContext) -> dict:
-    return {"comparisons_per_call": study.MAX_TRIED_INTRADAY if ctx.interval == "5m" else study.MAX_TRIED,
+    return {"comparisons_per_call": study._most(len(ctx.market), ctx.interval == "5m"),
             "periods": study.MAX_PERIODS,
             "columns_over_several_funds": study.MAX_COLUMNS, "equal_parts_of_a_value": study.MAX_PARTS, "values_taken_together_by_level": study.MAX_LEVELLED}
 
