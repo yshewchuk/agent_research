@@ -26,12 +26,13 @@ import yaml
 from ..gates import Evaluation, Subject, cut_inputs, evaluate, resolve_settings
 from ..gates.claims import CLAIMS, RETURN
 from ..gates.core import NOT_RELEASED
-from ..gates.edge import daily_returns
+from ..gates.edge import daily_returns, edge_of, fair_benchmark
+from ..gates.outlook import TO_HOLDOUT, development_edge, holdout_bar, outlook
 from ..ledger import Ledger
 from ..sim.accounting import Simulation, simulate
 from .developer_market import MAX_ORDERS_PER_WEEK, STARTING_CASH, STORE, SignalSpec
 from .earlier_market import (DEV_BARS, FINDER_UNSEEN_BARS, GOOD, HOLDOUT_BARS, ROOM, SLIPPAGE_BPS, SPREAD_BPS, SUITE,
-                             UNSEEN_BARS, EarlierMarket, RecordedStrategy, best_version, strategy_code)
+                             TESTED, UNSEEN_BARS, EarlierMarket, RecordedStrategy, best_version, strategy_code)
 
 RECORDED_RETURNS_FILE = "recorded_returns.npy"
 YEAR = 252
@@ -77,25 +78,64 @@ def simulate_own(inputs, code: str, signals: dict[str, np.ndarray], start: int, 
                     max_orders_per_week=MAX_ORDERS_PER_WEEK)
 
 
-def own_verdict(inputs, code: str, signals: dict[str, np.ndarray], benchmark_fund: str) -> Evaluation:
-    """What gates 1 to 5 say about a strategy text of our own on the development bars, without the sandbox."""
-    subject = Subject(lambda params, _: OwnCode(code, signals, params), OwnCode(code, signals).declared)
+def own_verdict(inputs, code: str, signals: dict[str, np.ndarray], benchmark_fund: str, tests: int = 0) -> Evaluation:
+    """What gates 1 to 5 say about a strategy text of our own on the development bars, without the sandbox. `tests` is
+    the number of final tests its signals have behind them."""
+    subject = Subject(lambda params, _: OwnCode(code, signals, params), OwnCode(code, signals).declared,
+                      prior_holdout_runs=tests)
     return evaluate(subject, inputs, release_holdout=None, settings=resolve_settings({}), constraints={
         "long_only": True, "allow_shorting": False, "allow_margin": False, "max_orders_per_week": MAX_ORDERS_PER_WEEK},
         starting_cash=STARTING_CASH, holdout_bars=HOLDOUT_BARS, benchmark_fund=benchmark_fund, for_report=False)
 
 
-def recorded_is_sound(market: EarlierMarket) -> bool:
-    """Whether the recorded strategy passes every gate short of the final test, worked out in seconds."""
-    recorded = recorded_of(market)
+def record_is_sound(market: EarlierMarket) -> bool:
+    """Whether the recorded strategy and the one that is to lose its final test pass every gate short of it, worked out
+    in seconds on the development bars alone. The evidence that most of the failing ones lack is looked at first."""
     inputs = cut_inputs(market_inputs(market), DEV_BARS)
-    code = strategy_code("s1", market.target, recorded.weight, recorded.sign)
-    values = target_signals(market, inputs, {"s1": "s1", "s2": "s2", "v": "v"})
-    return own_verdict(inputs, code, values, market.tradeable[0]).verdict == NOT_RELEASED
+    rules = [plain_rule(market, strategy, inputs) for strategy in (tested_of(market), recorded_of(market)) if strategy]
+
+    def evidence_for(code: str, values: dict[str, np.ndarray]) -> bool:
+        found = outlook(simulate_own(inputs, code, values, 0), inputs, starting_cash=STARTING_CASH, prior_holdout_runs=0,
+                        holdout_bars=HOLDOUT_BARS, settings=resolve_settings({}))
+        return found["expected"] == TO_HOLDOUT
+
+    return all(evidence_for(*rule) for rule in rules) and all(
+        own_verdict(inputs, *rule, market.tradeable[0]).verdict == NOT_RELEASED for rule in rules)
+
+
+def loses_final_test(market: EarlierMarket) -> bool:
+    """Whether the tested strategy, which passed gates 1 to 5, loses its final test: the evaluator's check of the return
+    claim on the nominal holdout, without the evaluator."""
+    settings = resolve_settings({})
+    full = cut_inputs(market_inputs(market), DEV_BARS + HOLDOUT_BARS)
+    code, values = plain_rule(market, tested_of(market), full)
+    before = development_edge(simulate_own(full, code, values, 0, DEV_BARS), cut_inputs(full, DEV_BARS),
+                              starting_cash=STARTING_CASH, settings=settings)
+    mix = fair_benchmark(full, before.weights, starting_cash=STARTING_CASH, start=DEV_BARS,
+                         every=settings["edge"]["fixed_mix_every_bars"])
+    t = edge_of(simulate_own(full, code, values, DEV_BARS), mix, before.block, settings["bars_per_year"]).t
+    return t is None or t < holdout_bar(0, settings)[0]
+
+
+def _strategy(market: EarlierMarket, role: str) -> RecordedStrategy | None:
+    return next((e[1] for e in market.record if e[0] == "strategy" and e[1].role.split("-")[0] == role), None)
 
 
 def recorded_of(market: EarlierMarket) -> RecordedStrategy:
-    return next(e[1] for e in market.record if e[0] == "strategy" and e[1].role == "recorded")
+    return _strategy(market, "recorded")
+
+
+def tested_of(market: EarlierMarket) -> RecordedStrategy | None:
+    """The strategy whose final test is lost, where the record has one."""
+    return _strategy(market, TESTED)
+
+
+def plain_rule(market: EarlierMarket, strategy: RecordedStrategy, inputs) -> tuple[str, dict[str, np.ndarray]]:
+    """(the text, its signal's values) of an earlier strategy, the signal named by its role."""
+    from .developer_scoring import _eval_signal_in_process
+    code = next(s.code for s in market.signals if s.role == strategy.signal)
+    return (strategy_code(strategy.signal, strategy.fund, strategy.weight, strategy.sign),
+            {strategy.signal: _eval_signal_in_process(code, inputs.market)})
 
 
 def market_inputs(market: EarlierMarket):
@@ -255,5 +295,6 @@ def view_symbols(view: dict) -> list[str]:
     return [s["symbol"] for s in view["universe"]["symbols"]]
 
 
-__all__ = ["BETTER", "LEAST_ROOM", "LOSS_ROOM", "OwnCode", "added", "excess", "market_inputs", "own_verdict", "recorded_is_sound", "recorded_of",
-           "record_features", "score_added", "session_facts", "sharpe", "simulate_own", "target_signals", "write_earlier_answers"]
+__all__ = ["BETTER", "LEAST_ROOM", "LOSS_ROOM", "OwnCode", "added", "excess", "market_inputs", "loses_final_test", "own_verdict", "plain_rule", "record_is_sound", "recorded_of",
+           "record_features", "score_added", "session_facts", "sharpe", "simulate_own", "target_signals", "tested_of",
+           "write_earlier_answers"]
