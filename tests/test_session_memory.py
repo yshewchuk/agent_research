@@ -175,12 +175,13 @@ def test_seven_five_minute_jobs_at_a_time_however_many_calls_ask(five, monkeypat
     assert counts == {"now": 0, "most": MAX_PARALLEL}
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc/self/statm")
 def test_the_server_returns_large_blocks_as_they_are_freed():
     """In a process of its own, as the setting is the process's. Half of forty blocks of 4 MB are freed, none next
     to another, after a first one that would teach the C library to keep such blocks."""
-    code = ("import numpy as np\n"
+    code = ("import os\nimport numpy as np\n"
             "from engine.agents.toolserver import give_memory_back\n"
-            "def size(): return int(open('/proc/self/statm').read().split()[1]) * 4096\n"
+            "def size(): return int(open('/proc/self/statm').read().split()[1]) * os.sysconf('SC_PAGE_SIZE')\n"
             "give_memory_back()\n"
             "np.ones(1 << 20)\n"
             "blocks = [np.ones(1 << 19) for _ in range(40)]\n"
