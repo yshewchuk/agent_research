@@ -312,12 +312,13 @@ def test_what_would_stop_a_trial_is_refused_before_anything_runs(tmp_path):
 
 
 def stand_in_trial(calls, fail_at=None, error=None):
-    """In place of run_trial: note what it was asked for, and fail at the given call."""
-    def trial(source, out, store, assignment=None, role="finder", variants=None, *args, **kwargs):
-        calls.append((Path(out).relative_to(Path(out).parents[1]).as_posix(), variants))
-        if len(calls) == fail_at:
-            raise error
-        summary = {"trials": len(calls), "turns": 5, "cost_usd": 1.25}
+    """In place of run_trial: note what it was asked for when its turn comes, and fail at the given call."""
+    def trial(source, out, store, assignment=None, role="finder", variants=None, *args, gate, **kwargs):
+        with gate:
+            calls.append((Path(out).relative_to(Path(out).parents[1]).as_posix(), variants))
+            if len(calls) == fail_at:
+                raise error
+            summary = {"trials": len(calls), "turns": 5, "cost_usd": 1.25}
         return {"scorecard": None, "runs": [{"label": f"0{i}", "run": f"run-{i}", "ended": "finished", "instance": "none",
                                              "summary": summary} for i in (1, 2, 3)]}
     return trial
@@ -327,8 +328,8 @@ def test_a_setups_methods_go_before_the_commands_even_when_it_names_none(tmp_pat
     calls = []
     monkeypatch.setattr(bench, "run_trial", stand_in_trial(calls))
     none, own = Setup("none", None, variants=()), Setup("own", None, variants=("b",))
-    card = run_bench(tmp_path / "one", [none, own], model=MODEL, variants=["a"], say=lambda text: None, **SMALL)
-    assert calls == [("none/planted", None), ("none/none", None), ("own/planted", ["b"]), ("own/none", ["b"])]
+    card = run_bench(tmp_path / "one", [none, own], model=MODEL, variants=["a"], parallel=1, say=lambda text: None, **SMALL)
+    assert calls == [("none/planted", None), ("own/planted", ["b"]), ("own/none", ["b"]), ("none/none", None)]       # in turns
     assert [s["variants"] for s in card["setups"]] == [[], ["b"]]
     calls.clear()
     # a method that does not exist is no trouble to the set-up that asked for none
@@ -348,7 +349,7 @@ def test_a_setups_effort_goes_before_the_commands_and_the_scorecard_names_it(tmp
     monkeypatch.setattr(bench, "run_trial", trial)
     setups = [Setup("own", None, effort="high"), Setup("silent", None)]
     card = run_bench(tmp_path / "one", setups, model=MODEL, effort="low", say=lambda text: None, **SMALL)
-    assert asked == ["high", "high", "low", "low"]
+    assert sorted(asked) == ["high", "high", "low", "low"]
     assert [s["effort"] for s in card["setups"]] == ["high", "low"]
     assert card["bench"]["efforts"] == {"own": "high", "silent": "low"}
     text = (tmp_path / "one" / "scorecard.txt").read_text()
@@ -389,17 +390,22 @@ def test_a_bench_that_stops_early_keeps_what_was_paid_for_and_says_what_is_missi
     monkeypatch.setattr(bench, "run_trial", stand_in_trial(calls, fail_at, error))
     with pytest.raises(type(error)):
         run_bench(tmp_path / "out", [Setup("old", None), Setup("new", None)], model=MODEL, say=lambda text: None,
-                  evaluator_control=control.path, **SMALL)
-    parts = ["old on the market 'planted'", "old on the market 'none'", "new on the market 'planted'",
-             "new on the market 'none'", "old on the evaluator's control set", "new on the evaluator's control set"]
+                  evaluator_control=control.path, parallel=1, **SMALL)
+    order = [("old", "planted"), ("new", "planted"), ("new", "none"), ("old", "none")]
+    assert [tuple(where.split("/")) for where, _ in calls[:4]] == order[:len(calls)]
+    # this control set names no session, so neither set-up has a turn there and either may be first
+    order += [("old", "evaluator"), ("new", "evaluator")][::-1 if fail_at > 4 and calls[4][0] == "new/evaluator" else 1]
+    pair = (fail_at - 1) // 2                       # the other set-up's part had begun with the one that fails, and is finished
+    left = [order[fail_at - 1], *order[2 * pair + 2:]]
+    missing = [f"{s} on the " + ("evaluator's control set" if m == "evaluator" else f"market '{m}'")
+               for m in ("cells", "evaluator") for s in ("old", "new") for m in (("planted", "none") if m == "cells" else (m,)) if (s, m) in left]
     card = json.loads((tmp_path / "out" / "scorecard.json").read_text())
-    assert card["missing"] == parts[fail_at - 1:] and card["bench"]["finished"] is None
+    assert card["missing"] == missing and card["bench"]["finished"] is None
     assert type(error).__name__ in card["bench"]["stopped"]
-    assert sum(len(c) for c in card["cells"].values()) == min(fail_at - 1, 4)
-    assert list(card["comparison"]) == ["planted", "none"][:max(0, min(fail_at, 5) - 3)]
+    assert sorted((s, m) for s, cells in card["cells"].items() for m in cells) == sorted(x for x in order[:4] if x not in left)
+    assert list(card["comparison"]) == ["planted", "none"][:pair]
     text = (tmp_path / "out" / "scorecard.txt").read_text()
-    assert "INCOMPLETE" in text and "Missing: " + "; ".join(parts[fail_at - 1:]) in text
-    assert ("1.25, 1.25, 1.25" in text) is (fail_at > 1)
+    assert "INCOMPLETE" in text and "Missing: " + "; ".join(missing) in text and "1.25, 1.25, 1.25" in text
     assert not list((tmp_path / "out").glob(".*")) and not list((tmp_path / "out" / "setups").rglob(".env"))
 
 

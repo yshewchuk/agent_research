@@ -232,9 +232,10 @@ def test_one_setup_becomes_two_and_48_sessions(market, empty, monkeypatch, tmp_p
                                              "summary": {"trials": 15}} for i in range(1, runs + 1)]}
 
     monkeypatch.setattr(bench, "run_trial", trial)
-    assert main(["agent", "bench", "--suite", "stocks", "--out", str(tmp_path / "out"), "--model", "test"]) == 0
+    assert main(["agent", "bench", "--suite", "stocks", "--out", str(tmp_path / "out"), "--model", "test",
+                 "--parallel", "1"]) == 0
     assert "will run 48 agent sessions" in capsys.readouterr().err
-    assert stores == [("curated", False)] * 6 + [("curated", True)] * 6
+    assert sorted(stores) == [("curated", False)] * 6 + [("curated", True)] * 6
     card = json.loads((tmp_path / "out" / "scorecard.json").read_text())
     assert [(s["name"], s["stock_groups"]) for s in card["setups"]] == [("without_stock_group", False), ("with_stock_group", True)]
     assert card["differ_in"] == ["config/research.yaml", "stock_group offered"]

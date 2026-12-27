@@ -463,7 +463,7 @@ def test_two_providers_in_one_comparison(tmp_path, monkeypatch, capsys):
     seen = []
 
     def trial(source, target, *args, bench_api, **kwargs):
-        seen.append(bench_api.provider if bench_api else "claude")
+        seen.append((target.parent.name, bench_api.provider if bench_api else "claude"))
         run = dict(label="01", run="example", ended="finished", instance="example", summary={"turns": 1})
         row = dict(label="01", signals=[], nothing_found_reported=True)
         return dict(runs=[run], scorecard=dict(runs=[row]))
@@ -471,8 +471,8 @@ def test_two_providers_in_one_comparison(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(bench, "run_trial", trial)
     assert main(["agent", "bench", "--suite", "graded", "--markets", "1", "--runs", "1", "--reserved",
                  "--out", str(out), "--setup", "first=templates", "--setup", f"second={folder}",
-                 "--model", MODEL]) == 0
-    assert seen == ["claude", "claude", "openai-compatible", "openai-compatible"]
+                 "--model", MODEL, "--parallel", "1"]) == 0
+    assert sorted(seen) == [("first", "claude")] * 2 + [("second", "openai-compatible")] * 2
     capsys.readouterr()
     assert main(["agent", "compare", str(out), str(out), "--setup-a", "first", "--setup-b", "second"]) == 0
     text = capsys.readouterr().out
