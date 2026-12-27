@@ -37,10 +37,12 @@ def _setup_signature(doc: dict, name: str, suite: str, label: str) -> tuple[dict
     if entry.get("model") is None or entry.get("assignment") is None:
         raise AgentError(f"cannot pool {label}: scorecard does not record model and assignment for {name!r}")
     effort = entry.get("effort") if entry.get("effort") is not None else (doc["bench"].get("efforts") or {}).get(name)
+    provider = entry.get("provider") or (doc["bench"].get("providers") or {}).get(name) or "claude"
     sig: dict[str, Any] = {
         "set-up": name,
         "from": entry.get("from"),
         "brought": sorted(entry.get("brought") or []),
+        "provider": provider,
         "model": entry.get("model"),
         "effort": effort,
         "assignment": entry.get("assignment"),
@@ -54,8 +56,27 @@ def _setup_signature(doc: dict, name: str, suite: str, label: str) -> tuple[dict
     return entry, sig
 
 
-def _check_fit(docs: list[dict], setup: str | None, label: str) -> tuple[str, str, dict, list[dict]]:
-    """Verify every scorecard in `docs` fits in one pooled side; return `(suite, setup_name, ref_entry, docs)`."""
+def _disk_setup_fingerprint(out_dir: Path, name: str, markets: Sequence[str] = ()) -> str | None:
+    """Hash a prepared set-up folder under `OUT/setups/<name>/` for scorecards written before `contents_sha256`."""
+    from ..config import ConfigError, Instance
+    from .bench import setup_fingerprint
+
+    setup_dir = out_dir / "setups" / name
+    if not setup_dir.is_dir():
+        return None
+    candidates = [setup_dir / m for m in markets]
+    candidates += [p for p in sorted(setup_dir.iterdir()) if p.name != "evaluator" and p not in candidates]
+    for sub in candidates:
+        if sub.is_dir() and (sub / "config").is_dir():
+            try:
+                return setup_fingerprint(Instance(sub))
+            except (ConfigError, OSError):
+                continue
+    return None
+
+
+def _check_fit(docs: list[dict], paths: list[Path], setup: str | None, label: str) -> tuple[str, str, dict, list[dict], bool]:
+    """Verify every scorecard in `docs` fits in one pooled side; return `(suite, setup_name, ref_entry, docs, contents_unchecked)`."""
     from .developer_scorecard import _is_unfinished as dev_unfinished, _with_main_score
     from .graded_scorecard import _is_unfinished as finder_unfinished, _pick_setup
 
@@ -129,37 +150,47 @@ def _check_fit(docs: list[dict], setup: str | None, label: str) -> tuple[str, st
         if not isinstance(doc.get("markets"), dict) or not isinstance((doc.get("cells") or {}).get(name), dict):
             raise AgentError(f"cannot pool {label}: scorecard has no per-market cells for {name!r}")
 
+    fps: list[str | None] = []
+    for doc, path in zip(docs, paths):
+        entry = _setup_entry(doc, name, label)
+        fp = entry.get("contents_sha256")
+        if not isinstance(fp, str) or not fp:
+            fp = _disk_setup_fingerprint(path.parent, name, list(doc["markets"]))
+        fps.append(fp)
+    known = [fp for fp in fps if fp is not None]
+    if len(set(known)) > 1:
+        raise AgentError(f"cannot pool {label}: set-up {name!r} has different file contents")
+    contents_unchecked = len(known) < len(docs)
+
     if is_dev:
         docs = [_with_main_score(doc, label) for doc in docs]
-    return suite, name, ref_entry, docs
+    return suite, name, ref_entry, docs, contents_unchecked
 
 
 def _merge_told(items: list[dict]) -> dict | None:
     from .session_survey import PLACES
 
-    by_why: dict[tuple[str, str], dict[str, Any]] = {}
-    for x in items:
-        t = x.get("told")
-        if not isinstance(t, dict):
-            continue
-        key = (t["what"], t["message"])
-        bucket = by_why.setdefault(key, {"what": t["what"], "message": t["message"], "calls": 0, "names": Counter()})
-        bucket["calls"] += int(t.get("calls") or 0)
-        for place, cnt in (t.get("names") or {}).items():
-            bucket["names"][place] += int(cnt)
-    if not by_why:
+    tolds = [x.get("told") for x in items]
+    if not tolds or any(not isinstance(t, dict) for t in tolds):
         return None
-    best = max(by_why.values(), key=lambda b: b["calls"])
-    places = best["names"]
+    keys = {(t["what"], t["message"]) for t in tolds}
+    if len(keys) != 1:
+        return None
+    what, message = next(iter(keys))
+    calls = sum(int(t.get("calls") or 0) for t in tolds)
+    places: Counter[str] = Counter()
+    for t in tolds:
+        for place, cnt in (t.get("names") or {}).items():
+            places[place] += int(cnt)
     ordered = {p: places[p] for p in PLACES if places[p]}
     for p, c in places.items():
         if p not in ordered and c:
             ordered[p] = c
-    return {**best, "names": ordered}
+    return {"what": what, "message": message, "calls": calls, "names": ordered}
 
 
 def _merge_always_failing(fc_list: list[dict]) -> list[dict]:
-    from .session_survey import ANY_USE
+    from .session_survey import ANY_USE, FEWEST_CALLS, FEWEST_SESSIONS, NEARLY
 
     groups: list[dict] = []
     for idx, fc in enumerate(fc_list):
@@ -187,17 +218,27 @@ def _merge_always_failing(fc_list: list[dict]) -> list[dict]:
         sessions = sum(int(x["sessions"]) for x in items)
         others = sum(int(x["others"]) for x in items)
         others_failed = sum(int(x["others_failed"]) for x in items)
+        unlisted_called = False
+        unlisted_failed = False
         for idx, fc in enumerate(fc_list):
             if idx in g["by_doc"]:
                 continue
             worked, made = (fc.get("worked_of_made") or {}).get("tools", {}).get(g["tool"], [0, 0])
+            made, worked = int(made), int(worked)
+            if not made:
+                continue
+            unlisted_called = True
             if g["use"] == ANY_USE:
-                calls += int(made)
-                failed += int(made) - int(worked)
-            else:
-                others += int(made)
-                others_failed += int(made) - int(worked)
-        merged.append({
+                calls += made
+                failed += made - worked
+                if made > worked:
+                    unlisted_failed = True
+                    tool_shares = ((fc.get("shares") or {}).get("tools") or {}).get(g["tool"]) or []
+                    sessions += sum(1 for row in tool_shares for v in row if v is not None and v > 0)
+        if g["use"] == ANY_USE and not (calls >= FEWEST_CALLS and failed >= NEARLY * calls and sessions >= FEWEST_SESSIONS):
+            continue
+        told = None if (g["use"] == ANY_USE and unlisted_failed) else _merge_told(items)
+        row: dict[str, Any] = {
             "tool": g["tool"],
             "use": g["use"],
             "also": g["also"],
@@ -206,9 +247,17 @@ def _merge_always_failing(fc_list: list[dict]) -> list[dict]:
             "sessions": sessions,
             "others": others,
             "others_failed": others_failed,
-            "told": _merge_told(items),
-            "example": next((x.get("example") for x in items if x.get("example") is not None), None),
-        })
+            "told": told,
+            "example": next((x.get("example") for x in items if x.get("example") is not None), None) if told is not None else None,
+        }
+        if g["use"] != ANY_USE and unlisted_called:
+            row["blocks_listed"] = len(g["by_doc"])
+            row["blocks_total"] = len(fc_list)
+            row["listed_sessions"] = sum(int(fc_list[idx]["sessions"]) for idx in g["by_doc"])
+        merged.append(row)
+
+    whole_tools = {r["tool"] for r in merged if r["use"] == ANY_USE}
+    merged = [r for r in merged if r["use"] == ANY_USE or r["tool"] not in whole_tools]
     return sorted(merged, key=lambda r: (-r["sessions"], r["tool"], r["use"]))
 
 
@@ -362,8 +411,11 @@ def _pool_finder(docs: list[dict], suite: str, name: str, ref_entry: dict, label
     else:
         bench.pop("empty_seeds", None)
     effort = ref_entry.get("effort") if ref_entry.get("effort") is not None else (ref_b.get("efforts") or {}).get(name)
-    if effort is not None:
+    if "efforts" in ref_b or effort is not None:
         bench["efforts"] = {name: effort}
+    provider = ref_entry.get("provider") or (ref_b.get("providers") or {}).get(name)
+    if "providers" in ref_b or provider is not None:
+        bench["providers"] = {name: provider}
 
     card = {
         "bench": bench,
@@ -445,8 +497,11 @@ def _pool_developer(docs: list[dict], suite: str, name: str, ref_entry: dict, la
         seeds_sha256=digest,
     )
     effort = ref_entry.get("effort") if ref_entry.get("effort") is not None else (ref_b.get("efforts") or {}).get(name)
-    if effort is not None:
+    if "efforts" in ref_b or effort is not None:
         bench["efforts"] = {name: effort}
+    provider = ref_entry.get("provider") or (ref_b.get("providers") or {}).get(name)
+    if "providers" in ref_b or provider is not None:
+        bench["providers"] = {name: provider}
 
     card = {
         "bench": bench,
@@ -464,8 +519,13 @@ def _pool_developer(docs: list[dict], suite: str, name: str, ref_entry: dict, la
     return summarized
 
 
-def pool_side(paths: Sequence[str | Path], setup: str | None, label: str) -> tuple[dict, list[Path]]:
-    """Load one scorecard, or pool several scorecards of one side into a single scorecard."""
+def pool_side(paths: Sequence[str | Path], setup: str | None, label: str) -> tuple[dict, list[Path], bool]:
+    """Load one scorecard, or pool several scorecards of one side into a single scorecard.
+
+    Returns `(scorecard_doc, resolved_paths, contents_unchecked)`, where `contents_unchecked` is True
+    only when pooling multiple scorecards and at least one lacks both `contents_sha256` and a readable
+    `OUT/setups/<name>/` copy on disk.
+    """
     from .graded_scorecard import _load_scorecard
 
     if not paths:
@@ -474,8 +534,8 @@ def pool_side(paths: Sequence[str | Path], setup: str | None, label: str) -> tup
     docs = [doc for doc, _ in loaded]
     resolved = [path for _, path in loaded]
     if len(docs) == 1:
-        return docs[0], resolved
-    suite, name, ref_entry, docs = _check_fit(docs, setup, label)
+        return docs[0], resolved, False
+    suite, name, ref_entry, docs, contents_unchecked = _check_fit(docs, resolved, setup, label)
     if suite in DEVELOPER_SUITES:
-        return _pool_developer(docs, suite, name, ref_entry, label), resolved
-    return _pool_finder(docs, suite, name, ref_entry, label), resolved
+        return _pool_developer(docs, suite, name, ref_entry, label), resolved, contents_unchecked
+    return _pool_finder(docs, suite, name, ref_entry, label), resolved, contents_unchecked

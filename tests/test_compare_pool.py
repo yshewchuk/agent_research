@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import copy
 import json
+import shutil
 from pathlib import Path
 
 import pytest
 
-from engine.agents import AgentError
+from engine.agents import AgentError, bench
+from engine.agents.bench import Setup, read_setup, run_bench, setup_fingerprint
 from engine.agents.developer_market import DEV_BARS, FINDER_UNSEEN_BARS, GENERATOR_VERSION as DEV_GEN, HOLDOUT_BARS, SITUATIONS, UNSEEN_BARS, market_plan
 from engine.agents.developer_scorecard import MAIN, seeds_digest as dev_seeds_digest, summarize_developer
 from engine.agents.earlier_market import (DEV_BARS as E_DEV_BARS, FINDER_UNSEEN_BARS as E_FINDER_UNSEEN,
@@ -17,16 +19,21 @@ from engine.agents.failed_calls import KEY as FAILED_CALLS, CallWatch
 from engine.agents.graded_market import GENERATOR_VERSION as GRADED_GEN, TIERS
 from engine.agents.graded_scorecard import compare_scorecards, format_comparison, summarize_graded
 from engine.agents.marketwide_market import GENERATOR_VERSION as MW_GEN
+from engine.agents.session_survey import ANY_USE
 from engine.agents.sources_market import GENERATOR_VERSION as SRC_GEN
 from engine.agents.sources_scorecard import FAMILIES, _named, summarize_sources
 from engine.agents.stocks_market import GENERATOR_VERSION as STK_GEN
 from engine.agents.bench_market import BARS, HELD_BACK
 from engine.cli import main
+from engine.config import Instance
 from engine.gates.claims import LOWER_RISK, RETURN
 from engine.gates.core import INSUFFICIENT, NOT_RELEASED, REJECTED
+from engine.instance import init_instance
+from tests.agentkit import MODEL
 from tests.test_developer_bench import _fake_dev_card, _strategy, _written_before
-from tests.test_failed_calls import failing, fine, sessions_in
+from tests.test_failed_calls import TESTED, failing, fine, sessions_in
 from tests.test_graded_bench import _fake_graded_card
+from tests.test_session_survey import BY_REF, NOTHING, UNIVERSE, by_ref, failed, plain
 from tests.test_sources_bench import _fake_sources_card
 
 
@@ -68,9 +75,11 @@ def _dev_block(path: Path, seed_map: dict[tuple[str, int], list], *, seed: int, 
                setup: str = "base", suite: str = "developer", earlier: int = 2,
                engine_commit: str = "aaaa1111", engine_modified: bool = False,
                model: str = "test", assignment: str = "developer_open.md",
-               effort: str = "medium", variants: list[str] | None = None,
+               effort: str = "medium", provider: str | None = None,
+               variants: list[str] | None = None,
                max_turns: int | None = None, from_src: str = "templates",
-               brought: list[str] | None = None) -> Path:
+               brought: list[str] | None = None,
+               contents_sha256: str | None = "sha256-default") -> Path:
     """Build a developer or earlier-work scorecard whose sessions come from `seed_map[(situation, seed)]`."""
     is_earlier = suite == EARLIER_SUITE
     plan = earlier_plan(seed, markets) if is_earlier else market_plan(seed, markets)
@@ -116,6 +125,8 @@ def _dev_block(path: Path, seed_map: dict[tuple[str, int], list], *, seed: int, 
         "name": setup, "from": from_src, "brought": list(brought or []),
         "model": model, "effort": effort, "assignment": assignment,
         "variants": list(variants or []), "max_turns": max_turns,
+        **({"provider": provider} if provider is not None else {}),
+        **({"contents_sha256": contents_sha256} if contents_sha256 is not None else {}),
     }
     card = {
         "bench": {
@@ -125,6 +136,7 @@ def _dev_block(path: Path, seed_map: dict[tuple[str, int], list], *, seed: int, 
             "finished": "2026-12-26T12:00:00Z", "stopped": None,
             "engine_commit": engine_commit, "engine_modified": engine_modified,
             "efforts": {setup: effort},
+            **({"providers": {setup: provider}} if provider is not None else {}),
         },
         "setups": [setup_entry], "differ_in": None,
         "markets": markets_doc, "cells": {setup: cells}, "evaluator": None, "missing": [],
@@ -138,7 +150,7 @@ def _dev_block(path: Path, seed_map: dict[tuple[str, int], list], *, seed: int, 
 def _finder_card(path: Path, suite: str, planted_by_seed: dict[int, list[float]],
                  empty_by_seed: dict[int, list[int]], *, setup: str = "base",
                  engine_commit: str = "aaaa1111", series: bool | list[str] = True,
-                 stock_groups: bool = True) -> Path:
+                 stock_groups: bool = True, contents_sha256: str | None = "sha256-default") -> Path:
     """Build a graded, sources, marketwide or stocks scorecard (supports multiple empty seeds for reference runs)."""
     p_seeds = sorted(planted_by_seed)
     e_seeds = sorted(empty_by_seed)
@@ -222,7 +234,8 @@ def _finder_card(path: Path, suite: str, planted_by_seed: dict[int, list[float]]
     from engine.agents.pool import _finder_digest
     dig = _finder_digest(suite, gv, p_seeds, e_seeds, bars=BARS, held_back=HELD_BACK)
     setup_entry = {"name": setup, "from": "templates", "brought": [], "model": "test",
-                   "effort": "medium", "assignment": "finder_open.md", "variants": [], "max_turns": None}
+                   "effort": "medium", "assignment": "finder_open.md", "variants": [], "max_turns": None,
+                   **({"contents_sha256": contents_sha256} if contents_sha256 is not None else {})}
     if suite in ("sources", "marketwide"):
         setup_entry["series"] = series
     if suite == "stocks":
@@ -530,3 +543,273 @@ def test_cli_compare_pooling_flags_and_errors(tmp_path, capsys):
     ):
         assert main(bad) == 2
         assert capsys.readouterr().err
+
+
+# ---------- review-feedback cases ----------
+
+def test_setup_contents_fingerprint_and_legacy_fallback(tmp_path, monkeypatch):
+    """Set-up contents are fingerprinted in new runs, checked via OUT/setups/<name>/ for older runs,
+    and noted in one line when neither is available."""
+    def fake_build(out, seed, *args, **counts):
+        plan = market_plan(seed, counts["developer_markets"])
+        return {
+            name: {
+                "instance": Instance(init_instance(out / "markets" / name, "calibration")),
+                "answers": out / f"{name}.yaml", "plain": None, "planted": [],
+                "situation": sit, "sub_variant": sit, "seed": key, "native_claim": RETURN,
+            }
+            for name, sit, key in plan
+        }
+
+    def fake_trial(source, out, store, assignment, role, variants, runs, *args, on_end, **kwargs):
+        return {"scorecard": None, "runs": [{"label": "01", "run": "r-1", "ended": "finished",
+                                             "instance": str(out / "01"), "summary": {"trials": 5, "turns": 4, "cost_usd": 0.2}}]}
+
+    def fake_score(manifest, source, answers, **kwargs):
+        r = manifest["runs"][0]
+        row = {"label": "01", "run": "r-1", "ended": "finished", "scored": True, "situation": "tradable",
+               "action": "submitted", "score": 0.5, "claims": [RETURN], "gates_passed": True,
+               "trials": 5, "refused_calls": 0, "turns": 4, "cost_usd": 0.2,
+               "strategies": [_strategy(NOT_RELEASED, 0.5, 0.04, RETURN)], "declines": []}
+        return {"situation": "tradable", "sub_variant": "", "runs": [row], "started": 1, "finished": 1, "scored": 1}
+
+    monkeypatch.setattr(bench, "build_markets", fake_build)
+    monkeypatch.setattr(bench, "run_trial", fake_trial)
+    monkeypatch.setattr(bench, "score_developer_trial", fake_score)
+
+    # Custom set-up folder whose path and `brought` filenames stay identical across edits
+    setup_dir = tmp_path / "my-setup"
+    (setup_dir / "roles").mkdir(parents=True)
+    (setup_dir / "roles" / "developer.md").write_text("# v1 role instructions\n", encoding="utf-8")
+    (setup_dir / "bench.yaml").write_text("research:\n  min_independent_windows: 2\n", encoding="utf-8")
+
+    def run_block(out_name: str, seed: int, setup_spec: Setup) -> Path:
+        out = tmp_path / out_name
+        run_bench(out, [setup_spec], suite="developer", markets=1, runs=1, seed=seed,
+                  model=MODEL, keep=False, score_parallel=1, say=lambda _: None)
+        return out
+
+    r1 = run_block("r1", 0, read_setup(f"cand={setup_dir}"))
+    r2 = run_block("r2", 1, read_setup(f"cand={setup_dir}"))
+    ref1 = run_block("ref1", 0, Setup("base", None))
+    ref2 = run_block("ref2", 1, Setup("base", None))
+
+    c1 = json.loads((r1 / "scorecard.json").read_text())
+    c2 = json.loads((r2 / "scorecard.json").read_text())
+    fp1 = c1["setups"][0]["contents_sha256"]
+    assert isinstance(fp1, str) and len(fp1) == 64
+    assert fp1 == c2["setups"][0]["contents_sha256"]
+    first_market = next(iter(c1["markets"]))
+    assert fp1 == setup_fingerprint(Instance(r1 / "setups" / "cand" / first_market))
+
+    # Same contents pool cleanly with no unchecked flag or note
+    clean = compare_scorecards([r1, r2], [ref1, ref2])
+    assert "contents_unchecked" not in clean["first"] and "contents_unchecked" not in clean["second"]
+    assert "could not be compared" not in format_comparison(clean)
+
+    # Edit role text at the same path -> same `from` and `brought`, different `contents_sha256` -> refused
+    (setup_dir / "roles" / "developer.md").write_text("# v2 role instructions (edited)\n", encoding="utf-8")
+    r3_text = run_block("r3_text", 1, read_setup(f"cand={setup_dir}"))
+    c3 = json.loads((r3_text / "scorecard.json").read_text())
+    assert c3["setups"][0]["from"] == c1["setups"][0]["from"]
+    assert c3["setups"][0]["brought"] == c1["setups"][0]["brought"]
+    assert c3["setups"][0]["contents_sha256"] != fp1
+    with pytest.raises(AgentError, match="different file contents"):
+        compare_scorecards([r1, r3_text], [ref1, ref2])
+
+    # Edit bench.yaml research setting -> different `contents_sha256` -> refused
+    (setup_dir / "roles" / "developer.md").write_text("# v1 role instructions\n", encoding="utf-8")
+    (setup_dir / "bench.yaml").write_text("research:\n  min_independent_windows: 3\n", encoding="utf-8")
+    r3_cfg = run_block("r3_cfg", 1, read_setup(f"cand={setup_dir}"))
+    with pytest.raises(AgentError, match="different file contents"):
+        compare_scorecards([r1, r3_cfg], [ref1, ref2])
+
+    # Older scorecards without `contents_sha256`: fall back to OUT/setups/<name>/
+    def strip_hash(folder: Path, dest: Path, *, keep_setups: bool = True) -> Path:
+        shutil.copytree(folder, dest)
+        card_path = dest / "scorecard.json"
+        doc = json.loads(card_path.read_text())
+        for s in doc["setups"]:
+            s.pop("contents_sha256", None)
+        card_path.write_text(json.dumps(doc, indent=2))
+        if not keep_setups:
+            shutil.rmtree(dest / "setups", ignore_errors=True)
+        return dest
+
+    old_r1 = strip_hash(r1, tmp_path / "old_r1", keep_setups=True)
+    old_r2 = strip_hash(r2, tmp_path / "old_r2", keep_setups=True)
+    old_r3 = strip_hash(r3_text, tmp_path / "old_r3", keep_setups=True)
+
+    # Matching legacy folders compare via disk copies cleanly (no note); mixed new+old works too
+    res_old = compare_scorecards([old_r1, old_r2], [ref1, ref2])
+    assert "contents_unchecked" not in res_old["first"]
+    assert "could not be compared" not in format_comparison(res_old)
+
+    res_mix = compare_scorecards([r1, old_r2], [ref1, ref2])
+    assert "contents_unchecked" not in res_mix["first"]
+    assert "could not be compared" not in format_comparison(res_mix)
+
+    # Mismatched legacy folders (and mixed new+old mismatch) are refused via disk copies
+    with pytest.raises(AgentError, match="different file contents"):
+        compare_scorecards([old_r1, old_r3], [ref1, ref2])
+    with pytest.raises(AgentError, match="different file contents"):
+        compare_scorecards([r1, old_r3], [ref1, ref2])
+
+    # Older scorecards lacking BOTH `contents_sha256` and `OUT/setups/`: pool with one-line note
+    bare_r1 = strip_hash(r1, tmp_path / "bare_r1", keep_setups=False)
+    bare_r2 = strip_hash(r2, tmp_path / "bare_r2", keep_setups=False)
+    bare_ref1 = strip_hash(ref1, tmp_path / "bare_ref1", keep_setups=False)
+    bare_ref2 = strip_hash(ref2, tmp_path / "bare_ref2", keep_setups=False)
+
+    res_one = compare_scorecards([bare_r1, bare_r2], [ref1, ref2])
+    assert res_one["first"].get("contents_unchecked") is True
+    assert "contents_unchecked" not in res_one["second"]
+    txt_one = format_comparison(res_one)
+    note_lines = [line for line in txt_one.splitlines() if "set-up contents could not be compared" in line]
+    assert note_lines == ["Note: set-up contents could not be compared for first (cand)."]
+
+    res_both = compare_scorecards([bare_r1, bare_r2], [bare_ref1, bare_ref2])
+    assert res_both["first"].get("contents_unchecked") is True and res_both["second"].get("contents_unchecked") is True
+    note_lines_both = [line for line in format_comparison(res_both).splitlines()
+                       if "set-up contents could not be compared" in line]
+    assert note_lines_both == ["Note: set-up contents could not be compared for first (cand) and second (base)."]
+
+    # Provider mismatch is refused
+    d_map = {(sit, s): [0.5] for sit in SITUATIONS for s in range(2)}
+    p_claude = _dev_block(tmp_path / "p_claude", d_map, seed=0, markets=1, provider="claude")
+    p_openai = _dev_block(tmp_path / "p_openai", d_map, seed=1, markets=1, provider="openai")
+    with pytest.raises(AgentError, match="different provider"):
+        compare_scorecards([p_claude, p_openai], [p_claude, p_openai])
+
+
+def test_pooled_always_failing_drops_reason_when_blocks_disagree(tmp_path):
+    """Pooled `told` is kept (summed) when blocks share the top reason, and omitted when they disagree."""
+    a_map = {(sit, s): [0.25] for sit in SITUATIONS for s in range(4)}
+    b_map = {(sit, s): [0.75] for sit in SITUATIONS for s in range(4)}
+    a1 = _dev_block(tmp_path / "a1", a_map, seed=0, markets=2, setup="v1")
+    a2 = _dev_block(tmp_path / "a2", a_map, seed=2, markets=2, setup="v1")
+    b1 = _dev_block(tmp_path / "b1", b_map, seed=0, markets=2, setup="v2")
+    b2_same = _dev_block(tmp_path / "b2_same", b_map, seed=2, markets=2, setup="v2")
+    b2_diff = _dev_block(tmp_path / "b2_diff", b_map, seed=2, markets=2, setup="v2")
+
+    def by_ref_other(n: int) -> tuple:
+        ref = f"{n:020X}"
+        return failed("explore", "series is not available in this window", {"code": BY_REF.format(ref, n + 5)}, "ValueError")
+
+    def failing_other(n: int) -> list:
+        return [UNIVERSE, plain(n), plain(n + 1), plain(n + 2), TESTED, NOTHING, by_ref_other(n), by_ref_other(n + 100)]
+
+    for tag, p, setup, fn in (
+        ("a1", a1, "v1", lambda _m, _inf, i: fine(i)),
+        ("a2", a2, "v1", lambda _m, _inf, i: fine(i)),
+        ("b1", b1, "v2", lambda _m, _inf, i: failing(i)),
+        ("b2_same", b2_same, "v2", lambda _m, _inf, i: failing(i)),
+        ("b2_diff", b2_diff, "v2", lambda _m, _inf, i: failing_other(i)),
+    ):
+        _attach_failed_calls(p, setup, tmp_path / f"fc_{tag}", fn)
+
+    # Same top reason across both blocks -> kept and summed
+    res_same = compare_scorecards([a1, a2], [b1, b2_same])
+    same_rows = res_same[FAILED_CALLS]["second"]["always_failing"]
+    assert len(same_rows) == 1 and same_rows[0]["told"] is not None
+    assert same_rows[0]["told"]["calls"] == 40
+    assert "told in 40 of them:" in format_comparison(res_same)
+
+    # Different top reasons on the same use across the two blocks -> `told` omitted
+    res_diff = compare_scorecards([a1, a2], [b1, b2_diff])
+    rows = res_diff[FAILED_CALLS]["second"]["always_failing"]
+    assert len(rows) == 1
+    assert rows[0]["tool"] == "explore"
+    assert rows[0]["calls"] == 40 and rows[0]["failed"] == 40 and rows[0]["sessions"] == 20
+    assert rows[0]["told"] is None and rows[0]["example"] is None
+    text = format_comparison(res_diff)
+    assert "WARNING:" in text
+    assert "40 of 40 calls failed, in 20 of 20 sessions" in text
+    assert "told in " not in text and "for example " not in text
+
+
+def test_pooled_named_use_does_not_estimate_unlisted_block(tmp_path):
+    """When one block lists a named failing use and another block called the tool without listing it,
+    do not add the unlisted block's calls to `others`; report that the figure covers only listed runs."""
+    a_map = {(sit, s): [0.25] for sit in SITUATIONS for s in range(4)}
+    b_map = {(sit, s): [0.75] for sit in SITUATIONS for s in range(4)}
+    a1 = _dev_block(tmp_path / "a1", a_map, seed=0, markets=2, setup="v1")
+    a2 = _dev_block(tmp_path / "a2", a_map, seed=2, markets=2, setup="v1")
+    b1 = _dev_block(tmp_path / "b1", b_map, seed=0, markets=2, setup="v2")
+    b2 = _dev_block(tmp_path / "b2", b_map, seed=2, markets=2, setup="v2")
+
+    # b1 calls explore with failing `by_ref` (2 failed + 3 working per session -> 20 failed, 30 others across 10 sessions)
+    # b2 calls explore with working `plain` calls only (20 calls across 10 sessions; does NOT list `by_ref`)
+    for tag, p, setup, fn in (
+        ("a1", a1, "v1", lambda _m, _inf, i: fine(i)),
+        ("a2", a2, "v1", lambda _m, _inf, i: fine(i)),
+        ("b1", b1, "v2", lambda _m, _inf, i: failing(i)),
+        ("b2", b2, "v2", lambda _m, _inf, i: fine(i)),
+    ):
+        _attach_failed_calls(p, setup, tmp_path / f"fc_{tag}", fn)
+
+    b1_row = json.loads(b1.read_text())[FAILED_CALLS]["setups"]["v2"]["always_failing"][0]
+    res = compare_scorecards([a1, a2], [b1, b2])
+    pooled_row = res[FAILED_CALLS]["second"]["always_failing"][0]
+
+    # Exact numbers from the listed block only — b2's explore calls were NOT estimated into `others`
+    assert pooled_row["calls"] == b1_row["calls"]
+    assert pooled_row["failed"] == b1_row["failed"]
+    assert pooled_row["sessions"] == b1_row["sessions"]
+    assert pooled_row["others"] == b1_row["others"]
+    assert pooled_row["others_failed"] == b1_row["others_failed"]
+    assert pooled_row["blocks_listed"] == 1
+    assert pooled_row["blocks_total"] == 2
+    assert pooled_row["listed_sessions"] == 10
+
+    text = format_comparison(res)
+    assert f"in {b1_row['sessions']} of 10 sessions" in text
+    assert "second (v2): figures cover only the 1 of 2 pooled runs (10 of 20 sessions) that listed this use" in text
+
+
+def test_pooled_any_use_rechecks_threshold(tmp_path):
+    """Whole-tool (`ANY_USE`) warnings are re-checked against NEARLY/FEWEST_CALLS/FEWEST_SESSIONS on pooled totals."""
+    a_map = {(sit, s): [0.25] for sit in SITUATIONS for s in range(4)}
+    b_map = {(sit, s): [0.75] for sit in SITUATIONS for s in range(4)}
+
+    # Subcase A: b1 fails 100% of explore calls (20/20 -> ANY_USE), b2 succeeds 100% (20/20) -> 50% < 90% -> dropped!
+    a1 = _dev_block(tmp_path / "a1", a_map, seed=0, markets=2, setup="v1")
+    a2 = _dev_block(tmp_path / "a2", a_map, seed=2, markets=2, setup="v1")
+    b1 = _dev_block(tmp_path / "b1", b_map, seed=0, markets=2, setup="v2")
+    b2 = _dev_block(tmp_path / "b2", b_map, seed=2, markets=2, setup="v2")
+    for tag, p, setup, fn in (
+        ("a1", a1, "v1", lambda _m, _inf, i: fine(i)),
+        ("a2", a2, "v1", lambda _m, _inf, i: fine(i)),
+        ("b1", b1, "v2", lambda _m, _inf, i: [UNIVERSE, TESTED, by_ref(i), by_ref(i + 100)]),
+        ("b2", b2, "v2", lambda _m, _inf, i: fine(i)),
+    ):
+        _attach_failed_calls(p, setup, tmp_path / f"fcA_{tag}", fn)
+
+    assert json.loads(b1.read_text())[FAILED_CALLS]["setups"]["v2"]["always_failing"][0]["use"] == ANY_USE
+    res_drop = compare_scorecards([a1, a2], [b1, b2])
+    assert res_drop[FAILED_CALLS]["second"]["always_failing"] == []
+    assert "WARNING:" not in format_comparison(res_drop)
+
+    # Subcase B: b1 fails 20/20 explore calls (ANY_USE); b2 makes 1 working explore call in 1 market -> 20/21 >= 90% -> kept with told!
+    b2_one_ok = _dev_block(tmp_path / "b2_one_ok", b_map, seed=2, markets=2, setup="v2")
+    _attach_failed_calls(
+        b2_one_ok, "v2", tmp_path / "fcB_b2",
+        lambda m, _inf, i: [UNIVERSE, TESTED, plain(i)] if m == "m01" else [UNIVERSE, TESTED],
+    )
+    res_keep_ok = compare_scorecards([a1, a2], [b1, b2_one_ok])
+    kept_ok = res_keep_ok[FAILED_CALLS]["second"]["always_failing"]
+    assert len(kept_ok) == 1 and kept_ok[0]["use"] == ANY_USE
+    assert kept_ok[0]["calls"] == 21 and kept_ok[0]["failed"] == 20 and kept_ok[0]["sessions"] == 10
+    assert kept_ok[0]["told"] is not None  # 0 unlisted failures -> b1's told is still exact
+
+    # Subcase C: b1 fails 20/20 explore calls (ANY_USE); b2 makes 1 working + 1 failing call in 1 session -> 21/22 >= 90% -> kept, told omitted!
+    b2_one_mix = _dev_block(tmp_path / "b2_one_mix", b_map, seed=2, markets=2, setup="v2")
+    _attach_failed_calls(
+        b2_one_mix, "v2", tmp_path / "fcC_b2",
+        lambda m, _inf, i: [UNIVERSE, TESTED, plain(i), by_ref(i)] if m == "m01" else [UNIVERSE, TESTED],
+    )
+    res_keep_mix = compare_scorecards([a1, a2], [b1, b2_one_mix])
+    kept_mix = res_keep_mix[FAILED_CALLS]["second"]["always_failing"]
+    assert len(kept_mix) == 1 and kept_mix[0]["use"] == ANY_USE
+    assert kept_mix[0]["calls"] == 22 and kept_mix[0]["failed"] == 21 and kept_mix[0]["sessions"] == 11
+    assert kept_mix[0]["told"] is None and kept_mix[0]["example"] is None

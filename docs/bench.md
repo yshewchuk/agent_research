@@ -696,9 +696,13 @@ per-market details, breakdowns or seed order.
 
 To pool several finished blocks on each side (for instance runs with different `--seed` values),
 pass `--first DIR ... --second DIR ...` (each flag is repeatable). Pooled runs on one side must
-share suite, generator version, engine commit, bar geometry, runs per market, set-up, model,
-effort and assignment, with no market repeated and no `--reserved` scorecards; sessions are paired
-by market, and every figure matches one run holding all those markets.
+share suite, generator version, engine commit, bar geometry, runs per market, set-up (including its
+prepared text and config contents), provider, model, effort and assignment, with no market repeated
+and no `--reserved` scorecards. Older runs without a recorded set-up fingerprint are checked from
+their `setups/<name>/` copy when present and otherwise pooled with a one-line note. Sessions are
+paired by market, scores match one run holding all those markets, and pooled failed-call warnings
+apply the same whole-tool threshold, omit the top reason when blocks disagree, and note when a
+named-use figure covers only the blocks that listed it.
 
 ### Offline background-bait, calibration and simulated-finder study
 

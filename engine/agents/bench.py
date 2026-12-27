@@ -46,6 +46,7 @@ by side. The strategy developer is not benched: docs/bench.md says what that wou
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import itertools
 import json
@@ -490,6 +491,23 @@ def _differences(a: Instance, b: Instance) -> list[str]:
     return out
 
 
+def setup_fingerprint(inst: Instance) -> str:
+    """SHA-256 of the texts and config files the bench prepares for a set-up."""
+    h = hashlib.sha256()
+    for folder in TEXT_FOLDERS:
+        folder_path = inst.path / folder
+        if folder_path.is_dir():
+            for f in sorted(folder_path.glob("*.md")):
+                rel = f"{folder}/{f.name}".encode("utf-8")
+                data = f.read_bytes()
+                h.update(f"text:{len(rel)}:".encode("ascii") + rel + f":{len(data)}:".encode("ascii") + data)
+    for name in (*SETUP_CONFIG, "research"):
+        key = f"config/{name}.yaml".encode("utf-8")
+        payload = json.dumps(inst.load_config(name), sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+        h.update(f"cfg:{len(key)}:".encode("ascii") + key + f":{len(payload)}:".encode("ascii") + payload)
+    return h.hexdigest()
+
+
 # ---------- one cell: one set-up on one market ----------
 
 def _mean(values: list) -> float | None:
@@ -817,6 +835,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                     "variants": methods[s.name], "provider": providers[s.name],
                     "model": model_for(sources[s.name][first_market], role, s.model or model),
                     "effort": efforts[s.name], "max_turns": s.max_turns or max_turns,
+                    "contents_sha256": setup_fingerprint(sources[s.name][first_market]),
                     **({"series": list(s.series) if isinstance(s.series, tuple) else s.series} if sources_suite else {}),
                     **({"stock_groups": s.research["stock_groups"]} if stocks_suite else {})}
                    for s in setups],

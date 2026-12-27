@@ -496,13 +496,15 @@ def compare_scorecards(first: str | Path | Sequence[str | Path], second: str | P
     """
     from .pool import pool_side
 
-    doc_a, paths_a = pool_side(_as_paths(first), setup_a, "first")
-    doc_b, paths_b = pool_side(_as_paths(second), setup_b, "second")
+    doc_a, paths_a, unchecked_a = pool_side(_as_paths(first), setup_a, "first")
+    doc_b, paths_b, unchecked_b = pool_side(_as_paths(second), setup_b, "second")
     result = _compare_suite(doc_a, paths_a[0], doc_b, paths_b[0], setup_a, setup_b, deals, alpha)
-    for side, paths in (("first", paths_a), ("second", paths_b)):
+    for side, paths, unchecked in (("first", paths_a, unchecked_a), ("second", paths_b, unchecked_b)):
         if len(paths) > 1:
             result[side]["paths"] = [str(p) for p in paths]
             result[side]["path"] = ", ".join(result[side]["paths"])
+        if unchecked:
+            result[side]["contents_unchecked"] = True
     calls = compare_docs(doc_a, result["first"]["setup"], doc_b, result["second"]["setup"], deals=deals, alpha=alpha)
     return {**result, FAILED_CALLS: calls}
 
@@ -650,9 +652,15 @@ def _fmt_comp(c: dict | None) -> str:
 
 
 def format_comparison(result: dict) -> str:
+    text = _format_suite_comparison(result)
+    unchecked = [f"{side} ({result[side]['setup']})" for side in ("first", "second") if result[side].get("contents_unchecked")]
+    if unchecked:
+        note = f"Note: set-up contents could not be compared for {' and '.join(unchecked)}."
+        head, sep, tail = text.partition("\n\n")
+        text = f"{head}\n{note}{sep}{tail}" if sep else f"{text.rstrip()}\n{note}\n"
     calls = result[FAILED_CALLS]
     sides = {f"{side} ({result[side]['setup']})": calls[side] for side in ("first", "second")}
-    return with_failed_calls(_format_suite_comparison(result), sides, calls["comparison"])
+    return with_failed_calls(text, sides, calls["comparison"])
 
 
 def _format_suite_comparison(result: dict) -> str:
