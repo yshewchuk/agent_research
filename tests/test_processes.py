@@ -43,7 +43,7 @@ def config(tmp_path):
 
 
 def work(inputs, config, code=CODE, allowed=None) -> Work:
-    return Work(inputs, code, {}, config, "run-0001", allowed)
+    return Work(inputs, code, {}, Runner(config), "run-0001", allowed)
 
 
 def alive(needle: str) -> list[str]:
@@ -168,13 +168,13 @@ def test_closing_stops_what_still_runs(inputs, config):
 CALLER = '''
 import sys
 from pathlib import Path
-from engine.runner import RunnerConfig
+from engine.runner import Runner, RunnerConfig
 from engine.sim.accounting import build_inputs
 from engine.sim.processes import Processes, Work
 from tests.synth import two_fund_market
 from tests.tasks import HANGS, one_decision
 inputs = build_inputs(*two_fund_market(160))
-work = Work(inputs, HANGS, {}, RunnerConfig(jobs_dir=Path(sys.argv[1])), "run-0001")
+work = Work(inputs, HANGS, {}, Runner(RunnerConfig(jobs_dir=Path(sys.argv[1]))), "run-0001")
 with Processes(work, lambda: print("started", flush=True)) as apart:
     apart(one_decision, {})
 '''

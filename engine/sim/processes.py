@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from multiprocessing import Pipe
 from multiprocessing.connection import Connection
 
-from engine.runner import REPO_ROOT, Runner, RunnerConfig, RunnerError
+from engine.runner import REPO_ROOT, Runner, RunnerError
 from .accounting import Inputs
 from .decisions import SourceFactory
 from .funds import FundRecord
@@ -51,16 +51,17 @@ ENDED = "an engine process that ran a simulation ended early, perhaps for lack o
 @dataclass(frozen=True)
 class Work:
     """What every simulation of a call starts from: the inputs, the submitted code with the values of its signals,
-    how to run it, and the funds it may hold (None for no such rule)."""
+    the call's own runner, whose sandbox was checked when it was opened, and the funds the code may hold (None for no
+    such rule)."""
     inputs: Inputs
     code: str
     signals: Mapping
-    config: RunnerConfig
+    runner: Runner
     tag: str
     allowed: frozenset[str] | None = None
 
     def sources(self, on_start: Callable[[], None]) -> tuple[SourceFactory, FundRecord | None]:
-        make, _declared = sandbox_factory(Runner(self.config), self.code, self.inputs.market, self.signals, tag=self.tag,
+        make, _declared = sandbox_factory(self.runner, self.code, self.inputs.market, self.signals, tag=self.tag,
                                           on_start=on_start)
         if self.allowed is None:
             return make, None

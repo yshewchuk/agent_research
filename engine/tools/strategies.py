@@ -327,7 +327,7 @@ def _apart(ctx: RunContext, code: str, inputs: SimInputs, signals: dict, funds: 
     """Processes for the simulations of one call, with the sources of `_factory`. None are needed for one at a time."""
     if ctx.runner.config.parallel == 1:
         return nullcontext()
-    work = Work(inputs, code, signals, ctx.runner.config, ctx.run_id, None if funds is None else funds.allowed)
+    work = Work(inputs, code, signals, ctx.runner, ctx.run_id, None if funds is None else funds.allowed)
     return Processes(work, _started(ctx), funds)
 
 
