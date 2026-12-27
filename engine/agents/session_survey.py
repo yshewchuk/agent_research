@@ -1089,11 +1089,11 @@ def survey_sessions(instance: str | Path | None = None, benches: list[str | Path
 
 
 def survey_bench(out: str | Path) -> Path:
-    """The page of one benchmark, among its own private files: `research agent bench` writes it when it
+    """The page of one benchmark, in its own output folder: `research agent bench` writes it when it
     has ended. No model is used. Refused, as ever, for reserved markets and for an unfinished benchmark."""
     out = Path(out).expanduser().resolve()
     _, doc = _surveyed(bench_jobs(out), [{"name": str(out), "kind": "benchmarks"}], PARALLEL)
-    folder = out / "private" / "survey"
+    folder = out / "survey"
     _write(folder, dict(doc, since=None, role=None, left_out_benchmarks=[]))
     return folder / "survey.txt"
 

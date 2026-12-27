@@ -1493,7 +1493,7 @@ uv run research agent survey-sessions --instance ~/research-instance --since 202
 ```
 
 `research agent bench` surveys its own sessions when it has ended and writes the page to
-`OUT/private/survey/survey.txt`. Use the command for several benchmarks together, or for real work.
+`OUT/survey/survey.txt`. Use the command for several benchmarks together, or for real work.
 
 It takes a real instance, any number of finished benchmarks of any suite, or both. `--role` keeps to
 one role. Without `--reasons` it uses no model, and about 700 sessions take a minute or so. Finders and developers stand

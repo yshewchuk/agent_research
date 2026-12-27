@@ -565,10 +565,10 @@ def test_the_survey_a_benchmark_writes_of_itself_is_the_one_the_command_gives(tm
     for _ in range(2):                                      # a second one takes the place of the first
         page = survey_bench(bench)
     doc, text = surveyed(tmp_path, None, [bench])
-    assert page == bench / "private" / "survey" / "survey.txt" and page.read_text() == text
+    assert page == bench / "survey" / "survey.txt" and page.read_text() == text
     assert json.loads(page.with_name("survey.json").read_text()) == doc and doc["sources"][0]["developer"] == 2
     assert stat.S_IMODE(page.stat().st_mode) == 0o600 and stat.S_IMODE(page.parent.stat().st_mode) == 0o700
-    assert {k: v for k, v in contents(bench).items() if not k.startswith("private/survey/")} == before
+    assert {k: v for k, v in contents(bench).items() if not k.startswith("survey/")} == before
 
 
 @pytest.mark.parametrize("about, message", [({}, None), ({"reserved": True}, "reserved markets"), (STOPPED, "not finished"), (None, "holds no benchmark")])
@@ -579,7 +579,7 @@ def test_a_benchmark_surveys_itself_and_keeps_its_result_when_that_fails(tmp_pat
     monkeypatch.setattr("engine.agents.bench.run_bench", lambda *a, **k: card)
     monkeypatch.setattr("engine.agents.bench.format_bench", lambda c: "THE SCORECARD\n")
     assert main(["agent", "bench", "--suite", "graded", "--out", str(out)]) == 0
-    said, page = capsys.readouterr(), out / "private" / "survey" / "survey.txt"
+    said, page = capsys.readouterr(), out / "survey" / "survey.txt"
     assert "THE SCORECARD" in said.out and page.is_file() == (message is None)
     assert str(page) in said.out if message is None else message in said.err and "no survey of the sessions" in said.err
 
