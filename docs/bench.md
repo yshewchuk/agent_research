@@ -141,13 +141,21 @@ is `OPENAI_API_KEY`. Use an endpoint you trust with the set-up's texts and tool 
   A free model may also return its base id. Other compatible endpoints may append a date
   in YYYY-MM-DD form. The returned id must stay the same throughout the session.
   The summary file `agent_summary.json` records the response model and the hosts in order.
+  Its `lost_to_provider` is `true` when the API gave no usable reply, or time ran out while a try had
+  failed or no answer had come for five minutes, `false` when the session ended for another reason,
+  `null` when that cannot be told.
   Set `api.images: true` for a vision model.
   Otherwise the chart reply says why the picture is absent.
-- OpenRouter requests require tool support, deny data collection, request zero retention,
-  disable web search and turn off fallback routing. This includes regional hosts.
+- OpenRouter requests require tool support, deny data collection, request zero retention and
+  disable web search. No setting changes that. Fallback routing is off, regional hosts included,
+  unless the set-up names hosts.
   Use an account or guardrail set to
   [ZDR only](https://openrouter.ai/docs/guides/routing/provider-selection#zero-data-retention-enforcement)
   to exclude Safety Retention hosts too. Leave account-wide tool plugins off.
+- `api.hosts` (OpenRouter only, optional) names the hosts a session's requests may go to, by
+  provider slug: `hosts: [deepinfra, novita]`. A request goes to the first, to the next one
+  when that fails, and to no other. Without it OpenRouter picks one host for each request. The
+  hosts belong to the set-up: rows of a shared record cannot be extended with other hosts.
 - The runner keeps the prompt prefix stable for caching. On OpenRouter it also requests
   cache breakpoints for Anthropic, Qwen and DeepSeek. The summary separates fresh input,
   cache reads, cache writes and output. Cost comes from `usage.cost` in dollars. Generic
@@ -155,8 +163,9 @@ is `OPENAI_API_KEY`. Use an endpoint you trust with the set-up's texts and tool 
   once reported spending reaches it. The last reply can exceed it, and a lost reply may
   have been billed. Use a provider-side cap for a hard spending limit.
 - Connecting takes at most 10 seconds. A slow response can use the remaining session time.
-  On rate limits, dropped connections and short outages, the runner follows the Retry-After
-  header or waits 1, 2, 4, 8, 16, 32, 60 and 60 seconds between attempts.
+  On rate limits, dropped connections and short outages, the runner waits 1, 2, 4, 8, 16, 32,
+  60 and 60 seconds between attempts, or longer if the Retry-After header asks for it, but
+  never more than 60 seconds.
   All waits count toward the session deadline.
 - As with Claude Code, a session that reaches a time or turn limit is scored on what it did.
   Provider errors and failed tool checks leave a session unscored. Its records are kept.
