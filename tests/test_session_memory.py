@@ -4,8 +4,12 @@ left and the bytes numpy asked for, never the process's size, and so give the sa
 import gc
 import subprocess
 import sys
+import threading
+import time
 import tracemalloc
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -16,6 +20,7 @@ from engine.agents.toolserver import ToolSession
 from engine.config import Instance
 from engine.instance import init_instance
 from engine.intraday_market import Fund, make_market, write_market
+from engine.lookahead import MAX_PARALLEL
 from engine.runner import JobData
 from engine.runs import RunContext, open_run, start_run
 from engine.sandbox import lockdown
@@ -149,6 +154,27 @@ def test_a_five_minute_market_is_the_same_whichever_field_is_read_first(five):
         fields["price"]
 
 
+def test_seven_five_minute_jobs_at_a_time_however_many_calls_ask(five, monkeypatch):
+    ctx = open_run(*five)
+    data, lock, all_there, counts = ctx.data, threading.Lock(), threading.Event(), {"now": 0, "most": 0}
+
+    def job(*args):
+        with lock:
+            counts["now"] += 1
+            counts["most"] = max(counts.values())
+            if counts["now"] == MAX_PARALLEL:
+                all_there.set()
+        assert all_there.wait(60)
+        time.sleep(0.05)                                       # time for one too many to come in
+        with lock:
+            counts["now"] -= 1
+
+    monkeypatch.setattr(ctx.runner, "_one_job", job)
+    with ThreadPoolExecutor(3 * MAX_PARALLEL) as pool:
+        list(pool.map(lambda _: ctx.runner.run("explore", "", data), range(3 * MAX_PARALLEL)))
+    assert counts == {"now": 0, "most": MAX_PARALLEL}
+
+
 def test_the_server_returns_large_blocks_as_they_are_freed():
     """In a process of its own, as the setting is the process's. Half of forty blocks of 4 MB are freed, none next
     to another, after a first one that would teach the C library to keep such blocks."""
@@ -161,5 +187,6 @@ def test_the_server_returns_large_blocks_as_they_are_freed():
             "full = size()\n"
             "del blocks[::2]\n"
             "print((full - size()) >> 20)\n")
-    freed = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, cwd=intraday.__file__.rsplit("/", 2)[0])
+    freed = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                           cwd=Path(intraday.__file__).parents[1])
     assert int(freed.stdout) > 70
