@@ -27,6 +27,9 @@ PAUSES = (1, 2, 4, 8, 16, 32, 60, 60)
 # The longest wait a host may ask for. A limit per minute has passed by then. A host that asks for more is out for
 # longer than a session should stand still, and another may answer sooner.
 LONGEST_WAIT = 60
+# Seconds without any answer after which a request counts as stalled. At its time limit a sound session is
+# usually waiting for a reply too, so waiting alone says nothing about the provider.
+STALLED = 300
 # Sent with every OpenRouter request. No setting reaches these.
 RULES = dict(data_collection="deny", zdr=True, require_parameters=True)
 ABOUT_THE_REQUEST = (400, 413, 422)      # refusals of what was sent, such as a conversation longer than the model takes
@@ -38,6 +41,15 @@ class Failure(Exception):
 
 class ProviderFailure(Failure):
     """The API gave no usable reply, whatever the agent did."""
+
+
+class Waiting:
+    """The request a session is waiting for: when it was first sent, and whether a try of it failed."""
+    since: float | None = None
+    failed = False
+
+    def on_provider(self) -> bool:
+        return self.since is not None and (self.failed or time.monotonic() - self.since >= STALLED)
 
 
 def _request(api: BenchAPI, model: str, messages: list, tools: list) -> dict:
@@ -70,8 +82,9 @@ def _retry_delay(header: str, fallback: float) -> float:
         return fallback
 
 
-async def _reply(http, api: BenchAPI, body: dict, failing: list) -> dict:
-    """`failing` holds what went wrong since the last usable reply, for a session stopped while it waits."""
+async def _reply(http, api: BenchAPI, body: dict, waiting: Waiting) -> dict:
+    """`waiting` is kept up to date for a session that is stopped before the reply comes."""
+    waiting.since, waiting.failed = time.monotonic(), False
     for pause in (*PAUSES, None):
         retry_after = ""
         try:
@@ -83,7 +96,7 @@ async def _reply(http, api: BenchAPI, body: dict, failing: list) -> dict:
                 if not isinstance(doc, dict) or api.key in json.dumps(doc, ensure_ascii=False):
                     raise ProviderFailure("unsafe or invalid API reply")
                 if doc.get("error") is None:
-                    failing.clear()
+                    waiting.since = None
                     return doc
                 status = doc["error"].get("code")
             if not isinstance(status, int) or not 100 <= status <= 599:
@@ -94,7 +107,7 @@ async def _reply(http, api: BenchAPI, body: dict, failing: list) -> dict:
                 raise (Failure if status in ABOUT_THE_REQUEST else ProviderFailure)(problem)
         except (httpx2.TransportError, ValueError):
             problem = "connection failed or incomplete API reply"
-        failing.append(problem)
+        waiting.failed = True
         if pause is None:
             raise ProviderFailure(problem + " after retries")
         # never less than the pause: a host that keeps answering "in a second" would use up every try at once
@@ -208,7 +221,7 @@ def run_session(api: BenchAPI, model: str, role_text: str, prompt: str, server: 
     messages = [dict(role="system", content=role_text), dict(role="user", content=prompt)]
     usage, hosts = Counter(), []
     spent, count = 0.0, 0
-    response_model, failing, lost = None, [], False
+    response_model, waiting, lost = None, Waiting(), False
 
     def emit(event: dict) -> None:
         kept = without_pictures(event, pictures)
@@ -219,7 +232,7 @@ def run_session(api: BenchAPI, model: str, role_text: str, prompt: str, server: 
     async def chat(client, http, tools, names):
         nonlocal spent, count, response_model
         for count_turn in range(1, turns + 1):
-            doc = await _reply(http, api, _request(api, model, messages, tools), failing)
+            doc = await _reply(http, api, _request(api, model, messages, tools), waiting)
             count = count_turn
             tokens, cost = _usage(doc)
             usage.update(tokens)
@@ -325,7 +338,7 @@ def run_session(api: BenchAPI, model: str, role_text: str, prompt: str, server: 
     with open(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w", encoding="utf-8") as transcript:
         try:
             ended, detail = asyncio.run(watch())
-            lost = lost or ended == "time_limit" and bool(failing)
+            lost = lost or ended == "time_limit" and waiting.on_provider()
         except Exception:  # Never forward a transport exception, even to the log.
             ended, detail = ("error", "invalid API reply or MCP failure") if session.init else (
                 "gate_failure", "could not verify MCP tools")

@@ -103,8 +103,9 @@ is `OPENAI_API_KEY`. Use an endpoint you trust with the set-up's texts and tool 
   A free model may also return its base id. Other compatible endpoints may append a date
   in YYYY-MM-DD form. The returned id must stay the same throughout the session.
   The summary file `agent_summary.json` records the response model and the hosts in order.
-  Its `lost_to_provider` is `true` when the API gave no usable reply or time ran out while waiting
-  for one, `false` when the session ended for another reason, `null` when that cannot be told.
+  Its `lost_to_provider` is `true` when the API gave no usable reply, or time ran out while a try had
+  failed or no answer had come for five minutes, `false` when the session ended for another reason,
+  `null` when that cannot be told.
   Set `api.images: true` for a vision model.
   Otherwise the chart reply says why the picture is absent.
 - OpenRouter requests require tool support, deny data collection, request zero retention and

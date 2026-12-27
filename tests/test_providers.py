@@ -73,6 +73,9 @@ def api(monkeypatch):
             item = replies.pop(0) if replies else 400
             if item == "drop":
                 return
+            if item == "stall":
+                time.sleep(1.5)            # longer than the session that waits for it
+                return
             item, headers = item if isinstance(item, tuple) else (item, {})
             self.send_response(item if isinstance(item, int) else 200)
             for key, value in headers.items():
@@ -317,6 +320,17 @@ def test_a_host_that_says_at_once_gets_the_usual_pauses(session, monkeypatch):
     monkeypatch.setattr(api_session.asyncio, "sleep", note)
     assert run(*[(429, {"Retry-After": "1"})] * 3, reply(text="done"))[0] == "finished"
     assert [w for w in waits if w >= 1] == [2, 4, 8]
+
+
+@pytest.mark.parametrize("before", [[], [reply(("chart", {}))]])
+@pytest.mark.parametrize("stalled, lost", [(0.1, True), (300, False)])
+def test_a_request_that_stalls_is_the_providers(session, monkeypatch, before, stalled, lost):
+    """Waiting for a reply when the time is up is usual; only a long wait without any answer is a stall."""
+    run, requests, _ = session
+    monkeypatch.setattr(api_session, "STALLED", stalled)
+    ending, result, _ = run(*before, "stall", max_minutes=0.02)
+    assert ending == "time_limit" and result["lost_to_provider"] is lost
+    assert len(requests) == len(before) + 1
 
 
 def test_rate_limit_and_outages_exhaust_retries(session):
