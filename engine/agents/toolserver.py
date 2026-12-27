@@ -59,7 +59,7 @@ from ..ledger import Ledger
 from ..outcomes import (CLAIMS, ENTRIES, GROUP_KIND, INTRADAY_MAX_HORIZON, MAX_GROUP, MIN_GROUP, NEXT_OPEN,
                         OUTCOME_KINDS, WINDOWS)
 from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
-from ..sandbox.study import MAX_PERIODS, MAX_TRIED
+from ..sandbox.study import MAX_PERIODS, MAX_TRIED, MAX_TRIED_INTRADAY
 from ..tools import MAX_FREE_FORM, call_tool, stock_groups, tools_for
 from ..tools.common import MAX_CODE_BYTES, json_safe, submitted_code
 from ..tools.exploring import MAX_SIGNALS_READ
@@ -120,6 +120,7 @@ _STUDY_NOTE = ("Here the code also receives `study`, which works out how values 
                "over many values and funds at once, by level of a value or of two together, inside and outside a state, "
                "around an event, by period, and gives any outcome and the engine's baseline for it. "
                f"A call may make up to {MAX_TRIED} comparisons and split the history into up to {MAX_PERIODS} periods. "
+               "A table too large for the reply keeps its strongest rows, and `left_out` says how many are missing. "
                "list_universe gives every call.")
 
 
@@ -618,10 +619,10 @@ INTRADAY_DESCRIPTIONS = {
         f"be a number, true or false, null, or text up to {MAX_TEXT} characters. A dict of tables comes back as `tables`, each under its name. To read the schedule, try\n\n"
         "def explore(data):\n"
         "    return {'sessions': data.clock()['session'].nunique()}\n\n"
-        f"{_STUDY_NOTE} With placeholders for the values:\n\n"
+        f"{_STUDY_NOTE.replace(f'{MAX_TRIED} comp', f'{MAX_TRIED_INTRADAY} comp')} With placeholders for the values:\n\n"
         + _study_example("{'kind': 'forward_return', 'symbol': data.symbols, 'window': 'to_close'}") +
-        "Use data.signal with a literal signal id to read a registered signal, and data.ref(\"NAME\") with a "
-        "literal name to read a series that list_universe offers. A daily value is there from the next session "
+        "Use data.signal with a literal signal id to read a registered signal, and data.ref(\"NAME\") to "
+        "read a series that list_universe offers. A daily value is there from the next session "
         f"on. Costs one trial once code runs. {_FREE} "
         + _CODE_NOTE),
     "chart": (

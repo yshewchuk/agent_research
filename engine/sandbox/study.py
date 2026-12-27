@@ -15,7 +15,9 @@ at the run's cap, and nothing else.
     nearby    one calculation over a small range of settings
 
 Each but `outcome` and `baseline` returns a small table that fits an `explore` reply, and takes `periods`: the
-number of consecutive stretches of the history to show it for. An outcome is the object
+number of consecutive stretches of the history to show it for. A table that would not fit keeps its
+strongest rows (`_fit`), and the reply says how many were left out (`_left_out`). `tried` and `luck` always
+count everything that was worked out. An outcome is the object
 `test_signal` takes (later.py), in which `symbol`, `horizon`, `kind` and `window` may be lists, or a
 Series, a DataFrame or a dict of Series of the caller's own.
 
@@ -74,6 +76,7 @@ import inspect as _inspect
 from collections import Counter as _Counter
 from dataclasses import dataclass as _dataclass
 from dataclasses import replace as _replace
+from itertools import islice as _islice
 
 import numpy as np
 import pandas as pd
@@ -84,6 +87,7 @@ from . import ta as _ta
 MAX_CELLS = 400               # what an explore reply holds (the runner's own limit)
 MAX_NAME = 40
 MAX_TRIED = 500               # comparisons one call may make
+MAX_TRIED_INTRADAY = 500      # the same on five-minute bars, where 500 on 1,000 sessions take 19 s
 MAX_PERIODS = 40              # stretches of the history in one call
 MAX_PARTS = 20                # levels of one value
 MAX_LEVELLED = 3              # values taken together by level
@@ -144,6 +148,7 @@ class _Bars:
             self.row = self.at = np.arange(self.count)
             self.width = 1
         self.rows = int(self.row[-1]) + 1
+        self.most = MAX_TRIED_INTRADAY if self.intraday else MAX_TRIED
 
     def column(self, x, what: str) -> np.ndarray:
         """One value per bar, from a Series on data.days (or some of them) or an array."""
@@ -225,8 +230,8 @@ def _outcomes(bars: _Bars, given) -> list[_Column]:
     if asked and all(isinstance(d, dict) and "kind" in d for d in asked):
         wanted = list(dict.fromkeys(o for d in asked
                                     for o in _later.parse(d, bars.symbols, bars.intraday, bars.market.placement_bars)))
-        if len(wanted) > MAX_TRIED:
-            raise ValueError(f"that is {len(wanted)} outcomes; at most {MAX_TRIED} comparisons are made in one call")
+        if len(wanted) > bars.most:
+            raise ValueError(f"that is {len(wanted)} outcomes; at most {bars.most} comparisons are made in one call")
         out = []
         for o, name in zip(wanted, _later.names(wanted)):
             span = o.horizon or 1
@@ -629,20 +634,100 @@ def _r(v) -> float:
     return round(float(v), 4) if np.isfinite(v) else float("nan")
 
 
-def _table(rows: list[dict], index: list, advice: str) -> pd.DataFrame:
+@_dataclass
+class _Made:
+    """A table as a caller has it, and what is needed to make it smaller."""
+    call: str
+    table: pd.DataFrame
+    blocks: list[list[int]]             # positions of rows that are read together
+    strength: list[float]               # of each row
+    whole: bool                         # a block is shown whole or not at all
+    of: int                             # rows there were at first
+    first: pd.DataFrame                 # a copy: the caller's code may change the table
+
+
+_made: dict[int, _Made] = {}            # by the id of the table, which this keeps alive
+_not_made: list[dict] = []              # comparisons that were asked for and not made
+
+
+def _fit(made: _Made, cells: int) -> pd.DataFrame | None:
+    """The table cut to `cells`: its strongest blocks, in the order they had. Where not even one fits, the
+    strongest rows of the strongest block and its last row, which is that of all its bars; or None when
+    blocks are shown whole."""
+    room, keep = cells // max(made.table.shape[1], 1), []
+    if len(made.table) <= room:
+        return made.table
+    order = sorted(made.blocks, key=lambda b: -max(made.strength[k] for k in b))
+    for block in order:
+        if len(keep) + len(block) > room:
+            break
+        keep += block
+    if not keep:
+        if made.whole or room < 2:
+            return None
+        *others, last = order[0]
+        keep = sorted(others, key=lambda k: -made.strength[k])[:room - 1] + [last]
+    keep.sort()
+    place = {k: i for i, k in enumerate(keep)}
+    out = made.table.iloc[keep].copy()
+    _made[id(out)] = _replace(made, table=out, first=out.copy(), strength=[made.strength[k] for k in keep],
+                              blocks=[b for b in ([place[k] for k in block if k in place] for block in made.blocks) if b])
+    del _made[id(made.table)]
+    return out
+
+
+def _least(made: _Made) -> int:
+    """The cells `_fit` needs to show anything of this table."""
+    strongest = max(made.blocks, key=lambda b: max(made.strength[k] for k in b), default=[])
+    return min(len(made.table), len(strongest) if made.whole else 2) * max(made.table.shape[1], 1)
+
+
+def _fitted(tables: list, cells: int) -> list | None:
+    """These tables, those made here cut so that all of them hold at most `cells` cells together; None when
+    that cannot be done. One that the code has changed since is its own. For what `explore` returns (tables.py)."""
+    def size(t):
+        return max(1, *t.shape, t.shape[0] * t.shape[1])
+
+    ours: dict[int, list[int]] = {}                           # where each stands: one may be returned twice
+    for k, t in enumerate(tables):
+        if id(t) in _made and t.equals(_made[id(t)].first):
+            ours.setdefault(id(t), []).append(k)
+    todo = sum(map(len, ours.values()))
+    least = {key: _least(_made[key]) for key in ours}
+    kept = sum(least[key] * len(places) for key, places in ours.items())        # for the tables still to come
+    left, out = cells - sum(size(t) for t in tables if id(t) not in ours), list(tables)
+    for key, places in sorted(ours.items(), key=lambda item: size(tables[item[1][0]])):
+        kept -= least[key] * len(places)
+        # a small one leaves its share to the larger, and none takes what another needs to be shown at all
+        fitted = _fit(_made[key], min(max(left // todo, least[key]), (left - kept) // len(places)))
+        if fitted is None:
+            return None
+        for k in places:
+            out[k] = fitted
+        left, todo = left - size(fitted) * len(places), todo - len(places)
+    return out if ours and left >= 0 else None
+
+
+def _left_out() -> list[dict]:
+    """What this process did not show or make, for the reply: plain numbers."""
+    return [{"call": m.call, "shown": len(m.table), "of": m.of} for m in _made.values() if len(m.table) < m.of] + _not_made
+
+
+def _strength(*figures) -> float:
+    """How far the largest of (figure, its luck) reaches beyond that luck, as a multiple of it."""
+    return max((abs(v) / size for v, size in figures if v is not None and size is not None
+                and np.isfinite(v) and np.isfinite(size) and size > 0), default=0.0)
+
+
+def _table(call: str, rows: list[dict], index: list, blocks: list[list[int]], strength: list[float],
+           whole: bool = True) -> pd.DataFrame:
     out = pd.DataFrame(rows, index=index)
     out = out.drop(columns=[c for c in ("period", "outcome") if c in out and out[c].isna().all()])
     for c in ("bars", "days", "sessions", "spells"):           # counts stay whole beside a row without one
         if c in out and out[c].isna().any():
             out[c] = pd.Series([None if v != v or v is None else int(v) for v in out[c]], index=out.index, dtype=object)
-    _check_size(len(out), out.shape[1], advice)
-    return out
-
-
-def _check_size(rows: int, columns: int, advice: str) -> None:
-    if rows * columns > MAX_CELLS:
-        raise ValueError(f"the table would have {rows} rows of {columns} columns; an explore reply holds "
-                         f"{MAX_CELLS} cells. {advice}")
+    _made[id(out)] = made = _Made(call, out, blocks, strength, whole, len(out), out.copy())
+    return _fit(made, MAX_CELLS)
 
 
 def _cases(bars: _Bars, usable: np.ndarray, span: int) -> dict:
@@ -676,16 +761,23 @@ def _few(independent: float, swings: float = float("inf"), spells: float | None 
     return _note({"bars": independent if np.isfinite(independent) else float("inf")}, 1, swings, spells)
 
 
-def _check_tried(count: int) -> int:
-    if count > MAX_TRIED:
-        raise ValueError(f"that is {count} comparisons; at most {MAX_TRIED} are made in one call")
+def _check_tried(bars: _Bars, count: int, fewer: str = "values, outcomes or periods") -> int:
+    if count > bars.most:
+        raise ValueError(f"that is {count} comparisons; at most {bars.most} are made in one call. Ask for fewer {fewer}")
     return count
 
 
-def _finish(rows: list[dict], index: list, tried: int, figures: tuple, advice: str) -> pd.DataFrame:
-    _check_tried(tried)
-    return _table([{**{c: row.get(c) for c in ("period", "outcome", *figures)}, "tried": tried, "note": row.get("note")}
-                   for row in rows], index, advice)
+def _in_blocks(rows: list, size: int) -> list[list[int]]:
+    return [list(range(k, k + size)) for k in range(0, len(rows), size)]
+
+
+def _finish(call: str, rows: list[dict], index: list, tried: int, figures: tuple, size: int) -> pd.DataFrame:
+    """A table over several funds; `size` rows are read together."""
+    beside = {"levels": (("difference", "luck"),), "states": (("mean", "mean_luck"), ("rank_correlation", "luck"))}[call]
+    strength = [0.0 if call == "states" and name != "difference" else _strength(*((row.get(v), row.get(by)) for v, by in beside))
+                for name, row in zip(index, rows)]
+    return _table(call, [{**{c: row.get(c) for c in ("period", "outcome", *figures)}, "tried": tried, "note": row.get("note")}
+                         for row in rows], index, _in_blocks(rows, size), strength, whole=call != "levels")
 
 
 def _condition(flag: np.ndarray, what: str = "state") -> np.ndarray:
@@ -754,7 +846,7 @@ def _windows(days: np.ndarray, horizon: int) -> dict:
 def _relate_groups(bars: _Bars, values, groups: list[_Funds], periods: int) -> list[dict]:
     """The mean daily rank correlation of every table of values with every group outcome."""
     tables = _tables(values)
-    tried = _check_tried(len(tables) * len(groups) * _count(periods))
+    tried = _check_tried(bars, len(tables) * len(groups) * _count(periods))
     _check_work(len(tables) * sum(len(funds) for funds in {o.funds for o in groups}))
     after = [_Ranked(o.after) for o in groups]
     seen, found = np.any([y.known.any(axis=1) for y in after], axis=0), []
@@ -784,8 +876,8 @@ def _level_groups(bars: _Bars, tables, hows: list, groups: list[_Funds], periods
     smallest = min(len(o.funds) for o in groups)
     if any(k > smallest for how, k in zip(hows, shape) if not isinstance(how, (list, tuple))):
         raise ValueError(f"a group of {smallest} funds has at most {smallest} equal parts")
-    cells, advice = int(np.prod(shape)), "Ask for fewer levels, outcomes or periods."
-    _check_size((cells + 1) * len(groups) * _count(periods), 8, advice)
+    cells = int(np.prod(shape))
+    _check_tried(bars, cells * len(groups) * _count(periods), "levels, outcomes or periods")
     found, seen = [], np.zeros(bars.count, dtype=bool)
     for o in groups:
         y = np.column_stack(o.after)
@@ -832,7 +924,8 @@ def _level_groups(bars: _Bars, tables, hows: list, groups: list[_Funds], periods
     _by_luck([ask for _row, ask in asks], bars)
     for row, ask in asks:
         row["luck"] = _short(ask.luck)
-    return _finish(rows, index, len(asks), ("days", "independent", "mean", "difference", "above_group", "luck"), advice)
+    return _finish("levels", rows, index, len(asks), ("days", "independent", "mean", "difference", "above_group", "luck"),
+                   cells + 1)
 
 
 def _state_groups(bars: _Bars, state, groups: list[_Funds], value, periods: int) -> pd.DataFrame:
@@ -872,13 +965,13 @@ def _state_groups(bars: _Bars, state, groups: list[_Funds], value, periods: int)
                 ask = _Ask(np.where(there, flag, np.nan), here)
                 asks.append((row, ask, here[there].std() / np.sqrt(share * (1 - share))))
                 gaps.append((row, ask))
+    _check_tried(bars, len(asks), "outcomes or periods")
     _by_luck([ask for _row, ask, _factor in asks], bars)
     for row, ask, factor in asks:
         row["luck"] = _r(ask.luck * factor)
     for row, ask in gaps:
         row["note"] = _few(float("inf"), ask.swings)
-    return _finish(rows, index, len(asks), ("days", "independent", "spells", "rank_correlation", "luck"),
-                   "Ask for fewer outcomes or periods.")
+    return _finish("states", rows, index, len(asks), ("days", "independent", "spells", "rank_correlation", "luck"), 3)
 
 
 # ---------- a pool: one calculation in each of several funds ----------
@@ -925,7 +1018,7 @@ def _relate_pools(bars: _Bars, values, pools: list[_Funds], periods: int, alone:
     """The rank correlation in each fund, and their average weighted by bars."""
     tables = _tables(values)
     count = len(tables) * _count(periods)
-    tried = _check_tried(count * sum(len(_lines(o, alone)) for o in pools))
+    tried = _check_tried(bars, count * sum(len(_lines(o, alone)) for o in pools), 'values, outcomes or periods, or for pool="only"')
     _check_work(count * sum(len(o.funds) for o in pools))
     given: dict = {}
     for name, table in tables:
@@ -961,9 +1054,8 @@ def _relate_pools(bars: _Bars, values, pools: list[_Funds], periods: int, alone:
 def _level_pools(bars: _Bars, tables, hows: list, pools: list[_Funds], periods: int, alone: bool) -> pd.DataFrame:
     """The outcome by level, the levels being those of each fund's own values."""
     shape = tuple(_cut(np.empty(0), how)[1] for how in hows)
-    cells, advice = int(np.prod(shape)), 'Ask for fewer levels, outcomes or periods, or for pool="only".'
-    lines = sum(len(_lines(o, alone)) for o in pools)
-    _check_size((cells + 1) * lines * _count(periods), 8, advice)
+    cells, lines = int(np.prod(shape)), sum(len(_lines(o, alone)) for o in pools)
+    _check_tried(bars, cells * lines * _count(periods), 'levels, outcomes or periods, or for pool="only"')
     _check_work(cells * _count(periods) * sum(len(o.funds) for o in pools))
     given = [[_columns(bars, t, o.funds, f"values {name}") for name, t in tables] for o in pools]
     rows, index, asks, blocks = [], [], [], []
@@ -1006,7 +1098,7 @@ def _level_pools(bars: _Bars, tables, hows: list, pools: list[_Funds], periods: 
         for row, ask in block:
             row["independent"] = _in_pool(worth if ask is None else ask.funds, there, row["bars"], horizon)
             row["note"] = _few(row["independent"], float("inf") if ask is None else ask.swings)
-    return _finish(rows, index, len(asks), ("bars", "independent", "mean", "difference", "above_zero", "luck"), advice)
+    return _finish("levels", rows, index, len(asks), ("bars", "independent", "mean", "difference", "above_zero", "luck"), cells + 1)
 
 
 def _state_pools(bars: _Bars, state, pools: list[_Funds], value, periods: int, alone: bool) -> pd.DataFrame:
@@ -1063,6 +1155,7 @@ def _state_pools(bars: _Bars, state, pools: list[_Funds], value, periods: int, a
                     compare("rank_correlation", "luck", [a - b for a, b in zip(*related)],
                             [k for k in of if effects[k] is not None], effects)
                 blocks.append((block, gap, ask, sum(bool(use[k].any()) for k in of), o.horizon))
+    _check_tried(bars, len(asks), 'outcomes or periods, or for pool="only"')
     _by_luck([ask for *_, ask, _factor in asks], bars)
     for row, name, ask, factor in asks:
         row[name] = (_short if name == "mean_luck" else _r)(ask.luck * factor)
@@ -1073,9 +1166,8 @@ def _state_pools(bars: _Bars, state, pools: list[_Funds], value, periods: int, a
             row["note"] = _few(row["independent"], spells=row["spells"] * worth / there if there and np.isfinite(worth) else None)
         gap["note"] = None if ask is None else _few(float("inf"), ask.swings)
         gap["mean"] = _short(gap.get("mean", float("nan")))
-    return _finish(rows, index, len(asks), ("bars", "independent", "spells", "mean", "above_zero", "mean_luck",
-                                            *(("rank_correlation", "luck") if tables else ())),
-                   'Ask for fewer outcomes or periods, or for pool="only".')
+    return _finish("states", rows, index, len(asks), ("bars", "independent", "spells", "mean", "above_zero", "mean_luck",
+                                                      *(("rank_correlation", "luck") if tables else ())), 3)
 
 
 # ---------- the functions ----------
@@ -1111,8 +1203,8 @@ def baseline(data, outcome):
         raise ValueError(f"ask for {_later.GROUP_KIND} on its own, not in a list with other outcomes")
     wanted = list(dict.fromkeys(o for d in asked
                                 for o in _later.parse(d, bars.symbols, bars.intraday, bars.market.placement_bars)))
-    if len(wanted) > MAX_TRIED:
-        raise ValueError(f"that is {len(wanted)} outcomes; at most {MAX_TRIED} are computed in one call")
+    if len(wanted) > bars.most:
+        raise ValueError(f"that is {len(wanted)} outcomes; at most {bars.most} are computed in one call")
     labels = [n[:MAX_NAME] for n in _later.names(wanted)]
     if len(set(labels)) < len(labels):
         raise ValueError("two of the outcomes would have the same name; ask for them in separate calls")
@@ -1122,11 +1214,19 @@ def baseline(data, outcome):
     return pd.DataFrame(dict(zip(labels, series)), index=bars.days)
 
 
+def _first(bars: _Bars, call: str, pairs, asked: int, periods: int) -> list[tuple[int, int]]:
+    """As many of the `asked` pairs as one call may compare, from the first on; the rest are never made."""
+    most = bars.most // _count(periods)
+    if asked > most:
+        _not_made.append({"call": call, "made": most * int(periods), "asked": asked * int(periods)})
+    return list(_islice(pairs, most))
+
+
 def _relate(bars: _Bars, values: list[_Column], outcomes: list[_Column], pairs: list[tuple[int, int]],
             periods: int) -> list[dict]:
     """Rank correlations of the pairs, period by period, with what luck would give for the best."""
     stretches = bars.stretches(periods, [v.x for v in values] + [y.x for y in outcomes])
-    tried = _check_tried(len(pairs) * len(stretches))
+    tried = len(pairs) * len(stretches)
     rows, asks = [], []
     for period, inside in stretches:
         cut = inside if period else None
@@ -1135,7 +1235,7 @@ def _relate(bars: _Bars, values: list[_Column], outcomes: list[_Column], pairs: 
         for i, j in pairs:
             usable = np.isfinite(xs[i]) & np.isfinite(ys[j])
             cases = _cases(bars, usable, outcomes[j].span)
-            rows.append({"value": values[i].name, "period": period, "outcome": outcomes[j].name,
+            rows.append({"value": values[i].name, "place": i, "period": period, "outcome": outcomes[j].name,
                          "rank_correlation": _later.spearman(xs[i][usable], ys[j][usable]), **cases})
             asks.append(_Ask(xs[i], ys[j], ranks=True))
     _by_luck(asks, bars)
@@ -1144,11 +1244,22 @@ def _relate(bars: _Bars, values: list[_Column], outcomes: list[_Column], pairs: 
     return rows
 
 
-def _show(rows: list[dict], advice: str) -> pd.DataFrame:
+def _show(call: str, rows: list[dict]) -> pd.DataFrame:
+    """The rows of a value and an outcome in all periods are read together, and are as strong as the average
+    of the periods: a relationship that turns round is weak."""
+    together: dict = {}
+    for k, r in enumerate(rows):
+        together.setdefault((r["value"], r.pop("place", None), r["outcome"]), []).append(k)      # two settings may share a name
+    strength = [0.0] * len(rows)
+    for of in together.values():
+        known = [(rows[k]["rank_correlation"], rows[k].get("bars", rows[k].get("days"))) for k in of
+                 if np.isfinite(rows[k]["rank_correlation"])]
+        for k in of if known else ():
+            strength[k] = abs(sum(r * n for r, n in known) / sum(n for _r, n in known))
     names = [r.pop("value") for r in rows]
     for r in rows:
         r["luck"] = _r(r["luck"])
-    return _table(rows, names, advice)
+    return _table(call, rows, names, list(together.values()), strength)
 
 
 @_offer("rank correlation of every value with every outcome, strongest first (the first `rows`). same_fund=True sets "
@@ -1167,7 +1278,7 @@ def screen(data, values, outcome, same_fund=False, periods=1, rows=40, pool=Fals
              if not same_fund or (v.fund is not None and v.fund == y.fund)]
     if not pairs:
         raise ValueError("same_fund needs values as a DataFrame with a column per fund, and outcomes of those funds")
-    return _strongest(_relate(bars, values, outcomes, pairs, periods), periods, rows)
+    return _strongest(_relate(bars, values, outcomes, _first(bars, "screen", pairs, len(pairs), periods), periods), periods, rows)
 
 
 def _strongest(found: list[dict], periods: int, rows: int, pools: list[str] = ()) -> pd.DataFrame:
@@ -1178,8 +1289,8 @@ def _strongest(found: list[dict], periods: int, rows: int, pools: list[str] = ()
                        key=lambda r: -abs(r["rank_correlation"]) if np.isfinite(r["rank_correlation"]) else 1.0)
         place = {r["value"]: k for k, r in reversed(list(enumerate(first)))}
         others = [r for r in found if pools and r["outcome"] not in pools]
-        found = (first + sorted(others, key=lambda r: place[r["value"]]))[:min(int(rows), MAX_CELLS // 7)]
-    return _show(found, "Ask for fewer values, outcomes or periods" + (', or for pool="only".' if pools else "."))
+        found = (first + sorted(others, key=lambda r: place[r["value"]]))[:int(rows)]
+    return _show("screen", found)
 
 
 def _cut(x: np.ndarray, how) -> tuple[np.ndarray, int]:
@@ -1226,8 +1337,7 @@ def levels(data, values, outcome, levels, periods=1, pool=False):
     stretches = bars.stretches(periods, [v.x for v in values] + [y.x for y in outcomes])
     # before anything is worked out: a large grid of a long history would not fit in memory
     cells = int(np.prod([_cut(np.empty(0), how)[1] for how in hows]))
-    advice = "Ask for fewer levels, outcomes or periods."
-    _check_size((cells + 1) * len(outcomes) * len(stretches), 10 if len(values) == 1 else 8, advice)
+    _check_tried(bars, cells * len(outcomes) * len(stretches), "levels, outcomes or periods")
     short = _shorter([v.name for v in values])
     rows, index, asks = [], [], []
     for period, inside in stretches:
@@ -1257,13 +1367,14 @@ def levels(data, values, outcome, levels, periods=1, pool=False):
             row = {"period": period, "outcome": y.name if len(outcomes) > 1 else None}
             rows.append(({**row, **_cases(bars, usable, y.span), **_figures(here)}, y.span, None, None))
             index.append("all")
-    tried = _check_tried(len(asks))
     _by_luck(asks, bars)
     for row, span, ask, factor in rows:
         row["luck"] = float("nan") if ask is None else _short(ask.luck * factor)
-        row["tried"] = tried
+        row["tried"] = len(asks)
         row["note"] = _note(row, span, float("inf") if ask is None else ask.swings)
-    return _table([r for r, *_ in rows], index, advice)
+    blocks = _in_blocks(rows, cells + 1)
+    strength = [_strength((rows[k][0]["mean"] - rows[block[-1]][0]["mean"], rows[k][0]["luck"])) for block in blocks for k in block]
+    return _table("levels", [r for r, *_ in rows], index, blocks, strength, whole=False)
 
 
 @_offer("the outcome inside and outside a state (True or False per bar), the difference, and in the row luck how large "
@@ -1316,7 +1427,7 @@ def states(data, state, outcome, value=None, periods=1, pool=False):
                     later_rows.append((level, "rank_correlation", ask, size, _r))
             rows += [*parts, gap, level]
             index += ["inside", "outside", "difference", "luck"]
-    tried = _check_tried(len(asks))
+    tried = _check_tried(bars, len(asks), "outcomes or periods")
     _by_luck(asks, bars)
     for row, name, ask, factor, shown in later_rows:
         row[name] = shown(ask.luck * factor)
@@ -1326,7 +1437,9 @@ def states(data, state, outcome, value=None, periods=1, pool=False):
         row["tried"] = tried
     columns = [c for c in ("period", "outcome", "bars", "sessions", "spells", "mean", "median", "spread", "above_zero",
                            "rank_correlation", "tried", "note") if any(c in r for r in rows)]
-    return _table([{c: r.get(c) for c in columns} for r in rows], index, "Ask for fewer outcomes or periods.")
+    blocks = _in_blocks(rows, 4)
+    strength = [_strength(*((rows[b[2]].get(c), rows[b[3]].get(c)) for c in ("mean", "rank_correlation"))) for b in blocks for _k in b]
+    return _table("states", [{c: r.get(c) for c in columns} for r in rows], index, blocks, strength)
 
 
 def _influence(x: np.ndarray, y: np.ndarray, usable: np.ndarray) -> np.ndarray | None:
@@ -1393,14 +1506,14 @@ def path(data, event, series, before, after, measure, periods=1):
                     later_rows.append((row, ask, y[usable].std() / np.sqrt(share * (1 - share))))
                 rows.append(row)
                 index.append(k)
-    tried = _check_tried(len(asks))
+    tried = _check_tried(bars, len(asks), "periods")
     _by_luck(asks, bars)
     for row, ask, factor in later_rows:
         row["luck"] = _short(ask.luck * factor)
     for row in rows:
         row["tried"] = tried
         row["note"] = "few events" if row["events"] < FEW_SPELLS else None
-    return _table(rows, index, "Ask for fewer periods.")
+    return _table("path", rows, index, _in_blocks(rows, len(steps)), [_strength((r["difference"], r["luck"])) for r in rows])
 
 
 @_offer("rank correlation of the outcome with the value as it was each of `lags` bars earlier; a lag below 0 takes the "
@@ -1413,10 +1526,11 @@ def lags(data, value, outcome, lags, periods=1):
         raise ValueError("lags must be a list of whole numbers of bars, such as [0, 1, 2]")
     if len(values) > 1:
         raise ValueError("lags takes one value at a time")
-    _check_tried(len(set(lags)) * len(outcomes))
-    moved = [_Column(f"lag {k}", pd.Series(values[0].x).shift(int(k)).to_numpy()) for k in dict.fromkeys(lags)]
-    pairs = [(i, j) for j in range(len(outcomes)) for i in range(len(moved))]
-    return _show(_relate(bars, moved, outcomes, pairs, periods), "Ask for fewer lags, outcomes or periods.")
+    lags = list(dict.fromkeys(lags))
+    pairs = _first(bars, "lags", ((i, j) for j in range(len(outcomes)) for i in range(len(lags))),
+                   len(lags) * len(outcomes), periods)
+    moved = [_Column(f"lag {k}", pd.Series(values[0].x).shift(int(k)).to_numpy()) for k in lags[:len(pairs)]]
+    return _show("lags", _relate(bars, moved, outcomes, pairs, periods))
 
 
 @_offer("rank correlation of the outcome with calculate(setting) for each of `settings`, in the order given; a setting "
@@ -1429,8 +1543,8 @@ def nearby(data, calculate, settings, outcome, periods=1):
     if not isinstance(settings, (list, tuple, range)) or not len(settings):
         raise ValueError("settings must be a list of settings to try, such as [18, 20, 22]")
     outcomes = _outcomes(bars, outcome)
-    _check_tried(len(settings) * len(outcomes) * (periods if isinstance(periods, int) else 1))
+    pairs = _first(bars, "nearby", ((i, j) for j in range(len(outcomes)) for i in range(len(settings))),
+                   len(settings) * len(outcomes), periods)
     values = [_Column(str(s)[:MAX_NAME], bars.column(calculate(*s) if isinstance(s, tuple) else calculate(s),
-                                                     "what calculate returns")) for s in settings]
-    pairs = [(i, j) for j in range(len(outcomes)) for i in range(len(values))]
-    return _show(_relate(bars, values, outcomes, pairs, periods), "Ask for fewer settings, outcomes or periods.")
+                                                     "what calculate returns")) for s in settings[:len(pairs)]]
+    return _show("nearby", _relate(bars, values, outcomes, pairs, periods))

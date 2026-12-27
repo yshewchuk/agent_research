@@ -338,17 +338,16 @@ def test_a_fund_may_not_be_called_like_the_line_of_its_pool():
         study.screen(D, X.rename(columns={D.symbols[0]: "pool"}), after, pool=True)
 
 
-def test_every_table_fits_a_reply_or_says_what_to_ask_less_of():
+def test_every_table_fits_a_reply_and_keeps_its_strongest_rows():
     many = {f"v{i}": X.shift(i) for i in range(60)}
     for t in (study.screen(D, many, GROUP), study.screen(D, many, EACH, rows=500, pool="only"), study.levels(D, X, GROUP, 5, periods=6),
               study.states(D, X > 0, EACH, value=X, pool=True), study.levels(D, X, EACH, 4, pool=True)):
         assert t.size <= 400
-    for call in (lambda: study.levels(D, X, GROUP, 5, periods=9), lambda: study.levels(D, X, EACH, 9, pool=True),
-                 lambda: study.screen(D, X, EACH, pool=True, periods=9)):
-        with pytest.raises(ValueError, match="an explore reply holds 400 cells. Ask for fewer"):
-            call()
-    with pytest.raises(ValueError, match="at most 500 are made in one call"):
-        study.screen(D, {f"v{i}": X for i in range(200)}, {**GROUP, "horizon": [1, 2, 3]})
+    for t, together in ((study.levels(D, X, GROUP, 5, periods=9), 6), (study.levels(D, X, EACH, 9, pool=True), 10),
+                        (study.screen(D, X, EACH, pool=True, periods=9), 9), (study.states(D, X > 0, EACH, value=X, pool=True, periods=3), 3)):
+        assert 200 < t.size <= 400 and len(t) % together == 0 and t["tried"].iloc[0] > len(t)
+    with pytest.raises(ValueError, match="2100 comparisons; at most 500 are made in one call"):
+        study.screen(D, {f"v{i}": X for i in range(100)}, {**GROUP, "horizon": list(range(1, 22))})
     for call in (lambda: study.screen(D, {f"v{i}": X for i in range(450)}, GROUP), lambda: study.screen(
             D, {f"v{i}": X for i in range(100)}, EACH, pool="only", periods=5)):
         with pytest.raises(ValueError, match=r"that is 3\d\d\d columns .* at most 2000 are taken in one call. Ask for fewer"):
