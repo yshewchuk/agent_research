@@ -391,7 +391,10 @@ def test_a_bench_that_stops_early_keeps_what_was_paid_for_and_says_what_is_missi
     with pytest.raises(type(error)):
         run_bench(tmp_path / "out", [Setup("old", None), Setup("new", None)], model=MODEL, say=lambda text: None,
                   evaluator_control=control.path, parallel=1, **SMALL)
-    order = [("old", "planted"), ("new", "planted"), ("new", "none"), ("old", "none"), ("old", "evaluator"), ("new", "evaluator")]
+    order = [("old", "planted"), ("new", "planted"), ("new", "none"), ("old", "none")]
+    assert [tuple(where.split("/")) for where, _ in calls[:4]] == order[:len(calls)]
+    # this control set names no session, so neither set-up has a turn there and either may be first
+    order += [("old", "evaluator"), ("new", "evaluator")][::-1 if fail_at > 4 and calls[4][0] == "new/evaluator" else 1]
     pair = (fail_at - 1) // 2                       # the other set-up's part had begun with the one that fails, and is finished
     left = [order[fail_at - 1], *order[2 * pair + 2:]]
     missing = [f"{s} on the " + ("evaluator's control set" if m == "evaluator" else f"market '{m}'")
