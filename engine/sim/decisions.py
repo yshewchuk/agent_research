@@ -93,29 +93,20 @@ class InProcessSource:
         if not 0 <= bar < len(m):
             raise IndexError("decision bar outside the market")
         end = bar + 1
-        if m.clock is not None:
-            # Incremental prefix buffer matching the sandboxed child: holds bars [0, bar] and
-            # never copies the full five-minute history on every decision.
-            if self._book is None or bar < self._book.n - 1:
-                self._book = Book(
-                    m.symbols, m.calendar, m.store_kind, m.keys[:end],
-                    {f: m.arrays[f][:end] for f in FIELDS},
-                    {k: v[:end] for k, v in self.signals.items()},
-                    clock={f: m.clock[f][:end] for f in CLOCK_FIELDS},
-                )
-            elif bar >= self._book.n:
-                self._book.append_slice(m, self._book.n, end, self.signals)
-            past = self._book.market()
-            state = State(holdings.shares.copy(), holdings.cash, holdings.equity, holdings.weights.copy(),
-                          past.index, dict(past.signals))
-            return self.function(past.view(), state, self.params.copy())
-        # Even the market behind the view ends here. A slice alone would leave the
-        # rest of the history accessible through the numpy array's base.
-        signals = {k: v[:end].copy() for k, v in self.signals.items()}
-        past = MarketData(m.keys[:end].copy(), m.calendar, m.symbols,
-                          {k: v[:end].copy() for k, v in m.arrays.items()}, m.store_kind, signals)
+        # The same buffer as the sandboxed child's: it holds bars [0, bar] and nothing later, so not even the numpy
+        # arrays' base leads to the rest of the history, and no decision copies what is in it already.
+        if self._book is None or bar < self._book.n - 1:
+            self._book = Book(
+                m.symbols, m.calendar, m.store_kind, m.keys[:end],
+                {f: m.arrays[f][:end] for f in FIELDS},
+                {k: v[:end] for k, v in self.signals.items()},
+                clock=None if m.clock is None else {f: m.clock[f][:end] for f in CLOCK_FIELDS},
+            )
+        elif bar >= self._book.n:
+            self._book.append_slice(m, self._book.n, end, self.signals)
+        past = self._book.market()
         state = State(holdings.shares.copy(), holdings.cash, holdings.equity, holdings.weights.copy(),
-                      past.days, {k: v.copy() for k, v in signals.items()})
+                      past.index, dict(past.signals))
         return self.function(past.view(), state, self.params.copy())
 
 
