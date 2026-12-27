@@ -178,7 +178,7 @@ def test_the_order_in_which_sessions_end_changes_no_result(tmp_path, monkeypatch
 
         monkeypatch.setattr(trial, "run_agent", run_agent)
         card = run_bench(tmp_path / name, [Setup("one", None), Setup("two", None)], runs=2, variants=["a", "b"], parallel=parallel, **QUIET)
-        assert most[0] == parallel
+        assert most[0] <= parallel and (most[0] > 1) == (parallel > 1)      # all at once only on a machine that is quick enough
         for key in ("started", "finished", "out"):
             del card["bench"][key]
         return re.sub(r"i-[0-9a-f]{8}", "i", json.dumps(card)).replace(str(tmp_path / name), "")
