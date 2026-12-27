@@ -8,7 +8,7 @@ from pathlib import Path
 from ..config import resolve_instance
 from ..runs import ROLES
 from . import STORES, AgentError
-from .settings import EFFORTS
+from .settings import EFFORTS, PROVIDERS
 
 
 def add_parsers(sub, add_instance) -> None:
@@ -106,6 +106,8 @@ def add_parsers(sub, add_instance) -> None:
     b.add_argument("--seed", type=int, default=0, help="first market seed, or offset with --reserved (default 0)")
     b.add_argument("--assignment", metavar="FILE", help="the agent's assignment, unless the set-up's bench.yaml names one (default: finder_open.md or developer_open.md)")
     b.add_argument("--variants", metavar="LIST", help="method paragraphs to use, one per run in turn, e.g. a,b,c")
+    b.add_argument("--provider", choices=PROVIDERS, help="unless bench.yaml names one (default from config/agents.yaml)")
+    b.add_argument("--smoke", action="store_true", help="one basic finder session on the planted market only")
     b.add_argument("--model", metavar="M", help="model for every agent of a set-up whose bench.yaml names none "
                                                "(default: the set-up's config/budgets.yaml)")
     b.add_argument("--effort", choices=EFFORTS, help="effort level for every agent of a set-up whose bench.yaml names "
@@ -290,6 +292,7 @@ def cmd_agent_bench(args) -> int:
             card = run_bench(args.out, [read_setup(spec) for spec in args.setup], runs=args.runs, seed=args.seed,
                              suite=args.suite, markets=args.markets, reserved=args.reserved,
                              assignment=args.assignment, variants=variants, model=args.model,
+                             provider=args.provider, smoke=args.smoke,
                              effort=args.effort, max_turns=args.max_turns, parallel=args.parallel,
                              score_parallel=args.score_parallel, earlier=args.earlier, keep=args.keep, evaluator=args.evaluator,
                              evaluator_control=args.evaluator_control, say=say)

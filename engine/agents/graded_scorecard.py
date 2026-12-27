@@ -405,7 +405,7 @@ def summarize_graded(card: dict) -> dict:
         k: card["bench"][k]
         for k in ("suite", "generator_version", "reserved", "runs", "markets", "bars",
                   "held_back", "sessions", "finished", "seeds_sha256",
-                  "engine_commit", "engine_modified", "efforts")
+                  "engine_commit", "engine_modified", "efforts", "providers")
         if k in card["bench"]
     }
     return {
@@ -602,6 +602,7 @@ def _compare_suite(doc_a: dict, path_a: Path, doc_b: dict, path_b: Path, setup_a
         "first": {
             "path": str(path_a),
             "setup": name_a,
+            "provider": (ba.get("providers") or {}).get(name_a),
             "effort": (ba.get("efforts") or {}).get(name_a),
             "engine_commit": ba.get("engine_commit"),
             "engine_modified": ba.get("engine_modified"),
@@ -611,6 +612,7 @@ def _compare_suite(doc_a: dict, path_a: Path, doc_b: dict, path_b: Path, setup_a
         "second": {
             "path": str(path_b),
             "setup": name_b,
+            "provider": (bb.get("providers") or {}).get(name_b),
             "effort": (bb.get("efforts") or {}).get(name_b),
             "engine_commit": bb.get("engine_commit"),
             "engine_modified": bb.get("engine_modified"),
@@ -670,9 +672,9 @@ def _format_suite_comparison(result: dict) -> str:
         f"Generator v{result['generator_version']}, {result['markets']} planted market(s), "
         f"seeds digest {result['seeds_sha256'][:12]}.",
         f"  first:  {a['setup']} from {a['path']} (engine {a['engine_commit'] or 'unknown'}"
-        + (", modified" if a.get("engine_modified") else "") + f", effort {a.get('effort') or 'not recorded'})",
+        + (", modified" if a.get("engine_modified") else "") + f", provider {a.get('provider') or 'claude'}, effort {a.get('effort') or 'not recorded'})",
         f"  second: {b['setup']} from {b['path']} (engine {b['engine_commit'] or 'unknown'}"
-        + (", modified" if b.get("engine_modified") else "") + f", effort {b.get('effort') or 'not recorded'})",
+        + (", modified" if b.get("engine_modified") else "") + f", provider {b.get('provider') or 'claude'}, effort {b.get('effort') or 'not recorded'})",
         "",
         f"Main score: {a['score']:.4f} -> {b['score']:.4f} (difference {m['difference']:+.4f})",
     ]
@@ -731,7 +733,7 @@ def format_graded(card: dict) -> str:
     if not b["reserved"]:
         lines.append(f"First seed {b['seed']}. Engine {b['engine_commit']}.")
         for s in card["setups"]:
-            lines.append(f"  {s['name']} from {s['from']}, model {s['model']}, effort {s.get('effort') or 'not recorded'}, assignment {s['assignment']}")
+            lines.append(f"  {s['name']} from {s['from']}, provider {s.get('provider', 'claude')}, model {s['model']}, effort {s.get('effort') or 'not recorded'}, assignment {s['assignment']}")
         if len(names) == 2:
             lines.append("They differ in " + (", ".join(card["differ_in"]) or "nothing the bench compares"))
 
