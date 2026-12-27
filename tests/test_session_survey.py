@@ -17,7 +17,7 @@ from engine.agents.session_digest import Call
 from engine.agents.session_reasons import MAX_GROUPS, numbered, read_groups
 from engine.agents.session_review import BadAnswer
 from engine.agents.session_survey import (ANY_USE, ELSEWHERE, GONE, IN_CODE, NOWHERE, PARTLY, bench_jobs, blanked, blanked_prose, instance_jobs,
-                                          place_of_name, read_all, shape, survey_sessions, uses_of)
+                                          place_of_name, read_all, shape, survey_bench, survey_sessions, uses_of)
 from engine.agents.session_wishes import LARGE, alike, likeness, most_different, wishes_of, words
 from engine.cli import main
 from engine.config import Instance
@@ -557,6 +557,31 @@ def test_an_unfinished_benchmark_is_left_out_and_named(tmp_path):
     with pytest.raises(AgentError, match="nothing to survey: .*bad: this benchmark is not finished"):
         survey_sessions(None, [bad], out=tmp_path / "other")
     assert not (tmp_path / "other").exists()
+
+
+def test_the_survey_a_benchmark_writes_of_itself_is_the_one_the_command_gives(tmp_path):
+    bench = write_bench(tmp_path / "bench", [{"calls": [refused("chart", "the title is missing"), NOTHING]}, {"calls": [SUBMIT]}], suite="earlier-work")
+    before = contents(bench)
+    for _ in range(2):                                      # a second one takes the place of the first
+        page = survey_bench(bench)
+    doc, text = surveyed(tmp_path, None, [bench])
+    assert page == bench / "private" / "survey" / "survey.txt" and page.read_text() == text
+    assert json.loads(page.with_name("survey.json").read_text()) == doc and doc["sources"][0]["developer"] == 2
+    assert stat.S_IMODE(page.stat().st_mode) == 0o600 and stat.S_IMODE(page.parent.stat().st_mode) == 0o700
+    assert {k: v for k, v in contents(bench).items() if not k.startswith("private/survey/")} == before
+
+
+@pytest.mark.parametrize("about, message", [({}, None), ({"reserved": True}, "reserved markets"), (STOPPED, "not finished"), (None, "holds no benchmark")])
+def test_a_benchmark_surveys_itself_and_keeps_its_result_when_that_fails(tmp_path, capsys, monkeypatch, about, message):
+    out, card = tmp_path / "bench", {"evaluator": None, "totals": {"planted": {"mine": {"finished": 1, "sessions": 1}}}}
+    if about is not None:
+        write_bench(out, [{"calls": [NOTHING]}], **about)
+    monkeypatch.setattr("engine.agents.bench.run_bench", lambda *a, **k: card)
+    monkeypatch.setattr("engine.agents.bench.format_bench", lambda c: "THE SCORECARD\n")
+    assert main(["agent", "bench", "--suite", "graded", "--out", str(out)]) == 0
+    said, page = capsys.readouterr(), out / "private" / "survey" / "survey.txt"
+    assert "THE SCORECARD" in said.out and page.is_file() == (message is None)
+    assert str(page) in said.out if message is None else message in said.err and "no survey of the sessions" in said.err
 
 
 def test_two_benchmarks_in_folders_of_one_name_stay_two(tmp_path):

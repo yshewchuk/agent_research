@@ -274,6 +274,7 @@ def cmd_agent_trial(args) -> int:
 def cmd_agent_bench(args) -> int:
     from .bench import SCORECARD_TEXT, format_bench, read_setup, run_bench
     from .launcher import terminate_as_interrupt
+    from .session_survey import survey_bench
 
     variants = [v.strip() for v in args.variants.split(",") if v.strip()] if args.variants else None
 
@@ -297,6 +298,10 @@ def cmd_agent_bench(args) -> int:
         return 130
     print(format_bench(card), end="")
     print(f"\nWritten to {args.out}/{SCORECARD_TEXT}")
+    try:
+        print(f"What got in the agents' way, and the tools they asked for: {survey_bench(args.out)}")
+    except Exception as e:                   # an extra: it never costs a benchmark its result
+        print(f"no survey of the sessions: {e}", file=sys.stderr)
     if args.keep:
         print("The throwaway instances were kept: delete the output folder when you are done.")
     reviewed = list((card["evaluator"] or {}).get("setups", {}).values())
