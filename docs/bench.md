@@ -38,7 +38,7 @@ repository's templates:
 | `config/budgets.yaml` | the run budget, the models and the effort levels |
 | `config/agents.yaml` | how the agent is started |
 | `config/runner.yaml` | the sandbox. It is prepared, or checked, once for each set-up before the first session |
-| `bench.yaml` | optional: `assignment`, `variants` (such as `[a, b, c]`), `provider`, `model`, `effort`, `max_turns`, `research` (a mapping of settings in `config/research.yaml` to change), and for `--suite sources` and `marketwide`, `series` (`true`, `false`, or a list of series names or sources) |
+| `bench.yaml` | optional: `assignment`, `variants` (such as `[a, b, c]`), `provider`, `model`, `effort`, `max_turns`, `research` (a mapping of settings in `config/research.yaml` to change), and for `--suite sources` and `marketwide`, `series` (`true`, `false`, or a list of series names or sources). For `--shared-record`: `assignments` and `models`, both lists ([below](#sessions-that-share-a-record)) |
 
 - An instance's own folder is such a folder. Its texts and those three settings files are taken,
   along with the selected provider's key if needed. The bench supplies the data, ledger and universe.
@@ -1052,6 +1052,90 @@ So the default settles whether a kind is of use and whether it does great harm. 
 of a quarter of the price effects: with a moderate finder even ten markets do not, and with a stronger one ten
 markets call it off 80% of the time.
 
+### Sessions that share a record
+
+In the real system finders write to one ledger and get different assignments. Everywhere else in the benchmark a
+session starts with an empty ledger and the same assignment, so sessions repeat each other. With `--shared-record`
+the sessions on a market form a **row**: one after the other, each starting with the ledger the one before left.
+It answers whether a model that keeps finding the same effects lacks coordination or has reached its limit.
+
+```sh
+uv run research agent bench --suite marketwide --shared-record --runs 7 --rows 1 --seed 5 --model MODEL --out ~/bench/row
+uv run research agent compare-shared ~/bench/row --own ~/bench/alone --other ~/bench/alone-stronger
+uv run research agent extend-shared ~/bench/row --add 5
+```
+
+- `--runs` is the sessions in a row (default 7) and `--rows` the rows a market, each with its own record. Up to
+  `--parallel` rows run at a time. Series are offered unless the set-up says `series: false`; one set-up stays one.
+- A session sees what the tools show in the real system: earlier signals, not whether they were confirmed, and
+  nothing about a benchmark. A session that failed leaves nothing, and the next goes on from the last sound ledger.
+- `assignments: [one.md, two.md]` in `bench.yaml` deals assignments out in turn, starting one further on in each
+  market and row. `--variants a,b,c` does the same with method paragraphs, the only different tasks the templates hold.
+- `models: [cheap, cheap, strong]` gives each place in the row its model, the last one every later place. All must be
+  of one provider.
+- `--stop-after S` ends a row once S sessions in a row have added no confirmed effect; `--runs` is then the most it
+  may have and must be given. A stopped row counts as level from there on, and the scorecard says that it was stopped.
+  A session that failed or could not be scored does not count towards S. On the empty market nothing can be added,
+  so a row ends there after S sessions that count.
+- `extend-shared OUT --add N` adds sessions to every row, after holding any that an interruption left out (`--add 0`
+  holds only those). It uses the markets, texts and settings kept in OUT and refuses if they or the engine changed. The
+  rows keep their stop rule unless `--stop-after` gives another (0 for none).
+
+The scorecard adds, for each place in the row, the different effects found and confirmed so far, false signals,
+minutes and money so far, money for each confirmed effect so far and for each further one, and what the sessions
+did: added an effect, registered only what was on record (a duplicate, one refused as such, or the same effect in
+another form), only false signals, or nothing.
+
+**The comparison.** `compare-shared` takes scorecards of the same markets without `--shared-record`; several of one
+model are put together. The curve of independent sessions is the number of different effects to expect after k
+sessions, the mean over all choices of k of a market's sessions; money and minutes are the mean a session times k.
+A copy of a signal counts on both sides, though not in a session's own score.
+Each market gives one number, the difference between its rows and that expectation after the most sessions both have,
+and the 90% range is Student's t over the markets, never narrower than if one market had come out one effect
+differently. Other markets, generator versions or suites are refused; other engines, texts or settings are named.
+
+**Read the cause from the effects found, the worth from those confirmed.** With simulated finders
+(`uv run python -m tests.study_shared_record`), one that leaves recorded effects alone finds more in a row but does
+not confirm more: it gets no second try at an effect whose first signal was not confirmed, and most effects beyond
+the easy ones are too weak to confirm. How often the row found surely more than the model's own independent
+sessions, for a finder held back by coordination, one that can only see the easy effects, and one that ignores the
+record (150 simulated benchmarks each, good to about 7%):
+
+| Planted markets | Rows | Sessions a row | Independent sessions a market | lacks coordination | sees only easy effects | ignores the record |
+|---:|---:|---:|---:|---:|---:|---:|
+| 5 | 1 | 7 | 7 | 61% | 1% | 5% |
+| 5 | 2 | 7 | 7 | 77% | 1% | 4% |
+| 5 | 3 | 7 | 7 | 85% | 1% | 5% |
+| 10 | 1 | 7 | 7 | 96% | 2% | 6% |
+| 5 | 1 | 14 | 14 | 91% | 0% | 7% |
+| 5 | 1 | 7 | 4 | 25% | 5% | 4% |
+| 5 | 3 | 7 | 4 | 42% | 4% | 5% |
+
+- "Surely more" therefore speaks for a lack of coordination. The lack of it after one row settles little: new markets
+  help more than more rows, and the independent sessions must be as many as the row is long.
+- With a stronger model's sessions as `--other`, the row's place between the two is given as well. "Nearer to its own"
+  came out in 99% of the benchmarks of the finder that sees only easy effects and 1% of the one that lacks coordination,
+  but in 88% of the one that ignores the record: look at how many sessions registered only what was on record. "Nearer
+  to the other model" is rare after 7 sessions (15%), since a row needs time to pull away (43% after 14).
+- These finders are guesses. One that hits unfamiliar effects half as often was told apart in 42, 49 and 59% of the
+  benchmarks with 1, 2 and 3 rows.
+
+**The stop rule ends many rows too early.** A finder with one effect left, found with the chance shown in each session:
+
+| Stop after | 10% a session | 20% | 30% | Sessions spent after the last effect |
+|---:|---:|---:|---:|---:|
+| 3 | 72% too early | 52% | 33% | 3 |
+| 4 | 65% | 40% | 25% | 4 |
+| 5 | 58% | 32% | 16% | 5 |
+| 6 | 53% | 28% | 11% | 6 |
+
+Over whole rows the simulated finder that lacks coordination was stopped after 7.0, 8.8, 10.8 and 12.7 sessions with
+66, 71, 75 and 78% of the confirmed effects that 30 sessions reach; the one that sees only easy effects after 5.9 to 9.5
+sessions with 94 to 99%. So the rule makes the first look more like the second. Use rows of a fixed length to ask what
+holds a model back, and the rule, with S of 5 or more, to see roughly where the money stops being well spent.
+
+A row of 7 on five planted markets and the empty one takes **42 sessions**.
+
 ## The stocks suite
 
 ```sh
@@ -1713,7 +1797,8 @@ survey with them. **Never give the page to a research agent.**
   with two set-ups, questions takes 30 (three core planted markets, one group market and one
   control, times three runs and two set-ups), and developer takes 30 (three markets per
   situation across five situations, times one run and two set-ups; 15 for one set-up). Earlier-work
-  takes 180 with two set-ups (nine markets for each of two situations, times five runs) and 90 with one. The evaluator adds one
+  takes 180 with two set-ups (nine markets for each of two situations, times five runs) and 90 with one. A shared record takes 42 for
+  [one row of 7 on each market](#sessions-that-share-a-record). The evaluator adds one
   session per pending submission and set-up. Each set-up limits its sessions in
   `config/budgets.yaml`. Set `per_run.max_usd` to bound the bill. A first bench with
   `--runs 1` shows what a session costs you.
@@ -1735,5 +1820,6 @@ survey with them. **Never give the page to a research agent.**
 - **Small improvements.** A few runs a side show large differences only.
 - **Anything about costs, regimes, news or five-minute bars.** The effects are constant from the first
   bar to the last, and the markets are daily bars.
-- **How a finder builds on earlier work.** Every run starts with an empty ledger.
+- **How a finder builds on earlier work.** Every run starts with an empty ledger. The marketwide suite can
+  [run sessions on one record](#sessions-that-share-a-record).
 - **The strategy developer.** It is left out of `--suite basic`. Use `--suite developer` instead.

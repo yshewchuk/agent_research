@@ -533,6 +533,9 @@ def pool_side(paths: Sequence[str | Path], setup: str | None, label: str) -> tup
     loaded = [_load_scorecard(p) for p in paths]
     docs = [doc for doc, _ in loaded]
     resolved = [path for _, path in loaded]
+    if any(doc["bench"].get("shared_record") for doc in docs):
+        raise AgentError(f"the {label} scorecard holds sessions that share a record, which are not independent; "
+                         "use `research agent compare-shared`")
     if len(docs) == 1:
         return docs[0], resolved, False
     suite, name, ref_entry, docs, contents_unchecked = _check_fit(docs, resolved, setup, label)
