@@ -404,6 +404,8 @@ An outcome is the object `test_signal` takes, and its figures are the same to th
 
 **What does not fit.** An `explore` reply holds 400 cells. A larger table keeps its strongest rows, in the order it had, and the reply's `left_out` says how many are missing. `tried` and `luck` still cover everything the call worked out. Rows that are read together stay together: a value and an outcome in all of their periods (as strong as the average of the periods), all levels of an outcome in a period, the inside and outside of a state. Only a grid of levels too large by itself is shown in part, with the row `all`. Several `study` tables returned side by side share the 400 cells in the same way. Tables of the code's own are never cut. One call makes at most 2,000 comparisons on daily bars and 500 on five-minute bars. Time sets both: on 2,500 days 2,000 comparisons take about 9 of the sandbox's 30 seconds, and on 1,000 sessions 500 take about 19. `screen`, `lags` and `nearby` asked for more make the first ones and say so, and the other functions refuse.
 
+**Beyond what is known already.** `screen`, `lags` and `nearby` take `beyond` and then give `partial_rank_correlation` in place of `rank_correlation`: the rank correlation of what is left of the values and of the outcome once the ranks of what `beyond` names are taken out of both, on the bars where all of them exist. `beyond="baseline"` takes out the engine's baseline of each outcome, and the figure is the `partial_rank_correlation` that `test_signal` reports under `baseline`, by the same code. A Series, a DataFrame (every column) or a dict of names to these takes out columns of the finder's own, at most ten; registered signals given this way (`data.signal("sig-0001")`) make the figure `test_signal` reports under `registered`. With `same_fund=True` a fund's column goes with the outcomes of that fund. A pool takes a frame with a column per fund, or one Series for all of them. For a group `"baseline"` is both of the engine's rankings, taken out by place as `test_signal` does. `luck` is that of the partial figure: what is left of the values is slid against what is left of the outcomes (for a group, the blocks of days are those of the partial figure).
+
 ### Several funds in one call
 
 On daily bars `screen`, `levels` and `states`, whole or by `periods`, can look at several funds together. On five-minute bars they refuse and say so. Values are a frame with one column per fund, or a dict of names to such frames.
@@ -424,7 +426,7 @@ On daily bars `screen`, `levels` and `states`, whole or by `periods`, can look a
 
 **What it finds.** In made-up markets of ten funds and 2,500 days, with values that have a correlation of 0.05 with each fund's own part of its next move, the group passed its `luck` in all of 100 markets and the pool in 98; a single fund did in 6.5% of cases. At 0.03 it was 93, 66 and 2.5%.
 
-**How much one call may ask.** At most 2,000 columns, a column being a value in one fund, counted again in a pool for every outcome, period and level. The largest screen of a pool took about 4 seconds on 4,000 days on a busy machine and that of a group about 2, with 230 to 330 MB of memory. The limits on comparisons and on the size of a table are those of any call, and a call counts one trial as before.
+**How much one call may ask.** At most 2,000 columns, a column being a value in one fund, counted again in a pool for every outcome, period and level. The largest screen of a pool took about 4 seconds on 4,000 days on a busy machine and that of a group about 2, with 230 to 330 MB of memory. Beyond something a group counts its columns again for every outcome. The limits on comparisons and on the size of a table are those of any call, and a call counts one trial as before.
 
 ### What `luck` means
 
@@ -455,8 +457,11 @@ How often the best of one call passed on made-up markets with nothing in them (f
 | The pool alone, 3 values from their last 100 to 250 bars; 8 slow values unrelated to the market | 5.0%; 0.5% |
 | The pool alone, three levels; inside and outside each fund's own state | 3.5%; 3.0% |
 | Five-minute bars, 10 values against 3 funds (30): next 6 bars; to the close; overnight | 7.5%; 5.0%; 1.5% |
+| Beyond the engine's baseline: 9 values from the funds' own last 5 to 120 bars; 8 slow values; the same against later volatility | 3.0%; 2.0%; 1.7% |
+| The 8 slow values beyond the baseline and a column | 1.3% |
+| Beyond the baseline: 4 rankings of ten funds by their own past; the same as a pool, alone; five-minute bars to the close | 2.3%; 3.7%; 3.5% |
 
-About 5% is right. Below it, a real relationship needs to be a little stronger to pass. Values from a fund's own long past come out a little above it, and a raw price level twice as high: such rows are usually marked `few swings`. A plain test of a state in spells of 60 to 250 bars, one that takes every bar as separate, is fooled in 36% to 65% of such markets. Daily lines are 2,000 bars and 500 or 600 markets (give or take 1 point), for several funds together 200 to 1,100 (1.5 to 0.7 points), outcomes five bars ahead unless given; five-minute lines are 252 sessions and 200 markets (1.5 points).
+About 5% is right. Below it, a real relationship needs to be a little stronger to pass. Values from a fund's own long past come out a little above it, and a raw price level twice as high: such rows are usually marked `few swings`. A plain test of a state in spells of 60 to 250 bars, one that takes every bar as separate, is fooled in 36% to 65% of such markets. Daily lines are 2,000 bars and 500 or 600 markets (give or take 1 point), for several funds together 200 to 1,100 (1.5 to 0.7 points), beyond a baseline 300 (1.3), outcomes five bars ahead unless given; five-minute lines are 252 sessions and 200 markets (1.5 points).
 
 `note` marks what no level can settle: `few cases` (under 30 windows that do not overlap; sessions on five-minute bars), `few spells` or `few events` (under 10 separate stretches) and `few swings` (the value turns so seldom that the history holds under 15 separate values of it).
 

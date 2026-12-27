@@ -11,7 +11,7 @@ import pandas as pd
 import pytest
 
 from engine import measure, outcomes, tools
-from engine.groups import daily_correlations, group_baselines, group_outcomes, measure_group
+from engine.groups import daily_correlations, group_baselines, group_outcomes, measure_group, remainder
 from engine.runs import end_run, start_run
 from engine.sandbox import later, lockdown, study, ta
 from engine.sandbox.market import MarketData
@@ -60,6 +60,11 @@ def test_the_figures_of_a_group_are_those_of_test_signal_to_the_last_bit():
         theirs = measured(values[name], h)
         assert row["rank_correlation"] == theirs["rank_correlation"] and row["days"] == theirs["usable_bars"]
         assert row["independent"] == round(theirs["independent_observations"], 1)
+    t = study.screen(D, values, {**GROUP, "horizon": [1, 5, 20]}, beyond="baseline")
+    assert len(t) == 9 and "rank_correlation" not in t
+    for name, row in t.iterrows():
+        theirs = measured(values[name], int(row["outcome"].removeprefix("group h")))["baseline"]
+        assert row["partial_rank_correlation"] == theirs["partial_rank_correlation"] is not None
     spec = outcomes.parse_outcome(GROUP, D.symbols)
     assert np.array_equal(later.group_values(M, len(M), spec.symbols, 5), group_outcomes(M, spec), equal_nan=True)
 
@@ -71,6 +76,11 @@ def test_a_group_by_period_is_measured_on_the_days_of_the_period():
     for _name, row in t.iterrows():
         first, last = (D.days.get_loc(day) for day in row["period"].split(" to "))
         assert row["rank_correlation"] == daily_correlations(a[first:last + 1], b[first:last + 1]).mean()
+    other = CLOSE[sorted(D.symbols)].to_numpy()                       # beyond a table of the caller's own
+    for _name, row in study.screen(D, X, GROUP, periods=4, beyond=CLOSE).iterrows():
+        first, last = (D.days.get_loc(day) for day in row["period"].split(" to "))
+        days = remainder(a[first:last + 1], b[first:last + 1], [other[first:last + 1]])
+        assert row["partial_rank_correlation"] == days.mean() and row["days"] == len(days)
 
 
 def test_the_luck_of_one_ranking_is_the_range_test_signal_gives():
@@ -105,6 +115,13 @@ def test_a_pool_has_the_figure_of_each_fund_and_their_average_by_bars():
         funds, pool = lines.loc[D.symbols], lines.loc["pool"]
         assert pool["bars"] == funds["bars"].sum()
         assert pool["rank_correlation"] == pytest.approx(np.average(funds["rank_correlation"], weights=funds["bars"]))
+    for beyond in ("baseline", CLOSE["AAA"], {"own": CLOSE, "engine": "baseline"}):
+        left = study.screen(D, X, EACH, pool=True, beyond=beyond).set_index("outcome")
+        for fund in D.symbols:
+            mine = {k: v[fund] if isinstance(v, pd.DataFrame) else v for k, v in beyond.items()} if isinstance(beyond, dict) else beyond
+            alone = study.screen(D, X[fund], {**EACH, "symbol": fund}, beyond=mine).iloc[0]
+            assert left.loc[fund, "partial_rank_correlation"] == alone["partial_rank_correlation"] and left.loc[fund, "bars"] == alone["bars"]
+        assert left.loc["pool", "partial_rank_correlation"] == pytest.approx(np.average(left["partial_rank_correlation"].iloc[1:], weights=left["bars"].iloc[1:]))
     only = study.screen(D, X, {**EACH, "horizon": [1, 5]}, pool="only", periods=2)
     assert list(only["outcome"]) == ["pool h1", "pool h5"] * 2 and set(only["tried"]) == {4}
     own = study.screen(D, X, Y, pool=True)                            # the caller's own outcomes, a column per fund
@@ -239,7 +256,8 @@ def test_similar_funds_are_counted_as_little_more_than_one():
 
 @pytest.mark.parametrize("name, most", [("group_own", 0.15), ("group_slow:alike", 0.15), ("group_fixed", 0.15), ("group_levels", 0.15),
                                         ("group_states", 0.15), ("pool_own", 0.17), ("pool_own_only:alike", 0.17),
-                                        ("pool_levels_only", 0.17), ("pool_ownstates_only", 0.17), ("pool_slow_only:late", 0.15)])
+                                        ("pool_levels_only", 0.17), ("pool_ownstates_only", 0.17), ("pool_slow_only:late", 0.15),
+                                        ("group_beyond", 0.15), ("pool_beyond_only", 0.17)])
 def test_with_nothing_there_the_best_seldom_passes_its_luck(name, most):
     """As in tests/test_study.py, for ten funds that move together: about 5% should pass."""
     assert luck.share_passing(name, 60, 700, 5) <= most
@@ -348,6 +366,8 @@ def test_every_table_fits_a_reply_and_keeps_its_strongest_rows():
         assert 200 < t.size <= 400 and len(t) % together == 0 and t["tried"].iloc[0] > len(t)
     with pytest.raises(ValueError, match="2100 comparisons; at most 2000 are made in one call"):
         study.screen(D, {f"v{i}": X for i in range(100)}, {**GROUP, "horizon": list(range(1, 22))})
+    with pytest.raises(ValueError, match="that is 2100 columns"):      # ranking is done once, taking rankings out for each outcome
+        study.screen(D, {f"v{i}": X for i in range(100)}, {**GROUP, "horizon": [1, 2, 3]}, beyond="baseline")
     for call in (lambda: study.screen(D, {f"v{i}": X for i in range(450)}, GROUP), lambda: study.screen(
             D, {f"v{i}": X for i in range(100)}, EACH, pool="only", periods=5)):
         with pytest.raises(ValueError, match=r"that is 3\d\d\d columns .* at most 2000 are taken in one call. Ask for fewer"):

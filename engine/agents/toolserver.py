@@ -111,8 +111,9 @@ _CODE_NOTE += (f" At most {MAX_CODE_BYTES} bytes of code, and in explore and cha
                "signals in one piece of it.")
 _FREE = "A call refused for how it is written, before anything runs, uses up no trial and no tool call."
 _STUDY_NOTE = ("Here the code also receives `study`, which works out how values relate to what came after them: "
-               "over many values and funds at once, by level of a value or of two together, inside and outside a state, "
-               "around an event, by period, and gives any outcome and the engine's baseline for it. "
+               "over many values and funds at once, beyond the baseline or columns of yours (`beyond`), by level of a "
+               "value or of two together, inside and outside a state, around an event, by period, and gives any "
+               "outcome and the engine's baseline for it. "
                f"A call may make up to {MAX_TRIED} comparisons and split the history into up to {MAX_PERIODS} periods. "
                "A table too large for the reply keeps its strongest rows, and `left_out` says how many are missing. "
                "list_universe gives every call.")

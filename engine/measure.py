@@ -63,6 +63,8 @@ import math
 
 import numpy as np
 
+from .sandbox import later
+
 BOOTSTRAP_SAMPLES = 1000
 BOOTSTRAP_SEED = 20240229
 MIN_BLOCK = 10
@@ -263,15 +265,9 @@ def independent_windows(sessions: np.ndarray, end_sessions: np.ndarray) -> int:
 def partial_spearman(x: np.ndarray, y: np.ndarray, controls: list[np.ndarray]) -> float | None:
     """Rank correlation of x and y after removing the controls: both are ranked, regressed on
     the controls' ranks (with a constant) by least squares, and the residuals correlated."""
-    if len(x) < MIN_PAIRS + len(controls):
-        return None
-    design = np.column_stack([np.ones(len(x))] + [rank(c) for c in controls])
-    rx, ry = rank(x), rank(y)
-    ex = rx - design @ np.linalg.lstsq(design, rx, rcond=None)[0]
-    ey = ry - design @ np.linalg.lstsq(design, ry, rcond=None)[0]
-    if float(ex @ ex) < 1e-9 * len(x) or float(ey @ ey) < 1e-9 * len(x):
-        return None                                      # nothing left once the controls are removed
-    return pearson(ex, ey)
+    taken = later.design(len(x), controls)               # shared with `study`
+    ex, ey = later.left_over(x, taken), later.left_over(y, taken)
+    return None if ex is None or ey is None else pearson(ex, ey)
 
 
 def quintile(x: np.ndarray) -> np.ndarray:
