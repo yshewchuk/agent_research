@@ -663,7 +663,10 @@ Each registered non-duplicate signal is scored on the finder's visible bars for 
 $c \in [0, 1]$: the share of the planted shift variance explained by the oriented signal ranks
 relative to ideal ranks, starting at `0.10` (`PART`) with full capture at `0.65` (`FULL`).
 For `pair` and `group`, capture is scaled by fund coverage and unioned across covered funds so
-partial coverage earns partial credit without double-counting. For `volatility` and `volume`,
+partial coverage earns partial credit without double-counting. A ranking signal earns for a fund only by
+the share of days on which it has a value for it (until 27 December 2026 one that was silent on a fund it
+named had the credit for it too), and a day on which it says nothing counts as 0 among the days on which
+the effect is there. For `volatility` and `volume`,
 the planted excess shift is first orthogonalised against 5-, 10-, 20- and 60-bar trailing
 yardsticks so plain trailing volatility or volume earns zero planted credit and classifies as
 `built_in`.

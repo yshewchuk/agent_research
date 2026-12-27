@@ -205,6 +205,19 @@ def test_graded_scoring_partial_credit_yardsticks_and_classes(desk):
                           answers, refs, market=data)["matches"]
             assert m_abs is None or m_abs["capture"] < PART
 
+            # Credit falls with the share of the group: a day counts with one fund left out, and that fund earns nothing
+            planted = [r for r in m.relationships() if r["group"] == "planted"]
+            for silent, left in ((np.full(len(x_grp), True), 0.8), (np.arange(len(x_grp)) % 2 == 0, 0.9)):
+                partial = x_grp.copy()
+                partial[silent, -1] = np.nan
+                got = judge(partial, {"outcome": oc_grp, "measurements": {"rank_correlation": float(dc.mean())}},
+                            answers, refs, market=data)["matches"]
+                assert got["capture"] == pytest.approx(left, abs=0.01)
+                row = {"scored": True, "confirmed": {}, "signals": [
+                    {"status": "registered", "class": "planted", "closest": got, "capture": got["capture"]}]}
+                add_graded_scores({"runs": [row]}, planted)
+                assert row["best_capture"][e.id] == pytest.approx(left, abs=0.01)
+
             # Single fund gives ~1/5 partial credit; unioning all 5 recovers ~1.0
             part_sigs = []
             for s in syms:

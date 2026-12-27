@@ -122,7 +122,8 @@ def add_graded_scores(cell: dict, planted: list[dict]) -> None:
             if eff_kind in ("pair", "group") and m.get("covered_funds"):
                 raw = float(m.get("raw_capture") or 0.0)
                 for sym in m["covered_funds"]:
-                    covered_best[eid][sym] = max(covered_best[eid].get(sym, 0.0), raw)
+                    spoken = (m.get("fund_shares") or {}).get(sym, 1.0)
+                    covered_best[eid][sym] = max(covered_best[eid].get(sym, 0.0), raw * spoken)
                 n_total = max(1, int(m.get("total_funds") or len(planted_by_id[eid].get("funds") or ())))
                 combined = sum(covered_best[eid].values()) / float(n_total)
                 if combined > best[eid]:
