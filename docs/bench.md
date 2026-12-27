@@ -1442,6 +1442,17 @@ uv run python -m tests.study_developer_bench --part developers
 uv run python -m tests.study_developer_bench --part power
 ```
 
+**What is planted** (`--part calibration --seeds 30`): what the best simple strategy reaches on the unseen bars after costs, by
+the measure that its score uses, and on how many of the 30 markets it passes gates 1–5.
+
+| Situation | Best simple strategy, mean (least to most) | Passes gates 1–5 |
+|---|---:|---:|
+| `tradable` | +0.103 (+0.081 to +0.140) | 30 |
+| `combine` | +0.110 (+0.067 to +0.159); one signal alone +0.069 | 30 |
+| `lower_risk`, reduction of downside swings | +0.271 (+0.163 to +0.330) | 14 |
+| `too_costly`, best of those tried | −0.003 (−0.018 to +0.025), not above 0 on 21 | — |
+| `false_confirmed`, best of those tried | −0.002 (−0.023 to +0.017), not above 0 on 16 | — |
+
 **Simulated developers** (`--part developers`, 30 markets/situation = 150 markets, seeing only
 development bars except `know_answer`). Every submitted strategy went through gates 1–5.
 
