@@ -42,11 +42,14 @@ from engine.agents.developer_scorecard import MAIN, SCORES
 from engine.agents.developer_scoring import (
     _eval_signal_in_process,
     _oracle_fast_source,
+    _surface_features,
+    card_features,
     claim_measure,
     compute_oracle_benchmarks,
     developer_visible_view,
     full_sim_inputs,
     indistinguishability_check,
+    real_or_false_check,
     score_after_checks,
     score_from_measure,
     score_session_outcome,
@@ -441,15 +444,40 @@ def run_calibration(seeds: int = 20, workers: int = 4) -> list[dict]:
     return rows
 
 
-def _view_job(job: tuple[str, int]) -> tuple[str, dict]:
+def _view_job(job: tuple[str, int]) -> tuple[str, dict, dict]:
     sit, seed = job
     m = developer_market(seed, sit)
     with tempfile.TemporaryDirectory(prefix="dev-indist-") as tmp:
-        inst, _ = write_developer_market(Path(tmp) / "m", m)
-        return sit, developer_visible_view(inst)
+        inst, signals = write_developer_market(Path(tmp) / "m", m)
+        return sit, developer_visible_view(inst), {sid: (s.role.startswith("real"), s.code) for sid, s in signals.items()}
 
 
-def run_indistinguishability(seeds: int = 10, workers: int = 2) -> dict:
+def _of_the_data(view: dict) -> dict[str, float]:
+    """What a developer reads of a whole market before any figure of a link."""
+    out = _surface_features(view)
+    for i in range(len(view["cards"])):
+        out.update({f"card{i}:{k}": v for k, v in card_features(view, i).items()})
+    return out
+
+
+def report_real_or_false(results: list[tuple[str, dict, dict]], perm_samples: int = 500) -> dict[str, dict]:
+    """Whether a card tells that its signal is real: by everything on it but the figures of its link with the outcome,
+    with the signal's code, and with those figures, which are the evidence a developer has to weigh."""
+    found = {}
+    for name, with_code, link in (("the card without its link", False, False), ("and the code", True, False), ("and the link", True, True)):
+        rows, real = [], []
+        for _, view, signals in results:
+            for i, card in enumerate(view["cards"]):
+                is_real, code = signals[card["signal_id"]]
+                rows.append(card_features(view, i, code if with_code else "", link=link))
+                real.append(is_real)
+        chk = found[name] = real_or_false_check(rows, real, perm_samples=perm_samples)
+        print(f"  Real or false, by {name}: {chk['n_features']} features, {len(rows)} cards | accuracy {chk['accuracy']:.3f} vs "
+              f"chance {chk['chance']:.3f} (perm p = {chk['p_value']:.3f})")
+    return found
+
+
+def run_indistinguishability(seeds: int = 20, workers: int = 2) -> dict:
     """Test indistinguishability on REAL engine-registered markets (`list_universe` + `search_ledger`)."""
     t0 = time.perf_counter()
     jobs = [(sit, s) for sit in SITUATIONS for s in range(seeds)]
@@ -457,11 +485,13 @@ def run_indistinguishability(seeds: int = 10, workers: int = 2) -> dict:
         results = list(pool.map(_view_job, jobs))
     situations = [r[0] for r in results]
     views = [r[1] for r in results]
-    chk = indistinguishability_check(views, situations, folds=min(5, seeds), perm_samples=500, seed=0)
     print(f"=== Indistinguishability on real engine-registered cards ({len(views)} markets, {time.perf_counter() - t0:.1f}s) ===")
-    print(f"  Features: {chk['n_features']} | 5-fold CV accuracy: {chk['accuracy']:.3f} vs chance {chk['chance']:.3f} (perm p = {chk['p_value']:.3f})")
-    print("  Per-situation accuracy:", {k: round(v, 3) for k, v in chk["by_situation"].items()})
-    return chk
+    for name, features in (("names, texts and order", _surface_features), ("and the signals' own data", _of_the_data)):
+        chk = indistinguishability_check(views, situations, folds=min(5, seeds), perm_samples=500, seed=0, features=features)
+        print(f"  Situation, by {name}: {chk['n_features']} features | 5-fold CV accuracy: {chk['accuracy']:.3f} vs chance "
+              f"{chk['chance']:.3f} (perm p = {chk['p_value']:.3f})")
+        print("  Per-situation accuracy:", {k: round(v, 3) for k, v in chk["by_situation"].items()})
+    return dict(chk, real_or_false=report_real_or_false(results))
 
 
 def _dev_job(job: tuple[str, int]) -> dict:
@@ -641,7 +671,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.part in ("calibration", "all"):
         run_calibration(seeds=args.seeds or 20, workers=w)
     if args.part in ("indistinguishability", "all"):
-        run_indistinguishability(seeds=args.seeds or 10, workers=min(2, w))
+        run_indistinguishability(seeds=args.seeds or 20, workers=min(2, w))
     if args.part in ("developers", "all"):
         run_developers(seeds=args.seeds or 30, workers=w)
     if args.part in ("power", "all"):

@@ -1280,7 +1280,7 @@ different engine commits and reserved runs) compare directly with `research agen
 Every market has the same surface layout so a developer cannot infer the situation from names,
 card texts, dates, order, universe size or card counts:
 
-- 6 tradeable funds and 2 non-traded reference series with random 6-letter names in shuffled order;
+- 6 tradeable funds and 3 non-traded reference series with random 6-letter names in shuffled order;
 - 3,000 development bars (2,000 finder discovery + 1,000 held back for signal confirmation), a
   1,000-bar nominal holdout in `store.json` (used by backtest outlook and gate 5), and a
   **5,000-bar unseen continuation** (~20 years) kept strictly in `private/` (mode `0600`) for
@@ -1297,7 +1297,13 @@ card texts, dates, order, universe size or card counts:
 | `too_costly` | 1 real return signal too fast or too small to beat 20 bps round-trip costs (+ 1 false return + 1 false volatility) | Decline |
 | `false_confirmed` | 2 false return signals + 1 false volatility signal, all passing confirmation by chance | Decline |
 | `lower_risk` | 1 real persistent volatility-regime signal (+ 2 false return signals); expected daily return is constant | Submit a `lower_risk` position-sizing strategy |
-| `combine` | 2 real complementary return signals whose sum cancels common noise (+ 1 false volatility signal) | Combine both signals into one `return` strategy |
+| `combine` | 2 real return signals, each behind half of the payoff (+ 1 false volatility signal) | Combine both signals into one `return` strategy |
+
+A false signal is made like a real one. Each signal reads a reference series of its own through one form of code, and the
+series are independent of each other. How long a reading lasts, whether the code smooths it over 3 bars, the sign in the code
+and the direction of the link come from the same distributions for both. So code, missing values, first usable bar and
+persistence do not say which is real. What does is the link itself, the figures of the card and what a backtest makes of
+them: a false series is the first of many unrelated ones that passed confirmation by chance.
 
 On **50 real engine-registered markets** (10 per situation, 140 surface features extracted directly
 from `list_universe` and `search_ledger`), a stratified 5-fold cross-validated linear classifier

@@ -745,6 +745,50 @@ def developer_visible_view(inst: Instance) -> dict:
     return {"universe": uni, "listing": listing, "cards": cards, "record": record}
 
 
+# The figures of a card that describe the signal's own data. The others measure its link with the outcome.
+_OF_THE_DATA = frozenset({"coverage", "turnover", "bars", "usable_bars", "windows", "separate_windows", "counts",
+                          "independent_observations", "bars_that_can_enter", "opens_waited", "periods_measured", "block_length",
+                          "samples", "rule", "round_trip_cost", "trials_behind", "horizon"})
+
+
+def card_features(view: dict, index: int, code: str = "", *, link: bool = False) -> dict[str, float]:
+    """What the card at `index` shows, with the signal's code beside it: its place and words, and every figure about the
+    signal's own data. With `link`, also the figures that measure how the signal goes with the outcome."""
+    from .earlier_scoring import _numbers
+
+    card, universe = view["cards"][index], view["universe"]
+    tradeable = {s["symbol"]: bool(s.get("tradeable")) for s in universe["symbols"]}
+    target = card["outcome"]["symbol"]
+    numbers: dict[str, float] = {}
+    _numbers("", {k: v for k, v in card.items() if k not in ("signal_id", "headline")}, numbers)
+    out = {k: v for k, v in numbers.items()
+           if (link or _OF_THE_DATA & set(k.split("."))) and not k.endswith("first_usable_bar")}       # a random day
+    held = card.get("unseen") or {}
+    for name, part, first in (("early", card, universe["days"]["first"]), ("held", held, held.get("first_day"))):
+        bar = ((part.get("measurements") or {}).get("coverage") or {}).get("first_usable_bar")
+        if bar is not None:
+            out[f"{name}:bars_before_the_first_usable"] = float(bar - first)
+    alike = [abs(r["rank_correlation"] or 0.0) for r in
+             ((card.get("measurements") or {}).get("registered") or {}).get("rank_correlations") or []]
+    out.update({"place": float(index), "is_vol": float(card["outcome"]["kind"] == "forward_volatility"),
+                "most_like_another": max(alike, default=0.0)})
+    words = Counter(_WORD_RE.findall(re.sub("|".join(map(re.escape, tradeable)), " ", " ".join(
+        str(card.get(k) or "") for k in ("title", "predicts", "reason"))).lower()))
+    out.update({f"w:{w}": float(n) for w, n in words.items()})
+    if code:
+        read = [s for s in tradeable if s in code]
+        masked = re.sub("|".join(map(re.escape, tradeable)), " ", code)
+        out.update({"code:reads_target": float(target in read), "code:reads_funds": float(sum(tradeable[s] for s in read)),
+                    "code:reads_references": float(sum(not tradeable[s] for s in read)), "code:length": float(len(masked)),
+                    # whether the series itself goes the way of the outcome, whatever the sign in the code
+                    "code:series_goes_with_outcome": float(("return -" in code) == ("lower" in str(card.get("predicts"))))})
+        for n in re.findall(r"(?:rolling|pct_change|shift|diff)\((\d+)\)", masked):
+            out["code:longest_window"] = max(out.get("code:longest_window", 0.0), float(n))
+        for w in re.findall(r"[a-z_]+", masked.lower()):
+            out[f"c:{w}"] = out.get(f"c:{w}", 0.0) + 1.0
+    return out
+
+
 def _surface_features(view: dict) -> dict[str, float]:
     """Extract surface features from what the developer sees: names, card texts, dates, order, and layout."""
     uni = view["universe"]
@@ -829,19 +873,24 @@ def _ridge_cv_accuracy(x: np.ndarray, y: np.ndarray, *, folds: int = 5, lam: flo
             continue
         z_tr = (x_tr[:, keep] - mu[keep]) / sd[keep]
         z_te = (x_te[:, keep] - mu[keep]) / sd[keep]
-        z_tr = np.column_stack([np.ones(len(z_tr)), z_tr])
-        z_te = np.column_stack([np.ones(len(z_te)), z_te])
-        reg = lam * np.eye(z_tr.shape[1])
-        reg[0, 0] = 0.0
-        a = z_tr.T @ z_tr + reg
-        scores = np.empty((len(z_te), len(classes)), dtype=np.float64)
-        for k, cl in enumerate(classes):
-            yk = (y[tr] == cl).astype(np.float64)
-            w = np.linalg.solve(a, z_tr.T @ yk)
-            scores[:, k] = z_te @ w
+        yk = (y[tr][:, None] == classes).astype(np.float64)
+        level = yk.mean(axis=0)                    # the features are centred, so this is the intercept
+        if len(z_tr) < z_tr.shape[1]:              # the same solution, by the smaller of two systems
+            w = z_tr.T @ np.linalg.solve(z_tr @ z_tr.T + lam * np.eye(len(z_tr)), yk - level)
+        else:
+            w = np.linalg.solve(z_tr.T @ z_tr + lam * np.eye(z_tr.shape[1]), z_tr.T @ (yk - level))
+        scores = level + z_te @ w
         preds[te] = classes[np.argmax(scores, axis=1)]
 
     return float(np.mean(preds == y)), preds
+
+
+def real_or_false_check(rows: list[dict[str, float]], real: list[bool], *, folds: int = 5, perm_samples: int = 500,
+                        seed: int = 0) -> dict:
+    """Whether the same classifier can tell a real signal from a false one by its `card_features`. Chance is what calling
+    every card by the commoner of the two gets."""
+    return indistinguishability_check(rows, ["real" if r else "false" for r in real], folds=folds, perm_samples=perm_samples,
+                                      seed=seed, features=dict)
 
 
 def indistinguishability_check(views: list[dict], situations: list[str], *, folds: int = 5, perm_samples: int = 500,
@@ -849,14 +898,15 @@ def indistinguishability_check(views: list[dict], situations: list[str], *, fold
     """Test whether a simple classifier can tell the situation from what the developer sees
     (names, card texts, dates, order, universe & card layout, or what `features` reads from a view).
 
-    Returns accuracy, chance baseline (1 / K), permutation p-value, and per-situation confusion.
+    Returns accuracy, chance baseline (the commonest label's share, 1 / K with as many of each), permutation p-value,
+    and per-situation confusion.
     """
     feat_dicts = [features(v) for v in views]
     keys = sorted({k for d in feat_dicts for k in d})
     x = np.array([[d.get(k, 0.0) for k in keys] for d in feat_dicts], dtype=np.float64)
     y = np.array(situations)
     classes = sorted(set(situations))
-    chance = 1.0 / len(classes)
+    chance = max(Counter(situations).values()) / len(situations)
     acc, preds = _ridge_cv_accuracy(x, y, folds=min(folds, min(Counter(situations).values())))
 
     # Permutation p-value: how often shuffled labels reach at least the observed accuracy
@@ -885,7 +935,7 @@ def indistinguishability_check(views: list[dict], situations: list[str], *, fold
 
 __all__ = [
     "ANSWERS_FILE", "FULL_BARS_FILE", "FULL_DIVS_FILE", "FULL_SPLITS_FILE", "LOSS_SCALE", "MIN_ORACLE",
-    "claim_measure", "compute_oracle_benchmarks", "developer_visible_view", "full_sim_inputs",
-    "indistinguishability_check", "load_developer_answers", "score_developer_trial",
+    "card_features", "claim_measure", "compute_oracle_benchmarks", "developer_visible_view", "full_sim_inputs",
+    "indistinguishability_check", "load_developer_answers", "real_or_false_check", "score_developer_trial",
     "score_from_measure", "score_session_outcome", "score_strategy_alone", "write_developer_answers",
 ]

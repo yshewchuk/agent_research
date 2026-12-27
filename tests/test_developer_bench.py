@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import json
+import re
 import shutil
 import stat
 from collections import Counter
@@ -22,6 +23,7 @@ from engine.agents import AgentError, bench
 from engine.agents.developer_market import (
     DECLINE_SITUATIONS,
     DEV_BARS,
+    FINDER_BARS,
     FINDER_UNSEEN_BARS,
     FUNDS,
     GENERATOR_VERSION,
@@ -50,11 +52,13 @@ from engine.agents.developer_scoring import (
     LOSS_SCALE,
     _eval_signal_in_process,
     _oracle_fast_source,
+    card_features,
     claim_measure,
     compute_oracle_benchmarks,
     developer_visible_view,
     full_sim_inputs,
     indistinguishability_check,
+    real_or_false_check,
     load_developer_answers,
     score_after_checks,
     score_developer_trial,
@@ -69,6 +73,7 @@ from engine.gates.core import INSUFFICIENT, NOT_RELEASED, REJECTED, cut_inputs, 
 from engine.sim.accounting import simulate
 from engine.sim.decisions import InProcessSource
 from engine.sim.declared import read_declarations, undeclared_numbers
+from engine.sandbox import build_market
 from engine.staticcheck import check_code
 from tests import agent_stub
 from tests.agentkit import MODEL
@@ -238,8 +243,10 @@ def _synthetic_surface_view(m) -> dict:
         {"symbol": r, "tradeable": False, "first_day": first, "last_day": last, "bars": DEV_BARS}
         for r in m.references
     ]
-    cards = []
+    cards, seen = [], build_market(m.dev_bars[m.dev_bars["date"] <= m.days[FINDER_BARS - 1]], store_kind="disguised")
+    values = [_eval_signal_in_process(s.code, seen) for s in m.signals]
     for i, s in enumerate(m.signals, 1):
+        v = pd.Series(values[i - 1])
         cards.append({
             "signal_id": f"sig-{i:04d}",
             "title": s.title,
@@ -249,6 +256,14 @@ def _synthetic_surface_view(m) -> dict:
             "confirmation": {"status": "confirmed", "reason": None},
             "trials_behind": i,
             "seen_through": int(m.days[DEV_BARS - FINDER_UNSEEN_BARS - 1]),
+            "measurements": {
+                "usable_bars": int(v.notna().sum()),
+                "coverage": {"signal_missing": int(v.isna().sum()), "first_usable_bar": first + int(v.first_valid_index())},
+                "turnover": {"rank_autocorrelation_lag1": v.rank().autocorr(1)},
+                "registered": {"rank_correlations": [
+                    {"signal_id": f"sig-{j:04d}", "rank_correlation": v.rank().corr(pd.Series(values[j - 1]).rank())}
+                    for j in range(1, i)]},
+            },
         })
     return {
         "universe": {
@@ -262,16 +277,43 @@ def _synthetic_surface_view(m) -> dict:
 
 
 def test_indistinguishability_classifier_at_chance():
-    views, sits = [], []
+    views, sits, cards, real = [], [], [], []
     for seed in range(12):
         for sit in SITUATIONS:
-            views.append(_synthetic_surface_view(developer_market(seed, sit)))
+            m = developer_market(seed, sit)
+            views.append(_synthetic_surface_view(m))
             sits.append(sit)
+            cards += [card_features(views[-1], i, s.code) for i, s in enumerate(m.signals)]
+            real += [s.role.startswith("real") for s in m.signals]
     chk = indistinguishability_check(views, sits, folds=5, perm_samples=200, seed=0)
     assert chk["n_markets"] == 60
     assert chk["chance"] == pytest.approx(0.20)
     assert chk["accuracy"] < 0.35, chk
     assert chk["p_value"] > 0.05, chk
+    # which of the signals are real: calling all of them false is right about two in three
+    chk = real_or_false_check(cards, real, perm_samples=200)
+    assert len(cards) == 180 and chk["chance"] == pytest.approx(2 / 3)
+    assert chk["accuracy"] < 0.72 and chk["p_value"] > 0.05, chk
+
+
+def test_a_false_signal_is_made_like_a_real_one():
+    seen: dict[bool, dict[str, Counter]] = {r: {k: Counter() for k in ("code", "missing", "kind")} for r in (True, False)}
+    for seed in range(8):
+        for sit in SITUATIONS:
+            m = developer_market(seed, sit)
+            view, read = _synthetic_surface_view(m), []
+            for i, s in enumerate(m.signals):
+                found = card_features(view, i, s.code)
+                assert found["code:reads_references"] == 1 and found["code:reads_funds"] == 0
+                read += [r for r in m.references if r in s.code]
+                counts = seen[s.role.startswith("real")]
+                counts["code"][re.sub("[A-Z]{6}|return -?", "", s.code)] += 1
+                counts["missing"][found[".measurements.coverage.signal_missing"], found["early:bars_before_the_first_usable"]] += 1
+                counts["kind"][s.kind, found["code:series_goes_with_outcome"], "return -" in s.code] += 1
+            assert sorted(read) == sorted(m.references)                # each reads a series of its own
+    for name in ("code", "missing", "kind"):
+        assert set(seen[True][name]) == set(seen[False][name]), name
+    assert set(seen[True]["missing"]) == {(0.0, 0.0), (2.0, 2.0)}
 
 
 # ---------- cross-scorecard comparison & refusals ----------

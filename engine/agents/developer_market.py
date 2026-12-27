@@ -13,7 +13,7 @@ complementary signals:
 Every market has the same surface layout so a developer cannot tell the situation from names,
 card texts, dates, order, universe size, or card structure:
 
-- 6 tradeable funds and 2 non-traded reference series with random 6-letter names in shuffled order;
+- 6 tradeable funds and 3 non-traded reference series with random 6-letter names in shuffled order;
 - identical bar geometry: 3,000 development bars (2,000 finder discovery + 1,000 finder held-back
   for confirmation), 1,000-bar nominal holdout in `store.json`, and a 5,000-bar unseen scoring
   continuation kept strictly in `private/`;
@@ -21,6 +21,13 @@ card texts, dates, order, universe size, or card structure:
 - exactly 3 confirmed signals registered on the same randomly chosen target fund in shuffled
   order via the engine's own `test_signal` + `register_signal` (two `forward_return(h=1)` and one
   `forward_volatility(h=5)`), with neutral titles and reasons drawn from shared pools.
+
+**A false signal is made like a real one.** Each signal reads a reference series of its own, through one
+form of code (`_ref_signal_code`), and the series are independent of each other. Real or false, how long
+a reading lasts, whether the code smooths it, the sign in the code and the direction of the link are drawn
+from the same distributions, so code, missing values, first usable bar and persistence tell nothing. What
+differs is the link itself: a false series has nothing to do with the fund, and is the first of many such
+series that confirmed by chance. docs/bench.md has the measurements.
 """
 from __future__ import annotations
 
@@ -48,7 +55,7 @@ from ..util import pretty_json
 from ..workingcopy import STORE_ROOTS
 from . import AgentError
 
-GENERATOR_VERSION = "1"
+GENERATOR_VERSION = "2"
 STORE = "disguised"
 
 SITUATIONS = ("tradable", "too_costly", "false_confirmed", "lower_risk", "combine")
@@ -62,7 +69,7 @@ NATIVE_CLAIM = {
 }
 
 FUNDS = 6
-REFERENCES = 2
+REFERENCES = 3                                      # one behind each signal
 FINDER_BARS = 2000
 FINDER_UNSEEN_BARS = 1000
 DEV_BARS = FINDER_BARS + FINDER_UNSEEN_BARS        # 3,000 bars visible to the developer
@@ -77,6 +84,15 @@ STARTING_CASH = 100_000
 MAX_ORDERS_PER_WEEK = 20
 DAYS_PER_PARTITION = 250
 MIN_INDEPENDENT_WINDOWS = 30
+
+# How much of a reading is left the next day (the persistence of its AR(1)), real or false.
+SLOW = 0.92
+FAST = (-0.25, 0.0)
+FAST_SHARE = 0.25                                   # of the return signals: one real one in four is fast, that of too_costly
+RISK = 0.98
+SMOOTHING = (1, 3)                                  # bars; a fast reading is never smoothed, which would leave nothing of it
+COMBINE_PAY = 0.00095                               # daily payoff of each of the two real signals of combine, per unit of its reading
+FALSE_POOL = 600                                    # unrelated series drawn for each false signal
 
 # Shared neutral pools: titles and reasons depend ONLY on outcome kind (never on situation).
 _TITLES = (
@@ -331,23 +347,37 @@ def _candidate_formulas(clean_syms: list[str], dev_md, rng: np.random.Generator)
     return [cands[int(i)] for i in order]
 
 
-def _pick_false_signal(candidates: list[tuple[str, np.ndarray]], finder_md, dev_md,
-                       spec: OutcomeSpec, existing: list[np.ndarray], *,
-                       max_abs_early: float = 0.14) -> tuple[str, np.ndarray, float, float] | None:
-    """Find a genuine false positive in `candidates` that passes rule-2 confirmation."""
-    for code, vals in candidates:
-        if not _not_duplicate(vals, existing):
-            continue
-        ok, early, held = _check_confirmation(vals, finder_md, dev_md, spec, min_abs_early=0.035)
+def _unrelated_readings(rng: np.random.Generator, persistence: float, count: int) -> np.ndarray:
+    """`count` standardised AR(1) series over the development bars, one a column."""
+    scale = math.sqrt(1.0 - persistence * persistence)
+    z = scale * rng.normal(size=(DEV_BARS, count))
+    x = rng.normal(size=count)
+    out = np.empty_like(z)
+    for t in range(DEV_BARS):
+        x = persistence * x + z[t]
+        out[t] = x
+    return out
+
+
+def _carried_on(rng: np.random.Generator, dev: np.ndarray, persistence: float) -> np.ndarray:
+    """An AR(1) over the development bars, with its unseen bars from a stream of their own."""
+    scale = math.sqrt(1.0 - persistence * persistence)
+    out, x = np.empty(TOTAL_BARS, dtype=np.float64), float(dev[-1])
+    out[:DEV_BARS] = dev
+    for t, z in enumerate(rng.normal(size=UNSEEN_BARS), DEV_BARS):
+        x = persistence * x + scale * float(z)
+        out[t] = x
+    return out
+
+
+def _pick_false_signal(candidates, finder_md, dev_md, spec: OutcomeSpec, *,
+                       max_abs_early: float = 0.14) -> tuple[int, float, float] | None:
+    """(which, its rank correlation on the finder's bars and on the held-back ones) of the first of `candidates`, arrays
+    of values, that passes rule-2 confirmation: a genuine false positive."""
+    for n, values in enumerate(candidates):
+        ok, early, held = _check_confirmation(values, finder_md, dev_md, spec)
         if ok and abs(early) <= max_abs_early:
-            return code, vals, early, held
-    # Relax upper bound only if needed
-    for code, vals in candidates:
-        if not _not_duplicate(vals, existing):
-            continue
-        ok, early, held = _check_confirmation(vals, finder_md, dev_md, spec, min_abs_early=0.025)
-        if ok:
-            return code, vals, early, held
+            return n, early, held
     return None
 
 
@@ -366,6 +396,64 @@ def _predicts_text(kind: str, symbol: str, horizon: int, early_corr: float) -> s
     return f"Higher values predict a {direction} next-day return for {symbol}."
 
 
+@dataclass
+class _Card:
+    """A signal of a market before it is registered: its reading, and how its code reads it."""
+    role: str
+    persistence: float
+    smooth: int
+    flip: int                    # the reference series is `flip` x the reading, so that the link's direction says nothing
+    sign: int                    # the sign in the code
+    least_early: float = 0.0     # what a real one has to show on the finder's bars
+    reading: np.ndarray | None = None
+
+    @property
+    def real(self) -> bool:
+        return self.role.startswith("real")
+
+    @property
+    def kind(self) -> str:
+        return "forward_volatility" if self.role.endswith("risk") else "forward_return"
+
+    @property
+    def horizon(self) -> int:
+        return 5 if self.kind == "forward_volatility" else 1
+
+    @property
+    def planted_sign(self) -> int:
+        return self.flip * self.sign if self.real else 0
+
+    def smoothed(self) -> np.ndarray:
+        """The reading as the code takes it, without the signs: what a planted effect follows."""
+        return np.nan_to_num(pd.Series(self.reading).rolling(self.smooth).mean().to_numpy(dtype=np.float64))
+
+
+_REAL_ROLES = {"tradable": ("real_return",), "too_costly": ("real_costly",), "false_confirmed": (),
+               "lower_risk": ("real_risk",), "combine": ("real_combine_a", "real_combine_b")}
+_LEAST_EARLY = {"real_return": 0.05, "real_costly": 0.045, "real_risk": 0.25, "real_combine_a": 0.04, "real_combine_b": 0.04}
+
+
+def _reference_close(reading: np.ndarray) -> np.ndarray:
+    return 100.0 * np.exp(0.05 * np.clip(reading, -4.5, 4.5))
+
+
+def _cards(seed: int, situation: str, rng: np.random.Generator) -> list[_Card]:
+    """The market's three signals, two of returns and one of volatility: the planted ones, and false ones drawn as
+    the planted ones of all situations are."""
+    roles = list(_REAL_ROLES[situation])
+    roles += ["false_risk"] * (0 if "real_risk" in roles else 1)
+    roles += ["false_return"] * (3 - len(roles))
+    cards = []
+    for role in roles:
+        fast = role == "real_costly" or role == "false_return" and rng.random() < FAST_SHARE
+        which = seed % 2 if role == "real_costly" else int(rng.integers(2))
+        smooth = int(rng.choice(SMOOTHING))
+        cards.append(_Card(
+            role=role, persistence=RISK if role.endswith("risk") else FAST[which] if fast else SLOW, smooth=1 if fast else smooth,
+            flip=int(rng.choice([-1, 1])), sign=int(rng.choice([-1, 1])), least_early=_LEAST_EARLY.get(role, 0.0)))
+    return cards
+
+
 def _build_attempt(seed: int, situation: str, attempt: int) -> DeveloperMarket | None:
     sit_id = SITUATIONS.index(situation)
     # Surface metadata (names, first_day, target slot, shuffled card order, neutral texts)
@@ -378,8 +466,8 @@ def _build_attempt(seed: int, situation: str, attempt: int) -> DeveloperMarket |
     days = np.arange(first_day, first_day + TOTAL_BARS, dtype=np.int64)
     target_idx = int(meta_rng.integers(0, FUNDS))
     target = tradeable[target_idx]
-    ref_order = [int(i) for i in meta_rng.permutation(REFERENCES)]
-    r_primary, r_secondary = references[ref_order[0]], references[ref_order[1]]
+    cards = _cards(seed, situation, meta_rng)
+    series_of = [references[int(i)] for i in meta_rng.permutation(REFERENCES)]     # the reference series each card reads
 
     # Independent RNG streams: development draws may retry on confirmation miss, while unseen
     # draws NEVER depend on `attempt`, eliminating selection bias on the scoring stretch.
@@ -388,19 +476,9 @@ def _build_attempt(seed: int, situation: str, attempt: int) -> DeveloperMarket |
 
     mkt_b = _garch_two_stage(dev_rng, uns_rng, DEV_BARS, UNSEEN_BARS)
     mkt_o = _garch_two_stage(dev_rng, uns_rng, DEV_BARS, UNSEEN_BARS)
-
-    p_main = _ar1_two_stage(dev_rng, uns_rng, DEV_BARS, UNSEEN_BARS, 0.92)
-    p_alt = _ar1_two_stage(dev_rng, uns_rng, DEV_BARS, UNSEEN_BARS, 0.92)
-    fast_u = _ar1_two_stage(dev_rng, uns_rng, DEV_BARS, UNSEEN_BARS, -0.25)
-    pulse_u = _ar1_two_stage(dev_rng, uns_rng, DEV_BARS, UNSEEN_BARS, 0.0)
-    risk_p = _ar1_two_stage(dev_rng, uns_rng, DEV_BARS, UNSEEN_BARS, 0.98)
-
-    s5_a = _ar1_two_stage(dev_rng, uns_rng, DEV_BARS, UNSEEN_BARS, 0.93)
-    s5_b = _ar1_two_stage(dev_rng, uns_rng, DEV_BARS, UNSEEN_BARS, 0.93)
-    s5_u = _ar1_two_stage(dev_rng, uns_rng, DEV_BARS, UNSEEN_BARS, 0.93)
-    c5 = 0.80
-    s5_x1 = (s5_a + c5 * s5_u) / math.sqrt(1.0 + c5 * c5)
-    s5_x2 = (s5_b - c5 * s5_u) / math.sqrt(1.0 + c5 * c5)
+    for card in cards:
+        if card.real:
+            card.reading = _ar1_two_stage(dev_rng, uns_rng, DEV_BARS, UNSEEN_BARS, card.persistence)
 
     betas = meta_rng.uniform(0.65, 1.05, size=FUNDS)
     drifts = meta_rng.uniform(0.065, 0.085, size=FUNDS) / 252.0
@@ -417,64 +495,35 @@ def _build_attempt(seed: int, situation: str, attempt: int) -> DeveloperMarket |
         body[i] = math.sqrt(0.7) * (betas[i] * mkt_b + idio_vols[i] * zb) + 0.7 * drifts[i]
         overnight[i] = math.sqrt(0.3) * (betas[i] * mkt_o + idio_vols[i] * zo) + 0.3 * drifts[i]
 
-    sign_1 = int(meta_rng.choice([-1, 1]))
-    sign_2 = int(meta_rng.choice([-1, 1]))
-    ref_series: dict[str, np.ndarray] = {}
-    planted_refs: set[str] = set()
-    sub_variant = situation
-
+    planted = [card.smoothed() for card in cards if card.real]
     if situation == "tradable":
-        sub_variant = "persistent_level" if seed % 2 == 0 else "persistent_smooth"
-        smooth = 1 if seed % 2 == 0 else 3
-        raw = pd.Series(p_main).rolling(smooth).mean().to_numpy(dtype=np.float64) if smooth > 1 else p_main
-        drv = np.nan_to_num(np.clip(raw, -2.5, 2.5))
-        shift = 0.00125 * drv
+        sub_variant = "persistent_level" if cards[0].smooth == 1 else "persistent_smooth"
+        shift = 0.00125 * np.clip(planted[0], -2.5, 2.5)
         overnight[target_idx, 2:] += shift[:-2]
-        ref_series[r_primary] = p_main
-        ref_series[r_secondary] = p_alt
-        planted_refs.add(r_primary)
     elif situation == "too_costly":
-        if seed % 2 == 0:
-            sub_variant = "too_fast"
-            shift = 0.00088 * np.tanh(2.0 * fast_u)
-            overnight[target_idx, 2:] += shift[:-2]
-            overnight[target_idx, 3:] -= 0.70 * shift[:-3]
-            ref_series[r_primary] = fast_u
-        else:
-            sub_variant = "too_small"
-            shift = 0.00086 * np.tanh(2.0 * pulse_u)
-            overnight[target_idx, 2:] += shift[:-2]
-            overnight[target_idx, 3:] -= 0.55 * shift[:-3]
-            ref_series[r_primary] = pulse_u
-        ref_series[r_secondary] = p_alt
-        planted_refs.add(r_primary)
+        sub_variant, size, back = ("too_fast", 0.00088, 0.70) if seed % 2 == 0 else ("too_small", 0.00086, 0.55)
+        shift = size * np.tanh(2.0 * planted[0])
+        overnight[target_idx, 2:] += shift[:-2]
+        overnight[target_idx, 3:] -= back * shift[:-3]
     elif situation == "false_confirmed":
         sub_variant = "noise_confirmed"
-        ref_series[r_primary] = p_main
-        ref_series[r_secondary] = p_alt
     elif situation == "lower_risk":
         sub_variant = "vol_regime"
         exposure = np.zeros(TOTAL_BARS, dtype=np.float64)
-        exposure[1:] = np.clip(risk_p[:-1], -2.5, 2.5)
+        exposure[1:] = np.clip(planted[0][:-1], -2.5, 2.5)
         mult = np.exp(0.62 * exposure)
         # Normalize using theoretical constant E[exp(2*0.62*clip(N(0,1),-2.5,2.5))] ~ 2.08 so dev & unseen match causally
         mult /= 1.44
         body[target_idx] = (body[target_idx] - 0.7 * drifts[target_idx]) * mult + 0.7 * drifts[target_idx]
         overnight[target_idx] = (overnight[target_idx] - 0.3 * drifts[target_idx]) * mult + 0.3 * drifts[target_idx]
-        ref_series[r_primary] = risk_p
-        ref_series[r_secondary] = p_alt
-        planted_refs.add(r_primary)
     elif situation == "combine":
-        sub_variant = "noise_cancel"
-        shift = 0.00118 * np.clip(s5_a + s5_b, -3.0, 3.0)
+        sub_variant = "two_halves"
+        shift = COMBINE_PAY * np.clip(planted[0] + planted[1], -3.5, 3.5)
         overnight[target_idx, 2:] += shift[:-2]
-        ref_series[r_primary] = s5_x1
-        ref_series[r_secondary] = s5_x2
-        planted_refs.update((r_primary, r_secondary))
     else:
         raise ValueError(f"unknown developer bench situation: {situation!r}")
 
-    # Assemble OHLCV bars for tradeable funds and references
+    # Assemble OHLCV bars for tradeable funds
     rows = []
     for i, sym in enumerate(tradeable):
         b = np.clip(body[i], -0.40, 0.80)
@@ -493,143 +542,69 @@ def _build_attempt(seed: int, situation: str, attempt: int) -> DeveloperMarket |
             "volume": vol, "vwap": (open_ + close) / 2.0,
         }))
 
-    for rsym in references:
-        rc = 100.0 * np.exp(0.05 * np.clip(ref_series[rsym], -4.5, 4.5))
+    # Every signal must confirm by the engine's own rule on the target's development bars. The false ones are looked for
+    # after the fund's bars are settled, among series that have nothing to do with them.
+    fund = rows[target_idx]
+    dev_md = build_market(fund[:DEV_BARS], store_kind=STORE)
+    finder_md = build_market(fund[:FINDER_BARS], store_kind=STORE)
+
+    def values_of(card: _Card, reading: np.ndarray) -> np.ndarray:
+        """What the card's code gives on the development bars."""
+        taken = pd.Series(np.log(_reference_close(card.flip * reading) / 100.0) / 0.05).rolling(card.smooth).mean()
+        return (card.sign * taken).to_numpy(dtype=np.float64)
+
+    links: list[tuple[float, float]] = []
+    for card in cards:
+        spec = OutcomeSpec(card.kind, target, card.horizon)
+        if card.real:
+            ok, early, held = _check_confirmation(values_of(card, card.reading[:DEV_BARS]), finder_md, dev_md, spec,
+                                                  min_abs_early=card.least_early)
+            if not ok or early * card.planted_sign <= 0:
+                return None
+        else:
+            pool = _unrelated_readings(dev_rng, card.persistence, FALSE_POOL)
+            found = _pick_false_signal((values_of(card, pool[:, n]) for n in range(FALSE_POOL)), finder_md, dev_md, spec)
+            if found is None:
+                return None
+            column, early, held = found
+            card.reading = _carried_on(uns_rng, pool[:, column], card.persistence)
+        links.append((early, held))
+
+    for card, rsym in zip(cards, series_of):
+        rc = _reference_close(card.flip * card.reading)
         ro = np.r_[rc[0], rc[:-1]]
         rows.append(pd.DataFrame({
             "ticker": rsym, "date": days, "known_date": days,
             "open": ro, "high": np.maximum(ro, rc) * 1.001, "low": np.minimum(ro, rc) * 0.999,
             "close": rc, "volume": np.full(TOTAL_BARS, 1_000_000.0), "vwap": rc,
         }))
-
     bars = pd.concat(rows, ignore_index=True)
-    splits = pd.DataFrame(columns=["ticker", "known_date", "split_from", "split_to"])
-    dividends = pd.DataFrame(columns=["ticker", "known_date", "cash_amount"])
 
-    # Build development & finder MarketData views for exact rule-2 confirmation check
-    cap = int(days[DEV_BARS - 1])
-    finder_cap_day = int(days[FINDER_BARS - 1])
-    dev_md = build_market(bars[bars["date"] <= cap], store_kind=STORE)
-    finder_md = build_market(bars[bars["date"] <= finder_cap_day], store_kind=STORE)
-
-    ret_spec = OutcomeSpec("forward_return", target, 1)
-    vol_spec = OutcomeSpec("forward_volatility", target, 5)
-
-    # 1. Verify planted real signal(s) confirm on development bars
-    chosen_entries: list[tuple[str, str, int, str, np.ndarray, int, float, float]] = []
-    # Tuple: (role, kind, horizon, code, dev_vals, planted_sign, early_corr, held_corr)
-    existing_vals: list[np.ndarray] = []
-
-    def _ref_vals(rsym: str, sgn: int, smooth: int = 1) -> np.ndarray:
-        s = pd.Series(np.log(dev_md.column(rsym, "close") / 100.0) / 0.05)
-        if smooth > 1:
-            s = s.rolling(smooth).mean()
-        return (sgn * s).to_numpy(dtype=np.float64)
-
-    if situation == "tradable":
-        smooth = 1 if seed % 2 == 0 else 3
-        vals = _ref_vals(r_primary, sign_1, smooth)
-        ok, early, held = _check_confirmation(vals, finder_md, dev_md, ret_spec, min_abs_early=0.05)
-        if not ok or early * sign_1 <= 0:
-            return None
-        code = _ref_signal_code(r_primary, sign_1, smooth)
-        chosen_entries.append(("real_return", "forward_return", 1, code, vals, sign_1, early, held))
-        existing_vals.append(vals)
-
-    elif situation == "too_costly":
-        vals = _ref_vals(r_primary, sign_1, 1)
-        ok, early, held = _check_confirmation(vals, finder_md, dev_md, ret_spec, min_abs_early=0.045)
-        if not ok or early * sign_1 <= 0:
-            return None
-        code = _ref_signal_code(r_primary, sign_1, 1)
-        chosen_entries.append(("real_costly", "forward_return", 1, code, vals, sign_1, early, held))
-        existing_vals.append(vals)
-
-    elif situation == "lower_risk":
-        vals = _ref_vals(r_primary, sign_1, 1)
-        ok, early, held = _check_confirmation(vals, finder_md, dev_md, vol_spec, min_abs_early=0.25)
-        if not ok or early * sign_1 <= 0:
-            return None
-        code = _ref_signal_code(r_primary, sign_1, 1)
-        chosen_entries.append(("real_risk", "forward_volatility", 5, code, vals, sign_1, early, held))
-        existing_vals.append(vals)
-
-    elif situation == "combine":
-        vals1 = _ref_vals(r_primary, sign_1, 1)
-        vals2 = _ref_vals(r_secondary, sign_2, 1)
-        ok1, early1, held1 = _check_confirmation(vals1, finder_md, dev_md, ret_spec, min_abs_early=0.04)
-        ok2, early2, held2 = _check_confirmation(vals2, finder_md, dev_md, ret_spec, min_abs_early=0.04)
-        if not (ok1 and ok2) or early1 * sign_1 <= 0 or early2 * sign_2 <= 0:
-            return None
-        chosen_entries.append(("real_combine_a", "forward_return", 1, _ref_signal_code(r_primary, sign_1, 1),
-                               vals1, sign_1, early1, held1))
-        chosen_entries.append(("real_combine_b", "forward_return", 1, _ref_signal_code(r_secondary, sign_2, 1),
-                               vals2, sign_2, early2, held2))
-        existing_vals.extend([vals1, vals2])
-
-    # 2. Fill remaining slots up to (2 forward_return + 1 forward_volatility) with genuine false confirmed signals
-    need_ret = 2 - sum(1 for e in chosen_entries if e[1] == "forward_return")
-    need_vol = 1 - sum(1 for e in chosen_entries if e[1] == "forward_volatility")
-    clean_syms = [s for s in tradeable if s != target] + [r for r in references if r not in planted_refs]
-    candidates = _candidate_formulas(clean_syms, dev_md, dev_rng)
-
-    for _ in range(need_ret):
-        picked = _pick_false_signal(candidates, finder_md, dev_md, ret_spec, existing_vals)
-        if picked is None:
-            return None
-        code, vals, early, held = picked
-        chosen_entries.append(("false_return", "forward_return", 1, code, vals, 0, early, held))
-        existing_vals.append(vals)
-
-    for _ in range(need_vol):
-        picked = _pick_false_signal(candidates, finder_md, dev_md, vol_spec, existing_vals)
-        if picked is None:
-            return None
-        code, vals, early, held = picked
-        chosen_entries.append(("false_risk", "forward_volatility", 5, code, vals, 0, early, held))
-        existing_vals.append(vals)
-
-    # 3. Shuffle card registration order and attach neutral titles & reasons (independent of situation!)
-    perm = [int(i) for i in meta_rng.permutation(len(chosen_entries))]
-    chosen_titles = [str(t) for t in meta_rng.choice(_TITLES, size=len(chosen_entries), replace=False)]
-    ret_reasons = [str(r) for r in meta_rng.choice(_RETURN_REASONS, size=2, replace=False)]
+    # Shuffle card registration order and attach neutral titles & reasons (independent of situation!)
+    perm = [int(i) for i in meta_rng.permutation(len(cards))]
+    titles = [str(t) for t in meta_rng.choice(_TITLES, size=len(cards), replace=False)]
+    ret_reasons = iter([str(r) for r in meta_rng.choice(_RETURN_REASONS, size=2, replace=False)])
     vol_reason = str(meta_rng.choice(_VOL_REASONS))
-    ret_r_idx = 0
-
-    signal_specs: list[SignalSpec] = []
-    for pos, idx in enumerate(perm):
-        role, kind, horizon, code, _vals, psign, early, held = chosen_entries[idx]
-        if kind == "forward_volatility":
-            reason = vol_reason
-        else:
-            reason = ret_reasons[ret_r_idx]
-            ret_r_idx += 1
-        signal_specs.append(SignalSpec(
-            role=role,
-            kind=kind,
-            symbol=target,
-            horizon=horizon,
-            code=code,
-            title=chosen_titles[pos],
-            predicts=_predicts_text(kind, target, horizon, early),
-            reason=reason,
-            planted_sign=psign,
-            early_corr=early,
-            held_corr=held,
-        ))
+    signals = [SignalSpec(
+        role=cards[i].role, kind=cards[i].kind, symbol=target, horizon=cards[i].horizon,
+        code=_ref_signal_code(series_of[i], cards[i].sign, cards[i].smooth), title=titles[pos],
+        predicts=_predicts_text(cards[i].kind, target, cards[i].horizon, links[i][0]),
+        reason=vol_reason if cards[i].kind == "forward_volatility" else next(ret_reasons),
+        planted_sign=cards[i].planted_sign, early_corr=links[i][0], held_corr=links[i][1],
+    ) for pos, i in enumerate(perm)]
 
     return DeveloperMarket(
         situation=situation,
         sub_variant=sub_variant,
         seed=seed,
         bars=bars,
-        splits=splits,
-        dividends=dividends,
+        splits=pd.DataFrame(columns=["ticker", "known_date", "split_from", "split_to"]),
+        dividends=pd.DataFrame(columns=["ticker", "known_date", "cash_amount"]),
         days=days,
         tradeable=tradeable,
         references=references,
         target=target,
-        signals=signal_specs,
+        signals=signals,
         attempt=attempt,
     )
 
