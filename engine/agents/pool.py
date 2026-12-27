@@ -160,6 +160,9 @@ def _check_fit(docs: list[dict], paths: list[Path], setup: str | None, label: st
     if len(set(known)) > 1:
         raise AgentError(f"cannot pool {label}: set-up {name!r} has different file contents")
     contents_unchecked = len(known) < len(docs)
+    said = {_setup_entry(doc, name, label).get("options_sha256") for doc in docs} - {None}      # older ones have none
+    if len(said) > 1:
+        raise AgentError(f"cannot pool {label}: set-up {name!r} has a different bench.yaml")
 
     return suite, name, ref_entry, docs, contents_unchecked
 

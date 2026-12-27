@@ -687,6 +687,19 @@ def test_setup_contents_fingerprint_and_legacy_fallback(tmp_path, monkeypatch):
     with pytest.raises(AgentError, match="different file contents"):
         compare_scorecards([r1, r3_cfg], [ref1, ref2])
 
+    # Any other line of bench.yaml counts too. A comment does not.
+    (setup_dir / "bench.yaml").write_text("research:\n  min_independent_windows: 2\nprovider: claude\n", encoding="utf-8")
+    r3_opt = run_block("r3_opt", 1, read_setup(f"cand={setup_dir}"))
+    with pytest.raises(AgentError, match="different bench.yaml"):
+        compare_scorecards([r1, r3_opt], [ref1, ref2])
+    (setup_dir / "bench.yaml").write_text("# the same\nresearch: {min_independent_windows: 2}\n", encoding="utf-8")
+    assert compare_scorecards([r1, run_block("r3_same", 1, read_setup(f"cand={setup_dir}"))], [ref1, ref2])
+    # A scorecard from before bench.yaml was in it is held against a new one by the rest
+    doc = json.loads((r3_opt / "scorecard.json").read_text())
+    del doc["setups"][0]["options_sha256"]
+    (r3_opt / "scorecard.json").write_text(json.dumps(doc))
+    assert compare_scorecards([r1, r3_opt], [ref1, ref2])
+
     # Older scorecards without `contents_sha256`: fall back to OUT/setups/<name>/
     def strip_hash(folder: Path, dest: Path, *, keep_setups: bool = True) -> Path:
         shutil.copytree(folder, dest)

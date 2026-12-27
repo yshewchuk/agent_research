@@ -392,6 +392,7 @@ class Setup:
     # for sessions that share a record: assignments dealt out along a row in turn, and a model for each place in it
     assignments: tuple[str, ...] | None = None
     models: tuple[str, ...] | None = None
+    options: dict = field(default_factory=dict, compare=False)      # all that its bench.yaml says
 
     def describe(self) -> str:
         return "the templates as they are" if self.path is None else str(self.path)
@@ -459,7 +460,7 @@ def read_setup(spec: str) -> Setup:
         series_val = None
     return Setup(name, path, assignment=options.get("assignment"), provider=options.get("provider"),
                  variants=None if variants is None else tuple(variants), model=options.get("model"),
-                 max_turns=turns, research=dict(research), effort=options.get("effort"), series=series_val, **several)
+                 max_turns=turns, research=dict(research), effort=options.get("effort"), series=series_val, options=options, **several)
 
 
 def apply_setup(inst: Instance, setup: Setup, provider: str | None = None) -> list[str]:
@@ -527,6 +528,12 @@ def setup_fingerprint(inst: Instance) -> str:
         payload = json.dumps(inst.load_config(name), sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
         h.update(f"cfg:{len(key)}:".encode("ascii") + key + f":{len(payload)}:".encode("ascii") + payload)
     return h.hexdigest()
+
+
+def options_fingerprint(setup: Setup) -> str:
+    """SHA-256 of what a set-up's bench.yaml says. It is kept beside `setup_fingerprint` and not in it, so that
+    scorecards written before it can still be held against new ones by their texts and config files."""
+    return hashlib.sha256(json.dumps(setup.options, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")).hexdigest()
 
 
 # ---------- one cell: one set-up on one market ----------
@@ -884,6 +891,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                               else model_for(sources[s.name][first_market], role, s.model or model)),
                     "effort": efforts[s.name], "max_turns": s.max_turns or max_turns,
                     "contents_sha256": setup_fingerprint(sources[s.name][first_market]),
+                    "options_sha256": options_fingerprint(s),
                     **({"assignment": ", ".join(in_turn[s.name]), "assignments": in_turn[s.name],
                         "models": list(s.models or ()), "path": s.path and str(s.path),
                         "model_id": s.models[-1] if s.models else model_for(sources[s.name][first_market], role, s.model or model)}

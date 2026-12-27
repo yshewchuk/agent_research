@@ -734,7 +734,8 @@ To pool several finished blocks on each side (for instance runs with different `
 pass `--first DIR ... --second DIR ...` (each flag is repeatable). Pooled runs on one side must
 share suite, generator version, engine commit, bar geometry, runs per market, set-up (including its
 prepared text and config contents), provider, model, effort and assignment, with no market repeated
-and no `--reserved` scorecards. Older runs without a recorded set-up fingerprint are checked from
+and no `--reserved` scorecards. What the set-up's `bench.yaml` says must be the same too; runs from before 27 December 2026 do
+not record it and are checked without it. Older runs without a recorded set-up fingerprint are checked from
 their `setups/<name>/` copy when present and otherwise pooled with a one-line note. Sessions are
 paired by market, scores match one run holding all those markets, and pooled failed-call warnings
 apply the same whole-tool threshold, omit the top reason when blocks disagree, and note when a
