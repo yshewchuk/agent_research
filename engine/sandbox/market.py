@@ -65,6 +65,8 @@ so it is first there in the next session, and it holds for every bar of that ses
 """
 from __future__ import annotations
 
+import functools
+from collections.abc import Mapping
 from typing import Iterable
 
 import numpy as np
@@ -383,6 +385,92 @@ def _numeric(frame, name: str) -> np.ndarray:
     return pd.to_numeric(frame[name], errors="coerce").to_numpy(dtype=np.float64, na_value=np.nan)
 
 
+class _Fund:
+    """One fund's bars as traded and its events, and any field worked out from them."""
+
+    def __init__(self, raw: Mapping, mine: np.ndarray, ratios: list, cash: list):
+        self._raw, self._mine = raw, mine
+        self.ratio = np.ones(len(mine))      # price ratio of a split executed on this bar
+        self.div = np.zeros(len(mine))       # cash per share going ex-dividend on this bar
+        for i, r in ratios:
+            self.ratio[i] *= r
+        for i, c in cash:
+            self.div[i] += c
+
+    def raw(self, column: str) -> np.ndarray:
+        return self._raw[column][self._mine]
+
+    @functools.cached_property
+    def carried(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        close, ratio, div = self.raw("close"), self.ratio, self.div
+        total_return = np.ones(len(close))
+        total_return[1:] = (close[1:] + div[1:]) / (ratio[1:] * close[:-1])
+        adj_close = close[0] * np.cumprod(total_return)
+        # What carries a price of bar t over from the previous bar's close, and the dividend that
+        # a holder of that price has also received. The bar's own close is in neither, so an
+        # adjusted open (or high, low, vwap) does not depend on where its bar closes.
+        carry = np.ones(len(close))
+        carry[1:] = adj_close[:-1] / (ratio[1:] * close[:-1])
+        paid = div.copy()
+        paid[0] = 0.0            # an event on the first bar moves nothing: there is no earlier close
+        return adj_close, carry, paid
+
+    def field(self, name: str) -> np.ndarray:
+        if name == "dividend":
+            return self.div
+        if name.startswith("raw_"):
+            return self.raw(name.removeprefix("raw_"))
+        if name == "volume":
+            return self.raw("volume") * np.cumprod(self.ratio)
+        adj_close, carry, paid = self.carried
+        return adj_close if name == "close" else (self.raw(name) + paid) * carry
+
+
+def _columns_behind(field: str) -> set[str]:
+    """The columns of the bars that a field is worked out from."""
+    if field == "dividend":
+        return set()
+    return {field.removeprefix("raw_")} | ({"close"} if field in ADJUSTED_PRICE_FIELDS else set())
+
+
+class _Fields(Mapping):
+    """The fields of a market, each worked out from the bars when it is first read and kept from then on.
+    On five-minute bars all of them together are the largest thing the engine holds, and it reads two or
+    three. A column of the bars is let go once every field that needs it is there."""
+
+    def __init__(self, shape: tuple[int, int], raw: dict, funds: list):
+        self._shape, self._raw, self._funds = shape, raw, funds
+        self._made: dict[str, np.ndarray] = {}
+
+    def __getitem__(self, field: str) -> np.ndarray:
+        raw = self._raw          # taken before looking: another thread may finish this field and let columns go
+        if field not in self._made:
+            if field not in FIELDS:
+                raise KeyError(field)
+            out = np.full(self._shape, np.nan, dtype=np.float64)
+            for j, mine, rows, ratios, cash in self._funds:
+                out[rows, j] = _Fund(raw, mine, ratios, cash).field(field)
+            self._made.setdefault(field, out)
+            needed = set().union(*(_columns_behind(f) for f in FIELDS if f not in self._made))
+            self._raw = {c: v for c, v in self._raw.items() if c in needed}
+        return self._made[field]
+
+    def __iter__(self):
+        return iter(FIELDS)
+
+    def __len__(self) -> int:
+        return len(FIELDS)
+
+    def all_at_once(self) -> dict[str, np.ndarray]:
+        """Every field as a plain dict, with each fund's events worked out once: quicker where all fit easily."""
+        out = {f: np.full(self._shape, np.nan, dtype=np.float64) for f in FIELDS}
+        for j, mine, rows, ratios, cash in self._funds:
+            fund = _Fund(self._raw, mine, ratios, cash)
+            for f in FIELDS:
+                out[f][rows, j] = fund.field(f)
+        return out
+
+
 def build_market(bars, splits=None, dividends=None, store_kind: str = "real",
                  symbols: Iterable[str] | None = None, clock: dict | None = None) -> MarketData:
     """Build the adjusted market from curated tables (prices as traded plus events).
@@ -435,7 +523,6 @@ def build_market(bars, splits=None, dividends=None, store_kind: str = "real",
         if len(set(symbols)) != len(symbols) or not set(present) <= set(symbols):
             raise ValueError("the list of symbols must name each symbol once and include every symbol that has bars")
     n, m = len(all_days), len(symbols)
-    arrays = {f: np.full((n, m), np.nan, dtype=np.float64) for f in FIELDS}
 
     if clock is None:
         split_keys = _event_keys(splits, calendar)
@@ -451,6 +538,7 @@ def build_market(bars, splits=None, dividends=None, store_kind: str = "real",
     split_to = _numeric(splits, "split_to") if len(split_keys) else np.empty(0)
     div_cash = _numeric(dividends, "cash_amount") if len(div_keys) else np.empty(0)
 
+    funds = []
     for j, sym in enumerate(symbols):
         mine = np.flatnonzero(use & (tickers == sym))
         if len(mine) == 0:
@@ -461,41 +549,23 @@ def build_market(bars, splits=None, dividends=None, store_kind: str = "real",
         first = np.concatenate(([True], k[1:] != k[:-1]))  # one bar per day (or slot): keep the first
         k, mine = k[first], mine[first]
         count = len(k)
-        r = {f: raw[f][mine] for f in raw}
 
-        ratio = np.ones(count)   # price ratio of a split executed on this bar
-        div = np.zeros(count)    # cash per share going ex-dividend on this bar
+        ratios, cash = [], []    # the bars on which a split is executed or a dividend goes ex, with what it does
         for e in np.flatnonzero(split_tick == sym):
             f_, t_ = split_from[e], split_to[e]
             i = int(np.searchsorted(k, split_keys[e], side="left"))
             if 0 < i < count and np.isfinite(f_) and np.isfinite(t_) and f_ > 0 and t_ > 0:
-                ratio[i] *= f_ / t_
+                ratios.append((i, f_ / t_))
         for e in np.flatnonzero(div_tick == sym):
             i = int(np.searchsorted(k, div_keys[e], side="left"))
             first_bar_day = i == 0 and div_keys[e] == k[0]
             if (0 < i < count or first_bar_day) and np.isfinite(div_cash[e]):
-                div[i] += div_cash[e]
+                cash.append((i, div_cash[e]))
+        funds.append((j, mine.astype(np.int32), np.searchsorted(all_days, k).astype(np.int32), ratios, cash))
 
-        total_return = np.ones(count)
-        total_return[1:] = (r["close"][1:] + div[1:]) / (ratio[1:] * r["close"][:-1])
-        adj_close = r["close"][0] * np.cumprod(total_return)
-        # What carries a price of bar t over from the previous bar's close, and the dividend that
-        # a holder of that price has also received. The bar's own close is in neither, so an
-        # adjusted open (or high, low, vwap) does not depend on where its bar closes.
-        carry = np.ones(count)
-        carry[1:] = adj_close[:-1] / (ratio[1:] * r["close"][:-1])
-        paid = div.copy()
-        paid[0] = 0.0            # an event on the first bar moves nothing: there is no earlier close
-
-        rows = np.searchsorted(all_days, k)
-        arrays["close"][rows, j] = adj_close
-        for f in ("open", "high", "low", "vwap"):
-            arrays[f][rows, j] = (r[f] + paid) * carry
-        arrays["volume"][rows, j] = r["volume"] * np.cumprod(ratio)
-        for f in ("open", "high", "low", "close", "volume"):
-            arrays["raw_" + f][rows, j] = r[f]
-        arrays["dividend"][rows, j] = div
-
+    arrays = _Fields((n, m), raw, funds)
+    if clock is None:
+        arrays = arrays.all_at_once()
     return MarketData(all_days, calendar, symbols, arrays, store_kind,
                       clock=None if clock is None else {f: clock[f] for f in CLOCK_FIELDS})
 

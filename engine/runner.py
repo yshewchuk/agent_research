@@ -40,6 +40,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 from collections.abc import Mapping
@@ -93,6 +94,9 @@ MAX_SERIES = 6
 ENTRIES = ("signal", "explore", "chart", "probe")     # one job, one result (a strategy has its own way in)
 MIN_OUTPUT_FILES = MAX_SERIES + 2    # what a chart job writes: result.json and one file per series, and one to spare
 OUTPUT_POLL_SECONDS = 0.2            # how often the parent looks at a running job's output folder
+# Jobs on five-minute bars that one process runs at a time, whatever number of calls asks for them: each
+# holds a few hundred MB. One look-ahead test has all of its jobs at once (lookahead.py, MAX_PARALLEL).
+FIVE_MINUTE_JOBS = threading.BoundedSemaphore(7)
 STARTUP_SECONDS = 60.0               # for the child to start, load the data and lock down, before any code runs
 
 BAR_COLUMNS = ("open", "high", "low", "close", "volume", "vwap")
@@ -756,7 +760,8 @@ class Runner:
             "interval": data.interval, "placement_bars": data.placement_bars,
             "max_cells": MAX_CELLS, "max_text": MAX_TEXT, "max_series": MAX_SERIES,
         }
-        return self._one_job(code, job, data.write, tag, limits or self.config.limits, bars, len(group) if group else None)
+        with contextlib.nullcontext() if data.clock is None else FIVE_MINUTE_JOBS:
+            return self._one_job(code, job, data.write, tag, limits or self.config.limits, bars, len(group) if group else None)
 
     def stock_group(self, code, combine, minimum, panels, bars, cutoffs, tag):
         """Give this child only the anonymous stock arrays. It can return one daily array."""

@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import ctypes
 import json
 import logging
 import re
@@ -44,10 +45,12 @@ from pathlib import Path
 import anyio
 import anyio.to_thread
 import mcp_types as types
+import pyarrow
 from mcp.server.lowlevel.server import Server
 from mcp.server.stdio import stdio_server
 
 from .. import __version__
+from ..charting import load_matplotlib
 from ..config import Instance
 from ..confirmation import CONFIRMED, UNCONFIRMED
 from ..gates.claims import CLAIMS as STRATEGY_CLAIMS
@@ -74,6 +77,8 @@ log = logging.getLogger("research.toolserver")
 SPENDING_TOOLS = ("stock_group", "explore", "chart", "test_signal", "check_constraints", "run_research_backtest", "evaluate")
 ENGINE_FAILURES = ("EngineError", "RunnerError")          # error types whose text is the engine's, not the code's
 MAX_PARALLEL_CALLS = 4
+M_MMAP_THRESHOLD = -3                                     # malloc.h
+LARGE_BLOCK = 1 << 20                                     # bytes
 
 ENGINE_FAILURE_MESSAGE = ("The engine could not carry out this call. The fault is on the engine's side, not in "
                           "what you sent. Try the call once more; if it fails again, work without it and say so "
@@ -852,6 +857,7 @@ class ToolSession:
             else:
                 try:
                     if name == "chart":
+                        load_matplotlib()
                         with self._charts:
                             doc = call_tool(self.inst, self.run_id, name, args)
                             image = self._take_picture(doc)
@@ -924,9 +930,15 @@ def build_server(session: ToolSession) -> Server:
     async def on_list_tools(ctx, params) -> types.ListToolsResult:
         return types.ListToolsResult(tools=tools)
 
+    def carry_out(name: str, args) -> ToolReply:
+        try:
+            return session.call(name, args)
+        finally:
+            give_small_blocks_back()
+
     async def on_call_tool(ctx, params: types.CallToolRequestParams) -> types.CallToolResult:
         args = params.arguments if params.arguments is not None else {}
-        reply = await anyio.to_thread.run_sync(session.call, params.name, args, limiter=limiter)
+        reply = await anyio.to_thread.run_sync(carry_out, params.name, args, limiter=limiter)
         content: list = [types.TextContent(type="text", text=reply.text())]
         if reply.image is not None:
             content.append(types.ImageContent(type="image", data=base64.b64encode(reply.image).decode("ascii"),
@@ -942,8 +954,24 @@ async def serve(session: ToolSession) -> None:
         await server.run(read_stream, write_stream, server.create_initialization_options())
 
 
+def give_memory_back() -> None:
+    """Have large blocks of memory returned to the system as soon as they are freed. A call on five-minute
+    bars works through hundreds of MB; left alone, the C library learns from the first of them to keep
+    such blocks for reuse, one set for each thread, and Arrow keeps its own."""
+    pyarrow.set_memory_pool(pyarrow.system_memory_pool())
+    with contextlib.suppress(OSError, AttributeError):           # another C library: only the size differs
+        ctypes.CDLL("libc.so.6").mallopt(M_MMAP_THRESHOLD, LARGE_BLOCK)
+
+
+def give_small_blocks_back() -> None:
+    """Return what the C library has kept of the smaller blocks a call has freed."""
+    with contextlib.suppress(OSError, AttributeError):
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+
+
 def run_server(instance: str, run_id: str) -> int:
     """Serve one run's tools on stdin and stdout until the client goes away."""
+    give_memory_back()
     logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     try:
         # nothing may reach standard output before the protocol does, whatever a library prints
