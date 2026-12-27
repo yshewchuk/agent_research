@@ -11,6 +11,7 @@ from pathlib import Path
 from signal import SIGINT
 
 import pytest
+import yaml
 
 from engine.agents import AgentError, bench, rows, trial
 from engine.agents.bench import Setup, read_setup, run_bench
@@ -21,6 +22,7 @@ from engine.agents.shared_record import (compare_shared, confirmable, curve, dea
                                          levelled, over_markets, rates, set_against, to_reach)
 from engine.cli import main
 from engine.config import Instance
+from engine.instance import TEMPLATES
 from engine.ledger import Ledger
 from tests.agentkit import MODEL, ledger_rows
 from tests.test_bench import needs_sandbox, scripted as register, setup_folder
@@ -420,6 +422,36 @@ def test_a_row_from_the_tools_to_the_scorecard(tmp_path, markets, one_market):
     text = (out / "scorecard.txt").read_text()
     assert "1 added a planted effect; 2 registered only what was on record; 1 failed" in text
     assert "started with the ledger left by r1-02" in (out / "trials" / "keen" / "planted" / "report.txt").read_text()
+
+
+def test_rows_on_another_provider_and_made_longer(tmp_path, monkeypatch, markets, one_market, quiet):
+    a, b = ids(markets)[:2]
+    apis = []
+
+    def play(market, n):
+        return {1: [signal(a, confirmed=True)], 2: ("error", [signal(b, confirmed=True)])}.get(n, []) if market == "planted" else []
+
+    agents = Agents(monkeypatch, play)
+    stand_in = trial.run_agent
+    monkeypatch.setattr(trial, "run_agent", lambda *args, bench_api=None, **kw: apis.append(bench_api) or stand_in(*args, bench_api=bench_api, **kw))
+    folder = tmp_path / "other"
+    (folder / "config").mkdir(parents=True)
+    settings = yaml.safe_load((TEMPLATES / "config" / "agents.yaml").read_text()) or {}
+    (folder / "config" / "agents.yaml").write_text(yaml.safe_dump(
+        {**settings, "provider": "openai-compatible", "api": {"base_url": "https://models.example/v1", "key_env": "BENCH_KEY"}}))
+    (folder / ".env").write_text("BENCH_KEY=" + "test-key-not-real\n")
+    out = tmp_path / "out"
+    card = run_bench(out, [read_setup(str(folder))], runs=2, **quiet)
+    assert card["setups"][0]["provider"] == "openai-compatible"
+    runs = card["cells"]["other"]["planted"]["runs"]
+    assert [r["scored"] for r in runs] == [True, False] and [r["carried_on"] for r in runs] == [True, False]
+    card = rows.extend(out, 1, say=lambda _: None)                      # with the key the set-up's folder holds
+    assert [r["started_from"] for r in card["cells"]["other"]["planted"]["runs"]] == [None, "r1-01", "r1-01"]
+    assert agents.saw["planted"][2]["signals"] == [a] and {api.key for api in apis} == {"test-key-not-real"} and len(apis) == 6
+    assert not any("test-key-not-real" in f.read_text(errors="replace") for f in out.rglob("*") if f.is_file())
+    (folder / ".env").unlink()
+    with pytest.raises(AgentError, match="set BENCH_KEY"):
+        rows.extend(out, 1, say=lambda _: None)
 
 
 def test_the_commands(tmp_path, monkeypatch, markets, one_market, quiet, capsys):
