@@ -302,7 +302,7 @@ def test_the_next_sessions_start_while_a_market_is_scored_and_the_scorecard_keep
 
     monkeypatch.setattr(bench, "run_trial", trial)
     monkeypatch.setattr(bench, "score_developer_trial", score)
-    card = bench.run_bench(tmp_path / "out", [], suite="developer", markets=1, runs=1, model=MODEL, say=lambda text: None)
+    card = bench.run_bench(tmp_path / "out", [], suite="developer", markets=1, runs=1, parallel=1, model=MODEL, say=lambda text: None)
     assert list(card["cells"]["templates"]) == five_markets and card["missing"] == []
     assert card["cells"]["templates"][five_markets[0]]["report"].endswith(f"trials/templates/{five_markets[0]}/report.txt")
 
@@ -329,7 +329,7 @@ def test_ctrl_c_stops_the_scoring_too_and_keeps_what_had_been_scored(tmp_path, m
     monkeypatch.setattr(bench, "run_trial", trial)
     monkeypatch.setattr(bench, "score_developer_trial", score)
     with pytest.raises(KeyboardInterrupt):
-        bench.run_bench(tmp_path / "out", [], suite="developer", markets=1, runs=1, model=MODEL, say=said.append)
+        bench.run_bench(tmp_path / "out", [], suite="developer", markets=1, runs=1, parallel=1, model=MODEL, say=said.append)
     with pytest.raises(ProcessLookupError):
         os.kill(int(pid.read_text()), 0)
     card = json.loads((tmp_path / "out" / "scorecard.json").read_text())

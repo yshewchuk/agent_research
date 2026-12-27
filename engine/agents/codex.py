@@ -53,6 +53,7 @@ CREDITS = {
 }
 
 _logins: dict[Path, int] = {}              # the login folders this process holds, each with its lock
+_stops: dict[Path, str] = {}
 _starting = threading.Lock()
 
 
@@ -291,9 +292,17 @@ class Codex:
     command: str
     models: dict[str, dict] = field(repr=False)  # Codex's own list: the efforts of each model and what it is sent
     stand_in: StandIn | None = None              # set for a dry run
-    stopped: str | None = None                   # why no further session may start
     provider: ClassVar[str] = "codex"
     takes_effort: ClassVar[bool] = True
+
+    @property
+    def stopped(self) -> str | None:
+        """Why no further session may start on this login, whichever set-up it is of."""
+        return _stops.get(self.home)
+
+    @stopped.setter
+    def stopped(self, why: str) -> None:
+        _stops[self.home] = why
 
     @classmethod
     def load(cls, inst: Instance) -> Codex:
@@ -303,6 +312,7 @@ class Codex:
         given = cls(Path(about["home"].strip()).expanduser(), str(about.get("command") or "codex").strip(), {})
         given.command = os.path.abspath(given._executable())
         given.check()
+        _stops.pop(given.home, None)
         with tempfile.TemporaryDirectory(prefix="research-codex-") as folder:
             listing = given._ask(Path(folder), "debug", "models", "--bundled")
             os.symlink(given.home / "auth.json", Path(folder) / "auth.json")

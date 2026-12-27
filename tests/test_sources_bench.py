@@ -546,7 +546,7 @@ def test_a_setup_keeps_its_effort_and_turns_when_it_is_split_into_without_and_wi
     assert (setup.effort, setup.max_turns, setup.series) == ("high", 7, None)
 
     def trial(*args, **kwargs):
-        asked.append((args[10], kwargs["effort"]))
+        asked.append((kwargs["max_turns"], kwargs["effort"]))
         return {"scorecard": None, "runs": [{"label": "01", "run": None, "ended": "failed", "instance": "none", "summary": {}}]}
 
     monkeypatch.setattr(bench, "run_trial", trial)

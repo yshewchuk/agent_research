@@ -371,6 +371,9 @@ def test_one_benchmark_for_each_login(made, tmp_path, monkeypatch):
     inst, api = made(codex_stub.install(tmp_path / "bin"))
     api.hold()
     api.hold()
+    other = BenchAPI.load(inst, "codex", None)                         # a second set-up on the same login
+    api.stopped = "the limit was reached"
+    assert other.stopped == "the limit was reached" and BenchAPI.load(inst, "codex", None).stopped is None      # a new benchmark tries again
     monkeypatch.setattr(codex, "_logins", {})                         # as another process would find it
     with pytest.raises(AgentError, match="another benchmark is using the login"):
         api.hold()

@@ -56,7 +56,7 @@ class Record:
 
     def __init__(self, home: Path):
         self.home, self.file, self.rest = home, None, b""
-        self.given: list[dict] = []                    # what the model was given to begin with, until it is `checked`
+        self.given: list[dict] = []                    # what the model was given before its first reply, until that is `checked`
         self.checked = False
         self.settings: dict | None = None              # model, effort and permissions, as Codex took them
         self.replies = self.asked = self.asked_last = self.shortened = 0
@@ -91,7 +91,7 @@ class Record:
             what, role = body.get("type"), body.get("role")
             if what == "additional_tools" or what == "message" and role != "assistant":
                 item = {k: body.get(k) for k in ("type", "role", "tools", "content")}
-                if not self.checked:
+                if not self.checked and not self.replies:
                     self.given.append(item)
                 elif item not in self.given:           # it may be given again after the conversation was shortened
                     self.foreign = self.foreign or f"a text or tool given to the model later on ({what}, {role})"[:200]
@@ -243,7 +243,11 @@ def run_session(api: Codex, model: str, effort: str, role_text: str, prompt: str
             return f"{label}: {safe(item.get('message') or '')}".strip(": ")[:300]
         return None
 
-    transcript = open(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w", encoding="utf-8")
+    try:
+        transcript = open(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w", encoding="utf-8")
+    except OSError:
+        turn_over()
+        raise
     try:
         api.check()
         home = make_home(api, private, model, effort, role_text, server, sorted(names), startup, budget.max_minutes)

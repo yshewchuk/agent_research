@@ -551,14 +551,15 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         say(f"{run_id}: starting the {role} on the {store} store with {model} {how}")
         codex = bench_api is not None and bench_api.provider == "codex"
         if codex:
+            from .codex_session import run_session as run_codex
+            from .toolserver import tool_definitions
+            definitions = tool_definitions(role, store, record)
             bench_api.wait_turn(cancel)
         clock = time.monotonic()             # preparing the run took none of the agent's time
         if codex:
-            from .codex_session import run_session as run_codex
-            from .toolserver import tool_definitions
             ended, detail, exit_code = run_codex(
-                bench_api, model, effort, role_text, prompt, servers["mcpServers"][SERVER_NAME], tool_definitions(role, store, record),
-                work, private, out_dir / TRANSCRIPT_FILE, session, pictures, turns, budget, config.startup_seconds, clock, cancel)
+                bench_api, model, effort, role_text, prompt, servers["mcpServers"][SERVER_NAME], definitions, work, private,
+                out_dir / TRANSCRIPT_FILE, session, pictures, turns, budget, config.startup_seconds, clock, cancel)
         elif bench_api:
             from .api_session import run_session
             ended, detail = run_session(
