@@ -550,8 +550,8 @@ def test_cli_compare_pooling_flags_and_errors(tmp_path, capsys):
 def test_setup_contents_fingerprint_and_legacy_fallback(tmp_path, monkeypatch):
     """Set-up contents are fingerprinted in new runs, checked via OUT/setups/<name>/ for older runs,
     and noted in one line when neither is available."""
-    def fake_build(out, seed, *args, **counts):
-        plan = market_plan(seed, counts["developer_markets"])
+    def fake_build(out, seed, *args, count, **kwargs):
+        plan = market_plan(seed, count)
         return {
             name: {
                 "instance": Instance(init_instance(out / "markets" / name, "calibration")),

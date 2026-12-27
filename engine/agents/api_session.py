@@ -24,10 +24,32 @@ from .settings import BenchAPI, Budget
 
 PREFIX = f"mcp__{SERVER_NAME}__"
 PAUSES = (1, 2, 4, 8, 16, 32, 60, 60)
+# The longest wait a host may ask for. A limit per minute has passed by then. A host that asks for more is out for
+# longer than a session should stand still, and another may answer sooner.
+LONGEST_WAIT = 60
+# Seconds without any answer after which a request counts as stalled. At its time limit a sound session is
+# usually waiting for a reply too, so waiting alone says nothing about the provider.
+STALLED = 300
+# Sent with every OpenRouter request. No setting reaches these.
+RULES = dict(data_collection="deny", zdr=True, require_parameters=True)
+ABOUT_THE_REQUEST = (400, 413, 422)      # refusals of what was sent, such as a conversation longer than the model takes
 
 
 class Failure(Exception):
     """A safe explanation. Never include headers, response bodies or exception text."""
+
+
+class ProviderFailure(Failure):
+    """The API gave no usable reply, whatever the agent did."""
+
+
+class Waiting:
+    """The request a session is waiting for: when it was first sent, and whether a try of it failed."""
+    since: float | None = None
+    failed = False
+
+    def on_provider(self) -> bool:
+        return self.since is not None and (self.failed or time.monotonic() - self.since >= STALLED)
 
 
 def _request(api: BenchAPI, model: str, messages: list, tools: list) -> dict:
@@ -35,7 +57,10 @@ def _request(api: BenchAPI, model: str, messages: list, tools: list) -> dict:
     body = dict(model=model, messages=messages, tools=tools, stream=False)
     if api.provider == "openrouter":
         body["plugins"] = [{"id": "web", "enabled": False}]
-        body["provider"] = dict(data_collection="deny", zdr=True, require_parameters=True, allow_fallbacks=False)
+        body["provider"] = dict(RULES, allow_fallbacks=False)
+        if api.hosts:
+            # `only` is the wall: what falls back goes to another host of the list, in its order
+            body["provider"].update(only=list(api.hosts), order=list(api.hosts), allow_fallbacks=True)
         if model.startswith("anthropic/"):
             body["cache_control"] = {"type": "ephemeral"}
         elif model.startswith(("qwen/", "deepseek/")):
@@ -57,7 +82,9 @@ def _retry_delay(header: str, fallback: float) -> float:
         return fallback
 
 
-async def _reply(http, api: BenchAPI, body: dict) -> dict:
+async def _reply(http, api: BenchAPI, body: dict, waiting: Waiting) -> dict:
+    """`waiting` is kept up to date for a session that is stopped before the reply comes."""
+    waiting.since, waiting.failed = time.monotonic(), False
     for pause in (*PAUSES, None):
         retry_after = ""
         try:
@@ -67,21 +94,24 @@ async def _reply(http, api: BenchAPI, body: dict) -> dict:
             if status == 200:
                 doc = response.json()
                 if not isinstance(doc, dict) or api.key in json.dumps(doc, ensure_ascii=False):
-                    raise Failure("unsafe or invalid API reply")
+                    raise ProviderFailure("unsafe or invalid API reply")
                 if doc.get("error") is None:
+                    waiting.since = None
                     return doc
                 status = doc["error"].get("code")
             if not isinstance(status, int) or not 100 <= status <= 599:
-                raise Failure("invalid API response")
+                raise ProviderFailure("invalid API response")
             problem = f"API error {status}"
             retry_after = response.headers.get("Retry-After", "").strip()
             if status not in (408, 429) and status < 500:
-                raise Failure(problem)
+                raise (Failure if status in ABOUT_THE_REQUEST else ProviderFailure)(problem)
         except (httpx2.TransportError, ValueError):
             problem = "connection failed or incomplete API reply"
+        waiting.failed = True
         if pause is None:
-            raise Failure(problem + " after retries")
-        await asyncio.sleep(_retry_delay(retry_after, pause) if retry_after else pause)
+            raise ProviderFailure(problem + " after retries")
+        # never less than the pause: a host that keeps answering "in a second" would use up every try at once
+        await asyncio.sleep(min(max(_retry_delay(retry_after, pause), pause), LONGEST_WAIT) if retry_after else pause)
 
 
 async def _same_model(http, api: BenchAPI, requested: str, returned: str) -> bool:
@@ -118,10 +148,10 @@ def _usage(doc: dict) -> tuple[dict, float | None]:
     counts = dict(input_tokens=u["prompt_tokens"] - read - written, cache_read_input_tokens=read,
                   cache_creation_input_tokens=written, output_tokens=u["completion_tokens"])
     if any(type(n) is not int or n < 0 for n in counts.values()):
-        raise Failure("invalid token counts")
+        raise ProviderFailure("invalid token counts")
     cost = u.get("cost")
     if cost is not None and (type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0):
-        raise Failure("invalid cost")
+        raise ProviderFailure("invalid cost")
     return counts, cost
 
 
@@ -191,7 +221,7 @@ def run_session(api: BenchAPI, model: str, role_text: str, prompt: str, server: 
     messages = [dict(role="system", content=role_text), dict(role="user", content=prompt)]
     usage, hosts = Counter(), []
     spent, count = 0.0, 0
-    response_model = None
+    response_model, waiting, lost = None, Waiting(), False
 
     def emit(event: dict) -> None:
         kept = without_pictures(event, pictures)
@@ -202,7 +232,7 @@ def run_session(api: BenchAPI, model: str, role_text: str, prompt: str, server: 
     async def chat(client, http, tools, names):
         nonlocal spent, count, response_model
         for count_turn in range(1, turns + 1):
-            doc = await _reply(http, api, _request(api, model, messages, tools))
+            doc = await _reply(http, api, _request(api, model, messages, tools), waiting)
             count = count_turn
             tokens, cost = _usage(doc)
             usage.update(tokens)
@@ -210,20 +240,20 @@ def run_session(api: BenchAPI, model: str, role_text: str, prompt: str, server: 
             router = api.provider == "openrouter"
             host = doc.get("provider")
             if router and (not isinstance(host, str) or not host):
-                raise Failure("OpenRouter did not identify the host")
+                raise ProviderFailure("OpenRouter did not identify the host")
             host = host if isinstance(host, str) else urlsplit(api.base_url).hostname
             hosts.append(host)
             returned = doc.get("model")
             if not isinstance(returned, str) or not re.fullmatch(r"[\w./:@+~-]{1,200}", returned):
-                raise Failure("missing or invalid response model id")
+                raise ProviderFailure("missing or invalid response model id")
             if response_model is None:
                 if not await _same_model(http, api, model, returned):
-                    raise Failure(f"requested model {model}, API returned {returned}")
+                    raise ProviderFailure(f"requested model {model}, API returned {returned}")
                 response_model = returned
             elif returned != response_model:
-                raise Failure(f"requested model {model}, API switched from {response_model} to {returned}")
+                raise ProviderFailure(f"requested model {model}, API switched from {response_model} to {returned}")
             if spent is None and (router or budget.max_usd is not None):
-                raise Failure("the API did not report cost")
+                raise ProviderFailure("the API did not report cost")
             choice = doc["choices"][0]
             reason, message = choice["finish_reason"], choice["message"]
             text = message.get("content")
@@ -232,6 +262,8 @@ def run_session(api: BenchAPI, model: str, role_text: str, prompt: str, server: 
             if reason == "length":
                 emit(dict(type="assistant", message=dict(id=str(count), content=blocks, stop_reason="max_tokens")))
                 raise Failure("API reply cut off at its token limit")
+            if reason == "error":
+                raise ProviderFailure("the host broke off its reply")
             if (reason != ("tool_calls" if calls else "stop") or message.get("role") != "assistant" or message.get("refusal")
                     or not (calls or blocks)):
                 raise Failure("incomplete or refused API reply")
@@ -259,6 +291,7 @@ def run_session(api: BenchAPI, model: str, role_text: str, prompt: str, server: 
         return "turn_limit", "the session reached its limit of turns"
 
     async def run():
+        nonlocal lost
         params = StdioServerParameters(command=server["command"], args=server["args"], env=server["env"], cwd=work)
         async with Client(params) as client:
             listing = await client.list_tools()
@@ -278,6 +311,7 @@ def run_session(api: BenchAPI, model: str, role_text: str, prompt: str, server: 
                 try:
                     return await chat(client, http, tools, set(names))
                 except Failure as e:
+                    lost = isinstance(e, ProviderFailure)
                     return "error", str(e)
 
     async def watch():
@@ -304,11 +338,13 @@ def run_session(api: BenchAPI, model: str, role_text: str, prompt: str, server: 
     with open(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w", encoding="utf-8") as transcript:
         try:
             ended, detail = asyncio.run(watch())
+            lost = lost or ended == "time_limit" and waiting.on_provider()
         except Exception:  # Never forward a transport exception, even to the log.
             ended, detail = ("error", "invalid API reply or MCP failure") if session.init else (
                 "gate_failure", "could not verify MCP tools")
+            lost = None                                       # which of the two it was is not known
         subtype = {"finished": "success", "turn_limit": "error_max_turns", "budget": "error_max_budget_usd"}
         emit(dict(type="result", subtype=subtype.get(ended, "error"), is_error=ended != "finished",
                   num_turns=count, total_cost_usd=spent, usage=dict(usage), hosts=hosts,
-                  response_model=response_model, result=session.final_text()))
+                  response_model=response_model, lost_to_provider=lost, result=session.final_text()))
     return ended, detail

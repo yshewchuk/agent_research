@@ -73,6 +73,9 @@ def api(monkeypatch):
             item = replies.pop(0) if replies else 400
             if item == "drop":
                 return
+            if item == "stall":
+                time.sleep(1.5)            # longer than the session that waits for it
+                return
             item, headers = item if isinstance(item, tuple) else (item, {})
             self.send_response(item if isinstance(item, int) else 200)
             for key, value in headers.items():
@@ -130,7 +133,7 @@ def test_cli_session_through_stdio_mcp(tmp_path, api, monkeypatch, capsys):
     assert [m["tool_call_id"] for m in second["messages"] if m["role"] == "tool"] == ["c0", "c1", "c2", "c3"]
     assert second["messages"][-1]["content"][-1]["image_url"]["url"].startswith("data:image/png;base64,")
     assert summary["response_model"] == MODEL
-    assert summary["hosts"] == ["one", "two"] and summary["pictures_seen"] == 1
+    assert summary["hosts"] == ["one", "two"] and summary["pictures_seen"] == 1 and summary["lost_to_provider"] is False
     assert summary["usage"] == dict(input_tokens=20, cache_read_input_tokens=170, cache_creation_input_tokens=10,
                                     output_tokens=8)
     assert summary["cost_usd"] == 0.02 and summary["turns"] == 2
@@ -286,14 +289,95 @@ def test_retry_schedule_and_http_dates(monkeypatch):
 
 def test_retry_after_respects_session_deadline(session):
     run, requests, _ = session
-    assert run((429, {"Retry-After": "75"}), reply(text="too early"), max_minutes=0.01)[0] == "time_limit"
+    ending, result, _ = run((429, {"Retry-After": "75"}), reply(text="too early"), max_minutes=0.01)
+    assert ending == "time_limit" and result["lost_to_provider"] is True       # it was waiting for the provider
     assert len(requests) == 1
+
+
+def test_a_host_cannot_ask_for_a_wait_beyond_the_bound(session, monkeypatch):
+    run, requests, _ = session
+    waits, sleep = [], api_session.asyncio.sleep
+
+    async def note(seconds):
+        waits.append(seconds)
+        await sleep(0)
+
+    monkeypatch.setattr(api_session.asyncio, "sleep", note)
+    far = formatdate(time.time() + 7200, usegmt=True)
+    assert run((429, {"Retry-After": "86400"}), (503, {"Retry-After": far}), (429, {"Retry-After": "5"}), reply(text="done"))[0] == "finished"
+    assert [w for w in waits if w >= 1] == [60, 60, 5]
+
+
+def test_a_host_that_says_at_once_gets_the_usual_pauses(session, monkeypatch):
+    run, requests, _ = session
+    waits, sleep = [], api_session.asyncio.sleep
+
+    async def note(seconds):
+        waits.append(seconds)
+        await sleep(0)
+
+    monkeypatch.setattr(api_session, "PAUSES", (2, 4, 8))
+    monkeypatch.setattr(api_session.asyncio, "sleep", note)
+    assert run(*[(429, {"Retry-After": "1"})] * 3, reply(text="done"))[0] == "finished"
+    assert [w for w in waits if w >= 1] == [2, 4, 8]
+
+
+@pytest.mark.parametrize("before", [[], [reply(("chart", {}))]])
+@pytest.mark.parametrize("stalled, lost", [(0.1, True), (300, False)])
+def test_a_request_that_stalls_is_the_providers(session, monkeypatch, before, stalled, lost):
+    """Waiting for a reply when the time is up is usual; only a long wait without any answer is a stall."""
+    run, requests, _ = session
+    monkeypatch.setattr(api_session, "STALLED", stalled)
+    ending, result, _ = run(*before, "stall", max_minutes=0.02)
+    assert ending == "time_limit" and result["lost_to_provider"] is lost
+    assert len(requests) == len(before) + 1
 
 
 def test_rate_limit_and_outages_exhaust_retries(session):
     run, requests, _ = session
-    assert run(503, 429, 500, 502)[0] == "error"
+    ending, result, _ = run(503, 429, 500, 502)
+    assert ending == "error" and result["lost_to_provider"] is True and run.detail == "API error 502 after retries"
     assert len(requests) == 4 and requests[0] == requests[-1]
+
+
+NO_RETENTION = dict(data_collection="deny", zdr=True, require_parameters=True)
+
+
+def test_named_hosts_take_over_from_each_other_and_no_setting_loosens_the_rules(tmp_path, api, monkeypatch):
+    url, _, _ = api
+    folder = setup_api(tmp_path, monkeypatch, url)
+    file = folder / "config/agents.yaml"
+    config = yaml.safe_load(file.read_text())
+
+    def sent(**given):
+        file.write_text(yaml.safe_dump(dict(config, api=dict(config["api"], **given))))
+        inst = SimpleNamespace(config_dir=folder / "config")
+        return api_session._request(BenchAPI.load(inst, "openrouter", folder), MODEL, [dict(role="user", content="x")], [])["provider"]
+
+    alone = dict(NO_RETENTION, allow_fallbacks=False)
+    assert sent() == sent(hosts=None) == alone
+    named = dict(NO_RETENTION, allow_fallbacks=True, only=["deepinfra", "novita/fp8"], order=["deepinfra", "novita/fp8"])
+    assert sent(hosts=["deepinfra", "novita/fp8"]) == named
+    loose = dict(zdr=False, data_collection="allow", require_parameters=False, allow_fallbacks=True, only=["other"], order=["other"],
+                 ignore=["deepinfra"], sort="price", provider=dict(zdr=False, only=["other"]), extra_body=dict(provider={}))
+    assert sent(**loose) == alone and sent(**loose, hosts=["deepinfra", "novita/fp8"]) == named
+    for bad in ([], "deepinfra", ["DeepInfra"], ["*"], [""], [None], [{"zdr": False}], ["deepinfra", "deepinfra"], {"only": ["other"]}):
+        with pytest.raises(ConfigError, match="api.hosts must be a list"):
+            sent(hosts=bad)
+    file.write_text(yaml.safe_dump(dict(config, api=dict(config["api"], hosts=["deepinfra"]))))
+    with pytest.raises(ConfigError, match="goes with provider openrouter"):
+        BenchAPI.load(SimpleNamespace(config_dir=folder / "config"), "openai-compatible", folder)
+
+
+@pytest.mark.parametrize("response, lost", [
+    (402, True), (404, True), ({"error": {"message": "x", "code": 401}}, True), (reply(text="x", reason="error"), True),
+    (reply(text="done", host=None), True), (dict(reply(text="done"), model="different"), True),
+    (400, False), (reply(text="partial", reason="length"), False), (reply(text="refused", reason="content_filter"), False),
+    (reply(("chart", {}), ("chart", {"fail": True})), None), (reply(text="done"), False)])
+def test_a_session_lost_to_the_provider_is_told_from_one_the_agent_ended_badly(session, response, lost):
+    run, _, _ = session
+    ending, result, _ = run(response)
+    assert result["lost_to_provider"] is lost and (ending == "finished") == (run.detail == "")
 
 
 @pytest.mark.parametrize("bad", [
@@ -379,7 +463,7 @@ def test_two_providers_in_one_comparison(tmp_path, monkeypatch, capsys):
     seen = []
 
     def trial(source, target, *args, bench_api, **kwargs):
-        seen.append(bench_api.provider if bench_api else "claude")
+        seen.append((target.parent.name, bench_api.provider if bench_api else "claude"))
         run = dict(label="01", run="example", ended="finished", instance="example", summary={"turns": 1})
         row = dict(label="01", signals=[], nothing_found_reported=True)
         return dict(runs=[run], scorecard=dict(runs=[row]))
@@ -387,8 +471,8 @@ def test_two_providers_in_one_comparison(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(bench, "run_trial", trial)
     assert main(["agent", "bench", "--suite", "graded", "--markets", "1", "--runs", "1", "--reserved",
                  "--out", str(out), "--setup", "first=templates", "--setup", f"second={folder}",
-                 "--model", MODEL]) == 0
-    assert seen == ["claude", "claude", "openai-compatible", "openai-compatible"]
+                 "--model", MODEL, "--parallel", "1"]) == 0
+    assert sorted(seen) == [("first", "claude")] * 2 + [("second", "openai-compatible")] * 2
     capsys.readouterr()
     assert main(["agent", "compare", str(out), str(out), "--setup-a", "first", "--setup-b", "second"]) == 0
     text = capsys.readouterr().out

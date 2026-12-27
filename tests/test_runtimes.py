@@ -17,9 +17,7 @@ import stat
 import tempfile
 import threading
 import time
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
-from functools import partial
 from pathlib import Path
 
 import pytest
@@ -891,11 +889,10 @@ def test_a_bench_prepares_its_sandbox_once_before_its_sessions(root, machine, mo
     assert seen == [(1, root / name)] and (str(root), name) in runtimes._HELD       # held until the bench ends
 
 
-def _built_apart(job) -> dict:
+def _built_apart(about, to) -> dict:
     """Stands for one market of the earlier-work suite, built in a process of its own."""
-    out, name, *_ = job
-    inst = Instance(init_instance(out / "markets" / name, "calibration"))
-    return {"instance": inst, "runtime": runner_for(inst).config.runtime_dir, "proofs": len(runtimes.SYSTEM.proofs)}
+    inst = Instance(init_instance(to["instance"], "calibration"))
+    return {"holds": "", "runtime": str(runner_for(inst).config.runtime_dir), "proofs": len(runtimes.SYSTEM.proofs)}
 
 
 def test_markets_built_side_by_side_share_one_sandbox_that_is_ready_before_them(root, machine, monkeypatch, tmp_path):
@@ -903,12 +900,11 @@ def test_markets_built_side_by_side_share_one_sandbox_that_is_ready_before_them(
     shutil.copytree(engine.instance.TEMPLATES, templates)
     (templates / "config" / "runner.yaml").write_text(yaml.safe_dump(settings(root)))
     monkeypatch.setattr(engine.instance, "TEMPLATES", templates)
-    monkeypatch.setattr(bench, "ProcessPoolExecutor", partial(ProcessPoolExecutor, mp_context=fork))
-    monkeypatch.setattr(bench, "_build_earlier_market", _built_apart)
+    monkeypatch.setattr(bench, "_build_market", _built_apart)
 
-    built = bench.build_markets(tmp_path / "bench", 0, earlier_markets=2, workers=2, say=lambda text: None)
+    built = bench.build_markets(tmp_path / "bench", 0, suite="earlier-work", count=2, workers=2, say=lambda text: None)
     name, = finished(root)
-    assert [(m["runtime"], m["proofs"]) for m in built.values()] == [(root / name, 1)] * 4       # the parent's one proof
+    assert [(m["runtime"], m["proofs"]) for m in built.values()] == [(str(root / name), 1)] * 4       # the parent's one proof
     assert len(machine.proofs) == 1 and (str(root), name) in runtimes._HELD
     assert sorted(p.name for p in (tmp_path / "bench").iterdir()) == ["markets"]
 

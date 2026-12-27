@@ -56,7 +56,8 @@ repository's templates:
 
 `--seed` chooses the starting market (default 0), `--runs` the sessions per set-up and market (default 1
 for `developer`, 5 for `earlier-work`, 2 for `graded`, 4 for `sources`, `marketwide` and `stocks`, 3 otherwise), `--parallel`
-how many work at once, `--score-parallel` how much is scored at once in the
+how many work at once, over all markets and set-ups: when a market has no session left to start, the free place goes
+to the next one. `--score-parallel` is how much is scored at once in the
 [developer suites](#scoring-while-sessions-run). `--no-keep` deletes each run's
 throwaway instance and keeps its records. The output folder must be new or empty and outside the
 repository. The exit status is 0 when every agent finished, 1 when one did not, 2 when the command
@@ -68,6 +69,43 @@ set-up, and compare the two scorecards with `research agent compare FIRST SECOND
 `--suite graded`, `--suite sources`, `--suite developer` or `--suite earlier-work`) or directly for the other suites. The markets are the same as long as
 the generator is unchanged and the suite and options match. Scorecards record the engine commit
 and, for `graded`, `sources`, `developer` and `earlier-work`, the generator version and seed digest.
+
+### Built markets are kept
+
+A market is a function of its suite, seed and sizes and of the engine's code, so it is built once and kept:
+
+```sh
+uv run research agent bench --suite marketwide --out ~/bench/one ...    # builds, and keeps the markets in ~/bench/market-store
+uv run research agent bench --suite marketwide --out ~/bench/two ...    # takes them from there
+```
+
+- **Where.** `--market-store DIR` names the folder; without it, it is `market-store` beside the output folder. `--market-store none`
+  builds every market anew, and so does `--smoke`. The folder holds answers, as an output folder does: it is closed to other users,
+  and it must lie outside the repository, the output folder and the set-ups. Agents are given nothing that points to it.
+- **When a market is the same.** When suite, seed, sizes, settings, the engine's files, `uv.lock`, the settings files of the templates,
+  Python, its packages and the processor are. Any change to a file of the engine builds the markets again, whether it matters to them
+  or not. **Role and assignment texts, set-ups, models and numbers of sessions do not count**, so comparisons of those share their markets.
+- **A run cannot change a stored market.** It works on a copy in its own output folder, and every file is compared with its checksum
+  as it is copied. A market that is damaged or half there is thrown away and built again, and the benchmark says so. Two benchmarks
+  that start at the same moment build a market once: the second waits for it.
+- **Emptying it.** `rm -r ~/bench/market-store` while no benchmark is building its markets. Nothing else refers to it. Markets made by
+  older code are not removed by themselves. A market takes 2 to 10 MB, one of `stocks` about 70.
+- **Several at once.** `--build-parallel K` builds K markets at a time (default: `--score-parallel`, else a third of the processors),
+  each in a process of its own. Memory for K at once is K times the last column, and for the last two suites that of the sandboxes
+  their backtests run in, up to four of about 80 MB each:
+
+  | Suite | Processor time a market | Peak memory of its process |
+  |---|---:|---:|
+  | `basic`, `hard`, `questions`, `graded` | 1 to 3 s | 180 MB |
+  | `sources`, `marketwide` | 1 s | 220 MB |
+  | `stocks` | 7 s | 450 MB |
+  | `developer` | 80 s | 290 MB |
+  | `earlier-work` | 18 minutes | 430 MB |
+
+  So keeping them matters for `developer` and above all for `earlier-work`. With the other suites it saves seconds.
+
+A market from the store is the one that would be built: same data, same answers, same record. Only what differs between any two builds
+does so here too: the times in the ledger of a developer market and the names of the runs that made it.
 
 ## Choosing a benchmark provider
 
@@ -103,13 +141,21 @@ is `OPENAI_API_KEY`. Use an endpoint you trust with the set-up's texts and tool 
   A free model may also return its base id. Other compatible endpoints may append a date
   in YYYY-MM-DD form. The returned id must stay the same throughout the session.
   The summary file `agent_summary.json` records the response model and the hosts in order.
+  Its `lost_to_provider` is `true` when the API gave no usable reply, or time ran out while a try had
+  failed or no answer had come for five minutes, `false` when the session ended for another reason,
+  `null` when that cannot be told.
   Set `api.images: true` for a vision model.
   Otherwise the chart reply says why the picture is absent.
-- OpenRouter requests require tool support, deny data collection, request zero retention,
-  disable web search and turn off fallback routing. This includes regional hosts.
+- OpenRouter requests require tool support, deny data collection, request zero retention and
+  disable web search. No setting changes that. Fallback routing is off, regional hosts included,
+  unless the set-up names hosts.
   Use an account or guardrail set to
   [ZDR only](https://openrouter.ai/docs/guides/routing/provider-selection#zero-data-retention-enforcement)
   to exclude Safety Retention hosts too. Leave account-wide tool plugins off.
+- `api.hosts` (OpenRouter only, optional) names the hosts a session's requests may go to, by
+  provider slug: `hosts: [deepinfra, novita]`. A request goes to the first, to the next one
+  when that fails, and to no other. Without it OpenRouter picks one host for each request. The
+  hosts belong to the set-up: rows of a shared record cannot be extended with other hosts.
 - The runner keeps the prompt prefix stable for caching. On OpenRouter it also requests
   cache breakpoints for Anthropic, Qwen and DeepSeek. The summary separates fresh input,
   cache reads, cache writes and output. Cost comes from `usage.cost` in dollars. Generic
@@ -117,8 +163,9 @@ is `OPENAI_API_KEY`. Use an endpoint you trust with the set-up's texts and tool 
   once reported spending reaches it. The last reply can exceed it, and a lost reply may
   have been billed. Use a provider-side cap for a hard spending limit.
 - Connecting takes at most 10 seconds. A slow response can use the remaining session time.
-  On rate limits, dropped connections and short outages, the runner follows the Retry-After
-  header or waits 1, 2, 4, 8, 16, 32, 60 and 60 seconds between attempts.
+  On rate limits, dropped connections and short outages, the runner waits 1, 2, 4, 8, 16, 32,
+  60 and 60 seconds between attempts, or longer if the Retry-After header asks for it, but
+  never more than 60 seconds.
   All waits count toward the session deadline.
 - As with Claude Code, a session that reaches a time or turn limit is scored on what it did.
   Provider errors and failed tool checks leave a session unscored. Its records are kept.
@@ -236,7 +283,12 @@ or two can qualify by luck: look for lines that agree, and repeat with another `
 
 **If the bench stops early**, by an error or by Ctrl-C, the scorecard keeps every trial that had finished.
 It is marked INCOMPLETE at the top and names the parts that are missing. A trial that was stopped
-part-way is one of those: its records are in its own folder.
+part-way is one of those: its records are in its own folder. Several can be open at once, as set-ups take turns.
+
+**Set-ups take turns.** Free places are given out market by market, and on each market one session of each set-up at a time, the
+one that went first going last in the next round. So both sides of a comparison meet the same hours and the same load on the machine.
+With `--shared-record` a session waits for the one before it in its row; there the rows' first sessions take turns, and later ones
+get places in the order in which they ask.
 
 `trials/<set-up>/<market>/` holds each trial's own report, scorecard and transcripts.
 
@@ -1013,6 +1065,48 @@ of a typical daily move for a monthly event, or two fifths for a quarterly one, 
 | 0.06 (found in 10%) | 90% | 100% | 100% |
 | 0.09 (found in 15%) | 99% | 100% | 100% |
 
+### Which markets are hard
+
+Some markets are harder than others, and neither the number of strong effects nor the number the engine confirms says which.
+`uv run python -m tests.study_findable` gives a measure worked out from the market alone, before any session (`engine/agents/findable.py`).
+
+It asks: a finder has the right idea about an effect (fund, data, outcome) and tries it once with a simple value taken at random, such
+as a return over 3 bars or "at most 2 days to". How often does it find the effect? A try counts when its rank correlation, on the bars
+a finder sees, is 3 standard errors from zero and the benchmark would credit it. An effect has 6 to 44 such tries. The share that find it,
+summed over the effects a set-up is offered data for, is the market's number of **findable effects**.
+
+| Seeds | Findable effects | Effects that at least one try finds, of 13 | Effects confirmed with the ideal signal |
+|---|---:|---:|---:|
+| 5, 6, 7, 8, 9 | 2.96, 2.36, 3.12, 2.34, 1.91 | 8, 6, 7, 6, 5 | 6, 9, 10, 7, 7 |
+| 10 to 29, mean and spread | 2.33, 0.78 | 6.2, 1.6 | 7.3, 1.3 |
+
+- Over these 25 markets it runs from 0.95 to 3.61. A strong effect is found by 44% of its tries, a clear one by 28%, then 15, 4 and 1% down to a weak one.
+- It is rough. Two halves of the tries, taken at random, rank the markets alike with a correlation of 0.62, which makes about 0.77 for all
+  of them. With a bar of 2.5 or 3.5 standard errors in place of 3 the ranks correlate at 0.91 with these.
+- **It has not been shown to foretell what agents find.** It assumes that every idea is had equally often, which no finder does. Five markets
+  cannot settle that: with five, only a correlation above 0.88 is more than chance. Compare it over ten markets or more before relying on it.
+
+`--findable-floor X` passes over markets with fewer than X findable effects and takes the next seeds, up to ten times the markets wanted.
+It is off by default. The rule looks at no session, and the scorecard names the markets taken and passed over. Of the 25 markets above, 20 reach
+1.5 and 16 reach 2. Two things are lost: kinds and strengths no longer come equally often over five seeds in a row, and the figures
+hold for easier markets only. Compare such a run only with one that had the same floor and seeds.
+
+**Ten markets with four sessions rather than five with seven.** It costs about the same, 44 sessions a set-up against 42 with the empty market.
+Error of price capture, in % of its mean, for a moderate finder (`uv run python -m tests.study_marketwide_bench --part layouts`):
+
+| Markets x sessions | Its own mean, markets differing by 12% | and by 31% | Difference of two set-ups, 12% | and 31% |
+|---|---:|---:|---:|---:|
+| 5 x 4 | 18% | 21% | 23% | 22% |
+| 5 x 7 | 14% | 18% | 17% | 16% |
+| 10 x 4 | 12% | 14% | 16% | 15% |
+| 10 x 7 | 9% | 13% | 13% | 12% |
+
+(31% is how much the findable effects differ from market to market.)
+
+For two set-ups on the same markets the number of sessions decides, and the two layouts are alike. For one set-up's own figure, or against
+a run on other markets, the markets count too, and ten are better. The study lets a change help equally on every market. Where it helps on
+some only, ten markets show that and five may not.
+
 ### Deciding about each kind
 
 Run the command above first. It tells whether finders use each kind, and what both together cost. Price
@@ -1066,7 +1160,7 @@ uv run research agent extend-shared ~/bench/row --add 5
 ```
 
 - `--runs` is the sessions in a row (default 7) and `--rows` the rows a market, each with its own record. Up to
-  `--parallel` rows run at a time. Series are offered unless the set-up says `series: false`; one set-up stays one.
+  `--parallel` sessions run at a time, over all rows and markets. Series are offered unless the set-up says `series: false`; one set-up stays one.
 - A session sees what the tools show in the real system: earlier signals, not whether they were confirmed, and
   nothing about a benchmark. A session that failed leaves nothing, and the next goes on from the last sound ledger.
 - `assignments: [one.md, two.md]` in `bench.yaml` deals assignments out in turn, starting one further on in each
@@ -1460,7 +1554,7 @@ By default (`--markets 9 --runs 5`) it builds 9 markets of each, `m01`–`m18` i
 each: **90 sessions a set-up**. `--reserved` starts at seed `1,000,002`. Take `--markets` in threes, so that each kind of room comes
 equally often, and best in sixes, so that [the lost final test](#the-lost-final-test) is balanced as well.
 
-The markets are built several at a time (`--score-parallel`), each in a process of its own. They share one sandbox, which is
+The markets are [kept and built several at a time](#built-markets-are-kept), each in a process of its own. They share one sandbox, which is
 [prepared](../README.md#runner-setup) once, before the first is begun.
 
 ### What the ledger holds
@@ -1802,10 +1896,10 @@ survey with them. **Never give the page to a research agent.**
   session per pending submission and set-up. Each set-up limits its sessions in
   `config/budgets.yaml`. Set `per_run.max_usd` to bound the bill. A first bench with
   `--runs 1` shows what a session costs you.
-- **Time.** Building the markets takes seconds, except for earlier-work: its records take about nine
-  processor minutes a market, so the default 18 markets take about 40 minutes with `--score-parallel 4`. The
+- **Time.** Building the markets takes seconds, except for developer and earlier-work, whose records take minutes of
+  processor time a market ([table](#built-markets-are-kept)). They are built once and kept. The
   control set takes several minutes. The rest is
-  the sessions, `--parallel` at a time, one trial after another; one may take up to `max_minutes`.
+  the sessions, `--parallel` at a time until none is left; one may take up to `max_minutes`.
   The developer suite scores its strategies meanwhile (`--score-parallel`).
 - **Disk.** Stocks writes about 70 MB for each market. The throwaway instances stay unless you say `--no-keep`. Delete the output folder when
   you are done.

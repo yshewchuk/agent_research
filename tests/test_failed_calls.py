@@ -44,7 +44,7 @@ def failing(n: int) -> list:
 
 def names_of(suite: str, count: int, seed: int) -> dict[str, str]:
     """The markets, and the situation of each."""
-    if suite in ("developer", "earlier"):
+    if suite in ("developer", "earlier-work"):
         plan = bench.market_plan if suite == "developer" else earlier_market.market_plan
         return {name: situation for name, situation, _ in plan(seed, count)}
     return dict.fromkeys([*("planted" if i == 0 else f"planted-{i + 1}" for i in range(count)), "none"], "")
@@ -65,10 +65,8 @@ def ran(tmp_path, monkeypatch):
     gives the calls of its n-th session; the figures the scores come from are the session's own."""
     lines: list[str] = []
 
-    def build(out, seed, *args, **counts):
-        suite = next((k.removesuffix("_markets") for k, n in counts.items() if k.endswith("_markets") and n), "basic").replace("question", "questions")
+    def build(out, seed, *args, suite, count, **kwargs):
         built = {}
-        count = counts.get(f"{suite.removesuffix('s') if suite == 'questions' else suite}_markets") or 1
         for name, situation in names_of(suite, count, seed).items():
             built[name] = {"instance": Instance(init_instance(out / "markets" / name, "calibration")), "answers": out / "none.yaml", "plain": None,
                            "planted": [], "traps": [], "market_kind": "core", "situation": situation, "sub_variant": "", "seed": 0,
@@ -102,7 +100,7 @@ def ran(tmp_path, monkeypatch):
         monkeypatch.setattr(bench, "score_developer_trial", score)
         options = {"series": True} if suite in ("sources", "marketwide") else {}
         card = run_bench(tmp_path / name, [Setup(s, None, **options) for s in sessions], suite=suite, runs=runs, model=MODEL, keep=keep,
-                         say=lines.append, **more)
+                         parallel=1, say=lines.append, **more)
         assert card == json.loads((tmp_path / name / "scorecard.json").read_text())
         return card, (tmp_path / name / "scorecard.txt").read_text()
 
@@ -256,14 +254,14 @@ def test_setups_may_have_any_name(ran):
 
 def test_a_running_benchmark_is_checked_after_8_16_and_32_sessions_of_each_setup(ran):
     ran({"old": fine, "new": lambda n: fine(n) if n <= 8 else failing(n)}, runs=20)
-    looked = [(i, line) for i, line in enumerate(ran.lines) if re.match("(old|new): (WARNING|no tool)", line)]
-    assert [line.split(".")[0] for _, line in looked[:4]] == [f"old: no tool fails every time in its first {n} sessions" for n in CHECKED_AT] + [
-        "new: no tool fails every time in its first 8 sessions"]
-    assert looked[4][1] == (f"new: WARNING after 16 sessions: explore, {REF}: 16 of 16 calls failed, in 8 sessions. "
-                            "The benchmark goes on; Ctrl-C stops it and keeps what has finished.")
-    assert "after 32 sessions" in looked[5][1] and "48 of 48 calls failed, in 24 sessions" in looked[5][1] and len(looked) == 6
-    # said while the second market of the first set-up still ran, not at its end
-    assert looked[0][0] < ran.lines.index("old on the market 'none': 20 finder run(s)")
+    old, new = ([(i, line) for i, line in enumerate(ran.lines) if re.match(f"{name}: (WARNING|no tool)", line)] for name in ("old", "new"))
+    assert [line.split(".")[0] for _, line in old] == [f"old: no tool fails every time in its first {n} sessions" for n in CHECKED_AT]
+    assert new[0][1].startswith("new: no tool fails every time in its first 8 sessions") and len(new) == 3
+    assert new[1][1] == (f"new: WARNING after 16 sessions: explore, {REF}: 16 of 16 calls failed, in 8 sessions. "
+                         "The benchmark goes on; Ctrl-C stops it and keeps what has finished.")
+    assert "after 32 sessions" in new[2][1] and "48 of 48 calls failed, in 24 sessions" in new[2][1]
+    # said while the set-up's sessions on the second market were still to come, not at its end
+    assert old[0][0] < ran.lines.index("old on the market 'none': 20 finder run(s)")
 
 
 def sessions_in(root: Path, count: int, calls=failing) -> list[dict]:
