@@ -27,10 +27,13 @@ trusted code, and handed to the child with the bars: no calendar package runs in
 """
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
 from datetime import date, timedelta
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
 
 from .config import ConfigError, Instance
 from .runner import BAR_COLUMNS, JobData, RunnerError, series_columns
@@ -147,7 +150,42 @@ def _day_keys(values) -> np.ndarray:
     return days * MINUTES_PER_DAY
 
 
-def job_data(bars: pd.DataFrame, splits: pd.DataFrame | None, dividends: pd.DataFrame | None,
+def read_bars(copy: Path, tickers: list[str] | None = None) -> Iterator[pd.DataFrame]:
+    """The five-minute bars of a working copy, one file (a month) at a time and only what `job_data`
+    reads: the whole table as one frame takes several times the memory of the columns made from it."""
+    for f in sorted((copy / "bars_5m").glob("*.parquet")):
+        bars = pq.read_table(f, columns=["ticker", "date", "bar_end", "regular_session", *BAR_COLUMNS]).to_pandas()
+        yield bars if tickers is None else bars[bars["ticker"].isin(tickers)]
+
+
+def _bar_columns(frames: Iterable[pd.DataFrame]) -> tuple[list[str], date, date, dict]:
+    """The regular-session bars of these frames, in their order, as plain columns: the funds, sorted;
+    the first and the last day with a bar; and the table a job is given."""
+    parts, tickers, days, rows = [], [], [], 0
+    for bars in frames:
+        rows += len(bars)
+        if "regular_session" in bars:
+            bars = bars[bars["regular_session"].fillna(False).astype(bool)]
+        if len(bars) == 0:
+            continue
+        days += pd.to_datetime(bars["date"].agg(["min", "max"])).tolist()
+        tickers.append(pd.Categorical(bars["ticker"].astype(str)))
+        parts.append({"date": _end_keys(bars["bar_end"]), **{c: _numbers(bars, c) for c in BAR_COLUMNS}})
+    if not parts:
+        raise RunnerError("the working copy holds no " + ("regular-session " if rows else "") + "five-minute bars")
+    symbols = sorted({str(c) for t in tickers for c in t.categories})
+    place = {s: i for i, s in enumerate(symbols)}
+    table = {"ticker": np.concatenate([np.array([place[c] for c in t.categories], dtype=np.int32)[t.codes] for t in tickers])}
+    for c in ("date", *BAR_COLUMNS):
+        table[c] = np.concatenate([p.pop(c) for p in parts])      # popped: never two copies of all the columns
+    return symbols, min(days).date(), max(days).date(), table
+
+
+def _numbers(frame: pd.DataFrame, name: str) -> np.ndarray:
+    return np.asarray(frame[name].astype("float64").to_numpy(), dtype=np.float64)
+
+
+def job_data(bars: pd.DataFrame | Iterable[pd.DataFrame] | None, splits: pd.DataFrame | None, dividends: pd.DataFrame | None,
              store_kind: str = "real", through: date | None = None, series: pd.DataFrame | None = None,
              series_names: list[str] | None = None, placement_bars: int = DEFAULT_PLACEMENT_BARS) -> JobData:
     """The tables of a five-minute run in the form jobs are given: bars keyed by their end, events
@@ -156,30 +194,17 @@ def job_data(bars: pd.DataFrame, splits: pd.DataFrame | None, dividends: pd.Data
     so that its schedule ends at the block's end even when no fund traded in its last session, and
     a longer copy through a later day begins with exactly the same bars.
 
+    bars: one frame, or several that follow each other (`read_bars`).
+
     placement_bars: how long an order takes to place by hand, which decides where the windows of
     return outcomes begin and end (engine/sandbox/fills.py).
 
     series: the rows of `series_daily`. A daily value is joined by session: its key is the start
     of the day after it became known, so it is first there in the next session, where it holds
     for every bar (engine/sandbox/market.py, place_series)."""
-    if bars is None or len(bars) == 0:
-        raise RunnerError("the working copy holds no five-minute bars")
-    if "regular_session" in bars:
-        bars = bars[bars["regular_session"].fillna(False).astype(bool)]
-    if len(bars) == 0:
-        raise RunnerError("the working copy holds no regular-session five-minute bars")
-    keys = _end_keys(bars["bar_end"])
-    days = pd.to_datetime(bars["date"].agg(["min", "max"]))
-    clock = session_schedule(days.iloc[0].date(), through or days.iloc[1].date())
-    names = pd.Categorical(bars["ticker"].astype(str))
-    symbols = [str(c) for c in names.categories]           # sorted
+    symbols, first, last, b = _bar_columns([] if bars is None else [bars] if isinstance(bars, pd.DataFrame) else bars)
+    clock = session_schedule(first, through or last)
     code = {s: i for i, s in enumerate(symbols)}
-
-    def numbers(frame, name):
-        return np.asarray(frame[name].astype("float64").to_numpy(), dtype=np.float64)
-
-    b = {"ticker": np.asarray(names.codes, dtype=np.int32), "date": keys}
-    b.update({c: numbers(bars, c) for c in BAR_COLUMNS})
 
     def events(frame, columns):
         if frame is None or len(frame) == 0:
@@ -189,7 +214,7 @@ def job_data(bars: pd.DataFrame, splits: pd.DataFrame | None, dividends: pd.Data
         keep = np.array([t in code for t in et], dtype=bool)
         out = {"ticker": np.array([code[t] for t in et[keep]], dtype=np.int32),
                "known_date": _day_keys(frame["known_date"])[keep]}
-        out.update({c: numbers(frame, c)[keep] for c in columns})
+        out.update({c: _numbers(frame, c)[keep] for c in columns})
         return out
 
     names, table = series_columns(series, True, series_names)

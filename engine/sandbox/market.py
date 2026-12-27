@@ -377,6 +377,9 @@ class IntradayView(DataView):
 
 
 def _numeric(frame, name: str) -> np.ndarray:
+    """A column as floats, to be read only: a column of floats is given as it is, without a copy."""
+    if frame[name].dtype == np.float64:
+        return frame[name].to_numpy()
     return pd.to_numeric(frame[name], errors="coerce").to_numpy(dtype=np.float64, na_value=np.nan)
 
 
@@ -407,25 +410,24 @@ def build_market(bars, splits=None, dividends=None, store_kind: str = "real",
     coded = clock is not None and isinstance(bars["ticker"].dtype, pd.CategoricalDtype)
     tickers = bars["ticker"].array if coded else bars["ticker"].to_numpy(dtype=object)
     raw = {f: _numeric(bars, f) for f in ("open", "high", "low", "close", "volume", "vwap")}
-    ok = np.isfinite(raw["close"]) & (raw["close"] > 0)
-    keys, tickers = keys[ok], tickers[ok]
-    raw = {f: v[ok] for f, v in raw.items()}
-    if len(keys) == 0:
+    # The rows that count are marked and picked out one symbol at a time: on five-minute bars a copy of
+    # every column without the others is the largest thing a job would hold.
+    use = np.isfinite(raw["close"]) & (raw["close"] > 0)
+    if not use.any():
         raise ValueError("there are no bars with a positive close")
 
     if clock is None:
-        all_days = np.unique(keys)
+        all_days = np.unique(keys[use])
     else:
         all_days = np.asarray(clock["key"], dtype=np.int64)
         if len(all_days) == 0 or np.any(np.diff(all_days) <= 0):
             raise ValueError("the schedule's keys must be increasing")
         pos = np.minimum(np.searchsorted(all_days, keys), len(all_days) - 1)
-        scheduled = all_days[pos] == keys            # a bar off the schedule is not a regular bar
-        keys, tickers = keys[scheduled], tickers[scheduled]
-        raw = {f: v[scheduled] for f, v in raw.items()}
-        if len(keys) == 0:
+        use &= all_days[pos] == keys                 # a bar off the schedule is not a regular bar
+        del pos
+        if not use.any():
             raise ValueError("there are no bars on the schedule")
-    present = sorted(tickers.unique().tolist()) if coded else sorted(set(tickers.tolist()))
+    present = sorted(tickers[use].unique().tolist()) if coded else sorted(set(tickers[use].tolist()))
     if symbols is None:
         symbols = present
     else:
@@ -450,7 +452,7 @@ def build_market(bars, splits=None, dividends=None, store_kind: str = "real",
     div_cash = _numeric(dividends, "cash_amount") if len(div_keys) else np.empty(0)
 
     for j, sym in enumerate(symbols):
-        mine = np.flatnonzero(tickers == sym)
+        mine = np.flatnonzero(use & (tickers == sym))
         if len(mine) == 0:
             continue                 # no bar yet in this data: the column stays NaN
         k = keys[mine]

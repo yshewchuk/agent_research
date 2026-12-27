@@ -619,7 +619,6 @@ class RunContext:
         self.day_range = tuple(record["day_range"]) if record.get("day_range") else None
         self.interval: str = record.get("interval") or "1d"     # "5m" on the five-minute track
         self.settings = _run_settings(inst, record)
-        self.submitted = SubmittedRunner(self)        # for code submitted in this call
         self.code_ran = False                         # whether such code has run on data in this call
         self.workdir = _working_copy_path(inst, record)
         self._data: JobData | None = None
@@ -627,6 +626,12 @@ class RunContext:
         # the series this run may read, as decided when it started: {"offered", "not_offered"}
         self.series: dict = record.get("series") or {"offered": [], "not_offered": []}
         self.series_names: list[str] = offered_names(record)
+
+    @property
+    def submitted(self) -> SubmittedRunner:
+        """For code submitted in this call. Made anew at each use: kept on the context it would hold it in a
+        circle, and the call's tables would outlive the call until Python next looks for such circles."""
+        return SubmittedRunner(self)
 
     @functools.cached_property
     def runner(self) -> Runner:
@@ -674,7 +679,7 @@ class RunContext:
         if self._data is None:
             series = self._table(SERIES_DATASET) if self.series_names else None
             if self.interval == "5m":
-                self._data = intraday.job_data(self._table("bars_5m"), self._table("splits"),
+                self._data = intraday.job_data(intraday.read_bars(self.workdir), self._table("splits"),
                                                self._table("dividends"), self.store_kind, parse_cap(self.cap),
                                                series, self.series_names, self.placement_bars)
             else:
@@ -796,13 +801,14 @@ def _intraday_unseen(self: RunContext) -> JobData:
         finally:
             Cache.remove(wc.path)
     tables = {}
-    for ds in intraday.DATASETS:
+    for ds in ("splits", "dividends"):
         files = sorted((path / ds).glob("*.parquet"))
         table = (pd.concat([pq.read_table(f).to_pandas() for f in files], ignore_index=True) if files
                  else schema_for(ds).empty_table().to_pandas())
         tables[ds] = table[table["ticker"].isin(self.market.symbols)].reset_index(drop=True)
     through = parse_cap(self.unseen_through)
-    data = intraday.job_data(tables["bars_5m"], tables["splits"], tables["dividends"], self.store_kind, through,
+    data = intraday.job_data(intraday.read_bars(path, self.market.symbols), tables["splits"], tables["dividends"],
+                             self.store_kind, through,
                              _unseen_series(path, self.series_names, False), self.series_names, self.placement_bars)
     longer, n = data.market(), len(self.market)
     if longer.symbols != self.market.symbols or not np.array_equal(longer.keys[:n], self.market.keys):

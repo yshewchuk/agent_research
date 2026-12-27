@@ -41,6 +41,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -333,9 +335,8 @@ class JobData:
         return out
 
     def truncated(self, last_key: int) -> "JobData":
-        def cut(table: dict, day_column: str) -> dict:
-            keep = table[day_column] <= last_key
-            return {k: v[keep] for k, v in table.items()}
+        def cut(table: Mapping, day_column: str) -> Mapping:
+            return _Rows(table, table[day_column] <= last_key)
 
         kept = int(np.searchsorted(self.market().keys, last_key, side="right"))
         # on five-minute bars the schedule is cut too: the shortened market ends at the cut, inside
@@ -350,18 +351,41 @@ class JobData:
 
     def write(self, input_dir: Path) -> None:
         for name, table in (("bars", self.bars), ("splits", self.splits), ("dividends", self.dividends)):
-            with open(input_dir / f"{name}.npz", "wb") as fh:
-                np.savez(fh, allow_pickle=False, **table)
+            _write_table(input_dir / f"{name}.npz", table)
         if self.clock is not None:
             with open(input_dir / "clock.npz", "wb") as fh:
                 np.savez(fh, allow_pickle=False, **{k: np.asarray(v, dtype=np.int64) for k, v in self.clock.items()})
         if self.series_names:
-            with open(input_dir / "series.npz", "wb") as fh:
-                np.savez(fh, allow_pickle=False, **self.series)
+            _write_table(input_dir / "series.npz", self.series)
         if self.signals:
             with open(input_dir / "signals.npz", "wb") as fh:
                 np.savez(fh, allow_pickle=False, **{f"signal_{i}": np.asarray(v, dtype=np.float64)
                                                     for i, v in enumerate(self.signals.values())})
+
+
+class _Rows(Mapping):
+    """Some rows of a table of columns. Each column is cut out when it is read and not kept, so that the
+    shortened jobs of a look-ahead test, several at once, do not each hold a copy of the bars."""
+
+    def __init__(self, table: Mapping, keep: np.ndarray):
+        self._table, self._keep = table, keep
+
+    def __getitem__(self, column: str) -> np.ndarray:
+        return self._table[column][self._keep]
+
+    def __iter__(self):
+        return iter(self._table)
+
+    def __len__(self) -> int:
+        return len(self._table)
+
+
+def _write_table(path: Path, table: Mapping) -> None:
+    """What np.savez writes, one column at a time: np.savez would first hold them all."""
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED, allowZip64=True) as out:
+        for name in table:
+            with out.open(f"{name}.npy", "w", force_zip64=True) as fh:
+                np.lib.format.write_array(fh, np.asanyarray(table[name]), allow_pickle=False)
 
 
 def empty_series() -> dict:
