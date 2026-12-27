@@ -477,6 +477,7 @@ A call that does not succeed counts one trial if the code submitted in it ran on
 | The engine refused the code's output (`BadOutput`) | `error` | 1 |
 | The code hit the time, processor, memory or output limit, or the process crashed | `error` | 1 |
 | The look-ahead test failed, in `test_signal` or in `register_signal` | `rejected`, check `look_ahead` | 1 |
+| `correct_signal` added a text to a card of its own run, or was refused | `ok` or `rejected`, check `signal` | 0 |
 | The signal is already registered for the same target under the other claim | `rejected`, check `claim` | 1 |
 | The signal's values changed on the longer history at registration | `rejected`, check `read_later_data` | 1 |
 | The free-form result held more than 20 values | `rejected`, check `free_form` | 1 |

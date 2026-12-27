@@ -27,8 +27,8 @@ SUPPORT = lockdown.support()
 needs_sandbox = pytest.mark.skipif(
     not SUPPORT["ok"], reason="runner isolation needs x86_64 Linux with Landlock and seccomp: " + "; ".join(SUPPORT["missing"]))
 
-FINDER = ["list_universe", "explore", "chart", "test_signal", "register_signal", "search_ledger", "report_nothing_found",
-          "request_tool"]
+FINDER = ["list_universe", "explore", "chart", "test_signal", "register_signal", "correct_signal", "search_ledger",
+          "report_nothing_found", "request_tool"]
 CHART = {"series": [{"symbol": "AAA"}, {"symbol": "BBB"}], "rebase": True, "ratio": True}
 SPREAD = """\
 def signal(data):
@@ -141,6 +141,7 @@ VALID = {
     "chart": {"series": [{"symbol": "AAA"}]},
     "test_signal": {"code": SPREAD, "outcome": PAIR_OUTCOME},
     "register_signal": {"trial_id": "t", "title": "t", "predicts": "p", "reason": "r"},
+    "correct_signal": {"signal_id": "sig-0001", "correction": "c"},
     "report_nothing_found": {"summary": "s", "reasons": "r", "tried": "t"},
     "submit_strategy": {"code": "x", "title": "t", "description": "d", "rationale": "r"},
     "decline": {"signal_ids": ["sig-0001"], "reasons": "r", "tried": "t"},
@@ -158,6 +159,7 @@ def test_every_text_field_of_the_closing_tools_states_a_limit():
         ("search_ledger", "query"), ("chart", "title"), ("test_signal", "note"),
         ("register_signal", "trial_id"), ("register_signal", "title"), ("register_signal", "predicts"),
         ("register_signal", "reason"), ("register_signal", "notes"),
+        ("correct_signal", "signal_id"), ("correct_signal", "correction"),
         ("report_nothing_found", "summary"), ("report_nothing_found", "reasons"), ("report_nothing_found", "tried"),
         ("search_ledger", "id"), ("submit_strategy", "title"), ("submit_strategy", "description"),
         ("submit_strategy", "rationale"), ("decline", "reasons"), ("decline", "tried"),

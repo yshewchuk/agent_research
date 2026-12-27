@@ -90,7 +90,7 @@ Start a finder with [`research agent run`](#a-finder-on-five-minute-bars) or use
 yourself with `uv run research run start --role finder --store intraday`.
 The run gets the regular-session bars of the discovery block (`intraday.discovery_start` to the
 day before `intraday.signal_test_start`; 2017 to 2020 in the template), with splits and
-dividends, and `list_universe`, `explore`, `chart`, `test_signal`, `register_signal` and
+dividends, and `list_universe`, `explore`, `chart`, `test_signal`, `register_signal`, `correct_signal` and
 `search_ledger` work on them as on daily bars. Each registered signal is measured once on the
 signal-test block (to the day before `intraday.strategy_test_start`; 2021 and 2022) and given
 its confirmation; the finder is not told. Measurements resample whole sessions. A
@@ -331,7 +331,7 @@ uv run research agent run --role finder --store disguised --assignment finder_op
 This starts a run (as `research run start` does), starts a headless Claude Code process for it, and ends the run when the process stops, whatever the reason.
 
 - **What the agent is told.** For this daily run the system prompt is `roles/finder.md`. Its first message is the assignment (`--assignment`: a file, or a name in `assignments/`), followed by an optional method paragraph (`--variant a` appends `assignments/finder_method_a.md`). The run's record in the ledger holds the exact text.
-- **What it has.** The tool server offers the finder's eight tools, the developer's nine or the [evaluator's seven](docs/evaluation.md#code-review). Claude Code is started with every built-in tool switched off, no user settings, no memory and no `CLAUDE.md` files, in a new, empty working directory under `work_dir` (default `/var/tmp/agent-work/<random>`), with an environment that holds only `PATH`, `HOME`, `LANG` and two switches.
+- **What it has.** The tool server offers the finder's nine tools, the developer's nine or the [evaluator's seven](docs/evaluation.md#code-review). Claude Code is started with every built-in tool switched off, no user settings, no memory and no `CLAUDE.md` files, in a new, empty working directory under `work_dir` (default `/var/tmp/agent-work/<random>`), with an environment that holds only `PATH`, `HOME`, `LANG` and two switches.
 - **The gate.** The first thing a session reports is what it was given. The launcher requires exactly the role's tools, exactly the one tool server and connected, the prepared working directory and the permission mode it asked for. Anything else, and it kills the process at once, ends the run and fails with a message naming what was unexpected.
 - **Limits.** `per_run.max_turns` (or `--max-turns`), `per_run.max_minutes` of wall-clock time from the start of the agent's process, `per_run.max_usd` if set, and the tool-call and trial budget enforced by the tool server.
 - **What is kept**, in `reports/runs/<run>/`: `transcript.jsonl` (every event of the session; picture data is replaced by its length and checksum), `agent_summary.json` (model, effort, method, checksums of the role and assignment texts, how it ended, turns, cost, token usage, tool calls by tool and status, trials, signals registered, whether nothing-found was reported, for a developer the backtests, the strategies submitted with their headline development results and the declines, wall time (`wall_seconds`: from the start of the agent's process to its end, without the time the engine took to prepare the run and its sandbox) and the agent's final report) and the charts.

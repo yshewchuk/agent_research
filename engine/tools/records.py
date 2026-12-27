@@ -170,6 +170,8 @@ def _full(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
         item.update(predicts=rec.get("predicts"), reason=rec.get("reason"), sources=rec.get("sources"),
                     notes=rec.get("notes"), trials_behind=behind["trials"], measurements=displayed(_measured(ctx, rec)),
                     free_form=rec.get("free_form"))
+        if rec.get("corrections"):
+            item["corrections"] = [c["text"] for c in rec["corrections"]]        # its finder's own, oldest first
         note = definition_note(rec, ctx.interval, ctx.placement_bars)
         if note:
             item["measured_under"] = note

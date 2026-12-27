@@ -63,7 +63,7 @@ from ..tools.exploring import MAX_SIGNALS_READ
 from ..tools.records import GROUPS, MAX_REQUEST_LENGTH, MAX_REQUESTS
 from ..tools.redaction import Scrubber
 from ..tools.review import CATEGORIES
-from ..tools.signals import MAX_SOURCE_LENGTH, MAX_SOURCES
+from ..tools.signals import MAX_CORRECTION, MAX_CORRECTIONS, MAX_SOURCE_LENGTH, MAX_SOURCES
 from ..tools.strategies import MAX_IDEA_LENGTH, MAX_IDEAS
 from . import ROLE_TOOLS, SERVER_NAME, AgentError
 from .settings import Budget, load_budget
@@ -336,6 +336,16 @@ TOOL_SPECS: dict[str, dict] = {
             "sources": {"type": "array", "maxItems": MAX_SOURCES, "items": _text("A source.", MAX_SOURCE_LENGTH)},
             "notes": _text("Optional working notes.", 4000),
         }, ("trial_id", "title", "predicts", "reason")),
+    },
+    "correct_signal": {
+        "description": (
+            "Adds a short correction to the card of a signal this run registered, for something you learned later or got wrong "
+            "in words. Whoever reads the card sees it after your first text, which stays. The code, outcome and "
+            f"measurements cannot change. At most {MAX_CORRECTIONS} a card. It counts no trial."),
+        "schema": _object({
+            "signal_id": _text("A signal this run registered.", 60),
+            "correction": _text("What a reader should know.", MAX_CORRECTION),
+        }, ("signal_id", "correction")),
     },
     "report_nothing_found": {
         "description": (

@@ -556,6 +556,37 @@ def test_register_signal_copies_the_trial_and_refuses_anything_else(cal, run):
         end_run(cal, other)
 
 
+def test_a_finder_corrects_its_own_card_and_nothing_measured_changes(cal, run):
+    ledger, folder = Ledger(cal.ledger_dir), cal.ledger_dir / "signals" / "sig-0001"
+    before, text = ledger.read_signal("sig-0001"), (folder / "card.json").read_bytes()
+    doc = tools.correct_signal(cal, run, {"signal_id": "sig-0001", "correction": "It is about three bars, not five."})
+    assert doc["status"] == "ok" and doc["trials"] == 0 and doc["result"] == {"signal_id": "sig-0001", "corrections": 1}, doc
+    assert log(cal, run)[-1]["tool"] == "correct_signal" and log(cal, run)[-1]["signal_id"] is None
+    card = ledger.read_signal("sig-0001")
+    assert [c["text"] for c in card.pop("corrections")] == ["It is about three bars, not five."] and card == before
+    assert (folder / "card.json").read_bytes() == text
+
+    other = start_run(cal, open_storage(cal), "finder", "disguised")["id"]
+    try:
+        # whoever reads the card sees the first text and the correction; only the run that wrote it may add one
+        shown = tools.search_ledger(cal, other, {"id": "sig-0001"})["result"]
+        assert "It is about three bars, not five." in json.dumps(shown) and before["title"] in json.dumps(shown)
+        foreign = tools.correct_signal(cal, other, {"signal_id": "sig-0001", "correction": "x"})
+        assert foreign["status"] == "rejected" and "did not register 'sig-0001'" in foreign["rejection"]["message"]
+    finally:
+        end_run(cal, other)
+    for given, said in (({"signal_id": "sig-0099", "correction": "x"}, "it can correct sig-0001"),
+                        ({"signal_id": "sig-0001", "correction": "x" * 1001}, "longer than 1000 characters"),
+                        ({"signal_id": "sig-0001", "correction": "x", "measurements": {}}, "unknown input field")):
+        refused = tools.correct_signal(cal, run, given)
+        assert refused["status"] == "rejected" and said in refused["rejection"]["message"], refused
+    for n in range(2, 6):
+        assert tools.correct_signal(cal, run, {"signal_id": "sig-0001", "correction": str(n)})["result"]["corrections"] == n
+    full = tools.correct_signal(cal, run, {"signal_id": "sig-0001", "correction": "6"})
+    assert full["status"] == "rejected" and "has 5 corrections" in full["rejection"]["message"]
+    assert len(ledger.read_signal("sig-0001")["corrections"]) == 5
+
+
 def test_later_signals_are_compared_with_the_registered_one_and_duplicates_are_marked(cal, run):
     ledger = Ledger(cal.ledger_dir)
     assert [c["signal_id"] for c in ledger.signals()] == ["sig-0001"]            # from the test above

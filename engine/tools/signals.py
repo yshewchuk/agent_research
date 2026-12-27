@@ -1,4 +1,4 @@
-"""test_signal and register_signal.
+"""test_signal, register_signal and correct_signal.
 
 Series (engine/series.py). A signal may read the run's series with `data.ref(name)`. Which ones
 its code names is recorded on the trial and on the card (`series`: for each its source, its
@@ -44,6 +44,7 @@ from .universe import store_names
 
 MAX_SOURCES = 20
 MAX_SOURCE_LENGTH = 300
+MAX_CORRECTIONS, MAX_CORRECTION = 5, 1000       # on one card, and characters in one
 # the statuses of a signal card. New work is compared with the first two; a duplicate is left
 # out, since whatever it duplicates is already there to compare with.
 #   registered            compared with every registered signal it was allowed to see
@@ -659,3 +660,22 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
             bars = ctx.settings["finder_unseen_bars"]
             result["unseen"] = {"bars": bars, "note": unseen_note(bars)}
     return Reply(result=result, code=code, outcome=trial["outcome"], signal_id=card["signal_id"], record=record)
+
+
+# ---------- correct_signal ----------
+
+def correct_signal(ctx: RunContext, args: dict) -> Reply:
+    """Input: {"signal_id": a signal this run registered, "correction": text}. The text is added to the card
+    (`corrections`) and changes nothing on it: the first text, the code and the measurements stay. Runs no
+    code and counts no trial. Output: {"signal_id", "corrections" (how many the card has now)}."""
+    inp = Inputs(args, "signal_id", "correction")
+    signal_id, correction = inp.text("signal_id", 60), inp.text("correction", MAX_CORRECTION)
+    inp.check()
+    own = [c["signal_id"] for c in ctx.ledger.signals() if c.get("run") == ctx.run_id]
+    if signal_id not in own:
+        raise Rejected("signal", f"this run did not register {signal_id!r}; it can correct "
+                                 f"{', '.join(own[-20:]) or 'nothing yet: register_signal comes first'}")
+    count = ctx.ledger.add_correction(signal_id, correction, MAX_CORRECTIONS)
+    if count is None:
+        raise Rejected("signal", f"{signal_id} has {MAX_CORRECTIONS} corrections, the most a card takes")
+    return Reply(result={"signal_id": signal_id, "corrections": count}, record={"corrected": signal_id})
