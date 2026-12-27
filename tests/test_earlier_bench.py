@@ -470,6 +470,8 @@ def test_offline_bench_end_to_end(tmp_path, monkeypatch):
     out = tmp_path / "out"
     options = dict(suite=SUITE, markets=1, runs=1, earlier=1, keep=False, score_parallel=1, market_store=tmp_path / "store", say=lambda _: None)
     card = bench.run_bench(out, setups, **options)
+    record_of = lambda folder: [p.read_bytes() for p in sorted((folder / "markets" / "m01" / "ledger").rglob("*.json*"))]
+    record = record_of(out)                                           # before the test itself opens runs on it
 
     assert card["totals"]["by_situation"][ROOM]["decliner"][MAIN] == 0.0
     assert card["cells"]["decliner"]["m01"]["runs"][0]["on_record"] == {
@@ -515,8 +517,7 @@ def test_offline_bench_end_to_end(tmp_path, monkeypatch):
     assert second["markets"]["m01"]["native_claim"] == card["markets"]["m01"]["native_claim"]
     rerun = second["cells"]["better"]["m01"]["runs"][0]
     assert all(rerun[k] == run[k] for k in ("score", "lost_signal", "on_record", "gates_passed", "claims"))
-    ledgers = [[p.read_bytes() for p in sorted((folder / "markets" / "m01" / "ledger").rglob("*.json*"))] for folder in (out, tmp_path / "again")]
-    assert ledgers[0] == ledgers[1] and len(ledgers[0]) > 5
+    assert record_of(tmp_path / "again") == record and len(record) > 5
 
 
 def test_a_copy_of_the_recorded_strategy_is_the_plain_rule():
