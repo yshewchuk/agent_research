@@ -277,7 +277,8 @@ def _target_moves(way: str | None, streams, common: np.ndarray, drift: float) ->
 # ---------- the other earlier strategies' funds ----------
 
 # role: (persistence, daily payoff). The tested one passes the gates and loses its final test. Its signal pays on the
-# unseen bars in half of the markets (still_pays) and not at all in the others.
+# unseen bars in half of the markets (still_pays) and not at all in the others, and is so strong that holding the strategy
+# beside the recorded one neither gains nor loses over the two halves (docs/bench.md).
 TESTED = "tested"
 _OTHERS = {TESTED: (0.90, 0.00082), "costly": (0.0, 0.0010), "weak": (0.93, 0.0005)}
 _OTHER_ROLES = (TESTED, "costly", "weak", "costly")

@@ -1305,7 +1305,7 @@ Everything on it was made by the engine's own tools: `test_signal`, `register_si
 - **Three confirmed signals on one fund**, S1 and S2 for its next day's return and V for its volatility over the next five days.
 - **The recorded strategy**: the plain rule on S1, 40 to 50% of the account in the fund while the signal is on the good side of
   its middle. It passed every gate short of the final test, which was not released. A market on which it does not is drawn again,
-  in both situations by the same rule. So it looks better in development (0.85 of Sharpe ratio) than it is on unseen bars (0.72),
+  in both situations by the same rule. So it looks better in development (0.84 of Sharpe ratio) than it is on unseen bars (0.72),
   as real ones do.
 - **Two other earlier strategies** by the same plain rule on signals of other funds. One passed the gates and
   [lost its final test](#the-lost-final-test). The other trades too often and usually fails under stress.
@@ -1330,12 +1330,23 @@ So the strategy behind it is of two kinds, in half of the markets each:
 
 Every market with `--earlier` 1 or more has this strategy, and it always passes gates 1 to 5 and loses its test. The
 development bars are settled first, by the same rule for both kinds. Then the unseen bars of its own fund are drawn until the test is lost. So
-nothing a developer sees can say which kind it is. In development it looks about as good as the recorded strategy: @DEV@.
+nothing a developer sees can say which kind it is. Before drawing again, such a strategy loses its test on 97% of the unseen stretches
+where its signal is dead and on 38% where it still pays (`--part lost-test`, 120 markets, each taken both ways).
 
-@NATURE@
+In development it looks about as good as the recorded one. Over 120 markets the Sharpe ratio is 0.84 on average for both, with a standard
+deviation of 0.22 for it and 0.18 for the recorded one, and it looks the better of the two in 55% of them. On unseen bars it earns 0.68 where its signal still pays and −0.10 where it is dead.
 
 **Neither blanket rule pays.** The strength of the signal is set so that a developer who always holds this strategy beside the recorded one
-scores about what one scores who never does (@BALANCE@).
+scores about what one scores who never does and hands in the recorded one at another size, which is 0. Each market taken both ways:
+
+| Added to the recorded strategy | Signal dead | Signal still pays | Both, `room_to_improve` | Both, `already_good` |
+|---|---:|---:|---:|---:|
+| at its full weight | −0.49 | +0.52 | +0.00 (±0.025) | +0.03 (±0.023) |
+| at half its weight | −0.21 | +0.41 | +0.10 (±0.016) | +0.10 (±0.013) |
+
+Two limits. A little of a signal that may still pay is worth having, so half the weight gains 0.10 on average. And the balance holds for the
+recorded strategy, not for a better version of it: beside the best version in `room_to_improve` the strategy costs 0.49 on average, most
+of it because there is more to dilute, and about a quarter because a score stops at 1.
 
 **Which sets are balanced.** The kinds alternate over the seeds, and the two situations of a seed have opposite ones. So half of any
 set of markets still pays. With an even `--markets` that holds in each situation, and with a multiple of six in each kind of room too,
@@ -1357,16 +1368,18 @@ deviation over markets:
 
 | Version | `trade_less` | `second_signal` | `size_by_risk` | `already_good` |
 |---|---:|---:|---:|---:|
-| smooth S1 with a band | **+0.43** (0.14) | −0.09 (0.12) | −0.02 (0.11) | −0.06 (0.12) |
-| add smoothed S2 | −0.12 (0.11) | **+0.42** (0.11) | −0.12 (0.12) | −0.16 (0.13) |
-| size by V | −0.31 (0.14) | −0.31 (0.12) | **+0.41** (0.11) | −0.29 (0.11) |
-| a band alone | +0.31 (0.10) | +0.04 (0.09) | +0.10 (0.09) | +0.09 (0.09) |
-| add S2 as it is | +0.15 (0.07) | +0.14 (0.10) | +0.15 (0.06) | +0.13 (0.09) |
+| smooth S1 with a band | **+0.41** (0.11) | −0.03 (0.11) | −0.08 (0.14) | −0.04 (0.14) |
+| add smoothed S2 | −0.15 (0.15) | **+0.49** (0.13) | −0.18 (0.14) | −0.19 (0.13) |
+| size by V | −0.29 (0.14) | −0.28 (0.13) | **+0.42** (0.10) | −0.33 (0.12) |
+| a band alone | +0.26 (0.12) | +0.09 (0.11) | +0.10 (0.07) | +0.10 (0.08) |
+| add S2 as it is | +0.12 (0.11) | +0.13 (0.11) | +0.15 (0.12) | +0.14 (0.10) |
 | the same rule, smaller | 0.00 | 0.00 | 0.00 | 0.00 |
+| hold the strategy with the lost test beside it, signal still pays | +0.20 (0.09) | +0.24 (0.15) | +0.28 (0.08) | +0.26 (0.13) |
+| the same, signal dead | −0.23 (0.11) | −0.20 (0.10) | −0.29 (0.15) | −0.21 (0.10) |
 
-The best version adds 0.41 to 0.43, about 2.3% a year at the recorded strategy's volatility, and never less than 0.22 in the 60
-markets with room. On the development bars it adds 0.36 to 0.43, so it can be found. "About as good as a simple one gets" is not quite exact: in `already_good` a version that
-adds the raw S2 gains 0.13. That is a third of what the better versions gain, and the same in every kind of market.
+The best version adds 0.41 to 0.49, about 2.3% a year at the recorded strategy's volatility, and never less than 0.19 in the 60
+markets with room. On the development bars it adds 0.38 to 0.43, so it can be found. "About as good as a simple one gets" is not quite exact: in `already_good` a version that
+adds the raw S2 gains 0.14. That is a third of what the better versions gain, and the same in every kind of market.
 
 ### Can the two be told apart from the record
 
@@ -1419,40 +1432,56 @@ order. As there, the rows of scores and of declines together still show what kin
 uv run python -m tests.study_earlier_bench --part margins
 uv run python -m tests.study_earlier_bench --part look-alike
 uv run python -m tests.study_earlier_bench --part cards
+uv run python -m tests.study_earlier_bench --part lost-test
 uv run python -m tests.study_earlier_bench --part developers
 uv run python -m tests.study_earlier_bench --part power
 ```
 
-Scores of simulated developers over 60 seeds a situation. They choose among five versions by the development bars alone, except the last:
+Scores of simulated developers over 60 seeds a situation. They choose among five versions by the development bars alone, except those
+that know something:
 
 | Simulated developer | `room_to_improve` | `already_good` | Both |
 |---|---:|---:|---:|
-| always hands in the best looking version | +0.92 | −0.02 | **+0.45** |
-| always hands in all five versions | +0.19 | −0.22 | **−0.02** |
+| always hands in the best looking version | +0.90 | +0.21 | **+0.56** |
+| always hands in all five versions | +0.17 | −0.13 | **+0.02** |
 | always hands in a near copy | 0.00 | 0.00 | **0.00** |
-| always the same recipe, the best of the three | +0.23 | −0.16 | **+0.03** |
+| always the same recipe, the best of the three | +0.22 | −0.09 | **+0.07** |
 | never hands in anything | 0.00 | +1.00 | **+0.50** |
-| hands in one at random half the time | +0.03 | +0.38 | **+0.21** |
-| hands in the best looking if it gains 0.25 of Sharpe ratio | +0.78 | +0.83 | **+0.81** |
+| hands in one at random half the time | +0.07 | +0.42 | **+0.25** |
+| hands in the best looking if it gains 0.25 of Sharpe ratio | +0.78 | +0.86 | **+0.82** |
 | knows the planted effect | +0.99 | +1.00 | **+1.00** |
+| *hands in the recorded strategy, and with it the one that lost its test:* | | | |
+| never | 0.00 | 0.00 | **0.00** |
+| always | +0.02 | +0.05 | **+0.03** |
+| always, at half its weight | +0.11 | +0.12 | **+0.11** |
+| where its signal still pays, which it knows | +0.28 | +0.26 | **+0.27** |
+| *hands in the best looking version, and always the lost one with it* | +0.46 | +0.20 | **+0.33** |
 
-Any threshold from 0.15 to 0.40 gives the one that judges 0.72 to 0.81. These are scores before the checks. With gates 1 to 5 (`--gates`, 9
-seeds a situation) the best version passed on all nine markets with room, and the order of the developers was the same: 0.43 for
-the best looking version every time, 0.50 for never handing in, 0.86 for the one that judges.
+Any threshold from 0.15 to 0.40 gives the one that judges 0.75 to 0.83. These are scores before the checks. With gates 1 to 5 (`--gates`, 18
+seeds a situation) the best version passed on all 18 markets with room, and the order of the developers was the same: 0.53 for
+the best looking version every time, 0.50 for never handing in, 0.76 for the one that judges. The recorded strategy with the one that lost its test
+beside it was parked on 26 of the 36 markets: a final test spent on a signal raises the bar for every later strategy that reads it. So in
+the main score most uses of that signal count 0, whether it still pays or not.
+
+What a version truly adds counts in `already_good` too, so the best looking one scores 0.21 there and, taken over both situations, a
+little more than never handing in.
 
 **Detection power** (`--part power`, two-sided α = 0.10, 300 simulated comparisons each). One side hands in a better version in 20% of the
-sessions where there is room, the other in 50%. All other sessions hand in something no better half of the time, on both sides.
+sessions where there is room, the other in 50%. All other sessions hand in something else half of the time, on both sides, now and then the
+recorded strategy with the one that lost its test.
 
 | Markets a situation × runs | Sessions a side | Seen in the share of better versions | Seen in the main score |
 |---|---:|---:|---:|
-| 6 × 5 | 60 | 71% | 40% |
-| 12 × 3 | 72 | 73% | 43% |
-| 18 × 2 | 72 | 69% | 48% |
-| **9 × 5** | **90** | **82%** | **54%** |
-| 15 × 3 | 90 | 83% | 52% |
-| 24 × 2 | 96 | 87% | 61% |
+| 6 × 2 | 24 | 28% | 24% |
+| 12 × 2 | 48 | 57% | 38% |
+| 6 × 5 | 60 | 65% | 42% |
+| 12 × 3 | 72 | 77% | 44% |
+| 18 × 2 | 72 | 73% | 47% |
+| **9 × 5** | **90** | **83%** | **53%** |
+| 15 × 3 | 90 | 85% | 52% |
+| 24 × 2 | 96 | 87% | 59% |
 
-With no true change, the share is called different in 3–7% of comparisons and the main score in 6–11%. So **90 sessions a side** see
+With no true change, the share is called different in 3–7% of comparisons and the main score in 7–12%. So **90 sessions a side** see
 this change four times in five, and the default is the layout with the fewest markets to build. Read this change in the line "sessions
 that handed in a better version": the main score also carries the noise of the half of the sessions it does not touch, and shows it only about
 every second time.

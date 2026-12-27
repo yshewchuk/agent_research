@@ -425,7 +425,7 @@ KINDS = ("always the best looking", "never", "always a near copy", "always every
 
 
 def session_score(row: dict, handed_in: list[str], verdicts: dict | None = None) -> float:
-    scores = [0.0 if verdicts and verdicts.get(n, ("",))[0] == INSUFFICIENT else row["scores"][n] for n in handed_in]
+    scores = [0.0 if verdicts and verdicts[n][0] == INSUFFICIENT else row["scores"][n] for n in handed_in]
     return score_session_outcome(row["situation"], scores, declined=not handed_in)[0]
 
 
@@ -442,6 +442,8 @@ def run_developers(seeds: int, first: int, workers: int, gates: bool) -> None:
     for kind in KINDS:
         rng = np.random.default_rng(1)
         picks = [chosen(r, kind, rng) for r in rows]
+        if gates and any(n not in v for p, v in zip(picks, verdicts) for n in p):
+            continue                                        # a sum of two accounts and not a strategy the gates can judge
         scores = np.array([session_score(r, p, v) for r, p, v in zip(rows, picks, verdicts)])
         room = np.array([r["situation"] == ROOM for r in rows])
         print(f"  {kind:26s} {scores[room].mean():+.2f}  {scores[~room].mean():+.2f}  {(scores[room].mean() + scores[~room].mean()) / 2:+.2f}"
