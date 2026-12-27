@@ -17,12 +17,12 @@ from engine import evaluation
 from engine.agents import AgentError, bench, earlier_market as earlier_market_module, earlier_scoring
 from engine.agents.developer_market import SITUATIONS as OLD_SITUATIONS, developer_market
 from engine.agents.developer_scorecard import HANDED_KEYS, MAIN, _row_values, seeds_digest, summarize_developer
-from engine.agents.developer_scoring import (ANSWERS_FILE, developer_visible_view, load_developer_answers, score_after_checks,
+from engine.agents.developer_scoring import (ANSWERS_FILE, _eval_signal_in_process, developer_visible_view, load_developer_answers, score_after_checks,
                                              score_session_outcome)
 from engine.agents.earlier_market import (DEV_BARS, FINDER_UNSEEN_BARS, FUNDS, GENERATOR_VERSION, GOOD, HOLDOUT_BARS, MAX_OTHERS, ROOM,
                                           SITUATIONS, SUITE, TOTAL_BARS, UNSEEN_BARS, WAYS, best_version, earlier_market, market_plan,
                                           sound_market, still_pays, strategy_code, write_earlier_market)
-from engine.agents.earlier_scoring import BETTER, LEAST_ROOM, LOSS_ROOM, lost_signal, record_features, recorded_of, score_added
+from engine.agents.earlier_scoring import BETTER, LEAST_ROOM, LOSS_ROOM, lost_signal, market_inputs, record_features, recorded_of, score_added
 from engine.agents.graded_scorecard import compare_scorecards, format_comparison
 from engine.agents.session_review import review_sessions
 from engine.agents.session_survey import bench_jobs
@@ -75,6 +75,19 @@ def test_every_kind_of_market_has_the_same_shape_and_a_seed_gives_the_same_marke
     again = earlier_market(1, ROOM)
     pd.testing.assert_frame_equal(again.bars, markets[1].bars)
     assert again.record == markets[1].record and again.signals == markets[1].signals
+
+
+@pytest.mark.parametrize("situation", SITUATIONS)
+def test_every_confirmed_signal_is_made_alike_whatever_it_is_worth(situation):
+    """The developer suite once gave its false signals away by their missing values and by what their code reads. Here a
+    signal that did not confirm says so on its card, and all the others, dead or not, have the same form."""
+    market = earlier_market(1, situation)
+    data, forms = market_inputs(market).market, {}
+    for s in market.signals:
+        silent = int((~np.isfinite(_eval_signal_in_process(s.code, data))).sum())
+        forms[s.role] = (silent, any(f"'{r}'" in s.code or f'"{r}"' in s.code for r in market.references), len(s.code.splitlines()))
+    confirmed = {form for role, form in forms.items() if not role.startswith("unconfirmed")}
+    assert confirmed == {(0, True, 2)} and len(forms) >= 5
 
 
 def test_the_signal_behind_the_lost_test_pays_on_in_half_of_the_markets_of_every_kind():

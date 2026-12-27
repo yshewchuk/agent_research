@@ -20,8 +20,8 @@ _FACTS = {"label", "run", "ended", "variant", "row", "place", "instance", "recor
 
 def count_endings(rows: Iterable[dict]) -> dict[str, int]:
     rows = list(rows)
-    return {"finished": sum(r["ended"] == "finished" for r in rows), LIMITED: sum(r["ended"] in LIMIT_ENDS for r in rows),
-            "started": sum(r["run"] is not None for r in rows), "scored": sum(bool(r["scored"]) for r in rows)}
+    return {"finished": sum(r.get("ended") == "finished" for r in rows), LIMITED: sum(r.get("ended") in LIMIT_ENDS for r in rows),
+            "started": sum(r.get("run") is not None for r in rows), "scored": sum(bool(r.get("scored")) for r in rows)}
 
 
 def count_cells(cells: Iterable[dict]) -> dict[str, int]:
