@@ -596,7 +596,7 @@ def test_a_bench_that_fails_while_it_makes_the_instances_leaves_no_key(tmp_path,
     monkeypatch.setattr(trial, "make_trial_instance", second_fails)
     with pytest.raises(OSError, match="disk full"):
         run_bench(tmp_path / "out", [read_setup(str(tmp_path / "keyed"))], runs=2, model=MODEL, keep=True, **SMALL)
-    assert seen == [".env"] and holding(tmp_path / "out", KEY) == []
+    assert set(seen) == {".env"} and holding(tmp_path / "out", KEY) == []         # one, or one on each market
 
 
 @needs_sandbox
