@@ -6,6 +6,7 @@ import math
 
 import numpy as np
 
+from .graded_scorecard import scored_of, side_by_side, unscored_line
 from .scoring import FULL, PART, naive_capture
 
 COMMON = ("trap", "built_in", "absent", "absent_confirmed", "registered", "trials", "turns", "cost_usd", "unscored")
@@ -70,11 +71,13 @@ def compare_markets(pairs, *, deals=20_000, chance=.10):
         return dict(difference=None, chance=None, verdict="nothing to compare")
     observed = sum(x[n:].mean() - x[:n].mean() for x, n, m in blocks)
     diff = float(observed / len(blocks))
+    means = dict(mean_a=float(sum(x[:n].mean() for x, n, _ in blocks) / len(blocks)),
+                 mean_b=float(sum(x[n:].mean() for x, n, _ in blocks) / len(blocks)))
     if abs(diff) < 1e-12:
-        return dict(difference=0., chance=1., verdict="no difference")
+        return dict(difference=0., chance=1., verdict="no difference", **means)
     ways = math.prod(math.comb(n + m, n) for _, n, m in blocks)
     if (2 if all(n == m for _, n, m in blocks) else 1) / ways > chance:
-        return dict(difference=diff, chance=None, verdict="too few runs to say")
+        return dict(difference=diff, chance=None, verdict="too few runs to say", **means)
     rng = np.random.default_rng(0)
     null = np.zeros(1 if ways <= deals else deals - 1)
     for x, n, m in blocks:
@@ -89,7 +92,7 @@ def compare_markets(pairs, *, deals=20_000, chance=.10):
     if ways > deals:
         null = np.append(null, observed)
     p = float(np.mean(np.abs(null) >= abs(observed) - 1e-10))
-    return dict(difference=diff, chance=p, verdict="larger than the spread" if p <= chance else "within the spread")
+    return dict(difference=diff, chance=p, verdict="larger than the spread" if p <= chance else "within the spread", **means)
 
 
 def _values(cell, key):
@@ -161,6 +164,8 @@ def format_hard(card):
     if not b["finished"]:
         lines.append(f"INCOMPLETE. Missing trials: {card['missing']}")
     names = list(card["totals"]["planted"])
+    unscored = unscored_line(scored_of(card["totals"], names)) if b["finished"] else []
+    lines += unscored
     if not b["reserved"]:
         lines.append(f"First seed {b['seed']}. Engine {b['engine_commit']}.")
         for s in card["setups"]:
@@ -174,6 +179,8 @@ def format_hard(card):
             if key == "breakdown":
                 continue
             values = [c[key] for c in cells.values()]
+            if comparisons:
+                values = side_by_side(values, comparisons.get(key), bool(unscored) or not b["finished"])
             figures = ["-" if v is None else f"{v:.4f}" if isinstance(v, float) else str(v) for v in values]
             row = [key.replace("_", " "), *figures]
             if comparisons:

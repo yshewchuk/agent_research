@@ -498,8 +498,11 @@ def _fake_graded_card(path: Path, scores_by_market: list[list[float]], *,
                 "best_capture": {f"e{j}": sc for j in range(10)},
                 "confirmed": {f"e{j}": int(j < 3) for j in range(10)},
                 "signals": [],
+            } if sc is not None else {            # finished, and could not be scored
+                "label": f"{idx:02d}", "run": f"r-{idx}", "ended": "finished", "scored": False, "trials": 30, "turns": 15,
+                "cost_usd": 1.0, "unscored": 1, "signals": [], "scoring_problem": "a signal could not be recomputed",
             })
-        cells[setup][mname] = {"runs": runs, "started": len(runs), "finished": len(runs), "scored": len(runs)}
+        cells[setup][mname] = {"runs": runs, "started": len(runs), "finished": len(runs), "scored": sum(r["scored"] for r in runs)}
     n_runs = len(scores_by_market[0])
     cells[setup]["none"] = {
         "runs": [{
@@ -569,6 +572,53 @@ def test_compare_scorecards_accepts_different_engine_commits(tmp_path, capsys, r
     assert main(["agent", "compare", str(tmp_path / "run_a"), str(tmp_path / "run_b"), "--json"]) == 0
     parsed = json.loads(capsys.readouterr().out)
     assert parsed["main"]["verdict"] == "better"
+
+
+def _two_setups(first: Path, second: Path) -> dict:
+    """One scorecard with the set-ups of two."""
+    a, b = (json.loads(p.read_text()) for p in (first, second))
+    return dict(a, cells={**a["cells"], **b["cells"]}, setups=a["setups"] + b["setups"], differ_in=[])
+
+
+@pytest.mark.parametrize("reserved", [False, True])
+@pytest.mark.parametrize("last, means, bound", [
+    # at worst the three are 0 and the second market's mean is 0.1125, at best 1 and it is 0.8625
+    ([0.45, None, None, None], (0.20, 0.25), (-0.11875, 0.25625)),
+    # a market that has no score on one side is out on both; it was in the mean of the first: 0.20 -> 0.05, '+0.05, better'
+    ([None] * 4, (0.0, 0.05), (-0.175, 0.325)),
+])
+def test_sessions_without_a_score_never_turn_a_comparison_round(tmp_path, reserved, last, means, bound):
+    a = _fake_graded_card(tmp_path / "a", [[0.0] * 4, [0.4] * 4], setup="old", reserved=reserved)
+    b = _fake_graded_card(tmp_path / "b", [[0.05] * 4, last], setup="new", reserved=reserved)
+    res = compare_scorecards(a, b)
+    main_score = res["main"]
+    assert main_score["verdict"] == "cannot tell" and "without a score" in main_score["reason"]
+    assert (res["first"]["score"], res["second"]["score"]) == pytest.approx(means)
+    assert main_score["difference"] == pytest.approx(0.05)
+    assert main_score["missing"] == [0, last.count(None)] and main_score["bound"] == pytest.approx(bound)
+    texts = [format_comparison(res)]
+    if not reserved:
+        card = summarize_graded(_two_setups(a, b))
+        assert card["comparison"]["planted"]["score"] == main_score
+        texts.append(format_graded(card))
+    for text in texts:
+        top = "\n".join(text.splitlines()[:5])
+        assert "INCOMPLETE SCORING" in top and f"{12 - last.count(None)}/12 scored" in top
+        assert "{:+.4f} to {:+.4f}".format(*main_score["bound"]) in top
+        shown = next(line for line in text.splitlines() if line.startswith("score "))
+        assert all(f"{v:.4f}" in shown for v in means) and "+0.0500" in shown and "cannot tell" in shown
+        assert "better" not in text.split("Main score per session")[0]
+
+
+def test_a_verdict_that_the_missing_scores_cannot_change_stands_with_the_warning(tmp_path):
+    a = _fake_graded_card(tmp_path / "a", [[0.1, 0.12, 0.11, 0.1]] * 5, setup="old")
+    b = _fake_graded_card(tmp_path / "b", [[0.6, 0.62, 0.61, 0.6]] * 4 + [[0.6, 0.62, 0.61, None]], setup="new")
+    text = format_comparison(res := compare_scorecards(a, b))
+    assert res["main"]["verdict"] == "better" and res["main"]["bound"][0] > 0.4
+    assert "INCOMPLETE SCORING" in text.splitlines()[1] and "Verdict: better" in text
+    full = compare_scorecards(a, a)
+    assert "missing" not in full["main"] and "bound" not in full["main"]
+    assert "INCOMPLETE" not in format_comparison(full)
 
 
 def test_compare_scorecards_refusals(tmp_path, capsys):

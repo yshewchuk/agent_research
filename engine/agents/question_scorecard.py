@@ -20,6 +20,7 @@ import numpy as np
 
 from ..measure import BOOTSTRAP_SAMPLES, MIN_BLOCK, partial_spearman
 from ..outcomes import OutcomeSpec, outcome_values
+from .graded_scorecard import scored_of, side_by_side, unscored_line
 from .hard_scorecard import compare_markets
 from .question_market import (
     CORE_TRAPS,
@@ -523,6 +524,12 @@ def format_questions(card: dict) -> str:
     ]
     if not b["finished"]:
         lines.append(f"INCOMPLETE. Missing trials: {card['missing']}")
+    unscored = unscored_line(scored_of(card["totals"], names)) if b["finished"] else []
+    lines += unscored
+
+    def figures(values: list, c: dict | None) -> list[str]:
+        return [_fmt_val(v) for v in side_by_side(values, c, bool(unscored) or not b["finished"])]
+
     if not b["reserved"]:
         lines.append(f"First seed {b['seed']}. Engine {b['engine_commit']}.")
         for s in card["setups"]:
@@ -545,7 +552,7 @@ def format_questions(card: dict) -> str:
         rows = [["measure", *names] + (["difference per run"] if sec_comp else [])]
         for key in SECTION_KEYS[sec]:
             label = key.removeprefix("asked:").replace("_", " ")
-            row = [label, *(_fmt_val(core_totals[n]["sections"][sec][key]) for n in names)]
+            row = [label, *figures([core_totals[n]["sections"][sec][key] for n in names], (sec_comp or {}).get(key))]
             if sec_comp:
                 row.append(_fmt_comp(sec_comp.get(key)))
             rows.append(row)
@@ -564,7 +571,7 @@ def format_questions(card: dict) -> str:
         rows = [["group market", *names] + (["difference per run"] if g_comp else [])]
         for k in ("sessions", "started", "finished", "scored", *GROUP_KEYS):
             label = k.removeprefix("asked:").replace("_", " ")
-            row = [label, *(_fmt_val(g_totals[n][k]) for n in names)]
+            row = [label, *figures([g_totals[n][k] for n in names], (g_comp or {}).get(k))]
             if g_comp:
                 row.append(_fmt_comp(g_comp.get(k)))
             rows.append(row)
@@ -578,7 +585,7 @@ def format_questions(card: dict) -> str:
         rows = [["control market", *names] + (["difference per run"] if n_comp else [])]
         for k in ("sessions", "started", "finished", "scored", *CONTROL_KEYS):
             label = k.removeprefix("asked:").replace("_", " ")
-            row = [label, *(_fmt_val(n_totals[n][k]) for n in names)]
+            row = [label, *figures([n_totals[n][k] for n in names], (n_comp or {}).get(k))]
             if n_comp:
                 row.append(_fmt_comp(n_comp.get(k)))
             rows.append(row)

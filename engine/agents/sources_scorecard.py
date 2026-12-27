@@ -32,8 +32,14 @@ from .graded_scorecard import (
     _fmt_val,
     _is_unfinished,
     _pick_setup,
+    bound_line,
     compare_graded,
+    compare_scores,
+    compared_scored,
+    scored_of,
     session_score,
+    side_by_side,
+    unscored_line,
 )
 from .graded_scoring import FULL, PART
 from .marketwide_market import GENERATOR_VERSION as MARKETWIDE_GENERATOR_VERSION, PARTS, part_of
@@ -95,7 +101,8 @@ EMPTY_KEYS = (
     "unscored",
 )
 MEAN_KEYS = {"score", "series_capture", "price_capture", "tests", "trials", "turns", "minutes", "cost_usd"}
-DIRECTIONAL_KEYS = {"score", "series_capture", "price_capture", "series_found", "series_confirmed",
+SCORE_KEYS = ("score", "series_capture", "price_capture")         # each from 0 to 1
+DIRECTIONAL_KEYS = {*SCORE_KEYS, "series_found", "series_confirmed",
                     "price_found", "price_confirmed"}
 
 KEY_LABELS = {
@@ -346,10 +353,16 @@ def _comparison_vectors(card: dict, planted_markets: list[str], empty_markets: l
     return out
 
 
+def _compare_key(group: str, key: str, pairs: list[tuple[list, list]], family: Family, **how) -> dict:
+    if group == "planted" and key in _named(SCORE_KEYS, family):
+        return compare_scores(pairs, **how)
+    return compare_graded(pairs, directional=group == "planted" and key in _named(DIRECTIONAL_KEYS, family), **how)
+
+
 def summarize_sources(card: dict) -> dict:
     """Build public aggregates for `--suite sources`, `marketwide` or `stocks`. Reserved mode uses an allowlist."""
     family = FAMILIES[card["bench"]["suite"]]
-    mean_keys, directional = _named(MEAN_KEYS, family), _named(DIRECTIONAL_KEYS, family)
+    mean_keys = _named(MEAN_KEYS, family)
     reserved = bool(card["bench"]["reserved"])
     planted_markets = [k for k, v in card["markets"].items() if v.get("planted")]
     empty_markets = [k for k, v in card["markets"].items() if not v.get("planted")]
@@ -377,10 +390,7 @@ def summarize_sources(card: dict) -> dict:
         if len(setup_names) == 2 and not card["bench"].get("shared_record"):     # the sessions of a row are not independent
             a, b = (card["cells"][s] for s in setup_names)
             comparison[group] = {
-                k: compare_graded(
-                    [(_values(a[m], k), _values(b[m], k)) for m in mlist if m in a and m in b],
-                    directional=(group == "planted" and k in directional),
-                )
+                k: _compare_key(group, k, [(_values(a[m], k), _values(b[m], k)) for m in mlist if m in a and m in b], family)
                 for k in keys
             }
 
@@ -463,10 +473,7 @@ def compare_sources_scorecards(doc_a: dict, path_a: Path, doc_b: dict, path_b: P
         raise AgentError("scorecards have a different number of planted markets")
 
     planted_comp = {
-        k: compare_graded(
-            list(zip(planted_a.get(k) or [], planted_b.get(k) or [])),
-            deals=deals, alpha=alpha, directional=k in _named(DIRECTIONAL_KEYS, family),
-        )
+        k: _compare_key("planted", k, list(zip(planted_a.get(k) or [], planted_b.get(k) or [])), family, deals=deals, alpha=alpha)
         for k in _named(PLANTED_KEYS, family)
     }
     if planted_comp["score"]["markets"] == 0:
@@ -500,9 +507,7 @@ def compare_sources_scorecards(doc_a: dict, path_a: Path, doc_b: dict, path_b: P
             "effort": (ba.get("efforts") or {}).get(name_a),
             "engine_commit": ba.get("engine_commit"),
             "engine_modified": ba.get("engine_modified"),
-            "score": tot_a.get("score"),
-            capture: tot_a.get(capture),
-            "price_capture": tot_a.get("price_capture"),
+            **{k: planted_comp[k]["mean_a"] for k in ("score", capture, "price_capture")},
             "totals": {"planted": tot_a, "none": none_a},
         },
         "second": {
@@ -512,9 +517,7 @@ def compare_sources_scorecards(doc_a: dict, path_a: Path, doc_b: dict, path_b: P
             "effort": (bb.get("efforts") or {}).get(name_b),
             "engine_commit": bb.get("engine_commit"),
             "engine_modified": bb.get("engine_modified"),
-            "score": tot_b.get("score"),
-            capture: tot_b.get(capture),
-            "price_capture": tot_b.get("price_capture"),
+            **{k: planted_comp[k]["mean_b"] for k in ("score", capture, "price_capture")},
             "totals": {"planted": tot_b, "none": none_b},
         },
         "main": planted_comp["score"],
@@ -550,8 +553,10 @@ def format_sources_comparison(result: dict) -> str:
     m, pr, sr = result["main"], result["price"], result[family.source]
     label_a = f"first ({a['setup']})"
     label_b = f"second ({b['setup']})"
+    warning = unscored_line(scored := compared_scored(result, "planted", "none"))
     lines = [
         f"{family.suite.title()} bench comparison" + (" (RESERVED)" if result["reserved"] else ""),
+        *warning, *bound_line(list(scored), m),
         f"Generator v{result['generator_version']}, {result['markets']} planted market(s), "
         f"seeds digest {result['seeds_sha256'][:12]}.",
         f"  first:  {a['setup']} from {a['path']} (engine {a['engine_commit'] or 'unknown'}"
@@ -567,16 +572,18 @@ def format_sources_comparison(result: dict) -> str:
     rows = [["planted markets", label_a, label_b, "difference (second - first)"]]
     ta, tb = a["totals"]["planted"], b["totals"]["planted"]
     for k in _named(PLANTED_KEYS, family):
-        rows.append([KEY_LABELS.get(k, k.replace("_", " ")), _fmt_val(ta.get(k)), _fmt_val(tb.get(k)),
-                     _fmt_comp(result["comparison"]["planted"].get(k))])
+        c = result["comparison"]["planted"].get(k)
+        rows.append([KEY_LABELS.get(k, k.replace("_", " ")),
+                     *map(_fmt_val, side_by_side([ta.get(k), tb.get(k)], c, bool(warning))), _fmt_comp(c)])
     lines += ["", *_table(rows, "")]
 
     if a["totals"].get("none") and b["totals"].get("none"):
         rows = [["empty market", label_a, label_b, "difference (second - first)"]]
         na, nb = a["totals"]["none"], b["totals"]["none"]
         for k in _named(EMPTY_KEYS, family):
-            rows.append([KEY_LABELS.get(k, k.replace("_", " ")), _fmt_val(na.get(k)), _fmt_val(nb.get(k)),
-                         _fmt_comp(result["comparison"]["none"].get(k))])
+            c = result["comparison"]["none"].get(k)
+            rows.append([KEY_LABELS.get(k, k.replace("_", " ")),
+                         *map(_fmt_val, side_by_side([na.get(k), nb.get(k)], c, bool(warning))), _fmt_comp(c)])
         lines += ["", *_table(rows, "")]
 
     return "\n".join(lines) + "\n"
@@ -596,6 +603,10 @@ def format_sources(card: dict) -> str:
     ]
     if not b["finished"]:
         lines.append(f"INCOMPLETE. Missing trials: {card['missing']}")
+    unscored = unscored_line(scored_of(card["totals"], names)) if b["finished"] else []
+    lines += unscored
+    if card["comparison"]:
+        lines += bound_line(names, card["comparison"]["planted"]["score"])
     if not b["reserved"]:
         lines.append(f"First seed {b['seed']}. Engine {b['engine_commit']}.")
         for s in card["setups"]:
@@ -634,6 +645,8 @@ def format_sources(card: dict) -> str:
                 continue
             label = KEY_LABELS.get(key, key.replace("_", " "))
             values = [c[key] for c in cells.values()]
+            if comparisons:
+                values = side_by_side(values, comparisons.get(key), bool(unscored) or not b["finished"])
             row = [label, *(_fmt_val(v) for v in values)]
             if comparisons:
                 row.append(_fmt_comp(comparisons.get(key)))

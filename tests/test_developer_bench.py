@@ -839,9 +839,8 @@ def test_developer_scoring_receives_setup_runner_config(tmp_path, monkeypatch):
         assert cfg.get("user") == "custom-runner-user"
 
 
-def test_incomplete_scoring_rejected_in_standalone_and_within_card_comparison(tmp_path):
-    """Unscored sessions must be refused in standalone `compare_scorecards` and must never emit a
-    misleading paired difference that disagrees with headline means in within-card comparisons."""
+def test_sessions_without_a_score_are_named_and_bounded_in_both_kinds_of_comparison(tmp_path):
+    """A comparison goes on over the scored sessions, says so first, and shows the means of the same sessions as the difference."""
     full_path = _fake_dev_card(tmp_path / "full", [[1.0], [0.0], [0.0], [0.0], [-1.0]], setup="a")
 
     # Build a second finished card whose 5th market finished but failed to score (scored=0, score=None)
@@ -888,35 +887,28 @@ def test_incomplete_scoring_rejected_in_standalone_and_within_card_comparison(tm
             "markets": markets, "cells": cells, "evaluator": None, "missing": [],
         })
 
-    # 1. Standalone comparison refuses a card where finished==5 but scored==4
+    # 1. Two scorecards, one with a market whose session has no score
     partial_doc = _make_card_with_unscored([1.0, 0.0, 0.0, 0.0, None])
     partial_path = tmp_path / "partial" / "scorecard.json"
     partial_path.parent.mkdir()
     partial_path.write_text(json.dumps(partial_doc))
-    with pytest.raises(AgentError, match="only 4 of 5 session\\(s\\) scored"):
-        compare_scorecards(full_path, partial_path)
+    res = compare_scorecards(full_path, partial_path)
+    # the market that lost its session is out on both sides, so the two means are alike; a score is from -1 to 1
+    for side in ("first", "second"):
+        assert res[side][MAIN] == pytest.approx(0.25)
+    assert res["main"]["difference"] == 0.0 and res["main"]["missing"] == [0, 1] and res["main"]["bound"] == pytest.approx([0.0, 0.4])
+    top = "\n".join(format_comparison(res).splitlines()[:4])
+    assert "INCOMPLETE SCORING" in top and "4/5 scored" in top and "+0.0000 to +0.4000" in top
 
-    # Even if `totals.overall.scored` were forged to 5, missing scores in `comparison_data` are refused
-    forged = copy.deepcopy(partial_doc)
-    forged["totals"]["overall"]["a"]["scored"] = 5
-    forged_path = tmp_path / "forged" / "scorecard.json"
-    forged_path.parent.mkdir()
-    forged_path.write_text(json.dumps(forged))
-    with pytest.raises(AgentError, match="incomplete scoring"):
-        compare_scorecards(full_path, forged_path)
-
-    # 2. Within-card two-setup comparison withholds paired difference and reports INCOMPLETE SCORING
+    # 2. The same in one scorecard with two set-ups
     two_partial = _make_card_with_unscored([1.0, 0.0, 0.0, 0.0, -1.0], [1.0, 0.0, 0.0, 0.0, None])
-    ov_score = two_partial["comparison"]["overall"]["score"]
-    assert ov_score["difference"] is None
-    assert ov_score["verdict"] == "cannot tell"
-    assert "incomplete scoring" in ov_score["reason"] and "b: 4/5 scored" in ov_score["reason"]
+    ov_score = two_partial["comparison"]["overall"][MAIN]
+    assert ov_score["difference"] == ov_score["mean_b"] - ov_score["mean_a"] == 0.0 and ov_score["verdict"] == "cannot tell"
+    assert ov_score["bound"] == pytest.approx([0.0, 0.4])
     sit_comp = two_partial["comparison"]["by_situation"][unscored_sit]["score"]
-    assert sit_comp["difference"] is None and "incomplete scoring" in sit_comp["reason"]
+    assert sit_comp["difference"] is None and sit_comp["verdict"] == "cannot tell"
     txt = format_developer(two_partial)
-    assert "INCOMPLETE SCORING. b: 4/5 scored." in txt
-    for name in SCORES.values():
-        assert "Headline, b vs a" in txt and f"  {name}: cannot tell (incomplete scoring (b: 4/5 scored))" in txt
+    assert "INCOMPLETE SCORING. a: 5/5 scored, b: 4/5 scored." in txt and "+0.0000 to +0.4000" in txt
 
     # 3. Fully scored two-setup card keeps exact paired difference and no INCOMPLETE SCORING banner
     two_full = _make_card_with_unscored([0.2, 0.2, 0.2, 0.2, 0.2], [0.7, 0.7, 0.7, 0.7, 0.7])

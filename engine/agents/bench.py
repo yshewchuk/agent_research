@@ -87,7 +87,7 @@ from .earlier_scoring import write_earlier_answers
 from .graded_market import GENERATOR_VERSION as GRADED_GENERATOR_VERSION, GradedMarket, graded_market
 from .failed_calls import KEY as FAILED_CALLS
 from .failed_calls import CallWatch, with_failed_calls
-from .graded_scorecard import add_graded_scores, format_graded, seeds_digest, summarize_graded
+from .graded_scorecard import add_graded_scores, format_graded, seeds_digest, summarize_graded, unscored_line
 from .hard_market import HardMarket, hard_market
 from .hard_scorecard import add_scores, format_hard, planted_effects, summarize
 from .launcher import resolve_assignment
@@ -1137,6 +1137,9 @@ def _format_suite(card: dict) -> str:
         if card["missing"]:
             lines.append("Missing: " + "; ".join(card["missing"]) + ".")
         lines.append("")
+    runs_of = {n: [r for cell in card["cells"][n].values() for r in cell["runs"]] for n in names}
+    if unscored := unscored_line({n: (sum(bool(r["scored"]) for r in runs), len(runs)) for n, runs in runs_of.items()}):
+        lines += [*unscored, ""]
     lines += [
              f"Markets from seed {b['seed']}: {b['bars']} bars each. A finder sees the first {b['bars'] - b['held_back']}; "
              f"its signals are measured on the {b['held_back']} after them.",

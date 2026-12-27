@@ -219,7 +219,7 @@ there is one column per set-up:
   [made-up markets](measurements.md#confirmation)), or an effect seen too faintly to be counted (above).
 - **runs that found nothing**: the run said so with `report_nothing_found` and registered nothing.
 
-Lines under each table name runs that did not start, finish or score. Runs that did not start are
+A scorecard on which a session has no score says so at the top. Lines under each table name runs that did not start, finish or score. Runs that did not start are
 in no mean; runs stopped by a limit are.
 
 With two set-ups the last column gives the second minus the first, in means per run, and a verdict:
@@ -688,6 +688,14 @@ computes:
   layouts): shift-adjusted randomisation standard error, exact 90% shift-inverted randomisation
   interval, and equal-tailed two-sided p-value;
 - a plain verdict at the two-sided 10% level: **`better`**, **`worse`**, or **`cannot tell`**.
+
+**Sessions without a score.** A comparison goes on without them, in every suite, and says so in its first
+lines: how many there are on each side, and the least and the most the difference in the main score could be if
+they had one (every missing score at the end of its range, 0 to 1 for finders and −1 to 1 for developers). A
+market with no scored session on one side is left out on both. The figures shown are then means per session over
+the markets compared, so that they and the difference come from the same sums. A verdict that the missing scores
+could overturn becomes `cannot tell`. The comparison is not refused, because one session that could not be scored
+would then cost all the others, and the bound says how much it can matter.
 
 Comparison refuses if either scorecard is unfinished, if the suite, generator version, reserved
 mode, bar geometry or seeds differ, or if a multi-setup scorecard is given without `--setup-a`
