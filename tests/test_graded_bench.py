@@ -720,8 +720,10 @@ def test_graded_cli_defaults_five_planted_one_empty_and_two_runs(tmp_path, monke
     calls, out = [], tmp_path / "out"
 
     def trial(source, target, store, assignment=None, role="finder", variants=None, runs=2, *args, **kwargs):
-        calls.append((Path(target).relative_to(Path(target).parents[1]).as_posix(), runs))
-        summary = {"trials": len(calls), "turns": 5, "cost_usd": 1.25}
+        where = Path(target).relative_to(Path(target).parents[1]).as_posix()
+        calls.append((where, runs))
+        # by set-up, not by turn: the set-ups take turns
+        summary = {"trials": len(calls) + 100 * ("new" in where), "turns": 5, "cost_usd": 1.25}
         return {"scorecard": None, "runs": [
             {"label": f"{i:02d}", "run": f"run-{i}", "ended": "finished", "instance": "none", "summary": summary}
             for i in range(1, runs + 1)

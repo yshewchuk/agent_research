@@ -608,11 +608,11 @@ def test_developer_cli_defaults_and_session_counts(tmp_path, monkeypatch, capsys
     plan = market_plan(0, 3)
     calls, out = [], tmp_path / "out"
 
-    def fake_build(out_dir, seed, *args, developer_markets=0, **kwargs):
+    def fake_build(out_dir, seed, *args, count, **kwargs):
         from engine.config import Instance
         from engine.instance import init_instance
         built = {}
-        for name, sit, key in market_plan(seed, developer_markets):
+        for name, sit, key in market_plan(seed, count):
             inst = Instance(init_instance(out_dir / "markets" / name, "calibration"))
             built[name] = {
                 "instance": inst, "answers": out_dir / "private" / name / ANSWERS_FILE,
@@ -793,11 +793,11 @@ def test_developer_reserved_totals_only_and_interruption(tmp_path, monkeypatch):
     plan = market_plan(bench.DEVELOPER_RESERVED_START, 1)
     secret_msg = "A secret developer crash note"
 
-    def fake_build(out_dir, seed, *args, developer_markets=0, **kwargs):
+    def fake_build(out_dir, seed, *args, count, **kwargs):
         from engine.config import Instance
         from engine.instance import init_instance
         built = {}
-        for name, sit, key in market_plan(seed, developer_markets):
+        for name, sit, key in market_plan(seed, count):
             inst = Instance(init_instance(out_dir / "markets" / name, "calibration"))
             built[name] = {
                 "instance": inst, "answers": out_dir / "private" / name / ANSWERS_FILE,
@@ -884,11 +884,11 @@ def test_developer_scoring_receives_setup_runner_config(tmp_path, monkeypatch):
 
     seen_runner_cfgs = []
 
-    def fake_build(out_dir, seed, *args, developer_markets=0, **kwargs):
+    def fake_build(out_dir, seed, *args, count, **kwargs):
         from engine.config import Instance
         from engine.instance import init_instance
         built = {}
-        for name, sit, key in market_plan(seed, developer_markets):
+        for name, sit, key in market_plan(seed, count):
             inst = Instance(init_instance(out_dir / "markets" / name, "calibration"))
             built[name] = {
                 "instance": inst, "answers": out_dir / "private" / name / ANSWERS_FILE,

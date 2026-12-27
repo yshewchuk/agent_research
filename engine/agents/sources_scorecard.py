@@ -613,6 +613,9 @@ def format_sources(card: dict) -> str:
         lines += bound_line(names, card["comparison"]["planted"]["score"])
     if not b["reserved"]:
         lines.append(f"First seed {b['seed']}. Engine {b['engine_commit']}.")
+        if drawn := b.get("drawn"):
+            taken, left = (", ".join(f"{seed} ({x:.2f})" for seed, x in drawn[k].items()) or "none" for k in ("findable", "passed_over"))
+            lines.append(f"Markets with at least {drawn['floor']:g} findable effects, settled before any session: seeds {taken}. Passed over: {left}.")
         for s in card["setups"]:
             offered = (f"stock_group {'on' if s.get('stock_groups') else 'off'}" if own == "stocks"
                        else f"series {_fmt_setup_series(s)}")

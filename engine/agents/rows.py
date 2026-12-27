@@ -25,6 +25,7 @@ from ..config import Instance
 from ..instance import REPO_ROOT
 from ..ledger import now_utc
 from . import AgentError
+from .places import turns
 from .settings import BenchAPI, check_outside, load_agents_config
 from .shared_record import KEY, add_record_scores, confirmed_in, deal, levelled
 from .sources_scorecard import FAMILIES, add_sources_scores
@@ -104,7 +105,9 @@ def run_rows(out: Path, card: dict, sources: dict[str, dict[str, Instance]], api
                          say=lambda text, where=f"{s['name']}/{name}": say(f"{where}: {text}")))
 
     with ThreadPoolExecutor(len(card["setups"]) * len(markets)) as pool:
-        going = [pool.submit(one_market, s, name, i) for s in card["setups"] for i, name in enumerate(markets)]
+        # The first sessions of all rows ask for a place in this order and later ones as they come, so the set-ups take turns.
+        going = [pool.submit(one_market, card["setups"][at], name, i) for i, name in enumerate(markets)
+                 for at in turns([1] * len(card["setups"]), i)]
         try:
             for done in as_completed(going):
                 done.result()

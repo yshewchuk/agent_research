@@ -211,12 +211,14 @@ def test_command_counts_and_compares_separate_markets(tmp_path, monkeypatch, cap
     calls, out = [], tmp_path/"out"
     monkeypatch.setattr(bench, "run_trial", stand_in_trial(calls))
     assert main(["agent", "bench", "--suite", "hard", "--out", str(out), "--model", "test", "--setup",
-                 "old=templates", "--setup", "new=templates"]) == 0
+                 "old=templates", "--setup", "new=templates", "--parallel", "1"]) == 0
     err = capsys.readouterr().err
     assert err.index("will run 24 agent sessions") < err.index("finder run")
     card = json.loads((out/"scorecard.json").read_text())
     assert len(calls) == 8 and card["bench"]["markets"] == 3
-    assert card["comparison"]["planted"]["trials"]["difference"] == 4
+    trials = {where: n for n, (where, _) in enumerate(calls, 1)}                    # the stand-in's n-th call reports n trials
+    assert card["comparison"]["planted"]["trials"]["difference"] == pytest.approx(
+        np.mean([trials[f"new/{m}"] - trials[f"old/{m}"] for m in ("planted", "planted-2", "planted-3")]))
     assert sorted(yaml.safe_load((d/"answers.yaml").read_text())["market"]["seed"]
                   for d in (out/"private").iterdir()) == [0, 0, 1, 2]
 

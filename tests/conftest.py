@@ -1,3 +1,4 @@
+import multiprocessing
 import os
 import shutil
 from pathlib import Path
@@ -28,6 +29,16 @@ def templates_without_a_runtime(tmp_path_factory):
     engine.instance.TEMPLATES = copy
     yield original
     engine.instance.TEMPLATES = original
+
+
+@pytest.fixture(scope="session", autouse=True)
+def markets_built_with_what_a_test_has_replaced(templates_without_a_runtime):
+    """The processes that build the markets of a benchmark start anew and read the engine from its files. In the
+    tests they are forks instead, so they have the templates above and whatever else is replaced."""
+    from engine.agents import bench
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(bench, "_ANEW", multiprocessing.get_context("fork"))
+        yield
 
 
 @pytest.fixture(autouse=True)
