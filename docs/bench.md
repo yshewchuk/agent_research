@@ -247,7 +247,8 @@ or two can qualify by luck: look for lines that agree, and repeat with another `
 **How sessions end.** A session stopped by its limit of turns, time or cost is a result of the agent: it is
 scored on what it did, and the line `stopped by limit` says how many there were. A session that ended in an
 error, or did not start, was lost to the machine or the provider: it has no score on any provider, and it is
-never the agent's zero. Until 27 December 2026 a lost Claude Code session was scored on what it had done.
+never the agent's zero. A session whose time ran out while its provider did not answer (`lost_to_provider`) is
+lost too, and is listed as an error. Until 27 December 2026 a lost Claude Code session was scored on what it had done.
 
 **If the bench stops early**, by an error or by Ctrl-C, the scorecard keeps every trial that had finished.
 It is marked INCOMPLETE at the top and names the parts that are missing. A trial that was stopped

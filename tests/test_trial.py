@@ -287,14 +287,15 @@ def test_evaluator_discovers_and_copies_the_same_submissions(source, tmp_path, m
 
 
 @pytest.mark.parametrize("api", [None, BenchAPI("openrouter", "unused", "not-a-key")])
-@pytest.mark.parametrize("ends, counts", [("finished", True), ("turn_limit", True), ("time_limit", True), ("budget", True),
-                                          ("error", False), ("gate_failure", False)])
-def test_a_session_is_scored_unless_it_was_lost_whichever_its_provider(source, tmp_path, monkeypatch, api, ends, counts):
+@pytest.mark.parametrize("ends, lost, counts", [
+    ("finished", False, True), ("turn_limit", False, True), ("time_limit", False, True), ("time_limit", None, True), ("budget", False, True),
+    ("time_limit", True, False), ("error", True, False), ("error", False, False), ("gate_failure", None, False)])
+def test_a_session_is_scored_unless_it_was_lost_whichever_its_provider(source, tmp_path, monkeypatch, api, ends, lost, counts):
     from engine.agents import trial
 
     def session(inst, *args, **kwargs):
         Ledger(inst.ledger_dir).write_run({"id": "run-1", "role": "finder", "store": "disguised", "status": "closed"})
-        return {"run": "run-1", "ended": ends, "detail": ""}
+        return {"run": "run-1", "ended": ends, "detail": "", "lost_to_provider": lost}
 
     monkeypatch.setattr(trial, "run_agent", session)
     monkeypatch.setattr(trial, "score_run", lambda inst, run, answers, label: {"label": label, "run": run, "signals": []})
@@ -304,6 +305,7 @@ def test_a_session_is_scored_unless_it_was_lost_whichever_its_provider(source, t
     monkeypatch.setattr(trial, "format_scorecard", lambda *a: "")
     entry, = run_trial(source, tmp_path / "out", "disguised", model=MODEL, answers_file="answers", bench_api=api)["runs"]
     assert ("scoring_problem" in entry) is not counts
+    assert entry["ended"] == ("error" if lost else ends)           # so no scorecard counts it among those a limit stopped
 
 
 @pytest.mark.parametrize("role", ["finder", "developer", "evaluator"])

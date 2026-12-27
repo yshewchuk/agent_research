@@ -408,7 +408,9 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
             _drop_key(entry["instance"])
         entry.update(run=summary.get("run"), ended=summary.get("ended"), detail=summary.get("detail") or "",
                      summary=summary)
-        if summary["ended"] in FAILED_ENDS:
+        if summary.get("lost_to_provider") and entry["ended"] not in FAILED_ENDS:       # its time ran out on a silent provider
+            entry.update(ended="error", detail=f"lost to the provider ({entry['ended']}) {entry['detail']}".strip())
+        if entry["ended"] in FAILED_ENDS:
             entry["scoring_problem"] = "provider session failed"
         if on_end is not None:
             on_end(entry)
