@@ -154,7 +154,8 @@ def read_bars(copy: Path, tickers: list[str] | None = None) -> Iterator[pd.DataF
     """The five-minute bars of a working copy, one file (a month) at a time and only what `job_data`
     reads: the whole table as one frame takes several times the memory of the columns made from it."""
     for f in sorted((copy / "bars_5m").glob("*.parquet")):
-        bars = pq.read_table(f, columns=["ticker", "date", "bar_end", "regular_session", *BAR_COLUMNS]).to_pandas()
+        bars = pq.read_table(f, columns=["ticker", "date", "bar_end", "regular_session", *BAR_COLUMNS])
+        bars = bars.to_pandas(date_as_object=False)       # a day as an object each takes longer to read and to compare
         yield bars if tickers is None else bars[bars["ticker"].isin(tickers)]
 
 

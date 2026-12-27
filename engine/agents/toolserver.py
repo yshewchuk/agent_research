@@ -77,8 +77,9 @@ log = logging.getLogger("research.toolserver")
 SPENDING_TOOLS = ("stock_group", "explore", "chart", "test_signal", "check_constraints", "run_research_backtest", "evaluate")
 ENGINE_FAILURES = ("EngineError", "RunnerError")          # error types whose text is the engine's, not the code's
 MAX_PARALLEL_CALLS = 4
-M_MMAP_THRESHOLD = -3                                     # malloc.h
+M_TRIM_THRESHOLD, M_MMAP_THRESHOLD = -1, -3               # malloc.h
 LARGE_BLOCK = 1 << 20                                     # bytes
+KEPT_IN_A_CALL = 32 << 20                                 # bytes, for each of the C library's pools
 
 ENGINE_FAILURE_MESSAGE = ("The engine could not carry out this call. The fault is on the engine's side, not in "
                           "what you sent. Try the call once more; if it fails again, work without it and say so "
@@ -957,10 +958,13 @@ async def serve(session: ToolSession) -> None:
 def give_memory_back() -> None:
     """Have large blocks of memory returned to the system as soon as they are freed. A call on five-minute
     bars works through hundreds of MB; left alone, the C library learns from the first of them to keep
-    such blocks for reuse, one set for each thread, and Arrow keeps its own."""
+    such blocks for reuse, one set for each thread, and Arrow keeps its own. Smaller blocks are kept until
+    the call ends: a measurement asks for the same ones thousands of times."""
     pyarrow.set_memory_pool(pyarrow.system_memory_pool())
     with contextlib.suppress(OSError, AttributeError):           # another C library: only the size differs
-        ctypes.CDLL("libc.so.6").mallopt(M_MMAP_THRESHOLD, LARGE_BLOCK)
+        libc = ctypes.CDLL("libc.so.6")
+        libc.mallopt(M_MMAP_THRESHOLD, LARGE_BLOCK)
+        libc.mallopt(M_TRIM_THRESHOLD, KEPT_IN_A_CALL)
 
 
 def give_small_blocks_back() -> None:
