@@ -1,10 +1,12 @@
 """The sessions of a benchmark fill its places across markets and set-ups: `--parallel N` sessions run whenever
-N are left, a failure or Ctrl-C keeps what had ended, and the order they end in changes no result."""
+N are left, the set-ups take turns, a failure or Ctrl-C keeps what had ended, and the order they end in changes no
+result."""
 import json
 import os
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from random import Random
 from signal import SIGINT
 
@@ -12,7 +14,7 @@ import pytest
 
 from engine.agents import bench, trial
 from engine.agents.bench import Setup, read_setup, run_bench
-from engine.agents.places import run_parts
+from engine.agents.places import run_parts, turns
 from engine.config import Instance
 from engine.ledger import Ledger
 from tests.agent_stub import observed
@@ -62,12 +64,12 @@ def part(held: Held, name: str, sessions: int):
     return sessions, run
 
 
-def in_background(parts, places: int):
+def in_background(groups, places: int):
     raised: list = [None]
 
     def run() -> None:
         try:
-            run_parts(parts, places, threading.Event())
+            run_parts(groups, places, threading.Event())
         except BaseException as e:  # noqa: BLE001 - looked at by the test
             raised[0] = e
     thread = threading.Thread(target=run)
@@ -77,7 +79,7 @@ def in_background(parts, places: int):
 
 def test_every_place_is_taken_while_sessions_are_left_whichever_market_they_are_on():
     held, sizes = Held(), {"a": 2, "b": 2, "c": 1, "d": 5, "e": 0, "f": 2}
-    thread, raised = in_background([part(held, name, n) for name, n in sizes.items()], 3)
+    thread, raised = in_background([[part(held, name, n)] for name, n in sizes.items()], 3)
     assert {name for name, _ in held.wait_for(3)} == {"a", "b"}                # the third place goes to the next market at once
     for left in range(sum(sizes.values()), 0, -1):
         running = held.wait_for(min(3, left))
@@ -94,7 +96,7 @@ def test_a_part_that_fails_lets_those_begun_finish_and_begins_no_other():
             held.session(("bad", 0))
         raise OSError("disk full")
 
-    thread, raised = in_background([part(held, "a", 1), (1, failing), (1, lambda gate: begun.append("c"))], 2)
+    thread, raised = in_background([[part(held, "a", 1), (1, failing)], [(1, lambda gate: begun.append("c"))]], 2)
     held.wait_for(2)
     held.let_go(("bad", 0))
     thread.join(0.3)
@@ -102,6 +104,54 @@ def test_a_part_that_fails_lets_those_begun_finish_and_begins_no_other():
     held.let_go(("a", 0))
     thread.join(LONG)
     assert isinstance(raised[0], OSError) and begun == []
+
+
+# ---------- turns ----------
+
+def test_set_ups_take_turns_and_each_goes_first_as_often():
+    assert turns([4, 4], 0) == [0, 1, 1, 0, 0, 1, 1, 0] and turns([4, 4], 1) == [1, 0, 0, 1, 1, 0, 0, 1]
+    assert turns([3, 1], 0) == [0, 1, 0, 0] and turns([], 2) == [] and turns([0, 2], 0) == [1, 1]
+    for n in (2, 3, 5):
+        order = [at for market in range(3) for at in turns([n] * n, market)]
+        for at in range(n):                                        # over the run each stands equally early
+            assert sum(i for i, x in enumerate(order) if x == at) == sum(range(len(order))) / n
+
+
+@pytest.mark.parametrize("places", [1, 3])
+def test_places_are_given_in_the_order_of_the_turns_whoever_is_ready_first(places):
+    given, lock = [], threading.Lock()
+
+    def sessions(name: str, n: int, ready_after: float):
+        def run(gate) -> None:
+            def one(_) -> None:
+                with gate:
+                    with lock:
+                        given.append(name)
+                    time.sleep(0.01)
+            time.sleep(ready_after)
+            with ThreadPoolExecutor(n) as pool:
+                list(pool.map(one, range(n)))
+        return n, run
+
+    run_parts([[sessions("a1", 4, 0), sessions("b1", 4, 0.3)], [sessions("a2", 2, 0.3), sessions("b2", 2, 0)]], places, threading.Event())
+    expected = ["a1", "b1", "b1", "a1"] * 2 + ["b2", "a2", "a2", "b2"]
+    # a place is given in this order; with several, two sessions may write their names the other way round
+    assert given == expected if places == 1 else all(given[:i].count(x) >= expected[:i - places + 1].count(x) for i in range(places, 13) for x in given)
+
+
+def test_a_part_that_holds_fewer_sessions_than_it_named_or_more_keeps_nobody_waiting():
+    given = []
+
+    def holds(name: str, n: int):
+        def run(gate) -> None:
+            for _ in range(n):
+                with gate:
+                    given.append(name)
+        return run
+
+    thread, raised = in_background([[(3, holds("few", 1)), (3, holds("as named", 3))], [(1, holds("many", 3)), (0, holds("none", 0))]], 1)
+    thread.join(LONG)
+    assert not thread.is_alive() and raised == [None] and sorted(given) == ["as named"] * 3 + ["few"] + ["many"] * 3
 
 
 # ---------- in the bench ----------
@@ -136,6 +186,19 @@ def test_the_order_in_which_sessions_end_changes_no_result(tmp_path, monkeypatch
     assert results("one", 1, 0) == results("three", 3, 1) == results("eight", 8, 2)
 
 
+def test_two_set_ups_meet_the_same_hours(tmp_path, monkeypatch):
+    held = []
+
+    def run_agent(inst, role, store, assignment, variant, *args, **kwargs):
+        held.append(inst.path.parts[-4:-2])
+        return {"run": f"run-{len(held)}", "ended": "finished", "trials": 1, "turns": 3, "cost_usd": 0.5}
+
+    monkeypatch.setattr(trial, "run_agent", run_agent)
+    run_bench(tmp_path / "out", [Setup("one", None), Setup("two", None)], runs=2, parallel=1, **QUIET)
+    assert held == [("one", "planted"), ("two", "planted"), ("two", "planted"), ("one", "planted"),
+                    ("two", "none"), ("one", "none"), ("one", "none"), ("two", "none")]
+
+
 @needs_sandbox
 def test_ctrl_c_with_sessions_on_two_markets_stops_them_and_keeps_what_had_ended(tmp_path):
     """The real launcher and processes: `quick` has ended on both markets when `stuck` is cut off on both at once."""
@@ -155,7 +218,7 @@ def test_ctrl_c_with_sessions_on_two_markets_stops_them_and_keeps_what_had_ended
     helper = threading.Thread(target=interrupt)
     helper.start()
     with pytest.raises(KeyboardInterrupt):
-        run_bench(out, [read_setup(str(quick)), read_setup(str(stuck))], runs=1, parallel=2, **QUIET)
+        run_bench(out, [read_setup(str(quick)), read_setup(str(stuck))], runs=1, parallel=3, **QUIET)
     helper.join()
     card = json.loads((out / bench.SCORECARD_JSON).read_text())
     assert card["missing"] == ["stuck on the market 'planted'", "stuck on the market 'none'"]

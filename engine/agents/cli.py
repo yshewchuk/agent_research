@@ -109,6 +109,8 @@ def add_parsers(sub, add_instance) -> None:
     b.add_argument("--stop-after", type=int, metavar="S", help="with --shared-record: end a row once S sessions in a row have added no "
                                                                "confirmed effect; --runs is then the most it may have")
     b.add_argument("--reserved", action="store_true", help="final hard, questions, graded, sources, marketwide, stocks, developer or earlier-work check on separate seeds, totals only")
+    b.add_argument("--findable-floor", type=float, metavar="X", help="marketwide suite: pass over markets with fewer than X findable "
+                   "effects, worked out before any session (docs/bench.md; default: take every market)")
     b.add_argument("--seed", type=int, default=0, help="first market seed, or offset with --reserved (default 0)")
     b.add_argument("--assignment", metavar="FILE", help="the agent's assignment, unless the set-up's bench.yaml names one (default: finder_open.md or developer_open.md)")
     b.add_argument("--variants", metavar="LIST", help="method paragraphs to use, one per run in turn, e.g. a,b,c")
@@ -333,6 +335,7 @@ def cmd_agent_bench(args) -> int:
                              score_parallel=args.score_parallel, earlier=args.earlier, shared_record=args.shared_record,
                              rows=args.rows, stop_after=args.stop_after, keep=args.keep, evaluator=args.evaluator,
                              evaluator_control=args.evaluator_control, market_store=None if store == "none" else store,
+                             findable_floor=args.findable_floor,
                              build_parallel=default_limit() if args.build_parallel is args.score_parallel is None else args.build_parallel,
                              say=say)
     except KeyboardInterrupt:

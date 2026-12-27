@@ -28,6 +28,7 @@ texts and those three settings files and nothing else. The word `templates` in p
 folder means the repository's templates as they are. Everything about the data (the universe,
 the store, the bars held back) is the bench's own.
 
+Markets are built once and kept beside the output folders (market_store.py); a run works on a copy.
 Where things go under the output folder, which must be outside the repository:
 
     scorecard.txt, scorecard.json
@@ -86,6 +87,7 @@ from .developer_scoring import score_developer_trial, write_developer_answers
 from .earlier_scoring import write_earlier_answers
 from .graded_market import GENERATOR_VERSION as GRADED_GENERATOR_VERSION, GradedMarket, graded_market
 from .failed_calls import KEY as FAILED_CALLS
+from .findable import draw
 from .failed_calls import CallWatch, with_failed_calls
 from .graded_scorecard import add_graded_scores, format_graded, seeds_digest, summarize_graded
 from .hard_market import HardMarket, hard_market
@@ -297,29 +299,31 @@ def _build_market(about: dict, to: dict[str, Path]) -> dict:
     return {"plain": plain, "planted": effects, "seed": seed, "holds": holds, **facts}
 
 
-def _markets_of(suite: str, seed: int, count: int, earlier: int, smoke: bool) -> list[tuple[str, dict]]:
+def _markets_of(suite: str, seeds: list[int], earlier: int, smoke: bool) -> list[tuple[str, dict]]:
     """[(name, what decides it)] of the markets of a suite, in their order."""
+    seed, count = seeds[0], len(seeds)
     if suite in ("developer", earlier_market.SUITE):
         plan = earlier_market.market_plan(seed, count) if suite == earlier_market.SUITE else market_plan(seed, count)
         more = {"earlier": earlier} if suite == earlier_market.SUITE else {}
         return [(name, {"seed": key, "situation": situation, **more}) for name, situation, key in plan]
     first, none = ("planted", {"seed": seed, "kind": "planted"}), ("none", {"seed": seed, "kind": "none"})
-    others = [(f"planted-{i + 1}", {"seed": seed + i, "kind": "planted"}) for i in range(1, count)]
+    others = [(f"planted-{i + 1}", {"seed": key, "kind": "planted"}) for i, key in enumerate(seeds) if i]
     if suite in ("basic", "hard"):
         return [first] if smoke else [first, none, *others]
     return [first, *others, *([("group", {"seed": seed, "kind": "group"})] if suite == "questions" else []), none]
 
 
 def build_markets(out: Path, seed: int, bars: int = BARS, held_back: int = HELD_BACK, *, samples: int | None = None,
-                  suite: str = "basic", count: int = 1, earlier: int = earlier_market.DEFAULT_OTHERS,
+                  suite: str = "basic", count: int = 1, seeds: list[int] | None = None, earlier: int = earlier_market.DEFAULT_OTHERS,
                   series_choices: dict | None = None, store: Path | None = None, workers: int = 1, smoke: bool = False,
                   say=print) -> dict:
-    """The markets starting at `seed` under `out`, taken from `store` (market_store.py) or built, `workers` at a time.
+    """The markets of `count` seeds from `seed` on, or of `seeds`, under `out`, taken from `store` (market_store.py) or
+    built, `workers` at a time.
     {name: {"instance", "answers", "planted", "plain", ...}}. `series_choices`: what each set-up of the suites with
     series offers, True, False or a tuple of names. For False a market also has "no-series", an instance without any,
     and for a tuple the set-up's own instance is written, under `out`/setups."""
     choices, with_series = series_choices or {}, suite in ("sources", "marketwide")
-    jobs, plan = [], _markets_of(suite, seed, count, earlier, smoke)
+    jobs, plan = [], _markets_of(suite, seeds or list(range(seed, seed + count)), earlier, smoke)
     for name, about in plan:
         about = {"suite": suite, "held_back": held_back, "bars": bars, "samples": samples, **about}
         to = {"instance": out / "markets" / name, "private": out / "private" / name}
@@ -646,9 +650,10 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
               samples: int | None = None, suite: str = "basic", markets: int | None = None, reserved: bool = False,
               score_parallel: int | None = None, earlier: int | None = None, shared_record: bool = False,
               rows: int | None = None, stop_after: int | None = None, market_store: str | Path | None = None,
-              build_parallel: int | None = None, say=print) -> dict:
+              build_parallel: int | None = None, findable_floor: float | None = None, say=print) -> dict:
     """Run the bench and return its scorecard, which is also written under `out`. Its markets are taken from
-    `market_store` where that has them (market_store.py); without one they are all built. With `shared_record` the
+    `market_store` where that has them (market_store.py); without one they are all built. `findable_floor` passes over
+    marketwide markets with fewer findable effects (findable.py). With `shared_record` the
     sessions of a market form `rows` rows of `runs` that build on one record (shared_record.py), and a row ends
     once `stop_after` sessions in a row have added no confirmed effect."""
     setups = list(setups) or [Setup(TEMPLATES, None)]
@@ -725,6 +730,11 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
     for option, value in (("--parallel", parallel), ("--build-parallel", build_parallel)):
         if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
             raise AgentError(f"{option} must be at least 1")
+    if findable_floor is not None and (not marketwide or reserved):
+        raise AgentError("--findable-floor is for --suite marketwide, without --reserved")
+    if findable_floor is not None and (isinstance(findable_floor, bool) or not isinstance(findable_floor, (int, float))
+                                       or not 0 < findable_floor < math.inf):
+        raise AgentError("--findable-floor must be a number above 0")
     hard = suite == "hard"
     questions = suite == "questions"
     graded = suite == "graded"
@@ -778,7 +788,12 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
     os.chmod(out, 0o700)
     started = now_utc()
     try:
-        markets = build_markets(out, seed, bars, held_back, samples=samples, suite=suite, count=count, earlier=earlier,
+        seeds, drawn = list(range(seed, seed + count)), None
+        if findable_floor is not None:
+            taken, passed_over = draw(seed, count, findable_floor, held_back, [s.series for s in setups], say)
+            seeds, drawn = list(taken), {"floor": findable_floor, "findable": taken, "passed_over": passed_over}
+            seed = seeds[0]
+        markets = build_markets(out, seed, bars, held_back, samples=samples, suite=suite, count=count, seeds=seeds, earlier=earlier,
                                 series_choices={s.name: s.series for s in setups} if sources_suite else None,
                                 store=kept, workers=build_parallel or score_parallel or 1, smoke=smoke, say=say)
         sources: dict[str, dict[str, Instance]] = {}
@@ -889,8 +904,9 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                 seeds_sha256=seeds_digest(planted_seeds, seed, reserved=reserved, bars=bars, held_back=held_back),
             )
         elif sources_suite or stocks_suite:
-            planted_seeds = [seed + i for i in range(count)]
+            planted_seeds = seeds
             card["bench"].update(
+                **({"drawn": drawn} if drawn else {}),
                 generator_version=FAMILIES[suite].generator_version,
                 seeds=planted_seeds,
                 empty_seed=seed,
@@ -985,8 +1001,8 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
         if shared_record:
             run_rows(out, card, sources, apis, watch, parallel=parallel, say=say)
         else:
-            run_parts([*((runs, partial(on_market, s, name)) for s in setups for name in markets),
-                       *((count, partial(on_controls, s)) for s in setups if (count := reviews.get(s.name)) is not None)], places, stop)
+            run_parts([*([(runs, partial(on_market, s, name)) for s in setups] for name in markets),
+                       [(count, partial(on_controls, s)) for s in setups if (count := reviews.get(s.name)) is not None]], places, stop)
         if jobs.waiting():
             say(f"all sessions have ended; {jobs.waiting()} market(s) are still being scored")
         jobs.finish()
