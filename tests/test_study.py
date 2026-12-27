@@ -335,11 +335,11 @@ def test_levels_too_many_to_show_keep_whole_tables_or_the_strongest_cells_and_th
     t = study.levels(D, X, many, 9)
     assert t.size <= 400 and set(t["tried"]) == {81} and list(t.index) == [*(f"{k} of 9" for k in range(1, 10)), "all"] * (len(t) // 10)
     grid = {"a": X, "b": A, "c": D.series("CCC")}
-    t = study.levels(D, grid, RET, 9)
+    t = study.levels(D, grid, RET, 7)
     assert t.size <= 400 and t.index[-1] == "all" and len(t) == 400 // t.shape[1]
-    assert left_out() == [{"call": "levels", "shown": 30, "of": 90}, {"call": "levels", "shown": len(t), "of": 730}]
+    assert left_out() == [{"call": "levels", "shown": 30, "of": 90}, {"call": "levels", "shown": len(t), "of": 344}]
     monkeypatch.setattr(study, "MAX_CELLS", 10 ** 6)
-    whole = study.levels(D, grid, RET, 9)
+    whole = study.levels(D, grid, RET, 7)
     strongest = ((whole["mean"] - whole.loc["all", "mean"]).abs() / whole["luck"]).sort_values(ascending=False).index[:len(t) - 1]
     assert t.equals(whole[whole.index.isin([*strongest, "all"])])
 
@@ -370,7 +370,7 @@ def test_more_comparisons_than_one_call_may_make_are_made_as_far_as_it_goes(monk
 
 def test_a_grid_too_large_is_refused_before_it_is_worked_out(monkeypatch):
     monkeypatch.setattr(study, "_Ask", None)                          # nothing may be compared
-    with pytest.raises(ValueError, match="8000 comparisons; at most 2000 are made in one call. Ask for fewer levels, outcomes or periods"):
+    with pytest.raises(ValueError, match="8000 comparisons; at most 500 are made in one call. Ask for fewer levels, outcomes or periods"):
         study.levels(D, {"a": X, "b": A, "c": D.series("CCC")}, RET, 20)
 
 
@@ -409,6 +409,25 @@ def test_a_mistake_is_answered_with_what_was_wrong_and_a_correct_call(call, said
     message = str(e.value)
     assert said in message and "A correct call: study." in message and len(message) <= 600
     assert type(e.value).__name__ in ("TypeError", "ValueError")
+
+
+def test_a_table_returned_twice_is_cut_once_and_one_changed_since_is_the_codes_own(left_out):
+    many = {f"v{i}": X.shift(i) for i in range(50)}
+    t = study.screen(D, many, RET)
+    assert t.size > 200
+    one, two = study._fitted([t, t], 400)
+    assert one is two and 100 < one.size <= 200
+    changed, other = study.screen(D, many, RET), study.screen(D, many, RET)
+    changed.loc[:, "rank_correlation"] = changed["rank_correlation"].to_numpy()[::-1]          # its rows are no longer what they were
+    assert changed.size + other.size > 400
+    first, second = study._fitted([other, changed], 400)
+    assert second is changed and 1 < len(first) < len(other) and first.size + second.size <= 400
+    assert study._fitted([changed, pd.DataFrame(np.zeros((25, 10)))], 400) is None
+
+
+def test_settings_that_share_a_name_stay_rows_of_their_own(left_out):
+    t = study.nearby(D, lambda n: X.shift(n), [1] * 100, RET)
+    assert t is not None and 1 < len(t) < 100 and t.size <= 400 and t["tried"].iloc[0] == 100
 
 
 @needs_sandbox

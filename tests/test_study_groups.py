@@ -346,7 +346,7 @@ def test_every_table_fits_a_reply_and_keeps_its_strongest_rows():
     for t, together in ((study.levels(D, X, GROUP, 5, periods=9), 6), (study.levels(D, X, EACH, 9, pool=True), 10),
                         (study.screen(D, X, EACH, pool=True, periods=9), 9), (study.states(D, X > 0, EACH, value=X, pool=True, periods=3), 3)):
         assert 200 < t.size <= 400 and len(t) % together == 0 and t["tried"].iloc[0] > len(t)
-    with pytest.raises(ValueError, match="2100 comparisons; at most 2000 are made in one call"):
+    with pytest.raises(ValueError, match="2100 comparisons; at most 500 are made in one call"):
         study.screen(D, {f"v{i}": X for i in range(100)}, {**GROUP, "horizon": list(range(1, 22))})
     for call in (lambda: study.screen(D, {f"v{i}": X for i in range(450)}, GROUP), lambda: study.screen(
             D, {f"v{i}": X for i in range(100)}, EACH, pool="only", periods=5)):
