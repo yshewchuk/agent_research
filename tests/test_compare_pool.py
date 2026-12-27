@@ -261,6 +261,67 @@ def _finder_card(path: Path, suite: str, planted_by_seed: dict[int, list[float]]
     return out
 
 
+# ---------- sessions that a limit stopped, and sessions that were lost ----------
+
+def _ended(path: Path, suite: str, ends: dict[int, str], *, old: bool = False) -> Path:
+    """Three markets of two sessions each. `ends` says how a session of the first market ended, by its place.
+    `old`: as a scorecard was written before the endings were counted, with a score for a session that was lost."""
+    if suite in ("developer", EARLIER_SUITE):
+        sits = SITUATIONS if suite == "developer" else (ROOM, "already_good")
+        card = _dev_block(path, {(sit, s): [0.5, 0.7] for sit in sits for s in range(3)}, seed=0, markets=3, suite=suite)
+        group, again = "overall", summarize_developer
+    else:
+        card = _finder_card(path, suite, {s: [0.5, 0.7] for s in range(3)}, {0: [0, 0]})
+        group, again = "planted", summarize_graded if suite == "graded" else summarize_sources
+    doc = json.loads(card.read_text())
+    cell = next(iter(doc["cells"]["base"].values()))
+    for i, end in ends.items():
+        cell["runs"][i].update(ended=end, **({"score": 0.0} if end == "error" else {}))
+        if end == "error" and not old:
+            cell["runs"][i].update({"scored": False, "score": None, MAIN: None, "strategies": []})
+    cell["finished"] -= len(ends)
+    doc = again(doc)
+    if old:
+        doc["totals"][group]["base"].pop("stopped_by_limit", None)
+        doc["bench"].pop("score_rule", None)
+    card.write_text(json.dumps(doc))
+    return card
+
+
+SUITES = ("developer", EARLIER_SUITE, "graded", "sources", "marketwide", "stocks")
+
+
+@pytest.mark.parametrize("suite", SUITES)
+def test_sessions_that_a_limit_stopped_count_with_their_number(tmp_path, suite):
+    whole, cut = _ended(tmp_path / "a", suite, {}), _ended(tmp_path / "b", suite, {0: "turn_limit", 1: "budget"})
+    result = compare_scorecards(whole, cut)
+    assert result["main"]["difference"] == 0 and not result["main"].get("bound")        # scored as any other session
+    text = format_comparison(result)
+    planned = sum(len(c["runs"]) for c in json.loads(cut.read_text())["cells"]["base"].values())
+    assert (f"Stopped by a limit of turns, time or cost, and scored on what they did: first (base): 0 of {planned}, "
+            f"second (base): 2 of {planned}.") in text
+    assert "INCOMPLETE" not in text
+
+
+@pytest.mark.parametrize("suite", SUITES)
+def test_a_lost_session_is_never_the_agents_zero(tmp_path, suite):
+    whole, lost = _ended(tmp_path / "a", suite, {}), _ended(tmp_path / "b", suite, {0: "error"})
+    old = _ended(tmp_path / "old", suite, {0: "error"}, old=True)               # its row says scored, with 0
+    result, again = compare_scorecards(whole, lost), compare_scorecards(whole, old)
+    assert result["main"] == again["main"] and result["main"]["missing"] == [0, 1]
+    for text in (format_comparison(result), format_comparison(again)):
+        assert "INCOMPLETE SCORING" in text and "1 of second (base) have no score" in text
+
+
+def test_an_old_reserved_scorecard_with_unfinished_sessions_is_refused(tmp_path):
+    whole, cut = _ended(tmp_path / "a", "graded", {}), _ended(tmp_path / "b", "graded", {0: "turn_limit"}, old=True)
+    doc = json.loads(cut.read_text())
+    doc["bench"]["reserved"], doc["cells"] = True, None
+    cut.write_text(json.dumps(doc))
+    with pytest.raises(AgentError, match="does not say which of the others were stopped by a limit"):
+        compare_scorecards(whole, cut)
+
+
 # ---------- exact equivalence with one run holding all markets ----------
 
 @pytest.mark.parametrize("suite", ["developer", EARLIER_SUITE])

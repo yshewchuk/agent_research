@@ -390,7 +390,7 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
             return
         entry.update(run=summary.get("run"), ended=summary.get("ended"), detail=summary.get("detail") or "",
                      summary=summary)
-        if bench_api and summary["ended"] in ("gate_failure", "error"):
+        if summary["ended"] in FAILED_ENDS:
             entry["scoring_problem"] = "provider session failed"
         if on_end is not None:
             on_end(entry)
@@ -484,7 +484,7 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
         if entry["run"]:
             keep_and_score(entry)
         if review_answers is not None and interrupted is None:
-            failed = bool(bench_api and (not entry["run"] or entry.get("scoring_problem")))
+            failed = not entry["run"] or bool(entry.get("scoring_problem"))
             reviews.extend(score_reviews(Ledger(inst.ledger_dir), entry["run"], entry["submissions"],
                                          review_answers, allow_holdout, failed=failed))
         if not keep:

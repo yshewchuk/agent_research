@@ -4,11 +4,13 @@ import json
 import shutil
 import stat
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
 from engine.agents import AgentError
+from engine.agents.settings import BenchAPI
 from engine.agents.trial import _snapshot, make_trial_instance, run_trial
 from engine.cli import main
 from engine.config import ConfigError, Instance
@@ -281,3 +283,23 @@ def test_evaluator_discovers_and_copies_the_same_submissions(source, tmp_path, m
     assert [r["submissions"] for r in manifest["runs"]] == ([[sid] for sid in original] if each else [original])
     for entry in manifest["runs"]:
         assert entry["summary"]["available"] == original
+
+
+@pytest.mark.parametrize("api", [None, BenchAPI("openrouter", "unused", "not-a-key")])
+@pytest.mark.parametrize("ends, counts", [("finished", True), ("turn_limit", True), ("time_limit", True), ("budget", True),
+                                          ("error", False), ("gate_failure", False)])
+def test_a_session_is_scored_unless_it_was_lost_whichever_its_provider(source, tmp_path, monkeypatch, api, ends, counts):
+    from engine.agents import trial
+
+    def session(inst, *args, **kwargs):
+        Ledger(inst.ledger_dir).write_run({"id": "run-1", "role": "finder", "store": "disguised", "status": "closed"})
+        return {"run": "run-1", "ended": ends, "detail": ""}
+
+    monkeypatch.setattr(trial, "run_agent", session)
+    monkeypatch.setattr(trial, "score_run", lambda inst, run, answers, label: {"label": label, "run": run, "signals": []})
+    monkeypatch.setattr(trial, "load_answers", lambda *a, **k: SimpleNamespace(store="disguised", as_dict=dict))
+    monkeypatch.setattr(trial, "combine", lambda cards, answers: {"runs": cards})
+    monkeypatch.setattr(trial, "write_scorecard", lambda *a: None)
+    monkeypatch.setattr(trial, "format_scorecard", lambda *a: "")
+    entry, = run_trial(source, tmp_path / "out", "disguised", model=MODEL, answers_file="answers", bench_api=api)["runs"]
+    assert ("scoring_problem" in entry) is not counts

@@ -79,6 +79,7 @@ from .developer_market import (
     oracle_strategy,
 )
 from .earlier_market import GOOD as EARLIER_GOOD, SITUATIONS as EARLIER_SITUATIONS, SUITE as EARLIER_SUITE
+from .endings import count_endings
 from .scoring_jobs import ScoringJobFailed
 from .trial import make_trial_instance
 
@@ -710,9 +711,7 @@ def score_developer_trial(manifest: dict, market_instance: Instance, answers_pat
         "sub_variant": answers.get("sub_variant"),
         "runs": rows,
         "report": None,
-        "started": sum(r["run"] is not None for r in rows),
-        "finished": sum(r["ended"] == "finished" for r in rows),
-        "scored": sum(bool(r["scored"]) for r in rows),
+        **count_endings(rows),
     }
 
 

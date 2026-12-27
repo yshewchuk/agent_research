@@ -120,8 +120,9 @@ is `OPENAI_API_KEY`. Use an endpoint you trust with the set-up's texts and tool 
   On rate limits, dropped connections and short outages, the runner follows the Retry-After
   header or waits 1, 2, 4, 8, 16, 32, 60 and 60 seconds between attempts.
   All waits count toward the session deadline.
-- As with Claude Code, a session that reaches a time or turn limit is scored on what it did.
-  Provider errors and failed tool checks leave a session unscored. Its records are kept.
+- As with Claude Code, a session that reaches a limit of turns, time or cost is scored on what it did.
+  Provider errors and failed tool checks leave a session of any provider, Claude Code included, unscored.
+  Its records are kept.
   An evaluator failure counts as a missing verdict for its submission. Partial work from
   that session earns no score and adds no missed trick.
 
@@ -233,6 +234,11 @@ With three runs a side, only a line on which every run of one set-up lies above 
 other can qualify; an effect found by three runs against none does, by three against one does not.
 Use five or more a side for a decision. Each line is judged alone, so among some twenty-five lines one
 or two can qualify by luck: look for lines that agree, and repeat with another `--seed`.
+
+**How sessions end.** A session stopped by its limit of turns, time or cost is a result of the agent: it is
+scored on what it did, and the line `stopped by limit` says how many there were. A session that ended in an
+error, or did not start, was lost to the machine or the provider: it has no score on any provider, and it is
+never the agent's zero. Until 27 December 2026 a lost Claude Code session was scored on what it had done.
 
 **If the bench stops early**, by an error or by Ctrl-C, the scorecard keeps every trial that had finished.
 It is marked INCOMPLETE at the top and names the parts that are missing. A trial that was stopped
@@ -696,6 +702,11 @@ market with no scored session on one side is left out on both. The figures shown
 the markets compared, so that they and the difference come from the same sums. A verdict that the missing scores
 could overturn becomes `cannot tell`. The comparison is not refused, because one session that could not be scored
 would then cost all the others, and the bound says how much it can matter.
+
+Sessions that a limit stopped are compared as they are scored, and one line gives their number on both sides. A
+scorecard from before 27 December 2026 is counted again from its rows, so a session that was lost loses the
+score it had. A `--reserved` one has no rows: if some of its sessions did not finish, it cannot say why, and it
+is refused.
 
 Comparison refuses if either scorecard is unfinished, if the suite, generator version, reserved
 mode, bar geometry or seeds differ, or if a multi-setup scorecard is given without `--setup-a`

@@ -21,8 +21,9 @@ from . import AgentError
 from .developer_market import DEV_BARS, FINDER_UNSEEN_BARS, GENERATOR_VERSION, HOLDOUT_BARS, SITUATIONS, UNSEEN_BARS
 from .developer_scoring import STOPPED_BY_THE_GATES, score_after_checks, strategy_scores_after_checks, without_errors
 from .earlier_market import ROOM, SITUATIONS as EARLIER_SITUATIONS, SUITE as EARLIER_SUITE, still_pays
-from .graded_scorecard import (ALPHA, DEALS, bound_line, compare_graded, compare_scores, compared_scored, scored_of,
-                               side_by_side, unscored_line)
+from .endings import LIMITED, count_cells, limits_line, recounted, without_lost
+from .graded_scorecard import (ALPHA, DEALS, _is_unfinished, bound_line, compare_graded, compare_scores, compared_scored,
+                               compared_totals, scored_of, side_by_side, unscored_line)
 from ..gates.core import INSUFFICIENT, NOT_RELEASED
 
 MAIN = "score_after_checks"
@@ -170,7 +171,7 @@ def _claims_counter(subset: dict[str, dict]) -> dict[str, int]:
 
 def _aggregate_subset(subset: dict[str, dict], mlist: list[str], runs_per_market: int,
                       *, include_claims: bool = False, keys: tuple[str, ...] = OVERALL_KEYS) -> dict:
-    stats: dict[str, Any] = {k: sum(c[k] for c in subset.values()) for k in ("finished", "started", "scored")}
+    stats: dict[str, Any] = count_cells(subset.values())
     stats["sessions"] = len(mlist) * runs_per_market
     for k in keys:
         stats[k] = _mean_across_markets(subset, k) if k in (*SCORES, BEST) else _sum_across_markets(subset, k)
@@ -220,9 +221,9 @@ def _compare_key(key: str, pairs: list[tuple[list, list]], **how) -> dict:
 
 
 def _recounted(cell: dict) -> dict:
-    """The cell, with no score for a session whose evaluation ended in an error. Older scorecards gave it one."""
-    runs = [without_errors(r) for r in cell["runs"]]
-    return dict(cell, runs=runs, scored=sum(bool(r.get("scored")) for r in runs))
+    """The cell, with no score for a session that was lost or whose evaluation ended in an error. Older scorecards
+    gave them one."""
+    return recounted(cell, lambda r: without_errors(without_lost(r)))
 
 
 def summarize_developer(card: dict) -> dict:
@@ -315,31 +316,6 @@ def _pick_setup(doc: dict, wanted: str | None, label: str) -> str:
     raise AgentError(f"{label} scorecard holds {len(names)} set-ups ({', '.join(names)}); name one explicitly")
 
 
-def _is_unfinished(doc: dict) -> str | None:
-    b = doc["bench"]
-    if not b.get("finished"):
-        return f"stopped early ({b['stopped']})" if b.get("stopped") else "not finished"
-    missing = doc.get("missing")
-    if isinstance(missing, list) and missing:
-        return f"missing {len(missing)} part(s)"
-    if isinstance(missing, int) and missing > 0:
-        return f"missing {missing} part(s)"
-    overall = (doc.get("totals") or {}).get("overall") or {}
-    for name, stats in overall.items():
-        if isinstance(stats, dict):
-            planned, finished = stats.get("sessions"), stats.get("finished")
-            if isinstance(planned, int) and isinstance(finished, int) and finished < planned:
-                return f"{name}: only {finished} of {planned} session(s) finished"
-    evaluator = doc.get("evaluator")
-    if isinstance(evaluator, dict) and isinstance(evaluator.get("setups"), dict):
-        for name, stats in evaluator["setups"].items():
-            if isinstance(stats, dict):
-                planned, finished = stats.get("sessions"), stats.get("finished")
-                if isinstance(planned, int) and isinstance(finished, int) and finished < planned:
-                    return f"{name} on evaluator: only {finished} of {planned} session(s) finished"
-    return None
-
-
 def _with_main_score(doc: dict, label: str) -> dict:
     """The scorecard, with the main score worked out again from its rows if it was written under an earlier rule."""
     if doc["bench"].get("score_rule") == SCORE_RULE:
@@ -362,6 +338,7 @@ def compare_developer_scorecards(doc_a: dict, path_a: Path, doc_b: dict, path_b:
     """Compare two finished scorecards of one developer suite on the same seeds (second minus first)."""
     ba, bb = doc_a["bench"], doc_b["bench"]
     suite = ba.get("suite") or "developer"
+    doc_a, doc_b = _with_main_score(doc_a, "first"), _with_main_score(doc_b, "second")
     for label, doc in (("first", doc_a), ("second", doc_b)):
         why = _is_unfinished(doc)
         if why is not None:
@@ -388,7 +365,6 @@ def compare_developer_scorecards(doc_a: dict, path_a: Path, doc_b: dict, path_b:
 
     name_a = _pick_setup(doc_a, setup_a, "first")
     name_b = _pick_setup(doc_b, setup_b, "second")
-    doc_a, doc_b = _with_main_score(doc_a, "first"), _with_main_score(doc_b, "second")
 
     vec_a = doc_a["comparison_data"][name_a]
     vec_b = doc_b["comparison_data"][name_b]
@@ -516,7 +492,7 @@ def format_developer_comparison(result: dict) -> str:
     warning = unscored_line(scored := compared_scored(result, "overall"))
     lines = [
         ("Earlier-work bench comparison" if suite == EARLIER_SUITE else "Developer bench comparison") + (" (RESERVED)" if result["reserved"] else ""),
-        *warning, *bound_line(list(scored), result["main"]),
+        *warning, *bound_line(list(scored), result["main"]), *limits_line(compared_totals(result, "overall")),
         f"Generator v{result['generator_version']}, {result['total_markets']} market(s) "
         f"({result['markets']} per situation), seeds digest {result['seeds_sha256'][:12]}.",
         f"  first:  {a['setup']} from {a['path']} (engine {a['engine_commit'] or 'unknown'}"
@@ -591,7 +567,7 @@ def format_developer(card: dict) -> str:
     cells = card["totals"]["overall"]
     comparisons = (card.get("comparison") or {}).get("overall")
     rows = [["Overall", *names] + (["difference per run"] if comparisons else [])]
-    for key in ("sessions", "started", "finished", "scored", *_keys(suite)):
+    for key in ("sessions", "started", "finished", LIMITED, "scored", *_keys(suite)):
         values = [cells[n].get(key) for n in names]
         if comparisons:
             values = side_by_side(values, comparisons.get(key), bool(unscored) or not b["finished"])

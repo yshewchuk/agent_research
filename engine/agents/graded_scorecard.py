@@ -41,6 +41,7 @@ from typing import Any
 import numpy as np
 
 from . import AgentError
+from .endings import LIMITED, count_cells, limits_line
 from .failed_calls import KEY as FAILED_CALLS
 from .failed_calls import compare_docs, with_failed_calls
 from .graded_market import GENERATOR_VERSION, KINDS, TIERS
@@ -440,7 +441,7 @@ def summarize_graded(card: dict) -> dict:
         for setup in setup_names:
             cells = card["cells"][setup]
             subset = {m: cells[m] for m in mlist if m in cells}
-            stats: dict[str, Any] = {k: sum(c[k] for c in subset.values()) for k in ("finished", "started", "scored")}
+            stats: dict[str, Any] = count_cells(subset.values())
             stats["sessions"] = len(mlist) * card["bench"]["runs"]
             for k in keys:
                 stats[k] = _mean_across_markets(subset, k) if k in MEAN_KEYS else _sum_across_markets(subset, k)
@@ -512,6 +513,8 @@ def _pick_setup(doc: dict, wanted: str | None, label: str) -> str:
 
 
 def _is_unfinished(doc: dict) -> str | None:
+    """Why a scorecard is not one of a whole benchmark. Sessions that a limit stopped count as they are, and lost ones
+    have no score, which a comparison says; the evaluators' part is in no comparison."""
     b = doc["bench"]
     if not b.get("finished"):
         return f"stopped early ({b['stopped']})" if b.get("stopped") else "not finished"
@@ -529,16 +532,9 @@ def _is_unfinished(doc: dict) -> str | None:
                 if not isinstance(stats, dict):
                     continue
                 planned, finished = stats.get("sessions"), stats.get("finished")
-                if isinstance(planned, int) and isinstance(finished, int) and finished < planned:
-                    return f"{name} on {group}: only {finished} of {planned} session(s) finished"
-    evaluator = doc.get("evaluator")
-    if isinstance(evaluator, dict) and isinstance(evaluator.get("setups"), dict):
-        for name, stats in evaluator["setups"].items():
-            if not isinstance(stats, dict):
-                continue
-            planned, finished = stats.get("sessions"), stats.get("finished")
-            if isinstance(planned, int) and isinstance(finished, int) and finished < planned:
-                return f"{name} on evaluator: only {finished} of {planned} session(s) finished"
+                if LIMITED not in stats and isinstance(planned, int) and isinstance(finished, int) and finished < planned:
+                    return (f"{name} on {group}: only {finished} of {planned} session(s) finished, and this older scorecard "
+                            "does not say which of the others were stopped by a limit and which were lost")
     return None
 
 
@@ -722,6 +718,10 @@ def format_comparison(result: dict) -> str:
     return with_failed_calls(text, sides, calls["comparison"])
 
 
+def compared_totals(result: dict, *groups: str) -> dict[str, list[dict | None]]:
+    return {f"{side} ({result[side]['setup']})": [result[side]["totals"].get(g) for g in groups] for side in ("first", "second")}
+
+
 def compared_scored(result: dict, *groups: str) -> dict[str, tuple[int, int]]:
     """`scored_of` the two sides of a comparison, each named as its column is."""
     return {f"{side} ({result[side]['setup']})":
@@ -743,7 +743,7 @@ def _format_suite_comparison(result: dict) -> str:
     warning = unscored_line(scored := compared_scored(result, "planted", "none"))
     lines = [
         "Graded bench comparison" + (" (RESERVED)" if result["reserved"] else ""),
-        *warning, *bound_line(list(scored), m),
+        *warning, *bound_line(list(scored), m), *limits_line(compared_totals(result, "planted", "none")),
         f"Generator v{result['generator_version']}, {result['markets']} planted market(s), "
         f"seeds digest {result['seeds_sha256'][:12]}.",
         f"  first:  {a['setup']} from {a['path']} (engine {a['engine_commit'] or 'unknown'}"

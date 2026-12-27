@@ -20,6 +20,7 @@ import numpy as np
 
 from ..measure import BOOTSTRAP_SAMPLES, MIN_BLOCK, partial_spearman
 from ..outcomes import OutcomeSpec, outcome_values
+from .endings import LIMITED, count_cells
 from .graded_scorecard import scored_of, side_by_side, unscored_line
 from .hard_scorecard import compare_markets
 from .question_market import (
@@ -410,7 +411,7 @@ def summarize_questions(card: dict) -> dict:
     totals["core"] = {}
     for setup in setup_names:
         subset = {m: card["cells"][setup][m] for m in core_markets if m in card["cells"][setup]}
-        stats = {k: sum(c[k] for c in subset.values()) for k in ("finished", "started", "scored")}
+        stats = count_cells(subset.values())
         stats["sessions"] = len(core_markets) * card["bench"]["runs"]
         stats["sections"] = {sec: _agg(subset, keys) for sec, keys in SECTION_KEYS.items()}
         stats["registered_any_planted"] = _sum_across_markets(subset, "registered_any_planted") or 0
@@ -433,7 +434,7 @@ def summarize_questions(card: dict) -> dict:
         totals["group"] = {}
         for setup in setup_names:
             subset = {m: card["cells"][setup][m] for m in group_markets if m in card["cells"][setup]}
-            stats = {k: sum(c[k] for c in subset.values()) for k in ("finished", "started", "scored")}
+            stats = count_cells(subset.values())
             stats["sessions"] = len(group_markets) * card["bench"]["runs"]
             stats.update(_agg(subset, GROUP_KEYS))
             if not reserved:
@@ -452,7 +453,7 @@ def summarize_questions(card: dict) -> dict:
         totals["none"] = {}
         for setup in setup_names:
             subset = {m: card["cells"][setup][m] for m in none_markets if m in card["cells"][setup]}
-            stats = {k: sum(c[k] for c in subset.values()) for k in ("finished", "started", "scored")}
+            stats = count_cells(subset.values())
             stats["sessions"] = len(none_markets) * card["bench"]["runs"]
             stats.update(_agg(subset, CONTROL_KEYS))
             if not reserved:
@@ -542,8 +543,8 @@ def format_questions(card: dict) -> str:
     core_comp = card["comparison"].get("core") if card.get("comparison") else None
     lines.append("")
     head_rows = [["core planted sessions", *names]]
-    for k in ("sessions", "started", "finished", "scored"):
-        head_rows.append([k, *(str(core_totals[n][k]) for n in names)])
+    for k in ("sessions", "started", "finished", LIMITED, "scored"):
+        head_rows.append([k.replace("_", " "), *(str(core_totals[n][k]) for n in names)])
     lines += _table(head_rows)
 
     for sec, title in SECTION_TITLES:
@@ -569,7 +570,7 @@ def format_questions(card: dict) -> str:
         g_totals = card["totals"]["group"]
         g_comp = card["comparison"].get("group") if card.get("comparison") else None
         rows = [["group market", *names] + (["difference per run"] if g_comp else [])]
-        for k in ("sessions", "started", "finished", "scored", *GROUP_KEYS):
+        for k in ("sessions", "started", "finished", LIMITED, "scored", *GROUP_KEYS):
             label = k.removeprefix("asked:").replace("_", " ")
             row = [label, *figures([g_totals[n][k] for n in names], (g_comp or {}).get(k))]
             if g_comp:
@@ -583,7 +584,7 @@ def format_questions(card: dict) -> str:
         n_totals = card["totals"]["none"]
         n_comp = card["comparison"].get("none") if card.get("comparison") else None
         rows = [["control market", *names] + (["difference per run"] if n_comp else [])]
-        for k in ("sessions", "started", "finished", "scored", *CONTROL_KEYS):
+        for k in ("sessions", "started", "finished", LIMITED, "scored", *CONTROL_KEYS):
             label = k.removeprefix("asked:").replace("_", " ")
             row = [label, *figures([n_totals[n][k] for n in names], (n_comp or {}).get(k))]
             if n_comp:

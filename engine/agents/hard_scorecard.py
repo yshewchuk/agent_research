@@ -6,6 +6,7 @@ import math
 
 import numpy as np
 
+from .endings import count_cells
 from .graded_scorecard import scored_of, side_by_side, unscored_line
 from .scoring import FULL, PART, naive_capture
 
@@ -127,7 +128,7 @@ def summarize(card):
         totals[group] = {}
         for setup, cells in card["cells"].items():
             subset = {m: cells[m] for m in markets if m in cells}
-            stats = {k: sum(c[k] for c in subset.values()) for k in ("finished", "started", "scored")}
+            stats = count_cells(subset.values())
             stats["sessions"] = len(markets) * card["bench"]["runs"]
             for k in keys:
                 groups = [[v for v in _values(c, k) if v is not None] for c in subset.values()]

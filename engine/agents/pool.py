@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from . import AgentError
+from .endings import knows_endings, recounted
 from .failed_calls import KEY as FAILED_CALLS
 from .failed_calls import _mean as _mean_shares
 
@@ -77,8 +78,7 @@ def _disk_setup_fingerprint(out_dir: Path, name: str, markets: Sequence[str] = (
 
 def _check_fit(docs: list[dict], paths: list[Path], setup: str | None, label: str) -> tuple[str, str, dict, list[dict], bool]:
     """Verify every scorecard in `docs` fits in one pooled side; return `(suite, setup_name, ref_entry, docs, contents_unchecked)`."""
-    from .developer_scorecard import _is_unfinished as dev_unfinished, _with_main_score
-    from .graded_scorecard import _is_unfinished as finder_unfinished, _pick_setup
+    from .graded_scorecard import _is_unfinished, _pick_setup
 
     ref_b = docs[0]["bench"]
     suite = ref_b.get("suite") or "basic"
@@ -93,9 +93,8 @@ def _check_fit(docs: list[dict], paths: list[Path], setup: str | None, label: st
         )
 
     is_dev = suite in DEVELOPER_SUITES
-    unfinished = dev_unfinished if is_dev else finder_unfinished
     for doc in docs:
-        why = unfinished(doc)
+        why = _is_unfinished(doc)
         if why is not None:
             raise AgentError(f"cannot pool an unfinished scorecard ({label}: {why})")
 
@@ -162,8 +161,6 @@ def _check_fit(docs: list[dict], paths: list[Path], setup: str | None, label: st
         raise AgentError(f"cannot pool {label}: set-up {name!r} has different file contents")
     contents_unchecked = len(known) < len(docs)
 
-    if is_dev:
-        docs = [_with_main_score(doc, label) for doc in docs]
     return suite, name, ref_entry, docs, contents_unchecked
 
 
@@ -519,6 +516,22 @@ def _pool_developer(docs: list[dict], suite: str, name: str, ref_entry: dict, la
     return summarized
 
 
+def _by_todays_rules(doc: dict, label: str) -> dict:
+    """An ordinary scorecard written before today's rules, worked out again from its rows: which sessions have a
+    score, and a developer's score after the checks."""
+    from .developer_scorecard import _with_main_score
+    from .graded_scorecard import summarize_graded
+    from .sources_scorecard import summarize_sources
+
+    suite = doc["bench"].get("suite")
+    if suite in DEVELOPER_SUITES:
+        return _with_main_score(doc, label)
+    if suite not in FINDER_SUITES or not doc.get("cells") or knows_endings(doc):
+        return doc
+    doc = dict(doc, cells={name: {m: recounted(c) for m, c in cells.items()} for name, cells in doc["cells"].items()})
+    return (summarize_graded if suite == "graded" else summarize_sources)(doc)
+
+
 def pool_side(paths: Sequence[str | Path], setup: str | None, label: str) -> tuple[dict, list[Path], bool]:
     """Load one scorecard, or pool several scorecards of one side into a single scorecard.
 
@@ -536,6 +549,7 @@ def pool_side(paths: Sequence[str | Path], setup: str | None, label: str) -> tup
     if any(doc["bench"].get("shared_record") for doc in docs):
         raise AgentError(f"the {label} scorecard holds sessions that share a record, which are not independent; "
                          "use `research agent compare-shared`")
+    docs = [_by_todays_rules(doc, label) for doc in docs]
     if len(docs) == 1:
         return docs[0], resolved, False
     suite, name, ref_entry, docs, contents_unchecked = _check_fit(docs, resolved, setup, label)

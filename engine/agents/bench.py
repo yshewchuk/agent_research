@@ -84,6 +84,7 @@ from .developer_market import (DEV_BARS as DEV_BENCH_BARS, FINDER_UNSEEN_BARS as
 from .developer_scorecard import (format_developer, seeds_digest as developer_seeds_digest, summarize_developer)
 from .developer_scoring import score_developer_trial, write_developer_answers
 from .earlier_scoring import write_earlier_answers
+from .endings import count_endings
 from .graded_market import GENERATOR_VERSION as GRADED_GENERATOR_VERSION, GradedMarket, graded_market
 from .failed_calls import KEY as FAILED_CALLS
 from .failed_calls import CallWatch, with_failed_calls
@@ -579,8 +580,7 @@ def finder_cell(manifest: dict, planted: list[str]) -> dict:
             if row["unscored"] and card.get("problem"):
                 row["scoring_problem"] = card["problem"]
         rows.append(row)
-    cell = {"runs": rows, "report": None, "started": sum(r["run"] is not None for r in rows),
-            "finished": sum(r["ended"] == "finished" for r in rows), "scored": sum(r["scored"] for r in rows)}
+    cell = {"runs": rows, "report": None, **count_endings(rows)}
     cell["values"] = {key: [r[key] for r in rows] for key in MEASURES}
     for effect in planted:
         cell["values"][f"found:{effect}"] = [r["found"].get(effect) for r in rows]

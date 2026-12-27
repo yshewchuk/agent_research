@@ -25,6 +25,7 @@ from typing import Any
 import numpy as np
 
 from . import AgentError
+from .endings import COUNTS, count_cells, limits_line
 from .graded_scorecard import (
     ALPHA,
     DEALS,
@@ -36,6 +37,7 @@ from .graded_scorecard import (
     compare_graded,
     compare_scores,
     compared_scored,
+    compared_totals,
     scored_of,
     session_score,
     side_by_side,
@@ -376,7 +378,7 @@ def summarize_sources(card: dict) -> dict:
         for setup in setup_names:
             cells = card["cells"][setup]
             subset = {m: cells[m] for m in mlist if m in cells}
-            stats: dict[str, Any] = {k: sum(c[k] for c in subset.values()) for k in ("finished", "started", "scored")}
+            stats: dict[str, Any] = count_cells(subset.values())
             stats["sessions"] = len(mlist) * card["bench"]["runs"]
             if card["bench"].get("shared_record"):               # its rows may end early, by the stop rule
                 stats["sessions"] = sum(len(c["runs"]) for c in subset.values())
@@ -556,7 +558,7 @@ def format_sources_comparison(result: dict) -> str:
     warning = unscored_line(scored := compared_scored(result, "planted", "none"))
     lines = [
         f"{family.suite.title()} bench comparison" + (" (RESERVED)" if result["reserved"] else ""),
-        *warning, *bound_line(list(scored), m),
+        *warning, *bound_line(list(scored), m), *limits_line(compared_totals(result, "planted", "none")),
         f"Generator v{result['generator_version']}, {result['markets']} planted market(s), "
         f"seeds digest {result['seeds_sha256'][:12]}.",
         f"  first:  {a['setup']} from {a['path']} (engine {a['engine_commit'] or 'unknown'}"
@@ -640,7 +642,7 @@ def format_sources(card: dict) -> str:
             continue
         comparisons = (card.get("comparison") or {}).get(group)
         rows = [[title, *names] + (["difference per session"] if comparisons else [])]
-        for key in ("finished", "started", "scored", "sessions", *keys, "total_minutes", "total_cost_usd"):
+        for key in (*COUNTS, "sessions", *keys, "total_minutes", "total_cost_usd"):
             if key not in cells[names[0]]:
                 continue
             label = KEY_LABELS.get(key, key.replace("_", " "))

@@ -665,24 +665,6 @@ def test_compare_scorecards_refusals(tmp_path, capsys):
     with pytest.raises(AgentError, match="cannot find"):
         compare_scorecards(good, tmp_path / "does_not_exist")
 
-    # Scorecard where bench.finished is set but an agent session did not finish is refused
-    partial_sess = json.loads(good.read_text())
-    partial_sess["totals"]["planted"]["base"]["finished"] -= 1
-    ps_path = tmp_path / "partial_sess" / "scorecard.json"
-    ps_path.parent.mkdir()
-    ps_path.write_text(json.dumps(partial_sess))
-    with pytest.raises(AgentError, match="unfinished"):
-        compare_scorecards(good, ps_path)
-
-    # Scorecard with unfinished evaluator session is also refused
-    partial_eval = json.loads(good.read_text())
-    partial_eval["evaluator"] = {"setups": {"base": {"sessions": 4, "finished": 3}}}
-    pe_path = tmp_path / "partial_eval" / "scorecard.json"
-    pe_path.parent.mkdir()
-    pe_path.write_text(json.dumps(partial_eval))
-    with pytest.raises(AgentError, match="unfinished"):
-        compare_scorecards(good, pe_path)
-
 
 # ---------- CLI defaults, session counts, and seed-range validation ----------
 
