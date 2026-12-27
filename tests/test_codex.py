@@ -5,6 +5,7 @@ import os
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -345,6 +346,13 @@ def test_sessions_start_one_after_another(made, tmp_path):
     hold(inst, api, ["Done."])
     api.wait_turn()                                                    # a session that ended has given up its turn
     api.started()
+
+
+def test_as_many_at_once_as_allowed(command, made):
+    inst, api = made(command)
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        held = list(pool.map(lambda _: hold(inst, api, [call("list_universe", {})], ["Done."])[0], range(AT_ONCE)))
+    assert [s["ended"] for s in held] == ["finished"] * AT_ONCE and len({s["run"] for s in held}) == AT_ONCE
 
 
 # ---------- a benchmark ----------

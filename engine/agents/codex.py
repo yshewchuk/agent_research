@@ -378,7 +378,7 @@ class Codex:
             say(f"Codex dry run for the {role} with {summary['model']}: exactly our tools and texts")
 
     def wait_turn(self, cancel: threading.Event | None = None) -> None:
-        """Sessions start one after another, each once the one before has had its first reply (`started`).
+        """Sessions start one after another, each once the one before has had its first reply or a minute (`started`).
         A login that is due for renewal is then renewed by one of them, and the others read the new one.
         Started together, they would each send the same renewal, of which only the first is good."""
         while not _starting.acquire(timeout=0.25):

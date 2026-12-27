@@ -13,7 +13,7 @@ from signal import SIGINT
 import pytest
 import yaml
 
-from engine.agents import AgentError, bench, rows, trial
+from engine.agents import AgentError, bench, codex, rows, trial
 from engine.agents.bench import Setup, read_setup, run_bench
 from engine.agents.bench_market import HELD_BACK
 from engine.agents.graded_scorecard import compare_scorecards
@@ -24,7 +24,9 @@ from engine.cli import main
 from engine.config import Instance
 from engine.instance import TEMPLATES
 from engine.ledger import Ledger
+from tests import codex_stub
 from tests.agentkit import MODEL, ledger_rows
+from tests.codexkit import make_login
 from tests.test_bench import needs_sandbox, scripted as register, setup_folder
 from tests.test_marketwide_bench import outcome_of
 
@@ -553,6 +555,33 @@ def test_rows_on_another_provider_and_made_longer(tmp_path, monkeypatch, markets
     (folder / ".env").unlink()
     with pytest.raises(AgentError, match="set BENCH_KEY"):
         rows.extend(out, 1, say=lambda _: None)
+
+
+def test_rows_on_codex_wait_for_the_plans_limit(tmp_path, monkeypatch, markets, one_market, quiet):
+    """The dry run is real, on the stub of Codex; the sessions are stood in for."""
+    monkeypatch.setattr(codex, "SYSTEM_SETTINGS", tmp_path / "etc-codex")
+    monkeypatch.setattr(codex, "_logins", {})
+    folder, apis, said = tmp_path / "plan", [], []
+    (folder / "config").mkdir(parents=True)
+    (folder / "config" / "agents.yaml").write_text(yaml.safe_dump({"provider": "codex", "parallel": 1, "work_dir": str(tmp_path / "work"), "codex": {
+        "home": str(make_login(tmp_path / "login")), "command": str(codex_stub.install(tmp_path / "bin"))}}))
+
+    def play(market, n):
+        if len(apis) == 2:
+            apis[-1].stopped = "the plan's usage limit was reached"
+            return "error", []
+        return []
+
+    agents = Agents(monkeypatch, play)
+    stand_in = trial.run_agent
+    monkeypatch.setattr(trial, "run_agent", lambda *args, bench_api=None, **kw: apis.append(bench_api) or stand_in(*args, bench_api=bench_api, **kw))
+    out = tmp_path / "out"
+    card = run_bench(out, [read_setup(str(folder))], runs=2, **{**quiet, "model": "gpt-6.2-sol", "say": said.append})
+    assert len(apis) == 2 and card["setups"][0]["effort"] == "medium" and sum("dry run" in text for text in said) == 1
+    assert sum(r["ended"] == "not run" for m in ("planted", "none") for r in card["cells"]["plan"][m]["runs"]) == 2 and card["missing"]
+    card = rows.extend(out, 0, say=said.append)                          # later: the sessions that were not held
+    assert len(apis) == 4 and sum("dry run" in text for text in said) == 2 and not (out / "dry-run").exists()
+    assert [r["ended"] for m in ("planted", "none") for r in card["cells"]["plan"][m]["runs"]].count("finished") == 3
 
 
 def test_the_commands(tmp_path, monkeypatch, markets, one_market, quiet, capsys):

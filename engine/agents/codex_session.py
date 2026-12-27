@@ -28,6 +28,7 @@ from .settings import Budget
 
 PREFIX = f"mcp__{SERVER_NAME}__"
 RECORD_SECONDS = 5.0                       # how far Codex's record may be behind its events
+TURN_SECONDS = 60.0                        # after this a login that was due for renewal has been renewed, reply or not
 # In Codex's record, what the model said, thought, asked for and was answered. Codex shortens a very long conversation itself.
 ORDINARY = {"reasoning", "function_call", "function_call_output", "compaction", "context_compaction", "compaction_trigger"}
 # Refusals of what was sent. Any other failed request is the provider's.
@@ -269,7 +270,7 @@ def run_session(api: Codex, model: str, effort: str, role_text: str, prompt: str
             if not session.init and (wrong := gate(must=False)):
                 ended, detail, api.stopped = "gate_failure", wrong, api.stopped or f"a session was not given what it should be: {wrong}"
                 break
-            if record.replies:
+            if record.replies or now >= clock + TURN_SECONDS:
                 turn_over()
             if record.shortened > shortened:
                 shortened = record.shortened
