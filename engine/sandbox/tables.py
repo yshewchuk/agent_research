@@ -2,9 +2,10 @@
 
 One table comes back as `table`. A dict that holds tables, or dicts with values of their own, comes
 back as `tables`: each under its name, names inside names joined with " / ". What fits one table
-stays one: named numbers, and columns that share their row labels. Nothing is dropped or blanked:
-what a cell cannot show is refused with a message that says how to return it, text too long for a
-cell ends in an ellipsis, and only NaN, NaT and None are null.
+stays one: named numbers, and columns that share their row labels. Nothing is dropped or blanked
+silently: what a cell cannot show is refused with a message that says how to return it, text too long for a
+cell ends in an ellipsis, and only NaN, NaT and None are null. Tables that `study` made and that are too
+large together are cut to their strongest rows, and the reply says so (study.py, `_left_out`).
 """
 from __future__ import annotations
 
@@ -111,6 +112,12 @@ def readable(out, data, job: dict) -> dict:
     found = _split(out)
     sizes = [t.shape for _, t in found]
     cells = sum(max(1, r, c, r * c) for r, c in sizes)
+    if cells > max_cells and len(found) > 1:
+        from .study import _fitted
+
+        cut = _fitted([t for _, t in found], max_cells)
+        if cut is not None:
+            found, cells = [(name, t) for (name, _), t in zip(found, cut)], max_cells
     if len(found) == 1 and sizes[0][0] * sizes[0][1] > max_cells:
         raise ValueError("the table has {} rows x {} columns = {} cells; at most {} are returned".format(
             *sizes[0], sizes[0][0] * sizes[0][1], max_cells))

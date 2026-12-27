@@ -223,9 +223,11 @@ def _result_signal(out, data, job) -> dict:
 
 
 def _result_table(out, data, job) -> dict:
+    from .study import _left_out
     from .tables import readable
 
-    return readable(out, data, job)
+    doc, missing = readable(out, data, job), _left_out()
+    return {**doc, "left_out": missing[:int(job["max_left_out"])]} if missing else doc
 
 
 def _result_chart(out, data, job) -> dict:
