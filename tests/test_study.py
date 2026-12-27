@@ -418,6 +418,25 @@ def test_a_mistake_is_answered_with_what_was_wrong_and_a_correct_call(call, said
     assert type(e.value).__name__ in ("TypeError", "ValueError")
 
 
+def test_a_table_returned_twice_is_cut_once_and_one_changed_since_is_the_codes_own(left_out):
+    many = {f"v{i}": X.shift(i) for i in range(50)}
+    t = study.screen(D, many, RET)
+    assert t.size > 200
+    one, two = study._fitted([t, t], 400)
+    assert one is two and 100 < one.size <= 200
+    changed, other = study.screen(D, many, RET), study.screen(D, many, RET)
+    changed.loc[:, "rank_correlation"] = changed["rank_correlation"].to_numpy()[::-1]          # its rows are no longer what they were
+    assert changed.size + other.size > 400
+    first, second = study._fitted([other, changed], 400)
+    assert second is changed and 1 < len(first) < len(other) and first.size + second.size <= 400
+    assert study._fitted([changed, pd.DataFrame(np.zeros((25, 10)))], 400) is None
+
+
+def test_settings_that_share_a_name_stay_rows_of_their_own(left_out):
+    t = study.nearby(D, lambda n: X.shift(n), [1] * 100, RET)
+    assert t is not None and 1 < len(t) < 100 and t.size <= 400 and t["tried"].iloc[0] == 100
+
+
 @needs_sandbox
 def test_a_reply_says_what_was_left_out_and_several_tables_share_its_room(inst, finder):
     outcome = {"kind": "forward_return", "symbol": ["AAA", "BBB", "CCC"], "horizon": [1, 5]}

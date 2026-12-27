@@ -75,7 +75,7 @@ def _year(year: int) -> np.ndarray:
     for month in range(1, 13):
         mine = np.flatnonzero(rows[:, 3] == month)
         rows[mine, 4] = mine[-1] - mine
-    last = first - timedelta(max(1, first.weekday() - 4))        # of the year before: its last weekday is always a session
+    last = first - timedelta({0: 3, 6: 2}.get(first.weekday(), 1))        # of the year before: its last weekday is always a session
     here = rows[:, 0].astype("datetime64[D]")
     rows[:, 5] = np.busday_count(np.append(np.datetime64(last, "D"), here[:-1]), here) > 1
     return rows

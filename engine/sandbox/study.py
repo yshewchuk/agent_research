@@ -709,6 +709,7 @@ class _Made:
     strength: list[float]               # of each row
     whole: bool                         # a block is shown whole or not at all
     of: int                             # rows there were at first
+    first: pd.DataFrame                 # a copy: the caller's code may change the table
 
 
 _made: dict[int, _Made] = {}            # by the id of the table, which this keeps alive
@@ -735,7 +736,7 @@ def _fit(made: _Made, cells: int) -> pd.DataFrame | None:
     keep.sort()
     place = {k: i for i, k in enumerate(keep)}
     out = made.table.iloc[keep].copy()
-    _made[id(out)] = _replace(made, table=out, strength=[made.strength[k] for k in keep],
+    _made[id(out)] = _replace(made, table=out, first=out.copy(), strength=[made.strength[k] for k in keep],
                               blocks=[b for b in ([place[k] for k in block if k in place] for block in made.blocks) if b])
     del _made[id(made.table)]
     return out
@@ -743,17 +744,23 @@ def _fit(made: _Made, cells: int) -> pd.DataFrame | None:
 
 def _fitted(tables: list, cells: int) -> list | None:
     """These tables, those made here cut so that all of them hold at most `cells` cells together; None when
-    that cannot be done. For what `explore` returns (tables.py)."""
+    that cannot be done. One that the code has changed since is its own. For what `explore` returns (tables.py)."""
     def size(t):
         return max(1, *t.shape, t.shape[0] * t.shape[1])
 
-    ours = sorted((k for k, t in enumerate(tables) if id(t) in _made), key=lambda k: size(tables[k]))
-    left, out = cells - sum(size(t) for k, t in enumerate(tables) if k not in ours), list(tables)
-    for n, k in enumerate(ours):                              # a small one leaves its share to the larger
-        out[k] = _fit(_made[id(out[k])], left // (len(ours) - n)) if id(out[k]) in _made else None
-        if out[k] is None:
+    ours: dict[int, list[int]] = {}                           # where each stands: one may be returned twice
+    for k, t in enumerate(tables):
+        if id(t) in _made and t.equals(_made[id(t)].first):
+            ours.setdefault(id(t), []).append(k)
+    todo = sum(map(len, ours.values()))
+    left, out = cells - sum(size(t) for t in tables if id(t) not in ours), list(tables)
+    for key, places in sorted(ours.items(), key=lambda item: size(tables[item[1][0]])):
+        fitted = _fit(_made[key], left // todo)               # a small one leaves its share to the larger
+        if fitted is None:
             return None
-        left -= size(out[k])
+        for k in places:
+            out[k] = fitted
+        left, todo = left - size(fitted) * len(places), todo - len(places)
     return out if ours and left >= 0 else None
 
 
@@ -775,7 +782,7 @@ def _table(call: str, rows: list[dict], index: list, blocks: list[list[int]], st
     for c in ("bars", "days", "sessions", "spells"):           # counts stay whole beside a row without one
         if c in out and out[c].isna().any():
             out[c] = pd.Series([None if v != v or v is None else int(v) for v in out[c]], index=out.index, dtype=object)
-    _made[id(out)] = made = _Made(call, out, blocks, strength, whole, len(out))
+    _made[id(out)] = made = _Made(call, out, blocks, strength, whole, len(out), out.copy())
     return _fit(made, MAX_CELLS)
 
 
@@ -1311,7 +1318,7 @@ def _relate(bars: _Bars, values: list[_Column], outcomes: list[_Column], pairs: 
             else:
                 asks.append(_Ask(xs[i], ys[j], ranks=True))
                 r = _later.spearman(xs[i][usable], ys[j][usable])
-            rows.append({"value": values[i].name, "period": period, "outcome": outcomes[j].name,
+            rows.append({"value": values[i].name, "place": i, "period": period, "outcome": outcomes[j].name,
                          "rank_correlation": r, **_cases(bars, usable, outcomes[j].span)})
     _by_luck(asks, bars)
     for row, ask, (_i, j) in zip(rows, asks, pairs * len(stretches)):
@@ -1324,7 +1331,7 @@ def _show(call: str, rows: list[dict], beyond=None) -> pd.DataFrame:
     of the periods: a relationship that turns round is weak."""
     together: dict = {}
     for k, r in enumerate(rows):
-        together.setdefault((r["value"], r["outcome"]), []).append(k)
+        together.setdefault((r["value"], r.pop("place", None), r["outcome"]), []).append(k)      # two settings may share a name
     strength = [0.0] * len(rows)
     for of in together.values():
         known = [(rows[k]["rank_correlation"], rows[k].get("bars", rows[k].get("days"))) for k in of

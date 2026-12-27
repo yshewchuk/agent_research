@@ -36,6 +36,17 @@ def market(days, clock=None, keys=None) -> MarketData:
     return MarketData(days if keys is None else keys, True, ["AAA"], arrays, clock=clock)
 
 
+def test_the_first_session_of_a_year_follows_a_holiday_whatever_day_the_new_year_begins_on():
+    firsts = {}
+    for year in range(1981, 2028):
+        row = exchange_days._year(year)[0]
+        day = pd.Timestamp(1970, 1, 1) + pd.Timedelta(days=int(row[0]))
+        firsts[year] = (str(day.date()), bool(row[5]))
+        # a New Year's Day on a Saturday closes no weekday, and the first session is an ordinary Monday
+        assert bool(row[5]) == (pd.Timestamp(year, 1, 1).weekday() != 5), firsts[year]
+    assert firsts[2024] == ("2024-01-02", True) and firsts[2022] == ("2022-01-03", False)
+
+
 def test_the_rules_give_the_sessions_and_early_closes_of_the_engines_calendar():
     calendar = xc.get_calendar("XNYS", start="1981-01-01", end="2027-12-31")
     rows = np.concatenate([exchange_days._year(year) for year in range(1981, 2028)])
