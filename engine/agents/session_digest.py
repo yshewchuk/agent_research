@@ -132,6 +132,9 @@ def open_finished(out: str | Path, setup: str | None = None) -> Finished:
     if suite not in ROLE_OF:
         raise AgentError(f"only the {', '.join(ROLE_OF)} suites can be reviewed, not {suite}")
     refuse_unfinished(card)
+    if card["bench"].get("shared_record"):
+        raise AgentError("the sessions of this benchmark share a record: what one leaves out may be on record already, "
+                         "so its lost points cannot be followed")
     names = [s["name"] for s in card["setups"]]
     if setup is None and len(names) > 1:
         raise AgentError(f"this benchmark holds two set-ups; choose one with --setup: {' or '.join(names)}")
