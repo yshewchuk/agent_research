@@ -111,8 +111,9 @@ def _session_limits(ctx: RunContext) -> dict:
             "note": "for the whole session; each reply's `budget` says how many calls and trials are left"}
 
 
-def _study_limits() -> dict:
-    return {"comparisons_per_call": study.MAX_TRIED, "periods": study.MAX_PERIODS,
+def _study_limits(ctx: RunContext) -> dict:
+    return {"comparisons_per_call": study.MAX_TRIED_INTRADAY if ctx.interval == "5m" else study.MAX_TRIED,
+            "periods": study.MAX_PERIODS,
             "columns_over_several_funds": study.MAX_COLUMNS, "equal_parts_of_a_value": study.MAX_PARTS, "values_taken_together_by_level": study.MAX_LEVELLED}
 
 
@@ -135,7 +136,7 @@ def _finder_limits(ctx: RunContext) -> dict:
         "code_bytes": MAX_CODE_BYTES,
         "signals_per_code": MAX_SIGNALS_READ,
         "explore": {"max_cells": MAX_CELLS, "max_text_length": MAX_TEXT},
-        "study": _study_limits(),
+        "study": _study_limits(ctx),
         "chart": {"max_series": MAX_SERIES},
         "test_signal": test,
         "register_signal": {"duplicate_threshold": ctx.settings["duplicate_threshold"],
@@ -158,8 +159,8 @@ DATA_INTERFACE = {
                                                     "one fund at a time, as data.signal(\"sig-0001:AAA\")",
     "ref(name, bars=None)": "a series that is read and never held (see `series`), as a Series indexed like "
                             "data.days: each value on the first bar on or after the day it became known, NaN where "
-                            "nothing new became known; name it written out in the code, such as data.ref(\"VIX\")",
-    "ref_names": "the series this code was given: those it names",
+                            "nothing new became known; in a signal, name it written out in full, such as data.ref(\"VIX\")",
+    "ref_names": "the series this code was given",
 }
 # what the data object adds on five-minute bars (engine/sandbox/market.py, IntradayView)
 INTRADAY_INTERFACE = {
@@ -286,7 +287,7 @@ def _developer_universe(ctx: RunContext) -> dict:
             "per_decision_seconds": limits.decision_seconds, "per_simulation_seconds": limits.simulation_seconds,
             "memory_mb": limits.memory_mb,
             "explore": {"max_cells": MAX_CELLS, "max_text_length": MAX_TEXT}, "chart": {"max_series": MAX_SERIES},
-            "study": _study_limits(),
+            "study": _study_limits(ctx),
         },
         "counting": "explore, chart and check_constraints count 1 trial each. run_research_backtest counts 1 per "
                     "parameter setting it is asked to try: 1 for the declared values alone, or the number of "

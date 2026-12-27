@@ -153,6 +153,10 @@ class MarketData:
         self.reference = {name: np.asarray(v, dtype=np.float64) for name, v in (reference or {}).items()}
         if any(v.shape != (len(self.keys),) for v in self.reference.values()):
             raise ValueError("a series must have one value per bar")
+        # explore and chart only (None elsewhere): the series the run offers that this job was not
+        # given, because the code does not name them, and those of them the code then asked for
+        self.offered: frozenset[str] | None = None
+        self.asked: list[str] = []
         self._col = {s: i for i, s in enumerate(self.symbols)}
 
     def __len__(self) -> int:
@@ -184,6 +188,20 @@ class MarketData:
     def column(self, symbol: str, field: str = "close") -> np.ndarray:
         """One symbol's full history for a field (trusted callers only)."""
         return self.arrays[_check_field(field)][:, self._column_of(symbol)]
+
+    def not_given(self, name) -> np.ndarray:
+        """What `data.ref` gives for a series this job does not have. Where the run offers it, made-up
+        numbers, so that the code goes on and asks for whatever else it needs. The job then has no
+        result: child.py throws it away, and the engine runs the code again with these series."""
+        if self.offered is not None and isinstance(name, str) and name in self.offered:
+            if name not in self.asked:
+                self.asked.append(name)
+            return 1.0 + np.random.default_rng(list(name.encode())).random(len(self))
+        given = ", ".join(sorted(self.reference)) or "none"
+        why = ("write every name out in full in the code, as in data.ref(\"NAME\"): the record of a signal lists the "
+               "series it reads, so one put together from parts is not handed over" if self.offered is None else
+               "it is not among those this run may read, which list_universe gives")
+        raise KeyError(f"series {str(name)[:40]!r} was not given to this code; {why} (given: {given})")
 
     def _column_of(self, symbol: str) -> int:
         try:
@@ -318,7 +336,7 @@ class DataView:
 
     @property
     def ref_names(self) -> list[str]:
-        """The series this code was given: those it names, written out in full."""
+        """The series this code was given."""
         return sorted(self._m.reference)
 
     def ref(self, name: str, bars: int | None = None) -> pd.Series:
@@ -328,9 +346,7 @@ class DataView:
         try:
             values = self._m.reference[name]
         except (KeyError, TypeError):
-            given = ", ".join(sorted(self._m.reference)) or "none"
-            raise KeyError(f"series {str(name)[:40]!r} was not given to this code (given: {given}); write the "
-                           "name of an offered series out in full in the code, as list_universe gives it") from None
+            values = self._m.not_given(name)
         stop = self._asof + 1
         start = stop - _check_bars(bars, stop)
         return pd.Series(np.array(values[start:stop], dtype=np.float64), index=self._m.index(stop, start), name=name)

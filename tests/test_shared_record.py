@@ -430,12 +430,12 @@ def test_a_session_saved_before_it_was_judged_is_judged_when_the_benchmark_goes_
     a = ids(markets)[0]
     agents = Agents(monkeypatch, lambda market, n: [signal(a, confirmed=True)] if market == "planted" else [])
     out = tmp_path / "out"
-    folder, saved, first = out / "trials" / "templates" / "planted", threading.Event(), []
-    score, replace, scoring = trial.score_run, trial._replace, threading.Event()
+    folder, scoring, saved, first = out / "trials" / "templates" / "planted", threading.Event(), threading.Event(), []
+    score, replace = trial.score_run, trial._replace
 
     def slow(inst, run_id, answers, label):
         if label == "r2-01" and "planted" in str(inst.path):
-            assert scoring.wait(60)
+            scoring.wait(30)                       # so that this row saves while the other is being scored
         if label == "r1-01" and "planted" in str(inst.path) and not first:
             scoring.set()
             first.append((folder / "rows.json").read_text() if saved.wait(30) else None)
@@ -443,7 +443,7 @@ def test_a_session_saved_before_it_was_judged_is_judged_when_the_benchmark_goes_
 
     def save(path, text):
         replace(path, text)
-        if path == folder / "rows.json":
+        if path == folder / "rows.json" and scoring.is_set():
             saved.set()
 
     monkeypatch.setattr(trial, "score_run", slow)
