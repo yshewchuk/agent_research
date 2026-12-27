@@ -462,7 +462,8 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
                     + (f"from the ledger left by {left_by}" if left_by else "with an empty ledger"))
             if entry["run"]:
                 shutil.rmtree(out / "runs" / entry["label"], ignore_errors=True)      # of a try that was cut off
-                keep_and_score(entry)
+                with _SCORING:
+                    keep_and_score(entry)
             entry["carried_on"] = problem is None    # last: other rows save this entry too, and this says that it is judged
             with writing:
                 _replace(out / ROWS, json.dumps({"runs": entries, "cards": cards}, ensure_ascii=False) + "\n")

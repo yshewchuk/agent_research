@@ -87,6 +87,10 @@ def test_markets_are_drawn_in_order_and_by_the_floor_alone(monkeypatch):
     monkeypatch.setattr(findable, "of_seed", fake(dict.fromkeys(range(100), (0.1, 0.1))))
     with pytest.raises(AgentError, match="only 0 of the 20 markets from seed 5 on"):
         draw(5, 2, 1.0, HELD_BACK, [True], said.append)
+    said.clear()
+    with pytest.raises(AgentError, match="only 0 of the 3 markets from seed 5 on"):         # no seed from the limit on is looked at
+        draw(5, 1, 1.0, HELD_BACK, [True], said.append, limit=8)
+    assert [text.split(":")[0] for text in said] == ["seed 5", "seed 6", "seed 7"]
 
 
 def test_a_benchmark_with_a_floor_runs_on_the_markets_drawn_and_says_so(monkeypatch, tmp_path, market):

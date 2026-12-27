@@ -18,6 +18,7 @@ from engine.agents.bench_market import HELD_BACK
 from engine.agents.findable import STANDS_OUT, of_seed, total
 from engine.agents.marketwide_market import marketwide_market
 from engine.agents.shared_record import confirmable
+from engine.measure import rank
 
 OTHER_BARS = (2.5, 3.5)
 
@@ -67,8 +68,9 @@ def main(argv=None) -> None:
         table = np.array([[row[n] for n in names] for row in lines], dtype=float)
         print("\nmean, spread and rank correlation with `findable`:")
         for i, n in enumerate(names[1:], 1):
-            ranks = [np.argsort(np.argsort(table[:, j], kind="stable"), kind="stable") for j in (1, i)]
-            print(f"  {n:18}{table[:, i].mean():6.2f} {table[:, i].std(ddof=1):6.2f} {np.corrcoef(*ranks)[0, 1]:+6.2f}")
+            ranks = [rank(table[:, j]) for j in (1, i)]
+            together = np.corrcoef(*ranks)[0, 1] if min(map(np.ptp, ranks)) > 0 else np.nan      # nothing to say of a constant
+            print(f"  {n:18}{table[:, i].mean():6.2f} {table[:, i].std(ddof=1):6.2f} {together:+6.2f}")
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
             json.dump([dict(f, line=x) for f, x in zip(found, lines)], fh, default=float)

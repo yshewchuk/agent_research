@@ -203,6 +203,25 @@ def test_assignments_are_dealt_in_turn_and_shifted_by_market_and_row(tmp_path, m
     assert sorted(len(s["runs"]) for s in agents.saw["planted"]) == [0, 0, 1, 1, 2, 2] and agents.most == 1       # rows apart, one at a time
 
 
+def test_rows_are_scored_one_at_a_time(tmp_path, monkeypatch, markets, one_market, quiet):
+    """A scoring holds its market's tables in memory, and a row scores after it has given its place back."""
+    agents = Agents(monkeypatch, lambda market, n: [])
+    now, most, both = [], [], threading.Event()
+
+    def score(*args):
+        now.append(1)
+        most.append(len(now))
+        if len(now) > 1:
+            both.set()
+        both.wait(0.2)                                 # time for another row to come in, if it may
+        now.pop()
+        return agents.score(*args)
+
+    monkeypatch.setattr(trial, "score_run", score)
+    run_bench(tmp_path / "out", [], runs=1, rows=4, parallel=4, **quiet)
+    assert most == [1] * 8
+
+
 def test_the_methods_still_go_round(tmp_path, monkeypatch, markets, one_market, quiet):
     agents = Agents(monkeypatch, lambda market, n: [])
     card = run_bench(tmp_path / "out", [], runs=4, variants=["a", "b"], parallel=4, **quiet)
@@ -425,28 +444,38 @@ def test_a_row_is_not_made_longer_with_other_texts_settings_or_engine(tmp_path, 
 
 
 def test_a_session_saved_before_it_was_judged_is_judged_when_the_benchmark_goes_on(tmp_path, monkeypatch, markets, one_market, quiet):
-    """Two rows of a market save one file. The first row's first session has ended and is being scored when the
+    """Two rows of a market save one file. The first row's first session has ended and is not yet scored when the
     second row saves; then the benchmark dies."""
     a = ids(markets)[0]
     agents = Agents(monkeypatch, lambda market, n: [signal(a, confirmed=True)] if market == "planted" else [])
     out = tmp_path / "out"
-    folder, scoring, saved, first = out / "trials" / "templates" / "planted", threading.Event(), threading.Event(), []
-    score, replace = trial.score_run, trial._replace
+    folder, first = out / "trials" / "templates" / "planted", []
+    scoring, ended, saved = threading.Event(), threading.Event(), threading.Event()
+    score, replace, why_unsound = trial.score_run, trial._replace, trial._why_unsound
 
     def slow(inst, run_id, answers, label):
         if label == "r2-01" and "planted" in str(inst.path):
-            scoring.wait(30)                       # so that this row saves while the other is being scored
+            scoring.set()                          # one is scored at a time: the first row now waits with a session that has ended
+            assert ended.wait(30)
         if label == "r1-01" and "planted" in str(inst.path) and not first:
-            scoring.set()
-            first.append((folder / "rows.json").read_text() if saved.wait(30) else None)
+            assert saved.wait(30)
+            first.append((folder / "rows.json").read_text())
         return score(inst, run_id, answers, label)
+
+    def judged(inst, entry):
+        found = why_unsound(inst, entry)
+        if entry["label"] == "r1-01" and "planted" in str(inst.path) and not first:
+            assert scoring.wait(30)
+            ended.set()
+        return found
 
     def save(path, text):
         replace(path, text)
-        if path == folder / "rows.json" and scoring.is_set():
+        if path == folder / "rows.json" and ended.is_set():
             saved.set()
 
     monkeypatch.setattr(trial, "score_run", slow)
+    monkeypatch.setattr(trial, "_why_unsound", judged)
     monkeypatch.setattr(trial, "_replace", save)
     run_bench(out, [], runs=2, rows=2, parallel=4, **quiet)
     entries = {e["label"]: e for e in json.loads(first[0])["runs"]}

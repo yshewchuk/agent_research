@@ -53,6 +53,7 @@ import io
 import itertools
 import json
 import math
+import multiprocessing
 import os
 import re
 import shutil
@@ -110,6 +111,7 @@ from .sources_scorecard import (FAMILIES, add_sources_scores, format_sources, se
 from .stocks_market import STORE as STOCKS_STORE, StocksMarket, stocks_market
 from .trial import make_trial_instance, review_queue, run_trial
 
+_ANEW = multiprocessing.get_context("spawn")   # how markets are built: a fork would keep the engine as it was when the bench began
 SEED_LIMIT = 1_000_000
 RESERVED_START = 1_000_002  # Start on the first market of a balanced three-seed block.
 GRADED_RESERVED_START = 1_000_005  # Start on the first market of a balanced five-seed block.
@@ -356,7 +358,7 @@ def build_markets(out: Path, seed: int, bars: int = BARS, held_back: int = HELD_
     given = [[store] * len(missing), *zip(*((about, code, to, _build_market, ready[name][1]) for name, about, to in missing))]
     if not missing or (workers == 1 and store is None):
         return keep(map(make, *given) if missing else ())
-    with ProcessPoolExecutor(workers) as pool:
+    with ProcessPoolExecutor(workers, mp_context=_ANEW) as pool:
         try:
             return keep(pool.map(make, *given))
         except BaseException:
@@ -790,7 +792,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
     try:
         seeds, drawn = list(range(seed, seed + count)), None
         if findable_floor is not None:
-            taken, passed_over = draw(seed, count, findable_floor, held_back, [s.series for s in setups], say)
+            taken, passed_over = draw(seed, count, findable_floor, held_back, [s.series for s in setups], say, limit=SEED_LIMIT)
             seeds, drawn = list(taken), {"floor": findable_floor, "findable": taken, "passed_over": passed_over}
             seed = seeds[0]
         markets = build_markets(out, seed, bars, held_back, samples=samples, suite=suite, count=count, seeds=seeds, earlier=earlier,

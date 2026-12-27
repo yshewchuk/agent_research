@@ -91,19 +91,20 @@ def test_every_place_is_taken_while_sessions_are_left_whichever_market_they_are_
 def test_a_part_that_fails_lets_those_begun_finish_and_begins_no_other():
     held, begun = Held(), []
 
-    def failing(gate) -> None:
+    def failing(gate) -> None:                                         # it named two sessions
         with gate:
             held.session(("bad", 0))
         raise OSError("disk full")
 
-    thread, raised = in_background([[part(held, "a", 1), (1, failing)], [(1, lambda gate: begun.append("c"))]], 2)
-    held.wait_for(2)
+    thread, raised = in_background([[part(held, "a", 2), (2, failing)], [(1, lambda gate: begun.append("c"))]], 2)
+    assert {name for name, _ in held.wait_for(2)} == {"a", "bad"}
     held.let_go(("bad", 0))
-    thread.join(0.3)
-    assert thread.is_alive()
-    held.let_go(("a", 0))
+    # The next place is the failed part's second one, and goes to `a` only once the failure is on record.
+    for which in held.wait_for(2):
+        assert which[0] == "a" and thread.is_alive()
+        held.let_go(which)
     thread.join(LONG)
-    assert isinstance(raised[0], OSError) and begun == []
+    assert not thread.is_alive() and isinstance(raised[0], OSError) and begun == []
 
 
 # ---------- turns ----------

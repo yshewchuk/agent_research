@@ -1,8 +1,6 @@
 import multiprocessing
 import os
 import shutil
-from concurrent.futures import ProcessPoolExecutor
-from functools import partial
 from pathlib import Path
 
 import pytest
@@ -39,7 +37,7 @@ def markets_built_with_what_a_test_has_replaced(templates_without_a_runtime):
     tests they are forks instead, so they have the templates above and whatever else is replaced."""
     from engine.agents import bench
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(bench, "ProcessPoolExecutor", partial(ProcessPoolExecutor, mp_context=multiprocessing.get_context("fork")))
+        patch.setattr(bench, "_ANEW", multiprocessing.get_context("fork"))
         yield
 
 

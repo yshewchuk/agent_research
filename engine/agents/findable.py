@@ -197,19 +197,21 @@ def of_seed(seed: int, held_back: int, *, stands_out: float = STANDS_OUT) -> lis
         return of_market(marketwide_market(seed), held_back, seed, stands_out=stands_out)
 
 
-def draw(first: int, count: int, floor: float, held_back: int, choices: Iterable, say=print) -> tuple[dict, dict]:
+def draw(first: int, count: int, floor: float, held_back: int, choices: Iterable, say=print,
+         *, limit: int | None = None) -> tuple[dict, dict]:
     """The first `count` seeds from `first` on whose market has at least `floor` findable effects, among those that one or
     more of the set-ups are offered data for (`choices`: their `series` options). Returns ({seed: findable} of these, and
-    of the ones passed over). Seeds go in order and nothing else is looked at, so the draw is settled before any session."""
+    of the ones passed over). Seeds go in order, below `limit`, and nothing else is looked at, so the draw is settled before any session."""
     taken, passed_over, choices = {}, {}, list(choices)
-    for seed in range(first, first + DRAWS * count):
+    last = first + DRAWS * count if limit is None else min(first + DRAWS * count, limit)
+    for seed in range(first, last):
         rows = of_seed(seed, held_back)
         found = round(total(rows, [r["id"] for r in rows if any(offered(r, c) for c in choices)])["findable"], 3)
         (taken if found >= floor else passed_over)[seed] = found
         say(f"seed {seed}: {found:.2f} findable effects, " + ("taken" if found >= floor else f"below {floor:g} and passed over"))
         if len(taken) == count:
             return taken, passed_over
-    raise AgentError(f"only {len(taken)} of the {DRAWS * count} markets from seed {first} on have {floor:g} findable effects or more: "
+    raise AgentError(f"only {len(taken)} of the {last - first} markets from seed {first} on have {floor:g} findable effects or more: "
                      "lower --findable-floor")
 
 
