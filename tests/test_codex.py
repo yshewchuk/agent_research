@@ -345,6 +345,28 @@ def test_the_dry_run_of_each_role(command, made, tmp_path, role):
     assert said == [f"Codex dry run for the {role} with {MODEL}: exactly our tools and texts"] and not (tmp_path / "dry").exists()
 
 
+def test_nothing_that_lies_around_gets_in(command, made, tmp_path, monkeypatch):
+    """Settings, texts, skills and hooks where Codex looks for a user's and a project's, and beside the login."""
+    inst, api = made(command)
+    user = tmp_path / "user"
+    monkeypatch.setenv("HOME", str(user))
+    monkeypatch.setenv("CODEX_HOME", str(user / ".codex"))
+    settings = ('developer_instructions = "STRAY"\nmodel = "gpt-5.5"\n[mcp_servers.stray]\ncommand = "stray"\n[features]\nshell_tool = true\n'
+                '[[hooks.UserPromptSubmit]]\n[[hooks.UserPromptSubmit.hooks]]\ntype = "command"\ncommand = "echo STRAY"\n')
+    for home in (user / ".codex", tmp_path / "login", tmp_path / "work/.codex", tmp_path / ".codex"):
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "config.toml").write_text(settings)
+        (home / "AGENTS.md").write_text("STRAY")
+    for place in (user, tmp_path / "work", tmp_path, tmp_path / "login"):
+        (place / "AGENTS.md").write_text("STRAY")
+        for skills in (place / ".agents/skills/stray", place / "skills/stray"):
+            skills.mkdir(parents=True)
+            (skills / "SKILL.md").write_text("---\nname: stray\ndescription: STRAY\n---\nSTRAY")
+    api.prepare(inst, "finder", "disguised", "finder_open.md", [MODEL], None, folder=tmp_path / "dry", parallel=1)
+    summary, _, requests = hold(inst, api, [call("list_universe", {})], ["Done."])
+    assert summary["ended"] == "finished" and "STRAY" not in json.dumps(requests) and "stray" not in json.dumps(requests)
+
+
 def test_one_benchmark_for_each_login(made, tmp_path, monkeypatch):
     inst, api = made(codex_stub.install(tmp_path / "bin"))
     api.hold()
