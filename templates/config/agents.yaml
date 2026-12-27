@@ -6,6 +6,8 @@ api:
   base_url:              # OpenRouter defaults to https://openrouter.ai/api/v1
   key_env:               # OPENROUTER_API_KEY or OPENAI_API_KEY
   images: false          # set true for a model that takes pictures
+  hosts:                 # openrouter only, optional: [deepinfra, novita]. Requests go to these hosts alone, the first
+                         # that answers. The rules on keeping no data are sent in every case.
 
 # Each run gets a new, empty working directory under this folder, named with random characters
 # and removed afterwards. The agent is shown its path, so keep it neutral, and keep it outside

@@ -18,6 +18,7 @@ PLACEHOLDER = "REPLACE_WITH"
 MODEL_KEYS = {"finder": "signal_finder", "developer": "strategy_developer", "evaluator": "strategy_evaluator",
               "session_reviewer": "session_reviewer"}
 PROVIDERS = ("claude", "openrouter", "openai-compatible")
+HOST = re.compile(r"[a-z0-9][a-z0-9.-]*(/[a-z0-9][a-z0-9._-]*)?")      # a provider slug of OpenRouter, or one endpoint of it
 AUTH_MODES = ("login", "api_key")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")     # what `claude --effort` takes
 DEFAULT_EFFORT = "medium"
@@ -138,6 +139,7 @@ class BenchAPI:
     base_url: str
     key: str = field(repr=False)
     images: bool = False
+    hosts: tuple[str, ...] = ()      # OpenRouter hosts a request may go to, the preferred one first; none named: OpenRouter picks one
 
     def check_model(self, model: str) -> None:
         if self.provider == "openrouter":
@@ -156,9 +158,16 @@ class BenchAPI:
         router = provider == "openrouter"
         url = api.get("base_url") or ("https://openrouter.ai/api/v1" if router else "")
         name = api.get("key_env") or ("OPENROUTER_API_KEY" if router else "OPENAI_API_KEY")
-        images = api.get("images", False)
+        images, hosts = api.get("images", False), api.get("hosts")
         if not isinstance(images, bool):
             raise ConfigError("api.images must be true or false")
+        if hosts is not None:
+            if not router:
+                raise ConfigError("api.hosts goes with provider openrouter")
+            if (not isinstance(hosts, list) or not hosts or not all(isinstance(h, str) and HOST.fullmatch(h) for h in hosts)
+                    or len(set(hosts)) < len(hosts)):
+                raise ConfigError("api.hosts must be a list of different OpenRouter provider slugs, such as "
+                                  "[deepinfra, novita/fp8]; leave it out to name none")
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", name):
             raise ConfigError("api.key_env must name an environment variable")
         parsed = urlsplit(url if isinstance(url, str) else "")
@@ -172,7 +181,7 @@ class BenchAPI:
         key = parse_env_file(setup / ".env").get(name) if setup else None
         if not key:
             raise AgentError(f"set {name} in the set-up's .env and pass --setup DIR")
-        return cls(provider, url.rstrip("/"), key, images)
+        return cls(provider, url.rstrip("/"), key, images, tuple(hosts or ()))
 
 
 def load_agents_config(inst: Instance) -> AgentsConfig:
