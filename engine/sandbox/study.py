@@ -394,7 +394,10 @@ def _beyond(given) -> tuple[bool, dict]:
     engine = [name for name, v in given.items() if isinstance(v, str) and v == "baseline"]
     if not given or any(isinstance(v, str) and v != "baseline" or v is None for v in given.values()):
         raise ValueError('beyond must be "baseline", a Series, a DataFrame, or a dict of names to these')
-    return bool(engine), {str(name): v for name, v in given.items() if name not in engine}
+    own = {str(name): v for name, v in given.items() if name not in engine}
+    if len(own) + len(engine) < len(given):
+        raise ValueError("two of beyond have the same name")
+    return bool(engine), own
 
 
 def _controls(controls: list) -> list:
@@ -411,18 +414,21 @@ def _expected(bars: _Bars, o) -> np.ndarray:
     return np.where(np.isfinite(b), b, np.nan)
 
 
-def _beyond_each(bars: _Bars, given, outcomes: list[_Column], same_fund: bool) -> list[list[np.ndarray]] | None:
-    """For each outcome the columns to take out. With `same_fund`, a fund's column goes with its outcomes."""
+def _beyond_each(bars: _Bars, given, outcomes: list[_Column], pairs: list[tuple[int, int]],
+                 same_fund: bool) -> list[list[np.ndarray]] | None:
+    """For each outcome the columns to take out; none for an outcome that no pair (value, outcome) asks for. With
+    `same_fund`, a fund's column goes with its outcomes."""
     if given is None:
         return None
     engine, own = _beyond(given)
     own = _values(bars, own, "beyond") if own else []
+    asked = {j for _i, j in pairs}
     named = {c.fund for c in own if c.fund is not None} if same_fund else set()
-    if missing := [f for f in dict.fromkeys(y.fund for y in outcomes) if named and f not in named]:
+    if missing := [f for f in dict.fromkeys(y.fund for j, y in enumerate(outcomes) if j in asked) if named and f not in named]:
         raise ValueError("with same_fund a frame given as beyond needs a column for each fund or pair, named after it; "
                          f"missing: {', '.join(missing[:5])}")
     return [_controls([c.x for c in own if not same_fund or c.fund in (None, y.fund)] + ([_expected(bars, y.of)] if engine else []))
-            for y in outcomes]
+            if j in asked else [] for j, y in enumerate(outcomes)]
 
 
 def _beyond_funds(bars: _Bars, given, o: _Funds, ranked: bool) -> list[list[np.ndarray]]:
@@ -1433,7 +1439,7 @@ def screen(data, values, outcome, same_fund=False, periods=1, rows=40, pool=Fals
     values, outcomes = _values(bars, values), _outcomes(bars, outcome)
     pairs = _same_fund(values, outcomes) if same_fund else [(i, j) for i in range(len(values)) for j in range(len(outcomes))]
     first = _first(bars, "screen", pairs, len(pairs), periods)
-    return _strongest(_relate(bars, values, outcomes, first, periods, _beyond_each(bars, beyond, outcomes, same_fund)),
+    return _strongest(_relate(bars, values, outcomes, first, periods, _beyond_each(bars, beyond, outcomes, first, same_fund)),
                       periods, rows)
 
 
@@ -1700,7 +1706,7 @@ def lags(data, value, outcome, lags, periods=1, beyond=None):
     pairs = _first(bars, "lags", ((i, j) for j in range(len(outcomes)) for i in range(len(lags))),
                    len(lags) * len(outcomes), periods)
     moved = [_Column(f"lag {k}", pd.Series(values[0].x).shift(int(k)).to_numpy()) for k in lags[:len(pairs)]]
-    return _show("lags", _relate(bars, moved, outcomes, pairs, periods, _beyond_each(bars, beyond, outcomes, False)))
+    return _show("lags", _relate(bars, moved, outcomes, pairs, periods, _beyond_each(bars, beyond, outcomes, pairs, False)))
 
 
 @_offer("rank correlation of the outcome with calculate(setting) for each of `settings`, in the order given; a setting "
@@ -1717,4 +1723,4 @@ def nearby(data, calculate, settings, outcome, periods=1, beyond=None):
                    len(settings) * len(outcomes), periods)
     values = [_Column(str(s)[:MAX_NAME], bars.column(calculate(*s) if isinstance(s, tuple) else calculate(s),
                                                      "what calculate returns")) for s in settings[:len(pairs)]]
-    return _show("nearby", _relate(bars, values, outcomes, pairs, periods, _beyond_each(bars, beyond, outcomes, False)))
+    return _show("nearby", _relate(bars, values, outcomes, pairs, periods, _beyond_each(bars, beyond, outcomes, pairs, False)))
