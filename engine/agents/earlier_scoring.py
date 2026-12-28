@@ -49,8 +49,9 @@ def excess(sim: Simulation) -> np.ndarray:
 
 
 def counted(sim: Simulation) -> np.ndarray:
-    """Of a run over the unseen bars, the returns that a score is made of: those after the nominal holdout."""
-    return excess(sim)[HOLDOUT_BARS:]
+    """Of a run over the unseen bars, the returns that a score is made of: those after the nominal holdout.
+    The run's first bar has no return, so the holdout's bars have one return fewer."""
+    return excess(sim)[HOLDOUT_BARS - 1:]
 
 
 def sharpe(returns: np.ndarray) -> float:

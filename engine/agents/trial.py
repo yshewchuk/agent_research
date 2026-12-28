@@ -129,13 +129,18 @@ def make_trial_instance(source: Instance, target: Path, seed: Instance | Ledger 
 
 
 def _drop_key(inst: str | Path) -> None:
-    """Take Claude's API key out of a throwaway instance. Its session needs the key, and nothing after it does."""
+    """Take Claude's API key out of a throwaway instance. Its session needs the key, and nothing after it does.
+    Where the file cannot be written again, on a full disk, all of it goes."""
     env = Path(inst) / ".env"
     if env.is_file():
         lines = env.read_text().splitlines()
         rest = [line for line in lines if line.partition("=")[0].strip() != "ANTHROPIC_API_KEY"]
         if rest != lines:
-            _replace(env, "\n".join(rest) + "\n")
+            try:
+                _replace(env, "\n".join(rest) + "\n")
+            except OSError:
+                env.unlink()
+                env.with_name(f".{env.name}.new").unlink(missing_ok=True)
 
 
 def remove_keys(out: Path) -> None:
