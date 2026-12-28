@@ -170,6 +170,8 @@ def _full(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
         item.update(predicts=rec.get("predicts"), reason=rec.get("reason"), sources=rec.get("sources"),
                     notes=rec.get("notes"), trials_behind=behind["trials"], measurements=displayed(_measured(ctx, rec)),
                     free_form=rec.get("free_form"))
+        if rec.get("corrections"):
+            item["corrections"] = [c["text"] for c in rec["corrections"]]        # its finder's own, oldest first
         note = definition_note(rec, ctx.interval, ctx.placement_bars)
         if note:
             item["measured_under"] = note
@@ -461,15 +463,19 @@ def _one_of(inp: Inputs, key: str, choices: tuple[str, ...]) -> str | None:
 
 
 def report_nothing_found(ctx: RunContext, args: dict) -> Reply:
-    """Input: {"summary": one line, "reasons": why nothing held up, "tried": what was tried}.
+    """Input: {"summary": one line, "reasons": why nothing held up, "tried": what was tried}. Without
+    `tried` the record says so, and holds the engine's own count of the run's trials by tool in its place.
 
     Records the report and closes the run's assignment: after it, only list_universe,
     search_ledger and request_tool still answer. Output: {"report_id", "assignment": "closed", "trials"}.
     """
     inp = Inputs(args, "summary", "reasons", "tried")
-    summary, reasons, tried = inp.text("summary", 120), inp.text("reasons", 4000), inp.text("tried", 4000)
+    summary, reasons, tried = inp.text("summary", 120), inp.text("reasons", 4000), inp.text("tried", 4000, required=False)
     inp.check()
     totals = ctx.ledger.run_totals(ctx.run_id)
+    if tried is None:
+        counts = ", ".join(f"{tool} {n['trials']}" for tool, n in totals["by_tool"].items() if n["trials"]) or "none"
+        tried = f"Not described by the agent. The engine's count of its trials, by tool: {counts}."
     report = ctx.ledger.write_nothing_found({
         "run": ctx.run_id, "role": ctx.role, "store": ctx.store, "store_kind": ctx.store_kind,
         "seen_through": ctx.cap, "summary": summary, "reasons": reasons, "tried": tried,

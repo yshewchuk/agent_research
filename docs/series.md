@@ -38,11 +38,19 @@ def signal(data):
 
 Write the name out in full in a signal. A job is given only the series its code names, so the engine knows from the text which series a piece of code read. `data.ref_names` lists those it was given. The trial log records the names, and a signal's card holds the catalogue entry of each one.
 
-In `explore` and `chart` a name may also be put together from parts, such as a fund's symbol and an ending. The first run of the code then finds out which offered series it asks for: made-up numbers stand in for them, so that the code goes on to ask for the rest, and nothing it returns is used. The engine hands those series over and runs the code again, at most three runs in all. It is one call and one trial, and the trial log records every series handed over.
+In `explore` and `chart` a name may also be put together from parts, such as a fund's symbol and an ending. The first run of the code then finds out which offered series it asks for: made-up numbers stand in for them, so that the code goes on to ask for the rest, and nothing it returns is used. The engine hands those series over and runs the code again. If it then asks for more (the made-up numbers may have stopped it early), a third and last run is given every series the run offers. It is one call and one trial, and the trial log records the series the code asked for or read, never those it was only offered.
 
 `explore`, `chart` and `test_signal` take code that reads series. `chart` also plots one directly: `{"series": [{"ref": "VIX"}]}`. A strategy's `decide` is given no series. It reaches one through a registered signal that reads it.
 
 **On five-minute bars** a daily value is there from the session after the one in which it became known, and holds for every bar of that session. A count of days to an event is therefore the one of the session before: `OPEX.TO` reads 1 on expiry day.
+
+## Coming sessions
+
+`data.next_session(k=1, bars=None)` says what is known at each bar of the *k*-th session after it, *k* from 1 to 60. It gives `weekday` (0 for Monday), `day`, `month`, `left_in_month` (sessions of that month after it), `after_holiday` (a holiday on a weekday lies just before it) and `short` (it closes early). It is not a series: it needs no setting and no name written out, and signals and strategies may read it like prices.
+
+It is worked out from the bar's own date and the exchange's rules for holidays and early closes (`engine/sandbox/exchange_days.py`), never from the days that have bars. A session cancelled at short notice, as after 11 September 2001, for a storm or for a day of mourning, is therefore still announced on the days before it. The rules reach back to 1981. Three early closes that followed no rule are not marked: 26 December 1997, 31 December 1999 and 26 December 2003.
+
+A disguised store does not offer it, and the call fails there. Its days are numbers without gaps for weekends or holidays; the weekdays, the length of the months and the place of the holidays would say which days they are.
 
 ## Stock groups
 

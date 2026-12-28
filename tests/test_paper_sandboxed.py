@@ -135,8 +135,9 @@ def replies(inst) -> dict[str, list]:
     call("explore", code='def explore(data):\n    return data.frame().tail(3)\n')
     call("chart", series=[{"symbol": "SC"}])
     tested = call("test_signal", code=volume, outcome={"kind": "forward_volume", "symbol": "SC", "horizon": 1})
-    call("register_signal", trial_id=tested["trial_id"], title="Volume persists", predicts="Busy follows busy.",
-         reason="Attention lasts.")
+    card = call("register_signal", trial_id=tested["trial_id"], title="Volume persists", predicts="Busy follows busy.",
+                reason="Attention lasts.")
+    call("correct_signal", signal_id=card["result"]["signal_id"], correction="It fades within days.")
     call("request_tool", need="Something the tools lack.", why="To ask a further question.")
     start("finder")
     call("report_nothing_found", summary="nothing", reasons="none held", tried="little")
