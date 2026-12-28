@@ -192,10 +192,18 @@ def test_the_most_turns(command, made, tmp_path):
 
 
 def test_one_answer_more_than_the_most_turns_is_no_finish(command, made, monkeypatch):
-    """We read what Codex recorded a moment after it wrote it: here, once let go on, only when it has ended."""
-    read, ended, over = Record.read, codex_session._ended, []
+    """We read what Codex recorded a moment after it wrote it: here, of its replies, only when it has ended."""
+    read, take, ended, held, over = Record.read, Record._take, codex_session._ended, [], []
+
+    def late(record):
+        while over and held:
+            take(record, *held.pop(0))
+        read(record)
+
     monkeypatch.setattr(codex_session, "_ended", lambda *a: over.append(True) or ended(*a))
-    monkeypatch.setattr(Record, "read", lambda record: None if record.checked and not over else read(record))
+    monkeypatch.setattr(Record, "_take", lambda record, kind, body: held.append((kind, body)) if kind == "token_usage_record" and not over
+                        else take(record, kind, body))
+    monkeypatch.setattr(Record, "read", late)
     summary, events, requests = hold(*made(command), [call("list_universe", {})], ["Done."], max_turns=1)
     assert summary["ended"] == "turn_limit" and events[-1]["subtype"] == "error_max_turns" and events[-1]["num_turns"] == 2
 
