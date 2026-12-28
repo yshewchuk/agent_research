@@ -1,6 +1,7 @@
 """The values of registered signals are kept between sessions (engine/tools/kept_values.py). A kept value must be the
 one a new job would give, to the last bit, whatever has changed since; and a run with an earlier cap must never get one
 made from later data."""
+import io
 import json
 import multiprocessing
 import os
@@ -13,21 +14,26 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 from engine import runtimes, tools
 from engine.config import Instance
+from engine.curated import load_index, save_index
 from engine.instance import init_instance
 from engine.ledger import Ledger
 from engine.outcomes import parse_outcome
 from engine.runner import JobData, JobResult, Limits, Runner, RunnerConfig, RunnerError
 from engine.runs import end_run, open_run, start_run
 from engine.sandbox import lockdown
+from engine.stock_groups import name_of
 from engine.storage import open_storage
 from engine.tools import kept_values
 from engine.tools import signals as signals_module
 from engine.tools.kept_values import FOLDER, OTHERS, KeptValues, checksum
 from engine.tools.signals import registered_values, values_of
+from tests import test_stock_group_tool as stocks
 from tests.stores import set_config, write_store
 from tests.synth import bars_frame, dividends_frame, random_walk, splits_frame, trading_days
 
@@ -259,7 +265,7 @@ def test_whatever_else_a_job_runs_with_has_a_folder_of_its_own(tmp_path, monkeyp
         m.setattr(kept_values, "ENGINE", [*kept_values.ENGINE[:2], {"stock_groups.py": "another version"}])
         seen.add(folder())
     with monkeypatch.context() as m:
-        m.setattr(kept_values, "_processor", lambda: ["model name : another"])
+        m.setattr(kept_values, "_machine", lambda: ["model name : another"])
         seen.add(folder())
     assert len(seen) == 8 and folder() == base
 
@@ -328,6 +334,43 @@ def test_a_corrected_price_or_a_new_series_has_every_value_worked_out_again(inst
     with session(inst) as s:
         assert same(s.values()[0], {"sig-0001": seen[1]})
     assert len(jobs) == 2
+
+
+@needs_sandbox
+def test_a_signal_on_stocks_is_kept_until_the_stock_table_changes(tmp_path, jobs, monkeypatch):
+    inst = stocks.instance(tmp_path / "inst")
+    storage, key = open_storage(inst), "curated/stocks_daily/year=2021/part.parquet"
+    numbers = {"code": stocks.CODE, "combine": "mean", "minimum": 20}
+    code = f"def signal(data):\n    return data.ref('{name_of(numbers)}')\n"
+    Ledger(inst.ledger_dir).write_signal(
+        {"status": "registered", "outcome": stocks.OUTCOME, "store": "curated", "stock_groups": {name_of(numbers): numbers},
+         "seen_through": stocks.DAYS[stocks.CAP - stocks.HELD - 1].isoformat()}, code)
+    worked_out, stock_group = [], Runner.stock_group
+    monkeypatch.setattr(Runner, "stock_group", lambda self, *a: worked_out.append(1) or stock_group(self, *a))
+
+    def correct():
+        """The stock table is built again, with every return doubled."""
+        table = pq.read_table(io.BytesIO(storage.get(key)))
+        column = table.schema.get_field_index("close_return")
+        doubled = pa.array(table["close_return"].to_numpy() * 2, table.schema.field(column).type)
+        out = io.BytesIO()
+        pq.write_table(table.set_column(column, table.schema.field(column), doubled), out)
+        index = load_index(storage)
+        entry = next(e for e in index["files"] if e["key"] == key)
+        entry.update(sha256=storage.put(key, out.getvalue()), bytes=len(out.getvalue()))
+        save_index(storage, index)
+
+    got = []
+    for _ in range(2):
+        with session(inst, store="curated") as s:
+            got.append(s.values()[0])
+    assert same(*got) and np.isfinite(got[0]["sig-0001"]).all() and jobs == [code] and len(worked_out) == 1
+    with session(inst, store="curated") as s:
+        correct()                                             # under an open run: as without the cache, it fails
+        assert s.values() == ({}, ["sig-0001"]) and jobs == [code]
+    with session(inst, store="curated") as s:
+        assert np.allclose(s.values()[0]["sig-0001"], got[0]["sig-0001"] * 2)
+    assert jobs == [code, code] and len(worked_out) == 2
 
 
 def test_only_stock_groups_make_the_data_of_a_card_another(inst):

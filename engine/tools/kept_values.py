@@ -166,7 +166,7 @@ class KeptValues:
 def _shared(ctx: RunContext, sandbox: list) -> dict:
     return {"store": ctx.store, "cap": ctx.cap, "data": checksum(ctx.data),
             "sandbox": sandbox, "limits": ctx.runner.config.limits.as_dict(),
-            "engine": ENGINE, "processor": _processor()}
+            "engine": ENGINE, "machine": _machine()}
 
 
 def checksum(data: JobData) -> str:
@@ -187,8 +187,9 @@ def checksum(data: JobData) -> str:
     return digest.hexdigest()
 
 
-def _processor() -> list[str]:
-    """numpy and its linear algebra choose their routines by what the processor can do, which may show in a last digit."""
+def _machine() -> list[str]:
+    """numpy and its linear algebra choose their routines by what the processor can do, and take some functions from the
+    system's C library. Either may show in a last digit."""
     first = Path("/proc/cpuinfo").read_text().split("\n\n")[0].splitlines()
     told_by = ("vendor_id", "cpu family", "model", "model name", "stepping", "flags")
-    return [line for line in first if line.split("\t")[0] in told_by]
+    return [os.confstr("CS_GNU_LIBC_VERSION"), *(line for line in first if line.split("\t")[0] in told_by)]
