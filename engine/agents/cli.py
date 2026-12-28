@@ -100,7 +100,7 @@ def add_parsers(sub, add_instance) -> None:
                                         "developer-deep"), default="basic",
                    help="daily benchmark suite (default basic)")
     b.add_argument("--markets", type=int, metavar="N", help="planted markets on consecutive seeds (or markets per situation "
-                   "for developer, earlier-work and developer-deep; defaults: 9 earlier-work, 5 graded/sources/marketwide/stocks/developer-deep, "
+                   "for developer, earlier-work and developer-deep; defaults: 9 earlier-work, 8 developer-deep, 5 graded/sources/marketwide/stocks, "
                    "3 hard/questions/developer, 1 basic)")
     b.add_argument("--earlier", type=int, metavar="N",
                    help="earlier-work suite: earlier strategies each ledger holds beside the recorded one, 1 to 4 "

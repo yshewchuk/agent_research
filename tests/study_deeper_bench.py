@@ -211,7 +211,7 @@ def show_developers(rows: list[dict]) -> None:
 # What a session hands in, as shares of the sessions: no model of any one agent, but a spread of sensible and less sensible habits.
 HABITS = {"always simple": 0.30, "from the data": 0.15, "sweeps, takes best": 0.15, "always combines": 0.10, "always a stop": 0.10,
           "always a state": 0.05, "always all three": 0.05, DECLINES: 0.10}
-LAYOUTS = ((3, 1), (5, 1), (10, 1), (15, 1), (20, 1), (5, 2), (5, 3), (5, 4), (10, 2), (10, 3))
+LAYOUTS = ((3, 1), (5, 1), (8, 1), (10, 1), (4, 2), (5, 2), (5, 3), (10, 2), (10, 3), (10, 4))
 
 
 def show_power(rows: list[dict], trials: int = 400) -> None:

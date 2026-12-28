@@ -90,7 +90,7 @@ BY_DAY = 0.7                                               # of a payoff, as of 
 LEAST_EARLY = 0.035                                        # rank correlation on the finder's bars below which nobody registers a card
 POOL, POOLS = 200, 12                                      # readings drawn at a time in search of a lucky card, and how many times
 TRIES = 60                                                 # readings tried for a real one
-MAX_REDRAWS, MAX_ATTEMPTS = 40, 200
+MAX_REDRAWS, MAX_SETTLED = 20, 3                            # draws of the unseen bars, and developments tried, before giving up on a seed
 
 _TITLES = (
     "Cross-series balance reading", "Relative activity indicator", "Rolling dispersion composite", "Market flow pressure gauge",
@@ -478,16 +478,15 @@ def proven_market(seed: int, situation: str, settings: Settings = Settings()) ->
     from .deeper_scoring import truth_of
 
     attempt = 0
-    while True:
+    for _ in range(MAX_SETTLED):
         settled = settled_market(seed, situation, settings, first_attempt=attempt)
         for redraw in range(MAX_REDRAWS):
             market = settled.with_unseen(redraw)
             if truth_of(market).holds:
                 return market
         attempt = settled.attempt + 1
-        if attempt >= MAX_ATTEMPTS:
-            raise AgentError(f"with {settings.described()} no market of {situation} from seed {seed} shows what it is about; "
-                             "a higher strength or more of it left later may help")
+    raise AgentError(f"with {settings.described()} no market of {situation} from seed {seed} shows what it is about; "
+                     "a higher strength or more of it left later may help")
 
 
 def write_deeper_market(folder: Path, market: DeeperMarket) -> tuple[Instance, dict[str, SignalSpec]]:
