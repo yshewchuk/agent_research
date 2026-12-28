@@ -411,7 +411,8 @@ def test_a_finder_is_not_offered_the_developers_filter(inst, ask):
     for (role, store), tool in offered.items():
         assert ("confirmation" in tool.input_schema["properties"]) == (role == "developer" and store != "intraday")
         assert role == "developer" or "confirm" not in tool.description + json.dumps(tool.input_schema)
-        assert set(tool.input_schema["properties"]) - {"confirmation"} == set(takes.removeprefix("this tool takes: ").split(", "))
+        developers = {"versions_of", "not_used_in"} if role == "developer" else set()
+        assert set(tool.input_schema["properties"]) - {"confirmation"} == developers | set(takes.removeprefix("this tool takes: ").split(", "))
 
 
 def test_work_seen_later_is_listed_as_before_and_filters_tell_no_more_of_it(inst, ask):

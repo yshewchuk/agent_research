@@ -371,6 +371,15 @@ class Ledger:
                 return t
         return None
 
+    def backtests(self, signal_id: str | None = None) -> list[dict]:
+        """The logged run_research_backtest calls of every run that gave a result; with `signal_id`, only
+        those whose line names that signal. A log line can be long, so the others are not parsed."""
+        named = '"tool": "run_research_backtest"', f'"{signal_id}' if signal_id else ""
+        with self._reading():
+            found = [json.loads(line) for log in sorted((self.path / "trials").glob("*.jsonl"))
+                     for line in log.read_text().splitlines() if all(text in line for text in named)]
+        return [t for t in found if t["tool"] == "run_research_backtest" and t["status"] == "ok"]
+
     # ----- signal cards -----
 
     def signals(self) -> list[dict]:

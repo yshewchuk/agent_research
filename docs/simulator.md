@@ -325,6 +325,29 @@ counted. The trial log records `beside_mix_seconds`. When the outlook is unavail
 `search_ledger` leaves it out of a strategy's card, as it does the outlook. Five-minute backtests
 have their own version ([intraday-simulator.md](intraday-simulator.md#comparisons-and-stress)).
 
+### Beside the recorded strategies
+
+`overlap` (`engine/tools/overlap.py`) says how closely the strategy's daily results follow those of
+the strategies on the record. Two strategies that hold different funds can still be near copies in
+their results, so it compares results and not holdings. For the five closest it gives the
+correlation of the daily edge, each strategy's return less that of the fixed mix at its own average
+weights, and of the daily returns. The rows are ordered by the first. The second is high for any
+two strategies that are mostly invested.
+
+- Only strategies of the run's own store, seen through a day no later than its cap, are compared.
+  Each is run again as it was recorded, on the run's own data and account, from its own first
+  measured day. Its recorded results, evaluations, holdout tests and paper accounts are not read.
+- The days compared are those on which both were measured, at least 250 of them.
+- Each strategy is run once. Its daily returns and edges are kept in the instance's cache, under
+  `cache/strategy_days/`, in a folder named by the data, the cap, the account's settings, the way the edge is
+  measured and the engine's commit. When one of these changes, the next backtest runs them all again. The
+  five newest folders are kept, and `research purge-data` clears them with the rest of the cache.
+- One backtest starts no more recorded strategies after 60 seconds. `left_out` counts those that
+  wait for a later backtest, those that share too few days, and those that could not be run.
+- These runs count no trial. The trial log records `overlap_seconds` and `overlap_simulations`.
+
+It is on daily bars only. `search_ledger` leaves it out of a strategy's card, as it does the outlook.
+
 ### The outlook
 
 The backtest's reply ends with `outlook` (`engine/tools/outlook.py`): how the evaluator will
