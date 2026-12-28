@@ -154,7 +154,7 @@ def activity(rng, i: int, n: int, drift: float, planted: float) -> tuple:
 def plain_verdict(own, held) -> int:
     """Rule 2 for volatility and volume, as it was: the plain result, with blocks of an eighth of the stretch."""
     found, x, y = spearman(own.values, own.outcomes), rank(held.values), rank(held.outcomes)
-    if not found or not len(x):
+    if not found or spearman(held.values, held.outcomes) is None:
         return 0
     x, y, count = x - x.mean(), y - y.mean(), int(held.units[-1]) + 1
     scale = math.sqrt(float((x * x).sum()) * float((y * y).sum()))

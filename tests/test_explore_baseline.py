@@ -397,6 +397,8 @@ def test_explore_test_signal_and_registration_agree_and_never_leak_held_back_dai
         assert unseen_m["baseline"]["partial_rank_correlation_range_90"] is not None
         assert all("partial_rank_correlation" in p for p in unseen_m["stability"]["periods"])
         assert card["measurements"]["baseline"]["partial_rank_correlation"] == pytest.approx(exp_vals["partial"], rel=1e-12)
+        own = card["unseen"]["judged"].pop("finder_result")              # on the finder's own bars, which it was told
+        assert own == pytest.approx(card["measurements"]["baseline"]["partial_rank_correlation"], rel=1e-12)
         secret = _numbers(card["unseen"])
         assert len(secret) > 20
         ledger_list = tools.search_ledger(inst, rid)
@@ -481,6 +483,8 @@ def test_five_minute_explore_test_signal_registration_and_signal_test_isolation(
         unseen_m = card["unseen"]["measurements"]
         assert unseen_m["baseline"]["partial_rank_correlation_range_90"] is not None
         assert unseen_m["stability"]["periods"][0]["partial_rank_correlation"] is not None
+        own = card["unseen"]["judged"].pop("finder_result")              # on the finder's own bars, which it was told
+        assert own == pytest.approx(card["measurements"]["baseline"]["partial_rank_correlation"], rel=1e-12)
         secret = _numbers(card["unseen"])
         for reply in (exp, tested, reg, tools.search_ledger(inst, rid),
                       tools.search_ledger(inst, rid, {"id": reg["result"]["signal_id"]})):

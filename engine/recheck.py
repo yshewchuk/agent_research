@@ -23,10 +23,10 @@ import numpy as np
 
 from .config import Instance
 from .confirmation import confirmation, status_text
-from .heldback import ADDED_RULE, RULE, rule_of, stretch
+from .heldback import ADDED_RULE, RULE, rule_of
 from .ledger import Ledger, LedgerError
 from .measure import spearman
-from .outcomes import group_of, stored_outcome
+from .outcomes import group_of, outcome_values, stored_outcome
 from .payoff import high_and_low
 from .runs import RunError, UnseenUnavailable, engine_commit, rebuilt
 from .stock_groups import GroupError
@@ -99,17 +99,19 @@ def _judged(ctx, card: Mapping) -> tuple[dict, float | None]:
     longer = np.asarray(run.arrays["signal"], dtype=np.float64)
     values = longer[:len(ctx.market)]
     block = held_back_block(ctx, market, values, longer, spec)
-    own = stretch(ctx.market, values, spec)
+    outcomes = outcome_values(ctx.market, spec)
+    usable = np.isfinite(values) & np.isfinite(outcomes)
+    own, outcomes = values[usable], outcomes[usable]
     if spec.claim == "payoff":
-        sides = high_and_low(own.values, np.ones(len(own.values), dtype=bool))
-        result = None if sides is None else float(own.outcomes[sides[0]].mean() - own.outcomes[sides[1]].mean())
+        sides = high_and_low(own, np.ones(len(own), dtype=bool))
+        result = None if sides is None else float(outcomes[sides[0]].mean() - outcomes[sides[1]].mean())
     else:
-        result = spearman(own.values, own.outcomes)
+        result = spearman(own, outcomes)
     recorded, again = _figures(card["unseen"]), _figures(block)
     differ = [f"{k} was {recorded[k]} and is now {again.get(k)}" for k in recorded if not _same(recorded[k], again.get(k))]
     before = _own_figures(card["measurements"], spec.claim == "payoff")
     differ += [f"{k} on the finder's bars was {before[k]} and is now {v}"
-               for k, v in {"usable_bars": len(own.values), "result": result}.items() if not _same(before[k], v)]
+               for k, v in {"usable_bars": len(own), "result": result}.items() if not _same(before[k], v)]
     if differ:
         raise LeftAlone("it does not reproduce what its card records (" + "; ".join(differ[:3]) + ")")
     return block["judged"], block["measurements"]["rank_correlation"]
