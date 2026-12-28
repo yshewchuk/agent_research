@@ -346,7 +346,7 @@ Volatility and volume mostly go on as they were. A signal that only restates the
 | some, 0.10 | 27 / 20 / 8 | 3 / 13 / 3 | 47 / 21 / 6 | 0.06 / 0.09 / 0.06 | 0.10 / 0.10 / 0.02 |
 | much, 0.25 | 87 / 60 / 13 | 13 / 38 / 9 | 96 / 62 / 4 | 0.15 / 0.21 / 0.11 | 0.23 / 0.21 / 0.04 |
 
-The value lasts about ten bars (0.9), so little of it is left over 20 bars, and part of what it says is in the recent past by then. Rule 2 confirmed more of these at long horizons (44% for volume at 20 bars with 0.25), but it confirmed 99% of the signals that say nothing new there. The blocks are long because levels wander, which costs power: an effect of the size that `smallest_effect` names was confirmed 45 to 62% of the time at horizons 1 and 5.
+The value lasts about ten bars (0.9), so little of it is left over 20 bars, and part of what it says is in the recent past by then. Rule 2 confirmed more of these at long horizons (44% for volume at 20 bars with 0.25), but it also confirmed most signals that say nothing new there. The blocks are long because levels wander, which costs power: an effect of the size that `smallest_effect` names is confirmed about half the time at horizons 1 and 5, against four times in five for returns.
 
 **Five-minute bars.** @@FIVE
 
