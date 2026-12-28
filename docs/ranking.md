@@ -52,7 +52,8 @@ shown, with the reason.
 check averages over records with few and many real signals, weak and strong ones. If in truth few of an instance's signals
 are real and all of those weakly, the high chances are too high. One such case was tried apart, on made-up prices and with
 signals that went through the finder's bar (`research luck-trial --part sets`: a quarter real, every effect 0.3 a year).
-There signals given 67% came true 38% of the time (90% range 29% to 47%). The printed check gives the two worst corners
+There signals given about 67% came true 38% of the time in one sample (90% range 29% to 47%) and 52%
+in another (44% to 59%). The printed check gives the two worst corners
 their own lines.
 
 The starting assumption was itself chosen from about twenty on made-up signals, and then checked on fresh ones. The figures

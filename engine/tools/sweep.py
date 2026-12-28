@@ -30,7 +30,7 @@ COLUMNS = ("held", "yearly_return", "sharpe", "worst_fall", "yearly_edge")
 ALL = "all settings, an equal part of the account each"
 NOTE = ("Look at the sweep before its best setting, which was picked on these same days and flatters. yearly_edge is the mean "
         "daily return over the setting's own fixed mix (its average weights), per year; beat_fixed_mix counts settings with "
-        "one above 0. In equal parts, each part starts equal and keeps to its setting; each was run on the whole starting "
+        "one above 0; settings of one sweep move together, so most of them can be ahead by luck. In equal parts, each part starts equal and keeps to its setting; each was run on the whole starting "
         "cash, so whole shares and fixed commissions weigh a little more on a real part. In walk_forward the equal parts "
         "choose nothing.")
 

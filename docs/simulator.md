@@ -353,7 +353,8 @@ It is on daily bars only. `search_ledger` leaves it out of a strategy's card, as
 With a grid of several settings on daily bars the reply has `sweep` (`engine/tools/sweep.py`), ahead of any single setting.
 The best of a grid was picked for being best, so it flatters. The sweep says:
 
-- how many settings there are, and what share beat their own fixed mix (their average weights, as in the outlook);
+- how many settings there are, and what share beat their own fixed mix (their average weights, as in the outlook). Settings of one
+  sweep move together, so most of them can be ahead by luck;
 - the middle setting, ranked by its yearly edge over that mix, and then the best one;
 - **all settings together**, as if an equal part of the account followed each. The parts start equal and are then left alone.
 
