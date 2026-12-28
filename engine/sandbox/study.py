@@ -1402,9 +1402,11 @@ def _show(call: str, rows: list[dict]) -> pd.DataFrame:
 
 
 @_offer("rank correlation of every value with every outcome, strongest first (the first `rows`). same_fund=True sets "
-        "each column of a frame of funds only against outcomes of the fund it is named after. beyond adds "
-        "partial_rank_correlation, once what it names is taken out of both, and the order and luck are then for that: "
-        "\"baseline\" (the engine's, as test_signal reports it), a Series, a DataFrame, or a dict of names to these")
+        "each column of a frame of funds only against outcomes of the fund it is named after. beyond "
+        "asks what a value tells you that something simpler does not tell you already. Name the simpler thing: \"baseline\" (the "
+        "engine's own simple predictor of that outcome, as in test_signal), a Series, a DataFrame, or a dict of names to "
+        "these. The table then also has partial_rank_correlation, what is left of the relationship once the simpler thing is "
+        "accounted for: near 0, the value adds little to it. The order of the rows and luck are then for that figure")
 def screen(data, values, outcome, same_fund=False, periods=1, rows=40, pool=False, beyond=None):
     bars = _Bars(data)
     if isinstance(rows, bool) or not isinstance(rows, (int, np.integer)) or rows < 1:
