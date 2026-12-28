@@ -67,8 +67,8 @@ def block_length(holding: float, min_block: int) -> int:
     return max(int(min_block), math.ceil(holding))
 
 
-def t_statistics(x: np.ndarray, block: int) -> np.ndarray:
-    """Mean over standard error for each row, the error from overlapping block means.
+def standard_errors(x: np.ndarray, block: int) -> np.ndarray:
+    """The standard error of each row's mean, from overlapping block means.
 
     For a row of n values and blocks of b, the long-run variance is
         n b / ((n - b + 1)(n - b)) * sum over j of (mean of x[j:j+b] - mean of x)^2,
@@ -82,14 +82,19 @@ def t_statistics(x: np.ndarray, block: int) -> np.ndarray:
     out = np.full(x.shape[0], np.nan)
     if n < 2 * block:
         return out
-    mean = x.mean(axis=1)
-    sums = np.concatenate([np.zeros((x.shape[0], 1)), np.cumsum(x - mean[:, None], axis=1)], axis=1)
+    sums = np.concatenate([np.zeros((x.shape[0], 1)), np.cumsum(x - x.mean(axis=1)[:, None], axis=1)], axis=1)
     windows = (sums[:, block:] - sums[:, :-block]) / block
     variance = n * block / ((n - block + 1) * (n - block)) * np.sum(windows ** 2, axis=1)
     # Two accounts that differ only by rounding have no measurable edge, not a huge t.
     ok = np.sqrt(np.maximum(variance, 0)) > 1e-12
-    out[ok] = mean[ok] / np.sqrt(variance[ok] / n)
+    out[ok] = np.sqrt(variance[ok] / n)
     return out
+
+
+def t_statistics(x: np.ndarray, block: int) -> np.ndarray:
+    """Mean over standard error for each row."""
+    x = np.atleast_2d(np.asarray(x, dtype=float))
+    return x.mean(axis=1) / standard_errors(x, block)
 
 
 def t_statistic(x: np.ndarray, block: int) -> float | None:

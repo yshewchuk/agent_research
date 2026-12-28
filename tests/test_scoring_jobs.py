@@ -90,7 +90,8 @@ def whole(evaluation) -> dict:
 
 def pins() -> dict:
     """What tests/pinned_claim_reports.json holds: evaluations by the engine as it was before a replay was used
-    twice or run side by side (commit a212f3e). The return claim is in pinned_evaluation_reports.json."""
+    twice or run side by side (commit a212f3e), with the slack that the limits on return of the lower-risk claim have had
+    since. The return claim is in pinned_evaluation_reports.json."""
     made = {"lower risk": by_risk("sized", 1), "steady": simulated("leans", 2), "falling": timed_account()}
     return {name: whole(judged((*m, {**FAST, **FUNDS}), release=True)) for name, m in made.items()}
 

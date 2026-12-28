@@ -136,7 +136,7 @@ def test_one_block_over_the_full_period_gives_the_outlooks_own_figures(claim):
                 LOWER_RISK: {"downside_change": gap["downside_swings"], "downside_t": gap["downside_t"],
                              "return_difference": gap["yearly_return"], "over_holding_less": gap["over_holding_less"],
                              "return_difference_range_90": gap["yearly_return_range_90"],
-                             "return_may_be_given_up": gap["return_may_be_given_up"],
+                             "return_may_be_given_up": gap["return_may_be_given_up"], "return_slack": gap["return_slack"],
                              "worst_fall": own["worst_fall"], "mix_worst_fall": mix["worst_fall"]},
                 STEADY: outlook["steady"], FALLING: outlook["declines"]}[claim]
     assert figures == {k: view.short(expected[k], k) for k in figures} and len(figures) >= 3
