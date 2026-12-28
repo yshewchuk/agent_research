@@ -64,6 +64,7 @@ from ..sim.stats import stats as _stats_of
 from ..sim.walkforward import Pool, nearby_parameters, walk_forward
 from ..staticcheck import check_code
 from .beside_mix import beside_mix
+from .sweep import whole_sweep
 from .common import Inputs, Rejected, Reply, no_later, static_check
 from .overlap import overlap
 from .records import _confirmation
@@ -467,7 +468,8 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     this version tries, kept in the trial log for search_ledger's `versions_of`}.
 
     Output: the first measured day (`measured_from`: {"day", "bar", "bars", "last_to_start",
-    "note"}); the full-period statistics from that day and by year; the four benchmarks from the
+    "note"}); with a grid of several settings on daily bars, `sweep`: what they did together, before any single one
+    (engine/tools/sweep.py); the full-period statistics from that day and by year; the four benchmarks from the
     same day; walk-forward results (per test block: its days, the parameters chosen on the
     training window before it, their training Sharpe ratio and the test statistics; and the
     tests chained, and `beside_fixed_mix`, each block and the chain beside the fixed mix over the same
@@ -569,6 +571,7 @@ def _backtest(ctx: RunContext, code: str, p: Prepared, grid: dict | None, claim:
         "measured_from": p.measured, "claim": claim, "max_risk": max_risk,
         "parameters": declared, "signals": ids, "stand_ins": p.stand_ins, "benchmark_fund": local["benchmark_fund"],
         "starting_cash": local["starting_cash"],
+        **({"sweep": None} if points > 1 else {}),         # filled in below, and shown before any single setting
         "full_period": report["strategy"],
         "benchmarks": benchmarks,
         "walk_forward": {"train_bars": train, "test_bars": test, "gap": gap, "grid": grid, "blocks": blocks,
@@ -605,6 +608,13 @@ def _backtest(ctx: RunContext, code: str, p: Prepared, grid: dict | None, claim:
     clock = time.perf_counter()
     result["overlap"], record["overlap_simulations"] = overlap(ctx, full, inputs, local, measures)
     record["overlap_seconds"] = round(time.perf_counter() - clock, 3)
+    if points > 1:
+        clock = time.perf_counter()
+        # last, so that a setting which fails only here cannot change what became of the backtest
+        result["sweep"], record["sweep_simulations"] = whole_sweep(
+            inputs, make_source, declared, grid, full, wf, result["walk_forward"]["beside_fixed_mix"], measures,
+            options=options, parallel=parallel, apart=apart)
+        record["sweep_seconds"] = round(time.perf_counter() - clock, 3)
     result["outlook"] = outlook
     record["backtest"] = result
     return Reply(result=result, trials=trials, record=record)

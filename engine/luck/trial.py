@@ -146,6 +146,9 @@ def added(rows: list[dict], name: str) -> tuple[float, float]:
     if min(real.sum(), len(real) - real.sum()) < 2 * FOLDS:
         return math.nan, math.nan
     both = np.array([r["both"] for r in rows])
+    # the two t's, their squares and their product: a check that is only a bent copy of them is to add nothing
+    both = np.column_stack([both, both ** 2, both[:, 0] * both[:, 1]])
+    both = (both - both.mean(0)) / both.std(0)
     more = np.column_stack([both, _even(np.array([r["checks"][name] for r in rows]))])
     signals = {key: n for n, key in enumerate(dict.fromkeys(r["signal"] for r in rows))}
     fold = np.random.default_rng(0).permutation(len(signals))[[signals[r["signal"]] for r in rows]] % FOLDS
@@ -163,7 +166,8 @@ def verdict(value: float, error: float) -> str:
     if math.isnan(value):
         return "too few cases to say"
     low, high = value - 1.645 * error, value + 1.645 * error
-    word = "adds something" if low > 0 else "adds nothing measurable" if high < LITTLE else "too few cases to say"
+    word = (("adds something" + (", too little to be of use" if high < LITTLE else "")) if low > 0 else
+            "adds nothing measurable" if high < LITTLE else "too few cases to say")
     return f"{word} ({value:+.3f}, 90% range {low:+.3f} to {high:+.3f})"
 
 
@@ -171,7 +175,7 @@ def _verdicts(rows: list[dict], names: list[str], what: str) -> Iterator[str]:
     real = sum(r["real"] for r in rows)
     yield f"What each adds to the finder's t and the unseen t together, on {what}: {real} against {len(rows) - real}."
     for name in names:
-        yield f"  {name}: {verdict(*added(rows, name))}. It is the {CHECKS[name].says}."
+        yield f"  {name}: {verdict(*added(rows, name))}. [{CHECKS[name].says}]"
 
 
 def _numbers(rows: list[dict], name: str) -> list[float]:

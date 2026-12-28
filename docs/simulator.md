@@ -348,6 +348,24 @@ two strategies that are mostly invested.
 
 It is on daily bars only. `search_ledger` leaves it out of a strategy's card, as it does the outlook.
 
+### The whole sweep
+
+With a grid of several settings on daily bars the reply has `sweep` (`engine/tools/sweep.py`), ahead of any single setting.
+The best of a grid was picked for being best, so it flatters. The sweep says:
+
+- how many settings there are, and what share beat their own fixed mix (their average weights, as in the outlook);
+- the middle setting, ranked by its yearly edge over that mix, and then the best one;
+- **all settings together**, as if an equal part of the account followed each. The parts start equal and are then left alone.
+
+The last is given for the full period and for the walk-forward test days. In the walk-forward test nothing is chosen: all settings are
+held, beside the setting chosen on each training window. The chosen one starts each block from cash and pays to get in again, the parts
+do not. Each setting was run on the whole starting cash, so whole shares and fixed commissions would weigh a little more on a real part.
+
+It takes one full-period run for each setting that was not run yet, and one trusted run of its mix. They count no trial, since the grid's
+settings are counted already; the trial log records `sweep_seconds` and `sweep_simulations`. A setting that breaks an account rule or
+fails is left out and counted in `left_out`. A submitted strategy's card, which other agents read, does not show the sweep. Five-minute
+backtests do not have it.
+
 ### The outlook
 
 The backtest's reply ends with `outlook` (`engine/tools/outlook.py`): how the evaluator will
