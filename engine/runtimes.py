@@ -31,6 +31,15 @@ Nobody waits for ever. The system frees a lock when its holder ends, however it 
 process keeps for its life is only ever shared: whoever wants such a lock alone (clean-up) tries once
 and does not wait. What is waited for, a build or a removal, ends by itself, and takes no lock that it
 would have to wait for. Within a process one thread at a time chooses or builds a runtime.
+
+A runtime is checked by reading every file of it, about a second of work: whenever a process prepares
+one, and at the first call of a run's tools in each process. At its later calls the process only asks
+the system whether any file is another one, or was written, renamed, given away or given another mode
+since that reading (`_state`). If so, everything is read again, and refused as before if it differs.
+What this quick look cannot notice, and another reading would: content that changes without the system
+noting a change of the file. That takes a fault of the disk, or root writing to the disk itself,
+setting the clock back, or writing through a memory map made before the reading. Root can change the
+engine as well. Submitted code runs as another user, who may write to none of these files.
 """
 from __future__ import annotations
 
@@ -64,7 +73,9 @@ MARKER, MADE_BY = "runtime.json", "agent-research sandbox runtime"
 NAME = r"[0-9a-f]{16}-[0-9a-f]{8}"
 UNFINISHED = "unfinished-"
 SYSTEM = System()
+SETTLED = 2.0                  # seconds since a file's last change, before its times can tell a later one apart
 _HELD: dict[tuple[str, str], int] = {}          # the locks of the runtimes this process uses, until it ends
+_READ: dict[str, tuple[list, dict]] = {}        # {runtime: (its state, what `_files` found)}, as this process read it
 _ONE = threading.RLock()                        # one thread at a time: see the end of the module text
 
 
@@ -155,7 +166,7 @@ def _kept(config: RunnerConfig, folder: Path, system: System) -> RunnerConfig:
     holds, proof = marker["holds"], marker["proof"]
     uid, gid = system.find_user(proof["user"]) or (None, None)
     _check(folder, marker, dict(holds, python=system.interpreter(holds["python"]["path"])),
-           dict(proof, kernel=system.kernel(), uid=uid, gid=gid), system)
+           dict(proof, kernel=system.kernel(), uid=uid, gid=gid), system, again=True)
     return _using(config, folder, proof)
 
 
@@ -304,6 +315,42 @@ def _files(folder: Path, system: System) -> dict[str, str]:
     return found
 
 
+def _state(folder: Path) -> list[tuple]:
+    """What the system notes of each entry that `_files` reads, without its content. The last number is the
+    time of the entry's last change of any kind, which no program can set."""
+    found: list[tuple] = []
+
+    def look(where: str, inside: str) -> None:
+        with os.scandir(where) as listing:
+            entries = sorted(listing, key=lambda e: e.name)
+        for e in entries:
+            name = inside + e.name
+            if name in (MARKER, "jobs"):
+                continue
+            st = e.stat(follow_symlinks=False)
+            found.append((name, st.st_dev, st.st_ino, st.st_mode, st.st_uid, st.st_gid, st.st_nlink, st.st_size,
+                          st.st_mtime_ns, st.st_ctime_ns))
+            if stat.S_ISDIR(st.st_mode):
+                look(e.path, name + "/")
+
+    look(str(folder), "")
+    return found
+
+
+def _files_again(folder: Path, system: System) -> dict[str, str]:
+    """What `_files` finds, read anew unless this process has read it and nothing has changed since."""
+    before, key = _state(folder), str(folder)
+    if key in _READ and _READ[key][0] == before:
+        return _READ[key][1]
+    _READ.pop(key, None)
+    began = time.time()
+    found = _files(folder, system)
+    # A change in the same instant as the last one, or while it was read, would not show in the times
+    if _state(folder) == before and all(entry[-1] < (began - SETTLED) * 1e9 for entry in before):
+        _READ[key] = (before, found)
+    return found
+
+
 def _marker(folder: Path, system: System) -> dict:
     """The marker of a finished runtime."""
     st = _guarded(folder, system)
@@ -324,14 +371,15 @@ def _altered(folder: Path, what: str) -> NotReady:
                     f"changed it. Then remove it, as root, with `rm -r {folder}`: the next start builds and proves a new one")
 
 
-def _check(folder: Path, marker: dict, holds: dict, proof: dict, system: System) -> None:
-    """Refuse a runtime unless it is, to the last file, the one that was proven for these inputs."""
+def _check(folder: Path, marker: dict, holds: dict, proof: dict, system: System, again: bool = False) -> None:
+    """Refuse a runtime unless it is, to the last file, the one that was proven for these inputs. With `again`,
+    files that this process has read, and that have not changed since, are not read again."""
     if marker["holds"] != holds or marker["proof"] != proof:
         old, new = {**marker["holds"], **marker["proof"]}, {**holds, **proof}
         differ = sorted(k for k in new if old.get(k) != new[k])
         raise NotReady(f"the sandbox in {folder} was proven under other conditions ({', '.join(differ)} changed since). "
                        "Nothing was started. If this is an open run, end it and start a new one")
-    found, proven = _files(folder, system), marker["files"]
+    found, proven = (_files_again if again else _files)(folder, system), marker["files"]
     if found != proven:
         differ = sorted(n for n in found.keys() | proven.keys() if found.get(n) != proven.get(n))
         raise _altered(folder, f"{', '.join(differ[:3])}{' and more' if len(differ) > 3 else ''} changed, added or gone")

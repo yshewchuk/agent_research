@@ -1,7 +1,6 @@
 """Five-minute backtests. The daily tools own admission, trials and submission."""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import numpy as np
@@ -13,7 +12,7 @@ from ..sim.decisions import close_source
 from ..sim.declared import undeclared_numbers
 from ..sim.stats import BARS_PER_YEAR, stats, summarize, years_of
 from ..sim.time_of_day import Comparison, buy_hold, session_returns, time_of_day
-from ..sim.walkforward import chain_frames, nearby_parameters, neighbours, session_windows, walk_forward_sessions
+from ..sim.walkforward import Pool, chain_frames, nearby_parameters, neighbours, session_windows, walk_forward_sessions
 from .beside_mix import CHAINED, by_year, one_block, or_unavailable, row, view
 from .common import Rejected, Reply
 from .strategies import (HEADLINE, MAX_GRID_POINTS, Prepared, _breach, _distinct_points, _factory, _funds_record,
@@ -107,23 +106,26 @@ def _double(inputs):
     return replace(inputs, costs=costs)
 
 
-def _stress(inputs, make_source, declared, options, parallel, full, comparison):
-    """No re-selection. Delays affect the actual account the next decision observes."""
-    def rerun(data, delay):
-        source = make_source(declared)
-        try:
-            run = simulate(data, source, start=full.start, **dict(options, placement_bars=delay))
-        except RuleBreach as exc:
-            return {"placement_bars": delay, "breach": _breach(inputs.market, exc)}
-        finally:
-            close_source(source)
-        return {"placement_bars": delay, **_headline(stats(run)),
-                "edge": _edge(session_returns(run), time_of_day(data, run))}
+def _rerun(inputs, make_source, declared, options, start, delay, double=False):
+    """A task (engine/sim/walkforward.py): the declared parameters with another delay, or at double the costs."""
+    data = _double(inputs) if double else inputs
+    source = make_source(declared)
+    try:
+        run = simulate(data, source, start=start, **dict(options, placement_bars=delay))
+    except RuleBreach as exc:
+        return {"placement_bars": delay, "breach": _breach(inputs.market, exc)}
+    finally:
+        close_source(source)
+    return {"placement_bars": delay, **_headline(stats(run)),
+            "edge": _edge(session_returns(run), time_of_day(data, run))}
 
+
+def _stress(inputs, make_source, declared, options, parallel, full, comparison, apart=None):
+    """No re-selection. Delays affect the actual account the next decision observes."""
     delay = options["placement_bars"]
-    cases = {"immediate": (inputs, 0), "two_bars_later": (inputs, delay + 2), "double_costs": (_double(inputs), delay)}
-    with ThreadPoolExecutor(max_workers=parallel) as pool:
-        futures = {name: pool.submit(rerun, *args) for name, args in cases.items()}
+    cases = {"immediate": (0,), "two_bars_later": (delay + 2,), "double_costs": (delay, True)}
+    with Pool(inputs, make_source, parallel, apart) as pool:
+        futures = {name: pool.submit(_rerun, declared, options, full.start, *args) for name, args in cases.items()}
         results = {name: future.result() for name, future in futures.items()}
     returns = session_returns(full)
     keep = np.ones(len(returns), dtype=bool)
@@ -137,7 +139,7 @@ def _stress(inputs, make_source, declared, options, parallel, full, comparison):
     return results
 
 
-def backtest(ctx, code: str, p: Prepared, grid) -> Reply:
+def backtest(ctx, code: str, p: Prepared, grid, apart=None) -> Reply:
     inputs, local = account(ctx)
     m, settings = inputs.market, ctx.intraday_settings
     train, test, gap = (settings[f"walk_forward_{k}_sessions"] for k in ("train", "test", "gap"))
@@ -165,16 +167,16 @@ def backtest(ctx, code: str, p: Prepared, grid) -> Reply:
             close_source(source)
         where = "in walk-forward"
         wf = walk_forward_sessions(inputs, make_source, declared, windows=windows, start=p.start, grid=grid, full=full,
-                                   parallel=parallel, **options)
+                                   parallel=parallel, apart=apart, **options)
     except RuleBreach as exc:
         _funds_refused(p.funds, record)
         raise Rejected("constraints", f"rule broken {where} at {m.label(exc.bar)}: {exc.rule}: {exc.detail[:300]}",
                        record=dict(record, breach=_breach(m, exc))) from None
 
-    near = nearby_parameters(inputs, make_source, declared, parallel=parallel, start=p.start, **options)
+    near = nearby_parameters(inputs, make_source, declared, parallel=parallel, start=p.start, apart=apart, **options)
     _funds_refused(p.funds, record)
     comparison = time_of_day(inputs, full)
-    stress = _stress(inputs, make_source, declared, options, parallel, full, comparison)
+    stress = _stress(inputs, make_source, declared, options, parallel, full, comparison, apart)
     _funds_refused(p.funds, record)
     try:
         buy = buy_hold(inputs, local["benchmark_fund"], p.start, starting_cash=local["starting_cash"],
