@@ -336,12 +336,15 @@ def run_session(api: Codex, model: str, effort: str, role_text: str, prompt: str
             elif kind not in ("thread.started", "turn.started"):
                 ended, detail = "gate_failure", f"an event of an unknown kind: {str(kind)[:80]}"
                 break
-        if not stopped:
+        if stopped:
+            end_all(proc)
+        else:
             _ended(proc.pid, patience)
-            record.read()
-            if record.foreign:
-                ended, detail = "gate_failure", f"the session held something that is not ours: {record.foreign}"
-            elif final is None:
+        record.read()                                    # what it recorded until its end counts too
+        if ended != "gate_failure" and record.foreign:
+            ended, detail = "gate_failure", f"the session held something that is not ours: {record.foreign}"
+        elif not stopped:
+            if final is None:
                 detail = "Codex ended without a result"
             elif final["type"] == "turn.failed":
                 said = safe((final.get("error") or {}).get("message"))[:400]
@@ -356,6 +359,8 @@ def run_session(api: Codex, model: str, effort: str, role_text: str, prompt: str
                 detail += ". Codex: " + said
             elif not session.init:
                 ended, detail = "gate_failure", "Codex did not record what the session was given"
+            elif record.replies > turns:                 # it answered once more before we saw that it was at its limit
+                ended, detail = "turn_limit", "the session reached its limit of turns"
             else:
                 ended = "finished"
         if ended == "finished" and api.stand_in is not None:

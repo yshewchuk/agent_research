@@ -309,7 +309,9 @@ class Codex:
         about = _mapping(inst, "agents").get("codex") or {}
         if not isinstance(about, dict) or not isinstance(about.get("home"), str) or not about["home"].strip():
             raise ConfigError("set codex.home in config/agents.yaml to the folder that holds the login (docs/bench.md)")
-        given = cls(Path(about["home"].strip()).expanduser(), str(about.get("command") or "codex").strip(), {})
+        home = Path(about["home"].strip()).expanduser()
+        # one login has one name here, whatever links lead to it; a relative path is refused below
+        given = cls(home.resolve() if home.is_absolute() else home, str(about.get("command") or "codex").strip(), {})
         given.command = os.path.abspath(given._executable())
         given.check()
         _stops.pop(given.home, None)
@@ -400,6 +402,9 @@ class Codex:
         while not _starting.acquire(timeout=0.25):
             if cancel is not None and cancel.is_set():
                 raise AgentError("the launcher was told to stop")
+        if self.stopped:                                 # while this one waited
+            self.started()
+            raise AgentError(self.stopped)
 
     @staticmethod
     def started() -> None:

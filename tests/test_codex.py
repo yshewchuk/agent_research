@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from engine.agents import AgentError, bench, codex
+from engine.agents import AgentError, bench, codex, codex_session
 from engine.agents.codex import AT_ONCE, Codex, credits
 from engine.agents.codex_session import Record, reset_time, safe
 from engine.agents.failed_calls import KEY as FAILED_CALLS
@@ -174,9 +174,11 @@ def test_the_login_is_linked_and_seen_nowhere(command, made, tmp_path, monkeypat
     assert homes == [tmp_path / "login/auth.json"] and requests and summary["ended"] == "error"
     assert not [p for p in opened if p.endswith("auth.json")] and (tmp_path / "login/auth.json").read_bytes() == before
     out, err = capfd.readouterr()
-    assert SECRET not in out + err + repr(api)
+    tokens = json.loads(before)["tokens"]
+    hidden = [SECRET, "nobody@example.invalid", tokens["id_token"].split(".")[1]]
+    assert not any(text in out + err + repr(api) for text in hidden)
     for path in inst.path.rglob("*"):
-        assert not path.is_file() or SECRET.encode() not in path.read_bytes(), path
+        assert not path.is_file() or not any(text.encode() in path.read_bytes() for text in hidden), path
 
 
 # ---------- the limits of a session, and its end ----------
@@ -184,9 +186,28 @@ def test_the_login_is_linked_and_seen_nowhere(command, made, tmp_path, monkeypat
 def test_the_most_turns(command, made, tmp_path):
     inst, api = made(command)
     summary, events, requests = hold(inst, api, [call("list_universe", {})], max_turns=3)
-    assert summary["ended"] == "turn_limit" and summary["turns"] == 3
+    assert summary["ended"] == "turn_limit" and summary["turns"] in (3, 4)          # one more can come in while it is stopped
     assert summary["tool_calls"]["total"] == 3 or summary["tool_calls"]["by_tool"]["list_universe"]["ok"] == 3
     assert events[-1]["subtype"] == "error_max_turns" and none_left(tmp_path)
+
+
+def test_one_answer_more_than_the_most_turns_is_no_finish(command, made, monkeypatch):
+    """We read what Codex recorded a moment after it wrote it: here, once let go on, only when it has ended."""
+    read, ended, over = Record.read, codex_session._ended, []
+    monkeypatch.setattr(codex_session, "_ended", lambda *a: over.append(True) or ended(*a))
+    monkeypatch.setattr(Record, "read", lambda record: None if record.checked and not over else read(record))
+    summary, events, requests = hold(*made(command), [call("list_universe", {})], ["Done."], max_turns=1)
+    assert summary["ended"] == "turn_limit" and events[-1]["subtype"] == "error_max_turns" and events[-1]["num_turns"] == 2
+
+
+def test_what_was_recorded_last_counts_when_a_session_is_stopped(command, made, monkeypatch):
+    read, end_all, over = Record.read, codex_session.end_all, []
+    monkeypatch.setattr(codex_session, "end_all", lambda proc: end_all(proc) or over.append(True))
+    monkeypatch.setattr(Record, "read", lambda record: None if record.checked and not over else read(record))
+    inst, api = made(command)
+    set_budget(inst, max_minutes=0.1)
+    summary, events, requests = hold(inst, api, [call("list_universe", {})], 30)
+    assert summary["ended"] == "time_limit" and events[-1]["num_turns"] == 1 and events[-1]["credits"] > 0
 
 
 @needs_sandbox
@@ -371,8 +392,11 @@ def test_one_benchmark_for_each_login(made, tmp_path, monkeypatch):
     api.hold()
     api.hold()
     other = BenchAPI.load(inst, "codex", None)                         # a second set-up on the same login
+    (tmp_path / "linked").symlink_to(tmp_path / "login")
+    set_config(inst, "agents", codex=dict(home=str(tmp_path / "linked"), command=api.command))
+    linked = BenchAPI.load(inst, "codex", None)                        # and a third, by another name of it
     api.stopped = "the limit was reached"
-    assert other.stopped == "the limit was reached" and BenchAPI.load(inst, "codex", None).stopped is None      # a new benchmark tries again
+    assert linked.stopped == other.stopped == "the limit was reached" and BenchAPI.load(inst, "codex", None).stopped is None      # a new benchmark tries again
     monkeypatch.setattr(codex, "_logins", {})                         # as another process would find it
     with pytest.raises(AgentError, match="another benchmark is using the login"):
         api.hold()
@@ -388,6 +412,11 @@ def test_sessions_start_one_after_another(made, tmp_path):
     api.started()
     hold(inst, api, ["Done."])
     api.wait_turn()                                                    # a session that ended has given up its turn
+    api.started()
+    api.stopped = "the limit was reached"                              # while another one waited
+    with pytest.raises(AgentError, match="the limit was reached"):
+        api.wait_turn()
+    assert codex._starting.acquire(timeout=0)                          # which leaves the turn to the next
     api.started()
 
 
@@ -459,17 +488,22 @@ def test_a_benchmark(command, tmp_path, scripted, capsys):
 def test_ctrl_c_leaves_nothing_running(command, tmp_path, scripted, capsys):
     answer, seen = scripted
     answer([call("explore", {"code": "while True:\n    pass"})])
-    folder = set_up(tmp_path, command)
+    folder, over = set_up(tmp_path, command), threading.Event()
 
     def press():
-        until = time.monotonic() + 60
-        while not sandboxes(tmp_path) and time.monotonic() < until:
-            time.sleep(0.02)
-        os.kill(os.getpid(), signal.SIGINT)
+        while not over.wait(0.02):
+            if sandboxes(tmp_path):
+                return os.kill(os.getpid(), signal.SIGINT)
 
-    threading.Thread(target=press).start()
-    assert main(["agent", "bench", "--out", str(tmp_path / "out"), "--setup", str(folder), "--model", MODEL, "--provider", "codex",
-                 "--smoke", "--parallel", "1"]) == 130
+    worker = threading.Thread(target=press)
+    worker.start()
+    try:
+        ended = main(["agent", "bench", "--out", str(tmp_path / "out"), "--setup", str(folder), "--model", MODEL, "--provider", "codex",
+                      "--smoke", "--parallel", "1"])
+    finally:
+        over.set()
+        worker.join()
+    assert ended == 130
     assert none_left(tmp_path) and list((tmp_path / "work").iterdir()) == []
 
 
