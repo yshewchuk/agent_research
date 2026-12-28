@@ -3,7 +3,7 @@
 The `developer` suite hides one simple edge in each market. Here there are three situations in which a structure is
 worth using, and for each a twin with the same card figures in which using it only costs:
 
-    many_weak         five of the eight confirmed return cards are real, each too weak to be worth its costs; together
+    many_weak         six of the eight confirmed return cards are real, each too weak to be worth its costs; together
                       they are not. Twin `one_strong`: one card holds all of it and the other seven are luck.
     exits_pay         after the entry signal the fund rises or falls for as long as the reading stays high, more often
                       up than down, and the path shows which. Twin `exits_cost`: up or down is drawn anew every day,
@@ -36,6 +36,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import yaml
 
 from ..config import Instance
 from ..confirmation import CONFIRMED
@@ -66,7 +67,7 @@ TOTAL_BARS = DEV_BARS + UNSEEN_BARS
 # ---------- the cards ----------
 CONFIRMED_CARDS, PAIRS = 8, ((0, 1), (2, 3))               # return cards by slot; the two of a pair are partly alike
 MAIN = 4                                                   # the slot of the one real card, wherever there is one
-REAL_SETS = ((0, 1, 4, 5, 6), (0, 1, 2, 3, 4))             # the real slots of many_weak: one of these
+REAL_SETS = ((0, 1, 4, 5, 6, 7), (0, 1, 2, 3, 4, 5))        # the real slots of many_weak: one of these
 UNCONFIRMED_REAL, UNCONFIRMED_LUCKY = (8, 9), (10, 11)
 RETURN_CARDS = 12
 RISK_SLOT = 12
@@ -75,18 +76,20 @@ CARDS = 13
 # ---------- what is planted ----------
 SLOW, RISK = 0.97, 0.98                                    # what is left of a reading the next day: return cards, volatility card
 PAY = 0.0012                                               # mean daily payoff of the one real card on the development bars
-WEAK_PAY = 0.00068                                         # the same of each card of many_weak, and of the unconfirmed real ones
-BEND = 4.0                                                 # a payoff follows tanh(BEND x reading): the side of the middle
-MOVE = 0.0040                                              # exits: the daily rise or fall after the signal
+BEND = 4.0                                                 # it follows tanh(BEND x reading): the side of the middle the reading is on
+WEAK_PAY = 0.00070                                         # of each card of many_weak, and of the unconfirmed real ones: in proportion
+                                                           # to the reading, so that they add up
+MOVE = 0.0035                                              # exits: the daily rise or fall after the signal
 WRONG_WAY = 1 / 3                                          # state: the loss outside the state, as a share of the gain inside it
 RISK_SWING = 0.20                                          # the spread of log volatility that the volatility card shows
-LIMIT = 2.5                                                # its regimes stop at this many standard deviations
+LIMIT = 2.5                                                # its regimes, and the weak payoffs, stop at this many standard deviations
 BY_DAY = 0.7                                               # of a payoff, as of the variance, between open and close
 
 # ---------- finding the cards ----------
 LEAST_EARLY = 0.035                                        # rank correlation on the finder's bars below which nobody registers a card
 POOL = 600                                                 # readings drawn at a time in search of a lucky card
 TRIES = 60                                                 # readings tried for a real one
+MAX_REDRAWS, MAX_ATTEMPTS = 40, 200
 
 _TITLES = (
     "Cross-series balance reading", "Relative activity indicator", "Rolling dispersion composite", "Market flow pressure gauge",
@@ -149,6 +152,7 @@ class DeeperMarket(DeveloperMarket):
     settings: Settings = field(default_factory=Settings)
     real: tuple[str, ...] = ()       # roles of the confirmed real return cards
     side: int = 1                    # the state is the one in which `side` x the volatility reading is above 0
+    pays: np.ndarray | None = None   # what the readings known at each close pay over the day from the next open
     redraw: int = 0
 
     @property
@@ -232,10 +236,6 @@ class _Plan:
         return WEAK_PAY * self.settings.strength / (1.0 + self.settings.overlap if paired else 1.0)
 
 
-def _bend(x: np.ndarray) -> np.ndarray:
-    return np.tanh(BEND * x)
-
-
 def _payoff(plan: _Plan, readings: dict[int, np.ndarray], bars: _Stretch) -> np.ndarray:
     """What the readings known at each close pay over the day from the next open. A slot without a reading pays nothing."""
     n = len(bars.chance)
@@ -244,10 +244,10 @@ def _payoff(plan: _Plan, readings: dict[int, np.ndarray], bars: _Stretch) -> np.
     weak = (*(plan.real if plan.situation == MANY else ()), *UNCONFIRMED_REAL)
     for slot in weak:
         if slot in readings:
-            pay += plan.pay_of(slot) * left * _bend(readings[slot])
+            pay += plan.pay_of(slot) * left * np.clip(readings[slot], -LIMIT, LIMIT)
     if plan.situation == MANY or MAIN not in readings:
         return pay
-    x, mean = readings[MAIN], PAY * plan.settings.strength * left
+    x, along, mean = readings[MAIN], np.tanh(BEND * readings[MAIN]), PAY * plan.settings.strength * left
     if plan.situation in (EXITS, NO_EXITS):
         move = MOVE * plan.settings.strength
         works = bars.chance < 0.5 + 0.5 * mean / move                     # so that the mean over many days is `mean`
@@ -256,12 +256,12 @@ def _payoff(plan: _Plan, readings: dict[int, np.ndarray], bars: _Stretch) -> np.
             first = np.flatnonzero(high & ~np.r_[False, high[:-1]])
             spell = np.searchsorted(first, np.arange(n), side="right") - 1
             works = np.where(high, works[first[np.maximum(spell, 0)]], works) if len(first) else works
-        return pay + move * np.where(works, 1.0, -1.0) * _bend(x)
+        return pay + move * np.where(works, 1.0, -1.0) * along
     if plan.situation in (STATE, ALWAYS):
         inside = plan.side * bars.risk > 0 if plan.situation == STATE else bars.chance < 0.5
         gain = 2.0 * mean / (1.0 - WRONG_WAY)
-        return pay + np.where(inside, gain, -WRONG_WAY * gain) * _bend(x)
-    return pay + mean * _bend(x)
+        return pay + np.where(inside, gain, -WRONG_WAY * gain) * along
+    return pay + mean * along
 
 
 def _target_moves(plan: _Plan, bars: _Stretch, pay: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -409,12 +409,13 @@ class _Settled:
         later = _Search(plan, bars, rng, {slot: np.r_[search.parts[slot], _ar1(rng, UNSEEN_BARS, SLOW, search.parts[slot][-1])]
                                           for slot in range(RETURN_CARDS)})
         readings = {**later.readings(), RISK_SLOT: bars.risk}
+        pays = _payoff(plan, readings, bars)
         funds, references = self.names[:FUNDS], self.names[FUNDS:]
         days = np.arange(self.first_day, self.first_day + TOTAL_BARS, dtype=np.int64)
         rows = []
         for i, symbol in enumerate(funds):
             if i == plan.target:
-                moves = _target_moves(plan, bars, _payoff(plan, readings, bars))
+                moves = _target_moves(plan, bars, pays)
             else:
                 moves = [math.sqrt(share) * (plan.betas[i] * bars.factor[p] + plan.own_vol[i] * bars.own[p, i]) + share * plan.drifts[i]
                          for p, share in enumerate((BY_DAY, 1.0 - BY_DAY))]
@@ -442,7 +443,7 @@ class _Settled:
             dividends=pd.DataFrame(columns=["ticker", "known_date", "cash_amount"]), days=days, tradeable=funds,
             references=references, target=target, signals=signals, generator_version=GENERATOR_VERSION, attempt=self.attempt,
             dev_count=DEV_BARS, settings=plan.settings, real=tuple(_role(plan.situation, s, plan.real) for s in plan.real),
-            side=plan.side, redraw=redraw)
+            side=plan.side, pays=pays, redraw=redraw)
 
 
 def settled_market(seed: int, situation: str, settings: Settings = Settings(), *, first_attempt: int = 0,
@@ -468,3 +469,50 @@ def settled_market(seed: int, situation: str, settings: Settings = Settings(), *
                             signs=meta.choice([-1, 1], CARDS), order=meta.permutation(CARDS), series_of=meta.permutation(CARDS),
                             titles=[str(t) for t in meta.permutation(_TITLES)[:CARDS]], reasons=reasons)
     raise RuntimeError(f"could not find the cards of {situation} seed {seed} in {max_attempts} attempts")
+
+
+def proven_market(seed: int, situation: str, settings: Settings = Settings()) -> DeeperMarket:
+    """The market a bench uses: its unseen bars are drawn until the truth on them is what the situation says
+    (`deeper_scoring.Truth.holds`). `redraw` counts the draws passed over. The development bars stay as they are, so what a
+    developer sees does not depend on it; only if no draw will do is the next attempt taken."""
+    from .deeper_scoring import truth_of
+
+    attempt = 0
+    while True:
+        settled = settled_market(seed, situation, settings, first_attempt=attempt)
+        for redraw in range(MAX_REDRAWS):
+            market = settled.with_unseen(redraw)
+            if truth_of(market).holds:
+                return market
+        attempt = settled.attempt + 1
+        if attempt >= MAX_ATTEMPTS:
+            raise AgentError(f"with {settings.described()} no market of {situation} from seed {seed} shows what it is about; "
+                             "a higher strength or more of it left later may help")
+
+
+def write_deeper_market(folder: Path, market: DeeperMarket) -> tuple[Instance, dict[str, SignalSpec]]:
+    """The market's instance, its signals registered by the engine's own tools. Their code is this package's, so it is
+    tried on fewer shortened histories than a finder's, which takes most of the time; the instance then gets its usual settings back."""
+    inst = market_instance(folder, market, finder_unseen_bars=FINDER_UNSEEN_BARS)
+    usual = inst.load_config("research")
+    _update_config(inst, "research", lookahead_bands=1, lookahead_bands_at_registration=1)
+    signals = register_signals(inst, market.signals)
+    (inst.config_dir / "research.yaml").write_text(yaml.safe_dump(usual))
+    check_all_confirmed(inst, [sid for sid, spec in signals.items() if not spec.role.startswith("unconfirmed")])
+    ledger = Ledger(inst.ledger_dir)
+    for sid, spec in signals.items():
+        if spec.role.startswith("unconfirmed") and (ledger.read_signal(sid).get("confirmation") or {}).get("status") == CONFIRMED:
+            raise AgentError(f"{SUITE} market setup: {sid} confirmed, and it was made not to")
+    return inst, signals
+
+
+def market_plan(seed: int, markets_per_situation: int) -> list[tuple[str, str, int]]:
+    """Shuffled `(market name, situation, market seed)`; names do not say the situation."""
+    entries = [(situation, seed + n) for n in range(markets_per_situation) for situation in SITUATIONS]
+    order = np.random.default_rng([seed, markets_per_situation, 32749]).permutation(len(entries))
+    return [(f"m{i + 1:02d}", *entries[int(at)]) for i, at in enumerate(order)]
+
+
+__all__ = ["CARDS", "DEV_BARS", "DeeperMarket", "FINDER_UNSEEN_BARS", "GENERATOR_VERSION", "HOLDOUT_BARS", "NATIVE_CLAIM", "SITUATIONS",
+           "SLIPPAGE_BPS", "SPREAD_BPS", "SUITE", "Settings", "TWIN", "UNSEEN_BARS", "market_plan", "proven_market", "settings_from",
+           "settled_market", "write_deeper_market"]

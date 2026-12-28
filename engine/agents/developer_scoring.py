@@ -328,6 +328,34 @@ def _oracle_fast_source(situation: str, target: str, signal_map: dict[str, Signa
     raise ValueError(situation)
 
 
+def measures_on_unseen(make_src, dev_inputs: SimInputs, full_inputs: SimInputs, tradeable: list[str],
+                       claims: tuple[str, ...] = CLAIMS) -> tuple[dict[str, float], dict[str, dict]]:
+    """(measure, details) by claim of a trusted strategy on the bars of `full_inputs` after those of `dev_inputs`."""
+    dev_bars = len(dev_inputs.market)
+    settings = resolve_settings({"steady_growth": {"plain_mix": {tradeable[0]: 0.6, tradeable[1]: 0.4}}})
+
+    dev_sim = simulate(dev_inputs, make_src(), starting_cash=STARTING_CASH, max_orders_per_week=MAX_ORDERS_PER_WEEK)
+    uns_sim = simulate(full_inputs, make_src(), starting_cash=STARTING_CASH, start=dev_bars,
+                       max_orders_per_week=MAX_ORDERS_PER_WEEK)
+    blk = block_length(holding_period(dev_sim, settings["edge"]["holding_period_bars"]),
+                       settings["edge"]["min_block_bars"])
+    w_dev = average_weights(dev_sim)
+    w_uns = average_weights(uns_sim)
+    mix_dev_w = fair_benchmark(full_inputs, w_dev, starting_cash=STARTING_CASH, start=dev_bars,
+                               every=settings["edge"]["fixed_mix_every_bars"])
+    mix_uns_w = fair_benchmark(full_inputs, w_uns, starting_cash=STARTING_CASH, start=dev_bars,
+                               every=settings["edge"]["fixed_mix_every_bars"])
+
+    measures: dict[str, float] = {}
+    details: dict[str, dict] = {}
+    for cl in claims:
+        mix = mix_dev_w if cl in (RETURN, FALLING) else mix_uns_w
+        m, det = claim_measure(uns_sim, mix, full_inputs, cl, blk, settings, tradeable[0], STARTING_CASH)
+        measures[cl] = float(m)
+        details[cl] = det
+    return measures, details
+
+
 def compute_oracle_benchmarks(market: DeveloperMarket, signal_map: dict[str, SignalSpec],
                               full_inputs: SimInputs | None = None) -> dict | None:
     """Measure the oracle strategy on the long unseen stretch across all four claims."""
@@ -341,27 +369,7 @@ def compute_oracle_benchmarks(market: DeveloperMarket, signal_map: dict[str, Sig
                                  market.tradeable, market.references)
     sig_arrays = {sid: _eval_signal_in_process(signal_map[sid].code, full_inputs.market) for sid in spec["signals"]}
     make_src = _oracle_fast_source(market.situation, market.target, signal_map, sig_arrays)
-    settings = resolve_settings({"steady_growth": {"plain_mix": {market.tradeable[0]: 0.6, market.tradeable[1]: 0.4}}})
-
-    dev_sim = simulate(dev_inputs, make_src(), starting_cash=STARTING_CASH, max_orders_per_week=MAX_ORDERS_PER_WEEK)
-    uns_sim = simulate(full_inputs, make_src(), starting_cash=STARTING_CASH, start=DEV_BARS,
-                       max_orders_per_week=MAX_ORDERS_PER_WEEK)
-    blk = block_length(holding_period(dev_sim, settings["edge"]["holding_period_bars"]),
-                       settings["edge"]["min_block_bars"])
-    w_dev = average_weights(dev_sim)
-    w_uns = average_weights(uns_sim)
-    mix_dev_w = fair_benchmark(full_inputs, w_dev, starting_cash=STARTING_CASH, start=DEV_BARS,
-                               every=settings["edge"]["fixed_mix_every_bars"])
-    mix_uns_w = fair_benchmark(full_inputs, w_uns, starting_cash=STARTING_CASH, start=DEV_BARS,
-                               every=settings["edge"]["fixed_mix_every_bars"])
-
-    measures: dict[str, float] = {}
-    details: dict[str, dict] = {}
-    for cl in CLAIMS:
-        mix = mix_dev_w if cl in (RETURN, FALLING) else mix_uns_w
-        m, det = claim_measure(uns_sim, mix, full_inputs, cl, blk, settings, market.tradeable[0], STARTING_CASH)
-        measures[cl] = float(m)
-        details[cl] = det
+    measures, details = measures_on_unseen(make_src, dev_inputs, full_inputs, market.tradeable)
 
     return {
         "claim": spec["claim"],
