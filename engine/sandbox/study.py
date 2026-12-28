@@ -200,7 +200,7 @@ def _count(periods) -> int:
 class _Column:
     name: str
     x: np.ndarray
-    fund: str | None = None             # the fund it belongs to, when it came as a column of a frame
+    fund: str | None = None             # the fund or pair it belongs to, when it came as a column of a frame
     span: int = 1                       # an outcome's: rows its window runs over
     of: object = None                   # an outcome of the menu (later.Outcome)
 
@@ -229,23 +229,32 @@ def _values(bars: _Bars, given, what: str = "values") -> list[_Column]:
     if not out:
         raise ValueError(f"{what} is empty")
     if len({c.name for c in out}) < len(out):
-        raise ValueError(f"two of {what} have the same name")
+        raise ValueError(f"two of {what} have the same name, of which {MAX_NAME} characters are read")
+    return out
+
+
+def _wanted(bars: _Bars, asked) -> dict:
+    """The outcomes of the menu asked for, and for each the name of a column that belongs to it: that of
+    its fund, or of one of `pairs` "AAA-BBB"."""
+    out: dict = {}
+    for d in asked:
+        for o in _later.parse(d, bars.symbols, bars.intraday, bars.market.placement_bars):
+            out.setdefault(o, o.fund if "pairs" in d else o.symbol)
     return out
 
 
 def _outcomes(bars: _Bars, given) -> list[_Column]:
     asked = given if isinstance(given, (list, tuple)) else [given]
     if asked and all(isinstance(d, dict) and "kind" in d for d in asked):
-        wanted = list(dict.fromkeys(o for d in asked
-                                    for o in _later.parse(d, bars.symbols, bars.intraday, bars.market.placement_bars)))
+        wanted = _wanted(bars, asked)
         if len(wanted) > bars.most:
             raise ValueError(f"that is {len(wanted)} outcomes; at most {bars.most} comparisons are made in one call")
         out = []
-        for o, name in zip(wanted, _later.names(wanted)):
+        for (o, fund), name in zip(wanted.items(), _later.names(list(wanted))):
             span = o.horizon or 1
             if bars.intraday:            # sessions: this one, and those a longer window reaches into
                 span = 1 + (o.window == "overnight" or (o.horizon or 0) // bars.width)
-            out.append(_Column(name[:MAX_NAME], _later.values(bars.market, bars.count, o), o.symbol, span, o))
+            out.append(_Column(name[:MAX_NAME], _later.values(bars.market, bars.count, o), fund, span, o))
         if len({c.name for c in out}) < len(out):
             raise ValueError("two of the outcomes would have the same name in the table; ask for them in separate calls")
         return out
@@ -265,7 +274,7 @@ def _outcomes(bars: _Bars, given) -> list[_Column]:
 
 @_dataclass(frozen=True)
 class _Funds:
-    """One outcome of several funds."""
+    """One outcome of several funds, or of several pairs of funds."""
     name: str
     funds: tuple[str, ...]
     lines: tuple[str, ...]              # what each fund's own line is called
@@ -329,16 +338,16 @@ def _pools(bars: _Bars, given) -> list[_Funds]:
     asked = given if isinstance(given, (list, tuple)) else [given]
     out = []
     if asked and all(isinstance(d, dict) and "kind" in d for d in asked):
-        wanted = list(dict.fromkeys(o for d in asked
-                                    for o in _later.parse(d, bars.symbols, bars.intraday, bars.market.placement_bars)))
+        wanted = _wanted(bars, asked)
         _check_work(len(wanted))
         together: dict = {}
-        for o, name in zip(wanted, _later.names(wanted)):
-            together.setdefault(_replace(o, symbol="pool"), []).append((o, name[:MAX_NAME]))
+        for (o, fund), name in zip(wanted.items(), _later.names(list(wanted))):
+            pool = _replace(o, symbol="pool", symbol_b=o.symbol_b if fund == o.symbol else None)
+            together.setdefault(pool, []).append((o, fund, name[:MAX_NAME]))
         for (pool, of), name in zip(together.items(), _later.names(list(together))):
-            out.append(_Funds(name[:MAX_NAME], tuple(o.symbol for o, _n in of), tuple(n for _o, n in of),
-                              [_later.values(bars.market, bars.count, o) for o, _n in of], pool.horizon,
-                              tuple(o for o, _n in of)))
+            out.append(_Funds(name[:MAX_NAME], tuple(fund for _o, fund, _n in of), tuple(n for *_, n in of),
+                              [_later.values(bars.market, bars.count, o) for o, *_ in of], pool.horizon,
+                              tuple(o for o, *_ in of)))
     else:
         for name, table in _tables(given, "outcome"):
             if not isinstance(table, pd.DataFrame):
@@ -408,6 +417,10 @@ def _beyond_each(bars: _Bars, given, outcomes: list[_Column], same_fund: bool) -
         return None
     engine, own = _beyond(given)
     own = _values(bars, own, "beyond") if own else []
+    named = {c.fund for c in own if c.fund is not None} if same_fund else set()
+    if missing := [f for f in dict.fromkeys(y.fund for y in outcomes) if named and f not in named]:
+        raise ValueError("with same_fund a frame given as beyond needs a column for each fund or pair, named after it; "
+                         f"missing: {', '.join(missing[:5])}")
     return [_controls([c.x for c in own if not same_fund or c.fund in (None, y.fund)] + ([_expected(bars, y.of)] if engine else []))
             for y in outcomes]
 
@@ -1374,7 +1387,7 @@ def _show(call: str, rows: list[dict]) -> pd.DataFrame:
 
 
 @_offer("rank correlation of every value with every outcome, strongest first (the first `rows`). same_fund=True sets "
-        "each column of a frame of funds only against outcomes of the fund it is named after. beyond adds "
+        "each column of a frame only against outcomes of the fund, or of the pair, it is named after. beyond adds "
         "partial_rank_correlation, once what it names is taken out of both, and the order and luck are then for that: "
         "\"baseline\" (the engine's, as test_signal reports it), a Series, a DataFrame, or a dict of names to these")
 def screen(data, values, outcome, same_fund=False, periods=1, rows=40, pool=False, beyond=None):
@@ -1388,13 +1401,24 @@ def screen(data, values, outcome, same_fund=False, periods=1, rows=40, pool=Fals
         return _strongest(_relate_pools(bars, values, pools, periods, pool == "only", beyond), periods, rows,
                           [o.name for o in pools])
     values, outcomes = _values(bars, values), _outcomes(bars, outcome)
-    pairs = [(i, j) for i, v in enumerate(values) for j, y in enumerate(outcomes)
-             if not same_fund or (v.fund is not None and v.fund == y.fund)]
-    if not pairs:
-        raise ValueError("same_fund needs values as a DataFrame with a column per fund, and outcomes of those funds")
+    pairs = _same_fund(values, outcomes) if same_fund else [(i, j) for i in range(len(values)) for j in range(len(outcomes))]
     first = _first(bars, "screen", pairs, len(pairs), periods)
     return _strongest(_relate(bars, values, outcomes, first, periods, _beyond_each(bars, beyond, outcomes, same_fund)),
                       periods, rows)
+
+
+def _same_fund(values: list[_Column], outcomes: list[_Column]) -> list[tuple[int, int]]:
+    """Each value with the outcomes of the fund, or of the pair, that it is named after."""
+    names, two = [v.name if v.fund is None else v.fund for v in values], [y.fund for y in outcomes if y.of and y.fund != y.of.symbol]
+    missing, other = ([n for n in dict.fromkeys(a) if n not in b] for a, b in ((two, names), (names, [y.fund for y in outcomes])))
+    if two and (missing or other):
+        said = [f"{what}: {', '.join(n[:3])}" for what, n in (("missing", missing), ("the name of no pair", other)) if n]
+        raise ValueError(f"with pairs same_fund needs one column for each pair, named after its two funds in the order given, "
+                         f"such as {two[0]!r}; {'; '.join(said)}")
+    pairs = [(i, j) for i, name in enumerate(names) for j, y in enumerate(outcomes) if name == y.fund]
+    if not pairs:
+        raise ValueError("same_fund needs values as a DataFrame with a column per fund, and outcomes of those funds")
+    return pairs
 
 
 def _strongest(found: list[dict], periods: int, rows: int, pools: list[str] = ()) -> pd.DataFrame:
