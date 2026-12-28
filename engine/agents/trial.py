@@ -52,7 +52,7 @@ from . import STORES, AgentError, text_prefix
 from .launcher import resolve_assignment, run_agent
 from .review_scoring import combine_reviews, load_review_answers, score_reviews
 from .scoring import check_output_dir, combine, format_scorecard, load_answers, score_run, write_scorecard
-from .settings import BenchAPI, check_outside, effort_for, instance_text, load_agents_config, model_for, require_claude
+from .settings import BenchAPI, check_outside, instance_text, load_agents_config, model_for, require_claude, session_effort
 
 COPY_MARK = "trial_copy_of"
 _SCORING = threading.Lock()   # trials may run side by side, and the scoring of a run holds its market's tables in memory: one at a time
@@ -236,6 +236,7 @@ def format_report(manifest: dict, scorecard: dict | None) -> str:
         if s:
             cost = s.get("cost_usd")
             lines.append(f"  turns: {s.get('turns')}; cost: " + ("n/a" if cost is None else f"${cost:.2f}")
+                         + (f"; credits of the ChatGPT plan: {_number(s['credits'], '.1f')}" if "credits" in s else "")
                          + f"; wall time: {s.get('wall_seconds')} s")
             if manifest["role"] == "evaluator":
                 results = s.get("evaluations", [])
@@ -332,7 +333,7 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
         if answers is not None and answers.store != store:
             raise AgentError(f"the answers file is for the {answers.store} store, not the {store} store")
     chosen_model = model_for(source, role, model)
-    chosen_effort = None if bench_api else effort_for(source, role, effort)
+    chosen_effort = session_effort(bench_api, source, role, effort)
     assignment_file, assignment_text = resolve_assignment(source, assignment)
     given = {a: resolve_assignment(source, a or default)[0] for row in rows or () for a, _, _ in row}
     if evaluator and each_strategy != ("{strategy_id}" in assignment_text):
@@ -408,6 +409,9 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
     def one(entry: dict, text: Path = assignment_file) -> None:
         if cancel.is_set():
             return
+        if bench_api and bench_api.stopped:
+            entry["detail"] = bench_api.stopped
+            return
         try:
             summary = run_agent(Instance(entry["instance"]), role, store, text, entry["variant"],
                                 entry.get("model") or chosen_model, max_turns, cancel=cancel, effort=chosen_effort, bench_api=bench_api,
@@ -451,7 +455,7 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
         for at, (entry, text) in enumerate(row):
             if entry.get("carried_on") is not None:         # held before: the trial goes on from it
                 continue
-            if cancel.is_set():
+            if cancel.is_set() or bench_api and bench_api.stopped:
                 break
             left_by = sound["label"] if sound else None
             if entry["ended"] == "not run":
@@ -461,7 +465,7 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
                         later["ended"] = "left out"
                     break
                 with gate or nullcontext():
-                    if cancel.is_set():
+                    if cancel.is_set() or bench_api and bench_api.stopped:
                         break
                     try:
                         inst = make_trial_instance(source, homes / f"i-{secrets.token_hex(4)}",

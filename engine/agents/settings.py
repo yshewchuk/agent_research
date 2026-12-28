@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import ClassVar
 from urllib.parse import urlsplit
 
 import yaml
@@ -17,7 +18,7 @@ from . import AgentError
 PLACEHOLDER = "REPLACE_WITH"
 MODEL_KEYS = {"finder": "signal_finder", "developer": "strategy_developer", "evaluator": "strategy_evaluator",
               "session_reviewer": "session_reviewer"}
-PROVIDERS = ("claude", "openrouter", "openai-compatible")
+PROVIDERS = ("claude", "openrouter", "openai-compatible", "codex")
 HOST = re.compile(r"[a-z0-9][a-z0-9.-]*(/[a-z0-9][a-z0-9._-]*)?")      # a provider slug of OpenRouter, or one endpoint of it
 AUTH_MODES = ("login", "api_key")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")     # what `claude --effort` takes
@@ -111,6 +112,11 @@ def effort_for(inst: Instance, role: str, override: str | None = None) -> str:
     return check_effort(value, f"{where} efforts.{key}")
 
 
+def session_effort(api, inst: Instance, role: str, override: str | None = None) -> str | None:
+    """As `effort_for`, or None with a provider (`api`; None: Claude Code) whose sessions take no effort level."""
+    return None if api is not None and not api.takes_effort else effort_for(inst, role, override)
+
+
 @dataclass(frozen=True)
 class AgentsConfig:
     work_dir: Path = Path(DEFAULT_WORK_DIR)      # parent of each run's empty working directory
@@ -140,8 +146,13 @@ class BenchAPI:
     key: str = field(repr=False)
     images: bool = False
     hosts: tuple[str, ...] = ()      # OpenRouter hosts a request may go to, the preferred one first; none named: OpenRouter picks one
+    takes_effort: ClassVar[bool] = False
+    stopped: ClassVar[None] = None   # a provider that sets this has no further session started, and it says why
 
-    def check_model(self, model: str) -> None:
+    def prepare(self, *args, **options) -> None:
+        """Codex has a dry run here (codex.py)."""
+
+    def check_model(self, model: str, effort: str | None = None) -> None:
         if self.provider == "openrouter":
             # Routing aliases, presets and :online can change the model or add tools.
             if (model.startswith("openrouter/")
@@ -152,6 +163,9 @@ class BenchAPI:
     def load(cls, inst: Instance, provider: str, setup: Path | None) -> BenchAPI:
         from ..config import parse_env_file
 
+        if provider == "codex":
+            from .codex import Codex
+            return Codex.load(inst)
         api = _mapping(inst, "agents").get("api", {})
         if not isinstance(api, dict):
             raise ConfigError("config/agents.yaml api must be a mapping")

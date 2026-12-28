@@ -123,11 +123,12 @@ api:
 For `openai-compatible`, set `api.base_url` to the provider's API root, including the version. The runner appends
 `/chat/completions`. Use HTTPS except on loopback. The default key name for this provider
 is `OPENAI_API_KEY`. Use an endpoint you trust with the set-up's texts and tool results.
+For Codex on a ChatGPT plan see [below](#codex-on-a-chatgpt-plan).
 
 - `provider` in `bench.yaml` takes precedence over `--provider`, which takes precedence
   over `config/agents.yaml`. Select the model as usual with `bench.yaml`, `--model` or
-  the role's model in `config/budgets.yaml`, in that order. Effort applies to Claude Code.
-  API sessions use each model's default reasoning effort.
+  the role's model in `config/budgets.yaml`, in that order. Effort applies to Claude Code
+  and Codex. API sessions use each model's default reasoning effort.
   To compare two providers, name a provider and model in each set-up's `bench.yaml`.
   The scorecard and `agent compare` identify each side's provider.
 - Put the key in the set-up's `.env`. The launcher reads it there and keeps it out of
@@ -188,6 +189,76 @@ This runs one finder on the basic planted market. The [free model](https://openr
 costs at most **$0 in model fees**. If no eligible host is available the session fails.
 A three-turn run may end at the turn limit and return status 1. The printed output
 folder holds the scorecard, transcript and summary.
+
+### Codex on a ChatGPT plan
+
+Provider `codex` runs the sessions with OpenAI's [Codex CLI](https://learn.chatgpt.com/docs/codex/cli),
+whose use counts against the limits of a ChatGPT plan. It is for markets made by the bench only, like the
+APIs above: `agent run` and `agent trial` refuse it on every store.
+
+**Set-up.** Install the version the engine was tested with (`npm install -g @openai/codex@0.180.0`; any
+other is refused). Make a folder for the login, used for nothing else, and log in to it:
+
+```sh
+mkdir -m 700 "$HOME/codex-bench"
+CODEX_HOME="$HOME/codex-bench" codex login --device-auth
+```
+
+Without `--device-auth` the login opens a browser on this machine. Then name the folder in the set-up:
+
+```yaml
+# ~/bench-codex/config/agents.yaml
+provider: codex
+parallel: 1
+codex:
+  home: /home/me/codex-bench
+```
+
+One session to try it, which may end at the turn limit and then returns status 1:
+
+```sh
+uv run research agent bench --smoke --setup "$HOME/bench-codex" --provider codex --model gpt-6.2-sol \
+    --effort medium --max-turns 12 --parallel 1 --out "$(mktemp -d)"
+```
+
+**What a session is given.** Codex is a coding agent with a shell, file editing, web search, skills and more.
+The engine writes a session's whole configuration into a private folder that holds only a link to the login.
+Your own `~/.codex` is never read, and a machine with settings in `/etc/codex` is refused. Before the
+sessions of a benchmark, a dry run with the same configuration, a made-up login and a stand-in for the
+model on this machine catches the first request. If that holds anything but our tools, the role text and
+the prompt, or lacks any of it, nothing starts. Each session is then held to the same by Codex's own
+record of what it gave the model. Any event that is not one of our tools, a message or reasoning
+ends the session unscored. Three tools of Codex's own cannot be taken away: `list_mcp_resources`,
+`list_mcp_resource_templates` and `read_mcp_resource`. There is nothing for them to read, and a call to
+one ends the session too.
+
+What differs from the other providers: Codex leaves limits such as the longest text out of the tools'
+field definitions (the tool server still applies them), puts a line with the time a tool took before each
+reply, allows one tool call a turn, and shortens a very long conversation itself.
+
+**What leaves the machine.** The role text, the assignment, the tool definitions and the replies about made-up
+markets go to OpenAI, with the account of the login, the versions of Codex and the operating system, and
+random session ids. A personal plan has no option to have nothing kept. Whether OpenAI may train on the
+content is a setting of the account ("Improve the model for everyone"). OpenAI
+[recommends an API key for automation](https://learn.chatgpt.com/docs/auth/ci-cd-auth), not a plan's login.
+
+**Sessions at once.** OpenAI says not to share one login between jobs that run at the same time. Codex renews
+a login after about eight days, or when it is about to expire, and each renewal token can be used once. Two
+sessions that renew at the same moment send the same token, and the second is refused. In a trial
+with a made-up login on this machine all went on with the new login. What OpenAI's service does then is not
+known. So sessions start one after another, only one benchmark at a time may use a login, and at most three
+sessions run at once. Start with `--parallel 1`. If Codex says that the login is no longer good, log in again.
+
+**Limits.** The time limit, the tool budgets and the most turns work as elsewhere. A turn is one reply of the model. When
+the plan's limit is reached, or the service fails, the session is unscored (`lost_to_provider`) and no
+further session starts. The report says when the limit starts anew, if Codex says so. If the account has bought credits,
+Codex goes on with those.
+
+**Effort and use.** `--effort` and `efforts` in `config/budgets.yaml` apply. A level that the model does not have is
+refused. The summary holds the tokens by kind (reasoning is a part of the output), the state of the plan's limits
+(`plan_limits`) and `credits`: the tokens at [OpenAI's credit rates](https://learn.chatgpt.com/docs/pricing)
+of 2026-12-27. Credits are not dollars and are not added to any cost; the cost of these sessions is left
+empty. A reply that was under way when a session was stopped is not counted.
 
 ## The basic markets
 

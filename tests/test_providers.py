@@ -23,7 +23,7 @@ from tests.agentkit import FINDER_TOOLS
 from tests.stores import set_config
 
 
-@pytest.mark.parametrize("provider", ["openrouter", "openai-compatible"])
+@pytest.mark.parametrize("provider", ["openrouter", "openai-compatible", "codex"])
 def test_other_providers_refused_before_run_or_trial(calibration_instance, provider, tmp_path, capsys):
     inst = calibration_instance
     set_config(inst, "agents", provider=provider)
