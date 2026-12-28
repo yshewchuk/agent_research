@@ -1544,6 +1544,10 @@ Chance is calling every card false, or every market the same situation. The link
 so it has to tell something. A volatility card is less often real (1 in 5) than a return card (2 in 5), so the two kinds are judged
 apart. Scorecards of version 1 cannot be compared with those of version 2.
 
+Version 3 (28 December 2026) differs in the volatility card alone: like every such card it is now confirmed on
+[what it adds to the baseline](measurements.md#volatility-and-volume-what-a-signal-adds), so another false series is often the first to
+pass. The figures of this section are those of version 2.
+
 ### Scoring
 
 Each submitted strategy is run in the sandbox on the **5,000-bar unseen continuation** (with full
