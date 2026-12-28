@@ -16,7 +16,8 @@ sandbox, its limits and what it is sent are the same as in the caller's own proc
 What a task raises is raised in the caller. When the call ends, or its process does, however that
 happens, the helper sees its connection close, tells the processes that still run to stop, which ends
 their sandboxes and removes their job folders, and ends itself. A process that dies fails its own
-simulation with a RunnerError; if the helper dies, simulations under way still finish.
+simulation with a RunnerError, and its job folder goes when the call ends; if the helper dies,
+simulations under way still finish.
 """
 from __future__ import annotations
 
@@ -24,6 +25,8 @@ import contextlib
 import gc
 import os
 import pickle
+import secrets
+import shutil
 import signal
 import socket
 import subprocess
@@ -33,7 +36,7 @@ import time
 import traceback
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from multiprocessing import Pipe
 from multiprocessing.connection import Connection
 from typing import BinaryIO
@@ -77,6 +80,9 @@ class Processes:
 
     def __init__(self, work: Work, on_start: Callable[[], None], funds: FundRecord | None = None):
         self._on_start, self._funds, self._lock = on_start, funds, threading.Lock()
+        # a name of its own for the job folders of this call, behind the run's, by which the run removes what is left
+        work = replace(work, tag=f"{work.tag}-{secrets.token_hex(4)}")
+        self._jobs, self._left = work.runner.config.jobs_dir, f"job-{work.tag}-*"
         self._control, theirs = socket.socketpair()
         try:
             with theirs:
@@ -139,6 +145,8 @@ class Processes:
             os.killpg(self._helper.pid, signal.SIGKILL)
             self._helper.wait()
         self._control.close()
+        for job in self._jobs.glob(self._left):      # of a process that was killed
+            shutil.rmtree(job, ignore_errors=True)
 
     def __enter__(self):
         return self

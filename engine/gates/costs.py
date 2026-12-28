@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from contextlib import suppress
 from dataclasses import replace
 
 from engine.sim.accounting import Cost, Inputs, simulate
@@ -51,11 +52,16 @@ def break_even_cost(inputs: Inputs, make_source, params=None, *, claim: str, sta
         return submit(_edge_at, *args).result if submit else lambda: _edge_at(inputs, make_source, *args)
 
     def measure(*multiples):
-        for multiple, edge in [(m, begun(m)) for m in multiples if m not in known]:
-            try:
-                known[multiple] = edge()
-            except Exception:  # a breach or a strategy error here cannot fail a backtest or a gate
+        # a breach or a strategy error here, or a point that cannot be started, cannot fail a backtest or a gate
+        under_way = {}
+        for multiple in multiples:
+            if multiple not in known:
                 known[multiple] = None
+                with suppress(Exception):
+                    under_way[multiple] = begun(multiple)
+        for multiple, edge in under_way.items():
+            with suppress(Exception):
+                known[multiple] = edge()
         edge = known[multiples[-1]]
         return edge if edge is not None and math.isfinite(edge) else None
 

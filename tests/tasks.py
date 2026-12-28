@@ -15,6 +15,9 @@ def decide(data, state, params):
 '''
 
 
+HOLDINGS = Holdings({"AAA": 0, "BBB": 0}, 1000.0, 1000.0, {"AAA": 0.0, "BBB": 0.0})
+
+
 def where(inputs, make_source):
     return os.getpid(), len(inputs.market)
 
@@ -22,7 +25,7 @@ def where(inputs, make_source):
 def one_decision(inputs, make_source, params):
     source = make_source(params)
     try:
-        source.decide(50, Holdings({"AAA": 0, "BBB": 0}, 1000.0, 1000.0, {"AAA": 0.0, "BBB": 0.0}))
+        source.decide(50, HOLDINGS)
     finally:
         close_source(source)
 
@@ -38,5 +41,8 @@ def fails_in_a_way_that_cannot_be_sent(inputs, make_source):
     raise Local("only here")
 
 
-def killed(inputs, make_source):
+def killed(inputs, make_source, params=None):
+    if params is not None:                       # with a sandbox under way
+        source = make_source(params)
+        source.decide(50, HOLDINGS)
     os.kill(os.getpid(), signal.SIGKILL)

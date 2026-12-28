@@ -144,6 +144,16 @@ def test_a_process_that_dies_fails_its_own_simulation_only(inputs, config):
         assert apart(where)[1] == 160
 
 
+def test_the_job_folder_of_a_process_that_dies_goes_when_the_call_ends(inputs, config):
+    other = config.jobs_dir / "job-run-0001-other"      # of another call of the run
+    other.mkdir(parents=True)
+    with Processes(work(inputs, config), lambda: None) as apart:
+        with pytest.raises(RunnerError, match="ended early"):
+            apart(killed, {"window": 10, "weight": 0.6})
+        assert len(list(config.jobs_dir.glob("job-run-0001-*"))) == 2
+    assert list(config.jobs_dir.iterdir()) == [other]
+
+
 def test_a_helper_that_dies_fails_the_simulations_after_it(inputs, config):
     with Processes(work(inputs, config), lambda: None) as apart:
         apart(where)

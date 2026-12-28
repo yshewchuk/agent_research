@@ -89,3 +89,27 @@ def test_an_extra_run_that_breaks_a_fund_rule_cannot_fail_a_check():
         for key in ("breaks_even_at_cost_multiple", "annual_edge_at_cost_multiple", "break_even_note"):
             numbers.pop(key)
     assert before == after
+
+
+def test_a_point_that_cannot_be_started_is_unavailable_and_the_others_still_run():
+    from concurrent.futures import Future
+
+    from engine.gates.claims import RETURN
+    from engine.gates.costs import break_even_cost
+
+    inputs, begun = market(), []
+
+    def submit(task, params, multiple, *args):
+        begun.append(multiple)
+        if multiple == 0:
+            raise RuntimeError("can't start new thread")
+        future = Future()
+        future.set_result(task(inputs, lambda _params: CashSensitive(), params, multiple, *args))
+        return future
+
+    found = break_even_cost(inputs, None, claim=RETURN, start=2, starting_cash=CASH, settings=SETTINGS, base_edge=0.01,
+                            submit=submit)
+    assert begun == [0, 2] and found["breaks_even_at_cost_multiple"] is None
+    assert "unavailable at 0 times" in found["break_even_note"].lower()
+    edges = found["annual_edge_at_cost_multiple"]
+    assert edges["0"] is None and edges["1"] == 0.01 and edges["2"] < 0

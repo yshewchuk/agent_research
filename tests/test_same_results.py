@@ -256,12 +256,14 @@ def test_a_call_gives_the_same_reply_and_record_however_many_simulations_run_at_
     for parallel in (1, 3):
         set_config(inst, "runner", runtime_dir="", user="", parallel_simulations=parallel)
         run = start_run(inst, open_storage(inst), "developer", store)["id"]
-        replies = [tools.run_research_backtest(inst, run, call) for call in calls]
+        try:
+            replies = [tools.run_research_backtest(inst, run, call) for call in calls]
+            assert not list((inst.cache_dir / "jobs").glob("*"))        # by the calls: the end of the run removes any left
+        finally:
+            end_run(inst, run)
         logged = [t for t in Ledger(inst.ledger_dir).trials(run)]
         assert [t["id"] for t in logged] == [r["trial_id"] for r in replies]
-        end_run(inst, run)
         found.append(json.dumps([_without_times(x) for x in (replies, logged)], sort_keys=True))
-        assert not list((inst.cache_dir / "jobs").glob("*"))
     assert found[0] == found[1]
     assert {r["status"] for r in replies} >= ({"ok", "error"} if store != "intraday" else {"ok"})
 
