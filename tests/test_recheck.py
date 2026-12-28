@@ -115,6 +115,10 @@ def test_new_cards_carry_the_rule_and_the_finder_is_not_told(inst):
     judged = card["unseen"]["judged"]
     assert judged["rule"] == 2 and judged["range_90"][0] > 0 and card["confirmation"]["status"] == "confirmed"
     assert judged["result"] == card["unseen"]["measurements"]["rank_correlation"]
+    size = Ledger(inst.ledger_dir).read_signal("sig-0006")              # volatility: what it adds, on both stretches
+    assert size["unseen"]["judged"]["rule"] == 3
+    for m, key in ((size["measurements"], "finder_result"), (size["unseen"]["measurements"], "result")):
+        assert size["unseen"]["judged"][key] == pytest.approx(m["baseline"]["partial_rank_correlation"], rel=1e-9)
     paid = Ledger(inst.ledger_dir).read_signal("sig-0003")["unseen"]
     assert paid["judged"]["result"] == paid["measurements"]["high_low"]["mean_difference"]
     trial = [t for t in Ledger(inst.ledger_dir).trials(card["run"]) if t["tool"] == "register_signal"][0]

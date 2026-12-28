@@ -1066,7 +1066,8 @@ uv run python -m tests.study_sources_bench --part power
   kinds (including `strong` tier). Their mean held-back correlation is between −0.001 and 0.011 for
   every kind, and rule 2 confirms 5.8% and 5.7% of them, about the chance rate. On `iv_excess_vol`
   the correlation and the rule are for what the predictor says beyond the volatility yardstick
-  (confirmed 8.0% and 5.5%).
+  (confirmed 8.0% and 5.5%, by rule 2 applied to what is left; the engine now has
+  [rule 3](measurements.md#volatility-and-volume-what-a-signal-adds) for that).
 - **Useless series (200 empty markets):** 10 rate and IV formulas across horizons 1 and 5 confirm
   on returns at **5.15%** (and orthogonal IV/rate formulas on 5-bar volatility at **3.87%**),
   matching the ~5% chance baseline. Raw `IV30` adds ~0.016 discovery / ~0.003 held-back partial

@@ -110,7 +110,7 @@ A rank correlation does not show the shape of what followed. `test_signal` there
 | `high_low.mean_difference_range_90` | Studentised moving-block bootstrap, symmetric about the difference *D*. The bars from the first to the last on either side are cut into blocks of *L* = max(10, 2*h*) consecutive bars, bars on neither side adding nothing. Each resample draws ceil(*N* / *L*) blocks as for the rank correlation and gives a difference *D\** and its standard error *s\** (from the sums per block of each value's deviation from its side's mean). With *q* the 90th percentile of \|*D\** − *D*\| / *s\** and *s* the standard error on the data itself, the range is *D* ± *q s*. A resample in which one side has no bar counts as infinitely far. So a side that rests on a single short spell, and sometimes on two, gets no range (`null`), as does a stretch shorter than 2 *L*. |
 | `delay` | Return outcomes: the result again for later entries, with the exit left where it is. `entered` has a row for each number of `opens_waited`: 0 is the next open after the signal's bar, then 1, 2 and 5 opens after it, and on five-minute bars the one an order placed by hand gets, marked `by_hand`. Opens are counted across the end of a session; only the hand-placed order waits there for the next session's first open, as it does in the simulator. Each row has the rank correlation, the mean difference and `bars_that_can_enter`. The rows are measured over the same `bars`: those on which every entry has an outcome. An entry that fewer than half of the usable bars can make before the exit is `null` and does not narrow the others. At a horizon of one bar only the first row has a result. An overnight return has one price to enter at, the session's last, so there the rows say who could still get it. The entries are fixed by the engine and the same for every signal, so they count no trials. A group has the mean daily rank correlation at each entry, by the same rules with days in place of bars. To see the whole window move, exit included, use `study.lags`. |
 | `path` | Return outcomes. For each bar, the worst drop and the best gain from the entry price within the window, exit included: from the lows and highs of the bars held, or for a pair from the difference of the two returns at each close. A missing bar adds nothing. `high` and `low` give the averages and, as `_implied`, what volatility known at the time implies: the least-squares line of the drop (or gain) on the trailing volatility known at the bar (20 bars; on five-minute bars the mean volatility of the same window at this time of day in the last 20 sessions; both funds' for a pair; missing closes carried forward), fitted on the usable bars. `beyond_volatility` is high minus low of what the line leaves, with a 90% range as above. This describes the way to the outcome and is not itself an outcome. A signal that forecasts volatility better than trailing volatility does leaves something in both the drop and the gain. |
-| `smallest_effect` | From numbers of windows alone: a rank correlation of 2.49 / √(*n* − 1) and a mean difference of 2.49 × spread × √(1/*n*high + 1/*n*low), with *n* the separate windows in all and on each side and the spread that of all the outcomes on the finder's bars. An effect that large is confirmed about four times in five, or more often when neighbouring values of the signal are unrelated. `held_back_bars` does the same for the number of bars held back, taking the signal to be as frequent there as on the finder's bars; nothing of those bars is read. |
+| `smallest_effect` | From numbers of windows alone: a rank correlation of 2.49 / √(*n* − 1) and a mean difference of 2.49 × spread × √(1/*n*high + 1/*n*low), with *n* the separate windows in all and on each side and the spread that of all the outcomes on the finder's bars. For volatility and volume it is to be set against `baseline.partial_rank_correlation`, on which those signals are confirmed. An effect that large is confirmed about four times in five, or more often when neighbouring values of the signal are unrelated. `held_back_bars` does the same for the number of bars held back, taking the signal to be as frequent there as on the finder's bars; nothing of those bars is read. |
 
 **The size of the move.** Return outcomes, of a group too, have `move_size` (`engine/sizes.py`), in basis points: `average_outcome`, the mean over the bars measured; `high_less_average` and `low_less_average`, how far the mean outcome on each side of `high_low` lies from it (for a group: the funds in the highest and lowest fifth of each day's ranking against that day's mean, averaged over the days). The card also stores `trading_cost`: `round_trip_cost`, for each fund, the spread and slippage of one buy and one sale under `config/costs.yaml` as the run found it when it started, and `commissions` per order or share where there are any. On five-minute bars the cost is the mean over the windows measured, because the simulator charges more in a session's opening bars. **A finder is never shown the cost**, in a reply or on a card: it depends on how the signal is traded, and that is decided later. A developer sees both. No rule looks at either. Cards from before hold the two together as `size_and_cost`; a finder is shown its size only. A group signal has these fields and `delay`, and none of the others above.
 
@@ -233,19 +233,20 @@ In a store that holds bars back from finders (`finder_unseen_bars` above 0), eve
 |---|---|
 | `confirmed` | The `unseen` block has measurements, and the 90% range of its result (`unseen.judged.range_90`, below) lies wholly on the same side of zero as the `rank_correlation` on the finder's bars (strictly: a range that touches zero is not wholly on one side). |
 | | For a signal whose outcome claims a **payoff** the same three rules read `high_low.mean_difference` in place of the rank correlation, and nothing else. |
+| | For a signal of **volatility or volume** they read `baseline.partial_rank_correlation`: what it says beyond the engine's baseline, on both stretches (`unseen.judged.finder_result` is the finder's). |
 | `unconfirmed`, reason `range includes zero` | The range on the held-back bars includes zero. |
 | `unconfirmed`, reason `opposite sign` | The range lies wholly on the other side of zero. |
 | `unconfirmed`, reason `measurement unavailable` | The block is `{"unavailable": ...}`, either stretch was too short for a range, the finder's result is null or zero, or (where bars are held back) the card was registered in a run that held nothing back and has no `unseen` block. |
 
 ### The rule
 
-The range that decides is that of rule 2 (`engine/heldback.py`), in the block `judged` beside the measurements: `rule`, `statistic`, `result` (the ordinary statistic on the held-back bars, as measured), `lean`, `result_less_lean`, `range_90` and `block_length`. The first rule read `rank_correlation_range_90` or `high_low.mean_difference_range_90`. Those fields are still there and mean what they did. A card without the block is still judged by them.
+The range that decides is that of the rule in force (`engine/heldback.py`): rule 2 for returns, rule 3 for volatility and volume. It is in the block `judged` beside the measurements: `rule`, `statistic`, `result` (the ordinary statistic on the held-back bars, as measured), `lean`, `result_less_lean`, `range_90` and `block_length`. The first rule read `rank_correlation_range_90` or `high_low.mean_difference_range_90`. Those fields are still there and mean what they did. A card without the block is still judged by them.
 
 A signal that ranks a [group of funds](#groups-of-funds) has no `judged` block: its funds are compared within a day, so nothing leans, and the range it is measured with decides, as before.
 
 **What was wrong.** A correlation sets each value against the averages of the stretch it is measured on, and those hold later bars. A signal made from a fund's own past prices is then low where prices rise afterwards, whatever the prices do. Over a few years any random path therefore looks as if it returned to its average, on the finder's bars and on the held-back bars alike, and the first rule took that for confirmation. Its range was also too narrow for slow signals at long horizons.
 
-**Return outcomes.** The held-back values are placed among the finder's bars, all known beforehand. Each held-back bar with a value and an outcome gives the product of two parts:
+**Return outcomes (rule 2).** The held-back values are placed among the finder's bars, all known beforehand. Each held-back bar with a value and an outcome gives the product of two parts:
 
 | Claim | The signal's part, *x* | The outcome's part, *y* | Scale |
 |---|---|---|---|
@@ -254,9 +255,7 @@ A signal that ranks a [group of funds](#groups-of-funds) has no `judged` block: 
 
 The mean product divided by the scale is `result_less_lean`, and `lean` is `result` less it. The mean product is zero on average when the signal says nothing about what follows, however slow the signal is and whatever it is made from. So nothing has to be estimated and taken off.
 
-**Volatility and volume outcomes.** These have a level of their own that lasts for years and then differs, so a held-back stretch cannot be set against the finder's level. The ordinary result is kept (`lean` is 0) and the blocks are longer.
-
-**The range** is the result ∓ 1.645 standard errors. With *N* units from the first usable held-back bar to the last (bars, or sessions on five-minute bars) and blocks of *L* units, the variance of the sum is *N* / *L* times the mean square of all sums over *L* units in a row, divided by 1 − (*h*² − 1) / (3 *h* *L*), because a block cuts the overlapping windows at its ends. *L* is max(2*h*, 10), and at least *N* / 8 for volatility and volume. The squares are taken about zero and not about the result, which widens the range when there are few blocks as Student's *t* would. For returns the finder's mean outcome is an estimate too: its variance, times the square of mean *x*, is added. No random numbers are drawn. There is no range when either stretch is shorter than 2 *L*, or when the ordinary statistic is not defined.
+**The range** is the result ∓ 1.645 standard errors. With *N* units from the first usable held-back bar to the last (bars, or sessions on five-minute bars) and blocks of *L* units, the variance of the sum is *N* / *L* times the mean square of all sums over *L* units in a row, divided by 1 − (*h*² − 1) / (3 *h* *L*), because a block cuts the overlapping windows at its ends. *L* is max(2*h*, 10). The squares are taken about zero and not about the result, which widens the range when there are few blocks as Student's *t* would. The finder's mean outcome is an estimate too: its variance, times the square of mean *x*, is added. No random numbers are drawn. There is no range when either stretch is shorter than 2 *L*, or when the ordinary statistic is not defined.
 
 **How often chance confirms.** From `uv run python -m tests.study_confirmation`, on made-up markets with nothing planted, whose random numbers were not used while the rule was chosen (`--seed 20261223`). Volatility comes in clusters and moves have fat tails. The finder has 2,400 bars and 754 are held back. Each cell is the percentage confirmed at horizons 1 / 5 / 10 / 20: 2,000 markets for rule 2, and 400 for the first rule, which is slow and was given 200 resamples (the engine takes 1,000).
 
@@ -291,20 +290,6 @@ The mean product divided by the scale is `result_less_lean`, and `lean` is `resu
 
 The first rule favoured the opposing drift over the following one by more than two to one. The rest of the difference at a horizon of 1 is in the markets: an opposing drift brings the price back to its average and so stays smaller itself.
 
-**Volatility and volume outcomes are not as well controlled.** The same study with volatility as the outcome (`activity`), at horizons 5 / 20. "Drifting" adds a slow drift of its level over years (`--drift 0.5`):
-
-| Signal | rule 2 | rule 2, drifting | first rule |
-|---|---|---|---|
-| new every day | 4.4 / 4.2 | 4.9 / 4.0 | 6.2 / 8.2 |
-| slow, unrelated (0.98) | 6.6 / 6.1 | 8.7 / 7.8 | 18.2 / 15.2 |
-| very slow, unrelated (0.995) | 10.4 / 9.7 | 12.5 / 11.7 | 22.2 / 21.0 |
-| own 20-day return | 4.7 / 4.5 | 5.0 / 5.8 | 11.2 / 11.0 |
-| distance from own 200-day average | 8.5 / 8.0 | 10.5 / 9.0 | 25.0 / 20.8 |
-| a state in spells of 120 days | 8.6 / 8.1 | 8.6 / 8.5 | 23.5 / 18.8 |
-| past 20-day volatility (a real effect) | 90.5 / 74.8 | 95.2 / 85.2 | 97.8 / 91.2 |
-
-A very slow signal can still be confirmed by chance in one case of eight there. Longer blocks would lower that and lose more of the real effect in the last row. Volume was not studied by itself.
-
 **Five-minute bars.** The same rule serves, with sessions as the unit. With 1,000 sessions for the finder and 500 held back, and nothing planted (`sessions`, 2,000 markets, order claims), 4.5% were confirmed by chance on average and 5.7% at most, and at most 4.2% in one direction:
 
 | Signal | 12 bars | 78 bars | to close | overnight |
@@ -333,13 +318,40 @@ From the very next open (`sessions --entry next_open`), order claims, 600 market
 
 Payoff claims from there, 300 markets: 4.5% on average and 6.0% at most.
 
+### Volatility and volume: what a signal adds
+
+Volatility and volume mostly go on as they were. A signal that only restates the recent past therefore has a large rank correlation with them, and rule 2, which read that figure, confirmed most such signals. **Rule 3** judges `forward_volatility`, `forward_downside_volatility` and `forward_volume` on what a signal says beyond the engine's [baseline](#the-yardstick-for-volatility-and-volume), and in the direction the finder's own partial result had.
+
+`judged` then holds `statistic` (`baseline.partial_rank_correlation`), `finder_result` and `result` (that figure on the finder's bars and on the held-back bars, as measured), `result_less_lean`, `lean` (the difference) and `range_90`.
+
+**Why the partial result has to be corrected.** The baseline is one mixture of a few averages of the past. Any other average still adds a little to it, on the finder's bars and on the held-back bars alike, so a range around the measured figure confirmed up to a third of such signals. And a rank within the held-back stretch knows what the rest of the stretch was like, which gives signals made from the fund's own price the lean described above. `result_less_lean` is the same figure with both taken out:
+
+1. The outcome is divided by the baseline, which takes its level out, and placed among the finder's bars as for returns (on five-minute bars, among those at the same time of day). The signal is placed among the finder's values.
+2. The recent past is described by averages of the outcome's own past, each as the log of its ratio to the baseline: exponential averages over 2, 5, 10, 20, 40 and 100 bars and the average of all bars so far. On five-minute bars they are the last 3, 10, 30, 78, 390 and 1,560 bars and today so far, each against what is usual at those times of day. The baseline's own place, its square and its cube are added.
+3. The signal's and the outcome's parts are regressed on these, over the finder's bars only. The correlation is that of what the two fits leave on the held-back bars.
+
+**The range** is made as for returns, from runs of *L* units about zero, with *L* at least *N* / 8. The finder's bars give the fits, so the variance of the fit is added: what each finder's bar contributes to the sum through the coefficients, in runs of *L* units too. A signal that is the baseline on another scale has nothing left, and counts as unconfirmed.
+
+**How often chance confirms.** From `uv run python -m tests.study_confirmation activity --drift 0.5`: made-up markets whose volatility and volume move at one or two speeds and also drift over years, with 2,400 bars for the finder and 754 held back. @@SEED Each cell is the percentage confirmed at horizons 1 / 5 / 20, by rule 3 and by rule 2 on the plain result. Signals that only restate the past come first.
+
+@@TABLE
+
+@@NOTES
+
+**What it can confirm.** A value that moves the next bar's log volatility and log volume by a given amount for each standard deviation of itself (`--planted`), @@PN markets each, confirmed at horizons 1 / 5 / 20:
+
+@@POWER
+
+**Five-minute bars.** @@FIVE
+
 ### Re-checking earlier signals
 
-A card keeps the status it was registered with. `uv run research recheck-signals --store STORE` judges the signals of a store that were registered under an earlier rule (`engine/recheck.py`). It runs each card's stored code once, in the sandbox, on the bars the card was measured on and nothing later, and prints what would change. With `--record` it adds the outcome beside the card, in `signals/<id>/rechecks.jsonl`, with its date and the rule's number. From then on that decides. The card itself is never rewritten.
+A card keeps the status it was registered with. `uv run research recheck-signals --store STORE` judges the signals of a store that were registered under an earlier rule (`engine/recheck.py`). It runs each card's stored code once, in the sandbox, on the bars the card was measured on and nothing later, and lists what would change: the status before and after and the figures behind it, for volatility and volume both the plain result and the one beyond the baseline. That run writes nothing. With `--record` it adds the outcome beside the card, in `signals/<id>/rechecks.jsonl`, with its date and the rule's number. From then on that decides. The card itself is never rewritten.
 
 - **It reproduces first.** The number of usable bars, the result and its range on the held-back bars, and the result on the finder's bars, must come out as the card records them (to a relative tolerance of 1e-9). A signal that does not is reported and left alone. That happens when the store was rebuilt with other prices.
 - **Every card is measured as its own run was**: through that run's cap and `unseen_through`, with its settings. So cards from earlier and later cut-offs, duplicates, payoff claims and five-minute signals are all judged, each on its own stretch.
-- **Left alone, with the reason:** a signal that ranks a group of funds, whose rule has not changed; a card with no held-back measurement, one whose measurement is unavailable, one judged by the rule in force already, one whose run record is missing, and one whose bars the store no longer holds.
+- **A volatility or volume card is judged against today's baseline**, also one that was measured against the first, which was easy to add to. The card's own figures stay as they are.
+- **Left alone, with the reason:** a signal that ranks a group of funds, whose rule has not changed; a card with no held-back measurement, one whose measurement is unavailable, one judged by the rule in force for what it predicts already, one whose run record is missing, and one whose bars the store no longer holds.
 - **Nothing else changes.** No trial is counted, and no run, strategy or evaluation is touched. An evaluation made after a recorded re-check goes by it.
 - **Both statuses are shown** where they differ: on the finder's handoff page, as "unconfirmed (range includes zero) since the re-check of 2030-01-02; confirmed at registration". A developer sees the status in force, and the re-checks under `unseen.rechecks`. A finder sees none of it.
 
@@ -350,7 +362,7 @@ A card keeps the status it was registered with. `uv run research recheck-signals
 - **A measurement after the run's cap is not looked at.** If a card's held-back measurement ends after a developer run's cap (or, in the evaluation, after the strategy's seen-through day), as can happen when a store is cut back, the signal counts as unconfirmed there with the reason `its held-back measurement lies after this run's cap`, whatever the measurement showed. The tools refuse it with that reason only, so neither the decision nor the message tells the run anything about bars after its cap.
 - **In a store that holds nothing back** there is no confirmation, and every registered signal can be used, as before. Which applies is read from the research settings in force: a developer run's own, and the instance's when a strategy is evaluated.
 - **Who sees it.** A developer sees each signal's status in `search_ledger`, in the list and on the card, with the reason on the card and in a shorter list; the evaluator sees them in `read_submission`. Neither is shown a number it is not shown otherwise: the evaluator gets the status and the reason's fixed phrase only. A finder sees none of it, through any tool: its `search_ledger` has no status and refuses a filter by it like any unknown field, and it is not shown, or told the number of, strategies or declines seen through a later date than its cap, since which signals were built on or declined would say which were confirmed. Its `explore` and `chart` read a confirmed and an unconfirmed signal alike.
-- **Confirmation is a filter, not evidence.** Of signals with nothing behind them, about one in twenty is confirmed by chance: 4.8% on the made-up markets above. By the first rule it was 10% of order claims and 6% of payoff claims on daily bars, more for volatility, and 7% of order claims on five-minute bars. The owner's handoff page for a finder run gives, for the store, how many signals were measured on held-back bars, how many were confirmed, and how many chance alone would give (5% of those judged by the present rule, and the daily shares, 10% and 6%, of those judged by the first); a signal with no usable measurement there is counted apart, as unconfirmed, and not among the measured. It offers developer commands only for the signals a strategy may read, by the same rules as the developer's tools, including the test against the store's cap (as the ledger last recorded it, from the latest run on the store: the page reads no data).
+- **Confirmation is a filter, not evidence.** Of signals with nothing behind them, about one in twenty is confirmed by chance: 4.8% on the made-up markets above. By the first rule it was 10% of order claims and 6% of payoff claims on daily bars, and 7% of order claims on five-minute bars. The owner's handoff page for a finder run gives, for the store, how many signals were measured on held-back bars, how many were confirmed, and how many chance alone would give (5% of those judged by the present rule, and the daily shares, 10% and 6%, of those judged by the first); a signal with no usable measurement there is counted apart, as unconfirmed, and not among the measured. It offers developer commands only for the signals a strategy may read, by the same rules as the developer's tools, including the test against the store's cap (as the ledger last recorded it, from the latest run on the store: the page reads no data).
 
 ## Five-minute bars
 

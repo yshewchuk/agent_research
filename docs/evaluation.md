@@ -234,7 +234,8 @@ rules keep the developer to that, and the engine enforces both.
   what the correlation owes to being taken within that stretch, lies wholly on the side the
   finder's bars point to (`docs/measurements.md`, "Confirmation"). A signal that claims a payoff
   is judged by the same rule on `high_low.mean_difference` instead: the mean outcome where it is
-  high minus the mean where it is low. A
+  high minus the mean where it is low. A signal of volatility or volume is judged on what it says
+  beyond the engine's baseline, because both mostly go on as they were. A
   strategy may read confirmed signals only: `check_constraints`, `run_research_backtest` and
   `submit_strategy` refuse any other with check `signals`, naming it, and the evaluation rejects
   it with `unconfirmed_signal`. In a store that holds nothing back, every registered signal can

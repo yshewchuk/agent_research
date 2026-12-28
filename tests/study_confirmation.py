@@ -121,7 +121,7 @@ KINDS = ("forward_volatility", "forward_downside_volatility", "forward_volume")
 SPEEDS = (((0.98, 0.4),), ((0.99, 0.4), (0.8, 0.35)))     # (memory, size) of what moves the level; every other market has two
 
 
-def restated(size: np.ndarray, usual: np.ndarray, rng) -> dict:
+def restated(size: np.ndarray, usual: np.ndarray) -> dict:
     """Formulas that say no more than that things go on as they were. `size`: each bar's own amount
     against what is usual, `usual`: what is usual for the outcome there."""
     s = pd.Series(size)
@@ -185,9 +185,11 @@ def activity_day(finder, held, drift, planted, seed, i) -> dict:
     market, nothing, size, known = activity(rng, i, WARM + finder + held, drift, planted)
     out = {}
     for kind in KINDS:
-        base = baseline_values(market, OutcomeSpec(kind, "A", 5))
-        signals = {**nothing, **restated(size[kind], np.ones(len(market)), rng), "restated: the baseline, with noise":
-                   np.log(base) + 0.3 * rng.normal(size=len(base)), "PLANTED" if planted else "a value without effect": known}
+        signals = {"PLANTED": known}
+        if not planted:
+            base = baseline_values(market, OutcomeSpec(kind, "A", 5))
+            signals = {**nothing, "a value without effect": known, **restated(size[kind], np.ones(len(market))),
+                       "restated: the baseline, with noise": np.log(base) + 0.3 * rng.normal(size=len(base))}
         for h in (1, 5, 20):
             for name, row in beyond(market, signals, OutcomeSpec(kind, "A", h), WARM, WARM + finder).items():
                 out[f"{kind[8:]}: {name}", h] = row
@@ -360,7 +362,7 @@ def activity_sessions(finder, held, drift, planted, seed, i) -> dict:
     out = {}
     for kind in ("forward_volatility", "forward_volume"):
         size = (market.arrays["volume"][:, 0] if kind == "forward_volume" else np.abs(np.diff(a, prepend=0.0))) / shape
-        signals = {**nothing, **restated(size, shape, rng), "PLANTED" if planted else "a value without effect": known}
+        signals = {"PLANTED": known} if planted else {**nothing, "a value without effect": known, **restated(size, shape)}
         for window in ({"horizon": 12}, {"window": "to_close"}, {"window": "overnight"}):
             if (kind, window.get("window")) == ("forward_volume", "overnight"):
                 continue
