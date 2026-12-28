@@ -1,6 +1,6 @@
 """Command-line entry point: `research`.
 
-Every command except init, check-repo, install-hook and setup-runner takes the instance from
+Every command except init, check-repo, install-hook, setup-runner and luck-trial takes the instance from
 --instance PATH or the RESEARCH_INSTANCE environment variable. There is no default.
 """
 from __future__ import annotations
@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -317,6 +318,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--record", action="store_true",
                    help="also record the outcomes beside the cards: they then decide what a strategy may read")
     p.set_defaults(func=cmd_recheck_signals)
+
+    from .luck.checks import CHECKS
+
+    p = sub.add_parser("luck-trial", help="try checks on made-up signals and strategies whose truth is known; needs no instance")
+    p.add_argument("--part", choices=["checks", "sets"], help="only this part (default: both)")
+    p.add_argument("--check", action="append", choices=list(CHECKS), metavar="NAME", help="only this check (may be repeated)")
+    p.add_argument("--cases", type=int, default=600, metavar="N", help="lucky signals to find (default: 600)")
+    p.add_argument("--real", type=int, default=150, metavar="N", help="real ones of each kind (default: 150)")
+    p.add_argument("--sets", type=int, default=400, metavar="N", help="funds with several signals (default: 400)")
+    p.add_argument("--finder-bar", type=float, default=2.0, metavar="T", help="the t a finder registers from (default: 2)")
+    p.add_argument("--no-unseen", action="store_true", help="also keep signals the unseen years did not confirm")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--processes", type=int, default=4)
+    p.set_defaults(func=cmd_luck_trial)
 
     p = sub.add_parser("trace", help="trace a strategy or evaluation and check its links in the ledger")
     _add_instance(p)
@@ -761,6 +776,28 @@ def cmd_recheck_signals(args) -> int:
     rows = recheck(resolve_instance(args.instance), args.store, args.signal, args.record)
     for line in report(rows, args.store, args.record):
         print(line, flush=True)
+    return 0
+
+
+def cmd_luck_trial(args) -> int:
+    from .luck.checks import CHECKS
+    from .luck.markets import Bars
+    from .luck.trial import report, run, run_sets
+
+    if min(args.cases, args.real, args.sets, args.processes) < 1 or args.finder_bar < 0 or args.seed < 0:
+        raise ValueError("--cases, --real, --sets and --processes must be at least 1, --finder-bar and --seed at least 0")
+    started, bars = time.monotonic(), Bars(args.finder_bar, not args.no_unseen)
+
+    def done(n, of):
+        if n == of or n % 10 == 0:
+            print(f"  {n} of {of} tasks, {time.monotonic() - started:.0f} s", file=sys.stderr, flush=True)
+
+    if args.part != "sets":
+        rows = run(args.cases, args.real, bars, args.seed, tuple(args.check or CHECKS), args.processes, done)
+        print("\n".join(report(rows, bars)), flush=True)
+    if args.part != "checks" and not (args.check and not args.part):
+        print("\n".join(["", *run_sets(args.sets, bars, args.seed, args.processes, done)]))
+    print(f"\nTook {time.monotonic() - started:.0f} s on {args.processes} processes.")
     return 0
 
 
