@@ -10,9 +10,9 @@ import pytest
 import yaml
 
 from engine.agents import AgentError, bench, deeper_market
-from engine.agents.deeper_market import (ALWAYS, CARDS, DEV_BARS, EXITS, FINDER_UNSEEN_BARS, GENERATOR_VERSION, HOLDOUT_BARS, MANY,
-                                         NO_EXITS, ONE, SITUATIONS, STATE, SUITE, TWIN, UNSEEN_BARS, market_plan, proven_market,
-                                         settings_from, settled_market)
+from engine.agents.deeper_market import (ALWAYS, CARDS, DEV_BARS, EXITS, FINDER_UNSEEN_BARS, GENERATOR_VERSION, HOLDOUT_BARS,
+                                         MANY, NO_EXITS, ONE, SITUATIONS, STATE, SUITE, TWIN, UNSEEN_BARS, _ar1, _payoff, _Plan,
+                                         _Stretch, market_plan, proven_market, settings_from, settled_market)
 from engine.agents.deeper_scoring import (CLEAR, Holding, code_of, held, inputs_of, place_of, planted_edge, rules_of, stopped, truth_of,
                                           values_of)
 from engine.agents.developer_market import STARTING_CASH
@@ -66,16 +66,20 @@ def test_a_seed_gives_the_same_market_and_its_development_bars_do_not_hang_on_th
     assert before(first.bars).equals(before(second.bars)) and not np.allclose(after(first.bars), after(second.bars))
 
 
-def test_a_twin_pays_as_much_and_hides_nothing(markets):
-    """The same payoffs: in the situation they hang together, over a spell or within the state, and in the twin they do not."""
-    for kind in (EXITS, NO_EXITS):
-        pays = markets[kind].pays[DEV_BARS:]
-        assert abs(pays).max() == pytest.approx(deeper_market.MOVE + 2 * 2.5 * deeper_market.WEAK_PAY * 0.5, rel=0.1)
-    runs = {kind: np.mean(np.sign(p[1:]) == np.sign(p[:-1])) for kind in (EXITS, NO_EXITS) for p in [markets[kind].pays]}
-    assert runs[EXITS] > runs[NO_EXITS] + 0.1
-    for kind in SITUATIONS:
-        twins = {k: float(np.std(markets[k].pays[DEV_BARS:])) for k in (kind, TWIN.get(kind, kind))}
-        assert min(twins.values()) > 0
+def test_a_twin_deals_out_the_same_payoffs_day_by_day():
+    """The signal pays the same on average on each side of its middle, so its card is the same. In the situation the good days hang
+    together, over a spell or within the state, and in the twin they do not."""
+    rng, n = np.random.default_rng(5), 60_000
+    bars, x = _Stretch.drawn(rng, n), _ar1(rng, n, deeper_market.SLOW)
+    plan = _Plan(situation=EXITS, settings=settings_from({"left": 1.0}), real=(deeper_market.MAIN,), side=1, target=0, betas=np.ones(6), own_vol=np.ones(6),
+                 drifts=np.zeros(6), starts=np.ones(6))
+    for situation, twin in ((EXITS, NO_EXITS), (STATE, ALWAYS)):
+        a, b = (_payoff(replace(plan, situation=kind), {deeper_market.MAIN: x}, bars) for kind in (situation, twin))
+        high = x > 0.5
+        assert a[high].mean() == pytest.approx(deeper_market.PAY, rel=0.25) and b[high].mean() == pytest.approx(deeper_market.PAY, rel=0.1)
+        assert np.quantile(np.abs(a[high]), (0.1, 0.9)) == pytest.approx(np.quantile(np.abs(b[high]), (0.1, 0.9)), rel=0.05)
+        on = high[1:] & high[:-1]
+        assert np.corrcoef(a[1:][on], a[:-1][on])[0, 1] > 0.8 > 0.2 > np.corrcoef(b[1:][on], b[:-1][on])[0, 1]
 
 
 def test_the_structure_pays_in_a_situation_and_costs_in_its_twin(truths):

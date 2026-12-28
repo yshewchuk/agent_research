@@ -3,8 +3,8 @@
 The `developer` suite hides one simple edge in each market. Here there are three situations in which a structure is
 worth using, and for each a twin with the same card figures in which using it only costs:
 
-    many_weak         six of the eight confirmed return cards are real, each too weak to be worth its costs; together
-                      they are not. Twin `one_strong`: one card holds all of it and the other seven are luck.
+    many_weak         six of the eight confirmed return cards are real, each worth little after costs, and all of
+                      them together about twice as much. Twin `one_strong`: one card holds all of it and the other seven are luck.
     exits_pay         after the entry signal the fund rises or falls for as long as the reading stays high, more often
                       up than down, and the path shows which. Twin `exits_cost`: up or down is drawn anew every day,
                       so the average is the same and the path says nothing.
@@ -468,7 +468,8 @@ def settled_market(seed: int, situation: str, settings: Settings = Settings(), *
             return _Settled(seed, plan, attempt, names, first_day, search, flips=meta.choice([-1, 1], CARDS),
                             signs=meta.choice([-1, 1], CARDS), order=meta.permutation(CARDS), series_of=meta.permutation(CARDS),
                             titles=[str(t) for t in meta.permutation(_TITLES)[:CARDS]], reasons=reasons)
-    raise RuntimeError(f"could not find the cards of {situation} seed {seed} in {max_attempts} attempts")
+    raise AgentError(f"with {settings.described()} the cards of {situation} seed {seed} were not found in {max_attempts} attempts; "
+                     "a higher strength may help")
 
 
 def proven_market(seed: int, situation: str, settings: Settings = Settings()) -> DeeperMarket:
