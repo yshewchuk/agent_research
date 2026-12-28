@@ -336,12 +336,9 @@ def sessions(finder, held, before, claim, entry, seed, i) -> dict:
             for name, values in signals.items() for label, s in SESSION_OUTCOMES.items() if s.entry == entry}
 
 
-def activity_sessions(finder, held, drift, planted, seed, i) -> dict:
-    """Volatility and volume on five-minute bars, busier near the open and the close. The level moves over sessions and
-    within them; a value new every half hour or so raises the bars after it by `planted`."""
-    rng = np.random.default_rng([seed, i, 6])
-    warm = 40
-    days = warm + finder + held
+def session_activity(rng, days: int, drift: float, planted: float) -> tuple:
+    """A five-minute market, busier near the open and the close. The level of its volatility and volume moves over
+    sessions and within them; a value new every half hour or so raises the bars after it by `planted`."""
     n, day = days * SESSION, np.repeat(np.arange(days), SESSION)
     since = np.tile(np.arange(1, SESSION + 1), days)
     known = slow(rng, 0.9, n)
@@ -355,6 +352,16 @@ def activity_sessions(finder, held, drift, planted, seed, i) -> dict:
     first = np.arange(0, n, SESSION)
     market.arrays["open"][first, 0] = np.exp(a[first])
     market.arrays["volume"] = (1e4 * shape * np.exp(level + 0.3 * rng.normal(size=n)))[:, None]
+    return market, a, shape, known
+
+
+def activity_sessions(finder, held, drift, planted, seed, i) -> dict:
+    """Volatility and volume on five-minute bars."""
+    rng = np.random.default_rng([seed, i, 6])
+    warm = 40
+    days = warm + finder + held
+    market, a, shape, known = session_activity(rng, days, drift, planted)
+    n, since = len(a), market.clock["since_open"]
     nothing = {"new every bar": rng.normal(size=n), "new every session": np.repeat(rng.normal(size=days), SESSION),
                "slow over sessions (0.98)": np.repeat(slow(rng, 0.98, days), SESSION), "the time of day": since.astype(float),
                "own return over a session": change(a, SESSION),

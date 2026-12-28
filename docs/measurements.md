@@ -327,14 +327,32 @@ Volatility and volume mostly go on as they were. A signal that only restates the
 **Why the partial result has to be corrected.** The baseline is one mixture of a few averages of the past. Any other average still adds a little to it, on the finder's bars and on the held-back bars alike, so a range around the measured figure confirmed up to a third of such signals. And a rank within the held-back stretch knows what the rest of the stretch was like, which gives signals made from the fund's own price the lean described above. `result_less_lean` is the same figure with both taken out:
 
 1. The outcome is divided by the baseline, which takes its level out, and placed among the finder's bars as for returns (on five-minute bars, among those at the same time of day). The signal is placed among the finder's values.
-2. The recent past is described by averages of the outcome's own past, each as the log of its ratio to the baseline: exponential averages over 2, 5, 10, 20, 40 and 100 bars and the average of all bars so far. On five-minute bars they are the last 3, 10, 30, 78, 390 and 1,560 bars and today so far, each against what is usual at those times of day. The baseline's own place, its square and its cube are added.
+2. The recent past is described by averages of the outcome's own past, each as the log of its ratio to the baseline: exponential averages over 2, 5, 10, 20, 40 and 100 bars and the average of all bars so far. On five-minute bars they are the averages of the last 3, 10, 30, 78, 390 and 1,560 bars and of today so far, and for volatility the root mean square of the last 78 and 390, each against what is usual at those times of day. The baseline's own place, its square and its cube are added.
 3. The signal's and the outcome's parts are regressed on these, over the finder's bars only. The correlation is that of what the two fits leave on the held-back bars.
 
 **The range** is made as for returns, from runs of *L* units about zero, with *L* at least *N* / 8. The finder's bars give the fits, so the variance of the fit is added: what each finder's bar contributes to the sum through the coefficients, in runs of *L* units too. A signal that is the baseline on another scale has nothing left, and counts as unconfirmed.
 
-**How often chance confirms.** From `uv run python -m tests.study_confirmation activity --drift 0.5`: made-up markets whose volatility and volume move at one or two speeds and also drift over years, with 2,400 bars for the finder and 754 held back. @@SEED Each cell is the percentage confirmed at horizons 1 / 5 / 20, by rule 3 and by rule 2 on the plain result. Signals that only restate the past come first.
+**How often chance confirms.** From `uv run python -m tests.study_confirmation activity --drift 0.5`: made-up markets whose volatility and volume move at one or two speeds and also drift over years, with 2,400 bars for the finder and 754 held back. 200 markets whose random numbers were not used while the rule was chosen (`--seed 20261228`), so each figure is uncertain by about 1.5 points. Each cell is the percentage confirmed at horizons 1 / 5 / 20, by rule 3 and by rule 2 on the plain result. Signals that only restate the past come first.
 
-@@TABLE
+| Signal | volatility | downside volatility | volume | rule 2: volatility | rule 2: downside volatility | rule 2: volume |
+|---|---|---|---|---|---|---|
+| mean of 1 | 4 / 4 / 4 | 8 / 6 / 4 | 6 / 4 / 4 | 91 / 95 / 94 | 30 / 88 / 87 | 100 / 100 / 100 |
+| mean of 5 | 4 / 6 / 4 | 2 / 6 / 4 | 4 / 4 / 4 | 98 / 98 / 91 | 53 / 88 / 84 | 100 / 100 / 100 |
+| mean of 20 | 2 / 4 / 4 | 6 / 2 / 1 | 7 / 6 / 4 | 96 / 94 / 84 | 52 / 86 / 76 | 100 / 100 / 97 |
+| mean of 60 | 6 / 2 / 4 | 3 / 4 / 4 | 7 / 6 / 4 | 89 / 83 / 68 | 36 / 69 / 59 | 98 / 96 / 78 |
+| mean of 250 | 4 / 4 / 4 | 2 / 2 / 4 | 4 / 4 / 2 | 32 / 32 / 25 | 16 / 27 / 23 | 38 / 34 / 26 |
+| smooth 20 | 3 / 4 / 4 | 4 / 4 / 4 | 7 / 9 / 6 | 100 / 98 / 90 | 56 / 91 / 81 | 100 / 100 / 98 |
+| root of 20 | 5 / 3 / 6 | 8 / 2 / 2 | 6 / 6 / 5 | 96 / 94 / 83 | 52 / 82 / 74 | 100 / 99 / 98 |
+| mean of 20 over mean of 250 | 5 / 4 / 4 | 3 / 3 / 4 | 5 / 3 / 4 | 84 / 78 / 61 | 40 / 66 / 62 | 95 / 90 / 78 |
+| the baseline, with noise | 2 / 5 / 5 | 6 / 6 / 4 | 4 / 4 / 4 | 96 / 96 / 88 | 48 / 90 / 78 | 100 / 100 / 100 |
+| new every day | 8 / 4 / 4 | 4 / 2 / 2 | 3 / 4 / 3 | 8 / 4 / 4 | 6 / 2 / 2 | 2 / 4 / 5 |
+| slow, unrelated (0.98) | 4 / 5 / 4 | 2 / 2 / 4 | 4 / 4 / 4 | 7 / 8 / 6 | 4 / 5 / 5 | 8 / 8 / 10 |
+| very slow, unrelated (0.995) | 4 / 6 / 4 | 5 / 4 / 6 | 4 / 5 / 4 | 15 / 12 / 10 | 8 / 12 / 11 | 11 / 11 / 10 |
+| a flag on 5% of days | 4 / 6 / 5 | 2 / 5 / 4 | 4 / 4 / 4 | 6 / 5 / 7 | 3 / 6 / 6 | 6 / 6 / 5 |
+| a state in spells of 120 days | 2 / 2 / 3 | 2 / 2 / 4 | 4 / 3 / 2 | 11 / 11 / 10 | 6 / 11 / 10 | 13 / 12 / 11 |
+| own 20-day return | 3 / 3 / 4 | 4 / 2 / 4 | 3 / 4 / 4 | 6 / 2 / 3 | 4 / 6 / 4 | 6 / 4 / 5 |
+| distance from own 200-day average | 2 / 4 / 2 | 4 / 2 / 4 | 4 / 5 / 4 | 8 / 7 / 9 | 12 / 9 / 8 | 13 / 12 / 12 |
+| a value without effect | 2 / 6 / 4 | 2 / 4 / 3 | 6 / 6 / 3 | 8 / 6 / 5 | 2 / 4 / 4 | 6 / 3 / 5 |
 
 @@NOTES
 

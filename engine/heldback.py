@@ -66,6 +66,7 @@ STANDARD_ERRORS = 1.6449         # to each end of a 90% range
 LEVEL_BLOCKS = 8                 # blocks in the stretch for volatility and volume, at most
 PAST_SPANS = (2, 5, 10, 20, 40, 100)                 # bars: the averages of the past on daily bars, beside that of all of it
 PAST_BARS = (3, 10, 30, 78, 390, 1560)               # and on five-minute bars, to 20 sessions, beside today's
+PAST_SQUARES = (78, 390)                             # there also root mean squares, for volatility
 
 
 def rule_of(kind: str) -> int:
@@ -107,13 +108,19 @@ def recent_past(market, spec: OutcomeSpec) -> np.ndarray:
     whole = replace(spec, kind="forward_volume" if volume else "forward_volatility")
     t, slot = np.arange(len(x)), market.clock["since_open"]
     expected, usual = _usual(x, t, slot), _usual(outcome_values(market, whole), outcome_ends(market, whole), slot)
-    there = np.isfinite(x) & np.isfinite(expected)
-    ran, should = (np.concatenate(([0.0], np.cumsum(np.where(there, v, 0.0)))) for v in (x, expected))
     out = [usual]
-    for first in (*(np.maximum(t + 1 - k, 0) for k in PAST_BARS), np.maximum(t + 1 - slot, 0)):
-        with np.errstate(divide="ignore", invalid="ignore"):
-            ratio = (ran[t + 1] - ran[first]) / (should[t + 1] - should[first])
-        out.append(usual * np.where(np.isfinite(ratio) & (ratio > 0), ratio, 1.0))
+
+    def add(x, expected, starts, power=1.0) -> None:
+        there = np.isfinite(x) & np.isfinite(expected)
+        ran, should = (np.concatenate(([0.0], np.cumsum(np.where(there, v, 0.0)))) for v in (x, expected))
+        for first in starts:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                ratio = (ran[t + 1] - ran[first]) / (should[t + 1] - should[first])
+            out.append(usual * np.where(np.isfinite(ratio) & (ratio > 0), ratio, 1.0) ** power)
+
+    add(x, expected, (*(np.maximum(t + 1 - k, 0) for k in PAST_BARS), np.maximum(t + 1 - slot, 0)))
+    if not volume:             # squares too: the night's move is so much larger than a bar's that a mean and a root differ
+        add(x * x, _usual(x * x, t, slot), [np.maximum(t + 1 - k, 0) for k in PAST_SQUARES], 0.5)
     return np.column_stack(out)
 
 

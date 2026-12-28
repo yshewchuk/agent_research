@@ -10,9 +10,10 @@ import pytest
 from engine.confirmation import (ADDED, CHANCE_SHARE, CHANCE_SHARE_BEFORE, CONFIRMED, OPPOSITE_SIGN, RANGE_INCLUDES_ZERO,
                                  UNAVAILABLE, UNCONFIRMED, at_registration, chance_summary, confirmation, history_text,
                                  judged_beyond)
-from engine.heldback import ADDED_RULE, RULE, Stretch, judge, rule_of, stretch
+from engine.heldback import ADDED_RULE, RULE, Stretch, judge, recent_past, rule_of, stretch
 from engine.measure import partial_spearman, spearman
 from engine.outcomes import DEFINITION, OUTCOME_KINDS, OutcomeSpec, baseline_values
+from engine.sandbox.market import MarketData
 from tests import study_confirmation as study
 
 RETURN = OutcomeSpec("forward_return", "A", 1)
@@ -126,6 +127,22 @@ def test_only_what_is_added_is_confirmed(kind):
     base = np.sqrt(sides(market, np.ones(len(market)), spec)[0].baseline)
     values = np.sqrt(baseline_values(market, spec))
     assert len(base) and "taken out" in judge(spec, *sides(market, values, spec, 2100), None)["unavailable"]
+
+
+@pytest.mark.parametrize("bars", ["daily", "five-minute"])
+def test_the_recent_past_holds_nothing_later(bars):
+    if bars == "daily":
+        market, cut, clock = activity(n=600)[0], 400, None
+    else:
+        market = study.session_activity(np.random.default_rng(1), 30, 0.3, 0.0)[0]
+        cut = 25 * study.SESSION + 30
+        clock = {k: v[:cut] for k, v in market.clock.items()}
+    known = MarketData(market.keys[:cut], False, market.symbols, {k: v[:cut] for k, v in market.arrays.items()}, "disguised",
+                       clock=clock)
+    for kind in KINDS:
+        spec = OutcomeSpec(kind, "A", 5, window=None if clock is None else "bars")
+        whole, part_ = recent_past(market, spec), recent_past(known, spec)
+        assert np.isfinite(whole[-1]).all() and np.allclose(whole[:cut], part_, rtol=1e-9, atol=0, equal_nan=True)
 
 
 def test_old_cards_are_judged_against_todays_baseline():
