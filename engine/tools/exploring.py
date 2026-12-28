@@ -4,9 +4,9 @@ that fails after its code has run counts one too; see `common.trials_counted`). 
 from the ledger alone.
 
 Both may read the run's series (engine/series.py) and the numbers this run made with `stock_group`
-with `data.ref(name)`; the trial line records which ones the code was given, under `series`. A job is
-given the series its code names. Code that puts a name together from parts asks for one it was not
-given: the engine then hands it over and runs the code again (`run_code`), all in one call and one
+with `data.ref(name)`; the trial line records which ones the code names or asked for, under `series`. A
+job is given the series its code names. Code that puts a name together from parts asks for one it was
+not given: the engine then hands it over and runs the code again (`run_code`), all in one call and one
 trial."""
 from __future__ import annotations
 
@@ -63,16 +63,21 @@ def data_for(ctx: RunContext, code: str):
 
 def run_code(ctx: RunContext, entry: str, code: str):
     """(the result, what it read for the trial log). A run in which the code asked for series it
-    had not been given has no result, whatever the code did, and is repeated with them."""
-    record, also = series_record(ctx, code), []
+    had not been given has no result, whatever the code did, and is repeated with them. The made-up numbers
+    it got for them can end it before it asks for the rest, so the last run is given every series the run
+    offers, and the log gets those it read."""
+    asked: list[str] = []
+    series_record(ctx, code)
     data = data_for(ctx, code)
     for left in reversed(range(MAX_RUNS)):
+        also = asked if left else ctx.series_names
         run = ctx.submitted.run(entry, code, data, tag=ctx.run_id, also=also)
-        more = [name for name in run.asked if name in ctx.series_names and name not in also]
+        more = [name for name in run.asked if name in ctx.series_names and name not in asked]
         if not more or not left:
+            record = series_record(ctx, code, [*asked, *(name for name in run.read if name in also)])
             return run, {**record, "looked_at": run.looked_at} if run.ok else record
-        also += more
-        record = series_record(ctx, code, also)
+        asked += more
+        series_record(ctx, code, asked)
 
 
 def _left_out(call: str, shown: int = 0, of: int = 0, made: int = 0, asked: int = 0) -> str:
@@ -112,11 +117,11 @@ def explore(ctx: RunContext, args: dict) -> Reply:
 
 
 def series_record(ctx: RunContext, code: str, also: list[str] | tuple = ()) -> dict:
-    """For the trial log: the series a piece of code names or was given besides, if any ({"series":
+    """For the trial log: the series a piece of code names or asked for besides, if any ({"series":
     [...]} or {}). Kept for `common.call` too, which logs them when the call fails in a way that carries
     no record."""
     named = series_named(code, [*ctx.series_names, *saved(ctx)])
-    names = ctx.cache["series_named"] = [*named, *(name for name in also if name not in named)]
+    names = ctx.cache["series_named"] = list(dict.fromkeys([*named, *also]))
     return {"series": names} if names else {}
 
 

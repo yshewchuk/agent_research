@@ -266,7 +266,7 @@ def partial_spearman(x: np.ndarray, y: np.ndarray, controls: list[np.ndarray]) -
     """Rank correlation of x and y after removing the controls: both are ranked, regressed on
     the controls' ranks (with a constant) by least squares, and the residuals correlated."""
     taken = later.design(len(x), controls)               # shared with `study`
-    ex, ey = later.left_over(x, taken), later.left_over(y, taken)
+    ex, ey = later.left_over(later.rank(x), taken), later.left_over(later.rank(y), taken)
     return None if ex is None or ey is None else pearson(ex, ey)
 
 

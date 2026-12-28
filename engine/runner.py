@@ -91,7 +91,7 @@ MAX_EXTRAS = 1000          # hard bound on what is parsed; tools apply their own
 MAX_CELLS = 400
 MAX_TEXT = 40
 MAX_SERIES = 6
-MAX_ASKED = 10_000         # series a job may ask for beyond those it was given: a bound on what is parsed
+MAX_ASKED = 10_000         # series a job may say it asked for, or read: a bound on what is parsed
 MAX_LEFT_OUT = 10          # calls of `study` in one job of which a reply says what they left out
 ENTRIES = ("signal", "explore", "chart", "probe")     # one job, one result (a strategy has its own way in)
 MIN_OUTPUT_FILES = MAX_SERIES + 2    # what a chart job writes: result.json and one file per series, and one to spare
@@ -468,6 +468,7 @@ class JobResult:
     seconds: float = 0.0
     asked: list = field(default_factory=list)    # series the code asked for and was not given (then not ok)
     looked_at: dict = field(default_factory=dict)    # the funds it read and the outcomes `study` gave it (child.py, `_looked_at`)
+    read: list = field(default_factory=list)     # in explore and chart: series it was given and read, by its process's account
 
 
 class _BadOutput(Exception):
@@ -613,14 +614,18 @@ def _check_error(e) -> dict:
     return {"type": kind, "message": message, "line": line}
 
 
+def _check_names(given) -> list[str]:
+    """Names of series, as a child gives them."""
+    if not isinstance(given, list) or len(given) > MAX_ASKED or not all(isinstance(n, str) and len(n) <= MAX_NAME for n in given):
+        raise _BadOutput("a list of series is malformed")
+    return given
+
+
 def _validate(entry: str, doc, output: Path, bars: int, columns: int | None = None) -> JobResult:
     if not isinstance(doc, dict) or not isinstance(doc.get("ok"), bool):
         raise _BadOutput("result.json is malformed")
     if not doc["ok"]:
-        asked = doc.get("asked", [])
-        if not isinstance(asked, list) or len(asked) > MAX_ASKED or not all(isinstance(n, str) and len(n) <= MAX_NAME for n in asked):
-            raise _BadOutput("the list of series asked for is malformed")
-        return JobResult(ok=False, error=_check_error(doc.get("error")), asked=asked)
+        return JobResult(ok=False, error=_check_error(doc.get("error")), asked=_check_names(doc.get("asked", [])))
     if entry == "stock_group":
         if set(doc) != {"ok"}:
             raise _BadOutput("unexpected stock group output")
@@ -784,7 +789,8 @@ class Runner:
         """Run `entry(data)` from the submitted code on exactly the tables in `data`. `group`, for
         a signal that ranks funds: those funds; the values then have one column for each, in
         that order, in place of one value per bar. `also`: series to hand over beside those the
-        code names. A result with `asked` says which others explore or chart code asked for."""
+        code names. A result with `asked` says which others explore or chart code asked for, and
+        `read` which of those it was given it read."""
         if entry not in ENTRIES:
             raise RunnerError(f"unknown entry {entry!r}")
         offered = data.series_names
@@ -921,6 +927,7 @@ class Runner:
             result = _validate(entry, doc, output, bars, columns)
             if "looked_at" in doc:
                 result.looked_at = _check_looked_at(doc["looked_at"])
+            result.read = _check_names(doc.get("read", []))
         except _BadOutput as e:
             result = JobResult(ok=False, error={"type": "BadOutput", "message": str(e)[:MAX_MESSAGE], "line": None})
         except (ValueError, RecursionError):

@@ -459,12 +459,11 @@ def design(count: int, controls: list[np.ndarray]) -> np.ndarray:
     return np.column_stack([np.ones(count)] + [rank(c) for c in controls])
 
 
-def left_over(x: np.ndarray, taken: np.ndarray) -> np.ndarray | None:
-    """What is left of the ranks of x once the columns of `design` are taken out by least squares; None when
-    there are too few values, or nothing is left. The correlation of what is left of two arrays is their
+def left_over(ranks: np.ndarray, taken: np.ndarray) -> np.ndarray | None:
+    """What is left of the `rank` of an array once the columns of `design` are taken out by least squares; None
+    when there are too few values, or nothing is left. The correlation of what is left of two arrays is their
     partial rank correlation (engine/measure.py)."""
-    if len(x) < MIN_PAIRS + taken.shape[1] - 1:
+    if len(ranks) < MIN_PAIRS + taken.shape[1] - 1:
         return None
-    r = rank(x)
-    e = r - taken @ np.linalg.lstsq(taken, r, rcond=None)[0]
-    return None if float(e @ e) < 1e-9 * len(x) else e
+    e = ranks - taken @ np.linalg.lstsq(taken, ranks, rcond=None)[0]
+    return None if float(e @ e) < 1e-9 * len(ranks) else e

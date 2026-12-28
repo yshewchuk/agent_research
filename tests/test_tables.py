@@ -4,10 +4,11 @@ import pandas as pd
 import pytest
 
 from engine.runner import MAX_CELLS, MAX_TEXT, _BadOutput, _validate
-from engine.sandbox.tables import CUT, readable
+from engine.sandbox.tables import CUT, readable, what_it_has
 
 JOB = {"max_text": MAX_TEXT, "max_cells": MAX_CELLS}
 A = pd.DataFrame({"x": [1, 2], "y": [0.5, np.nan]}, index=["p", "q"])
+COLUMNS = ". The columns of this table are x, y; its rows (read with .loc) are p, q"
 
 
 def shown(out):
@@ -74,3 +75,30 @@ def test_the_cell_limit_counts_every_table():
         _validate("explore", {"ok": True, "tables": {"a": table, "b": table}}, None, 0)
     with pytest.raises(_BadOutput, match="malformed"):
         _validate("explore", {"ok": True, "tables": {}}, None, 0)
+
+
+@pytest.mark.parametrize("code, said", [
+    ("t['q']", COLUMNS), ("t[['x', 'q']]", COLUMNS), ("t.loc['z']", COLUMNS), ("t.at['p', 'z']", COLUMNS),
+    ("t.pivot_table(index='x', values='q')", COLUMNS), ("pd.pivot_table(t, index='q', values='x')", COLUMNS),
+    ("t.sort_values('q')", COLUMNS), ("t.groupby('q').mean()", COLUMNS), ("t.groupby('x')['q'].mean()", COLUMNS),
+    ("t.reset_index()['q']", ". The columns of this table are index, x, y; its rows (read with .loc) are 0 to 1"),
+    ("t.T['x']", ". The columns of this table are p, q; its rows (read with .loc) are x, y"),
+    ("t.loc['q']['z']", ". The labels of this Series are x, y"), ("t.apply(lambda row: row['z'], axis=1)", ". The labels of this Series are x, y"),
+    ("{'x': t}['q']", ""), ("data.ref('q')", "")])
+def test_a_label_a_table_does_not_have_is_answered_with_those_it_has(code, said):
+    class Data:
+        def ref(self, name):
+            raise KeyError(name)
+
+    with pytest.raises(KeyError) as e:
+        eval(compile(code, "<submitted>", "eval"), {"t": A, "pd": pd, "data": Data()})
+    assert what_it_has(e.value, "<submitted>") == said
+
+
+def test_the_labels_of_a_large_table_are_not_all_listed():
+    wide = pd.DataFrame(np.zeros((300, 60)), columns=[f"column number {i}" for i in range(60)], index=pd.date_range("2001-01-01", periods=300))
+    with pytest.raises(KeyError) as e:
+        eval(compile("t['q']", "<submitted>", "eval"), {"t": wide})
+    said = what_it_has(e.value, "<submitted>")
+    assert "column number 0, column number 1, " in said and " more; " in said and len(said) < 280
+    assert said.endswith("are 2001-01-01 00:00:00 to 2001-10-27 00:00:00")

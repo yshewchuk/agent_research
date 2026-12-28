@@ -61,10 +61,14 @@ def test_the_figures_of_a_group_are_those_of_test_signal_to_the_last_bit():
         assert row["rank_correlation"] == theirs["rank_correlation"] and row["days"] == theirs["usable_bars"]
         assert row["independent"] == round(theirs["independent_observations"], 1)
     t = study.screen(D, values, {**GROUP, "horizon": [1, 5, 20]}, beyond="baseline")
-    assert len(t) == 9 and "rank_correlation" not in t
+    assert len(t) == 9 and t["partial_rank_correlation"].abs().is_monotonic_decreasing
+    known = study.baseline(D, GROUP)["trailing_volatility"].notna()
     for name, row in t.iterrows():
-        theirs = measured(values[name], int(row["outcome"].removeprefix("group h")))["baseline"]
-        assert row["partial_rank_correlation"] == theirs["partial_rank_correlation"] is not None
+        h = int(row["outcome"].removeprefix("group h"))
+        assert row["partial_rank_correlation"] == measured(values[name], h)["baseline"]["partial_rank_correlation"] is not None
+        both = known & study.baseline(D, {**GROUP, "horizon": h})["trailing_return"].notna()
+        plain = study.screen(D, values[name].where(both), {**GROUP, "horizon": h}).iloc[0]            # on the same days and funds
+        assert (row["rank_correlation"], row["days"]) == (plain["rank_correlation"], plain["days"])
     spec = outcomes.parse_outcome(GROUP, D.symbols)
     assert np.array_equal(later.group_values(M, len(M), spec.symbols, 5), group_outcomes(M, spec), equal_nan=True)
 
@@ -120,8 +124,9 @@ def test_a_pool_has_the_figure_of_each_fund_and_their_average_by_bars():
         for fund in D.symbols:
             mine = {k: v[fund] if isinstance(v, pd.DataFrame) else v for k, v in beyond.items()} if isinstance(beyond, dict) else beyond
             alone = study.screen(D, X[fund], {**EACH, "symbol": fund}, beyond=mine).iloc[0]
-            assert left.loc[fund, "partial_rank_correlation"] == alone["partial_rank_correlation"] and left.loc[fund, "bars"] == alone["bars"]
-        assert left.loc["pool", "partial_rank_correlation"] == pytest.approx(np.average(left["partial_rank_correlation"].iloc[1:], weights=left["bars"].iloc[1:]))
+            assert all(left.loc[fund, c] == alone[c] for c in ("rank_correlation", "partial_rank_correlation", "bars"))
+        for c in ("rank_correlation", "partial_rank_correlation"):
+            assert left.loc["pool", c] == pytest.approx(np.average(left[c].iloc[1:], weights=left["bars"].iloc[1:]))
     only = study.screen(D, X, {**EACH, "horizon": [1, 5]}, pool="only", periods=2)
     assert list(only["outcome"]) == ["pool h1", "pool h5"] * 2 and set(only["tried"]) == {4}
     own = study.screen(D, X, Y, pool=True)                            # the caller's own outcomes, a column per fund

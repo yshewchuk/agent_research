@@ -17,6 +17,7 @@ import pandas as pd
 
 CUT = "\u2026"
 MAX_NAME = 120                     # characters in a table's name
+MAX_LABELS = 110                   # characters of a table's labels in an error: two lists fit the message
 HOW = ("Return tables by name, such as {'first': table_a, 'second': table_b}: each comes back labelled. For numbers, give "
        "each its own column")
 HOLDERS = (pd.DataFrame, pd.Series, pd.Index, dict, list, tuple, set, frozenset, np.ndarray)
@@ -26,6 +27,42 @@ def _text(v, limit: int) -> str:
     s = " / ".join(str(p) for p in v) if isinstance(v, tuple) else str(v)
     s = "".join(ch if ch.isprintable() else " " for ch in s)
     return s if len(s) <= limit else s[:limit - 1] + CUT
+
+
+def _labels(index: pd.Index) -> str:
+    """The labels of a table for an error message: names one by one, as many as fit, and only the ends of others."""
+    names = list(index.unique())
+    if not names:
+        return "none"
+    if not all(isinstance(v, (str, tuple)) for v in names):
+        return f"{_text(names[0], 40)} to {_text(names[-1], 40)}"
+    shown, room = [], MAX_LABELS
+    for name in names:
+        shown.append(_text(name, 40))
+        room -= len(shown[-1]) + 2
+        if room < 0:
+            break
+    return ", ".join(shown) + (f" and {len(names) - len(shown)} more" if len(names) > len(shown) else "")
+
+
+def what_it_has(e: KeyError, submitted: str) -> str:
+    """The columns and rows of the table that the code in the file `submitted` looked `e` up in, to end the
+    message with; empty when it was no table. pandas names only the label it did not find."""
+    here, last = e.__traceback__, None
+    while here:
+        if here.tb_frame.f_code.co_filename == submitted:
+            last = here
+        here = here.tb_next
+    here = last and last.tb_next
+    while here and here.tb_frame.f_globals.get("__name__", "").startswith("pandas."):
+        for held in (here.tb_frame.f_locals.get("self"), here.tb_frame.f_locals.get("data")):
+            table = held if isinstance(held, (pd.DataFrame, pd.Series)) else getattr(held, "obj", None)     # .loc, a groupby
+            if isinstance(table, pd.DataFrame):
+                return f". The columns of this table are {_labels(table.columns)}; its rows (read with .loc) are {_labels(table.index)}"
+            if isinstance(table, pd.Series):
+                return f". The labels of this Series are {_labels(table.index)}"
+        here = here.tb_next
+    return ""
 
 
 def _cell(v, limit: int, where: str):

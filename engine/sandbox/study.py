@@ -423,21 +423,24 @@ def _beyond_funds(bars: _Bars, given, o: _Funds, ranked: bool) -> list[list[np.n
     return _controls(out)
 
 
-def _left(x: np.ndarray, y: np.ndarray, controls: list[np.ndarray], usable: np.ndarray, kept: dict) -> tuple[np.ndarray, np.ndarray]:
-    """What is left of the ranks of x and y on the usable bars; all NaN when nothing is. `kept` holds what
-    another value on the same bars needs again, for the outcomes of one stretch."""
-    def spread(v, taken):
-        out, e = np.full(len(v), np.nan), _later.left_over(v[usable], taken)
+def _left(x: np.ndarray, y: np.ndarray, controls: list[np.ndarray], usable: np.ndarray,
+          kept: dict) -> tuple[np.ndarray, np.ndarray, float]:
+    """What is left of the ranks of x and y on the usable bars, all NaN when nothing is, and the rank
+    correlation of the two before anything is taken out. `kept` holds what another value on the same bars
+    needs again, for the outcomes of one stretch."""
+    def spread(ranks, taken):
+        out, e = np.full(len(usable), np.nan), _later.left_over(ranks, taken)
         if e is not None:
             out[usable] = e
         return out
 
     key = (id(y), np.packbits(usable).tobytes())
     if key not in kept:
-        taken = _later.design(int(usable.sum()), [c[usable] for c in controls])
-        kept[key] = taken, spread(y, taken)
-    taken, ey = kept[key]
-    return spread(x, taken), ey
+        taken, ranks = _later.design(int(usable.sum()), [c[usable] for c in controls]), _later.rank(y[usable])
+        kept[key] = taken, ranks, spread(ranks, taken)
+    taken, ranks_y, ey = kept[key]
+    ranks_x = _later.rank(x[usable])
+    return spread(ranks_x, taken), ey, _later.ranked_together(ranks_x, ranks_y)
 
 
 # ---------- what luck would give ----------
@@ -890,20 +893,18 @@ class _Ranked:
         return out
 
 
-def _by_day(x: _Ranked, y: _Ranked) -> tuple[np.ndarray, np.ndarray]:
+def _by_day(x: _Ranked, y: _Ranked, controls: list[np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray]:
     """(the rank correlation of each day, NaN where a day does not count; the funds ranked on it): what
-    engine/groups.py averages."""
-    use = x.known & y.known
+    engine/groups.py averages. With `controls`, among the funds that have a value in each of them."""
+    use = np.all([x.known, y.known, *(np.isfinite(c) for c in controls or ())], axis=0)
     terms, counts = _later.terms_of(x.among(use), y.among(use), use)
     return np.where(counts, terms.sum(axis=1), np.nan), use.sum(axis=1)
 
 
-def _beyond_by_day(x: _Ranked, y: _Ranked, controls: list[np.ndarray], inside: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """`_by_day` on the days `inside`, once the controls' rankings are taken out."""
-    use = x.known & y.known & inside[:, None]
-    days = _later.remainder(np.where(use, x.x, np.nan), np.where(use, y.x, np.nan), controls)
-    many = (use & np.all([np.isfinite(c) for c in controls], axis=0)).sum(axis=1)
-    return np.full(len(use), np.nan) if days is None else days, many
+def _beyond_by_day(x: _Ranked, y: _Ranked, controls: list[np.ndarray], inside: np.ndarray) -> np.ndarray:
+    """The same for the days `inside`, once the controls' rankings are taken out; all NaN when nothing is left."""
+    days = _later.remainder(*(np.where(inside[:, None], v.x, np.nan) for v in (x, y)), controls)
+    return np.full(len(inside), np.nan) if days is None else days
 
 
 def _average(days: np.ndarray, ranked: np.ndarray, horizon: int) -> _Daily:
@@ -940,14 +941,18 @@ def _relate_groups(bars: _Bars, values, groups: list[_Funds], periods: int, beyo
                 ranked = {o.funds: _Ranked(_columns(bars, table, o.funds, f"values {name}", ranked=True))}
                 seen |= ranked[o.funds].known.any(axis=1)
             x = ranked[o.funds]
-            found.append((name, o, (x, y, out), None) if out else (name, o, *_by_day(x, y)))
+            found.append((name, o, *_by_day(x, y, out), (x, y, out) if out else None))
     rows, asks = [], []
     for period, inside in bars.stretches(periods, [np.where(seen, 1.0, np.nan)]):
-        for name, o, days, many in found:
-            days, many = (np.where(inside, days, np.nan), many) if many is not None else _beyond_by_day(*days, inside)
-            asks.append(_average(days, many, o.horizon))
-            rows.append({"value": name, "period": period, "outcome": o.name if len(groups) > 1 else None,
-                         "rank_correlation": _mean(days), **_windows(days, o.horizon)})
+        for name, o, days, many, left in found:
+            days = judged = np.where(inside, days, np.nan)
+            row = {"value": name, "period": period, "outcome": o.name if len(groups) > 1 else None,
+                   "rank_correlation": _mean(days)}
+            if left:
+                judged = _beyond_by_day(*left, inside)
+                row["partial_rank_correlation"] = _mean(judged)
+            asks.append(_average(judged, many, o.horizon))
+            rows.append({**row, **_windows(days, o.horizon)})
     _by_luck(asks, bars)
     for row, ask in zip(rows, asks):
         row.update(luck=ask.luck, tried=tried, note=_few(row["independent"]))
@@ -1124,16 +1129,18 @@ def _relate_pools(bars: _Bars, values, pools: list[_Funds], periods: int, alone:
                 usable = [np.isfinite(x) & np.isfinite(y) for x, y in zip(here[o.funds], ys)]
                 if out:
                     usable = [np.all([u, *(np.isfinite(c) for c in cs)], axis=0) for u, cs in zip(usable, out)]
-                    xs, outcomes = zip(*(_left(x, y, cs, u, kept) for x, y, cs, u in zip(here[o.funds], ys, out, usable)))
+                    xs, outcomes, plain = zip(*(_left(x, y, cs, u, kept) for x, y, cs, u in zip(here[o.funds], ys, out, usable)))
                     each = [_later.ranked_together(x[u], y[u]) for x, y, u in zip(xs, outcomes, usable)]
+                    figures = {"rank_correlation": plain, "partial_rank_correlation": each}
                 else:
                     xs = [_placed(x, u) for x, u in zip(here[o.funds], usable)]
                     each = [_later.ranked_together(x[u], _placed(y, u, by)[u]) for x, y, u, by in zip(xs, ys, usable, order)]
+                    figures = {"rank_correlation": each}
                 for line, of in _lines(o, alone):
                     of = [k for k in of if np.isfinite(each[k])] or of
                     bar = [int(usable[k].sum()) for k in of]
-                    rows.append({"value": name, "period": period, "outcome": line, "bars": sum(bar),
-                                 "rank_correlation": _by_weight([each[k] for k in of], bar) if sum(bar) else float("nan")})
+                    rows.append({"value": name, "period": period, "outcome": line, "bars": sum(bar), **{
+                        c: _by_weight([v[k] for k in of], bar) if sum(bar) else float("nan") for c, v in figures.items()}})
                     asks.append((_Ask([xs[k] for k in of], [outcomes[k] for k in of]), len(of), o.horizon))
     _by_luck([ask for ask, *_ in asks], bars)
     for row, (ask, of, horizon) in zip(rows, asks):
@@ -1330,20 +1337,26 @@ def _relate(bars: _Bars, values: list[_Column], outcomes: list[_Column], pairs: 
             usable = np.isfinite(xs[i]) & np.isfinite(ys[j])
             if beyond:
                 usable = np.all([usable, *(np.isfinite(c) for c in beyond[j])], axis=0)
-                asks.append(_Ask(*_left(xs[i], ys[j], beyond[j], usable, kept)))
-                r = _later.ranked_together(asks[-1].x[usable], asks[-1].y[usable])
+                x, y, plain = _left(xs[i], ys[j], beyond[j], usable, kept)
+                asks.append(_Ask(x, y))
+                figures = {"rank_correlation": plain, "partial_rank_correlation": _later.ranked_together(x[usable], y[usable])}
             else:
                 asks.append(_Ask(xs[i], ys[j], ranks=True))
-                r = _later.spearman(xs[i][usable], ys[j][usable])
+                figures = {"rank_correlation": _later.spearman(xs[i][usable], ys[j][usable])}
             rows.append({"value": values[i].name, "place": i, "period": period, "outcome": outcomes[j].name,
-                         "rank_correlation": r, **_cases(bars, usable, outcomes[j].span)})
+                         **figures, **_cases(bars, usable, outcomes[j].span)})
     _by_luck(asks, bars)
     for row, ask, (_i, j) in zip(rows, asks, pairs * len(stretches)):
         row.update(luck=ask.luck, tried=tried, note=_note(row, outcomes[j].span, ask.swings))
     return rows
 
 
-def _show(call: str, rows: list[dict], beyond=None) -> pd.DataFrame:
+def _judged(row: dict) -> float:
+    """The figure that the order of the rows and `luck` are for: the partial one where there is one."""
+    return row.get("partial_rank_correlation", row["rank_correlation"])
+
+
+def _show(call: str, rows: list[dict]) -> pd.DataFrame:
     """The rows of a value and an outcome in all periods are read together, and are as strong as the average
     of the periods: a relationship that turns round is weak."""
     together: dict = {}
@@ -1351,32 +1364,29 @@ def _show(call: str, rows: list[dict], beyond=None) -> pd.DataFrame:
         together.setdefault((r["value"], r.pop("place", None), r["outcome"]), []).append(k)      # two settings may share a name
     strength = [0.0] * len(rows)
     for of in together.values():
-        known = [(rows[k]["rank_correlation"], rows[k].get("bars", rows[k].get("days"))) for k in of
-                 if np.isfinite(rows[k]["rank_correlation"])]
+        known = [(_judged(rows[k]), rows[k].get("bars", rows[k].get("days"))) for k in of if np.isfinite(_judged(rows[k]))]
         for k in of if known else ():
             strength[k] = abs(sum(r * n for r, n in known) / sum(n for _r, n in known))
     names = [r.pop("value") for r in rows]
     for r in rows:
         r["luck"] = _r(r["luck"])
-    if beyond is not None:
-        rows = [{"partial_" + c if c == "rank_correlation" else c: v for c, v in r.items()} for r in rows]
     return _table(call, rows, names, list(together.values()), strength)
 
 
 @_offer("rank correlation of every value with every outcome, strongest first (the first `rows`). same_fund=True sets "
-        "each column of a frame of funds only against outcomes of the fund it is named after. beyond gives the partial "
-        "rank correlation instead, once what it names is taken out of both: \"baseline\" (the engine's, as test_signal "
-        "reports it), a Series, a DataFrame, or a dict of names to these")
+        "each column of a frame of funds only against outcomes of the fund it is named after. beyond adds "
+        "partial_rank_correlation, once what it names is taken out of both, and the order and luck are then for that: "
+        "\"baseline\" (the engine's, as test_signal reports it), a Series, a DataFrame, or a dict of names to these")
 def screen(data, values, outcome, same_fund=False, periods=1, rows=40, pool=False, beyond=None):
     bars = _Bars(data)
     if isinstance(rows, bool) or not isinstance(rows, (int, np.integer)) or rows < 1:
         raise ValueError("rows must be a whole number of 1 or more")
     groups, pools = _together(bars, outcome, pool)
     if groups:
-        return _strongest(_relate_groups(bars, values, groups, periods, beyond), periods, rows, beyond=beyond)
+        return _strongest(_relate_groups(bars, values, groups, periods, beyond), periods, rows)
     if pools:
         return _strongest(_relate_pools(bars, values, pools, periods, pool == "only", beyond), periods, rows,
-                          [o.name for o in pools], beyond)
+                          [o.name for o in pools])
     values, outcomes = _values(bars, values), _outcomes(bars, outcome)
     pairs = [(i, j) for i, v in enumerate(values) for j, y in enumerate(outcomes)
              if not same_fund or (v.fund is not None and v.fund == y.fund)]
@@ -1384,19 +1394,19 @@ def screen(data, values, outcome, same_fund=False, periods=1, rows=40, pool=Fals
         raise ValueError("same_fund needs values as a DataFrame with a column per fund, and outcomes of those funds")
     first = _first(bars, "screen", pairs, len(pairs), periods)
     return _strongest(_relate(bars, values, outcomes, first, periods, _beyond_each(bars, beyond, outcomes, same_fund)),
-                      periods, rows, beyond=beyond)
+                      periods, rows)
 
 
-def _strongest(found: list[dict], periods: int, rows: int, pools: list[str] = (), beyond=None) -> pd.DataFrame:
+def _strongest(found: list[dict], periods: int, rows: int, pools: list[str] = ()) -> pd.DataFrame:
     """The table of a screen. The lines of pools come first; those of single funds follow, value by
     value in the same order and fund by fund."""
     if periods == 1:
         first = sorted((r for r in found if not pools or r["outcome"] in pools),
-                       key=lambda r: -abs(r["rank_correlation"]) if np.isfinite(r["rank_correlation"]) else 1.0)
+                       key=lambda r: -abs(_judged(r)) if np.isfinite(_judged(r)) else 1.0)
         place = {r["value"]: k for k, r in reversed(list(enumerate(first)))}
         others = [r for r in found if pools and r["outcome"] not in pools]
         found = (first + sorted(others, key=lambda r: place[r["value"]]))[:int(rows)]
-    return _show("screen", found, beyond)
+    return _show("screen", found)
 
 
 def _cut(x: np.ndarray, how) -> tuple[np.ndarray, int]:
@@ -1483,8 +1493,8 @@ def levels(data, values, outcome, levels, periods=1, pool=False):
     return _table("levels", [r for r, *_ in rows], index, blocks, strength, whole=False)
 
 
-@_offer("the outcome inside and outside a state (True or False per bar), the difference, and in the row luck how large "
-        "that difference may be; spells counts separate stretches. With a value, also its rank_correlation with the "
+@_offer("the outcome in the rows inside and outside (of a state, True or False per bar), difference, and luck (how large "
+        "that difference may be); spells counts separate stretches. With a value, also its rank_correlation with the "
         "outcome inside and outside")
 def states(data, state, outcome, value=None, periods=1, pool=False):
     bars = _Bars(data)
@@ -1636,7 +1646,7 @@ def lags(data, value, outcome, lags, periods=1, beyond=None):
     pairs = _first(bars, "lags", ((i, j) for j in range(len(outcomes)) for i in range(len(lags))),
                    len(lags) * len(outcomes), periods)
     moved = [_Column(f"lag {k}", pd.Series(values[0].x).shift(int(k)).to_numpy()) for k in lags[:len(pairs)]]
-    return _show("lags", _relate(bars, moved, outcomes, pairs, periods, _beyond_each(bars, beyond, outcomes, False)), beyond)
+    return _show("lags", _relate(bars, moved, outcomes, pairs, periods, _beyond_each(bars, beyond, outcomes, False)))
 
 
 @_offer("rank correlation of the outcome with calculate(setting) for each of `settings`, in the order given; a setting "
@@ -1653,4 +1663,4 @@ def nearby(data, calculate, settings, outcome, periods=1, beyond=None):
                    len(settings) * len(outcomes), periods)
     values = [_Column(str(s)[:MAX_NAME], bars.column(calculate(*s) if isinstance(s, tuple) else calculate(s),
                                                      "what calculate returns")) for s in settings[:len(pairs)]]
-    return _show("nearby", _relate(bars, values, outcomes, pairs, periods, _beyond_each(bars, beyond, outcomes, False)), beyond)
+    return _show("nearby", _relate(bars, values, outcomes, pairs, periods, _beyond_each(bars, beyond, outcomes, False)))
