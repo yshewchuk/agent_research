@@ -78,6 +78,7 @@ from .developer_market import (
     SignalSpec,
     oracle_strategy,
 )
+from .deeper_market import SUITE as DEEPER_SUITE
 from .earlier_market import GOOD as EARLIER_GOOD, SITUATIONS as EARLIER_SITUATIONS, SUITE as EARLIER_SUITE
 from .endings import count_endings
 from .scoring_jobs import ScoringJobFailed
@@ -461,6 +462,7 @@ def _score_one_strategy_sandboxed(copy: Instance, ledger: Ledger, sid: str, answ
                                   local: dict, settings: dict, side_by_side=None) -> dict:
     """Evaluate gates 1..5 (release=False) and score on the long unseen stretch in the sandbox.
     `side_by_side` may run the gates' stress replays at the same time (engine.gates.evaluate)."""
+    from .deeper_scoring import place_of
     from .earlier_scoring import added, score_added
 
     earlier = answers.get("suite") == EARLIER_SUITE
@@ -571,6 +573,7 @@ def _score_one_strategy_sandboxed(copy: Instance, ledger: Ledger, sid: str, answ
         "unseen_details": unseen_details,
         "unseen_error": unseen_error,
         "score": sc,
+        **({"place": place_of(answers, claim, unseen_measure)} if answers.get("suite") == DEEPER_SUITE else {}),
     }
 
 
