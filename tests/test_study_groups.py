@@ -444,4 +444,6 @@ def test_the_interface_says_where_several_funds_are_not_covered():
     from engine.tools.library import study_section
     daily, five = study_section(), study_section("5m")
     assert {"groups", "pools"} <= set(daily) and not {"groups", "pools"} & set(five)
+    assert "luck covers all of them" in five["pairs"] and '"window"' in five["pairs"] and "pool" not in five["pairs"]
+    assert '"AAA-BBB"' in daily["pairs"] and "pool takes pairs" in daily["pairs"] and "every fund's outcome" in daily["across_funds"]
     assert "daily bars only" in five["several_funds"] and str(study.MAX_COLUMNS) not in json.dumps(five)

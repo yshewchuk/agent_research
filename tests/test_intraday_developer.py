@@ -287,7 +287,7 @@ def test_scripted_developer_submits_and_traces(developer, capsys):
     item = call(session, "search_ledger", id="sig-0001")["item"]
     assert item["confirmation"]["status"] == "confirmed" and "measurements" in item["unseen"]
     table = call(session, "explore", code='def explore(data):\n    return {"n": data.signal("sig-0001").count()}')
-    assert table["table"]["rows"] == [[universe["bars"]["sessions"]]]
+    assert table["table"]["rows"] == [["n", universe["bars"]["sessions"]]]
     chart = call(session, "chart", code='def chart(data):\n    return {"signal": data.signal("sig-0001")}')
     assert chart["picture"] == "attached"
     for name in ("run_research_backtest", "submit_strategy"):       # one claim so far on five-minute bars

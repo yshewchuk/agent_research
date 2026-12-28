@@ -20,6 +20,13 @@ STUDY_READING = (f"tried is how many comparisons the call made. luck: with nothi
                  f"in about 95 of 100 histories. note marks few cases (under {study.FEW_CASES} separate windows), few "
                  f"spells or events (under {study.FEW_SPELLS}) and few swings (a value too slow for this history to "
                  "judge). periods splits the history into that many consecutive stretches")
+STUDY_PAIRS = ('{"kind": "forward_relative_return", "pairs": [["AAA", "BBB"], ["AAA", "CCC"]], %s} asks for many pairs in one '
+               "call, in place of symbol and symbol_b, and luck covers all of them (test_signal takes one pair). A value that "
+               'belongs to one pair is a column named "AAA-BBB", its funds in the order given: with same_fund=True screen sets a '
+               "frame with a column for each pair only against each pair's own outcome")
+STUDY_PAIRS_POOLED = ", and pool takes pairs as it takes funds, also in levels and states"
+STUDY_ACROSS = ("without same_fund screen compares every value with every outcome: from a frame with a column per fund and symbol: "
+                "data.symbols, each fund's values with every fund's outcome, and luck covers all of them")
 STUDY_GROUPS = (f'screen, levels and states also take {{"kind": "{GROUP_KIND}", "symbols": [...], "horizon": 5}} (horizon may be a '
                 "list). values is then a frame with a column per fund of symbols, or a dict of names to such frames. The funds "
                 "are ranked within each day, as test_signal does, and a day is one observation. levels: equal parts are of each "
@@ -53,7 +60,9 @@ def study_section(interval: str = "1d", menu: bool = True) -> dict:
                "or dict of your own (except for baseline, which takes an outcome object from the menu)")
     several = ({"several_funds": STUDY_DAILY_ONLY} if interval == "5m" else
                {"groups": STUDY_GROUPS, "pools": STUDY_POOLS, "several_funds": STUDY_SEVERAL})
-    out = {"about": STUDY_ABOUT, "outcome": outcome, "reading": STUDY_READING, "functions": dict(study.CATALOGUE), **several}
+    pairs = STUDY_PAIRS % ('"window": "to_close"' if interval == "5m" else '"horizon": 5') + ("" if interval == "5m" else STUDY_PAIRS_POOLED)
+    out = {"about": STUDY_ABOUT, "outcome": outcome, "reading": STUDY_READING, "functions": dict(study.CATALOGUE),
+           "pairs": pairs, "across_funds": STUDY_ACROSS, **several}
     if not menu:
         out["kinds"] = {k: OUTCOME_NOTES[k] for k in OUTCOME_KINDS if k in later.KINDS}
     return out
