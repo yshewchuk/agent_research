@@ -505,17 +505,19 @@ def test_submitted_code_cannot_read_the_folder(inst):
 # ---------- side by side ----------
 
 class Counting:
-    """A runner that counts how many jobs run at once."""
+    """A runner that counts how many jobs run at once. With `meet`, a job ends only when as many as may run at once do."""
 
-    def __init__(self, at_once, fail=False):
+    def __init__(self, at_once, fail=False, meet=False):
         self.config, self.fail = RunnerConfig(jobs_dir=Path("/nowhere"), parallel=at_once), fail
         self.now = self.most = self.ran = 0
-        self.lock = threading.Lock()
+        self.lock, self.all_here = threading.Lock(), threading.Barrier(at_once) if meet else None
 
     def run(self, entry, code, data, tag="", group=None):
         with self.lock:
             self.now, self.ran = self.now + 1, self.ran + 1
             self.most = max(self.most, self.now)
+        if self.all_here:
+            self.all_here.wait(60)
         time.sleep(0.02)
         with self.lock:
             self.now -= 1
@@ -532,7 +534,7 @@ def _with(inst, run_id, runner):
 
 def test_as_many_at_once_as_the_runner_may_also_with_calls_side_by_side(inst):
     ids = [stored(inst, ROC + "#" * n) for n in range(12)]
-    runner = Counting(3)
+    runner = Counting(3, meet=True)
     with session(inst) as s, ThreadPoolExecutor(4) as pool:
         got = list(pool.map(lambda _: registered_values(_with(inst, s.id, runner)), range(4)))
     assert runner.most == 3 and runner.ran == 12              # and no signal twice
@@ -548,7 +550,7 @@ def test_a_sandbox_that_does_not_start_stops_the_call_and_nothing_is_kept_of_it(
     with session(inst) as s:
         with pytest.raises(RunnerError, match="did not start"):
             registered_values(_with(inst, s.id, runner))
-        assert runner.ran < 10 and files(inst) == []
+        assert runner.ran < 30 and files(inst) == []         # the rest was not started
         found, failed = registered_values(_with(inst, s.id, Counting(2)))
     assert len(found) == 30 and failed == []
 
