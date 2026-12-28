@@ -410,6 +410,8 @@ An outcome is the object `test_signal` takes, and its figures are the same to th
 
 **Every fund with every other.** Without `same_fund`, `screen` compares each value with each outcome. A frame with a column per fund and a list of funds as `symbol` therefore sets each fund's values against every fund's outcome, and `luck` covers all of them.
 
+**Row labels.** A row is labelled with its value, level or state, and `outcome` names the fund or pair, with the kind and horizon when the call asks for several. One label can stand on many rows, such as those of a pool. The tool server therefore puts each row's label at its beginning, under `row`, in what the agent reads; the ledger keeps the labels apart, as `index`.
+
 ### Several funds in one call
 
 On daily bars `screen`, `levels` and `states`, whole or by `periods`, can look at several funds together. On five-minute bars they refuse and say so. Values are a frame with one column per fund, or a dict of names to such frames.
