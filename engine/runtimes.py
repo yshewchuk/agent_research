@@ -64,7 +64,7 @@ from pathlib import Path
 
 from .config import ENV_VAR, ConfigError, Instance
 from .runner import (ENGINE_SIDE, REPO_ROOT, RUNTIME_PACKAGE, SANDBOX_FILES, Automatic, Limits, NotReady, Runner,
-                     RunnerConfig, RunnerError)
+                     RunnerConfig, RunnerError, _contents)
 from .runner_setup import (JOBS_MODE, RUNTIME_ROOTS, SetupError, System, _project, ensure_user, requirement_lines,
                            runtime_packages, setup_runner)
 
@@ -477,6 +477,19 @@ def ended(record: dict) -> None:
     if record.get("runtime"):
         with contextlib.suppress(OSError):
             (Path(record["runtime"]).parent / "runs" / f"{record['id']}.json").unlink(missing_ok=True)
+
+
+def identity(config: RunnerConfig) -> list:
+    """What tells the sandbox of this configuration from every other: its interpreter, its packages and its own code.
+    What the engine keeps of a job's result is kept for this sandbox only (tools/kept_values.py)."""
+    folder = config.runtime_dir
+    if config.automatic is not None:
+        return [folder.name]                       # checksums of all it holds, and its files were checked against them
+    if folder is None:                             # the engine's own interpreter and packages, and its files as they are now
+        return [SYSTEM.interpreter(sys.executable), _contents(*(REPO_ROOT / "engine" / "sandbox").glob("*.py")),
+                sorted(f"{d.name} {d.version}" for d in metadata.distributions())]
+    state = json.dumps(_state(folder)).encode()    # installed by hand: a file written again makes it another one
+    return [SYSTEM.interpreter(str(folder / "venv" / "bin" / "python")), hashlib.sha256(state).hexdigest()]
 
 
 def jobs_of(record: dict, config: RunnerConfig) -> set[Path]:

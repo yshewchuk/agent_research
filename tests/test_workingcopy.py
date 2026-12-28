@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from engine.cache import Cache, CacheLimitExceeded
+from engine.cache import Cache, CacheLimitExceeded, dir_size
 from engine.config import Instance
 from engine.workingcopy import build_working_copy, working_copy
 from tests.helpers import populate
@@ -61,3 +61,13 @@ def test_cache_limit_enforced(research_instance, lake):
 def test_cap_type_must_match_store(research_instance, lake):
     with pytest.raises(ValueError):
         build_working_copy(lake, Cache(research_instance), 500)
+
+
+def test_the_size_of_the_cache_counts_every_file_once_and_no_link(tmp_path):
+    (tmp_path / "in" / "deep").mkdir(parents=True)
+    (tmp_path / "a").write_bytes(b"1" * 100)
+    (tmp_path / "in" / "deep" / "b").write_bytes(b"1" * 20)
+    (tmp_path / "link").symlink_to(tmp_path / "a")
+    (tmp_path / "in" / "up").symlink_to(tmp_path)            # followed, it would never end
+    (tmp_path / "in" / "gone").symlink_to(tmp_path / "nothing")
+    assert dir_size(tmp_path) == 120 and dir_size(tmp_path / "nothing") == 0
