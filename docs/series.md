@@ -38,7 +38,7 @@ def signal(data):
 
 Write the name out in full in a signal. A job is given only the series its code names, so the engine knows from the text which series a piece of code read. `data.ref_names` lists those it was given. The trial log records the names, and a signal's card holds the catalogue entry of each one.
 
-In `explore` and `chart` a name may also be put together from parts, such as a fund's symbol and an ending. The first run of the code then finds out which offered series it asks for: made-up numbers stand in for them, so that the code goes on to ask for the rest, and nothing it returns is used. The engine hands those series over and runs the code again, at most three runs in all. It is one call and one trial, and the trial log records every series handed over.
+In `explore` and `chart` a name may also be put together from parts, such as a fund's symbol and an ending. The first run of the code then finds out which offered series it asks for: made-up numbers stand in for them, so that the code goes on to ask for the rest, and nothing it returns is used. The engine hands those series over and runs the code again. If it then asks for more (the made-up numbers may have stopped it early), a third and last run is given every series the run offers. It is one call and one trial, and the trial log records the series the code asked for or read, never those it was only offered.
 
 `explore`, `chart` and `test_signal` take code that reads series. `chart` also plots one directly: `{"series": [{"ref": "VIX"}]}`. A strategy's `decide` is given no series. It reaches one through a registered signal that reads it.
 

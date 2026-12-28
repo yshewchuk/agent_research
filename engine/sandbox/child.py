@@ -275,7 +275,7 @@ def _run(code: str, job: dict, data) -> dict:
     import numpy as np
     import pandas as pd
 
-    from . import ta
+    from . import ta, tables
 
     entry = job["entry"]
     try:
@@ -293,17 +293,18 @@ def _run(code: str, job: dict, data) -> dict:
         return payload
     except BaseException as e:  # noqa: BLE001 - every failure of submitted code is reported, none escapes
         out_of_memory = isinstance(e, MemoryError)
+        message = "the memory limit was reached" if out_of_memory else str(e)
+        if isinstance(e, KeyError) and entry in READS_LATER:
+            message += tables.what_it_has(e, SUBMITTED)
         return {"ok": False, "error": {"type": "MemoryError" if out_of_memory else type(e).__name__,
-                                       "message": "the memory limit was reached" if out_of_memory else str(e)[:MAX_MESSAGE],
-                                       "line": _line_in_submitted(e)}}
+                                       "message": message[:MAX_MESSAGE], "line": _line_in_submitted(e)}}
 
 
 def _asked_for(names: list[str]) -> dict:
     """The answer of a job whose code asked for series it had not been given: which, and no result, since
     made-up numbers stood in for them (`MarketData.not_given`)."""
     return {"ok": False, "asked": names, "error": {"type": "KeyError", "line": None, "message": (
-        f"series {names[0]!r} was not given to this code, which kept asking for further series each time it was run again; "
-        "write their names out in full in the code")}}
+        f"series {names[0]!r} was not given to this code; write its name out in full in the code")}}
 
 
 def main(job_dir: str, status_fd: int) -> int:
@@ -376,6 +377,8 @@ def main(job_dir: str, status_fd: int) -> int:
         result = _run(code, job, data)
         if market.asked:
             result = _asked_for(market.asked)
+        elif job["entry"] in READS_LATER:
+            result["read"] = sorted(market.read)
     try:
         text = json.dumps(result, allow_nan=False)
     except (TypeError, ValueError) as e:

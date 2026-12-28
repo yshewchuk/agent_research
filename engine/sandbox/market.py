@@ -159,6 +159,7 @@ class MarketData:
         # given, because the code does not name them, and those of them the code then asked for
         self.offered: frozenset[str] | None = None
         self.asked: list[str] = []
+        self.read: set[str] = set()                    # the series given that `data.ref` was called for
         self._col = {s: i for i, s in enumerate(self.symbols)}
 
     def __len__(self) -> int:
@@ -352,6 +353,7 @@ class DataView:
         nothing new became known holds NaN (`.ffill()` carries the last known value forward)."""
         try:
             values = self._m.reference[name]
+            self._m.read.add(name)
         except (KeyError, TypeError):
             values = self._m.not_given(name)
         stop = self._asof + 1
