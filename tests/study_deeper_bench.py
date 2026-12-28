@@ -313,7 +313,7 @@ def show_looks(rows: list[dict]) -> None:
             have = [r for r in rows if r["situation"] in chosen]
             if len({r["situation"] for r in have}) < len(chosen):
                 continue
-            c = indistinguishability_check([r[key] for r in have], [r["situation"] for r in have], features=lambda v: v)
+            c = indistinguishability_check([r[key] for r in have], [r["situation"] for r in have], features=lambda v: v, perm_samples=200)
             print(f"  {title:46s} | {what:32s} | {c['n_features']:4d} features, {len(have):3d} markets | accuracy {c['accuracy']:.2f}, chance "
                   f"{c['chance']:.2f}, p = {c['p_value']:.2f}", flush=True)
 

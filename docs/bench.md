@@ -14,12 +14,13 @@ days to and since scheduled events,
 trap-resisting discovery across markets, **[`--suite questions`](#the-questions-suite)**
 to test filters, event paths, exit conditions, skewed payoffs and group rankings,
 **[`--suite developer`](#the-developer-suite)** to benchmark strategy developers on made-up
-markets with registered signals, or **[`--suite earlier-work`](#the-earlier-work-suite)** to do so where
-the ledger already holds earlier strategies.
-`engine/agents/bench.py` runs all nine suites. The generators are `bench_market.py`,
+markets with registered signals, **[`--suite earlier-work`](#the-earlier-work-suite)** to do so where
+the ledger already holds earlier strategies, or **[`--suite developer-deep`](#the-developer-deep-suite)** where
+combining signals, a stop or a second signal pays in half of the markets and costs in the other half.
+`engine/agents/bench.py` runs all ten suites. The generators are `bench_market.py`,
 `graded_market.py`, `sources_market.py`, `marketwide_market.py`, `stocks_market.py`, `hard_market.py`, `question_market.py`,
-`developer_market.py` and `earlier_market.py`, and `scoring.py` (with `graded_scoring.py`, `sources_scoring.py` for sources,
-marketwide and stocks, `question_scoring.py`, `developer_scoring.py` and `earlier_scoring.py`) scores the runs.
+`developer_market.py`, `earlier_market.py` and `deeper_market.py`, and `scoring.py` (with `graded_scoring.py`, `sources_scoring.py` for sources,
+marketwide and stocks, `question_scoring.py`, `developer_scoring.py`, `earlier_scoring.py` and `deeper_scoring.py`) scores the runs.
 
 ## Running it
 
@@ -38,7 +39,7 @@ repository's templates:
 | `config/budgets.yaml` | the run budget, the models and the effort levels |
 | `config/agents.yaml` | how the agent is started |
 | `config/runner.yaml` | the sandbox. It is prepared, or checked, once for each set-up before the first session |
-| `bench.yaml` | optional: `assignment`, `variants` (such as `[a, b, c]`), `provider`, `model`, `effort`, `max_turns`, `research` (a mapping of settings in `config/research.yaml` to change), and for `--suite sources` and `marketwide`, `series` (`true`, `false`, or a list of series names or sources). For `--shared-record`: `assignments` and `models`, both lists ([below](#sessions-that-share-a-record)) |
+| `bench.yaml` | optional: `assignment`, `variants` (such as `[a, b, c]`), `provider`, `model`, `effort`, `max_turns`, `research` (a mapping of settings in `config/research.yaml` to change), and for `--suite sources` and `marketwide`, `series` (`true`, `false`, or a list of series names or sources), and for `--suite developer-deep`, `market` ([settings of its markets](#the-developer-deep-suite)). For `--shared-record`: `assignments` and `models`, both lists ([below](#sessions-that-share-a-record)) |
 
 - An instance's own folder is such a folder. Its texts and those three settings files are taken,
   along with the selected provider's key if needed. The bench supplies the data, ledger and universe.
@@ -55,7 +56,7 @@ repository's templates:
 - With no `--setup` the bench runs the templates alone.
 
 `--seed` chooses the starting market (default 0), `--runs` the sessions per set-up and market (default 1
-for `developer`, 5 for `earlier-work`, 2 for `graded`, 4 for `sources`, `marketwide` and `stocks`, 3 otherwise), `--parallel`
+for `developer` and `developer-deep`, 5 for `earlier-work`, 2 for `graded`, 4 for `sources`, `marketwide` and `stocks`, 3 otherwise), `--parallel`
 how many work at once, over all markets and set-ups: when a market has no session left to start, the free place goes
 to the next one. `--score-parallel` is how much is scored at once in the
 [developer suites](#scoring-while-sessions-run). `--no-keep` deletes each run's
@@ -66,9 +67,9 @@ was refused.
 **A change to a tool or its reply** is a change to the engine, and both set-ups of one bench use
 the engine you run it from. Run the bench once from each checkout with the same seed and
 set-up, and compare the two scorecards with `research agent compare FIRST SECOND` (for
-`--suite graded`, `--suite sources`, `--suite developer` or `--suite earlier-work`) or directly for the other suites. The markets are the same as long as
+`--suite graded`, `--suite sources`, `--suite developer`, `--suite earlier-work` or `--suite developer-deep`) or directly for the other suites. The markets are the same as long as
 the generator is unchanged and the suite and options match. Scorecards record the engine commit
-and, for `graded`, `sources`, `developer` and `earlier-work`, the generator version and seed digest.
+and, for `graded`, `sources`, `developer`, `earlier-work` and `developer-deep`, the generator version and seed digest.
 
 ### Built markets are kept
 
@@ -91,7 +92,7 @@ uv run research agent bench --suite marketwide --out ~/bench/two ...    # takes 
 - **Emptying it.** `rm -r ~/bench/market-store` while no benchmark is building its markets. Nothing else refers to it. Markets made by
   older code are not removed by themselves. A market takes 2 to 10 MB, one of `stocks` about 70.
 - **Several at once.** `--build-parallel K` builds K markets at a time (default: `--score-parallel`, else a third of the processors),
-  each in a process of its own. Memory for K at once is K times the last column, and for the last two suites that of the sandboxes
+  each in a process of its own. Memory for K at once is K times the last column, and for the last three suites that of the sandboxes
   their backtests run in, up to four of about 80 MB each:
 
   | Suite | Processor time a market | Peak memory of its process |
@@ -100,9 +101,10 @@ uv run research agent bench --suite marketwide --out ~/bench/two ...    # takes 
   | `sources`, `marketwide` | 1 s | 220 MB |
   | `stocks` | 7 s | 450 MB |
   | `developer` | 80 s | 290 MB |
+  | `developer-deep` | 180 s | 480 MB |
   | `earlier-work` | 18 minutes | 430 MB |
 
-  So keeping them matters for `developer` and above all for `earlier-work`. With the other suites it saves seconds.
+  So keeping them matters for `developer`, `developer-deep` and above all for `earlier-work`. With the other suites it saves seconds.
 
 A market from the store is the one that would be built: same data, same answers, same record. Only what differs between any two builds
 does so here too: the times in the ledger of a developer market and the names of the runs that made it.
@@ -861,7 +863,7 @@ these**, and is the one to read before saying that a version is better in genera
 It decides no verdict. When the two disagree the text says so: a `better` whose second range reaches 0 may rest
 on one or two markets. In the developer suites the markets of all situations count as one group, so there the
 range also holds the differences between situations and is a little too wide. The two lines stand beside the
-main score of `graded`, `sources`, `marketwide`, `stocks`, `developer` and `earlier-work`.
+main score of `graded`, `sources`, `marketwide`, `stocks`, `developer`, `earlier-work` and `developer-deep`.
 
 **Sessions without a score.** A comparison goes on without them, in every suite, and says so in its first
 lines: how many there are on each side, and the least and the most the difference in the main score could be if
@@ -2080,7 +2082,7 @@ survey with them. **Never give the page to a research agent.**
   session per pending submission and set-up. Each set-up limits its sessions in
   `config/budgets.yaml`. Set `per_run.max_usd` to bound the bill. A first bench with
   `--runs 1` shows what a session costs you.
-- **Time.** Building the markets takes seconds, except for developer and earlier-work, whose records take minutes of
+- **Time.** Building the markets takes seconds, except for developer, developer-deep and earlier-work, whose records take minutes of
   processor time a market ([table](#built-markets-are-kept)). They are built once and kept. The
   control set takes several minutes. The rest is
   the sessions, `--parallel` at a time until none is left; one may take up to `max_minutes`.

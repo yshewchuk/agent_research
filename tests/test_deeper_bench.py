@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import yaml
 
 from engine.agents import AgentError, bench, deeper_market
 from engine.agents.deeper_market import (ALWAYS, CARDS, DEV_BARS, EXITS, FINDER_UNSEEN_BARS, GENERATOR_VERSION, HOLDOUT_BARS, MANY,
@@ -278,6 +279,16 @@ def test_offline_bench_end_to_end(tmp_path, monkeypatch):
     kept = [s for s in whole.signals if s.role in (*whole.real, "real_risk", "unconfirmed_lucky_10")]
     monkeypatch.setattr(deeper_market, "market_plan", lambda seed, markets: [("m01", EXITS, 0)])
     monkeypatch.setattr(deeper_market, "proven_market", lambda *args: replace(whole, signals=kept))
+    write = deeper_market.write_deeper_market
+
+    def with_fewer_replays(folder, market):                           # the stress gate has tests of its own
+        inst, signals = write(folder, market)
+        path = inst.config_dir / "evaluation.yaml"
+        given = yaml.safe_load(path.read_text())
+        given["stress"].update(missed_order_seeds=1, nearby_steps=[0.1])
+        path.write_text(yaml.safe_dump(given))
+        return inst, signals
+    monkeypatch.setattr(deeper_market, "write_deeper_market", with_fewer_replays)
     ids = {s.role: f"sig-{i:04d}" for i, s in enumerate(kept, 1)}
     truth = truth_of(whole)
     code = code_of(truth.simple, whole.target, ids)["code"]
