@@ -316,6 +316,21 @@ def test_what_is_a_signals_own_has_a_file_of_its_own(tmp_path, monkeypatch):
     assert name(grouped, digest="another index") is None and name(digest="another index") == names[0]
 
 
+def test_code_that_may_give_something_else_tomorrow_is_not_kept(tmp_path):
+    def body(text):
+        return f"def signal(data):\n    s = data.series('AAA')\n    return {text}\n"
+
+    kept = KeptValues(fake(tmp_path))
+    for text in ("s * pd.Timestamp.now().day", "s * pd.Timestamp.today().day", "s * pd.Timestamp.utcnow().day",
+                 "s + 1e-12 * np.random.default_rng().normal()", "s.where(s.index < 'now')", "s.sample(frac=1).sort_index()",
+                 "s * getattr(pd.Timestamp, 'today')().day"):
+        assert kept._own({}, None, body(text)) is None, text
+    for code in ("import numpy.random as r\n" + ROC, "from numpy import random\n" + ROC, "from numpy.random import normal\n" + ROC, "def ("):
+        assert kept._own({}, None, code) is None, code
+    for code in (ROC, RATIO, RANKED, body("s  # today's close, for now, at random"), body("s").replace("s ", "today ").replace("return s", "return today")):
+        assert kept._own({}, None, code) is not None, code
+
+
 @needs_sandbox
 def test_a_corrected_price_or_a_new_series_has_every_value_worked_out_again(inst, jobs):
     stored(inst, ROC)

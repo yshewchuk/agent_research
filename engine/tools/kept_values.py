@@ -9,11 +9,13 @@ own (`_own`). When any of it changes, so does the name, and nothing is found und
 so is every number of the data behind it, so two caps never share a value. A file begins with a checksum of its name and
 its content: one that is damaged, or lies where it does not belong, is worked out again.
 
-A signal whose code fails is not kept, so the next session tries it again. Only root can enter the folder, no tool
+A signal whose code fails is not kept, so the next session tries it again. Nor is one that reads the clock or draws
+random numbers (`_repeats`): another day may give it other values. Only root can enter the folder, no tool
 offers what is in it, and `research purge-data` empties it with the rest of the cache.
 """
 from __future__ import annotations
 
+import ast
 import contextlib
 import functools
 import hashlib
@@ -41,6 +43,7 @@ FOLDER = "signal_values"
 OTHERS = 3                # folders that stay beside a new one: finders and developers, on daily and on five-minute bars
 OTHERS_SHARE = 0.25       # of `cache_limit_mb`, what those may take together
 SEAL = 32                 # bytes of the checksum a file begins with
+VARIES = {"now", "today", "utcnow", "random", "sample", "samples"}     # how allowed code reaches the clock or chance
 # the engine's code between the tables and the sandbox, by content. Read once, like the rest of the code
 ENGINE = [ENGINE_SIDE, SANDBOX_FILES, _contents(Path(__file__), Path(__file__).parent.parent / "stock_groups.py")]
 
@@ -86,7 +89,7 @@ class KeptValues:
     def _own(self, card, group, code) -> str | None:
         """The file of this card's values, or None when they may not be kept. The signal's id is not in it: the same
         code has the same values under any id, whichever outcome of one fund or pair it was registered for."""
-        if self._folder is None:
+        if self._folder is None or not _repeats(code):
             return None
         own = {"code": sha256_hex(code.encode()), "group": group}
         if definitions := card.get("stock_groups"):
@@ -159,6 +162,22 @@ class KeptValues:
             room -= dir_size(folder)
             if i >= OTHERS or room < 0:
                 shutil.rmtree(folder, ignore_errors=True)
+
+
+def _repeats(code: str) -> bool:
+    """Whether the code is bound to give the same on another day. That a signal passed the look-ahead test does not say
+    so: the test runs it again at once, and forgives a difference in the tenth digit. What counts is what the code
+    calls, imports or writes as a text of its own; a comment, or a variable called `today`, does not."""
+    try:
+        nodes = list(ast.walk(ast.parse(code)))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    words = set()
+    for node in nodes:
+        for text in (getattr(node, field, None) for field in ("attr", "name", "module", "value")):
+            if isinstance(text, str):
+                words.update(part.strip() for part in text.lower().split("."))
+    return not words & VARIES
 
 
 # ---------- what the values of every signal of a run rest on ----------
