@@ -227,7 +227,7 @@ def _make_names(rng: np.random.Generator, count: int) -> list[str]:
 
 def _check_confirmation(values: np.ndarray, finder_md, dev_md, spec: OutcomeSpec, min_abs_early: float = 0.035,
                         finder_bars: int = FINDER_BARS, dev_bars: int = DEV_BARS) -> tuple[bool, float, float]:
-    """Exact rule-2 confirmation check matching `engine/tools/signals.py` + `engine/heldback.py`."""
+    """Exact confirmation check, by the rule for what `spec` predicts, matching `engine/tools/signals.py` + `engine/heldback.py`."""
     y_f = outcome_values(finder_md, spec)
     x_f = values[:finder_bars]
     ok_f = np.isfinite(x_f) & np.isfinite(y_f)

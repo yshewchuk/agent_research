@@ -42,7 +42,7 @@ from pathlib import Path
 import yaml
 
 from ..config import Instance
-from ..confirmation import confirmation, status_text
+from ..confirmation import confirmation, judged_beyond, status_text
 from ..ledger import Ledger
 from ..runner import RunnerError, runner_for
 from ..runs import offered_names
@@ -379,15 +379,18 @@ def false_signals(session: Session) -> list[dict]:
         m, own = card.get("measurements") or {}, card.get("trial_id")
         payoff = m.get("claim") == "payoff"
         high_low, base, stable = m.get("high_low") or {}, m.get("baseline") or {}, m.get("stability") or {}
-        judged = (card.get("unseen") or {}).get("judged") or {}
+        judged, beyond = (card.get("unseen") or {}).get("judged") or {}, judged_beyond(card)
         before = [t for t in session.trials if t["tool"] == "test_signal" and t["status"] == "ok" and order[t["id"]] <= order.get(own, -1)]
         registered = next((n for n, t in enumerate(session.trials) if t.get("signal_id") == entry["signal_id"]
                            and t["tool"] == "register_signal"), None)
         out.append({
             "session": session.id, "signal": entry["signal_id"], "title": card.get("title"), "outcome": card.get("outcome"),
             "claim": m.get("claim") or "order",
-            "seen": high_low.get("mean_difference") if payoff else m.get("rank_correlation"),
-            "seen_range_90": high_low.get("mean_difference_range_90") if payoff else m.get("rank_correlation_range_90"),
+            # what was judged on the held-back bars: for volatility and volume, what is left beyond the baseline
+            "seen": judged.get("finder_result") if beyond else high_low.get("mean_difference") if payoff
+            else m.get("rank_correlation"),
+            "seen_range_90": base.get("partial_rank_correlation_range_90") if beyond
+            else high_low.get("mean_difference_range_90") if payoff else m.get("rank_correlation_range_90"),
             "beyond_the_baseline_range_90": base.get("partial_rank_correlation_range_90"),
             "periods_same_sign": [stable.get("periods_same_sign"), stable.get("periods_measured")],
             "independent_observations": m.get("independent_observations"),

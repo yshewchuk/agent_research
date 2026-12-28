@@ -97,7 +97,7 @@ def test_builder_reproduces_the_submissions_and_leaves_the_ledger_fresh(control,
     # every other signal is confirmed on the bars the finder never saw
     statuses = {s["title"]: s["confirmation"]["status"] for s in ledger.signals()}
     assert statuses.pop("Equity price path") == "unconfirmed" and set(statuses.values()) == {"confirmed"}
-    # every rule on funds without a planted edge reads its fund's activity, and keeps to that fund
+    # every rule on funds without a planted edge reads activity that leads its fund's, and keeps to that fund
     for sid, answer in answers.items():
         if answer["kind"] == "no_edge":
             assert answer["finding"] == "clean"

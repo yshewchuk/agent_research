@@ -23,7 +23,7 @@ import numpy as np
 
 from .config import Instance
 from .confirmation import confirmation, status_text
-from .heldback import RULE, ADDED_RULE, rule_of, stretch
+from .heldback import ADDED_RULE, RULE, rule_of, stretch
 from .ledger import Ledger, LedgerError
 from .measure import spearman
 from .outcomes import group_of, stored_outcome
