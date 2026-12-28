@@ -101,7 +101,7 @@ uv run research agent bench --suite marketwide --out ~/bench/two ...    # takes 
   | `sources`, `marketwide` | 1 s | 220 MB |
   | `stocks` | 7 s | 450 MB |
   | `developer` | 80 s | 290 MB |
-  | `developer-deep` | 180 s | 480 MB |
+  | `developer-deep` | 210 s | 480 MB |
   | `earlier-work` | 18 minutes | 430 MB |
 
   So keeping them matters for `developer`, `developer-deep` and above all for `earlier-work`. With the other suites it saves seconds.
