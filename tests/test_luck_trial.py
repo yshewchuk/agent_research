@@ -102,6 +102,36 @@ def test_the_share_above_counts_every_pair():
     assert error == pytest.approx(np.sqrt(pairs.mean(1).var(ddof=1) / 40 + pairs.mean(0).var(ddof=1) / 70))
 
 
+def test_a_check_is_judged_by_what_it_adds_and_by_its_range():
+    rng = np.random.default_rng(3)
+    rows = []
+    for n in range(900):
+        real = n % 3 == 0
+        t, u, hidden = rng.normal(0.8 * real), rng.normal(0.4 * real), rng.normal(1.5 * real)
+        rows.append({"signal": (0, n), "real": real, "both": (t, u),
+                     "checks": {"repeats": t + u, "new": np.exp(hidden), "blind": rng.normal(), "same": 1.0}})
+    said = {name: trial.verdict(*trial.added(rows, name)) for name in rows[0]["checks"]}
+    assert said["new"].startswith("adds something (+0.1")
+    assert all(said[name].startswith("adds nothing measurable") for name in ("repeats", "blind", "same"))
+    assert trial.verdict(*trial.added(rows[:45], "new")).startswith("too few cases")
+    assert trial.verdict(0.08, 0.06).startswith("too few cases") and trial.verdict(0.08, 0.04).startswith("adds something")
+
+
+def test_shuffling_the_whole_search_asks_more_than_shuffling_one_signal(real):
+    for case in real[:4]:
+        view = checks.Signal(case)
+        lone, *searches = (view.moved[n] for n in (1, *checks.SEARCHES))
+        own = markets.finder_t(case.signal[:FINDER], case.returns[:FINDER], case.horizon)
+        n = FINDER - case.horizon                       # moved by hand, once
+        x = checks.places(case.signal[:n])
+        y = checks.places(markets.later_returns(case.returns[:FINDER], case.horizon))
+        assert (np.roll(y, -7) @ x / n) == pytest.approx(checks._at_every_shift(x[None], y)[0, 7])
+        assert own * np.sqrt(1) == pytest.approx(x @ y / n * np.sqrt(n / case.horizon))
+        scores = [(m < case.finder_t).mean() for m in (lone, *searches)]
+        assert scores == sorted(scores, reverse=True) and scores[0] > scores[-1]
+        assert np.array_equal(checks.Signal(case).moved[200], searches[-1])            # the same session each time
+
+
 def test_a_new_check_is_one_function_and_is_scored_on_its_own_truth(monkeypatch):
     monkeypatch.setattr(checks, "CHECKS", dict(checks.CHECKS))
     monkeypatch.setattr(trial, "CHECKS", checks.CHECKS)
@@ -118,7 +148,7 @@ def test_a_new_check_is_one_function_and_is_scored_on_its_own_truth(monkeypatch)
     text = "\n".join(trial.report(rows, Bars()))
     first, second = text.split("STRATEGIES.")
     assert "SIGNALS." in first and "1.00 ±0.00" in first and "oracle_of_rules" not in first
-    assert "  oracle_of_rules  1.00 ±0.00" in second and "good and lucky strategies: narrow" in second
+    assert "  oracle_of_rules  1.00 ±0.00" in second and "good and lucky strategies in each column: narrow" in second
 
 
 def test_the_result_does_not_depend_on_the_number_of_processes():
@@ -136,10 +166,12 @@ def test_what_a_set_earns_follows_the_signals_chosen():
         held = (s.values[0] > 0).astype(float)[SEEN:]
         expected = sweeps.t_of(sweeps.profits(held, s.returns[SEEN:], cost=0.0)) / np.sqrt(LATER / 252)
         assert s.earned(only) == pytest.approx(float(expected))
-    picked = sets.choices(found)
-    assert [w.sum() for w in picked["the top half of the list"]] == [np.ceil(len(s.real) / 2) for s in found]
-    text = "\n".join(sets.report(found, picked))
-    assert "the real ones (the ceiling)" in text and "3 funds" in text
+    chances = sets.by_chance(found)
+    assert [len(c) for c in chances] == [len(s.real) for s in found] and all(((c > 0) & (c < 1)).all() for c in chances)
+    picked = sets.choices(found, chances)
+    assert [w.sum() for w in picked["the top half of the ranked list"]] == [np.ceil(len(s.real) / 2) for s in found]
+    text = "\n".join(sets.report(found))
+    assert "the real ones (the ceiling)" in text and "3 funds" in text and "came true" in text
 
 
 def test_the_command(capsys):

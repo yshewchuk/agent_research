@@ -19,11 +19,12 @@ from itertools import combinations
 
 import numpy as np
 
-from .markets import FINDER, HORIZONS, SEEN, UNSEEN, Case, later_returns, ranks
-from .sweeps import COST, Strategy, profits, smooth, t_of
+from .markets import FINDER, HORIZONS, MEMORY, SEEN, UNSEEN, Case, later_returns, ranks, wander
+from .sweeps import COST, Strategy, profits, t_of
 
 SIGNAL, STRATEGY = "signal", "strategy"
 MOVED = 60                   # days a signal is moved in time at the least, to break its tie with the returns
+SEARCHES = (5, 30, 200)      # ideas a finder's session may have tried, the signal among them
 
 
 @dataclass(frozen=True)
@@ -70,6 +71,24 @@ class Signal:
     def related(self) -> np.ndarray:
         return self._daily(self.case.related[:, :SEEN])
 
+    @cached_property
+    def moved(self) -> dict[int, np.ndarray]:
+        """The best t after each move in time, on the finder's years, either way round: of this signal by itself (1), and
+        of it with the first 4, 29 and 199 other ideas of its session. Those have nothing behind them, and memories
+        and horizons drawn as this one's were. The numbers of ideas share their moves, so they can be compared."""
+        rng, most = np.random.default_rng(self.case.session), max(SEARCHES)
+        ideas = np.vstack([self.values[:FINDER], wander(rng, rng.choice(MEMORY, most - 1), FINDER)])
+        horizons = np.concatenate([[self.window], rng.choice(HORIZONS, most - 1)])
+        moves = slice(MOVED, FINDER - max(HORIZONS) - MOVED)
+        each = np.empty((most, moves.stop - moves.start))
+        for h in HORIZONS:
+            use = horizons == h
+            if use.any():
+                after = places(later_returns(self.returns[:FINDER], h))
+                each[use] = np.abs(_at_every_shift(places(ideas[use, :len(after)]), after)[:, moves]) * np.sqrt(len(after) / h)
+        best = np.maximum.accumulate(each, axis=0)
+        return {n: best[n - 1] for n in (1, *SEARCHES)}
+
 
 # ---------- signals ----------
 
@@ -88,18 +107,28 @@ def both_t(x: Signal) -> float:
     return (np.sqrt(FINDER) * x.finder_t + np.sqrt(UNSEEN) * x.unseen_t) / np.sqrt(SEEN)
 
 
-@check(SIGNAL, says="share of moves in time after which the finder's whole search finds less", bar=0.95)
-def search_luck(x: Signal) -> float:
-    best, moved = -np.inf, None
-    for days in (1, 3, 10):
-        values = smooth(x.values, days)
-        for h in HORIZONS:
-            after = places(later_returns(x.returns, h))
-            each = _at_every_shift(places(values[:len(after)]), after) * np.sqrt(len(after) / h)
-            best = max(best, each[0])
-            each = each[MOVED:SEEN - max(HORIZONS) - MOVED]
-            moved = each if moved is None else np.maximum(moved, each)
-    return float((moved < best).mean())
+# Shuffling, in both forms. A signal's values are moved round in time against the returns, by every number of days
+# from MOVED on, which breaks any tie between them and keeps the memory of both. The weak form asks how often the
+# signal itself, moved, reaches the t it has. The strong one moves every idea of the finder's session at once, also
+# those only explored, and asks how often the BEST of them reaches it: that is what a finder's search does with luck.
+# Both read the finder's years, in which it searched.
+
+@check(SIGNAL, says="share of moves in time after which this signal by itself has a lower t (weak form)", bar=0.95)
+def signal_luck(x: Signal) -> float:
+    return float((x.moved[1] < x.finder_t).mean())
+
+
+def _search(ideas: int):
+    def score(x: Signal) -> float:
+        return float((x.moved[ideas] < x.finder_t).mean())
+
+    score.__name__ = f"search_luck_{ideas}"
+    return check(SIGNAL, says=f"share of moves after which the best of all {ideas} ideas of its session has a lower t",
+                 bar=0.95)(score)
+
+
+for _ideas in SEARCHES:
+    _search(_ideas)
 
 
 def _at_every_shift(x: np.ndarray, y: np.ndarray) -> np.ndarray:
@@ -120,6 +149,14 @@ def related_beyond(x) -> float:
     each, own = x.related.mean(0), x.daily
     slope = ((each - each.mean()) * (own - own.mean())).mean() / own.var()
     return float(t_of(each - slope * own, x.window))
+
+
+# Half against half. For a signal, or for one setting: `weaker_half` and, finer, `steady`. For the choice among settings:
+# `best_stays`, below.
+
+@check(SIGNAL, STRATEGY, says="t of the weaker of its two halves", bar=1.0)
+def weaker_half(x) -> float:
+    return float(min(t_of(part, x.window) for part in np.array_split(x.daily, 2)))
 
 
 @check(SIGNAL, STRATEGY, says="quarters of the days in which it held", bar=4)

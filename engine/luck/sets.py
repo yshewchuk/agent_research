@@ -9,17 +9,20 @@ hold something, not whether the combination pays for its trades.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 import numpy as np
 
+from ..ranking.model import Fit, Pair
+from ..ranking.proof import bands_text
 from .markets import (DAYS, DRIFT, FINDER, HORIZONS, LATER, MEMORY, SEEN, UNSEEN, YEAR, Bars, finder_t, judged, prices,
                       size_of, wander)
 from .sweeps import profits, t_of
 
 PLANTED, TRIED = 12, 150             # weak effects in the fund, and ideas with nothing behind them
 STRENGTH = 0.3
+RECORD = 20                          # funds that make one owner's record, about 140 signals
 
 
 @dataclass(frozen=True)
@@ -70,9 +73,17 @@ def some_sets(seed: tuple, count: int, bars: Bars) -> list[Found]:
     return found
 
 
-def by_evidence(sets: list[Found]) -> list[np.ndarray]:
-    """The plainest order: both t's, each by its years."""
-    return [(np.sqrt(FINDER) * s.finder_t + np.sqrt(UNSEEN) * s.unseen_t) / np.sqrt(SEEN) for s in sets]
+def by_chance(sets: list[Found]) -> list[np.ndarray]:
+    """The ranking's chance for each signal (engine/ranking/model.py). Every RECORD funds are one owner's record, on
+    which the ranking is fitted with the fund in question left out, so no signal helps to judge itself."""
+    out = []
+    for first in range(0, len(sets), RECORD):
+        some = sets[first:first + RECORD]
+        fit = Fit([Pair("forward_return", str(n), float(t), float(u), UNSEEN / YEAR)
+                   for n, s in enumerate(some) for t, u in zip(s.finder_t, s.unseen_t)])
+        chances = iter([fit.chance(i, left_out=True) for i in range(len(fit.pairs))])
+        out += [np.array([next(chances) for _ in s.finder_t]) for s in some]
+    return out
 
 
 def top_half(score: np.ndarray) -> np.ndarray:
@@ -81,15 +92,18 @@ def top_half(score: np.ndarray) -> np.ndarray:
     return chosen
 
 
-def choices(sets: list[Found], order: Callable[[list[Found]], list[np.ndarray]] = by_evidence) -> dict[str, list[np.ndarray]]:
+def choices(sets: list[Found], chances: list[np.ndarray]) -> dict[str, list[np.ndarray]]:
     """The weight each choice gives each signal, set by set."""
     return {"the confirmed ones": [s.confirmed.astype(float) for s in sets],
-            "the top half of the list": [top_half(score) for score in order(sets)],
+            "the top half of the ranked list": [top_half(c) for c in chances],
             "all of them": [np.ones(len(s.real)) for s in sets],
+            "all of them, each by its chance": chances,
             "the real ones (the ceiling)": [s.real.astype(float) for s in sets]}
 
 
-def report(sets: list[Found], picked: dict[str, list[np.ndarray]]) -> Iterator[str]:
+def report(sets: list[Found]) -> Iterator[str]:
+    chances = by_chance(sets)
+    picked = choices(sets, chances)
     real, size = sum(s.real.sum() for s in sets), sum(len(s.real) for s in sets)
     sure = [s.confirmed for s in sets]
     yield f"SETS. Which of several weak signals on one fund to combine? {len(sets)} funds."
@@ -108,3 +122,7 @@ def report(sets: list[Found], picked: dict[str, list[np.ndarray]]) -> Iterator[s
                + (f"  ({ahead.mean():+.2f} ±{error:.2f})" if earned is not base else " " * 16)
                + f"  {used:.1f} signals" + (f", none in {none:.0%} of funds" if none else ""))
     yield "In brackets: against the confirmed ones, fund by fund, with its 90% range."
+    yield (f"The ranking's chances on these signals, whose truth is known ({RECORD} funds to a record, the fund itself left "
+           "out of the fit)")
+    said, came = np.concatenate(chances), np.concatenate([s.real for s in sets]).astype(float)
+    yield from bands_text(said, came, np.repeat(np.arange(len(sets)), [len(s.real) for s in sets]))

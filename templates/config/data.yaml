@@ -19,6 +19,9 @@ intraday:
   walk_forward_test_sessions: 252
   walk_forward_gap_sessions: 2
 cap_date: "2024-12-31"        # development data ends here; later data is the holdout
+# `research signals new-days` measures registered signals on days from here on. Set it to the day you decide to look,
+# never earlier: the days between cap_date and that day are held back for final tests. Empty: the command refuses to run.
+new_days_from:
 cache_limit_mb: 2048          # size limit for <instance>/cache
 massive:
   base_url: "https://api.massive.com"

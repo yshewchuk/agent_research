@@ -72,6 +72,7 @@ class Case:
     horizon: int
     finder_t: float
     unseen_t: float
+    session: int = 0             # a random number that stands for the rest of its finder's session (checks.py)
 
 
 def size_of(strength: float) -> float:
@@ -174,5 +175,5 @@ def draw(rng, world: World, bars: Bars) -> list[Case]:
                    + world.share * planted[i] + DRIFT)
         other = (wander(rng, memory[i:i + 1], DAYS)[0] + second[i]) / math.sqrt(2)
         cases.append(Case(world, signal[i], other, returns, related, planted[i], int(horizons[k]),
-                          abs(float(t[k])), unseen_t))
+                          abs(float(t[k])), unseen_t, int(rng.integers(2 ** 62))))
     return cases

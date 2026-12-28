@@ -1,0 +1,155 @@
+"""Are the chances honest? Asked twice, each time with whole sessions left out of the fit.
+
+On the store's own pairs the truth is unknown. What can be checked is the forecast from the finder's side alone:
+of the signals given a 30% chance to be confirmed on the unseen years, were 30% confirmed? (`on_the_store`)
+
+On made-up records the truth is known, so the final chance is checked. Each record has the sessions, the kinds, the
+numbers of signals and the unseen years of the store's own, and differs in what is behind them: how many are real,
+how strong those are, whether their effect halves after the finder's years, and whether the finder's t says anything
+at all. (`on_made_up`)
+
+A chance may be shown as one only when both hold (`why_not`).
+
+It is then right on average over what may lie behind a store, and not in each case. Some hundred signals cannot tell
+weak effects from none, so where few signals are real and all of those are weak the high chances are too high, and
+where many are real and weak the low ones are too low. `on_made_up` gives those two corners apart, and the list
+prints them.
+"""
+from __future__ import annotations
+
+import math
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+
+import numpy as np
+
+from .model import HELD_UP, LUCKY_SPREAD, RETURN, Fit, Pair, family
+
+BANDS = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
+MOST_OFF = 0.10                  # how far a band of made-up signals may be from what was said
+LEAST_IN_BAND = 40               # made-up signals, for a band to be judged
+LEAST_PAIRS, LEAST_SESSIONS = 30, 10
+SIGNALS, LEAST_RECORDS, MOST_RECORDS = 15_000, 60, 200        # made-up signals to aim for, and the records they make
+# what is drawn for each made-up record, for returns and for activity apart
+REAL_SHARES = (0.1, 0.3, 0.5, 0.7)
+FEW_REAL = 0.4
+STRENGTHS = {RETURN: (0.3, 0.5, 0.8), "activity": (0.5, 1.0, 2.0)}       # t after one year
+SESSION_SPREAD = 0.7             # sessions differ in how much of what they find is real (log-odds)
+FINDER_YEARS, FINDER_BAR = 9.0, 2.0
+
+
+@dataclass(frozen=True)
+class Band:
+    """Signals given about the same chance: how many, what was said on average, what came true, and its 90% range."""
+    count: int
+    said: float
+    came: float
+    low: float
+    high: float
+
+
+def share_range(hits: float, count: int, z: float = 1.6449) -> tuple[float, float]:
+    """Wilson's range for a share."""
+    if not count:
+        return 0.0, 1.0
+    share, wide = hits / count, z * z / count
+    middle, half = share + wide / 2, z * math.sqrt(share * (1 - share) / count + wide / (4 * count))
+    return max(0.0, (middle - half) / (1 + wide)), min(1.0, (middle + half) / (1 + wide))
+
+
+def _band(said: np.ndarray, came: np.ndarray, groups: np.ndarray, z: float = 1.6449) -> Band:
+    """The range allows for signals of one group (a session, a made-up record) coming true together."""
+    count = len(said)
+    left = np.array([(came - said)[groups == g].sum() for g in np.unique(groups)])
+    together = (left ** 2).sum() / max(((came - said) ** 2).sum(), 1e-12)          # 1 when they do not
+    low, high = share_range(came.sum() / max(together, 1.0), max(1, round(count / max(together, 1.0))), z)
+    return Band(count, float(said.mean()), float(came.mean()), low, high)
+
+
+def in_bands(said: np.ndarray, came: np.ndarray, groups: np.ndarray) -> list[Band]:
+    """The signals by the chance they were given, a band for each fifth from 0 to 100%."""
+    fifth = np.clip(np.digitize(said, BANDS) - 1, 0, len(BANDS) - 2)
+    return [_band(said[fifth == k], came[fifth == k], groups[fifth == k]) for k in np.unique(fifth)]
+
+
+def bands_text(said: np.ndarray, came: np.ndarray, groups: np.ndarray) -> Iterator[str]:
+    yield from map(band_line, in_bands(said, came, groups))
+
+
+def band_line(b: Band) -> str:
+    return f"    said {b.said:4.0%}  came true {b.came:4.0%}  (90% range {b.low:.0%} to {b.high:.0%}, {b.count} signals)"
+
+
+def on_the_store(fit: Fit, z: float = 1.6449) -> list[Band]:
+    """The pairs in three equal parts, from those least to those most expected to be confirmed."""
+    use = [i for i, p in enumerate(fit.pairs) if p.later_t is not None]
+    if len(use) < 6:
+        return []
+    said = np.array([fit.held_up(i) for i in use])
+    came = np.array([float(fit.pairs[i].later_t >= HELD_UP) for i in use])
+    sessions = np.array([fit.pairs[i].session for i in use])
+    return [_band(said[part], came[part], sessions[part], z) for part in np.array_split(np.argsort(said, kind="stable"), 3)]
+
+
+@dataclass(frozen=True)
+class Truth:
+    """What lies behind one made-up record, for one family of outcomes."""
+    share: float
+    strength: float
+    left: float                  # of the effect on the unseen years
+    telling: bool                # whether the finder's t is higher for real signals
+
+
+def made_up(rng, layout: Sequence[Pair], truths: dict[str, Truth] | None = None) -> tuple[list[Pair], np.ndarray, dict]:
+    """A record laid out like the store's: (its pairs, which of them are real, what lies behind it)."""
+    truths = truths or {f: Truth(rng.choice(REAL_SHARES), rng.choice(s), rng.choice((1.0, 0.5)), rng.random() < 0.6)
+                        for f, s in STRENGTHS.items()}
+    tilt = {s: rng.normal(0, SESSION_SPREAD) for s in dict.fromkeys(p.session for p in layout)}
+    pairs, real = [], []
+    for p in layout:
+        truth = truths[family(p.kind)]
+        is_real = rng.random() < 1 / (1 + math.exp(-math.log(truth.share / (1 - truth.share)) - tilt[p.session]))
+        strength = truth.strength * rng.uniform(0.5, 1.5)
+        middle = strength * math.sqrt(FINDER_YEARS) if is_real or not truth.telling else 0.0
+        finder_t = rng.normal(middle)
+        while finder_t < FINDER_BAR:                       # only what passes is registered
+            finder_t = rng.normal(middle)
+        later_t = (rng.normal(truth.left * strength * math.sqrt(p.later_years)) if is_real
+                   else rng.normal(0, LUCKY_SPREAD[family(p.kind)]))
+        pairs.append(Pair(p.kind, p.session, finder_t, None if p.later_t is None else later_t, p.later_years))
+        real.append(is_real)
+    return pairs, np.array(real, dtype=float), truths
+
+
+def on_made_up(layout: Sequence[Pair], seed: int = 0, records: int | None = None) -> dict:
+    """{"bands": the final chance against the truth, "records": how many, "corners": [(what lay behind these records,
+    their bands)]}, the corners being those where a chance is most off"""
+    records = records or max(LEAST_RECORDS, min(MOST_RECORDS, SIGNALS // max(1, len(layout))))
+    rng, said, came, record, weak, few = np.random.default_rng(seed), [], [], [], [], []
+    for r in range(records):
+        pairs, real, truths = made_up(rng, layout)
+        fit = Fit(pairs)
+        said += [fit.chance(i, left_out=True) for i in range(len(pairs))]
+        came += list(real)
+        record += [r] * len(pairs)
+        weak += [truths[family(p.kind)].strength == STRENGTHS[family(p.kind)][0] for p in pairs]
+        few += [truths[family(p.kind)].share < FEW_REAL for p in pairs]
+    said, came, record, weak, few = map(np.array, (said, came, record, weak, few))
+    corners = (("few signals are real and those weakly", weak & few), ("many signals are real but weakly", weak & ~few))
+    return {"bands": in_bands(said, came, record), "records": records,
+            "corners": [(name, in_bands(said[use], came[use], record[use])) for name, use in corners if use.any()]}
+
+
+def why_not(fit: Fit, own: list[Band], made: dict) -> list[str]:
+    """What speaks against calling the numbers chances, in plain words; empty when nothing does. `own` comes from
+    on_the_store with a range wide enough for three looks at once."""
+    pairs = [p for p in fit.pairs if p.later_t is not None]
+    sessions, reasons = len({p.session for p in pairs}), []
+    if len(pairs) < LEAST_PAIRS or sessions < LEAST_SESSIONS:
+        reasons.append(f"only {len(pairs)} signals from {sessions} sessions have an unseen result, near-copies counted once; "
+                       f"{LEAST_PAIRS} from {LEAST_SESSIONS} are the least")
+    if any(not b.low <= b.said <= b.high for b in own):
+        reasons.append("on this store's own signals the forecast of the unseen result was wrong by more than chance explains")
+    if any(b.count >= LEAST_IN_BAND and abs(b.said - b.came) > MOST_OFF for b in made["bands"]):
+        reasons.append(f"on made-up records of this size a chance was off by more than {MOST_OFF:.0%}")
+    return reasons

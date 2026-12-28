@@ -12,7 +12,7 @@ import numpy as np
 
 from .checks import CHECKS, SIGNAL, STRATEGY, Signal
 from .markets import FINDER, LATER, UNSEEN, YEAR, Bars, World, draw
-from .sets import choices, report as sets_report, some_sets
+from .sets import report as sets_report, some_sets
 from .sweeps import NARROW, WIDE, strategy
 
 STRENGTHS, SHARES = (0.3, 0.5, 0.8), (1.0, 0.5, 0.25)
@@ -21,6 +21,8 @@ REAL = [World(s, share) for share in SHARES for s in STRENGTHS] + [World(s, left
 MIDDLE = World(0.5)
 A_JOB = 10                    # signals that passed, drawn by one task
 GIVE_UP = 10_000              # batches without enough of them
+FOLDS = 10
+LITTLE = 0.03                 # an addition to the share above that is too small to be of use
 
 
 @dataclass(frozen=True)
@@ -42,7 +44,7 @@ def work(job: Job) -> list[dict]:
                                       for kind in (SIGNAL, STRATEGY))
     rows = []
     for number, case in enumerate(cases[:A_JOB]):
-        same = {"signal": (*job.seed, number), "world": job.world}
+        same = {"signal": (*job.seed, number), "world": job.world, "both": (case.finder_t, case.unseen_t)}
         if signal_checks:
             view = Signal(case)
             rows.append({**same, "judged": SIGNAL, "real": job.world.strength > 0,
@@ -89,21 +91,87 @@ def run(lucky: int = 600, real: int = 150, bars: Bars = Bars(), seed: int = 0, c
 def run_sets(count: int = 400, bars: Bars = Bars(), seed: int = 0, processes: int = 4,
              done: Callable[[int, int], None] = lambda n, of: None) -> Iterator[str]:
     todo = [((seed, len(REAL) + 1, k), A_JOB, bars) for k in range(math.ceil(count / A_JOB))]
-    sets = _side_by_side(some_sets, todo, processes, done)
-    yield from sets_report(sets, choices(sets))
+    yield from sets_report(_side_by_side(some_sets, todo, processes, done))
 
 
 # ---------- scores ----------
 
-def above(real, lucky) -> tuple[float, float]:
-    """(how often a real one scores above a lucky one, ties counting half; the standard error of that)."""
+def _pairs_won(real, lucky) -> tuple[np.ndarray, np.ndarray]:
+    """(for each real one the share of lucky ones it scores above, for each lucky one the share of real ones above it),
+    ties counting half."""
     real, lucky = np.asarray(real, dtype=float), np.asarray(lucky, dtype=float)
-    if min(len(real), len(lucky)) < 2:
-        return math.nan, math.nan
     order_l, order_r = np.sort(lucky), np.sort(real)
     beats = (np.searchsorted(order_l, real, "left") + np.searchsorted(order_l, real, "right")) / (2 * len(lucky))
     loses = 1 - (np.searchsorted(order_r, lucky, "left") + np.searchsorted(order_r, lucky, "right")) / (2 * len(real))
-    return float(beats.mean()), math.sqrt(beats.var(ddof=1) / len(real) + loses.var(ddof=1) / len(lucky))
+    return beats, loses
+
+
+def _error(beats: np.ndarray, loses: np.ndarray) -> float:
+    return math.sqrt(beats.var(ddof=1) / len(beats) + loses.var(ddof=1) / len(loses))
+
+
+def above(real, lucky) -> tuple[float, float]:
+    """(how often a real one scores above a lucky one, ties counting half; the standard error of that)."""
+    if min(len(real), len(lucky)) < 2:
+        return math.nan, math.nan
+    beats, loses = _pairs_won(real, lucky)
+    return float(beats.mean()), _error(beats, loses)
+
+
+def _fitted(x: np.ndarray, real: np.ndarray) -> np.ndarray:
+    """Weights of a logistic regression, with a constant and a touch of shrinkage so that it always has an answer."""
+    x = np.column_stack([np.ones(len(x)), x])
+    weights = np.zeros(x.shape[1])
+    for _ in range(25):
+        share = 1 / (1 + np.exp(-np.clip(x @ weights, -30, 30)))
+        step = np.linalg.solve((x * (share * (1 - share))[:, None]).T @ x + 1e-2 * np.eye(x.shape[1]),
+                               x.T @ (real - share) - 1e-2 * weights)
+        weights += step
+        if np.abs(step).max() < 1e-8:
+            break
+    return weights
+
+
+def _even(values: np.ndarray) -> np.ndarray:
+    """Places among all values, -1 to 1: a check's scale is its own affair, its order is what counts."""
+    order = np.sort(values)
+    return (np.searchsorted(order, values, "left") + np.searchsorted(order, values, "right")) / len(values) - 1
+
+
+def added(rows: list[dict], name: str) -> tuple[float, float]:
+    """(how much more often a real one scores above a lucky one when the check joins the finder's t and the unseen t,
+    the standard error of that). Both scores are the best mix of their parts, found on nine tenths of the signals and
+    used on the last tenth, in turn."""
+    real = np.array([r["real"] for r in rows], dtype=float)
+    if min(real.sum(), len(real) - real.sum()) < 2 * FOLDS:
+        return math.nan, math.nan
+    both = np.array([r["both"] for r in rows])
+    more = np.column_stack([both, _even(np.array([r["checks"][name] for r in rows]))])
+    signals = {key: n for n, key in enumerate(dict.fromkeys(r["signal"] for r in rows))}
+    fold = np.random.default_rng(0).permutation(len(signals))[[signals[r["signal"]] for r in rows]] % FOLDS
+    scores = np.empty((2, len(rows)))
+    for k in range(FOLDS):
+        for score, x in zip(scores, (both, more)):
+            weights = _fitted(x[fold != k], real[fold != k])
+            score[fold == k] = weights[0] + x[fold == k] @ weights[1:]
+    (beats, loses), (beats_more, loses_more) = (_pairs_won(s[real == 1], s[real == 0]) for s in scores)
+    return float((beats_more - beats).mean()), _error(beats_more - beats, loses_more - loses)
+
+
+def verdict(value: float, error: float) -> str:
+    """From the 90% range and not from its middle."""
+    if math.isnan(value):
+        return "too few cases to say"
+    low, high = value - 1.645 * error, value + 1.645 * error
+    word = "adds something" if low > 0 else "adds nothing measurable" if high < LITTLE else "too few cases to say"
+    return f"{word} ({value:+.3f}, 90% range {low:+.3f} to {high:+.3f})"
+
+
+def _verdicts(rows: list[dict], names: list[str], what: str) -> Iterator[str]:
+    real = sum(r["real"] for r in rows)
+    yield f"What each adds to the finder's t and the unseen t together, on {what}: {real} against {len(rows) - real}."
+    for name in names:
+        yield f"  {name}: {verdict(*added(rows, name))}. It is the {CHECKS[name].says}."
 
 
 def _numbers(rows: list[dict], name: str) -> list[float]:
@@ -141,6 +209,7 @@ def _signals(rows: list[dict], names: list[str]) -> Iterator[str]:
     yield from _table(["check", *(c for c, _ in columns), "bar", "lucky", "real 0.5"],
                       [[n, *(_cell(by[w], lucky, n) for _, w in columns), f"{CHECKS[n].bar:g}", _passed(lucky, n),
                         _passed(by[MIDDLE], n)] for n in names])
+    yield from _verdicts(rows, names, "real signals of every kind against lucky ones")
 
 
 def _strategies(rows: list[dict], names: list[str]) -> Iterator[str]:
@@ -160,7 +229,10 @@ def _strategies(rows: list[dict], names: list[str]) -> Iterator[str]:
     yield from _table(["check", *(c for c, _ in columns), "bar", "lucky", "good"],
                       [[n, *(_cell(*split[c], n) for c, _ in columns), f"{CHECKS[n].bar:g}", _passed(split["wide"][1], n),
                         _passed(split["wide"][0], n)] for n in names])
-    yield "  good and lucky strategies: " + "; ".join(f"{c} {len(good)} and {len(bad)}" for c, (good, bad) in split.items())
+    # each lucky signal once, its sweep's kind in turn, since a developer cannot tell how many settings share the effect
+    once = [r for r in rows if r["sweep"] == WIDE and (r["world"] != LUCKY or r["share"] == SHARES[r["signal"][-1] % len(SHARES)])]
+    yield from _verdicts(once, names, "wide sweeps of every kind, good strategies against lucky ones")
+    yield "  good and lucky strategies in each column: " + "; ".join(f"{c} {len(good)} and {len(bad)}" for c, (good, bad) in split.items())
     yield ""
     yield "What it earned a year beyond its own average holding, after costs: before, and on the later years"
     lines = []
@@ -187,8 +259,3 @@ def report(rows: list[dict], bars: Bars) -> Iterator[str]:
         if names:
             yield ""
             yield from table([r for r in rows if r["judged"] == kind], names)
-    yield ""
-    yield "The checks:"
-    for name in CHECKS:
-        if name in asked:
-            yield f"  {name}: {CHECKS[name].says} [{' and '.join(CHECKS[name].judges)}]"

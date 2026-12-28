@@ -302,13 +302,28 @@ def build_parser() -> argparse.ArgumentParser:
 
     for kind in ("strategies", "signals"):
         p = sub.add_parser(kind, help=f"compare {kind} on development data")
-        r = p.add_subparsers(required=True).add_parser("similar", help="group similar submissions for the owner")
+        of_kind = p.add_subparsers(required=True)
+        r = of_kind.add_parser("similar", help="group similar submissions for the owner")
         _add_instance(r)
         r.add_argument("--store", choices=[*STORE_ROOTS, "intraday"], help="one store only")
         if kind == "signals":
             r.add_argument("--since", required=True, type=date.fromisoformat, metavar="YYYY-MM-DD",
                            help="signals registered on or after this UTC date")
         r.set_defaults(func=cmd_similar, kind=kind)
+        if kind == "signals":
+            r = of_kind.add_parser("rank", help="list signals by the chance that their effect is real, for the owner")
+            _add_instance(r)
+            r.add_argument("--store", required=True, choices=[*STORE_ROOTS, "intraday"])
+            r.add_argument("--top", type=int, metavar="N", help="show only the first N (default: all)")
+            r.add_argument("--cards-only", action="store_true",
+                           help="read the cards and no data: near-copies and what a signal adds are then mostly unknown")
+            r.add_argument("--parallel", type=int, default=3, metavar="N", help="signals recomputed at a time (default: 3)")
+            r.set_defaults(func=cmd_rank_signals)
+            r = of_kind.add_parser("new-days", help="measure every registered daily signal on days after it was registered and "
+                                                    "after new_days_from in config/data.yaml, for the owner")
+            _add_instance(r)
+            r.add_argument("--parallel", type=int, default=3, metavar="N", help="signals recomputed at a time (default: 3)")
+            r.set_defaults(func=cmd_new_days)
 
     p = sub.add_parser("recheck-signals", help="judge registered signals again by the confirmation rule in force; "
                                                "prints what would change")
@@ -766,6 +781,32 @@ def cmd_tool_requests_mark(args) -> int:
 def cmd_similar(args) -> int:
     from .similar import listing
     for line in listing(resolve_instance(args.instance), args.kind, args.store, getattr(args, "since", None)):
+        print(line)
+    return 0
+
+
+def cmd_rank_signals(args) -> int:
+    from .ranking.listing import ranking, report
+
+    if args.parallel < 1 or (args.top is not None and args.top < 1):
+        raise ValueError("--parallel and --top must be at least 1")
+    for line in report(ranking(resolve_instance(args.instance), args.store, args.cards_only, args.parallel), args.top):
+        print(line)
+    return 0
+
+
+def cmd_new_days(args) -> int:
+    from .ranking.new_days import Refused, new_days, report
+
+    if args.parallel < 1:
+        raise ValueError("--parallel must be at least 1")
+    inst = resolve_instance(args.instance)
+    try:
+        found = new_days(inst, date.today(), args.parallel)
+    except Refused as e:
+        print(f"Not run: {e}.")
+        return 1
+    for line in report(found, {c["signal_id"]: c for c in Ledger(inst.ledger_dir).signals()}):
         print(line)
     return 0
 
