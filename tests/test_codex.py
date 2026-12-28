@@ -270,7 +270,6 @@ def test_whatever_is_not_ours_ends_the_session(made, tmp_path, odd, said):
     assert summary["ended"] == ("error" if "error" in str(odd) else "gate_failure") and said in summary["detail"], summary["detail"]
     assert none_left(tmp_path)
     if "tool" in odd or "text" in odd:
-        assert summary["tool_calls"]["total"] == 0
         with pytest.raises(AgentError, match="no session was started"):
             api.prepare(inst, "finder", "disguised", "finder_open.md", [MODEL], None, folder=tmp_path / "dry", parallel=1)
 

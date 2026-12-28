@@ -303,7 +303,7 @@ def run_session(api: Codex, model: str, effort: str, role_text: str, prompt: str
                 ended, detail = "turn_limit", "the session reached its limit of turns"
                 break
             try:
-                raw = lines.get(timeout=POLL_SECONDS)
+                raw = lines.get(timeout=POLL_SECONDS if session.init else 0.02)       # the gate: before the first reply comes
             except queue.Empty:
                 continue
             if raw is None:
