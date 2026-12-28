@@ -19,9 +19,10 @@ UTF-8 JSON. A request is
     {"key": day key, "row": [[value per symbol] per field in FIELDS order],
      "signals": [value per signal, in the order of the job's signal ids],
      "shares": [whole shares per fund], "cash": c, "equity": e, "weights": [weight per fund],
-     "held": {fund: [average price paid, bars held]}, "sold": {fund: bars since it was sold out}}
+     "trades": [{fund held: [average price paid, bar it was opened on]},
+                {fund held before and not now: bar it was sold out on}]}
 
-and a reply is one of
+(`trades` only where it has changed since the request before), and a reply is one of
 
     {"d": null}                       leave holdings alone
     {"d": [[fund, weight], ...]}      the decision, as pairs in the strategy's own order
@@ -59,6 +60,7 @@ MAX_KEY_TEXT = 100
 _GROW_STEP = 32768                       # cap linear growth above this so large runs stay inside RLIMIT_AS
 
 
+# {fund held: (average price paid, bar the position was opened on)}, {fund held before and not now: bar it was sold out on}
 Trades = tuple[dict[str, tuple[float, int]], dict[str, int]]
 
 
@@ -68,8 +70,7 @@ class Holdings:
     cash: float
     equity: float
     weights: dict[str, float]
-    # ({fund held: (average price paid, bars held)}, {fund held before and not now: bars since it was sold out}).
-    # A call, because working it out reads the adjusted prices, and the engine's own rules never ask.
+    # a call, because working it out reads the adjusted prices, and the engine's own rules never ask
     _trades: Callable[[], Trades] = field(default=lambda: ({}, {}), kw_only=True, repr=False, compare=False)
 
 
@@ -96,15 +97,16 @@ class State(Holdings):
         """What the account paid for `fund` and how it has done since; None when it is not held now."""
         if not self._shares_of(fund):
             return None
-        paid, bars = self._trades()[0][fund]
-        closes = self._market.column(fund, "close")[-bars:]
-        closes = closes[np.isfinite(closes)]
+        paid, opened = self._trades()[0][fund]
+        closes = self._market.column(fund, "close")[opened:]
+        bars, closes = len(closes), closes[np.isfinite(closes)]
         return Position(paid, bars, float(closes.max()), float(closes.min()), float(closes[-1]) / paid - 1.0)
 
     def bars_since_sold(self, fund: str) -> int | None:
         """Bars since the last share of `fund` was sold, 1 at the close of the bar of that sale; None while it is
         held and when it was never held."""
-        return None if self._shares_of(fund) else self._trades()[1].get(fund)
+        sold = None if self._shares_of(fund) else self._trades()[1].get(fund)
+        return None if sold is None else len(self._market) - sold
 
     def _shares_of(self, fund: str) -> int:
         try:
@@ -355,6 +357,7 @@ def serve(code: str, job: dict, book: Book, request_fd: int, reply_fd: int) -> i
     funds = list(job["funds"])
     params = dict(job["params"])
     decide, load_error = None, None
+    trades: Trades = ({}, {})
     try:
         names = namespace()
         exec(compile(code, SUBMITTED, "exec"), names)
@@ -390,7 +393,7 @@ def serve(code: str, job: dict, book: Book, request_fd: int, reply_fd: int) -> i
                 else:
                     book.append(request["key"], request["row"], request["signals"])
                 market = book.market()
-                trades = request["held"], request["sold"]
+                trades = request.get("trades", trades)
                 state = State(dict(zip(funds, request["shares"])), request["cash"], request["equity"],
                               dict(zip(funds, request["weights"])), market.index, dict(market.signals), market,
                               _trades=lambda trades=trades: trades)

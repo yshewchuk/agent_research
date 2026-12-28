@@ -72,7 +72,7 @@ def test_a_position_from_the_first_purchase_to_the_next():
     assert astuple(held[4]) == pytest.approx((average, 4, 16, 8, 16 / average - 1))
     assert astuple(held[5]) == pytest.approx((average, 5, 16, 8, 16 / average - 1))    # selling a part moves nothing
     assert held[6] is None and held[7] is None
-    assert astuple(held[8]) == (25, 1, 25, 25, 0)                      # a new purchase starts afresh
+    assert astuple(held[8]) == pytest.approx((25, 1, 25, 25, 0))                      # a new purchase starts afresh
     assert [told.sold[bar]["A"] for bar in range(10)] == [None] * 6 + [1, 2] + [None] * 2
 
 
@@ -179,7 +179,7 @@ def decide(data, state, params):
 
 
 def by_the_fills(inputs, run, bar) -> tuple[dict, dict]:
-    """The same answers for one bar, worked out from the run's fills alone, in money and shares as traded."""
+    """`Holdings._trades` at one bar, worked out from the run's fills alone, in money and shares as traded."""
     m, held, sold = inputs.market, {}, {}
     for fund in inputs.tradeable:
         raw, adjusted, paid_out = (m.column(fund, f) for f in ("raw_close", "close", "dividend"))
@@ -206,11 +206,10 @@ def by_the_fills(inputs, run, bar) -> tuple[dict, dict]:
                     if not lots:
                         sold[fund] = b
         if lots:
-            closes = adjusted[opened:bar + 1][np.isfinite(adjusted[opened:bar + 1])]
-            now = raw[:bar + 1][np.isfinite(raw[:bar + 1])][-1]
+            last = np.flatnonzero(np.isfinite(raw[:bar + 1]))[-1]
             average = sum(n * cost for n, cost in lots) / sum(n for n, _ in lots)
-            held[fund] = (average * closes[-1] / now, bar - opened + 1, closes.max(), closes.min(), now / average - 1)
-    return held, {fund: bar - b + 1 for fund, b in sold.items()}
+            held[fund] = average * adjusted[last] / raw[last], opened
+    return held, sold
 
 
 class Listening:
@@ -251,10 +250,9 @@ def test_they_follow_what_was_really_filled(interval, options):
     run = simulate(inputs, source, starting_cash=25_000, **options)
     for bar in list(source.told)[:: max(1, len(source.told) // 60)]:
         held, sold = by_the_fills(inputs, run, bar)
-        average, since = source.told[bar]
-        assert since == sold and average.keys() == held.keys()
-        for fund, (price, bars) in average.items():
-            assert (price, bars) == pytest.approx(held[fund][:2])
+        assert source.told[bar][1] == sold and source.told[bar][0].keys() == held.keys()
+        for fund, told in source.told[bar][0].items():
+            assert told == pytest.approx(held[fund])
             trades += 1
     assert trades > 10 and any(f.shares < 0 for f in run.fills)
 

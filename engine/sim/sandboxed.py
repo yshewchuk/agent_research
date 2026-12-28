@@ -146,6 +146,7 @@ class SandboxedSource:
         self._process: StrategyProcess | None = None
         self._next: int | None = None
         self._funds: list[str] | None = None
+        self._told = None               # what the child knows of the account's trades
         self._views: list[tuple[int, memoryview]] | None = None
         self._closed = False
 
@@ -173,15 +174,15 @@ class SandboxedSource:
             self._views = _raw_views(m, self.signals)
         # The bars go as they are in memory. As decimal text they would be the same numbers, and take most of the time.
         payload = _pack_batch(self._views, self._next, bar + 1)
-        held, sold = holdings._trades()
         request = {
             "count": bar - self._next + 1,
             "binary": len(payload),
             "shares": [int(holdings.shares[f]) for f in self._funds],
             "cash": float(holdings.cash), "equity": float(holdings.equity),
             "weights": [float(holdings.weights[f]) for f in self._funds],
-            "held": held, "sold": sold,
         }
+        if (trades := holdings._trades()) is not self._told:
+            request["trades"] = self._told = trades
         try:
             decision = interpret(bar, self._process.exchange(request, payload), len(m.symbols))
         except BaseException:

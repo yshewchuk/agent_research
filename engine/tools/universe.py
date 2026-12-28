@@ -257,6 +257,15 @@ def _developer_universe(ctx: RunContext) -> dict:
             "data": DATA_INTERFACE,
             "state": {"shares": "{fund: whole shares}", "cash": "cash", "equity": "cash plus holdings at the close",
                       "weights": "{fund: share of equity}",
+                      "position(fund)": "None for a fund not held now; otherwise entry_price (the average price paid, "
+                                        "spread included), bars_held (1 at the close of the bar it was bought on), "
+                                        "highest_close, lowest_close and return_since_entry, all since the position "
+                                        "was opened. The prices are on the scale of data.price(fund), the adjusted "
+                                        "close, so splits and dividends do not disturb a comparison with it; the raw_ "
+                                        "fields are on another scale. Buying more moves entry_price, selling a part "
+                                        "moves nothing, and buying after everything was sold starts afresh",
+                      "bars_since_sold(fund)": "1 at the close of the bar on which the last share was sold; None for a "
+                                               "fund that is held now or was never held",
                       "signal(signal_id)": "a registered signal named in SIGNALS, as a Series up to now; for one "
                                            "that ranks a group, one fund's values, such as "
                                            "state.signal(\"sig-0001:AAA\"), with \"sig-0001\" in SIGNALS"},

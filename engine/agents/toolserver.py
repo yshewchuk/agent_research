@@ -370,7 +370,10 @@ _STRATEGY_NOTE = (
     "{\"QRS\": 0.6, \"TUV\": 0.3}, filled at the next open in whole shares, or None to keep the holdings. "
     "`data` is the same interface as in explore, up to the current bar; `state` has `shares`, `cash`, `equity`, "
     "`weights` and `state.signal(\"sig-0001\")`, or `state.signal(\"sig-0001:AAA\")` for one fund of a signal that "
-    "ranks a group; `params` is PARAMS, or the grid point being tried. Weights must "
+    "ranks a group. `state.position(\"AAA\")` gives what the account paid for a fund it holds, for how many bars it "
+    "has held it, the highest and lowest close since and the return since entry, and is None for a fund not held; "
+    "`state.bars_since_sold(\"AAA\")` counts from the last sale. `params` is PARAMS, or the grid point being tried. "
+    "Weights must "
     "not be negative and must not add up to more than 1. Every other number the code needs belongs in PARAMS.")
 
 _MEASURED = (

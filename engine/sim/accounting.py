@@ -18,7 +18,6 @@ from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 from fractions import Fraction
-from functools import partial
 from numbers import Real
 
 import numpy as np
@@ -26,6 +25,7 @@ import pandas as pd
 
 from engine.sandbox.fills import DEFAULT_PLACEMENT_BARS, fill_bar
 from engine.sandbox.market import MarketData, build_market, day_keys, market_from_columns
+from engine.sandbox.strategy import Trades
 from .decisions import Decision, DecisionSource, Holdings
 from .schedule import Schedule, parse_schedule
 
@@ -312,8 +312,7 @@ class _Trades:
     def __init__(self, market: MarketData):
         self.market = market
         self.noted: list[tuple[int, str, int, int, float]] = []      # bar, fund, shares before and after, price paid
-        self.held: dict[str, tuple[float, int]] = {}                 # average price, bar it was opened on
-        self.sold: dict[str, int] = {}                               # bar of the last sale
+        self.told: Trades = ({}, {})
 
     def note(self, bar: int, fund: str, before: int, after: int, price: float = 0.0) -> None:
         self.noted.append((bar, fund, before, after, price))
@@ -321,20 +320,22 @@ class _Trades:
     def fill(self, fill: Fill, after: int) -> None:
         self.note(fill.bar, fill.fund, after - fill.shares, after, fill.price)
 
-    def at(self, bar: int) -> tuple[dict[str, tuple[float, int]], dict[str, int]]:
-        """What a strategy asked at the close of `bar` is told."""
-        for when, fund, before, after, price in self.noted:
-            if not after:
-                self.held.pop(fund, None)
-                self.sold[fund] = when
-            elif after > before:
-                scale = self.market.column(fund, "close")[when] / self.market.column(fund, "raw_close")[when]
-                average, opened = self.held.get(fund, (0.0, when))
-                self.held[fund] = float((average * before + price * scale * (after - before)) / after), opened
-                self.sold.pop(fund, None)
-        self.noted.clear()
-        return ({fund: (average, bar - opened + 1) for fund, (average, opened) in self.held.items()},
-                {fund: bar - when + 1 for fund, when in self.sold.items()})
+    def now(self) -> Trades:
+        """What is so after the last fill (`Holdings._trades`): the same object until something changes."""
+        if self.noted:
+            held, sold = map(dict, self.told)
+            for bar, fund, before, after, price in self.noted:
+                if not after:
+                    held.pop(fund, None)
+                    sold[fund] = bar
+                elif after > before:
+                    scale = self.market.column(fund, "close")[bar] / self.market.column(fund, "raw_close")[bar]
+                    average, opened = held.get(fund, (0.0, bar))
+                    held[fund] = float((average * before + price * scale * (after - before)) / after), opened
+                    sold.pop(fund, None)
+            self.noted.clear()
+            self.told = held, sold
+        return self.told
 
 
 def _targets(bar: int, decision: Decision, inputs: Inputs, shares) -> dict[str, float] | None:
@@ -736,7 +737,7 @@ def _simulate_intraday(inputs: Inputs, source: DecisionSource, *, starting_cash:
                     w = float(v / equity_dec)
                     weights_arr[i, j] = w
                     weight[funds[j]] = w
-            holdings = Holdings(shares.copy(), float(cash), eq_f, weight, _trades=partial(trades.at, bar))
+            holdings = Holdings(shares.copy(), float(cash), eq_f, weight, _trades=trades.now)
             targets = _targets(bar, source.decide(bar, holdings), inputs, shares)
             if targets is not None:
                 session_last = bar + int(to_close[bar])
@@ -965,7 +966,7 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
         weights.append(weight)
         balances.append(float(cash))
         equities.append(float(equity))
-        holdings = Holdings(shares.copy(), float(cash), float(equity), weight.copy(), _trades=partial(trades.at, bar))
+        holdings = Holdings(shares.copy(), float(cash), float(equity), weight.copy(), _trades=trades.now)
         targets = _targets(bar, source.decide(bar, holdings), inputs, shares)
         if fill_delay:
             pending.append(targets)
