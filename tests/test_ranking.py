@@ -114,7 +114,7 @@ def test_the_forecast_of_the_unseen_result_matches_draws():
     fit = Fit([Pair(RETURN, "a", 3.0, 1.0, 3.0)])
     said = fit.held_up(0, left_out=False)
     rng, weights = np.random.default_rng(0), fit.weights(RETURN)
-    from engine.ranking.model import MIDDLE_T, SIZES, SLOPES, STARTS
+    from engine.ranking.model import MIDDLE_T, PARTS, SIZES, SLOPES, STARTS
     a, b, s = np.unravel_index(rng.choice(weights.size, 200_000, p=weights.ravel()), weights.shape)
     real = rng.random(200_000) < 1 / (1 + np.exp(-(STARTS[a] + SLOPES[b] * (3.0 - MIDDLE_T))))
     t = real * rng.choice(PARTS, 200_000) * SIZES[s] * math.sqrt(3.0) + rng.normal(size=200_000)

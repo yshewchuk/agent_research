@@ -379,6 +379,7 @@ def main(job_dir: str, status_fd: int) -> int:
             result = _asked_for(market.asked)
         elif job["entry"] in READS_LATER:
             result["read"] = sorted(market.read)
+        result["looked"] = market.account()
     try:
         text = json.dumps(result, allow_nan=False)
     except (TypeError, ValueError) as e:

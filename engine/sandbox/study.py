@@ -240,6 +240,7 @@ def _wanted(bars: _Bars, asked) -> dict:
     for d in asked:
         for o in _later.parse(d, bars.symbols, bars.intraday, bars.market.placement_bars):
             out.setdefault(o, o.symbol if d.get("pairs") is None else o.fund)
+    bars.market.measured.update(f"{o.kind} of {o.fund}, {o.span}" for o in out)
     return out
 
 
@@ -328,6 +329,7 @@ def _groups(bars: _Bars, given) -> list[_Funds] | None:
                                 for d in asked for h in _later._listed(d.get("horizon")) or [None]))
     groups, horizons = list(dict.fromkeys(f for f, _h in wanted)), {h for _f, h in wanted}
     _check_work(sum(len(funds) for funds, _h in wanted))
+    bars.market.measured.update(f"{_later.GROUP_KIND} of {', '.join(funds)}, h{h}" for funds, h in wanted)
     return [_Funds(" ".join(["group"] + ([str(groups.index(funds) + 1)] if len(groups) > 1 else [])
                             + ([f"h{h}"] if len(horizons) > 1 else [])),
                    funds, funds, list(_later.group_values(bars.market, bars.count, funds, h).T), h) for funds, h in wanted]

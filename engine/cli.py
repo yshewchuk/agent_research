@@ -268,6 +268,10 @@ def build_parser() -> argparse.ArgumentParser:
     r = rsub.add_parser("list", help="list runs")
     _add_instance(r)
     r.set_defaults(func=cmd_run_list)
+    r = rsub.add_parser("looked", help="which funds, fields and outcomes a run's calls looked at, for the owner")
+    _add_instance(r)
+    r.add_argument("run")
+    r.set_defaults(func=cmd_run_looked)
 
     p = sub.add_parser("tool", help="call one of a run's tools; prints one JSON document")
     _add_instance(p)
@@ -752,6 +756,14 @@ def cmd_run_list(args) -> int:
     for r in runs:
         print(f"{r['id']}  {r['status']:<6}  {r['role']}  {r['store']}  cap {r['cap']}  started {r['started']}"
               + (f"  ended {r['ended']}" if r.get("ended") else ""))
+    return 0
+
+
+def cmd_run_looked(args) -> int:
+    from .looked import report
+
+    for line in report(Ledger(resolve_instance(args.instance).ledger_dir), args.run):
+        print(line)
     return 0
 
 

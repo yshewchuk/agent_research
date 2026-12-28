@@ -104,7 +104,9 @@ def wander(rng, memory: np.ndarray, days: int, before: np.ndarray | None = None)
 
 
 def ranks(x: np.ndarray) -> np.ndarray:
-    return np.argsort(np.argsort(x, axis=-1), axis=-1).astype(float)
+    out = np.empty(x.shape)
+    np.put_along_axis(out, np.argsort(x, axis=-1), np.arange(x.shape[-1], dtype=float), axis=-1)
+    return out
 
 
 def later_returns(returns: np.ndarray, horizon: int) -> np.ndarray:
