@@ -36,8 +36,10 @@ MAX_NAMES = 300                # characters of one list of names in the overview
 OVERVIEW_NOTE = ("From this session's calls that succeeded. An outcome counts as measured when test_signal measured it, or "
                  "explore or chart asked study for it; what code worked out another way is not known here. A fund or "
                  "series counts as read when code or a chart read it.")
-DEAD_ENDS_NOTE = ("What earlier sessions tried and dropped, in the agents' own words, which the engine has not checked: it was tried "
-                  "this way, and this is what was seen. Another form of the same idea may do otherwise.")
+DEAD_ENDS_NOTE = ("What earlier sessions tried and dropped, in the agents' own words: it was tried this way, and this is what was "
+                  "seen. The engine has not checked it, and agents sometimes make a mistake, misread a result or miss something. "
+                  "So take it as evidence and not as a verdict: when you have a reason to think an idea deserves another look, "
+                  "test it yourself, in this form or another.")
 OPEN_NOTE = "The session is still open: carry on with any tool, or call {by} to close it. This overview is shown once."
 NOTHING_REGISTERED = "this session has registered no signal, so report_nothing_found closes it"
 
@@ -48,9 +50,10 @@ _FIRST_CALL = ("The first call does not close: it returns an overview, made by t
 _HAND_OVER = (f"`dead_ends` hands over what you tried that did not hold up, at most {MAX_DEAD_ENDS}, for later sessions to "
               "find with search_ledger. Say what you did and what you saw; another form of the idea may still hold. Send [] "
               "for none, and on a second call only what is new.")
-_SEARCH = ("\n\nSend the group `dead_ends` for what earlier sessions tried and dropped, in their own words: how something was "
-           "tried, and what was seen. Another form of it may do otherwise. Other lists only give their number.")
-CLOSE_FIRST = "When you want to finish, call close_session before your final report."
+_SEARCH = ("\n\nSend the group `dead_ends` for what earlier sessions tried and dropped, in their own words. The engine has not "
+           "checked it and agents can be wrong, so it is evidence and not a verdict. Other lists only give their number.")
+CLOSE_FIRST = ("The session is still open: carry on while something is worth trying. When you believe nothing more is, call "
+               "close_session before your final report.")
 
 
 def switches(record: dict | None) -> dict[str, bool]:
@@ -72,14 +75,15 @@ def dead_ends_schema(intraday: bool) -> dict:
                           "outcome_kind": {"type": "string", "enum": kinds},
                           "horizon": {"type": "string", "maxLength": MAX_HORIZON_TEXT,
                                       "description": "The window or windows." if intraday else "In bars; several are fine."},
-                          "seen": {"type": "string", "maxLength": MAX_SEEN, "description": "What you saw that made you drop it."}}}}
+                          "seen": {"type": "string", "maxLength": MAX_SEEN, "description": "What you saw that made you drop it, and any doubt you have."}}}}
 
 
 def close_session_definition(record: dict) -> tuple[str, dict]:
     """(description, input schema) of close_session for this run."""
     on, intraday = switches(record), record.get("interval") == "5m"
-    parts = ["Closes a session that has registered at least one signal. Call it when you want to finish, before your final "
-             "report. A session that registered nothing is closed with report_nothing_found."]
+    parts = ["Closes a session that has registered at least one signal. Registering does not end a session: call this when you "
+             "believe nothing more is worth trying, before your final report. A session that registered nothing is closed with "
+             "report_nothing_found."]
     parts += [_FIRST_CALL] * on["closing_step"] + [_HAND_OVER] * on["dead_ends"]
     parts.append("It counts no trial. Once the session is closed, explore, chart, test_signal and register_signal no longer run.")
     fields = {"dead_ends": dead_ends_schema(intraday)} if on["dead_ends"] else {}
