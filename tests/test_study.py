@@ -539,6 +539,11 @@ def test_beyond_goes_with_every_outcome_period_lag_and_setting():
     t = study.screen(D, D.frame().diff(3), {**RET, "symbol": D.symbols}, same_fund=True, beyond=D.frame())
     assert t.loc["CCC", "partial_rank_correlation"] == study.screen(
         D, D.series("CCC").diff(3), {**RET, "symbol": "CCC"}, beyond=D.series("CCC"))["partial_rank_correlation"].iloc[0]
+    # an outcome that no value is compared with needs no column of its own
+    one = D.frame()[["AAA"]]
+    t = study.screen(D, one.diff(3), {**RET, "symbol": ["AAA", "BBB"]}, same_fund=True, beyond=one)
+    assert len(t) == 1 and t["partial_rank_correlation"].iloc[0] == study.screen(
+        D, D.series("AAA").diff(3), {**RET, "symbol": "AAA"}, beyond=D.series("AAA"))["partial_rank_correlation"].iloc[0]
     split = study.screen(D, X, RET, periods=2, beyond="baseline")
     first, base = (D.days >= split["period"].iloc[0][:10]) & (D.days <= split["period"].iloc[0][-10:]), study.baseline(D, RET)
     use = first & X.notna() & AFTER.notna() & base.notna()
@@ -573,7 +578,8 @@ def test_beyond_itself_nothing_is_left_and_a_mistake_is_answered():
     assert t.loc["same", "rank_correlation"] == study.screen(D, study.baseline(D, RET), RET)["rank_correlation"].iloc[0]
     for beyond, outcome, said in (("engine", RET, 'beyond must be "baseline", a Series, a DataFrame'), ({}, RET, "beyond must be"),
                                   ("baseline", AFTER, "a baseline for outcomes of its menu only"),
-                                  ({f"v{k}": X.shift(k) for k in range(11)}, RET, "from 1 to 10 columns for an outcome; it gives 11")):
+                                  ({f"v{k}": X.shift(k) for k in range(11)}, RET, "from 1 to 10 columns for an outcome; it gives 11"),
+                                  ({1: X, "1": X.shift(1)}, RET, "two of beyond have the same name")):
         with pytest.raises(ValueError, match=said):
             study.screen(D, X, outcome, beyond=beyond)
 
