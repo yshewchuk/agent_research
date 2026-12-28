@@ -56,7 +56,7 @@ from engine.agents.developer_scoring import (
 )
 from engine.agents.graded_scorecard import compare_graded
 from engine.gates import LOWER_RISK, RETURN, Subject, cut_inputs, evaluate, resolve_settings
-from engine.gates.claims import compare as lr_compare, rules as lr_rules
+from engine.gates.claims import compare as lr_compare, rules as lr_rules, stands as lr_stands
 from engine.gates.core import INSUFFICIENT, NOT_RELEASED, scale_costs
 from engine.gates.edge import average_weights, block_length, edge_of, fair_benchmark, holding_period
 from engine.sim.accounting import simulate
@@ -253,10 +253,7 @@ def _dev_screen_lower_risk(env: MarketEnv, make_source) -> tuple[bool, float]:
     mix2 = fair_benchmark(dear, average_weights(sim2), starting_cash=STARTING_CASH,
                           every=env.settings["edge"]["fixed_mix_every_bars"])
     cmp2 = lr_compare(sim2, mix2, blk, env.settings)
-    n2 = cmp2.numbers
-    ok2 = (n2["downside_change"] is not None and n2["downside_change"] < 0
-           and (n2["return_difference"] or 0.0) >= -(n2["return_may_be_given_up"] or 0.0))
-    return ok2, float(-(cmp1.numbers.get("downside_change") or 0.0))
+    return lr_stands(cmp2, env.settings), float(-(cmp1.numbers.get("downside_change") or 0.0))
 
 
 def _norm_dev(arr: np.ndarray) -> np.ndarray:

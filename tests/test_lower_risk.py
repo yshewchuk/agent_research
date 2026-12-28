@@ -10,7 +10,8 @@ import pytest
 import yaml
 
 from engine.gates import LOWER_RISK, RETURN, claim_of, evaluate, render, resolve_settings
-from engine.gates.claims import Comparison, _shrunk, figure_lines, figures, lower_risk_evidence, may_be_given_up, rules, stands
+from engine.gates.claims import (Comparison, _shrunk, figure_lines, figures, lower_risk_evidence, may_be_given_up, return_slack, rules,
+                                 stands)
 from engine.gates.edge import resample_rows
 from engine.instance import TEMPLATES
 from engine.upgrade import apply_upgrade, inspect_instance
@@ -18,12 +19,15 @@ from tests.study_lower_risk import (BARS, NO_SKILL, SKILL, TEST, WARM, YEAR, eva
                                     simulated)
 
 SETTINGS = resolve_settings()
+EXACT = resolve_settings({"lower_risk": {"return_slack_errors": 0}})          # no slack for the margin of error
 FAST = {"stress": {"missed_order_seeds": 5, "resampling_samples": 200}, "evidence": {"samples": 500}}
 
 
-def side_by_side(strategy, mix, cash=0.0, block=5, year=252) -> Comparison:
+def side_by_side(strategy, mix, cash=0.0, block=5, year=252, settings=SETTINGS) -> Comparison:
     strategy, mix = np.asarray(strategy, dtype=float), np.asarray(mix, dtype=float)
-    return Comparison(strategy, mix, np.full(len(strategy), cash), block, year, fullest=0.9, mix_fullest=0.5)
+    risk = settings["lower_risk"]
+    return Comparison(strategy, mix, np.full(len(strategy), cash), block, year, risk["return_weight"], risk["return_slack_errors"],
+                      risk["max_return_slack"], fullest=0.9, mix_fullest=0.5)
 
 
 def wild(seed=0, n=3000, calmer=0.8):
@@ -100,8 +104,8 @@ def test_the_return_that_may_be_given_up_follows_the_ratio():
     assert may_be_given_up(0.10, 0.1, 2) == may_be_given_up(0.0, -0.5, 2) == may_be_given_up(-0.05, -0.5, 2) == 0
 
     s, b = wild()
-    falling = side_by_side(s - s.mean() - 0.031 / YEAR, b - b.mean() - 0.03 / YEAR, block=63)
-    found = rules(falling, 2.0, SETTINGS)["yearly_return"]
+    falling = side_by_side(s - s.mean() - 0.031 / YEAR, b - b.mean() - 0.03 / YEAR, block=63, settings=EXACT)
+    found = rules(falling, 2.0, EXACT)["yearly_return"]
     assert found["mix_yearly_return"] < 0 and found["return_may_be_given_up"] == 0 and "at most 0.00% below" in found["rule"]
 
 
@@ -123,12 +127,61 @@ def test_giving_up_more_than_holding_less_would_is_refused_within_the_allowance(
     b = np.random.default_rng(3).normal(size=3000) * 0.006
     b += 0.05 / YEAR - b.mean()
     s = 0.85 * (b - b.mean()) + b.mean() - 0.003 / YEAR
-    found = rules(side_by_side(s, b, cash=cash, block=63), 2.0, SETTINGS)
+    found = rules(side_by_side(s, b, cash=cash, block=63, settings=EXACT), 2.0, EXACT)
     assert found["yearly_return"]["passed"] and not found["holding_less"]["passed"]
     assert found["holding_less"]["holding_less_share"] == pytest.approx(0.85)
     assert -0.003 < found["holding_less"]["over_holding_less"] < -0.0005
-    loose = resolve_settings({"lower_risk": {"max_behind_holding_less": 0.01}})
-    assert rules(side_by_side(s, b, cash=cash, block=63), 2.0, loose)["holding_less"]["passed"]
+    loose = resolve_settings({"lower_risk": {"max_behind_holding_less": 0.01, "return_slack_errors": 0}})
+    assert rules(side_by_side(s, b, cash=cash, block=63, settings=loose), 2.0, loose)["holding_less"]["passed"]
+
+
+def test_the_slack_is_part_of_the_margin_of_error_and_has_a_most():
+    assert return_slack(0.012, 0.5, 0.01) == pytest.approx(0.006) and return_slack(0.047, 0.5, 0.01) == 0.01
+    assert return_slack(math.nan, 0.5, 0.01) == return_slack(0.012, 0, 0.01) == 0
+    s, b = wild()
+    n = side_by_side(s, b, block=63).numbers
+    low, high = n["return_difference_range_90"]
+    assert n["return_error"] == pytest.approx((high - low) / 2 / 1.6449, rel=0.01)           # the error the range is made of
+    assert n["return_slack"] == pytest.approx(n["return_error"] / 2) and 0 < n["return_slack"] < 0.01
+    assert side_by_side([0.01, -0.02, 0.03, -0.01], [0.02, -0.03, 0.01, -0.02]).numbers["return_slack"] == 0      # no error to measure
+
+
+@pytest.mark.parametrize("noise, most", [(0.0, False), (0.006, True)])
+def test_a_return_may_be_short_of_both_limits_by_the_slack_and_no_more(noise, most):
+    s, b = wild()
+    # a rise and a fall on alternate stretches of a block: a noisier difference from the mix, on days when both rise
+    s = s + noise * np.where(b > 0.004, np.where(np.arange(len(s)) // 63 % 2, 1, -1), 0)
+
+    def short_by(share):
+        """The strategy with a yearly return this share of the slack below the tighter of the two limits."""
+        moved = s
+        for _ in range(20):
+            n = side_by_side(moved, b, block=63).numbers
+            gap = min(n["return_difference"] + n["return_may_be_given_up"], n["over_holding_less"]) + share * n["return_slack"]
+            moved = moved - gap / (1 + n["yearly_return"]) / YEAR
+        return side_by_side(moved, b, block=63), side_by_side(moved, b, block=63, settings=EXACT)
+
+    within, exact = short_by(0.95)
+    assert (within.numbers["return_slack"] == 0.01) is most and exact.numbers["return_slack"] == 0
+    names = ("yearly_return", "holding_less")
+    assert all(rules(within, 2.0, SETTINGS)[k]["passed"] for k in names) and stands(within, SETTINGS)
+    assert not all(rules(exact, 2.0, EXACT)[k]["passed"] for k in names)
+    beyond, _ = short_by(1.05)
+    assert not all(rules(beyond, 2.0, SETTINGS)[k]["passed"] for k in names)
+    slack = f"{within.numbers['return_slack']:.2%} of this is for the margin of error"
+    assert all(slack in rules(within, 2.0, SETTINGS)[k]["rule"] and "margin" not in rules(exact, 2.0, EXACT)[k]["rule"] for k in names)
+
+
+def test_under_stress_the_return_gets_the_same_slack():
+    s, b = wild()
+    n = side_by_side(s, b, block=63).numbers
+    for share, holds in ((0.9, True), (1.1, False)):
+        moved = s
+        for _ in range(20):
+            n = side_by_side(moved, b, block=63).numbers
+            moved = moved - (n["return_difference"] + n["return_may_be_given_up"] + share * n["return_slack"]) / (1 + n["yearly_return"]) / YEAR
+        assert stands(side_by_side(moved, b, block=63), SETTINGS) is holds
+        assert not stands(side_by_side(moved, b, block=63, settings=EXACT), EXACT)
 
 
 def test_the_evidence_check_keeps_exactly_the_stated_parts():
@@ -236,7 +289,7 @@ def test_an_unknown_claim_and_bad_settings_are_refused(sized):
         evaluate(dataclasses.replace(subject, claim="both"), inputs, release_holdout=None, starting_cash=1e5,
                  holdout_bars=TEST, constraints={"max_orders_per_week": 20})
     for name, value in (("min_reduction", 1.0), ("return_weight", 0), ("min_block_bars", 0),
-                        ("reduction_share", "most"), ("min_t", None)):
+                        ("reduction_share", "most"), ("min_t", None), ("return_slack_errors", -0.5), ("max_return_slack", 2)):
         with pytest.raises(ValueError, match=f"lower_risk.{name}"):
             resolve_settings({"lower_risk": {name: value}})
     assert claim_of({}) == claim_of({"claim": None}) == RETURN and claim_of({"claim": LOWER_RISK}) == LOWER_RISK

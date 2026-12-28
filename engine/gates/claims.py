@@ -27,7 +27,7 @@ from functools import cached_property
 import numpy as np
 
 from engine.sim.accounting import Simulation
-from .edge import daily_returns, max_drawdowns, resample_rows, shortest_length, t_statistic, t_statistics
+from .edge import daily_returns, max_drawdowns, resample_rows, shortest_length, standard_errors, t_statistic, t_statistics
 
 RETURN, LOWER_RISK, STEADY, FALLING = "return", "lower_risk", "steady_growth", "falling_markets"
 CLAIMS = (RETURN, LOWER_RISK, STEADY, FALLING)
@@ -56,6 +56,8 @@ class Comparison:
     block: int                   # bars in a block, for the t-statistic and for resampling
     bars_per_year: int
     return_weight: float = 2.0          # lower_risk.return_weight, for the return that may be given up
+    slack_errors: float = 0.5           # lower_risk.return_slack_errors and
+    max_slack: float = 0.01             # lower_risk.max_return_slack, for what is added to it because returns are noisy
     fullest: float | None = None        # the largest share of the account the strategy had invested
     mix_fullest: float | None = None    # and the mix
 
@@ -65,13 +67,12 @@ class Comparison:
                  _measure(self.strategy[None], self.mix[None], self.cash[None], self.block, self.bars_per_year).items()}
         found["return_may_be_given_up"] = float(may_be_given_up(
             found["mix_yearly_return"], found["downside_change"], self.return_weight))
+        found["return_slack"] = float(return_slack(found["return_error"], self.slack_errors, self.max_slack))
         # the 90% range of the difference in yearly return, which is wide: a yearly return is a noisy figure
-        t = (t_statistic(np.log1p(np.maximum(self.strategy, -0.999)) - np.log1p(np.maximum(self.mix, -0.999)),
-                         self.block) if len(self.strategy) > 1 else None)
         logs = math.log1p(max(found["yearly_return"], -0.999)) - math.log1p(max(found["mix_yearly_return"], -0.999))
-        either = None if not t else Z90 * abs(logs / t)
-        ends = None if either is None else [
-            (1 + found["mix_yearly_return"]) * math.expm1(logs + side * either) for side in (-1, 1)]
+        grown = 1 + found["mix_yearly_return"]
+        either = Z90 * found["return_error"] / grown if grown > 0 else math.nan
+        ends = [grown * math.expm1(logs + side * either) for side in (-1, 1)] if math.isfinite(either) else None
         # a figure that does not exist, or a change against a mix that never fell, is None and fails its rule
         return {k: v if math.isfinite(v) else None for k, v in found.items()} | {
             "return_difference_range_90": ends, "returns": len(self.strategy), "block_bars": self.block}
@@ -82,7 +83,8 @@ def compare(run: Simulation, mix: Simulation, block: int, settings: Mapping) -> 
     `lower_risk.min_block_bars`, because calm and wild stretches last for months."""
     return Comparison(daily_returns(run), daily_returns(mix), run.cash_returns.to_numpy(float)[1:],
                       max(block, settings["lower_risk"]["min_block_bars"]), settings["bars_per_year"],
-                      settings["lower_risk"]["return_weight"], float(run.weights.sum(axis=1).max()), float(mix.weights.sum(axis=1).max()))
+                      *(settings["lower_risk"][k] for k in ("return_weight", "return_slack_errors", "max_return_slack")),
+                      float(run.weights.sum(axis=1).max()), float(mix.weights.sum(axis=1).max()))
 
 
 def may_be_given_up(mix_return, change, weight: float):
@@ -93,6 +95,13 @@ def may_be_given_up(mix_return, change, weight: float):
     lost, where the ratio R means nothing."""
     smaller = np.clip(1 + np.asarray(change, dtype=float), 0.0, 1.0)
     return np.maximum(mix_return, 0.0) * (1 - smaller ** (1 / weight))
+
+
+def return_slack(error, errors: float, most: float):
+    """What a yearly return may be short of its limit because it is a noisy figure: `errors` standard errors of
+    its difference from the mix's, and at most `most`, so that the wildest strategy does not get
+    the most room. Nothing where the error cannot be measured."""
+    return np.minimum(np.nan_to_num(np.asarray(error, dtype=float), nan=0.0) * errors, most)
 
 
 def yearly(returns: np.ndarray, year: int) -> np.ndarray:
@@ -112,7 +121,7 @@ def _measure(s: np.ndarray, b: np.ndarray, cash: np.ndarray, block: int, year: i
     n = s.shape[1]
     if n < 2:
         return dict.fromkeys(("downside_swings", "mix_downside_swings", "downside_change", "downside_t",
-                              "yearly_return", "mix_yearly_return", "return_difference", "worst_fall",
+                              "yearly_return", "mix_yearly_return", "return_difference", "return_error", "worst_fall",
                               "mix_worst_fall", "holding_less_share", "holding_less_return", "over_holding_less"),
                              np.full(s.shape[0], np.nan))
     x, y = np.minimum(s, 0.0) ** 2, np.minimum(b, 0.0) ** 2
@@ -125,25 +134,28 @@ def _measure(s: np.ndarray, b: np.ndarray, cash: np.ndarray, block: int, year: i
     if known.any():
         t[known] = t_statistics(effect[known], block)
     own, mixed = yearly(s, year), yearly(b, year)
+    # of the difference in yearly return, from that of the mean daily difference in log growth
+    error = year * (1 + mixed) * standard_errors(np.log1p(np.maximum(s, -0.999)) - np.log1p(np.maximum(b, -0.999)), block)
     # the mix scaled down to the strategy's volatility, the rest in cash: simply holding less
     with np.errstate(divide="ignore", invalid="ignore"):
         share = np.nan_to_num(np.minimum(1.0, s.std(axis=1) / b.std(axis=1)), nan=1.0)
     less = yearly(share[:, None] * b + (1 - share)[:, None] * cash, year)
     return {"downside_swings": np.sqrt(year * mean_x), "mix_downside_swings": np.sqrt(year * mean_y),
             "downside_change": ratio - 1, "downside_t": t,
-            "yearly_return": own, "mix_yearly_return": mixed, "return_difference": own - mixed,
+            "yearly_return": own, "mix_yearly_return": mixed, "return_difference": own - mixed, "return_error": error,
             "worst_fall": max_drawdowns(s), "mix_worst_fall": max_drawdowns(b),
             "holding_less_share": share, "holding_less_return": less, "over_holding_less": own - less}
 
 
 def _passes(found: Mapping[str, np.ndarray], bar: float, limits: Mapping) -> dict[str, np.ndarray]:
     """Each rule of the claim, for each row. A figure that is missing (NaN) fails its rule."""
+    slack = return_slack(found["return_error"], limits["return_slack_errors"], limits["max_return_slack"])
     return {"downside_size": found["downside_change"] <= -limits["min_reduction"] + ROUNDING,
             "downside_t": found["downside_t"] >= bar,
             "yearly_return": found["return_difference"] >= -may_be_given_up(
-                found["mix_yearly_return"], found["downside_change"], limits["return_weight"]) - ROUNDING,
+                found["mix_yearly_return"], found["downside_change"], limits["return_weight"]) - slack - ROUNDING,
             "worst_fall": found["worst_fall"] <= found["mix_worst_fall"] + ROUNDING,
-            "holding_less": found["over_holding_less"] >= -limits["max_behind_holding_less"] - ROUNDING}
+            "holding_less": found["over_holding_less"] >= -limits["max_behind_holding_less"] - slack - ROUNDING}
 
 
 def rules(comparison: Comparison, bar: float, settings: Mapping) -> dict[str, dict]:
@@ -154,32 +166,43 @@ def rules(comparison: Comparison, bar: float, settings: Mapping) -> dict[str, di
                                                 bar, limits).items()}
     pick = {"downside_size": ("downside_change", "downside_swings", "mix_downside_swings"),
             "downside_t": ("downside_t", "returns", "block_bars"),
-            "yearly_return": ("return_difference", "return_may_be_given_up", "return_difference_range_90", "yearly_return",
+            "yearly_return": ("return_difference", "return_may_be_given_up", "return_slack", "return_difference_range_90", "yearly_return",
                               "mix_yearly_return"),
             "worst_fall": ("worst_fall", "mix_worst_fall"),
-            "holding_less": ("over_holding_less", "holding_less_share", "holding_less_return")}
+            "holding_less": ("over_holding_less", "return_slack", "holding_less_share", "holding_less_return")}
     words = {"downside_size": f"downside swings at least {limits['min_reduction']:.1%} smaller than the fixed mix's",
              "downside_t": f"t-statistic of the smaller swings at least {bar:.4g}",
              "yearly_return": return_rule(comparison, settings),
              "worst_fall": "worst fall no deeper than the fixed mix's",
-             "holding_less": f"yearly return at most {limits['max_behind_holding_less']:.2%} below that of holding "
-                             "less: the fixed mix scaled down to the strategy's volatility, the rest in cash"}
+             "holding_less": f"yearly return at most {limits['max_behind_holding_less'] + n['return_slack']:.2%} below that of holding "
+                             f"less: the fixed mix scaled down to the strategy's volatility, the rest in cash{_for_noise(n)}"}
     return {k: {"passed": passed[k], "rule": words[k], **{name: n[name] for name in pick[k]},
                 **({"bar": bar} if k == "downside_t" else {})} for k in passed}
 
 
+def _for_noise(numbers: Mapping) -> str:
+    slack = numbers["return_slack"]
+    return f"; {slack:.2%} of this is for the margin of error of the yearly return" if slack else ""
+
+
+def allowed(numbers: Mapping) -> float | None:
+    """How far below the mix's the yearly return may be: what the smaller swings are worth and the slack."""
+    may = numbers["return_may_be_given_up"]
+    return None if may is None else may + numbers["return_slack"]
+
+
 def return_rule(comparison: Comparison, settings: Mapping) -> str:
-    may = comparison.numbers["return_may_be_given_up"]
-    return (f"yearly return at most {'-' if may is None else f'{may:.2%}'} below the fixed mix's: what its smaller swings "
-            f"are worth with return weighing {settings['lower_risk']['return_weight']:g} times as much")
+    n, most = comparison.numbers, allowed(comparison.numbers)
+    return (f"yearly return at most {'-' if most is None else f'{most:.2%}'} below the fixed mix's: what its smaller swings "
+            f"are worth with return weighing {settings['lower_risk']['return_weight']:g} times as much{_for_noise(n)}")
 
 
 def stands(comparison: Comparison, settings: Mapping) -> bool:
     """Whether the claim still points the right way under stress, as `edge positive` does for the
-    return claim: swings smaller than the mix's, and no more return given up than they are worth."""
+    return claim: swings smaller than the mix's, and no more return given up than they are worth, with the slack."""
     n = comparison.numbers
     return (n["downside_change"] is not None and n["downside_change"] < 0
-            and n["return_difference"] >= -n["return_may_be_given_up"] - ROUNDING)
+            and n["return_difference"] >= -allowed(n) - ROUNDING)
 
 
 def _shrunk(c: Comparison, settings: Mapping) -> np.ndarray:
@@ -248,7 +271,7 @@ def figures(c: Comparison, edge_block: int) -> dict:
                       "worst_fall": n["mix_worst_fall"], "worst_months": months[1], "most_invested": c.mix_fullest},
         "difference": {"yearly_return": n["return_difference"],
                        "yearly_return_range_90": n["return_difference_range_90"],
-                       "return_may_be_given_up": n["return_may_be_given_up"],
+                       "return_may_be_given_up": n["return_may_be_given_up"], "return_slack": n["return_slack"],
                        "annual_edge": float(edge.mean() * c.bars_per_year) if len(edge) else None,
                        "edge_t": t_statistic(edge, edge_block) if len(edge) else None,
                        "downside_swings": n["downside_change"], "downside_t": n["downside_t"],
@@ -270,7 +293,8 @@ def figure_lines(found: Mapping) -> list[str]:
         f"  yearly return: {percent(s['yearly_return'])}, fixed mix {percent(m['yearly_return'])}; daily edge "
         f"{percent(d['annual_edge'], True)} a year (t {t(d['edge_t'])})",
         f"  yearly return given up: {percent(None if d['yearly_return'] is None else max(0.0, -d['yearly_return']), places=2)}"
-        f"; the smaller swings are worth giving up {percent(d['return_may_be_given_up'], places=2)}; 90% range of the difference "
+        f"; the smaller swings are worth giving up {percent(d['return_may_be_given_up'], places=2)}, and the margin of error allows "
+        f"{percent(d.get('return_slack'), places=2)} more; 90% range of the difference "
         + ("-" if reach is None else f"{percent(reach[0], True)} to {percent(reach[1], True)}"),
         f"  downside swings: {percent(s['downside_swings'])}, fixed mix {percent(m['downside_swings'])}; change "
         f"{percent(d['downside_swings'], True)} (t of a reduction {t(d['downside_t'])})",
