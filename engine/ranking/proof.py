@@ -1,7 +1,7 @@
 """Are the chances honest? Asked twice, each time with whole sessions left out of the fit.
 
 On the store's own pairs the truth is unknown. What can be checked is the forecast from the finder's side alone:
-of the signals given a 30% chance to be confirmed on the unseen years, were 30% confirmed? (`on_the_store`)
+of the signals given a 30% chance to hold up on the unseen years, did 30%? (`on_the_store`)
 
 On made-up records the truth is known, so the final chance is checked. Each record has the sessions, the kinds, the
 numbers of signals and the unseen years of the store's own, and differs in what is behind them: how many are real,
@@ -111,8 +111,8 @@ def made_up(rng, layout: Sequence[Pair], truths: dict[str, Truth] | None = None)
         is_real = rng.random() < 1 / (1 + math.exp(-math.log(truth.share / (1 - truth.share)) - tilt[p.session]))
         strength = truth.strength * rng.uniform(0.5, 1.5)
         middle = strength * math.sqrt(FINDER_YEARS) if is_real or not truth.telling else 0.0
-        finder_t = rng.normal(middle)
-        while finder_t < FINDER_BAR:                       # only what passes is registered
+        finder_t, bar = rng.normal(middle), min(FINDER_BAR, p.finder_t)
+        while finder_t < bar:                              # only what passes is registered; this one did with less
             finder_t = rng.normal(middle)
         later_t = (rng.normal(truth.left * strength * math.sqrt(p.later_years)) if is_real
                    else rng.normal(0, LUCKY_SPREAD[family(p.kind)]))

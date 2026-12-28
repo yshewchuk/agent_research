@@ -31,7 +31,7 @@ import numpy as np
 ACTIVITY = ("forward_volatility", "forward_downside_volatility", "forward_volume")
 RETURN = "return"
 MIDDLE_T = 3.0
-HELD_UP = 1.6449                                 # an unseen t from here on is a confirmed signal (engine/confirmation.py)
+HELD_UP = 1.6449                                 # an unseen t from here on has a 90% range clear of 0 on the claimed side
 LEVELS = np.arange(-3.0, 3.01, 0.5)              # of the kinds' starts
 STARTS = np.arange(-5.0, 5.01, 0.5)
 SLOPES = np.array([-0.5, -0.25, 0.0, 0.25, 0.5, 1.0, 1.5])       # log-odds for each point of the finder's t
@@ -41,9 +41,10 @@ LEVEL, LEVEL_SPREAD, KIND_SPREAD = -1.0, 1.0, 1.0            # with the slopes: 
 SLOPE_WEIGHTS = np.array([0.05, 0.1, 0.25, 0.2, 0.15, 0.15, 0.1])
 SIZE_MIDDLE = {RETURN: 0.35, "activity": 0.84}   # low enough that small real effects are not taken for lucky ones
 SIZE_SPREAD = {RETURN: 0.6, "activity": 0.9}     # of its logarithm
-# how widely a lucky signal's unseen t spreads. A slow signal's result on volatility or volume is confirmed by chance
-# more often than on returns (docs/measurements.md, "Confirmation"): 1.2 stands for one in twelve
-LUCKY_SPREAD = {RETURN: 1.0, "activity": 1.2}
+# how widely a lucky signal's unseen t spreads. The range beyond the baseline is a little too narrow for slow signals:
+# with 756 unseen days of made-up volatility, 1,600 unrelated signals, new every day to very slow, at 5 and 20 days,
+# spread by 1.29 and held up by chance one time in ten
+LUCKY_SPREAD = {RETURN: 1.0, "activity": 1.3}
 # how real effects spread around the typical one: ten of equal weight (the middles of the tenths of a lognormal, 0.5).
 # None is close to 0: "real" is to mean an effect there is something to see of, not one that is merely not exactly 0
 PARTS = np.array([0.4394, 0.5956, 0.7137, 0.8247, 0.9391, 1.0649, 1.2126, 1.4012, 1.6790, 2.2760])

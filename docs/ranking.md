@@ -4,6 +4,9 @@
 direction that was claimed. `research signals new-days` measures the same signals on days that came after them. Both are
 for the owner: no agent tool shows them, and they change no card, confirmation or test.
 
+`--kind volume` lists one kind alone, each signal at its place among all. The whole list says how many of each kind stand in its top
+half, since one kind can fill it.
+
 ## What the list asks, and what it does not
 
 It asks one question: is the effect there? A weak signal is not marked down. No cost, turnover or possible profit is read,
@@ -15,7 +18,22 @@ nothing here counts it for or against the signals in it.
 ## How a chance is made
 
 Two numbers are read from each card: the result on the finder's years and the result on the unseen years, each divided by
-its standard error (its *t*).
+its standard error (its *t*). Both measure the same thing:
+
+| Outcome | What is read on both sides |
+|---|---|
+| returns, relative returns, groups | what decides the card's confirmation: the rank correlation, or for a payoff claim the difference of the means |
+| volatility, downside volatility, volume | what is left **beyond the baseline**: `baseline.partial_rank_correlation` and its range |
+
+Calm follows calm. A signal that only repeats an outcome's recent past has a very high plain correlation with it, on the finder's
+years and on the unseen ones, and its card is confirmed. The baseline is that recent past, so what counts here is what the signal
+says beyond it. For these kinds "held up" can therefore differ from the card's `confirmed`, and the card's status stands beside
+each of them.
+
+Some older cards lack that figure on one of the two stretches. They are never read by the plain one. The command works the figure
+out from the stored code, on the card's own days, and uses it if the plain result comes out as on the card. With `--cards-only`, or if
+that fails, the signal is listed apart as not measured beyond the baseline. A card from before the present baseline is measured
+beyond the simpler one of its time.
 
 - **The kind of outcome** gives the start: how often signals of this kind have been real in this instance.
 - **The finder's t** was picked for being high, so it is never taken at its word. The model learns from the instance's own
@@ -35,14 +53,14 @@ like B and B like C, the three count once.
 ## What a signal adds
 
 Beside the chance stands what is left of a signal's correlation once the signals ranked above it on the same outcome and
-funds are taken out. This is shown and not used: it does not move a signal up or down.
+funds are taken out, and for volatility and volume the baseline too. This is shown and not used: it does not move a signal up or down.
 
 ## Are the chances honest?
 
 The command checks this each time and prints the check. In both parts a signal is judged with its whole session left out.
 
 1. On the instance's own signals the truth is unknown, so only the forecast from the finder's side is checked: of the signals
-   given a 30% chance to be confirmed on the unseen years, were about 30% confirmed?
+   given a 30% chance to hold up on the unseen years, did about 30%?
 2. On made-up records laid out like the instance's the truth is known, so the final chance is checked.
 
 The numbers are shown as chances only if there are at least 30 signals from 10 sessions with an unseen result, the first
@@ -75,6 +93,10 @@ days from its start on. The start is the later of the day it was registered and 
 
 The measurement is the one on the card, with one difference. For a return on one fund the card compares each outcome with
 those of the finder's years. Here no earlier outcome may be used, so it is compared with zero.
+
+**For volatility and volume it is the plain result**, as on the card, so a signal that only repeats the recent past does well there.
+"Held up" does not say that it adds to the baseline, and a group that mixes kinds is lifted by them. The baseline is not taken out,
+because its weights are learned from all earlier outcomes, those of the held-back days among them.
 
 **Read the groups.** They say whether the signals ranked high did better than those ranked low, and which kinds of outcome
 held up, with near-copies counted once. Signals move together, so a group's range comes from the days and not from the number

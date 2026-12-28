@@ -1,7 +1,15 @@
 """What each signal's card says, which cards are near-copies, and what a signal adds to others on its target.
 
 The chance rests on two numbers from the card and nothing else: the result on the finder's years and the one on the
-unseen years, each divided by its standard error. That is how a result is weighed by the data behind it.
+unseen years, each divided by its standard error. That is how a result is weighed by the data behind it. Both measure
+the same thing (`_statistic`):
+
+    returns, groups        what decides the card's confirmation (engine/confirmation.py)
+    volatility, volume     what is left beyond the baseline. The plain correlation, which confirms such a card, is
+                           mostly that things go on as they were: a copy of the baseline has a very high one
+
+A card of the second sort without that figure is never read by its plain one. It is worked out from the stored code
+on the card's own days (`development_values`), or the signal is set apart (`not_beyond`).
 
 Two signals are near-copies when their results share most of their luck. A result is a sum, over the days, of the
 signal's place times the outcome's place, so two results move together by about
@@ -15,6 +23,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterator, Mapping, Sequence
+from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
@@ -24,20 +33,21 @@ from .. import groups
 from ..config import Instance
 from ..confirmation import claim_of, judged_by
 from ..ledger import Ledger, LedgerError
-from ..measure import partial_spearman, rank, spearman
-from ..outcomes import GroupSpec, group_of, outcome_values, stored_outcome
+from ..measure import measure_signal, partial_spearman, rank
+from ..outcomes import GroupSpec, baseline_values, group_of, outcome_values, stored_outcome
 from ..runner import RunnerError
 from ..runs import RunError, rebuilt
 from ..sandbox import later
 from ..stock_groups import GroupError
 from ..util import parse_date
-from .model import Pair, family
+from .model import RETURN, Pair, family
 
 YEAR = 252
 SAME_LUCK = 0.7
 LEAST_DAYS = 60                  # in common, before two signals are compared
 MOST_ABOVE = 20                  # signals a signal's own part is set against, the highest ranked first
 STANDARD_ERRORS = 1.6449         # from the middle of a 90% range to its end
+SAME_RESULT = 0.01               # how far a recomputed plain correlation may be from the card's
 
 
 @dataclass(frozen=True)
@@ -54,6 +64,7 @@ class Values:
     labels: list
     x: np.ndarray
     y: np.ndarray
+    base: np.ndarray | None = None       # the baseline, for outcomes that are judged beyond it
 
 
 @dataclass
@@ -83,11 +94,19 @@ def _t(result, span) -> float | None:
     return result / error if error > 0 else None
 
 
-def _statistic(card: Mapping, measured) -> tuple:
-    """(result, its 90% range) of what the card claims, among these measurements."""
+def beyond_baseline(card: Mapping) -> bool:
+    """Whether this kind of outcome is judged by what is left beyond the baseline."""
+    return family(card["outcome"]["kind"]) != RETURN
+
+
+def _statistic(card: Mapping, measured, beyond: bool = True) -> tuple:
+    """(result, its 90% range) of what the card claims, among these measurements. beyond False: the plain
+    correlation for volatility and volume too."""
     if not isinstance(measured, Mapping):
         return None, None
-    if claim_of(card) == "payoff":
+    if beyond and beyond_baseline(card):
+        measured, name = measured.get("baseline") or {}, "partial_rank_correlation"
+    elif claim_of(card) == "payoff":
         measured, name = measured.get("high_low") or {}, "mean_difference"
     else:
         name = "rank_correlation"
@@ -98,26 +117,39 @@ def _years(measured: Mapping) -> float:
     return (measured.get("usable_sessions") or measured.get("usable_bars") or 0) / YEAR
 
 
+def _unseen(card: Mapping) -> Mapping | None:
+    """The measurements on the unseen years."""
+    unseen = card.get("unseen")
+    measured = unseen.get("measurements") if isinstance(unseen, Mapping) else None
+    return measured if isinstance(measured, Mapping) else None
+
+
+def not_beyond(card: Mapping) -> bool:
+    """Whether a card of volatility or volume lacks its result beyond the baseline, on either stretch it was
+    measured on."""
+    stretches = [m for m in (card.get("measurements"), _unseen(card)) if m is not None]
+    return beyond_baseline(card) and any(_t(*_statistic(card, m)) is None for m in stretches)
+
+
 def results(card: Mapping) -> tuple[Result, Result | None] | None:
     """(the finder's result, the unseen one or None), or None for a card whose own result has no range."""
     own = card.get("measurements")
     finder = _t(*_statistic(card, own))
     if not finder:
         return None
-    unseen = card.get("unseen")
-    measured = unseen.get("measurements") if isinstance(unseen, Mapping) else None
-    after = None
-    if isinstance(measured, Mapping):
-        judged = judged_by(card)
+    measured, after = _unseen(card), None
+    if measured is not None:
+        judged = None if beyond_baseline(card) else judged_by(card)
         t = _t(judged.get("result_less_lean"), judged.get("range_90")) if judged is not None else _t(*_statistic(card, measured))
         if t is not None and _years(measured) > 0:
             after = Result(math.copysign(1.0, finder) * t, _years(measured))
     return Result(abs(finder), _years(own)), after
 
 
-def direction(card: Mapping) -> float:
-    """1 where higher values are claimed to come before higher outcomes, else -1."""
-    return math.copysign(1.0, _statistic(card, card.get("measurements"))[0])
+def direction(card: Mapping, beyond: bool = True) -> float:
+    """1 where higher values are claimed to come before higher outcomes, else -1: beyond the baseline for volatility
+    and volume, or with `beyond` False as the plain correlation has it."""
+    return math.copysign(1.0, _statistic(card, card.get("measurements"), beyond)[0])
 
 
 # ---------- the signals' values ----------
@@ -183,22 +215,50 @@ def spec_of(card: Mapping, market):
 
 
 def development_values(inst: Instance, ledger: Ledger, cards: Sequence[dict], cap, parallel: int = 1,
-                       ) -> tuple[dict[str, Values], dict[str, str]]:
-    """({signal: its values and outcomes on development data}, {signal: why it could not be recomputed})."""
-    found, failed = {}, {}
+                       ) -> tuple[dict[str, Values], dict[str, dict], dict[str, str]]:
+    """({signal: its values and outcomes on development data}, {signal: its card with the results beyond the baseline
+    that it lacked}, {signal: why it could not be recomputed}). The cards on record stay as they are."""
+    found, filled, failed = {}, {}, {}
     for card, market, x, why in recomputed(inst, ledger, cards, cap, parallel):
         try:
             if why is None:
                 spec = spec_of(card, market)
                 y = groups.group_outcomes(market, spec) if isinstance(spec, GroupSpec) else outcome_values(market, spec)
-                last, labels = _last_day(card), market.labels()
-                keep = sum(_day(label) <= last for label in labels)
-                found[card["signal_id"]] = Values(labels[:keep], x[:keep], np.where(_ends(market, spec) < keep, y.T, np.nan).T[:keep])
+                base = baseline_values(market, spec) if beyond_baseline(card) else None
+                labels, ends = market.labels(), _ends(market, spec)
+                keep = _through(labels, _last_day(card))
+                found[card["signal_id"]] = Values(labels[:keep], x[:keep], np.where(ends < keep, y.T, np.nan).T[:keep],
+                                                  None if base is None else base[:keep])
+                if not_beyond(card):
+                    filled[card["signal_id"]] = _filled(card, market, x, y, base, ends, spec.horizon)
         except ValueError as e:
             why = str(e)
         if why is not None:
             failed[card["signal_id"]] = why
-    return found, failed
+    return found, filled, failed
+
+
+def _through(labels: list, last) -> int:
+    """How many of the market's bars there are through this day."""
+    return sum(_day(label) <= last for label in labels)
+
+
+def _filled(card: dict, market, x: np.ndarray, y: np.ndarray, base: np.ndarray, ends: np.ndarray, horizon: int) -> dict:
+    """The card with the engine's measurement beyond the baseline on each stretch that lacks it, on the days the card
+    was measured on: outcomes end within the stretch. A stretch whose plain result does not come out as the card has
+    it is left without."""
+    card = deepcopy(card)
+    labels = market.labels()
+    own = _through(labels, _day(card["seen_through"]))
+    for measured, start, stop in ((card["measurements"], 0, own), (_unseen(card), own, _through(labels, _last_day(card)))):
+        if measured is None or _t(*_statistic(card, measured)) is not None:
+            continue
+        days = slice(start, stop)
+        again = measure_signal(x[days], np.where(ends < stop, y, np.nan)[days], base[days], labels[days], market.calendar, horizon)
+        plain, recorded = again["rank_correlation"], _number(measured.get("rank_correlation"))
+        if plain is not None and recorded is not None and abs(plain - recorded) <= SAME_RESULT:
+            measured["baseline"] = again["baseline"]
+    return card
 
 
 def _ends(market, spec) -> np.ndarray:
@@ -232,11 +292,26 @@ def _together(places: np.ndarray) -> np.ndarray:
     return np.where((have @ have.T >= LEAST_DAYS) & np.isfinite(r), r, 0.0)
 
 
+def _beyond(v: Values) -> tuple[np.ndarray, np.ndarray]:
+    """The signal and its outcome as their result reads them: for volatility and volume what is left of their ranks
+    once the baseline's are taken out."""
+    if v.base is None:
+        return v.x, v.y
+    use, out = np.isfinite(v.x) & np.isfinite(v.y) & np.isfinite(v.base), np.full((2, len(v.x)), np.nan)
+    if use.any():
+        taken = later.design(int(use.sum()), [v.base[use]])
+        for row, whole in zip(out, (v.x, v.y)):
+            if (left := later.left_over(rank(whole[use]), taken)) is not None:
+                row[use] = left
+    return out[0], out[1]
+
+
 def _shared_luck(cards: list[dict], values: dict[str, Values]) -> np.ndarray:
     """For each two signals of a kind, how much of their results' luck is the same: 0 to 1."""
     if group_of(cards[0].get("outcome")) is None:
-        found = [values[c["signal_id"]] for c in cards]
-        return np.abs(_together(_places([(v.labels, v.x) for v in found])) * _together(_places([(v.labels, v.y) for v in found])))
+        found = [(values[c["signal_id"]].labels, *_beyond(values[c["signal_id"]])) for c in cards]
+        signals, outcomes = (_together(_places([(v[0], v[side]) for v in found])) for side in (1, 2))
+        return np.abs(signals * outcomes)
     out = np.eye(len(cards))
     for i, a in enumerate(cards):
         for j, b in enumerate(cards[:i]):
@@ -305,8 +380,9 @@ def target(card: Mapping) -> tuple:
 def add_to_those_above(ranked: Sequence[Entry], values: dict[str, Values]) -> None:
     """Give each entry `adds`: {"above": how many on its target rank higher, "alone": its correlation with its outcome
     the way it was claimed, "beside": what is left of that once those above are taken out, "new": the share of its own
-    movement they do not explain}. On all development days, the finder's and the unseen ones, since this is about how
-    signals overlap and not about whether an effect is real."""
+    movement they do not explain}. For volatility and volume the baseline is taken out of all three first. On all
+    development days, the finder's and the unseen ones, since this is about how signals overlap and not about whether
+    an effect is real."""
     above: dict[tuple, list[str]] = {}
     for e in ranked:
         card, higher = e.cards[0], above.setdefault(target(e.cards[0]), [])
@@ -323,15 +399,17 @@ def _adds(mine: Values, others: list[Values], way: float, group) -> dict:
         alone, left = groups.daily_correlations(mine.x, mine.y), groups.remainder(mine.x, mine.y, controls)
         return {"alone": way * float(alone.mean()) if len(alone) else None,
                 "beside": None if left is None or not len(left) else way * float(left.mean())}
-    use = np.isfinite(mine.x) & np.isfinite(mine.y)
-    x, y = mine.x[use], mine.y[use]
+    use = np.isfinite(mine.x) & np.isfinite(mine.y) & (True if mine.base is None else np.isfinite(mine.base))
+    x, y, given = mine.x[use], mine.y[use], [] if mine.base is None else [mine.base[use]]
+    if not len(x):
+        return {"alone": None, "beside": None}
     # a day on which a signal above says nothing stands at its middle
     controls = [np.where(np.isfinite(c), c, np.nanmedian(c)) for c in (c[use] for c in controls) if np.isfinite(c).any()]
-    alone, beside = spearman(x, y), partial_spearman(x, y, controls)
+    alone, beside = partial_spearman(x, y, given), partial_spearman(x, y, given + controls)
     ranks = rank(x)
-    left = later.left_over(ranks, later.design(len(x), controls)) if ranks.std() > 0 else None
+    own, left = (later.left_over(ranks, later.design(len(x), c)) for c in (given, given + controls))
     return {"alone": None if alone is None else way * alone, "beside": None if beside is None else way * beside,
-            "new": 0.0 if left is None else float(left.var() / ranks.var())}
+            "new": 0.0 if own is None or left is None else float(left.var() / own.var())}
 
 
 def _on(mine: Values, other: Values) -> np.ndarray:

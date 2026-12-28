@@ -10,14 +10,15 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 from ..config import Instance
-from ..confirmation import CONFIRMED, confirmation
+from ..confirmation import CONFIRMED, confirmation, status_text
 from ..intraday import TRACK
 from ..ledger import Ledger
 from ..runs import store_cap
 from ..storage import open_storage
 from ..toolrequests import printable
-from .evidence import Entry, Values, add_to_those_above, development_values, entry, near_copies, results, target
-from .model import Fit
+from .evidence import (Entry, Values, add_to_those_above, beyond_baseline, development_values, entry, near_copies, not_beyond,
+                       results, target)
+from .model import HELD_UP, Fit
 from .proof import LEAST_IN_BAND, band_line, on_made_up, on_the_store, why_not
 
 NAMES = {"forward_return": "return", "forward_relative_return": "relative return", "forward_volatility": "volatility",
@@ -36,6 +37,7 @@ class Ranking:
     made: dict                   # and the one on made-up records
     against: list[str]           # why the numbers may not be called chances; empty when they may
     unranked: list[dict]         # cards whose own result has no range
+    not_beyond: list[dict]       # of volatility or volume, without a result beyond the baseline
     failed: dict[str, str]       # signals that could not be recomputed, and why
     values: dict[str, Values]
 
@@ -46,12 +48,15 @@ def ranking(inst: Instance, store: str, cards_only: bool = False, parallel: int 
     values, failed = {}, {}
     if cards and not cards_only and store != TRACK:
         cap, _ = store_cap(inst, open_storage(inst), store)
-        values, failed = development_values(inst, ledger, cards, cap, parallel)
+        values, filled, failed = development_values(inst, ledger, cards, cap, parallel)
+        cards = [filled.get(c["signal_id"], c) for c in cards]
     return ranked(store, cards, values, failed)
 
 
 def ranked(store: str, cards: Sequence[dict], values: dict[str, Values], failed: dict[str, str], seed: int = 0) -> Ranking:
-    have = [c for c in cards if results(c) is not None]
+    apart = [c for c in cards if not_beyond(c)]
+    rest = [c for c in cards if not not_beyond(c)]
+    have = [c for c in rest if results(c) is not None]
     entries = [entry(group) for group in near_copies(have, values)]
     fit = Fit([e.pair for e in entries])
     for i, e in enumerate(entries):
@@ -60,7 +65,7 @@ def ranked(store: str, cards: Sequence[dict], values: dict[str, Values], failed:
     against = why_not(fit, on_the_store(fit, THREE_LOOKS), made)
     order = sorted(entries, key=lambda e: (-e.chance, e.signal_id))
     add_to_those_above(order, values)
-    return Ranking(store, order, fit, own, made, against, [c for c in cards if results(c) is None], failed, values)
+    return Ranking(store, order, fit, own, made, against, [c for c in rest if results(c) is None], apart, failed, values)
 
 
 # ---------- the page ----------
@@ -77,12 +82,20 @@ def about(card: dict) -> str:
     return f"{NAMES.get(kind, kind)} of {funds}, {length}"
 
 
+def _status(card: dict) -> str:
+    return status_text(confirmation(card)) or "nothing was held back"
+
+
+def _past(e: Entry) -> str:
+    return " beyond the baseline" if beyond_baseline(e.cards[0]) else ""
+
+
 def _why(r: Ranking, e: Entry) -> str:
     """The way from the kind's start to the chance, in one sentence."""
     i = r.fit.pairs.index(e.pair)
     before = r.fit.chance(i, later=False)
-    text = (f"signals of this kind start at {r.fit.start(e.pair.kind):.0%}; the finder's t of {e.finder.t:.1f} on "
-            f"{e.finder.years:.1f} years makes it {before:.0%}")
+    text = (f"signals of this kind start at {r.fit.start(e.pair.kind):.0%}; the finder's t of {e.finder.t:.1f}{_past(e)} "
+            f"on {e.finder.years:.1f} years makes it {before:.0%}")
     if e.later is None:
         return text + "; there is no unseen result"
     return text + f"; the unseen t of {e.later.t:+.1f} on {e.later.years:.1f} years makes it {e.chance:.0%}"
@@ -95,15 +108,15 @@ def _adds(e: Entry) -> str:
     if a["alone"] is None:
         return "its overlap with others is not defined"
     if not a["above"]:
-        return f"first on its target (correlation {a['alone']:+.3f} the way it was claimed)"
+        return f"first on its target (correlation {a['alone']:+.3f}{_past(e)}, the way it was claimed)"
     new = f"; {a['new']:.0%} of its movement is its own" if "new" in a else ""
     left = "nothing" if a["beside"] is None else f"{a['beside']:+.3f}"
-    return f"beside the {a['above']} above it on this target {left} is left of its correlation of {a['alone']:+.3f}{new}"
+    return f"beside the {a['above']} above it on this target {left} is left of its correlation of {a['alone']:+.3f}{_past(e)}{new}"
 
 
 def _check(r: Ranking) -> Iterator[str]:
     yield "Are these chances honest? Each signal was judged with its whole session left out."
-    yield "  On this store's own signals the truth is unknown. Forecast from the finder's side alone: confirmed on the unseen years?"
+    yield "  On this store's own signals the truth is unknown. Forecast from the finder's side alone: did it hold up on the unseen years?"
     yield from map(band_line, r.own) if r.own else ["    too few signals to say"]
     yield (f"  On {r.made['records']} made-up records laid out like this one, where the truth is known (few or most signals real, "
            "weak or strong, with a finder's t that tells or does not): real?")
@@ -114,15 +127,26 @@ def _check(r: Ranking) -> Iterator[str]:
             yield f"    Of these, where {name}: {told}."
 
 
-def report(r: Ranking, top: int | None = None) -> Iterator[str]:
-    if not r.entries and not r.unranked:
+def report(r: Ranking, top: int | None = None, kind: str | None = None) -> Iterator[str]:
+    """`kind`: list the signals on this kind of outcome only. The fit and its check are still those of all of them, and
+    a signal keeps its place among all."""
+    if not r.entries and not r.unranked and not r.not_beyond:
         yield f"The {r.store} store has no registered signals."
         return
+
+    def shown(card):
+        return kind is None or card["outcome"]["kind"] == kind
+
+    entries = [(place, e) for place, e in enumerate(r.entries, 1) if shown(e.cards[0])]
+    unranked, apart = ([c for c in cards if shown(c)] for cards in (r.unranked, r.not_beyond))
     signals = sum(len(e.cards) for e in r.entries)
     yield (f"Signals of the {r.store} store by the chance that their effect is real, as claimed: {signals} signals, "
            f"{len(r.entries)} with near-copies counted once.")
     yield ("It asks only whether the effect is there. A weak signal is not marked down: no cost, turnover, profit or "
            "strategy result is read.")
+    if apart or any(beyond_baseline(e.cards[0]) for _, e in entries):
+        yield ("For volatility, downside volatility and volume \"held up\" means beyond the baseline, which is what the outcome's own "
+               "recent past forecasts. It can differ from the card's status, which reads the plain correlation and stands beside each.")
     if r.entries and not r.against:
         yield ("A chance is right on average over what may lie behind such a record. If in truth few of these signals are real "
                "and those weakly, the high ones are too high: the check below says by how much.")
@@ -131,37 +155,50 @@ def report(r: Ranking, top: int | None = None) -> Iterator[str]:
         yield "THE NUMBERS ARE NOT SHOWN AS CHANCES, only the order, because " + "; and ".join(r.against) + "."
         yield ("The order still rests on how much evidence each signal has, on what this store has shown so far and, for the rest, "
                "on a starting assumption: about one registered signal in three is real, with a modest effect.")
-    if r.entries:
+    if entries:
         yield ""
         yield "What this store's signals have shown, by kind (near-copies once)"
-    for kind in r.fit.kinds:
-        pairs = [e for e in r.entries if e.pair.kind == kind and e.later]
-        held = sum(any((confirmation(c) or {}).get("status") == CONFIRMED for c in e.cards) for e in pairs)
-        slope, nothing = r.fit.slope(kind)
+    for k in dict.fromkeys(e.pair.kind for _, e in sorted(entries, key=lambda one: one[1].pair.kind)):
+        pairs = [e for e in r.entries if e.pair.kind == k and e.later]
+        confirmed = sum(any((confirmation(c) or {}).get("status") == CONFIRMED for c in e.cards) for e in pairs)
+        held = f"{confirmed} confirmed"
+        if pairs and beyond_baseline(pairs[0].cards[0]):
+            held = f"{sum(e.later.t >= HELD_UP for e in pairs)} held up beyond the baseline ({confirmed} confirmed on their cards)"
+        slope, nothing = r.fit.slope(k)
         tells = ("the finder's t has told next to nothing" if nothing > 0.5 else
                  "whether the finder's t tells anything is not known yet" if nothing > 0.3 else
                  f"each point more of the finder's t has raised the odds about {math.exp(slope):.1f} times")
         few = " Few of this kind: it leans on the others and on the starting assumption." if len(pairs) < FEW else ""
-        start = "" if r.against else f"start {r.fit.start(kind):.0%}; "
-        yield f"  {NAMES.get(kind, kind)}: {len(pairs)} with an unseen result, {held} confirmed; {start}{tells}.{few}"
+        start = "" if r.against else f"start {r.fit.start(k):.0%}; "
+        yield f"  {NAMES.get(k, k)}: {len(pairs)} with an unseen result, {held}; {start}{tells}.{few}"
     yield ""
     yield from _check(r)
     yield ""
-    for place, e in enumerate(r.entries[:top], 1):
+    if kind is None and r.entries:
+        half = {id(e) for e in r.entries[:math.ceil(len(r.entries) / 2)]}
+        yield "Of each kind, how many stand in the top half of this list (one kind alone: --kind)"
+        for k in r.fit.kinds:
+            some = [e for e in r.entries if e.pair.kind == k]
+            yield f"  {NAMES.get(k, k)}: {len(some)} signals, {sum(id(e) in half for e in some)} in the top half"
+        yield ""
+    for place, e in entries[:top]:
         card = e.cards[0]
         chance = "" if r.against else f"{e.chance:4.0%}  "
         yield f"{place:4d}.  {chance}{e.signal_id}  {about(card)}  | {_line(card.get('title'))}"
-        why = (f"finder's t {e.finder.t:.1f} on {e.finder.years:.1f} years, "
+        why = (f"finder's t {e.finder.t:.1f}{_past(e)} on {e.finder.years:.1f} years, "
                + (f"unseen t {e.later.t:+.1f} on {e.later.years:.1f} years" if e.later else "no unseen result")) if r.against else _why(r, e)
-        yield f"         {why[:1].upper()}{why[1:]}."
+        yield f"         {why[:1].upper()}{why[1:]}." + (f" Its card: {_status(card)}." if _past(e) else "")
         yield f"         Adds: {_adds(e)}."
         if len(e.cards) > 1:
             yield (f"         Counted once with its near-copies, by the average of their results: "
-                   f"{', '.join(c['signal_id'] for c in e.cards[1:])}.")
-    if top is not None and len(r.entries) > top:
-        yield f"  ... and {len(r.entries) - top} more."
-    if r.unranked:
-        yield f"Not ranked, for want of a range on the finder's years: {', '.join(c['signal_id'] for c in r.unranked)}."
+                   f"{', '.join(c['signal_id'] + (f' (its card: {_status(c)})' if _past(e) else '') for c in e.cards[1:])}.")
+    if top is not None and len(entries) > top:
+        yield f"  ... and {len(entries) - top} more."
+    if apart:
+        yield "Not measured beyond the baseline, so not ranked" + (" (without --cards-only it is worked out):" if not r.values else ":")
+        yield from (f"  {c['signal_id']}  {about(c)}  | {_line(c.get('title'))}. Its card: {_status(c)}." for c in apart)
+    if unranked:
+        yield f"Not ranked, for want of a range on the finder's years: {', '.join(c['signal_id'] for c in unranked)}."
     if r.failed:
         yield "Not recomputed, so near-copies among them may be missed:"
         yield from (f"  {sid}: {_line(why)}" for sid, why in sorted(r.failed.items()))

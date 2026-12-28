@@ -20,6 +20,10 @@ better than those ranked low, and which kinds of outcome held up. Near-copies co
 
 One summary row a signal is kept for each time the command is run (`new_days/` in the ledger), and no daily values.
 No tool reads them, and no confirmation, card or rank changes.
+
+For volatility and volume this is the plain result, as on the card, and not what is left beyond the baseline, which the
+ranking reads. The baseline learns its weights from all earlier outcomes (engine/sandbox/yardstick.py), the held-back
+ones among them, so it may not be used here. The output says so.
 """
 from __future__ import annotations
 
@@ -45,7 +49,7 @@ from ..storage import open_storage
 from ..util import parse_date
 from .evidence import YEAR, Entry, direction, recomputed, spec_of
 from .listing import NAMES, about, ranking
-from .model import SIZE_MIDDLE, family
+from .model import RETURN, SIZE_MIDDLE, family
 
 STORE = "curated"
 SETTING = "new_days_from"
@@ -128,7 +132,7 @@ def measure(card: Mapping, market: MarketData, values: np.ndarray, start: date) 
     if len(use) < LEAST_DAYS or not (daily * daily).mean() > 0:
         return None
     day = [date.fromordinal(int(k) + date(1970, 1, 1).toordinal()) for k in (new.keys[0], new.keys[-1])]
-    return Measured(day[0], day[1], new.keys[use], direction(card) * daily / math.sqrt((daily * daily).mean()), spec.horizon)
+    return Measured(day[0], day[1], new.keys[use], direction(card, beyond=False) * daily / math.sqrt((daily * daily).mean()), spec.horizon)
 
 
 def _error(days: np.ndarray, daily: np.ndarray, window: int, calendar: np.ndarray) -> float | None:
@@ -244,6 +248,9 @@ def report(r: NewDays, cards: Mapping[str, dict]) -> Iterator[str]:
                     + ("held up" if mean > half else "went the other way" if mean < -half else "cannot be told from luck yet")
                     if half is not None else f"average day {mean:+.3f}, too few days for a range")
             yield f"  {name:<20} {count:4d} signals, {ahead} on the side they claimed (luck: half); {said}"
+        if any(family(row["outcome"]) != RETURN for row in r.rows):
+            yield ("For volatility and volume this is the plain result, which a signal also gets for repeating the recent past. \"Held "
+                   "up\" does not say that it adds to the baseline, and a group that mixes kinds is lifted by them.")
         yield "A group's range allows for its signals moving together. Many signals over few weeks are still few weeks."
         yield ""
         yield "One by one, for the record only"

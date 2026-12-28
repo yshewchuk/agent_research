@@ -6,19 +6,28 @@ import pytest
 
 from engine import cli, runs
 from engine.ranking import evidence, listing, proof
-from engine.ranking.evidence import Values, near_copies, results
+from engine.confirmation import confirmation
+from engine.heldback import judge, stretch
+from engine.measure import measure_signal
+from engine.outcomes import OutcomeSpec, baseline_values, outcome_values
+from engine.ranking.evidence import Values, near_copies, not_beyond, results
 from engine.ranking.model import Fit, Pair
 from engine.sandbox import lockdown
 from engine.storage import open_storage
 from tests.paperkit import FUNDS, SEEN, World
+from tests.study_confirmation import market_of, moves, slow
 
-RETURN, VOLATILITY = "forward_return", "forward_volatility"
+RETURN, VOLATILITY, VOLUME = "forward_return", "forward_volatility", "forward_volume"
 
 
 def span(result, t):
     """A 90% range that gives this result this t."""
     half = 1.6449 * abs(result / t)
     return [result - half, result + half]
+
+
+def beyond(result, t):
+    return {"partial_rank_correlation": result, "partial_rank_correlation_range_90": span(result, t)}
 
 
 def card(number, finder_t=3.0, later_t=1.0, kind=RETURN, symbol="AAA", horizon=5, run=None, way=1, **more):
@@ -56,6 +65,100 @@ def test_the_latest_recheck_and_a_payoff_claim_decide_which_numbers_are_read():
     payoff["unseen"]["judged"].update(result_less_lean=-0.02, range_90=span(-0.02, 1.2))
     finder, after = results(payoff)
     assert (finder.t, after.t) == pytest.approx((4.0, 1.2))
+
+
+def activity_card(number, finder_t, later_t, kind=VOLUME, **more):
+    """A card with a very high plain correlation on both stretches, and these results beyond the baseline."""
+    out = card(number, 100.0, 4.0, kind=kind, **more)
+    out["measurements"].update(rank_correlation=0.9, rank_correlation_range_90=[0.88, 0.92])
+    for measured, result, t in ((out["measurements"], 0.05, finder_t), (out["unseen"]["measurements"], math.copysign(0.03, later_t or 1), later_t)):
+        if t is not None:
+            measured["baseline"] = beyond(result, t)
+    return out
+
+
+def test_volatility_and_volume_are_read_beyond_the_baseline_on_both_sides():
+    found = activity_card(1, 2.4, -0.7)
+    assert confirmation(found)["status"] == "confirmed"                              # by its plain correlation
+    finder, after = results(found)
+    assert (finder.t, after.t) == pytest.approx((2.4, -0.7))
+    found["measurements"]["baseline"] = beyond(-0.05, 2.4)                           # beyond the baseline it leans the other way
+    assert evidence.direction(found) == -1 and evidence.direction(found, beyond=False) == 1
+    assert results(found)[1].t == pytest.approx(0.7)
+    # the others keep what their confirmation reads, whatever the baseline's figure is
+    for kind, outcome in ((RETURN, {}), ("forward_group_return", {"symbols": ["AAA", "BBB"]})):
+        other = card(1, 3.0, 2.0, kind=kind)
+        other["outcome"].update(outcome)
+        other["measurements"]["baseline"] = beyond(-0.5, 50.0)
+        assert [r.t for r in results(other)] == pytest.approx([3.0, 2.0]) and not not_beyond(other)
+
+
+def engine_card(number, market, values, spec, finder, held):
+    """A card as the engine would write it: both stretches measured and judged by its own functions."""
+    x = np.asarray(values, dtype=float)
+    seen = market_of({s: np.log(market.column(s, "close")[:finder]) for s in market.symbols})
+    y, base, days = outcome_values(market, spec), baseline_values(market, spec), list(range(finder + held))
+    own = measure_signal(x[:finder], outcome_values(seen, spec), baseline_values(seen, spec), days[:finder], False, spec.horizon)
+    later = measure_signal(x[finder:], y[finder:], base[finder:], days[finder:], False, spec.horizon)
+    judged = judge(spec, stretch(seen, x[:finder], spec), stretch(market, x, spec, finder), later["rank_correlation"])
+    return {"signal_id": f"sig-{number:04d}", "title": f"signal {number}", "store": "noise", "seen_through": finder - 1, "run": f"run-{number}",
+            "outcome": spec.as_dict(), "measurements": own, "unseen": {"last_day": finder + held - 1, "measurements": later, "judged": judged}}
+
+
+@pytest.fixture(scope="module")
+def copying():
+    """One market, and two signals on its volatility: a copy of the baseline, and one that knows something more."""
+    rng, finder, held = np.random.default_rng(11), 1500, 600
+    n = finder + held
+    known = slow(rng, 0.9, n)
+    moved = moves(rng, n) * np.exp(0.6 * np.concatenate(([0.0], known[:-1])))
+    market = market_of({"A": np.cumsum(moved)})
+    spec = OutcomeSpec(VOLATILITY, "A", 5)
+    base = baseline_values(market, spec)
+    copy = base * np.exp(0.05 * rng.normal(size=n))
+    more = np.log(base) + 0.3 * known
+    return market, spec, copy, more, [engine_card(1, market, copy, spec, finder, held), engine_card(2, market, more, spec, finder, held)]
+
+
+def test_a_copy_of_the_baseline_is_confirmed_and_still_ranks_below_one_that_holds_more(copying):
+    cards = copying[-1]
+    plain = [evidence._t(*evidence._statistic(c, c["measurements"], beyond=False)) for c in cards]
+    assert min(plain) > 10 and all(confirmation(c)["status"] == "confirmed" for c in cards)
+    (copy, copy_after), (more, more_after) = map(results, cards)
+    assert copy.t < 2.5 and copy_after.t < 1.6449 and more.t > 5 and more_after.t > 3
+    found = listing.ranked("noise", cards, {}, {})
+    assert [e.signal_id for e in found.entries] == ["sig-0002", "sig-0001"]
+
+
+def test_a_card_without_the_figure_is_set_apart_and_never_read_by_its_plain_one():
+    whole, no_unseen, no_own = activity_card(1, 3.0, 2.0), activity_card(2, 3.0, None), activity_card(3, None, 2.0, kind=VOLATILITY)
+    no_range, none_held = activity_card(4, 3.0, 2.0), activity_card(5, 3.0, None)
+    no_range["unseen"]["measurements"]["baseline"]["partial_rank_correlation_range_90"] = None
+    del none_held["unseen"]                                                          # nothing was held back: nothing is missing
+    cards = [whole, no_unseen, no_own, no_range, none_held, card(6)]
+    assert [not_beyond(c) for c in cards] == [False, True, True, True, False, False]
+    found = listing.ranked("curated", cards, {}, {})
+    assert {e.signal_id for e in found.entries} == {"sig-0001", "sig-0005", "sig-0006"}
+    text = "\n".join(listing.report(found))
+    apart = text.split("Not measured beyond the baseline, so not ranked (without --cards-only it is worked out):")[1]
+    assert all(f"sig-{n:04d}" in apart for n in (2, 3, 4)) and apart.count("Its card: confirmed") == 3
+
+
+def test_the_missing_figure_is_worked_out_on_the_cards_own_days(copying):
+    market, spec, copy, more, cards = copying
+    y, base = outcome_values(market, spec), baseline_values(market, spec)
+    for values, right in zip((copy, more), cards):
+        lacking = {**right, "measurements": {**right["measurements"], "baseline": {"rank_correlation": 0.5}},
+                   "unseen": {**right["unseen"], "measurements": {**right["unseen"]["measurements"], "baseline": None}}}
+        assert not_beyond(lacking)
+        args = market, np.asarray(values, dtype=float), y, base, np.arange(len(market)) + spec.horizon, spec.horizon
+        filled = evidence._filled(lacking, *args)
+        assert not not_beyond(filled) and not_beyond(lacking)                        # the card on record is left as it is
+        for ours, theirs in zip(results(filled), results(right)):
+            assert (ours.t, ours.years) == pytest.approx((theirs.t, theirs.years))
+        # where the plain result does not come out as on the card, these are not the card's days
+        lacking["unseen"]["measurements"]["rank_correlation"] += 0.05
+        assert not_beyond(evidence._filled(lacking, *args))
 
 
 def test_nothing_about_costs_profit_or_strategies_is_read():
@@ -164,6 +267,25 @@ def test_too_few_pairs_give_an_order_and_no_chances():
     assert "makes it" not in text
 
 
+def test_made_up_records_follow_signals_registered_below_the_finders_bar():
+    pairs, _, _ = proof.made_up(np.random.default_rng(0), [Pair(VOLUME, str(n), 0.5 if n % 2 else 4.0, 1.0, 3.0) for n in range(400)])
+    low, high = ([p.finder_t for p in pairs[k::2]] for k in (1, 0))
+    assert 0.5 <= min(low) < 1.0 and min(high) >= proof.FINDER_BAR
+
+
+def test_one_kind_can_be_listed_and_the_head_counts_each_kind():
+    cards = [activity_card(n, 4.0 + n / 10, 3.0, run=f"run-{n}") for n in (1, 2)] + [card(n, 2.5, -1.0) for n in (3, 4, 5)]
+    found = listing.ranked("curated", cards, {}, {})
+    text = "\n".join(listing.report(found))
+    assert "volume: 2 signals, 2 in the top half" in text and "  return: 3 signals, 1 in the top half" in text
+    assert "means beyond the baseline" in text and "2 held up beyond the baseline (2 confirmed on their cards)" in text
+    assert text.count("Its card: confirmed") == 2
+    returns = "\n".join(listing.report(found, kind=RETURN))
+    assert "sig-0001" not in returns and "top half" not in returns and "beyond the baseline" not in returns
+    assert "   3.  sig-0003" in returns and "5 signals" in returns                   # its place among all, and the fit of all
+    assert "and 1 more" in "\n".join(listing.report(found, top=1, kind=VOLUME))
+
+
 # ---------- near-copies, and what a signal adds ----------
 
 def series(rng, days=800, memory=0.9):
@@ -207,6 +329,23 @@ def test_a_signal_adds_what_those_above_it_do_not_hold():
     assert first["beside"] == pytest.approx(first["alone"]) and first["new"] == pytest.approx(1.0)
     assert copy["alone"] > 0.35 and abs(copy["beside"]) < 0.06 and copy["new"] < 0.15
     assert new["alone"] > 0.2 and new["beside"] > 0.2 and new["new"] > 0.95
+
+
+def test_for_volume_the_baseline_is_no_shared_luck_and_nothing_a_signal_adds():
+    rng, days = np.random.default_rng(6), list(range(1500))
+    base, one, two = series(rng, 1500, 0.99), rng.normal(size=1500), rng.normal(size=1500)
+    y = 3 * base + one + two + rng.normal(size=1500)
+    signals = {"sig-0001": 3 * base + one, "sig-0002": 3 * base + two, "sig-0003": 3 * base + one + 0.1 * rng.normal(size=1500),
+               "sig-0004": base + 0.05 * rng.normal(size=1500)}
+    values = {sid: Values(days, x, y, base) for sid, x in signals.items()}
+    cards = [activity_card(n, 3.0, 2.0) for n in range(1, 5)]
+    assert [[c["signal_id"] for c in group] for group in near_copies(cards, values)] == [["sig-0001", "sig-0003"], ["sig-0002"], ["sig-0004"]]
+    ranked = [evidence.entry([c]) for c in cards]
+    evidence.add_to_those_above(ranked, values)
+    first, other, twin, copy = (e.adds for e in ranked)
+    assert 0.3 < first["alone"] < 0.8 and first["beside"] == pytest.approx(first["alone"]) and first["new"] == pytest.approx(1.0)
+    assert other["beside"] > 0.3 and other["new"] > 0.8 and abs(twin["beside"]) < 0.1 and twin["new"] < 0.2
+    assert abs(copy["alone"]) < 0.08 and abs(copy["beside"]) < 0.08
 
 
 # ---------- the command ----------

@@ -319,6 +319,8 @@ def build_parser() -> argparse.ArgumentParser:
             _add_instance(r)
             r.add_argument("--store", required=True, choices=[*STORE_ROOTS, "intraday"])
             r.add_argument("--top", type=int, metavar="N", help="show only the first N (default: all)")
+            r.add_argument("--kind", choices=["return", "relative return", "group return", "volatility", "downside volatility", "volume"],
+                           help="show only signals on this kind of outcome, each at its place among all")
             r.add_argument("--cards-only", action="store_true",
                            help="read the cards and no data: near-copies and what a signal adds are then mostly unknown")
             r.add_argument("--parallel", type=int, default=3, metavar="N", help="signals recomputed at a time (default: 3)")
@@ -798,11 +800,12 @@ def cmd_similar(args) -> int:
 
 
 def cmd_rank_signals(args) -> int:
-    from .ranking.listing import ranking, report
+    from .ranking.listing import NAMES, ranking, report
 
     if args.parallel < 1 or (args.top is not None and args.top < 1):
         raise ValueError("--parallel and --top must be at least 1")
-    for line in report(ranking(resolve_instance(args.instance), args.store, args.cards_only, args.parallel), args.top):
+    found = ranking(resolve_instance(args.instance), args.store, args.cards_only, args.parallel)
+    for line in report(found, args.top, next((k for k, name in NAMES.items() if name == args.kind), None)):
         print(line)
     return 0
 
