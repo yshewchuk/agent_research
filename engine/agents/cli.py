@@ -33,6 +33,9 @@ def add_parsers(sub, add_instance) -> None:
     r.add_argument("--effort", choices=EFFORTS,
                    help="effort level (default: efforts.<role> in config/budgets.yaml, else medium)")
     r.add_argument("--max-turns", type=int, metavar="N", help="default: per_run.max_turns in config/budgets.yaml")
+    r.add_argument("--provider", choices=("claude", "codex"), default="claude",
+                   help="codex: OpenAI's Codex CLI on a ChatGPT plan, only where codex.own_data in config/agents.yaml is true: "
+                        "what the agent sees of your data then goes to OpenAI (docs/bench.md)")
     r.set_defaults(func=cmd_agent_run)
 
     s = asub.add_parser("score", help="compare what ended runs registered with the relationships known to be in a store")
@@ -109,6 +112,8 @@ def add_parsers(sub, add_instance) -> None:
     b.add_argument("--stop-after", type=int, metavar="S", help="with --shared-record: end a row once S sessions in a row have added no "
                                                                "confirmed effect; --runs is then the most it may have")
     b.add_argument("--reserved", action="store_true", help="final hard, questions, graded, sources, marketwide, stocks, developer or earlier-work check on separate seeds, totals only")
+    b.add_argument("--findable-floor", type=float, metavar="X", help="marketwide suite: pass over markets with fewer than X findable "
+                   "effects, worked out before any session (docs/bench.md; default: take every market)")
     b.add_argument("--seed", type=int, default=0, help="first market seed, or offset with --reserved (default 0)")
     b.add_argument("--assignment", metavar="FILE", help="the agent's assignment, unless the set-up's bench.yaml names one (default: finder_open.md or developer_open.md)")
     b.add_argument("--variants", metavar="LIST", help="method paragraphs to use, one per run in turn, e.g. a,b,c")
@@ -119,11 +124,15 @@ def add_parsers(sub, add_instance) -> None:
     b.add_argument("--effort", choices=EFFORTS, help="effort level for every agent of a set-up whose bench.yaml names "
                                                     "none (default: the set-up's config/budgets.yaml, else medium)")
     b.add_argument("--max-turns", type=int, metavar="N", help="turns for every agent, unless the set-up's bench.yaml says")
-    b.add_argument("--parallel", type=int, metavar="K", help="agents at once within a trial, or over all rows with "
-                                                             "--shared-record (default: config/agents.yaml)")
+    b.add_argument("--parallel", type=int, metavar="K", help="agents at once, over all markets and set-ups "
+                                                             "(default: config/agents.yaml)")
     b.add_argument("--score-parallel", type=int, metavar="K",
                    help="developer and earlier-work suites: strategy replays at once while scoring, which goes on while "
-                        "sessions run, and earlier-work markets built at once (default: a third of the processors)")
+                        "sessions run (default: a third of the processors)")
+    b.add_argument("--market-store", metavar="DIR", help="where built markets are kept to be used again, or `none` to build "
+                   "every market anew (default: the folder market-store beside the output folder; none with --smoke)")
+    b.add_argument("--build-parallel", type=int, metavar="K", help="markets built at once "
+                   "(default: --score-parallel, else a third of the processors)")
     b.add_argument("--evaluator", action="store_true",
                    help="also review the evaluator's control set under each set-up (builds it first: several minutes)")
     b.add_argument("--evaluator-control", metavar="DIR",
@@ -155,7 +164,7 @@ def add_parsers(sub, add_instance) -> None:
     ex.add_argument("--add", type=int, required=True, metavar="N",
                     help="sessions to add to every row; 0 only holds those that an interruption left out")
     ex.add_argument("--stop-after", type=int, metavar="S", help="a new stop rule for the rows, 0 for none (without it: the rule they have)")
-    ex.add_argument("--parallel", type=int, metavar="K", help="rows at once (default: config/agents.yaml)")
+    ex.add_argument("--parallel", type=int, metavar="K", help="agents at once, over all rows (default: config/agents.yaml)")
     ex.set_defaults(func=cmd_agent_extend_shared)
 
     sh = asub.add_parser("compare-shared", help="set finder sessions that share a record against independent ones on the same markets",
@@ -212,8 +221,13 @@ def cmd_agent_run(args) -> int:
     inst = resolve_instance(args.instance)
     try:
         with terminate_as_interrupt():
+            api = None
+            if args.provider == "codex":
+                from .codex import Codex
+                api = Codex.for_own_data(inst, args.role, args.store, args.assignment, args.model, args.effort, signal_id=args.signal,
+                                         say=lambda text: print(text, file=sys.stderr, flush=True))
             summary = run_agent(inst, args.role, args.store, args.assignment, args.variant, args.model, args.max_turns,
-                                effort=args.effort, strategy_id=args.strategy, signal_id=args.signal)
+                                effort=args.effort, strategy_id=args.strategy, signal_id=args.signal, bench_api=api)
     except KeyboardInterrupt:
         print("interrupted: the agent was stopped, its run ended and its folders removed", file=sys.stderr)
         return 130
@@ -310,8 +324,10 @@ def cmd_agent_trial(args) -> int:
 def cmd_agent_bench(args) -> int:
     from .bench import SCORECARD_TEXT, format_bench, read_setup, run_bench
     from .launcher import terminate_as_interrupt
+    from .scoring_jobs import default_limit
     from .session_survey import survey_bench
 
+    store = args.market_store or ("none" if args.smoke else Path(args.out).expanduser().resolve().parent / "market-store")
     variants = [v.strip() for v in args.variants.split(",") if v.strip()] if args.variants else None
 
     def say(text: str) -> None:
@@ -326,7 +342,10 @@ def cmd_agent_bench(args) -> int:
                              effort=args.effort, max_turns=args.max_turns, parallel=args.parallel,
                              score_parallel=args.score_parallel, earlier=args.earlier, shared_record=args.shared_record,
                              rows=args.rows, stop_after=args.stop_after, keep=args.keep, evaluator=args.evaluator,
-                             evaluator_control=args.evaluator_control, say=say)
+                             evaluator_control=args.evaluator_control, market_store=None if store == "none" else store,
+                             findable_floor=args.findable_floor,
+                             build_parallel=default_limit() if args.build_parallel is args.score_parallel is None else args.build_parallel,
+                             say=say)
     except KeyboardInterrupt:
         # the folder run_bench wrote to; its first scorecard comes before the first agent, so one does not mean any ran
         scorecard = Path(args.out).expanduser().resolve() / SCORECARD_TEXT

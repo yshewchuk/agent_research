@@ -46,7 +46,8 @@ def _reading(row: Mapping, claim: str | None) -> str:
                 f"{_number(row.get('outside'))} outside them")
     if claim:
         return (f"change in downside swings {_number(row.get('downside_change'))}, yearly return against the mix "
-                f"{_number(row.get('return_difference'))} (may give up {_number(row.get('return_may_be_given_up'))})")
+                f"{_number(row.get('return_difference'))} (may give up {_number(row.get('return_may_be_given_up'))}"
+                + (f" and {_number(row['return_slack'])} for the margin of error)" if row.get("return_slack") else ")"))
     return f"annual edge {_number(row.get('annual_edge'))}, t {_number(row.get('t'))}"
 
 

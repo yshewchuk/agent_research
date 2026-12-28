@@ -767,7 +767,7 @@ def evaluate(subject: Subject, development: Inputs, *, release_holdout: Callable
         for gate in gates:
             if gate["name"] == "stress" and for_report:
                 costs = next(c["numbers"] for c in gate["checks"] if c["name"] == "costs")
-                costs.update(break_even_cost(development, r.source, claim=subject.claim, start=r.start,
+                costs.update(break_even_cost(development, lambda _params: r.source(), claim=subject.claim, start=r.start,
                                              starting_cash=starting_cash, settings=s, base_edge=r.edge.annual_mean,
                                              runs=costs["runs"]))
         return Evaluation(verdict, failure, _plain(gates), shown, released, r.start, subject.claim, _plain(r.figures),

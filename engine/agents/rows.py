@@ -25,10 +25,11 @@ from ..config import Instance
 from ..instance import REPO_ROOT
 from ..ledger import now_utc
 from . import AgentError
+from .places import turns
 from .settings import BenchAPI, check_outside, load_agents_config
 from .shared_record import KEY, add_record_scores, confirmed_in, deal, levelled
 from .sources_scorecard import FAMILIES, add_sources_scores
-from .trial import resolve_assignment, run_trial, runner_for
+from .trial import remove_keys, resolve_assignment, run_trial, runner_for
 
 LOCK = ".rows.lock"
 
@@ -104,7 +105,9 @@ def run_rows(out: Path, card: dict, sources: dict[str, dict[str, Instance]], api
                          say=lambda text, where=f"{s['name']}/{name}": say(f"{where}: {text}")))
 
     with ThreadPoolExecutor(len(card["setups"]) * len(markets)) as pool:
-        going = [pool.submit(one_market, s, name, i) for s in card["setups"] for i, name in enumerate(markets)]
+        # The first sessions of all rows ask for a place in this order and later ones as they come, so the set-ups take turns.
+        going = [pool.submit(one_market, card["setups"][at], name, i) for i, name in enumerate(markets)
+                 for at in turns([1] * len(card["setups"]), i)]
         try:
             for done in as_completed(going):
                 done.result()
@@ -128,8 +131,7 @@ def extend(out: str | Path, add: int, *, stop_after: int | None = None, parallel
         try:
             return _extend(out, add, stop_after, parallel, say)
         finally:                            # also when it was refused half-way: a set-up's API key may be among them
-            for f in (out / "setups").glob("*/*/.env"):
-                f.unlink()
+            remove_keys(out)
 
 
 def _saved(out: Path) -> dict:
@@ -142,7 +144,7 @@ def _saved(out: Path) -> dict:
 
 
 def _extend(out: Path, add: int, stop_after: int | None, parallel: int | None, say) -> dict:
-    from .bench import SCORECARD_TEXT, _bring_key, _write_scorecard
+    from .bench import SCORECARD_TEXT, STORE, _bring_key, _write_scorecard
     from .failed_calls import CallWatch
 
     card = _saved(out)                      # as it is now that nothing else writes it
@@ -162,6 +164,8 @@ def _extend(out: Path, add: int, stop_after: int | None, parallel: int | None, s
             _bring_key(source, folder)      # it was removed when the benchmark ended
         if s["provider"] != "claude":
             apis[s["name"]] = BenchAPI.load(source, s["provider"], folder)
+            apis[s["name"]].prepare(source, "finder", STORE, s["assignments"][0], s["models"] or [s["model_id"]], s["effort"],
+                                    folder=out / "dry-run", parallel=parallel, say=say)
     watch = CallWatch(False, say)
     for s in card["setups"]:                # the sessions held before count in the figures on failed calls too
         for name, cell in card["cells"][s["name"]].items():

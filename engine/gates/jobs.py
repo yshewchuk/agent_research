@@ -20,7 +20,8 @@ from .edge import daily_returns, fair_benchmark
 
 # What the stress checks ask of a run, in words, and the names of the median rule's numbers.
 ASKED = {RETURN: ("edge positive", "edge", "annual_edge"),
-         LOWER_RISK: ("downside swings smaller than the fixed mix's and no more yearly return given up than that is worth",
+         LOWER_RISK: ("downside swings smaller than the fixed mix's and no more yearly return given up than that is worth, "
+                      "within part of the margin of error",
                       "reduction in downside swings", "downside_reduction"),
          STEADY: ("yearly growth above cash over its variation higher than the fixed mix's and the plain mix's",
                   "gain in that figure", "steadiness_gain"),
@@ -93,7 +94,7 @@ class Judge:
             change = found.numbers["downside_change"]
             return (claims.stands(found, self.settings), -math.inf if change is None else -change,
                     {k: found.numbers[k] for k in ("downside_change", "downside_t", "return_difference",
-                                                   "return_may_be_given_up", "worst_fall", "mix_worst_fall")})
+                                                   "return_may_be_given_up", "return_slack", "worst_fall", "mix_worst_fall")})
         return found.stands(), found.size, {k: found.numbers[k] for k in READ[self.claim]}
 
     def min_t(self) -> float:

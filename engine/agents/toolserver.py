@@ -456,7 +456,7 @@ TOOL_SPECS.update({
             "its yearly volatility, its t-statistic, the block length and the holding period. `screen`: the fixed "
             "level the t-statistic must reach, and whether it does; no trial count enters it; for `lower_risk`, "
             "each rule of that claim: swings on falling days smaller by a set share and clearly so, no more yearly "
-            "return given up than that is worth, "
+            "return given up than that is worth, within part of the margin of error, "
             "the worst fall, and doing better than holding less of the mix; for `steady_growth` and `falling_markets`, "
             "each rule of theirs. `evidence`: the "
             "length in bars of the holdout (the unseen data the evaluator will use), the bar there, the share of "

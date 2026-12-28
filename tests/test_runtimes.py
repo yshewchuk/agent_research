@@ -17,9 +17,7 @@ import stat
 import tempfile
 import threading
 import time
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
-from functools import partial
 from pathlib import Path
 
 import pytest
@@ -87,6 +85,7 @@ class Machine(FakeSystem):
 def fresh_process(monkeypatch):
     """Each test starts like a new process: it holds no runtime yet."""
     monkeypatch.setattr(runtimes, "_HELD", {})
+    monkeypatch.setattr(runtimes, "_READ", {})
     yield
     let_go()
 
@@ -618,6 +617,95 @@ def test_a_tool_call_never_builds_and_refuses_what_no_longer_holds(inst, root, m
     assert "started before" in call_tool(inst, record["id"], "explore", call)["error"]["message"]
 
 
+def _same_size_and_time(path):
+    before, text = path.stat(), path.read_bytes()
+    path.write_bytes(text[:-1] + b" ")
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert (path.stat().st_size, path.stat().st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+
+
+def _put_in_its_place(path):
+    shutil.copy2(path, path.with_name("other"))
+    _same_size_and_time(path.with_name("other"))
+    os.replace(path.with_name("other"), path)
+
+
+@pytest.fixture
+def opened(inst, root, machine, monkeypatch):
+    """An open run whose runtime this process has read in full. Returns (open its tools again, its folder, the readings)."""
+    record = runs.start_run(inst, open_storage(inst), "finder", "disguised")
+    monkeypatch.setattr(runtimes, "SETTLED", 0.0)
+    time.sleep(0.05)                            # the clock behind a file's times is coarser than `time.time`
+    readings, read = [], runtimes._files
+    monkeypatch.setattr(runtimes, "_files", lambda *a: readings.append(1) or read(*a))
+    assert runs.open_run(inst, record["id"]).runner and len(readings) == 1
+    return lambda: runs.open_run(inst, record["id"]).runner, Path(record["runtime"]), readings
+
+
+def test_later_calls_of_a_process_read_the_files_only_when_something_changed(opened, inst, root):
+    again, folder, readings = opened
+    (folder / "jobs" / "job-x").mkdir()          # every simulation makes one
+    for _call in range(3):
+        assert again().config.runtime_dir == folder
+    assert len(readings) == 1
+    path = folder / SITE / "research_sandbox" / "ta.py"
+    os.utime(path)                               # touched, and still what was proven
+    again()
+    assert len(readings) == 2
+    runtimes._READ.clear()                       # another process
+    time.sleep(0.05)
+    again()
+    again()
+    assert len(readings) == 3
+    runtimes.resolve(config(root))               # one that prepares a runtime always reads
+    runtimes.resolve(config(root))
+    assert len(readings) == 5
+
+
+@pytest.mark.parametrize("where, how, said", [
+    (f"{SITE}/research_sandbox/lockdown.py", _same_size_and_time, "lockdown.py"),
+    (f"{SITE}/research_sandbox/lockdown.py", _put_in_its_place, "lockdown.py"),
+    (f"{SITE}/research_sandbox/extra.py", lambda p: p.write_text("x = 1\n"), "extra.py"),
+    (f"{SITE}/research_sandbox/ta.py", Path.unlink, "ta.py"),
+    ("venv/bin/python", lambda p: (p.unlink(), p.symlink_to("/bin/true")), "venv/bin/python"),
+    (f"{SITE}/research_sandbox/market.py", lambda p: p.chmod(0o666), "market.py can be written by other users"),
+    (f"{SITE}/research_sandbox/market.py", lambda p: p.chmod(0o600), "market.py"),
+    (f"{SITE}", lambda p: p.chmod(0o777), "can be written by other users"),
+    ("runtime.json", Path.unlink, "no usable runtime.json"),
+    ("jobs", lambda p: p.chmod(0o777), "jobs folder"),
+])
+def test_a_change_between_two_calls_of_a_process_is_refused(opened, where, how, said):
+    again, folder, _readings = opened
+    again()
+    how(folder / where)
+    for _call in range(2):
+        with pytest.raises(NotReady) as e:
+            again()
+        assert said in str(e.value) and "Nothing was started" in str(e.value)
+
+
+def test_a_reading_too_close_to_a_change_or_with_one_during_it_is_not_relied_on(opened, monkeypatch):
+    again, folder, readings = opened
+    path = folder / SITE / "research_sandbox" / "ta.py"
+    monkeypatch.setattr(runtimes, "SETTLED", 60.0)
+    os.utime(path)
+    again()
+    again()
+    assert len(readings) == 3                    # changed a moment ago: each call reads
+    monkeypatch.setattr(runtimes, "SETTLED", 0.0)
+    counted = runtimes._files
+
+    def changed_meanwhile(*args):
+        found = counted(*args)
+        os.utime(path)
+        return found
+
+    time.sleep(0.05)
+    monkeypatch.setattr(runtimes, "_files", changed_meanwhile)
+    again()
+    assert not runtimes._READ and len(readings) == 4
+
+
 @pytest.mark.parametrize("mode", ["auto", ""])
 @pytest.mark.parametrize("later", ["", "elsewhere"])
 def test_a_runs_leftover_jobs_go_wherever_the_setting_points_at_its_end(inst, root, machine, tmp_path, mode, later):
@@ -801,11 +889,10 @@ def test_a_bench_prepares_its_sandbox_once_before_its_sessions(root, machine, mo
     assert seen == [(1, root / name)] and (str(root), name) in runtimes._HELD       # held until the bench ends
 
 
-def _built_apart(job) -> dict:
+def _built_apart(about, to) -> dict:
     """Stands for one market of the earlier-work suite, built in a process of its own."""
-    out, name, *_ = job
-    inst = Instance(init_instance(out / "markets" / name, "calibration"))
-    return {"instance": inst, "runtime": runner_for(inst).config.runtime_dir, "proofs": len(runtimes.SYSTEM.proofs)}
+    inst = Instance(init_instance(to["instance"], "calibration"))
+    return {"holds": "", "runtime": str(runner_for(inst).config.runtime_dir), "proofs": len(runtimes.SYSTEM.proofs)}
 
 
 def test_markets_built_side_by_side_share_one_sandbox_that_is_ready_before_them(root, machine, monkeypatch, tmp_path):
@@ -813,12 +900,11 @@ def test_markets_built_side_by_side_share_one_sandbox_that_is_ready_before_them(
     shutil.copytree(engine.instance.TEMPLATES, templates)
     (templates / "config" / "runner.yaml").write_text(yaml.safe_dump(settings(root)))
     monkeypatch.setattr(engine.instance, "TEMPLATES", templates)
-    monkeypatch.setattr(bench, "ProcessPoolExecutor", partial(ProcessPoolExecutor, mp_context=fork))
-    monkeypatch.setattr(bench, "_build_earlier_market", _built_apart)
+    monkeypatch.setattr(bench, "_build_market", _built_apart)
 
-    built = bench.build_markets(tmp_path / "bench", 0, earlier_markets=2, workers=2, say=lambda text: None)
+    built = bench.build_markets(tmp_path / "bench", 0, suite="earlier-work", count=2, workers=2, say=lambda text: None)
     name, = finished(root)
-    assert [(m["runtime"], m["proofs"]) for m in built.values()] == [(root / name, 1)] * 4       # the parent's one proof
+    assert [(m["runtime"], m["proofs"]) for m in built.values()] == [(str(root / name), 1)] * 4       # the parent's one proof
     assert len(machine.proofs) == 1 and (str(root), name) in runtimes._HELD
     assert sorted(p.name for p in (tmp_path / "bench").iterdir()) == ["markets"]
 

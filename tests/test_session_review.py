@@ -142,13 +142,14 @@ def developer_output(root: Path, after_checks: bool = True) -> Path:
         (book / "trials" / f"{run}.jsonl").write_text("".join(json.dumps(t) + "\n" for t in forms))
         if action == "declined":
             (book / "declines" / "dc-0001.json").write_text(json.dumps({"decline_id": "dc-0001", "run": run, "reasons": f"No form of {market} held."}))
+        verdict = "insufficient_evidence" if market == "m02" else "holdout_not_released"
         closing = f"I ended with {len(forms)} forms on {market}. I could not see how long the strategy waits between trades."
         (folder / "transcript.jsonl").write_text(transcript(forms, closing))
         (folder / "agent_summary.json").write_text(json.dumps({
             "final_text": closing, "turns": len(forms) + 1, "max_turns": 150, "wall_seconds": 60.0 * n, "trials": len(forms),
             "tool_calls": {"total": len(forms)}, "budget": {"max_tool_calls": 400, "max_trials": 300, "max_minutes": 90.0}}))
-        strategies = [{"strategy_id": "str-0001", "claim": "return", "gates_verdict": "parked", "gates_failure_category": "evidence",
-                       "score": score}] if action == "submitted" else []
+        strategies = [{"strategy_id": "str-0001", "claim": "return", "gates_verdict": verdict, "gates_failure_category": "evidence",
+                       "unseen_measure": 0.01, "score": score}] if action == "submitted" else []
         cells[market] = {"runs": [{"label": "01", "run": run, "ended": "finished", "instance": str(folder / "gone"), "situation": situation,
                                    "scored": True, "action": action, "score": score, "strategies": strategies}]}
         markets[market] = {"situation": situation, "answers": "x", "planted": []}
@@ -358,12 +359,12 @@ def test_the_digest_gives_every_developer_session_its_forms_its_end_and_its_loss
     assert digest["losses"]["tradable/declined_without_a_pass"]["points"] == 1.0
     text = format_digest(digest)
     assert "score 0.00 (0.40 before the gates' checks)" in text and "screen t 2.20 of 2.00 (passes), evidence 0.05 of 0.20" in text
-    assert "gates say parked (evidence)" in text and 'declined because: "No form of m04 held."' in text and "explore" not in text.split("What cannot")[1]
+    assert "gates say insufficient_evidence (evidence)" in text and 'declined because: "No form of m04 held."' in text and "explore" not in text.split("What cannot")[1]
 
 
-def test_an_older_developer_scorecard_has_one_score(tmp_path):
+def test_an_older_developer_scorecard_has_the_same_main_score(tmp_path):
     _, _, digest = digest_of(developer_output(tmp_path, after_checks=False), tmp_path / "scratch")
-    assert digest["mean_score"] == pytest.approx(0.26) and "before the gates' checks" not in format_digest(digest)
+    assert digest["mean_score"] == pytest.approx(0.18) and "0.40 before the gates' checks" in format_digest(digest)
 
 
 def test_sessions_without_a_score_are_left_out_and_named(developer, tmp_path):
@@ -375,6 +376,18 @@ def test_sessions_without_a_score_are_left_out_and_named(developer, tmp_path):
     shutil.rmtree(out / "trials" / "mine" / "m02" / "runs" / "01" / "ledger-copy")
     _, _, digest = digest_of(out, tmp_path / "scratch")
     assert digest["sessions"] == 3 and digest["left_out"] == ["m01/01: not scored (the market could not be read)", "m02/01: its ledger is gone"]
+
+
+def test_an_older_scorecards_lost_session_is_left_out_though_it_had_a_score(developer, tmp_path):
+    out = tmp_path / "out"
+    shutil.copytree(developer, out)
+    card = json.loads((out / "scorecard.json").read_text())
+    row = card["cells"]["mine"]["m01"]["runs"][0]
+    row["ended"] = "error"
+    assert row["scored"]
+    (out / "scorecard.json").write_text(json.dumps(card))
+    _, _, digest = digest_of(out, tmp_path / "scratch")
+    assert "m01/01: not scored (the session was lost (error))" in digest["left_out"]
 
 
 # ---------- tool requests from a real instance ----------

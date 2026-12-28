@@ -1,11 +1,19 @@
-# Claude Code is the default and the only provider outside agent bench.
+# Claude Code is the default, and what runs on your own data use (but see codex.own_data).
 provider: claude
-# For generated benchmark markets only, choose openrouter or openai-compatible.
+# For generated benchmark markets only, choose openrouter, openai-compatible or codex.
 # Use models in budgets.yaml or --model. The key stays in the set-up's .env.
 api:
   base_url:              # OpenRouter defaults to https://openrouter.ai/api/v1
   key_env:               # OPENROUTER_API_KEY or OPENAI_API_KEY
   images: false          # set true for a model that takes pictures
+  hosts:                 # openrouter only, optional: [deepinfra, novita]. Requests go to these hosts alone, the first
+                         # that answers. The rules on keeping no data are sent in every case.
+# For provider codex: OpenAI's Codex CLI on a ChatGPT plan (docs/bench.md).
+codex:
+  home:                  # full path of the folder that holds the login, made for this alone: never ~/.codex
+  command: codex         # the Codex executable: a name on the PATH, or a full path
+  own_data: false        # true: `agent run --provider codex` may work on this instance's own data. Everything the agent
+                         # sees then goes to OpenAI, which keeps it: check the terms of your data providers first.
 
 # Each run gets a new, empty working directory under this folder, named with random characters
 # and removed afterwards. The agent is shown its path, so keep it neutral, and keep it outside

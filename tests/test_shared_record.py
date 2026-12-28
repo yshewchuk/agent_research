@@ -13,7 +13,7 @@ from signal import SIGINT
 import pytest
 import yaml
 
-from engine.agents import AgentError, bench, rows, trial
+from engine.agents import AgentError, bench, codex, rows, trial
 from engine.agents.bench import Setup, read_setup, run_bench
 from engine.agents.bench_market import HELD_BACK
 from engine.agents.graded_scorecard import compare_scorecards
@@ -24,7 +24,9 @@ from engine.cli import main
 from engine.config import Instance
 from engine.instance import TEMPLATES
 from engine.ledger import Ledger
-from tests.agentkit import MODEL, ledger_rows
+from tests import codex_stub
+from tests.agentkit import MODEL, holding, ledger_rows
+from tests.codexkit import make_login
 from tests.test_bench import needs_sandbox, scripted as register, setup_folder
 from tests.test_marketwide_bench import outcome_of
 
@@ -200,7 +202,26 @@ def test_assignments_are_dealt_in_turn_and_shifted_by_market_and_row(tmp_path, m
                      "none": ["two.md", "one.md", "two.md", "one.md", "two.md", "one.md"]}
     assert sorted(s["assignment"] for s in agents.saw["planted"]) == ["one.md"] * 3 + ["two.md"] * 3
     assert card["setups"][0]["assignments"] == ["one.md", "two.md"] and card["bench"]["sessions"] == 12
-    assert [len(s["runs"]) for s in agents.saw["planted"]] == [0, 1, 2] * 2 and agents.most == 1       # rows apart, one at a time
+    assert sorted(len(s["runs"]) for s in agents.saw["planted"]) == [0, 0, 1, 1, 2, 2] and agents.most == 1       # rows apart, one at a time
+
+
+def test_rows_are_scored_one_at_a_time(tmp_path, monkeypatch, markets, one_market, quiet):
+    """A scoring holds its market's tables in memory, and a row scores after it has given its place back."""
+    agents = Agents(monkeypatch, lambda market, n: [])
+    now, most, both = [], [], threading.Event()
+
+    def score(*args):
+        now.append(1)
+        most.append(len(now))
+        if len(now) > 1:
+            both.set()
+        both.wait(0.2)                                 # time for another row to come in, if it may
+        now.pop()
+        return agents.score(*args)
+
+    monkeypatch.setattr(trial, "score_run", score)
+    run_bench(tmp_path / "out", [], runs=1, rows=4, parallel=4, **quiet)
+    assert most == [1] * 8
 
 
 def test_the_methods_still_go_round(tmp_path, monkeypatch, markets, one_market, quiet):
@@ -311,6 +332,54 @@ def test_an_interrupted_benchmark_is_taken_up_where_it_stopped(tmp_path, monkeyp
     assert len(card["cells"]["templates"]["none"]["runs"]) == 4 and card["missing"] == [] and card["bench"]["stopped"] is None
 
 
+def test_sessions_cut_off_on_two_markets_at_once_are_both_held_again(tmp_path, monkeypatch, markets, one_market, quiet):
+    a, b, c = ids(markets)[:3]
+    cut, both = threading.Event(), threading.Barrier(2)
+
+    def play(market, n):
+        if n == 2 and not cut.is_set():
+            if both.wait(30) == 0:
+                os.kill(os.getpid(), SIGINT)
+            assert agents.cancel.wait(30)
+            return "error", [signal(c, confirmed=True)]
+        return [signal([a, None, b][n - 1], confirmed=True)] if market == "planted" and n != 2 else []
+
+    agents, out = Agents(monkeypatch, play), tmp_path / "out"
+    with pytest.raises(KeyboardInterrupt):
+        run_bench(out, [], runs=2, parallel=2, **quiet)
+    card = json.loads((out / "scorecard.json").read_text())
+    assert "KeyboardInterrupt" in card["bench"]["stopped"] and "INCOMPLETE" in (out / "scorecard.txt").read_text()
+    for market in ("planted", "none"):
+        assert [r["scored"] for r in card["cells"]["templates"][market]["runs"]] == [True, False]
+    cut.set()
+    card = rows.extend(out, 0, parallel=2, say=lambda _: None)
+    assert card["missing"] == [] and card["bench"]["stopped"] is None and agents.most == 2
+    for market in ("planted", "none"):
+        runs = card["cells"]["templates"][market]["runs"]
+        assert [(r["ended"], r["started_from"]) for r in runs] == [("finished", None), ("finished", "r1-01")]
+        assert [len(s["runs"]) for s in agents.saw[market]] == [0, 1, 1]
+    assert card["cells"]["templates"]["planted"]["rows"][0]["confirmed"] == sorted([a, b])
+
+
+def test_a_place_is_taken_while_another_row_is_scored(tmp_path, monkeypatch, markets, one_market, quiet):
+    """One place, two rows: the session of the second begins while the first one's is still being scored."""
+    begun = threading.Event()
+
+    def play(market, n):
+        begun.set() if len(agents.saw) == 2 else None
+        return []
+
+    agents = Agents(monkeypatch, play)
+
+    def score(*args):
+        assert begun.wait(30)
+        return Agents.score(*args)
+
+    monkeypatch.setattr(trial, "score_run", score)
+    card = run_bench(tmp_path / "out", [], runs=2, parallel=1, **quiet)
+    assert agents.most == 1 and card["missing"] == [] and all(r["scored"] for c in card["cells"]["templates"].values() for r in c["runs"])
+
+
 def test_a_benchmark_killed_outright_is_taken_up_from_the_last_session_that_ended(tmp_path, monkeypatch, markets, one_market, quiet):
     a, b = ids(markets)[:2]
     agents = Agents(monkeypatch, lambda market, n: [signal([a, b][n % 2], confirmed=True)] if market == "planted" else [])
@@ -377,28 +446,38 @@ def test_a_row_is_not_made_longer_with_other_texts_settings_or_engine(tmp_path, 
 
 
 def test_a_session_saved_before_it_was_judged_is_judged_when_the_benchmark_goes_on(tmp_path, monkeypatch, markets, one_market, quiet):
-    """Two rows of a market save one file. The first row's first session has ended and is being scored when the
+    """Two rows of a market save one file. The first row's first session has ended and is not yet scored when the
     second row saves; then the benchmark dies."""
     a = ids(markets)[0]
     agents = Agents(monkeypatch, lambda market, n: [signal(a, confirmed=True)] if market == "planted" else [])
     out = tmp_path / "out"
-    folder, scoring, saved, first = out / "trials" / "templates" / "planted", threading.Event(), threading.Event(), []
-    score, replace = trial.score_run, trial._replace
+    folder, first = out / "trials" / "templates" / "planted", []
+    scoring, ended, saved = threading.Event(), threading.Event(), threading.Event()
+    score, replace, why_unsound = trial.score_run, trial._replace, trial._why_unsound
 
     def slow(inst, run_id, answers, label):
         if label == "r2-01" and "planted" in str(inst.path):
-            scoring.wait(30)                       # so that this row saves while the other is being scored
+            scoring.set()                          # one is scored at a time: the first row now waits with a session that has ended
+            assert ended.wait(30)
         if label == "r1-01" and "planted" in str(inst.path) and not first:
-            scoring.set()
-            first.append((folder / "rows.json").read_text() if saved.wait(30) else None)
+            assert saved.wait(30)
+            first.append((folder / "rows.json").read_text())
         return score(inst, run_id, answers, label)
+
+    def judged(inst, entry):
+        found = why_unsound(inst, entry)
+        if entry["label"] == "r1-01" and "planted" in str(inst.path) and not first:
+            assert scoring.wait(30)
+            ended.set()
+        return found
 
     def save(path, text):
         replace(path, text)
-        if path == folder / "rows.json" and scoring.is_set():
+        if path == folder / "rows.json" and ended.is_set():
             saved.set()
 
     monkeypatch.setattr(trial, "score_run", slow)
+    monkeypatch.setattr(trial, "_why_unsound", judged)
     monkeypatch.setattr(trial, "_replace", save)
     run_bench(out, [], runs=2, rows=2, parallel=4, **quiet)
     entries = {e["label"]: e for e in json.loads(first[0])["runs"]}
@@ -433,6 +512,18 @@ def test_every_read_and_write_of_a_scorecard_is_under_one_lock(tmp_path, monkeyp
     rows.extend(out, 1, say=lambda _: None)
     assert held[:2] == [("read", False), ("read", True)]            # looked at first, and read again once nothing else can write
     assert all(what == "write" and yes for what, yes in held[2:]) and len(held) >= 6 and not locked()
+
+
+def test_the_instance_kept_to_go_on_from_has_no_key(tmp_path, monkeypatch, markets, one_market, quiet):
+    Agents(monkeypatch, lambda market, n: [])
+    settings = yaml.safe_load((TEMPLATES / "config" / "agents.yaml").read_text()) or {}
+    (tmp_path / "keyed" / "config").mkdir(parents=True)
+    (tmp_path / "keyed" / "config" / "agents.yaml").write_text(yaml.safe_dump({**settings, "auth": "api_key"}))
+    (tmp_path / "keyed" / ".env").write_text("ANTHROPIC_API_KEY=" + "test-key-not-real\n")
+    out = tmp_path / "out"
+    run_bench(out, [read_setup(str(tmp_path / "keyed"))], runs=2, keep=False, **quiet)
+    assert len(list((out / "trials").glob("*/*/instances/i-*"))) == 2                       # the last of each market's row
+    assert holding(out, "test-key-not-real") == []
 
 
 def test_a_refused_extension_leaves_no_key_behind(tmp_path, monkeypatch, markets, one_market, quiet):
@@ -553,6 +644,33 @@ def test_rows_on_another_provider_and_made_longer(tmp_path, monkeypatch, markets
     (folder / ".env").unlink()
     with pytest.raises(AgentError, match="set BENCH_KEY"):
         rows.extend(out, 1, say=lambda _: None)
+
+
+def test_rows_on_codex_wait_for_the_plans_limit(tmp_path, monkeypatch, markets, one_market, quiet):
+    """The dry run is real, on the stub of Codex; the sessions are stood in for."""
+    monkeypatch.setattr(codex, "SYSTEM_SETTINGS", tmp_path / "etc-codex")
+    monkeypatch.setattr(codex, "_logins", {})
+    folder, apis, said = tmp_path / "plan", [], []
+    (folder / "config").mkdir(parents=True)
+    (folder / "config" / "agents.yaml").write_text(yaml.safe_dump({"provider": "codex", "parallel": 1, "work_dir": str(tmp_path / "work"), "codex": {
+        "home": str(make_login(tmp_path / "login")), "command": str(codex_stub.install(tmp_path / "bin"))}}))
+
+    def play(market, n):
+        if len(apis) == 2:
+            apis[-1].stopped = "the plan's usage limit was reached"
+            return "error", []
+        return []
+
+    agents = Agents(monkeypatch, play)
+    stand_in = trial.run_agent
+    monkeypatch.setattr(trial, "run_agent", lambda *args, bench_api=None, **kw: apis.append(bench_api) or stand_in(*args, bench_api=bench_api, **kw))
+    out = tmp_path / "out"
+    card = run_bench(out, [read_setup(str(folder))], runs=2, **{**quiet, "model": "gpt-6.2-sol", "say": said.append})
+    assert len(apis) == 2 and card["setups"][0]["effort"] == "medium" and sum("dry run" in text for text in said) == 1
+    assert sum(r["ended"] == "not run" for m in ("planted", "none") for r in card["cells"]["plan"][m]["runs"]) == 2 and card["missing"]
+    card = rows.extend(out, 0, say=said.append)                          # later: the sessions that were not held
+    assert len(apis) == 4 and sum("dry run" in text for text in said) == 2 and not (out / "dry-run").exists()
+    assert [r["ended"] for m in ("planted", "none") for r in card["cells"]["plan"][m]["runs"]].count("finished") == 3
 
 
 def test_the_commands(tmp_path, monkeypatch, markets, one_market, quiet, capsys):

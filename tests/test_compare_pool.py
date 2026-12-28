@@ -27,7 +27,7 @@ from engine.agents.bench_market import BARS, HELD_BACK
 from engine.cli import main
 from engine.config import Instance
 from engine.gates.claims import LOWER_RISK, RETURN
-from engine.gates.core import INSUFFICIENT, NOT_RELEASED, REJECTED
+from engine.gates.core import INSUFFICIENT, NOT_RELEASED
 from engine.instance import init_instance
 from tests.agentkit import MODEL
 from tests.test_developer_bench import _fake_dev_card, _strategy, _written_before
@@ -102,7 +102,7 @@ def _dev_block(path: Path, seed_map: dict[tuple[str, int], list], *, seed: int, 
                 runs.append(copy.deepcopy(spec))
                 continue
             sc = float(spec)
-            verdict = INSUFFICIENT if sc < 0 else NOT_RELEASED if sc > 0.5 else REJECTED
+            verdict = INSUFFICIENT if sc < 0 else NOT_RELEASED
             claim = LOWER_RISK if sit == "lower_risk" else RETURN
             strats = [_strategy(verdict, sc, 0.08 * sc, claim)]
             run = {
@@ -259,6 +259,69 @@ def _finder_card(path: Path, suite: str, planted_by_seed: dict[int, list[float]]
     out = path / "scorecard.json"
     out.write_text(json.dumps(summarized, indent=2))
     return out
+
+
+# ---------- sessions that a limit stopped, and sessions that were lost ----------
+
+def _ended(path: Path, suite: str, ends: dict[int, str], *, old: bool = False) -> Path:
+    """Three markets of two sessions each. `ends` says how a session of the first market ended, by its place.
+    `old`: as a scorecard was written before the endings were counted, with a score for a session that was lost."""
+    if suite in ("developer", EARLIER_SUITE):
+        sits = SITUATIONS if suite == "developer" else (ROOM, "already_good")
+        card = _dev_block(path, {(sit, s): [0.5, 0.7] for sit in sits for s in range(3)}, seed=0, markets=3, suite=suite)
+        group, again = "overall", summarize_developer
+    else:
+        card = _finder_card(path, suite, {s: [0.5, 0.7] for s in range(3)}, {0: [0, 0]})
+        group, again = "planted", summarize_graded if suite == "graded" else summarize_sources
+    doc = json.loads(card.read_text())
+    cell = next(iter(doc["cells"]["base"].values()))
+    for i, end in ends.items():
+        cell["runs"][i].update(ended=end, **({"score": 0.0} if end == "error" else {}))
+        if end == "error" and not old:
+            cell["runs"][i].update({"scored": False, "score": None, MAIN: None, "strategies": []})
+    cell["finished"] -= len(ends)
+    doc = again(doc)
+    if old:
+        doc["totals"][group]["base"].pop("stopped_by_limit", None)
+        doc["bench"].pop("score_rule", None)
+    card.write_text(json.dumps(doc))
+    return card
+
+
+SUITES = ("developer", EARLIER_SUITE, "graded", "sources", "marketwide", "stocks")
+
+
+@pytest.mark.parametrize("suite", SUITES)
+def test_sessions_that_a_limit_stopped_count_with_their_number(tmp_path, suite):
+    whole, cut = _ended(tmp_path / "a", suite, {}), _ended(tmp_path / "b", suite, {0: "turn_limit", 1: "budget"})
+    result = compare_scorecards(whole, cut)
+    assert result["main"]["difference"] == 0 and not result["main"].get("bound")        # scored as any other session
+    text = format_comparison(result)
+    planned = sum(len(c["runs"]) for c in json.loads(cut.read_text())["cells"]["base"].values())
+    assert (f"Stopped by a limit of turns, time or cost, and scored on what they did: first (base): 0 of {planned}, "
+            f"second (base): 2 of {planned}.") in text
+    assert "INCOMPLETE" not in text
+    # the range over markets stands beside the verdict of each main score
+    assert text.count("On these markets: ") == text.count("On markets like these: ") == (2 if suite in ("developer", EARLIER_SUITE) else 1)
+
+
+@pytest.mark.parametrize("suite", SUITES)
+def test_a_lost_session_is_never_the_agents_zero(tmp_path, suite):
+    whole, lost = _ended(tmp_path / "a", suite, {}), _ended(tmp_path / "b", suite, {0: "error"})
+    old = _ended(tmp_path / "old", suite, {0: "error"}, old=True)               # its row says scored, with 0
+    result, again = compare_scorecards(whole, lost), compare_scorecards(whole, old)
+    assert result["main"] == again["main"] and result["main"]["missing"] == [0, 1]
+    for text in (format_comparison(result), format_comparison(again)):
+        assert "INCOMPLETE SCORING" in text and "1 of second (base) have no score" in text
+
+
+def test_an_old_reserved_scorecard_with_unfinished_sessions_is_refused(tmp_path):
+    whole, cut = _ended(tmp_path / "a", "graded", {}), _ended(tmp_path / "b", "graded", {0: "turn_limit"}, old=True)
+    doc = json.loads(cut.read_text())
+    doc["bench"]["reserved"], doc["cells"] = True, None
+    cut.write_text(json.dumps(doc))
+    with pytest.raises(AgentError, match="does not say which of the others were stopped by a limit"):
+        compare_scorecards(whole, cut)
 
 
 # ---------- exact equivalence with one run holding all markets ----------
@@ -550,8 +613,8 @@ def test_cli_compare_pooling_flags_and_errors(tmp_path, capsys):
 def test_setup_contents_fingerprint_and_legacy_fallback(tmp_path, monkeypatch):
     """Set-up contents are fingerprinted in new runs, checked via OUT/setups/<name>/ for older runs,
     and noted in one line when neither is available."""
-    def fake_build(out, seed, *args, **counts):
-        plan = market_plan(seed, counts["developer_markets"])
+    def fake_build(out, seed, *args, count, **kwargs):
+        plan = market_plan(seed, count)
         return {
             name: {
                 "instance": Instance(init_instance(out / "markets" / name, "calibration")),
@@ -623,6 +686,19 @@ def test_setup_contents_fingerprint_and_legacy_fallback(tmp_path, monkeypatch):
     r3_cfg = run_block("r3_cfg", 1, read_setup(f"cand={setup_dir}"))
     with pytest.raises(AgentError, match="different file contents"):
         compare_scorecards([r1, r3_cfg], [ref1, ref2])
+
+    # Any other line of bench.yaml counts too. A comment does not.
+    (setup_dir / "bench.yaml").write_text("research:\n  min_independent_windows: 2\nprovider: claude\n", encoding="utf-8")
+    r3_opt = run_block("r3_opt", 1, read_setup(f"cand={setup_dir}"))
+    with pytest.raises(AgentError, match="different bench.yaml"):
+        compare_scorecards([r1, r3_opt], [ref1, ref2])
+    (setup_dir / "bench.yaml").write_text("# the same\nresearch: {min_independent_windows: 2}\n", encoding="utf-8")
+    assert compare_scorecards([r1, run_block("r3_same", 1, read_setup(f"cand={setup_dir}"))], [ref1, ref2])
+    # A scorecard from before bench.yaml was in it is held against a new one by the rest
+    doc = json.loads((r3_opt / "scorecard.json").read_text())
+    del doc["setups"][0]["options_sha256"]
+    (r3_opt / "scorecard.json").write_text(json.dumps(doc))
+    assert compare_scorecards([r1, r3_opt], [ref1, ref2])
 
     # Older scorecards without `contents_sha256`: fall back to OUT/setups/<name>/
     def strip_hash(folder: Path, dest: Path, *, keep_setups: bool = True) -> Path:

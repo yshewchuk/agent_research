@@ -2,7 +2,7 @@
 with nothing behind them and with real sizing by risk. The figures in docs/evaluation.md, "The
 lower-risk claim", come from here. From the repository root,
 
-    uv run python -m tests.study_lower_risk noskill|skill|weights|share|settings [--markets N] [--seed S] [--years Y]
+    uv run python -m tests.study_lower_risk noskill|skill|slack|weights|share|settings [--markets N] [--seed S] [--years Y]
     uv run python -m tests.study_lower_risk full [--markets N] [--workers W]
 
 Every market is made up: volatility that comes in spells and wanders over years, fat tails, and no
@@ -225,6 +225,30 @@ def table(cases, args) -> None:
                       f"those and {done[period][0][~fell].mean():.1%} of the rest", flush=True)
 
 
+SLACK = {"no slack": {"return_slack_errors": 0.0}, "as set": {}, "as set, without the most": {"max_return_slack": 1.0},
+         "one standard error": {"return_slack_errors": 1.0, "max_return_slack": 1.0}}
+
+
+def slack(args) -> None:
+    """What the slack on both limits of the return lets through: the share passing development and the test together, for
+    real sizing by risk that truly gives up more and more return, and for the cases most like it without a use."""
+    development, whole = args.years * YEAR, WARM + args.years * YEAR + TEST
+    cases = {f"usual spells, {cost:.0%} a year given up": (SKILL["sizing by risk, usual spells"], cost) for cost in (0.0, 0.01, 0.02, 0.03)}
+    cases |= {name: (case, 0.0) for name, case in NO_SKILL.items() if name.startswith(("best", "gain undone", "hidden"))}
+    print(f"{'':44s}" + " ".join(f"{name:>26s}" for name in SLACK) + "   slack in development: mean, at the most")
+    for name, (case, cost) in cases.items():
+        w, r = case(np.random.default_rng([args.seed, 0]), (args.markets, whole))
+        passed, given = dict.fromkeys(SLACK, True), None
+        for period, days in zip(BARS, periods(development)):
+            _, s, b = measured(w, r, days, 63)
+            found = _measure(s - cost / YEAR, b, np.full_like(s, CASH), 63, YEAR)
+            given = found["return_error"] * SETTINGS["lower_risk"]["return_slack_errors"] if given is None else given
+            passed = {choice: judged(found, BARS[period], **change)[0] & passed[choice] for choice, change in SLACK.items()}
+        most = SETTINGS["lower_risk"]["max_return_slack"]
+        print(f"{name:44s}" + " ".join(f"{np.mean(v):26.1%}" for v in passed.values())
+              + f"   {np.minimum(given, most).mean():.2%}, {np.mean(given >= most):.0%}", flush=True)
+
+
 def weights(args) -> None:
     """The strategy test against the mix at the development weights (as the return claim's test is) and
     against the mix at the strategy's own average weights in the test."""
@@ -268,7 +292,7 @@ def settings(args) -> None:
                "block of 126 bars": {"block": 126}, "holding less: behind by 1%": {"max_behind_holding_less": 0.01},
                "holding less: not judged": {"max_behind_holding_less": 1.0},
                "return weighs 1": {"return_weight": 1}, "return weighs 3": {"return_weight": 3},
-               "no return given up": {"return_weight": 1e9}, "swings: 5% smaller": {"min_reduction": 0.05},
+               "no return given up": {"return_weight": 1e9}, "no slack": SLACK["no slack"], "swings: 5% smaller": {"min_reduction": 0.05},
                "swings: 15% smaller": {"min_reduction": 0.15}, "swings: any reduction": {"min_reduction": 0.0}}
     names = ("same holdings, moved in time", "random holdings that wander", "nearly constant holdings",
              "gain undone by random moves", "sizing by risk, usual spells", "sizing by risk, all the gain pays for risk")
@@ -347,7 +371,7 @@ def full(args) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("study", choices=("noskill", "skill", "weights", "share", "settings", "full"))
+    parser.add_argument("study", choices=("noskill", "skill", "slack", "weights", "share", "settings", "full"))
     parser.add_argument("--markets", type=int)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--years", type=int, default=10)
@@ -355,5 +379,5 @@ if __name__ == "__main__":
     options = parser.parse_args()
     options.markets = options.markets or {"full": 60, "share": 800}.get(options.study, 2000)
     np.seterr(invalid="ignore")
-    {"noskill": partial(table, NO_SKILL), "skill": partial(table, SKILL), "weights": weights, "share": share,
+    {"noskill": partial(table, NO_SKILL), "skill": partial(table, SKILL), "slack": slack, "weights": weights, "share": share,
      "settings": settings, "full": full}[options.study](options)

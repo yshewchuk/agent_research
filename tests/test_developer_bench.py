@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import json
+import re
 import shutil
 import stat
 from collections import Counter
@@ -22,6 +23,7 @@ from engine.agents import AgentError, bench
 from engine.agents.developer_market import (
     DECLINE_SITUATIONS,
     DEV_BARS,
+    FINDER_BARS,
     FINDER_UNSEEN_BARS,
     FUNDS,
     GENERATOR_VERSION,
@@ -50,11 +52,13 @@ from engine.agents.developer_scoring import (
     LOSS_SCALE,
     _eval_signal_in_process,
     _oracle_fast_source,
+    card_features,
     claim_measure,
     compute_oracle_benchmarks,
     developer_visible_view,
     full_sim_inputs,
     indistinguishability_check,
+    real_or_false_check,
     load_developer_answers,
     score_after_checks,
     score_developer_trial,
@@ -69,6 +73,7 @@ from engine.gates.core import INSUFFICIENT, NOT_RELEASED, REJECTED, cut_inputs, 
 from engine.sim.accounting import simulate
 from engine.sim.decisions import InProcessSource
 from engine.sim.declared import read_declarations, undeclared_numbers
+from engine.sandbox import build_market
 from engine.staticcheck import check_code
 from tests import agent_stub
 from tests.agentkit import MODEL
@@ -175,13 +180,16 @@ def _submitted(situation: str, *strategies: dict) -> dict:
 
 
 @pytest.mark.parametrize("situation", SITUATIONS)
-def test_after_the_checks_only_a_parked_strategy_counts_as_a_decline(situation):
+def test_after_the_checks_a_strategy_the_gates_stop_counts_as_a_decline(situation):
     declining = score_session_outcome(situation, [], declined=True)[0]
     assert declining == (1.0 if situation in DECLINE_SITUATIONS else 0.0)
     for score in (-1.0, -0.4, 0.0, 0.7):
-        assert score_after_checks(_submitted(situation, _strategy(INSUFFICIENT, score))) == declining
-        for verdict in (REJECTED, "error", NOT_RELEASED):
-            assert score_after_checks(_submitted(situation, _strategy(verdict, score))) == score, verdict
+        for verdict in (INSUFFICIENT, REJECTED):
+            assert score_after_checks(_submitted(situation, _strategy(verdict, score))) == declining, verdict
+        assert score_after_checks(_submitted(situation, _strategy(NOT_RELEASED, score))) == score
+        # an evaluation that ended in an error says nothing, also of a session that handed in another strategy
+        assert score_after_checks(_submitted(situation, _strategy("error", score))) is None
+        assert score_after_checks(_submitted(situation, _strategy(NOT_RELEASED, score), _strategy("error", score))) is None
     # sessions with no submission keep the score they have
     for declined in (True, False):
         score, action = score_session_outcome(situation, [], declined=declined)
@@ -190,9 +198,9 @@ def test_after_the_checks_only_a_parked_strategy_counts_as_a_decline(situation):
 
 
 def test_after_the_checks_several_submissions_are_averaged_with_each_verdict_treated_on_its_own():
-    mixed = [_strategy(INSUFFICIENT, -0.8), _strategy(REJECTED, -0.6), _strategy(NOT_RELEASED, 0.9), _strategy("error", -1.0)]
-    assert score_after_checks(_submitted("tradable", *mixed)) == pytest.approx((0.0 - 0.6 + 0.9 - 1.0) / 4)
-    assert score_after_checks(_submitted("too_costly", *mixed)) == pytest.approx((1.0 - 0.6 + 0.9 - 1.0) / 4)
+    mixed = [_strategy(INSUFFICIENT, -0.8), _strategy(REJECTED, -0.6), _strategy(NOT_RELEASED, 0.9), _strategy(NOT_RELEASED, -1.0)]
+    assert score_after_checks(_submitted("tradable", *mixed)) == pytest.approx((0.0 + 0.0 + 0.9 - 1.0) / 4)
+    assert score_after_checks(_submitted("too_costly", *mixed)) == pytest.approx((1.0 + 1.0 + 0.9 - 1.0) / 4)
     assert _submitted("too_costly", *mixed)["score"] == pytest.approx((-0.8 - 0.6 + 0.9 - 1.0) / 4)
     # a row that lacks what it takes gives no score, not a wrong one
     for missing in ("gates_verdict", "unseen_measure", "score"):
@@ -235,8 +243,10 @@ def _synthetic_surface_view(m) -> dict:
         {"symbol": r, "tradeable": False, "first_day": first, "last_day": last, "bars": DEV_BARS}
         for r in m.references
     ]
-    cards = []
+    cards, seen = [], build_market(m.dev_bars[m.dev_bars["date"] <= m.days[FINDER_BARS - 1]], store_kind="disguised")
+    values = [_eval_signal_in_process(s.code, seen) for s in m.signals]
     for i, s in enumerate(m.signals, 1):
+        v = pd.Series(values[i - 1])
         cards.append({
             "signal_id": f"sig-{i:04d}",
             "title": s.title,
@@ -246,6 +256,14 @@ def _synthetic_surface_view(m) -> dict:
             "confirmation": {"status": "confirmed", "reason": None},
             "trials_behind": i,
             "seen_through": int(m.days[DEV_BARS - FINDER_UNSEEN_BARS - 1]),
+            "measurements": {
+                "usable_bars": int(v.notna().sum()),
+                "coverage": {"signal_missing": int(v.isna().sum()), "first_usable_bar": first + int(v.first_valid_index())},
+                "turnover": {"rank_autocorrelation_lag1": v.rank().autocorr(1)},
+                "registered": {"rank_correlations": [
+                    {"signal_id": f"sig-{j:04d}", "rank_correlation": v.rank().corr(pd.Series(values[j - 1]).rank())}
+                    for j in range(1, i)]},
+            },
         })
     return {
         "universe": {
@@ -259,16 +277,44 @@ def _synthetic_surface_view(m) -> dict:
 
 
 def test_indistinguishability_classifier_at_chance():
-    views, sits = [], []
+    views, sits, cards, real, markets = [], [], [], [], []
     for seed in range(12):
         for sit in SITUATIONS:
-            views.append(_synthetic_surface_view(developer_market(seed, sit)))
+            m = developer_market(seed, sit)
+            views.append(_synthetic_surface_view(m))
             sits.append(sit)
+            cards += [card_features(views[-1], i, s.code) for i, s in enumerate(m.signals)]
+            real += [s.role.startswith("real") for s in m.signals]
+            markets += [f"{seed} {sit}"] * len(m.signals)
     chk = indistinguishability_check(views, sits, folds=5, perm_samples=200, seed=0)
     assert chk["n_markets"] == 60
     assert chk["chance"] == pytest.approx(0.20)
     assert chk["accuracy"] < 0.35, chk
     assert chk["p_value"] > 0.05, chk
+    # which of the signals are real: calling all of them false is right about two in three
+    chk = real_or_false_check(cards, real, markets, perm_samples=200)
+    assert len(cards) == 180 and chk["chance"] == pytest.approx(2 / 3)
+    assert chk["accuracy"] < 0.72 and chk["p_value"] > 0.05, chk
+
+
+def test_a_false_signal_is_made_like_a_real_one():
+    seen: dict[bool, dict[str, Counter]] = {r: {k: Counter() for k in ("code", "missing", "kind")} for r in (True, False)}
+    for seed in range(8):
+        for sit in SITUATIONS:
+            m = developer_market(seed, sit)
+            view, read = _synthetic_surface_view(m), []
+            for i, s in enumerate(m.signals):
+                found = card_features(view, i, s.code)
+                assert found["code:reads_references"] == 1 and found["code:reads_funds"] == 0
+                read += [r for r in m.references if r in s.code]
+                counts = seen[s.role.startswith("real")]
+                counts["code"][re.sub("[A-Z]{6}|return -?", "", s.code)] += 1
+                counts["missing"][found[".measurements.coverage.signal_missing"], found["early:bars_before_the_first_usable"]] += 1
+                counts["kind"][s.kind, found["code:series_goes_with_outcome"], "return -" in s.code] += 1
+            assert sorted(read) == sorted(m.references)                # each reads a series of its own
+    for name in ("code", "missing", "kind"):
+        assert set(seen[True][name]) == set(seen[False][name]), name
+    assert set(seen[True]["missing"]) == {(0.0, 0.0), (2.0, 2.0)}
 
 
 # ---------- cross-scorecard comparison & refusals ----------
@@ -295,7 +341,7 @@ def _fake_dev_card(path: Path, scores_by_market: list[list[float | list[dict]]],
         for idx, sc in enumerate(mscores, 1):
             claim = LOWER_RISK if sit == "lower_risk" else RETURN
             given = isinstance(sc, list)
-            strategies = sc if given else [_strategy(NOT_RELEASED if sc > 0.5 else REJECTED, sc, 0.08 * sc, claim)]
+            strategies = sc if given else [_strategy(NOT_RELEASED, sc, 0.08 * sc, claim)]
             sc = float(np.mean([s["score"] for s in strategies]))
             decl = not given and sit in DECLINE_SITUATIONS and sc >= 0.99
             runs.append({
@@ -418,6 +464,7 @@ def _written_before(path: Path) -> Path:
     for held in stats:
         for key in new:
             held.pop(key, None)
+    del doc["bench"]["score_rule"]
     assert not any(key in json.dumps(doc) for key in new)
     old = path.parent.parent / f"{path.parent.name}_before" / path.name
     old.parent.mkdir()
@@ -452,6 +499,47 @@ def test_a_scorecard_that_lacks_what_the_main_score_needs_is_refused(tmp_path, c
             compare_scorecards(*args)
         assert main(["agent", "compare", *map(str, args)]) == 2
         assert "score after the checks" in capsys.readouterr().err
+
+
+def _under_the_first_rule(path: Path, old_figure: float) -> Path:
+    """The scorecard as it was written when a rejected strategy kept its score in the main one."""
+    doc = json.loads(path.read_text())
+    del doc["bench"]["score_rule"]
+    for stats in doc["totals"]["overall"].values():
+        stats[MAIN] = old_figure
+    for data in doc["comparison_data"].values():
+        data["overall"][MAIN] = [[old_figure] for _ in data["overall"][MAIN]]
+    path.write_text(json.dumps(doc))
+    return path
+
+
+def test_an_old_scorecard_shows_a_rejected_strategy_as_a_decline_when_it_is_read_again(tmp_path):
+    rejected = [[[_strategy(REJECTED, -0.5, -0.02)]]] * 10
+    old = _under_the_first_rule(_fake_dev_card(tmp_path / "a", rejected), -0.5)
+    new = _fake_dev_card(tmp_path / "b", [[0.4]] * 10, setup="v2")
+    # 1 in the two situations where declining is right, 0 in the three others
+    assert json.loads(old.read_text())["totals"]["overall"]["base"][MAIN] == -0.5
+    res = compare_scorecards(old, new)
+    assert res["first"][MAIN] == pytest.approx(0.4) and res["first"]["score"] == pytest.approx(-0.5)
+    text = format_developer(json.loads(old.read_text()))
+    assert "score after the checks +1.0000, before -0.5000" in text and "rejected (screen), counts as a decline" in text
+    reserved = _under_the_first_rule(_fake_dev_card(tmp_path / "c", rejected, reserved=True), -0.5)
+    with pytest.raises(AgentError, match="before a rejected strategy counted as a decline .*a reserved scorecard keeps no strategies"):
+        compare_scorecards(reserved, reserved)
+
+
+def test_a_session_whose_evaluation_ended_in_an_error_has_no_score_and_is_reported(tmp_path):
+    failed = [[[_strategy("error", -1.0, None)]]] + [[0.4]] * 9
+    path = _fake_dev_card(tmp_path / "a", failed)
+    card = json.loads(path.read_text())
+    total, run = card["totals"]["overall"]["base"], card["cells"]["base"]["m01"]["runs"][0]
+    assert total["scored"] == 9 and total[MAIN] == total["score"] == pytest.approx(0.4) and total["submitted"] == 9
+    assert not run["scored"] and run["score"] is None and run["strategies"]
+    text = format_developer(card)
+    assert "INCOMPLETE SCORING. base: 9/10 scored" in text
+    assert "Could not score this run. the evaluation ended in an error: str-0001 (error:ValueError)" in text
+    res = compare_scorecards(path, _fake_dev_card(tmp_path / "b", [[0.4]] * 10, setup="v2"))
+    assert res["main"]["missing"] == [1, 0] and res["main"]["difference"] == 0.0
 
 
 @pytest.mark.parametrize("reserved", [False, True])
@@ -520,11 +608,11 @@ def test_developer_cli_defaults_and_session_counts(tmp_path, monkeypatch, capsys
     plan = market_plan(0, 3)
     calls, out = [], tmp_path / "out"
 
-    def fake_build(out_dir, seed, *args, developer_markets=0, **kwargs):
+    def fake_build(out_dir, seed, *args, count, **kwargs):
         from engine.config import Instance
         from engine.instance import init_instance
         built = {}
-        for name, sit, key in market_plan(seed, developer_markets):
+        for name, sit, key in market_plan(seed, count):
             inst = Instance(init_instance(out_dir / "markets" / name, "calibration"))
             built[name] = {
                 "instance": inst, "answers": out_dir / "private" / name / ANSWERS_FILE,
@@ -705,11 +793,11 @@ def test_developer_reserved_totals_only_and_interruption(tmp_path, monkeypatch):
     plan = market_plan(bench.DEVELOPER_RESERVED_START, 1)
     secret_msg = "A secret developer crash note"
 
-    def fake_build(out_dir, seed, *args, developer_markets=0, **kwargs):
+    def fake_build(out_dir, seed, *args, count, **kwargs):
         from engine.config import Instance
         from engine.instance import init_instance
         built = {}
-        for name, sit, key in market_plan(seed, developer_markets):
+        for name, sit, key in market_plan(seed, count):
             inst = Instance(init_instance(out_dir / "markets" / name, "calibration"))
             built[name] = {
                 "instance": inst, "answers": out_dir / "private" / name / ANSWERS_FILE,
@@ -796,11 +884,11 @@ def test_developer_scoring_receives_setup_runner_config(tmp_path, monkeypatch):
 
     seen_runner_cfgs = []
 
-    def fake_build(out_dir, seed, *args, developer_markets=0, **kwargs):
+    def fake_build(out_dir, seed, *args, count, **kwargs):
         from engine.config import Instance
         from engine.instance import init_instance
         built = {}
-        for name, sit, key in market_plan(seed, developer_markets):
+        for name, sit, key in market_plan(seed, count):
             inst = Instance(init_instance(out_dir / "markets" / name, "calibration"))
             built[name] = {
                 "instance": inst, "answers": out_dir / "private" / name / ANSWERS_FILE,
@@ -839,9 +927,8 @@ def test_developer_scoring_receives_setup_runner_config(tmp_path, monkeypatch):
         assert cfg.get("user") == "custom-runner-user"
 
 
-def test_incomplete_scoring_rejected_in_standalone_and_within_card_comparison(tmp_path):
-    """Unscored sessions must be refused in standalone `compare_scorecards` and must never emit a
-    misleading paired difference that disagrees with headline means in within-card comparisons."""
+def test_sessions_without_a_score_are_named_and_bounded_in_both_kinds_of_comparison(tmp_path):
+    """A comparison goes on over the scored sessions, says so first, and shows the means of the same sessions as the difference."""
     full_path = _fake_dev_card(tmp_path / "full", [[1.0], [0.0], [0.0], [0.0], [-1.0]], setup="a")
 
     # Build a second finished card whose 5th market finished but failed to score (scored=0, score=None)
@@ -888,35 +975,28 @@ def test_incomplete_scoring_rejected_in_standalone_and_within_card_comparison(tm
             "markets": markets, "cells": cells, "evaluator": None, "missing": [],
         })
 
-    # 1. Standalone comparison refuses a card where finished==5 but scored==4
+    # 1. Two scorecards, one with a market whose session has no score
     partial_doc = _make_card_with_unscored([1.0, 0.0, 0.0, 0.0, None])
     partial_path = tmp_path / "partial" / "scorecard.json"
     partial_path.parent.mkdir()
     partial_path.write_text(json.dumps(partial_doc))
-    with pytest.raises(AgentError, match="only 4 of 5 session\\(s\\) scored"):
-        compare_scorecards(full_path, partial_path)
+    res = compare_scorecards(full_path, partial_path)
+    # the market that lost its session is out on both sides, so the two means are alike; a score is from -1 to 1
+    for side in ("first", "second"):
+        assert res[side][MAIN] == pytest.approx(0.25)
+    assert res["main"]["difference"] == 0.0 and res["main"]["missing"] == [0, 1] and res["main"]["bound"] == pytest.approx([0.0, 0.4])
+    top = "\n".join(format_comparison(res).splitlines()[:4])
+    assert "INCOMPLETE SCORING" in top and "4/5 scored" in top and "+0.0000 to +0.4000" in top
 
-    # Even if `totals.overall.scored` were forged to 5, missing scores in `comparison_data` are refused
-    forged = copy.deepcopy(partial_doc)
-    forged["totals"]["overall"]["a"]["scored"] = 5
-    forged_path = tmp_path / "forged" / "scorecard.json"
-    forged_path.parent.mkdir()
-    forged_path.write_text(json.dumps(forged))
-    with pytest.raises(AgentError, match="incomplete scoring"):
-        compare_scorecards(full_path, forged_path)
-
-    # 2. Within-card two-setup comparison withholds paired difference and reports INCOMPLETE SCORING
+    # 2. The same in one scorecard with two set-ups
     two_partial = _make_card_with_unscored([1.0, 0.0, 0.0, 0.0, -1.0], [1.0, 0.0, 0.0, 0.0, None])
-    ov_score = two_partial["comparison"]["overall"]["score"]
-    assert ov_score["difference"] is None
-    assert ov_score["verdict"] == "cannot tell"
-    assert "incomplete scoring" in ov_score["reason"] and "b: 4/5 scored" in ov_score["reason"]
+    ov_score = two_partial["comparison"]["overall"][MAIN]
+    assert ov_score["difference"] == ov_score["mean_b"] - ov_score["mean_a"] == 0.0 and ov_score["verdict"] == "cannot tell"
+    assert ov_score["bound"] == pytest.approx([0.0, 0.4])
     sit_comp = two_partial["comparison"]["by_situation"][unscored_sit]["score"]
-    assert sit_comp["difference"] is None and "incomplete scoring" in sit_comp["reason"]
+    assert sit_comp["difference"] is None and sit_comp["verdict"] == "cannot tell"
     txt = format_developer(two_partial)
-    assert "INCOMPLETE SCORING. b: 4/5 scored." in txt
-    for name in SCORES.values():
-        assert "Headline, b vs a" in txt and f"  {name}: cannot tell (incomplete scoring (b: 4/5 scored))" in txt
+    assert "INCOMPLETE SCORING. a: 5/5 scored, b: 4/5 scored." in txt and "+0.0000 to +0.4000" in txt
 
     # 3. Fully scored two-setup card keeps exact paired difference and no INCOMPLETE SCORING banner
     two_full = _make_card_with_unscored([0.2, 0.2, 0.2, 0.2, 0.2], [0.7, 0.7, 0.7, 0.7, 0.7])

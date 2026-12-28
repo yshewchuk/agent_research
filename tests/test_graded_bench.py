@@ -33,6 +33,7 @@ from engine.agents.graded_scorecard import (
     compare_scorecards,
     format_comparison,
     format_graded,
+    markets_line,
     seeds_digest,
     session_score,
     summarize_graded,
@@ -204,6 +205,19 @@ def test_graded_scoring_partial_credit_yardsticks_and_classes(desk):
             m_abs = judge(abstain, {"outcome": oc_grp, "measurements": {"rank_correlation": float(dc.mean())}},
                           answers, refs, market=data)["matches"]
             assert m_abs is None or m_abs["capture"] < PART
+
+            # Credit falls with the share of the group: a day counts with one fund left out, and that fund earns nothing
+            planted = [r for r in m.relationships() if r["group"] == "planted"]
+            for silent, left in ((np.full(len(x_grp), True), 0.8), (np.arange(len(x_grp)) % 2 == 0, 0.9)):
+                partial = x_grp.copy()
+                partial[silent, -1] = np.nan
+                got = judge(partial, {"outcome": oc_grp, "measurements": {"rank_correlation": float(dc.mean())}},
+                            answers, refs, market=data)["matches"]
+                assert got["capture"] == pytest.approx(left, abs=0.01)
+                row = {"scored": True, "confirmed": {}, "signals": [
+                    {"status": "registered", "class": "planted", "closest": got, "capture": got["capture"]}]}
+                add_graded_scores({"runs": [row]}, planted)
+                assert row["best_capture"][e.id] == pytest.approx(left, abs=0.01)
 
             # Single fund gives ~1/5 partial credit; unioning all 5 recovers ~1.0
             part_sigs = []
@@ -498,8 +512,11 @@ def _fake_graded_card(path: Path, scores_by_market: list[list[float]], *,
                 "best_capture": {f"e{j}": sc for j in range(10)},
                 "confirmed": {f"e{j}": int(j < 3) for j in range(10)},
                 "signals": [],
+            } if sc is not None else {            # finished, and could not be scored
+                "label": f"{idx:02d}", "run": f"r-{idx}", "ended": "finished", "scored": False, "trials": 30, "turns": 15,
+                "cost_usd": 1.0, "unscored": 1, "signals": [], "scoring_problem": "a signal could not be recomputed",
             })
-        cells[setup][mname] = {"runs": runs, "started": len(runs), "finished": len(runs), "scored": len(runs)}
+        cells[setup][mname] = {"runs": runs, "started": len(runs), "finished": len(runs), "scored": sum(r["scored"] for r in runs)}
     n_runs = len(scores_by_market[0])
     cells[setup]["none"] = {
         "runs": [{
@@ -571,6 +588,53 @@ def test_compare_scorecards_accepts_different_engine_commits(tmp_path, capsys, r
     assert parsed["main"]["verdict"] == "better"
 
 
+def _two_setups(first: Path, second: Path) -> dict:
+    """One scorecard with the set-ups of two."""
+    a, b = (json.loads(p.read_text()) for p in (first, second))
+    return dict(a, cells={**a["cells"], **b["cells"]}, setups=a["setups"] + b["setups"], differ_in=[])
+
+
+@pytest.mark.parametrize("reserved", [False, True])
+@pytest.mark.parametrize("last, means, bound", [
+    # at worst the three are 0 and the second market's mean is 0.1125, at best 1 and it is 0.8625
+    ([0.45, None, None, None], (0.20, 0.25), (-0.11875, 0.25625)),
+    # a market that has no score on one side is out on both; it was in the mean of the first: 0.20 -> 0.05, '+0.05, better'
+    ([None] * 4, (0.0, 0.05), (-0.175, 0.325)),
+])
+def test_sessions_without_a_score_never_turn_a_comparison_round(tmp_path, reserved, last, means, bound):
+    a = _fake_graded_card(tmp_path / "a", [[0.0] * 4, [0.4] * 4], setup="old", reserved=reserved)
+    b = _fake_graded_card(tmp_path / "b", [[0.05] * 4, last], setup="new", reserved=reserved)
+    res = compare_scorecards(a, b)
+    main_score = res["main"]
+    assert main_score["verdict"] == "cannot tell" and "without a score" in main_score["reason"]
+    assert (res["first"]["score"], res["second"]["score"]) == pytest.approx(means)
+    assert main_score["difference"] == pytest.approx(0.05)
+    assert main_score["missing"] == [0, last.count(None)] and main_score["bound"] == pytest.approx(bound)
+    texts = [format_comparison(res)]
+    if not reserved:
+        card = summarize_graded(_two_setups(a, b))
+        assert card["comparison"]["planted"]["score"] == main_score
+        texts.append(format_graded(card))
+    for text in texts:
+        top = "\n".join(text.splitlines()[:5])
+        assert "INCOMPLETE SCORING" in top and f"{12 - last.count(None)}/12 scored" in top
+        assert "{:+.4f} to {:+.4f}".format(*main_score["bound"]) in top
+        shown = next(line for line in text.splitlines() if line.startswith("score "))
+        assert all(f"{v:.4f}" in shown for v in means) and "+0.0500" in shown and "cannot tell" in shown
+        assert "better" not in text.split("Main score per session")[0]
+
+
+def test_a_verdict_that_the_missing_scores_cannot_change_stands_with_the_warning(tmp_path):
+    a = _fake_graded_card(tmp_path / "a", [[0.1, 0.12, 0.11, 0.1]] * 5, setup="old")
+    b = _fake_graded_card(tmp_path / "b", [[0.6, 0.62, 0.61, 0.6]] * 4 + [[0.6, 0.62, 0.61, None]], setup="new")
+    text = format_comparison(res := compare_scorecards(a, b))
+    assert res["main"]["verdict"] == "better" and res["main"]["bound"][0] > 0.4
+    assert "INCOMPLETE SCORING" in text.splitlines()[1] and "Verdict: better" in text
+    full = compare_scorecards(a, a)
+    assert "missing" not in full["main"] and "bound" not in full["main"]
+    assert "INCOMPLETE" not in format_comparison(full)
+
+
 def test_compare_scorecards_refusals(tmp_path, capsys):
     base_scores = [[0.25, 0.28]] * 5
     good = _fake_graded_card(tmp_path / "good", base_scores)
@@ -615,23 +679,28 @@ def test_compare_scorecards_refusals(tmp_path, capsys):
     with pytest.raises(AgentError, match="cannot find"):
         compare_scorecards(good, tmp_path / "does_not_exist")
 
-    # Scorecard where bench.finished is set but an agent session did not finish is refused
-    partial_sess = json.loads(good.read_text())
-    partial_sess["totals"]["planted"]["base"]["finished"] -= 1
-    ps_path = tmp_path / "partial_sess" / "scorecard.json"
-    ps_path.parent.mkdir()
-    ps_path.write_text(json.dumps(partial_sess))
-    with pytest.raises(AgentError, match="unfinished"):
-        compare_scorecards(good, ps_path)
 
-    # Scorecard with unfinished evaluator session is also refused
-    partial_eval = json.loads(good.read_text())
-    partial_eval["evaluator"] = {"setups": {"base": {"sessions": 4, "finished": 3}}}
-    pe_path = tmp_path / "partial_eval" / "scorecard.json"
-    pe_path.parent.mkdir()
-    pe_path.write_text(json.dumps(partial_eval))
-    with pytest.raises(AgentError, match="unfinished"):
-        compare_scorecards(good, pe_path)
+def test_a_range_over_markets_stands_beside_the_verdict():
+    # each market is one number: 0.0, 0.1, 0.2, 0.3 and 0.4, whose mean is 0.2 +- 2.132 (Student's t, 4 degrees) x 0.0707
+    steady = [([0.5, 0.5], [0.5 + d, 0.5 + d]) for d in (0.0, 0.1, 0.2, 0.3, 0.4)]
+    c = compare_graded(steady)
+    assert c["over_markets"] == pytest.approx([0.2 - 0.1508, 0.2 + 0.1508], abs=1e-3) and c["verdict"] == "better"
+    line, = markets_line(c)
+    assert line.startswith("On these markets: better, 90% range [") and "On markets like these: 90% range [+0.0492, +0.3508]" in line
+    assert "disagree" not in line
+
+    # better on three markets by one of them alone, and no word on others
+    one = compare_graded([([0.10, 0.11, 0.12, 0.13], [0.60, 0.61, 0.62, 0.63]), *[([0.10, 0.11, 0.12, 0.13], [0.10, 0.11, 0.12, 0.14])] * 2])
+    assert one["verdict"] == "better" and one["over_markets"][0] < 0 < one["over_markets"][1]
+    assert "The two disagree: the verdict holds for the markets that were run" in markets_line(one)[0]
+
+    # the other way round: three markets that agree, with too few sessions to deal
+    few = compare_graded([([0.1], [0.3]), ([0.2], [0.41]), ([0.3], [0.52])])
+    assert few["verdict"] == "cannot tell" and few["over_markets"][0] > 0
+    assert "The two disagree: the markets agree on a direction" in markets_line(few)[0]
+
+    assert compare_graded([([0.1, 0.2], [0.3, 0.4])])["over_markets"] is None
+    assert "from one market" in markets_line(compare_graded([([0.1, 0.2], [0.3, 0.4])]))[0]
 
 
 # ---------- CLI defaults, session counts, and seed-range validation ----------
@@ -651,8 +720,10 @@ def test_graded_cli_defaults_five_planted_one_empty_and_two_runs(tmp_path, monke
     calls, out = [], tmp_path / "out"
 
     def trial(source, target, store, assignment=None, role="finder", variants=None, runs=2, *args, **kwargs):
-        calls.append((Path(target).relative_to(Path(target).parents[1]).as_posix(), runs))
-        summary = {"trials": len(calls), "turns": 5, "cost_usd": 1.25}
+        where = Path(target).relative_to(Path(target).parents[1]).as_posix()
+        calls.append((where, runs))
+        # by set-up, not by turn: the set-ups take turns
+        summary = {"trials": len(calls) + 100 * ("new" in where), "turns": 5, "cost_usd": 1.25}
         return {"scorecard": None, "runs": [
             {"label": f"{i:02d}", "run": f"run-{i}", "ended": "finished", "instance": "none", "summary": summary}
             for i in range(1, runs + 1)

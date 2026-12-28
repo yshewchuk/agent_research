@@ -22,7 +22,7 @@ Score scale:
   weak strategies dilutes rather than inflates the score.
 
 That is the score before the checks. The main one is the score after them (`score_after_checks`):
-the same, except that a strategy the gates park as insufficient evidence counts as a decline.
+the same, except that a strategy the gates reject or park as insufficient evidence counts as a decline.
 """
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ import yaml
 from ..config import Instance
 from ..evaluation import _signal_values, changed_signals, evaluate_strategy, evaluation_config, signal_codes
 from ..gates.claims import CLAIMS, FALLING, LOWER_RISK, RETURN, STEADY, claim_of, compare as lr_compare
-from ..gates.core import INSUFFICIENT, NOT_RELEASED, cut_inputs, resolve_settings
+from ..gates.core import INSUFFICIENT, NOT_RELEASED, REJECTED, cut_inputs, resolve_settings
 from ..gates.edge import average_weights, block_length, edge_of, fair_benchmark, holding_period
 from ..gates.jobs import CannotJudge, Judge
 from ..gates.settings import in_store
@@ -79,6 +79,7 @@ from .developer_market import (
     oracle_strategy,
 )
 from .earlier_market import GOOD as EARLIER_GOOD, SITUATIONS as EARLIER_SITUATIONS, SUITE as EARLIER_SUITE
+from .endings import count_endings
 from .scoring_jobs import ScoringJobFailed
 from .trial import make_trial_instance
 
@@ -198,13 +199,17 @@ def score_session_outcome(situation: str, submission_scores: list[float], declin
     return 0.0, "unclosed"
 
 
-def score_after_checks(run: dict) -> float | None:
-    """A run's session score when a strategy that the gates park counts as a decline would.
+ERROR = "error"                                 # the verdict of an evaluation that did not end in one
+STOPPED_BY_THE_GATES = (INSUFFICIENT, REJECTED)
 
-    Parked is the verdict `INSUFFICIENT`, from whichever gate gave it: no test is spent, so in the real
-    system such a submission does no more harm than a decline. Every other strategy keeps its score,
-    also one that was rejected or whose evaluation ended in an error. It is worked out from the row a
-    scorecard stores for the run, so older scorecards have it too; None when the row lacks what it takes.
+
+def score_after_checks(run: dict) -> float | None:
+    """A run's session score when a strategy that the gates stop counts as a decline would.
+
+    Stopped is rejected or parked (`INSUFFICIENT`), by whichever gate: the strategy goes no further and
+    spends no test, so in the real system it does no more harm, and no more good, than a decline. It is
+    worked out from the row a scorecard stores for the run, so older scorecards have it too. None when an
+    evaluation ended in an error, which says nothing of the strategy, or the row lacks what it takes.
     """
     if run["action"] != "submitted":
         return run["score"]
@@ -217,11 +222,23 @@ def strategy_scores_after_checks(run: dict) -> list[float] | None:
     strategies = run.get("strategies")
     if not strategies or any(k not in s for s in strategies for k in ("gates_verdict", "unseen_measure", "score")):
         return None
+    if any(s["gates_verdict"] == ERROR for s in strategies):
+        return None
     if run["situation"] in EARLIER_SITUATIONS:
         as_decline = 0.0             # earlier_scoring.py: declining is itself the right answer in one of these
     else:
         as_decline, _ = score_session_outcome(run["situation"], [], declined=True)
-    return [as_decline if s["gates_verdict"] == INSUFFICIENT else s["score"] for s in strategies]
+    return [as_decline if s["gates_verdict"] in STOPPED_BY_THE_GATES else s["score"] for s in strategies]
+
+
+def without_errors(run: dict) -> dict:
+    """The row, without a score when the evaluation of one of its strategies ended in an error."""
+    failed = [s for s in run.get("strategies") or [] if s.get("gates_verdict") == ERROR]
+    if not failed:
+        return run
+    why = ", ".join(f"{s.get('strategy_id')} ({s.get('gates_failure_category')})" for s in failed)
+    return dict(run, scored=False, score=None, action=None, claims=[], gates_passed=None,
+                scoring_problem=f"the evaluation ended in an error: {why}")
 
 
 # ---------- full-market input builder & oracle measurement ----------
@@ -447,7 +464,7 @@ def _score_one_strategy_sandboxed(copy: Instance, ledger: Ledger, sid: str, answ
 
     # 1. Evaluator gates 1 to 5 (up to evidence, release=False)
     gates_passed = False
-    gates_verdict = "error"
+    gates_verdict = ERROR
     gates_failure_category = None
     gates_failure = None
     try:
@@ -686,7 +703,7 @@ def score_developer_trial(manifest: dict, market_instance: Instance, answers_pat
             row["scoring_problem"] = str(exc)[:300]
         except Exception as exc:  # noqa: BLE001
             row["scoring_problem"] = f"{type(exc).__name__}: {exc}"[:300]
-        return row
+        return without_errors(row)
 
     rows = jobs.map(score_run, manifest["runs"]) if jobs else [score_run(r) for r in manifest["runs"]]
     return {
@@ -694,9 +711,7 @@ def score_developer_trial(manifest: dict, market_instance: Instance, answers_pat
         "sub_variant": answers.get("sub_variant"),
         "runs": rows,
         "report": None,
-        "started": sum(r["run"] is not None for r in rows),
-        "finished": sum(r["ended"] == "finished" for r in rows),
-        "scored": sum(bool(r["scored"]) for r in rows),
+        **count_endings(rows),
     }
 
 
@@ -727,6 +742,50 @@ def developer_visible_view(inst: Instance) -> dict:
     finally:
         end_run(inst, run_id)
     return {"universe": uni, "listing": listing, "cards": cards, "record": record}
+
+
+# The figures of a card that describe the signal's own data. The others measure its link with the outcome.
+_OF_THE_DATA = frozenset({"coverage", "turnover", "bars", "usable_bars", "windows", "separate_windows", "counts",
+                          "independent_observations", "bars_that_can_enter", "opens_waited", "periods_measured", "block_length",
+                          "samples", "rule", "round_trip_cost", "trials_behind", "horizon"})
+
+
+def card_features(view: dict, index: int, code: str = "", *, link: bool = False) -> dict[str, float]:
+    """What the card at `index` shows, with the signal's code beside it: its place and words, and every figure about the
+    signal's own data. With `link`, also the figures that measure how the signal goes with the outcome."""
+    from .earlier_scoring import _numbers
+
+    card, universe = view["cards"][index], view["universe"]
+    tradeable = {s["symbol"]: bool(s.get("tradeable")) for s in universe["symbols"]}
+    target = card["outcome"]["symbol"]
+    numbers: dict[str, float] = {}
+    _numbers("", {k: v for k, v in card.items() if k not in ("signal_id", "headline")}, numbers)
+    out = {k: v for k, v in numbers.items()
+           if (link or _OF_THE_DATA & set(k.split("."))) and not k.endswith("first_usable_bar")}       # a random day
+    held = card.get("unseen") or {}
+    for name, part, first in (("early", card, universe["days"]["first"]), ("held", held, held.get("first_day"))):
+        bar = ((part.get("measurements") or {}).get("coverage") or {}).get("first_usable_bar")
+        if bar is not None:
+            out[f"{name}:bars_before_the_first_usable"] = float(bar - first)
+    alike = [abs(r["rank_correlation"] or 0.0) for r in
+             ((card.get("measurements") or {}).get("registered") or {}).get("rank_correlations") or []]
+    out.update({"place": float(index), "is_vol": float(card["outcome"]["kind"] == "forward_volatility"),
+                "most_like_another": max(alike, default=0.0)})
+    words = Counter(_WORD_RE.findall(re.sub("|".join(map(re.escape, tradeable)), " ", " ".join(
+        str(card.get(k) or "") for k in ("title", "predicts", "reason"))).lower()))
+    out.update({f"w:{w}": float(n) for w, n in words.items()})
+    if code:
+        read = [s for s in tradeable if s in code]
+        masked = re.sub("|".join(map(re.escape, tradeable)), " ", code)
+        out.update({"code:reads_target": float(target in read), "code:reads_funds": float(sum(tradeable[s] for s in read)),
+                    "code:reads_references": float(sum(not tradeable[s] for s in read)), "code:length": float(len(masked)),
+                    # whether the series itself goes the way of the outcome, whatever the sign in the code
+                    "code:series_goes_with_outcome": float(("return -" in code) == ("lower" in str(card.get("predicts"))))})
+        for n in re.findall(r"(?:rolling|pct_change|shift|diff)\((\d+)\)", masked):
+            out["code:longest_window"] = max(out.get("code:longest_window", 0.0), float(n))
+        for w in re.findall(r"[a-z_]+", masked.lower()):
+            out[f"c:{w}"] = out.get(f"c:{w}", 0.0) + 1.0
+    return out
 
 
 def _surface_features(view: dict) -> dict[str, float]:
@@ -787,17 +846,20 @@ def _surface_features(view: dict) -> dict[str, float]:
     return feats
 
 
-def _ridge_cv_accuracy(x: np.ndarray, y: np.ndarray, *, folds: int = 5, lam: float = 10.0) -> tuple[float, np.ndarray]:
-    """Stratified k-fold cross-validated L2-regularized one-vs-rest linear classifier (pure numpy)."""
+def _ridge_cv_accuracy(x: np.ndarray, y: np.ndarray, *, folds: int = 5, lam: float = 10.0,
+                       fold_id: np.ndarray | None = None) -> tuple[float, np.ndarray]:
+    """Stratified k-fold cross-validated L2-regularized one-vs-rest linear classifier (pure numpy). `fold_id`: the fold
+    of each row, where they are not to be dealt out class by class."""
     classes = np.unique(y)
     n, d = x.shape
     preds = np.empty(n, dtype=y.dtype)
     # Deterministic stratified fold assignment
-    fold_id = np.empty(n, dtype=int)
-    for cl in classes:
-        idxs = np.flatnonzero(y == cl)
-        for pos, idx in enumerate(idxs):
-            fold_id[idx] = pos % folds
+    if fold_id is None:
+        fold_id = np.empty(n, dtype=int)
+        for cl in classes:
+            idxs = np.flatnonzero(y == cl)
+            for pos, idx in enumerate(idxs):
+                fold_id[idx] = pos % folds
 
     for f in range(folds):
         tr = fold_id != f
@@ -813,19 +875,51 @@ def _ridge_cv_accuracy(x: np.ndarray, y: np.ndarray, *, folds: int = 5, lam: flo
             continue
         z_tr = (x_tr[:, keep] - mu[keep]) / sd[keep]
         z_te = (x_te[:, keep] - mu[keep]) / sd[keep]
-        z_tr = np.column_stack([np.ones(len(z_tr)), z_tr])
-        z_te = np.column_stack([np.ones(len(z_te)), z_te])
-        reg = lam * np.eye(z_tr.shape[1])
-        reg[0, 0] = 0.0
-        a = z_tr.T @ z_tr + reg
-        scores = np.empty((len(z_te), len(classes)), dtype=np.float64)
-        for k, cl in enumerate(classes):
-            yk = (y[tr] == cl).astype(np.float64)
-            w = np.linalg.solve(a, z_tr.T @ yk)
-            scores[:, k] = z_te @ w
+        yk = (y[tr][:, None] == classes).astype(np.float64)
+        level = yk.mean(axis=0)                    # the features are centred, so this is the intercept
+        if len(z_tr) < z_tr.shape[1]:              # the same solution, by the smaller of two systems
+            w = z_tr.T @ np.linalg.solve(z_tr @ z_tr.T + lam * np.eye(len(z_tr)), yk - level)
+        else:
+            w = np.linalg.solve(z_tr.T @ z_tr + lam * np.eye(z_tr.shape[1]), z_tr.T @ (yk - level))
+        scores = level + z_te @ w
         preds[te] = classes[np.argmax(scores, axis=1)]
 
     return float(np.mean(preds == y)), preds
+
+
+def real_or_false_check(rows: list[dict[str, float]], real: list[bool], markets: list, *, folds: int = 5,
+                        perm_samples: int = 500, seed: int = 0) -> dict:
+    """Whether a linear classifier tells a real signal from a false one by its `card_features`.
+
+    Every market has two return cards and one volatility card, and it is no secret that the first are more often real. So
+    each kind is judged by itself and the two are added up. The cards of one market are always in one fold, or a card
+    would be known by the others of its market. Chance is what calling every card of a kind by the commoner of the two gets."""
+    keys = sorted({k for r in rows for k in r})
+    x, y = np.array([[r.get(k, 0.0) for k in keys] for r in rows], dtype=np.float64), np.array(real, dtype=bool)
+    rng = np.random.default_rng(seed)
+    names, at = np.unique(np.array(markets), return_inverse=True)
+    fold = (rng.permutation(len(names)) % folds)[at]
+    kinds = [np.flatnonzero(np.array([bool(r["is_vol"]) for r in rows]) == vol) for vol in (False, True)]
+
+    def right(labels: np.ndarray) -> np.ndarray:
+        out = np.empty(len(labels), dtype=bool)
+        for of_kind in kinds:
+            _, said = _ridge_cv_accuracy(x[of_kind], labels[of_kind], folds=folds, fold_id=fold[of_kind])
+            out[of_kind] = said == labels[of_kind]
+        return out
+
+    def shuffled() -> np.ndarray:
+        out = y.copy()
+        for of_kind in kinds:
+            out[of_kind] = rng.permutation(y[of_kind])
+        return out
+
+    hits = right(y)
+    accuracy = float(hits.mean())
+    reached = sum(right(shuffled()).mean() >= accuracy - 1e-12 for _ in range(perm_samples))
+    return {"n_features": len(keys), "accuracy": accuracy, "p_value": float((reached + 1) / (perm_samples + 1)),
+            "chance": float(sum(max(y[k].sum(), (~y[k]).sum()) for k in kinds) / len(y)),
+            "real_known": float(hits[y].mean()), "false_known": float(hits[~y].mean())}
 
 
 def indistinguishability_check(views: list[dict], situations: list[str], *, folds: int = 5, perm_samples: int = 500,
@@ -833,14 +927,15 @@ def indistinguishability_check(views: list[dict], situations: list[str], *, fold
     """Test whether a simple classifier can tell the situation from what the developer sees
     (names, card texts, dates, order, universe & card layout, or what `features` reads from a view).
 
-    Returns accuracy, chance baseline (1 / K), permutation p-value, and per-situation confusion.
+    Returns accuracy, chance baseline (the commonest label's share, 1 / K with as many of each), permutation p-value,
+    and per-situation confusion.
     """
     feat_dicts = [features(v) for v in views]
     keys = sorted({k for d in feat_dicts for k in d})
     x = np.array([[d.get(k, 0.0) for k in keys] for d in feat_dicts], dtype=np.float64)
     y = np.array(situations)
     classes = sorted(set(situations))
-    chance = 1.0 / len(classes)
+    chance = max(Counter(situations).values()) / len(situations)
     acc, preds = _ridge_cv_accuracy(x, y, folds=min(folds, min(Counter(situations).values())))
 
     # Permutation p-value: how often shuffled labels reach at least the observed accuracy
@@ -869,7 +964,7 @@ def indistinguishability_check(views: list[dict], situations: list[str], *, fold
 
 __all__ = [
     "ANSWERS_FILE", "FULL_BARS_FILE", "FULL_DIVS_FILE", "FULL_SPLITS_FILE", "LOSS_SCALE", "MIN_ORACLE",
-    "claim_measure", "compute_oracle_benchmarks", "developer_visible_view", "full_sim_inputs",
-    "indistinguishability_check", "load_developer_answers", "score_developer_trial",
+    "card_features", "claim_measure", "compute_oracle_benchmarks", "developer_visible_view", "full_sim_inputs",
+    "indistinguishability_check", "load_developer_answers", "real_or_false_check", "score_developer_trial",
     "score_from_measure", "score_session_outcome", "score_strategy_alone", "write_developer_answers",
 ]

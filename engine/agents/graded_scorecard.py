@@ -23,6 +23,10 @@ otherwise deterministic sampling of 19,999 deals plus the observed deal.
 Uncertainty comes directly from those deals: shift-adjusted randomisation SE,
 exact 90% shift-inverted randomisation interval, equal-tailed two-sided chance,
 and a plain verdict: `better`, `worse`, or `cannot tell`.
+
+A session without a score is left out, on both sides alike, and never quietly: `compare_scores`
+says how many there are and how far they could move the difference, and gives no verdict that they
+could overturn. The means shown beside a difference come from the sessions it was worked out from.
 """
 from __future__ import annotations
 
@@ -37,10 +41,12 @@ from typing import Any
 import numpy as np
 
 from . import AgentError
+from .endings import LIMITED, count_cells, limits_line
 from .failed_calls import KEY as FAILED_CALLS
 from .failed_calls import compare_docs, with_failed_calls
 from .graded_market import GENERATOR_VERSION, KINDS, TIERS
 from .graded_scoring import FULL, PART
+from .shared_record import T95
 
 DEALS = 20_000
 ALPHA = 0.10
@@ -117,7 +123,8 @@ def add_graded_scores(cell: dict, planted: list[dict]) -> None:
             if eff_kind in ("pair", "group") and m.get("covered_funds"):
                 raw = float(m.get("raw_capture") or 0.0)
                 for sym in m["covered_funds"]:
-                    covered_best[eid][sym] = max(covered_best[eid].get(sym, 0.0), raw)
+                    spoken = (m.get("fund_shares") or {}).get(sym, 1.0)
+                    covered_best[eid][sym] = max(covered_best[eid].get(sym, 0.0), raw * spoken)
                 n_total = max(1, int(m.get("total_funds") or len(planted_by_id[eid].get("funds") or ())))
                 combined = sum(covered_best[eid].values()) / float(n_total)
                 if combined > best[eid]:
@@ -152,6 +159,7 @@ def compare_graded(pairs: list[tuple[list, list]], *, deals: int = DEALS, alpha:
         difference   candidate mean minus baseline mean (or None if nothing to compare)
         se           shift-adjusted within-market randomisation standard error
         range_90     exact 90% shift-inverted randomisation interval [lo, hi], or None
+        over_markets 90% range [lo, hi] of the difference over markets like these, or None. It decides no verdict
         chance       equal-tailed two-sided randomisation p-value
         verdict      'better'/'worse' (or 'higher'/'lower'), or 'cannot tell'
         deals        number of within-market deals evaluated
@@ -159,6 +167,8 @@ def compare_graded(pairs: list[tuple[list, list]], *, deals: int = DEALS, alpha:
         markets      number of markets compared
         sessions_a   scored baseline sessions across compared markets
         sessions_b   scored candidate sessions across compared markets
+        mean_a       the two means whose difference it is: over the compared markets, each weighing the same
+        mean_b
     """
     blocks = []
     for a_raw, b_raw in pairs:
@@ -168,9 +178,9 @@ def compare_graded(pairs: list[tuple[list, list]], *, deals: int = DEALS, alpha:
             blocks.append((np.array(a + b, dtype=np.float64), len(a), len(b)))
     if not blocks:
         return {
-            "difference": None, "se": None, "range_90": None, "chance": None,
+            "difference": None, "se": None, "range_90": None, "over_markets": None, "chance": None,
             "verdict": "cannot tell", "reason": "nothing to compare",
-            "deals": 0, "exact": True, "markets": 0, "sessions_a": 0, "sessions_b": 0,
+            "deals": 0, "exact": True, "markets": 0, "sessions_a": 0, "sessions_b": 0, "mean_a": None, "mean_b": None,
         }
 
     m_count = len(blocks)
@@ -255,6 +265,7 @@ def compare_graded(pairs: list[tuple[list, list]], *, deals: int = DEALS, alpha:
         "difference": diff,
         "se": se,
         "range_90": range_90,
+        "over_markets": range_over_markets([float(x[n:].mean() - x[:n].mean()) for x, n, _ in blocks]),
         "chance": None if too_few else chance,
         "verdict": verdict,
         "deals": w_total,
@@ -262,10 +273,91 @@ def compare_graded(pairs: list[tuple[list, list]], *, deals: int = DEALS, alpha:
         "markets": m_count,
         "sessions_a": sessions_a,
         "sessions_b": sessions_b,
+        "mean_a": float(sum(x[:n].mean() for x, n, _ in blocks) / m_count),
+        "mean_b": float(sum(x[n:].mean() for x, n, _ in blocks) / m_count),
     }
     if reason is not None:
         out["reason"] = reason
     return out
+
+
+def range_over_markets(differences: Sequence[float]) -> list[float] | None:
+    """The 90% range of a mean difference over markets like those that were run, by Student's t: each market is one
+    number. None for one market, and where all have the same difference, which says nothing of how far others vary."""
+    n = len(differences)
+    spread = float(np.std(differences, ddof=1)) if n > 1 else 0.0
+    if spread < 1e-12:
+        return None
+    mean, half = float(np.mean(differences)), T95[min(n - 1, len(T95)) - 1] * spread / math.sqrt(n)
+    return [mean - half, mean + half]
+
+
+def markets_line(c: dict) -> list[str]:
+    """The verdict on the markets that were run beside what the comparison says of other markets of the same kind."""
+    if c["difference"] is None or "over_markets" not in c:
+        return []
+    def shown(r: list[float] | None) -> str:
+        return f"[{r[0]:+.4f}, {r[1]:+.4f}]" if r else "none"
+
+    line = f"On these markets: {c['verdict']}, 90% range {shown(c['range_90'])}. On markets like these: 90% range {shown(c['over_markets'])}"
+    if not c["over_markets"]:
+        return [line + (", from one market." if c["markets"] == 1 else ", as all markets have the same difference.")]
+    line += f", from {c['markets']} markets, each as one number."
+    low, high = c["over_markets"]
+    sure = 1 if low > 0 else -1 if high < 0 else 0
+    said = 0 if c["verdict"] == "cannot tell" else 1 if c["difference"] > 0 else -1
+    if sure == said:
+        return [line]
+    return [line + (" The two disagree: the verdict holds for the markets that were run, and other markets of this kind could turn it."
+                    if said else " The two disagree: the markets agree on a direction, and dealing the sessions within them gives no verdict.")]
+
+
+def compare_scores(pairs: list[tuple[list, list]], *, low: float = 0.0, high: float = 1.0, deals: int = DEALS,
+                   alpha: float = ALPHA) -> dict:
+    """`compare_graded` for a score from `low` to `high`, where a session that has none is None in `pairs`.
+
+    With such sessions the result also has `missing`, how many there are on each side, and `bound`, the least and the
+    most the difference could be if they had been scored. A verdict they could overturn becomes 'cannot tell'."""
+    out = compare_graded(pairs, deals=deals, alpha=alpha)
+    missing = [sum(v is None for pair in pairs for v in pair[side]) for side in (0, 1)]
+    if not any(missing):
+        return out
+
+    def filled(*given: float) -> dict:
+        return compare_graded([tuple([x if v is None else v for v in side] for x, side in zip(given, pair)) for pair in pairs],
+                              deals=deals, alpha=alpha)
+
+    least, most = filled(high, low), filled(low, high)
+    out.update(missing=missing, bound=[least["difference"], most["difference"]])
+    if out["verdict"] != "cannot tell" and out["verdict"] != (least if out["verdict"] == "better" else most)["verdict"]:
+        out.update(verdict="cannot tell", reason="the sessions without a score could change it")
+    return out
+
+
+def unscored_line(scored: dict[str, tuple[int, int]]) -> list[str]:
+    """What a scorecard or a comparison says under its first line when sessions have no score. `scored`: for each
+    set-up its sessions with a score, and all of them."""
+    if all(have >= planned for have, planned in scored.values()):
+        return []
+    return ["INCOMPLETE SCORING. " + ", ".join(f"{name}: {have}/{planned} scored" for name, (have, planned) in scored.items())
+            + ". A session without a score is in no figure of the scores, and the figures that stand beside a difference are means per "
+            "session, counts too."]
+
+
+def bound_line(names: Sequence[str], c: dict) -> list[str]:
+    """How far the sessions without a score could move the difference `c` between two set-ups."""
+    if not c.get("bound") or None in c["bound"]:
+        return []
+    (a, b), (lo, hi) = c["missing"], c["bound"]
+    return [f"{a} session(s) of {names[0]} and {b} of {names[1]} have no score. Had they been scored, the difference in the main "
+            f"score could be anything from {lo:+.4f} to {hi:+.4f}. Below, the figures of both are means per session over the "
+            "markets where both have some."]
+
+
+def side_by_side(totals: list, c: dict | None, per_session: bool) -> list:
+    """Two set-ups' figures to stand beside their difference `c`: the totals, or with `per_session` the means the
+    difference was worked out from. Totals over unequal numbers of sessions would contradict it."""
+    return [c["mean_a"], c["mean_b"]] if per_session and c and c.get("mean_a") is not None else totals
 
 
 # ---------- scorecard aggregation ----------
@@ -361,6 +453,16 @@ def _comparison_vectors(card: dict, planted_markets: list[str], empty_markets: l
     return out
 
 
+def _compare_key(group: str, key: str, pairs: list[tuple[list, list]], **how) -> dict:
+    return (compare_scores(pairs, **how) if group == "planted" and key in MEAN_KEYS
+            else compare_graded(pairs, directional=False, **how))
+
+
+def scored_of(totals: dict, names: Sequence[str]) -> dict[str, tuple[int, int]]:
+    """For each set-up the sessions with a score and all of them, over the groups of markets in `totals`."""
+    return {n: tuple(sum(int(group[n][k]) for group in totals.values() if n in group) for k in ("scored", "sessions")) for n in names}
+
+
 def summarize_graded(card: dict) -> dict:
     """Build public aggregates for `--suite graded`. Reserved mode uses an allowlist."""
     reserved = bool(card["bench"]["reserved"])
@@ -375,7 +477,7 @@ def summarize_graded(card: dict) -> dict:
         for setup in setup_names:
             cells = card["cells"][setup]
             subset = {m: cells[m] for m in mlist if m in cells}
-            stats: dict[str, Any] = {k: sum(c[k] for c in subset.values()) for k in ("finished", "started", "scored")}
+            stats: dict[str, Any] = count_cells(subset.values())
             stats["sessions"] = len(mlist) * card["bench"]["runs"]
             for k in keys:
                 stats[k] = _mean_across_markets(subset, k) if k in MEAN_KEYS else _sum_across_markets(subset, k)
@@ -385,10 +487,7 @@ def summarize_graded(card: dict) -> dict:
         if len(setup_names) == 2:
             a, b = (card["cells"][s] for s in setup_names)
             comparison[group] = {
-                k: compare_graded(
-                    [(_values(a[m], k), _values(b[m], k)) for m in mlist if m in a and m in b],
-                    directional=(group == "planted" and k in MEAN_KEYS),
-                )
+                k: _compare_key(group, k, [(_values(a[m], k), _values(b[m], k)) for m in mlist if m in a and m in b])
                 for k in keys
             }
 
@@ -450,6 +549,8 @@ def _pick_setup(doc: dict, wanted: str | None, label: str) -> str:
 
 
 def _is_unfinished(doc: dict) -> str | None:
+    """Why a scorecard is not one of a whole benchmark. Sessions that a limit stopped count as they are, and lost ones
+    have no score, which a comparison says; the evaluators' part is in no comparison."""
     b = doc["bench"]
     if not b.get("finished"):
         return f"stopped early ({b['stopped']})" if b.get("stopped") else "not finished"
@@ -467,16 +568,9 @@ def _is_unfinished(doc: dict) -> str | None:
                 if not isinstance(stats, dict):
                     continue
                 planned, finished = stats.get("sessions"), stats.get("finished")
-                if isinstance(planned, int) and isinstance(finished, int) and finished < planned:
-                    return f"{name} on {group}: only {finished} of {planned} session(s) finished"
-    evaluator = doc.get("evaluator")
-    if isinstance(evaluator, dict) and isinstance(evaluator.get("setups"), dict):
-        for name, stats in evaluator["setups"].items():
-            if not isinstance(stats, dict):
-                continue
-            planned, finished = stats.get("sessions"), stats.get("finished")
-            if isinstance(planned, int) and isinstance(finished, int) and finished < planned:
-                return f"{name} on evaluator: only {finished} of {planned} session(s) finished"
+                if LIMITED not in stats and isinstance(planned, int) and isinstance(finished, int) and finished < planned:
+                    return (f"{name} on {group}: only {finished} of {planned} session(s) finished, and this older scorecard "
+                            "does not say which of the others were stopped by a limit and which were lost")
     return None
 
 
@@ -571,10 +665,7 @@ def _compare_suite(doc_a: dict, path_a: Path, doc_b: dict, path_b: Path, setup_a
         raise AgentError("scorecards have a different number of planted markets")
 
     planted_comp = {
-        k: compare_graded(
-            list(zip(planted_a.get(k) or [], planted_b.get(k) or [])),
-            deals=deals, alpha=alpha, directional=k in MEAN_KEYS,
-        )
+        k: _compare_key("planted", k, list(zip(planted_a.get(k) or [], planted_b.get(k) or [])), deals=deals, alpha=alpha)
         for k in PLANTED_KEYS
     }
     if planted_comp["score"]["markets"] == 0:
@@ -608,7 +699,7 @@ def _compare_suite(doc_a: dict, path_a: Path, doc_b: dict, path_b: Path, setup_a
             "effort": (ba.get("efforts") or {}).get(name_a),
             "engine_commit": ba.get("engine_commit"),
             "engine_modified": ba.get("engine_modified"),
-            "score": tot_a.get("score"),
+            "score": planted_comp["score"]["mean_a"],
             "totals": {"planted": tot_a, "none": none_a},
         },
         "second": {
@@ -618,7 +709,7 @@ def _compare_suite(doc_a: dict, path_a: Path, doc_b: dict, path_b: Path, setup_a
             "effort": (bb.get("efforts") or {}).get(name_b),
             "engine_commit": bb.get("engine_commit"),
             "engine_modified": bb.get("engine_modified"),
-            "score": tot_b.get("score"),
+            "score": planted_comp["score"]["mean_b"],
             "totals": {"planted": tot_b, "none": none_b},
         },
         "main": planted_comp["score"],
@@ -663,6 +754,16 @@ def format_comparison(result: dict) -> str:
     return with_failed_calls(text, sides, calls["comparison"])
 
 
+def compared_totals(result: dict, *groups: str) -> dict[str, list[dict | None]]:
+    return {f"{side} ({result[side]['setup']})": [result[side]["totals"].get(g) for g in groups] for side in ("first", "second")}
+
+
+def compared_scored(result: dict, *groups: str) -> dict[str, tuple[int, int]]:
+    """`scored_of` the two sides of a comparison, each named as its column is."""
+    return {f"{side} ({result[side]['setup']})":
+            scored_of({g: {side: t} for g in groups if (t := result[side]["totals"].get(g))}, [side])[side] for side in ("first", "second")}
+
+
 def _format_suite_comparison(result: dict) -> str:
     if result.get("suite") in ("developer", "earlier-work"):
         from .developer_scorecard import format_developer_comparison
@@ -675,8 +776,10 @@ def _format_suite_comparison(result: dict) -> str:
     a, b, m = result["first"], result["second"], result["main"]
     label_a = f"first ({a['setup']})"
     label_b = f"second ({b['setup']})"
+    warning = unscored_line(scored := compared_scored(result, "planted", "none"))
     lines = [
         "Graded bench comparison" + (" (RESERVED)" if result["reserved"] else ""),
+        *warning, *bound_line(list(scored), m), *limits_line(compared_totals(result, "planted", "none")),
         f"Generator v{result['generator_version']}, {result['markets']} planted market(s), "
         f"seeds digest {result['seeds_sha256'][:12]}.",
         f"  first:  {a['setup']} from {a['path']} (engine {a['engine_commit'] or 'unknown'}"
@@ -696,21 +799,21 @@ def _format_suite_comparison(result: dict) -> str:
     verdict_line = f"Verdict: {m['verdict']}"
     if m.get("reason"):
         verdict_line += f" ({m['reason']})"
-    lines.append(verdict_line)
+    lines += [verdict_line, *markets_line(m)]
 
     rows = [["planted markets", label_a, label_b, "difference (second - first)"]]
     ta, tb = a["totals"]["planted"], b["totals"]["planted"]
     for k in PLANTED_KEYS:
-        rows.append([k.replace("_", " "), _fmt_val(ta.get(k)), _fmt_val(tb.get(k)),
-                     _fmt_comp(result["comparison"]["planted"].get(k))])
+        c = result["comparison"]["planted"].get(k)
+        rows.append([k.replace("_", " "), *map(_fmt_val, side_by_side([ta.get(k), tb.get(k)], c, bool(warning))), _fmt_comp(c)])
     lines += ["", *_table(rows, "")]
 
     if a["totals"].get("none") and b["totals"].get("none"):
         rows = [["empty market", label_a, label_b, "difference (second - first)"]]
         na, nb = a["totals"]["none"], b["totals"]["none"]
         for k in EMPTY_KEYS:
-            rows.append([k.replace("_", " "), _fmt_val(na.get(k)), _fmt_val(nb.get(k)),
-                         _fmt_comp(result["comparison"]["none"].get(k))])
+            c = result["comparison"]["none"].get(k)
+            rows.append([k.replace("_", " "), *map(_fmt_val, side_by_side([na.get(k), nb.get(k)], c, bool(warning))), _fmt_comp(c)])
         lines += ["", *_table(rows, "")]
 
     if not result["reserved"] and ta.get("breakdown") and tb.get("breakdown"):
@@ -738,6 +841,10 @@ def format_graded(card: dict) -> str:
     ]
     if not b["finished"]:
         lines.append(f"INCOMPLETE. Missing trials: {card['missing']}")
+    unscored = unscored_line(scored_of(card["totals"], names)) if b["finished"] else []
+    lines += unscored
+    if len(names) == 2:
+        lines += bound_line(names, card["comparison"]["planted"]["score"])
     if not b["reserved"]:
         lines.append(f"First seed {b['seed']}. Engine {b['engine_commit']}.")
         for s in card["setups"]:
@@ -754,6 +861,7 @@ def format_graded(card: dict) -> str:
         else:
             lines.append(f"Headline ({names[1]} vs {names[0]}): {_fmt_comp(m)}"
                          + (f" ({m['reason']})" if m.get("reason") else ""))
+            lines += markets_line(m)
 
     for group, title in (("planted", "Planted markets"), ("none", "Empty market")):
         cells = card["totals"].get(group) or {}
@@ -765,6 +873,8 @@ def format_graded(card: dict) -> str:
             if key == "breakdown":
                 continue
             values = [c[key] for c in cells.values()]
+            if comparisons:
+                values = side_by_side(values, comparisons.get(key), bool(unscored) or not b["finished"])
             row = [key.replace("_", " "), *(_fmt_val(v) for v in values)]
             if comparisons:
                 row.append(_fmt_comp(comparisons.get(key)))

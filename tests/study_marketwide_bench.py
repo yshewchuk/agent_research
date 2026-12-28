@@ -7,6 +7,7 @@ No model is called and no real data is read:
     uv run python -m tests.study_marketwide_bench --part formulas    # plain formulas, on their effect and on empty markets
     uv run python -m tests.study_marketwide_bench --part finders     # scripted finders, by the series they are offered
     uv run python -m tests.study_marketwide_bench --part power       # what a number of sessions can tell
+    uv run python -m tests.study_marketwide_bench --part layouts     # few markets with many sessions, or more with fewer
 """
 from __future__ import annotations
 
@@ -334,10 +335,29 @@ def run_power(experiments: int) -> None:
             print(f"    {name}: " + "   ".join(out))
 
 
+def run_layouts(experiments: int) -> None:
+    """The error of a comparison, by how the sessions are spread over markets. A market makes every session on it easier or
+    harder: by 12% as in the other studies, or by 31%, as `findable` differs from market to market (study_findable.py)."""
+    print(f"=== Price capture, {experiments} simulated benchmarks: the error of a set-up's own mean / of the difference between two "
+          "equal ones, in % of the mean ===")
+    for profile in PROFILES:
+        for spread in (0.12, 0.31):
+            out = []
+            for markets, runs in ((5, 4), (5, 7), (10, 4), (10, 7)):
+                rng, own, apart = np.random.default_rng([3, markets, runs, int(100 * spread)]), [], []
+                for _ in range(experiments):
+                    ease = np.exp(rng.normal(0.0, spread, markets))
+                    a, b = (np.mean([_draw_price_capture(rng, profile, 1.0, e) for e in ease for _ in range(runs)]) for _ in range(2))
+                    own.append(a)
+                    apart.append(b - a)
+                out.append(f"{markets}x{runs}: {np.std(own) / np.mean(own):.0%} / {np.std(apart) / np.mean(own):.0%}")
+            print(f"  {profile.name}, markets differ by {spread:.0%}: " + "   ".join(out))
+
+
 def main() -> None:
     parts = {"effects": run_effects, "prices": run_prices, "formulas": run_formulas, "finders": run_finders}
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--part", choices=(*parts, "power", "all"), default="all")
+    p.add_argument("--part", choices=(*parts, "power", "layouts", "all"), default="all")
     p.add_argument("--seeds", type=int, default=100)
     p.add_argument("--experiments", type=int, default=400)
     p.add_argument("--workers", type=int, default=2)
@@ -348,6 +368,8 @@ def main() -> None:
             run(args.seeds, args.workers)
     if args.part in ("power", "all"):
         run_power(args.experiments)
+    if args.part in ("layouts", "all"):
+        run_layouts(args.experiments)
 
 
 if __name__ == "__main__":

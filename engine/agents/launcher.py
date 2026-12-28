@@ -1,6 +1,7 @@
 """The launcher starts one agent with the run's tools and nothing else.
 By default it runs headless Claude Code. A benchmark on a generated market can instead
-use api_session, which checks the MCP tool list directly before making a model request.
+use api_session, which checks the MCP tool list directly before making a model request, or
+codex_session, which a run on the owner's data can use too where the instance allows it.
 
     research agent run --role finder --store STORE --assignment FILE [--variant a|b|c] [--model M] [--effort E] [--max-turns N]
 
@@ -58,7 +59,7 @@ from ..runs import ROLES, end_run, start_run
 from ..storage import open_storage
 from . import SERVER_NAME, AgentError, agent_tool_names, text_prefix
 from .settings import (AgentsConfig, BenchAPI, Budget, check_outside, instance_text, load_agents_config, load_budget,
-                       effort_for, model_for, require_claude)
+                       model_for, require_claude, session_effort)
 
 ALLOWED_EXTRA_TOOLS = ("EndConversation",)     # Claude Code may add it and it cannot be switched off
 ENDINGS = ("finished", "turn_limit", "time_limit", "budget", "gate_failure", "error")
@@ -498,14 +499,15 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
     config = load_agents_config(inst)
     if bench_api is None:
         require_claude(config)
-    elif bench_api.provider != config.provider:
+    elif bench_api.provider != config.provider and not getattr(bench_api, "own_data", False):
         raise AgentError("benchmark provider changed during setup")
+    provider = bench_api.provider if bench_api else config.provider
     prefix = text_prefix(role, store)
     assignment_source, assignment_text = resolve_assignment(inst, assignment)
     assignment_text = fill_signal(inst, role, store, assignment_text, signal_id)
     budget = load_budget(inst)
     model = model_for(inst, role, model)
-    effort = None if bench_api else effort_for(inst, role, effort)
+    effort = session_effort(bench_api, inst, role, effort)
     turns = int(max_turns) if max_turns else budget.max_turns
     if turns < 1:
         raise AgentError("--max-turns must be at least 1")
@@ -547,10 +549,20 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         out_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(out_dir, 0o700)
         servers = mcp_configuration(inst, run_id, env)
-        how = f"via {config.provider}" if bench_api else f"at {effort} effort"
+        how = " ".join([*([f"via {provider}"] if bench_api else []), *([f"at {effort} effort"] if effort else [])])
         say(f"{run_id}: starting the {role} on the {store} store with {model} {how}")
+        codex = bench_api is not None and bench_api.provider == "codex"
+        if codex:
+            from .codex_session import run_session as run_codex
+            from .toolserver import tool_definitions
+            definitions = tool_definitions(role, store, record)
+            bench_api.wait_turn(cancel)
         clock = time.monotonic()             # preparing the run took none of the agent's time
-        if bench_api:
+        if codex:
+            ended, detail, exit_code = run_codex(
+                bench_api, model, effort, role_text, prompt, servers["mcpServers"][SERVER_NAME], definitions, work, private,
+                out_dir / TRANSCRIPT_FILE, session, pictures, turns, budget, config.startup_seconds, clock, cancel)
+        elif bench_api:
             from .api_session import run_session
             ended, detail = run_session(
                 bench_api, model, role_text, prompt, servers["mcpServers"][SERVER_NAME], work,
@@ -571,7 +583,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         detail = "interrupted" if isinstance(e, KeyboardInterrupt) else f"{type(e).__name__}: {e}"[:300]
     finally:
         summary = _finish(inst, run_id, out_dir, private, work, session, {
-            "provider": config.provider, "run": run_id, "role": role, "store": store, "model": model, "effort": effort, "variant": variant,
+            "provider": provider, "run": run_id, "role": role, "store": store, "model": model, "effort": effort, "variant": variant,
             "assignment": {"file": assignment_source.name, "sha256": _sha256(assignment_text),
                            "method_file": method_source.name if method_source else None,
                            "prompt_sha256": _sha256(prompt)},
@@ -648,9 +660,9 @@ def _finish(inst: Instance, run_id: str | None, out_dir: Path | None, private: P
     with contextlib.suppress(OSError):
         tail = (private / "stderr.log").read_bytes()[-MAX_STDERR_TAIL:].decode("utf-8", "replace").strip()
         summary["stderr_tail"] = tail or None
-    if "hosts" in result:
-        summary["hosts"] = result["hosts"]
-        summary["response_model"] = result["response_model"]
+    for key in ("hosts", "response_model", "lost_to_provider", "credits", "plan_limits"):
+        if key in result:
+            summary[key] = result[key]
     if work is not None:
         with contextlib.suppress(OSError):
             summary["work_dir_left_behind"] = sorted(p.name for p in work.iterdir())

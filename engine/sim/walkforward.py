@@ -65,18 +65,22 @@ def _points(declared, grid):
     return points
 
 
-class _Pool:
-    """Simulations side by side, at most `parallel` at once. Results are read in the order the
+class Pool:
+    """Tasks side by side, at most `parallel` at once. Results are read in the order the
     work was given, so the first failure in that order is the one raised; once anything has
-    failed, work not yet started is cancelled."""
+    failed, work not yet started is cancelled.
 
-    def __init__(self, parallel: int):
+    A task is called as task(inputs, make_source, *args): by `apart`, in a process of its own (engine/sim/processes.py),
+    or without one by a thread here. Then the simulations take turns at the engine's side of their work."""
+
+    def __init__(self, inputs: Inputs, make_source: SourceFactory, parallel: int, apart: Callable | None = None):
         if isinstance(parallel, bool) or not isinstance(parallel, int) or parallel < 1:
             raise ValueError("parallel must be a whole number of at least 1")
         self._executor = ThreadPoolExecutor(max_workers=parallel)
+        self._run = apart or (lambda task, *args: task(inputs, make_source, *args))
 
-    def submit(self, fn: Callable, *args) -> Future:
-        return self._executor.submit(fn, *args)
+    def submit(self, task: Callable, *args) -> Future:
+        return self._executor.submit(self._run, task, *args)
 
     def __enter__(self):
         return self
@@ -85,23 +89,43 @@ class _Pool:
         self._executor.shutdown(wait=True, cancel_futures=value is not None)
 
 
-def _runner(inputs: Inputs, make_source: SourceFactory, starting_cash: float, max_orders_per_week,
-            schedule=None, placement_bars=None):
-    def run(params: Params, start: int = 0, stop: int | None = None) -> Simulation:
-        source = make_source(dict(params))
-        try:
-            return simulate(inputs, source, starting_cash=starting_cash, start=start, stop=stop,
-                            max_orders_per_week=max_orders_per_week, schedule=schedule,
-                            placement_bars=placement_bars, enforce_flat=True)
-        finally:
-            close_source(source)
-    return run
+# The tasks. `options` are simulate's own.
+
+def _run(inputs: Inputs, make_source: SourceFactory, options: dict, params: Params, start: int,
+         stop: int | None = None) -> Simulation:
+    source = make_source(dict(params))
+    try:
+        return simulate(inputs, source, start=start, stop=stop, enforce_flat=True, **options)
+    finally:
+        close_source(source)
+
+
+def _stats(*task) -> dict:
+    """Only the statistics are kept of a run, never all the bar matrices."""
+    return stats(_run(*task))
+
+
+def _sharpe(*task) -> float | None:
+    return _stats(*task)["sharpe"]
+
+
+def _expanding_scores(inputs, make_source, options, point, start, stops) -> list[float | None]:
+    return _scores_at(_run(inputs, make_source, options, point, start, stops[-1]), start, stops)
+
+
+def _scores_at(run: Simulation, start: int, stops: list[int]) -> list[float | None]:
+    # All fits start from the same cash, state and history. A child receives only
+    # the prefix at each decision. Later fills cannot change an earlier close.
+    frame = performance_frame(run)
+    ends = frame.bar_count.cumsum().to_numpy() + start
+    return [summarize(frame.iloc[:ends.searchsorted(stop, side="right")])["sharpe"] for stop in stops]
 
 
 def walk_forward(inputs: Inputs, make_source: SourceFactory, declared: Params, *, starting_cash: float,
                  train_bars: int, test_bars: int, gap: int = 0,
                  grid: Mapping[str, Iterable] | Iterable[Params] | None = None,
-                 max_orders_per_week: int | None = None, parallel: int = 1, start: int = 0) -> WalkForward:
+                 max_orders_per_week: int | None = None, parallel: int = 1, start: int = 0,
+                 apart: Callable | None = None) -> WalkForward:
     """The first test starts at start + train_bars. Fit on [start, test start - gap).
 
     `start` is the strategy's first measured bar (engine/sim/measured.py): the windows are
@@ -109,14 +133,15 @@ def walk_forward(inputs: Inputs, make_source: SourceFactory, declared: Params, *
 
     Every simulation gets a fresh source from `make_source`, so a test can use the history
     before it for indicators but inherits no positions, orders or strategy state. The
-    training runs of all blocks go side by side first, then the tests (`parallel` at once).
+    training runs of all blocks go side by side first, then the tests (`parallel` at once,
+    and with `apart` in processes of their own: see `Pool`).
     """
     n = len(inputs.market)
     if (any(type(x) is not int for x in (train_bars, test_bars, gap, start)) or start < 0
             or not 0 <= gap < train_bars < n - start or test_bars < 1):
         raise ValueError("need 0 <= gap < train_bars < bars from the start and positive test_bars")
     windows = [(test, min(test + test_bars, n), test - gap) for test in range(start + train_bars, n, test_bars)]
-    return _walk(inputs, make_source, declared, starting_cash, max_orders_per_week, start, windows, grid, parallel)
+    return _walk(inputs, make_source, declared, starting_cash, max_orders_per_week, start, windows, grid, parallel, apart)
 
 
 def session_windows(market, start, train_sessions, test_sessions, gap_sessions):
@@ -132,40 +157,31 @@ def session_windows(market, start, train_sessions, test_sessions, gap_sessions):
 
 
 def walk_forward_sessions(inputs, make_source, declared, *, windows, start, starting_cash, max_orders_per_week,
-                          schedule, placement_bars, grid=None, parallel=1, full=None):
+                          schedule, placement_bars, grid=None, parallel=1, full=None, apart=None):
     """Use session_windows for the cuts and start each test with fresh cash and strategy state."""
     return _walk(inputs, make_source, declared, starting_cash, max_orders_per_week, start, windows, grid, parallel,
-                 schedule, placement_bars, full)
+                 apart, schedule, placement_bars, full)
 
 
-def _walk(inputs, make_source, declared, starting_cash, limit, start, windows, grid, parallel,
+def _walk(inputs, make_source, declared, starting_cash, limit, start, windows, grid, parallel, apart,
           schedule=None, placement_bars=None, full=None):
     points = _points(declared, grid)
-    run = _runner(inputs, make_source, starting_cash, limit, schedule, placement_bars)
+    options = dict(starting_cash=starting_cash, max_orders_per_week=limit, schedule=schedule, placement_bars=placement_bars)
 
-    def sharpe(point, train_stop):
-        return stats(run(point, start, train_stop))["sharpe"]
-
-    def expanding_scores(point, existing):
-        # All fits start from the same cash, state and history. A child receives only
-        # the prefix at each decision. Later fills cannot change an earlier close.
-        frame = performance_frame(existing if existing is not None else run(point, start, windows[-1][2]))
-        ends = frame.bar_count.cumsum().to_numpy() + start
-        return [summarize(frame.iloc[:ends.searchsorted(stop, side="right")])["sharpe"]
-                for _, _, stop in windows]
-
-    with _Pool(parallel) as pool:
+    with Pool(inputs, make_source, parallel, apart) as pool:
         if schedule is None:
-            training = [[pool.submit(sharpe, point, stop) for point in points] for _, _, stop in windows]
+            training = [[pool.submit(_sharpe, options, point, start, stop) for point in points] for _, _, stop in windows]
             scores = [[f.result() for f in row] for row in training]
             fits = len(points) * len(windows)
         else:
             # Reuse the declared run when present in the grid. Match the exact
             # numeric types too, since strategy code can distinguish 1 from 1.0.
-            reused = [full if repr(point) == repr(declared) else None for point in points]
-            training = [pool.submit(expanding_scores, point, existing) for point, existing in zip(points, reused)]
-            scores = list(zip(*(f.result() for f in training))) if points else [[] for _ in windows]
-            fits = sum(existing is None for existing in reused)
+            stops = [stop for _, _, stop in windows]
+            training = [None if full is not None and repr(point) == repr(declared) else
+                        pool.submit(_expanding_scores, options, point, start, stops) for point in points]
+            scores = (list(zip(*(_scores_at(full, start, stops) if f is None else f.result() for f in training)))
+                      if points else [[] for _ in windows])
+            fits = sum(f is not None for f in training)
         choices = []
         for row in scores:
             chosen = points[0] if points else declared
@@ -175,7 +191,7 @@ def _walk(inputs, make_source, declared, starting_cash, limit, start, windows, g
                 if score is not None and (best is None or score > best):
                     chosen, best = point, score
             choices.append((chosen, best))
-        tests = [pool.submit(run, chosen, first, stop) for (first, stop, _), (chosen, _) in zip(windows, choices)]
+        tests = [pool.submit(_run, options, chosen, first, stop) for (first, stop, _), (chosen, _) in zip(windows, choices)]
         runs = [future.result() for future in tests]
 
     blocks = [Block(first, stop, train_stop, chosen.copy(), best, test)
@@ -240,19 +256,15 @@ def neighbours(declared: Params) -> list[dict]:
 
 def nearby_parameters(inputs: Inputs, make_source: SourceFactory, declared: Params, *, starting_cash: float,
                       max_orders_per_week: int | None = None, parallel: int = 1, start: int = 0,
-                      schedule=None, placement_bars=None) -> Nearby:
+                      schedule=None, placement_bars=None, apart: Callable | None = None) -> Nearby:
     """Full-period results from `start`, the strategy's first measured bar. Skip repeats and
     changes that round back to the declared value.
     A value that breaks an account rule gets `breach` (bar, rule, detail) and no statistics."""
     rows = neighbours(declared)
-    run = _runner(inputs, make_source, starting_cash, max_orders_per_week, schedule, placement_bars)
-
-    def measure(params):
-        # Keep only statistics in each completed future, never all the bar matrices.
-        return stats(run(params, start))
-
-    with _Pool(parallel) as pool:
-        futures = [pool.submit(measure, row["params"]) for row in rows]
+    options = dict(starting_cash=starting_cash, max_orders_per_week=max_orders_per_week, schedule=schedule,
+                   placement_bars=placement_bars)
+    with Pool(inputs, make_source, parallel, apart) as pool:
+        futures = [pool.submit(_stats, options, row["params"], start) for row in rows]
         for row, future in zip(rows, futures):
             try:
                 row["stats"] = future.result()
