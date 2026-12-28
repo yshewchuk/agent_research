@@ -79,7 +79,14 @@ def run_code(ctx: RunContext, entry: str, code: str):
         series_record(ctx, code, asked)
 
 
-def _left_out(call: str, shown: int = 0, of: int = 0, made: int = 0, asked: int = 0) -> str:
+def _left_out(call: str = "", shown: int = 0, of: int = 0, made: int = 0, asked: int = 0, values: int = 0,
+              table: str | None = None) -> str:
+    if not call:
+        return (f"{'the table' if table is None else f'table {table!r}'} shows its first {shown} of {of} rows, in the order the code gave "
+                "them (not the strongest), as many as fit")
+    if values:
+        return (f"study.{call} took the first {values} of {of} values, each with all its funds, the most one call may take; "
+                "tried and luck cover those. Ask for the others in another call")
     if asked:
         return (f"study.{call} made the first {made} of {asked} comparisons, the most one call may make; "
                 "tried and luck cover those. Ask for the others in another call")
@@ -93,7 +100,8 @@ def explore(ctx: RunContext, args: dict) -> Reply:
     Output: {"table": {"columns": [...], "index": [...], "rows": [[...], ...]}}: at most 400
     cells, each a number, true/false, null or a string of at most 40 characters. A dict that holds
     several tables gives {"tables": {name: table, ...}} instead (engine/sandbox/tables.py). When `study`
-    had more than fits, `left_out` says in a line for each call what is not there. The same is
+    had more than fits, `left_out` says in a line for each call what is not there, and in one for each table of
+    the code's own that was a little too large that only its first rows are. The same is
     kept in the ledger, outputs/<run id>/<trial id>.json.
     """
     inp = Inputs(args, "code")

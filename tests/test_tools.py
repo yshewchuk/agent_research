@@ -324,8 +324,8 @@ def test_failed_calls_count_a_trial_and_malformed_calls_are_logged_with_none(cal
 
     fits = tools.explore(cal, run, {"code": "def explore(data):\n    return data.frame(bars=41).T\n"})     # 2 x 41 cells
     assert fits["status"] == "ok" and fits["trials"] == 1 and len(fits["result"]["table"]["columns"]) == 41
-    too_big = tools.explore(cal, run, {"code": "def explore(data):\n    return pd.DataFrame(np.zeros((21, 20)))\n"})
-    assert too_big["status"] == "error" and "420 cells" in too_big["error"]["message"] and too_big["trials"] == 1
+    too_big = tools.explore(cal, run, {"code": "def explore(data):\n    return pd.DataFrame(np.zeros((41, 20)))\n"})
+    assert too_big["status"] == "error" and "820 cells" in too_big["error"]["message"] and too_big["trials"] == 1
 
     bad = [
         ("test_signal", {"code": SOUND}),                                                  # no outcome
