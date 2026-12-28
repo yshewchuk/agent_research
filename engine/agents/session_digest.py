@@ -48,6 +48,8 @@ from ..runner import RunnerError, runner_for
 from ..runs import offered_names
 from . import SERVER_NAME, AgentError
 from .bench import ANSWERS_FILE, SCORECARD_JSON, SEED_LIMIT, _private, _table
+from .developer_scoring import score_after_checks, without_errors
+from .endings import without_lost
 from .graded_market import TIERS
 from .graded_scoring import _graded_outcome_fits
 from .launcher import SUMMARY_FILE, TRANSCRIPT_FILE
@@ -215,16 +217,14 @@ def read_transcript(path: Path) -> tuple[list[Call], str, int]:
 
 
 def main_scores(done: Finished) -> dict[tuple[str, int], float | None]:
-    """The main score of each session. A developer benchmark may hold two, of which the one after
-    the gates' checks is the main one; its scorecard keeps both per market and run."""
-    name = done.setup["name"]
-    if done.role == "finder":
-        return {(m, i): r.get("score") for m, cell in done.card["cells"][name].items() for i, r in enumerate(cell["runs"])}
-    kept = (done.card.get("comparison_data") or {}).get(name, {}).get("overall") or {}
-    values = kept.get("score_after_checks")
-    if values is None:
-        return {(m, i): r.get("score") for m, cell in done.card["cells"][name].items() for i, r in enumerate(cell["runs"])}
-    return {(m, i): v for m, runs in zip(done.card["markets"], values) for i, v in enumerate(runs)}
+    """The main score of each session: for a developer the one after the gates' checks, worked out from its row,
+    which older scorecards hold too."""
+    def score(row: dict) -> float | None:
+        if done.role == "finder" or row.get("score") is None:
+            return row.get("score")
+        return score_after_checks(row)
+
+    return {(m, i): score(r) for m, cell in done.card["cells"][done.setup["name"]].items() for i, r in enumerate(cell["runs"])}
 
 
 def read_sessions(done: Finished, scratch: Path) -> tuple[list[Session], list[str]]:
@@ -232,7 +232,7 @@ def read_sessions(done: Finished, scratch: Path) -> tuple[list[Session], list[st
     from copies in `scratch`, because opening one without its history would write in it."""
     sessions, left_out, scores = [], [], main_scores(done)
     for market, cell in done.card["cells"][done.setup["name"]].items():
-        for i, row in enumerate(cell["runs"]):
+        for i, row in enumerate(without_errors(without_lost(r)) for r in cell["runs"]):
             sid = f"{market}/{row['label']}"
             if not row.get("scored") or not row.get("run"):
                 left_out.append(f"{sid}: not scored ({row.get('scoring_problem') or row.get('ended')})")

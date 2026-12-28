@@ -290,6 +290,9 @@ class RuleBreach(ValueError):
         self.detail = detail
         super().__init__(f"bar {bar}: {rule}: {detail}")
 
+    def __reduce__(self):                        # so that it can come from another process
+        return type(self), (self.bar, self.rule, self.detail), self.__dict__
+
 
 def _targets(bar: int, decision: Decision, inputs: Inputs, shares) -> dict[str, float] | None:
     """Check a decision when it is made. None leaves the holdings alone."""
@@ -845,12 +848,13 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
         raise ValueError("flat applies only to five-minute simulations")
 
     pending = deque()
-    opens = {s: market.column(s, "raw_open") for s in funds}
-    closes = {s: market.column(s, "raw_close") for s in funds}
-    dividends = {s: market.column(s, "dividend") for s in funds}
+    # Python's own numbers: they have the same text as numpy's, so the same decimals, and are quicker to read one by one
+    opens, closes, dividends = ({s: market.column(s, name)[:stop].tolist() for s in funds}
+                                for name in ("raw_open", "raw_close", "dividend"))
     cash = _decimal(starting_cash)
     shares = dict.fromkeys(funds, 0)
-    last = dict.fromkeys(funds, Decimal(0))
+    held = []                                    # the funds with shares. The others add nothing to any sum below
+    last = dict.fromkeys(funds, 0.0)
     orders = {}
     fills, unfilled = [], []
     ordered = []
@@ -858,10 +862,13 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
     income, interest = [], []
     rates = inputs.cash_returns[start:stop].copy()
     rates[0] = 0.0
-    for bar in range(start, stop):
-        earned = cash * _decimal(rates[bar - start])
-        interest.append(float(earned))
-        cash += earned
+    for bar, rate in zip(range(start, stop), rates.tolist()):
+        if rate:
+            earned = cash * _decimal(rate)
+            interest.append(float(earned))
+            cash += earned
+        else:
+            interest.append(rate)
 
         for fund, ratio in inputs.splits.get(bar, {}).items():
             if fund not in shares:
@@ -872,9 +879,10 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
                 cash += _decimal(opens[fund][bar]) * fraction.numerator / fraction.denominator
             if fund in orders:
                 orders[fund] = int(orders[fund] * ratio)   # toward zero, even on a sale
+            held = [s for s in funds if shares[s]]
 
-        paid = sum(shares[s] * _decimal(dividends[s][bar]) for s in funds
-                   if shares[s] and math.isfinite(closes[s][bar]) and dividends[s][bar])
+        paid = sum(shares[s] * _decimal(dividends[s][bar]) for s in held
+                   if math.isfinite(closes[s][bar]) and dividends[s][bar])
         income.append(float(paid))
         cash += paid
         if miss is not None:
@@ -882,7 +890,9 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
                 if quantity and math.isfinite(opens[fund][bar]) and miss(bar, fund, quantity):
                     unfilled.append(Unfilled(bar, fund, quantity, "missed"))
                     del orders[fund]
-        cash = _trade(bar, orders, shares, cash, opens, inputs.costs, fills, unfilled)
+        if orders or cash < 0:
+            cash = _trade(bar, orders, shares, cash, opens, inputs.costs, fills, unfilled)
+            held = [s for s in funds if shares[s]]
         # Fills are in time order. The last limit + 1 all fall in this window
         # exactly when the oldest of them is no more than four bars back.
         if limit is not None and len(fills) > limit and fills[-limit - 1].bar >= bar - 4:
@@ -891,10 +901,12 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
         for fund in funds:
             close = closes[fund][bar]
             if math.isfinite(close):
-                last[fund] = _decimal(close)
-        values = {s: shares[s] * last[s] for s in funds}
+                last[fund] = close
+        values = {s: shares[s] * _decimal(last[s]) for s in held}
         equity = cash + sum(values.values())
-        weight = {s: float(value / equity) if equity else 0.0 for s, value in values.items()}
+        weight = dict.fromkeys(funds, 0.0)
+        if equity:
+            weight.update((s, float(value / equity)) for s, value in values.items())
         positions.append(shares.copy())
         weights.append(weight)
         balances.append(float(cash))

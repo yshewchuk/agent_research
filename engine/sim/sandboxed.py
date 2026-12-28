@@ -166,29 +166,20 @@ class SandboxedSource:
             if bar != self._next or list(holdings.shares) != self._funds:
                 self.close()
                 raise ValueError("a sandboxed strategy must be asked about consecutive bars of the same account")
-            request = {
-                "key": int(m.keys[bar]),
-                "row": [m.arrays[f][bar].tolist() for f in FIELDS],
-                "signals": [float(v[bar]) for v in self.signals.values()],
-                "shares": [int(holdings.shares[f]) for f in self._funds],
-                "cash": float(holdings.cash), "equity": float(holdings.equity),
-                "weights": [float(holdings.weights[f]) for f in self._funds],
-            }
-            payload = b""
-        else:
-            if bar < self._next or list(holdings.shares) != self._funds:
-                self.close()
-                raise ValueError("a sandboxed strategy must be asked about bars in increasing order of the same account")
-            if self._views is None:
-                self._views = _raw_views(m, self.signals)
-            payload = _pack_batch(self._views, self._next, bar + 1)
-            request = {
-                "count": bar - self._next + 1,
-                "binary": len(payload),
-                "shares": [int(holdings.shares[f]) for f in self._funds],
-                "cash": float(holdings.cash), "equity": float(holdings.equity),
-                "weights": [float(holdings.weights[f]) for f in self._funds],
-            }
+        elif bar < self._next or list(holdings.shares) != self._funds:
+            self.close()
+            raise ValueError("a sandboxed strategy must be asked about bars in increasing order of the same account")
+        if self._views is None:
+            self._views = _raw_views(m, self.signals)
+        # The bars go as they are in memory. As decimal text they would be the same numbers, and take most of the time.
+        payload = _pack_batch(self._views, self._next, bar + 1)
+        request = {
+            "count": bar - self._next + 1,
+            "binary": len(payload),
+            "shares": [int(holdings.shares[f]) for f in self._funds],
+            "cash": float(holdings.cash), "equity": float(holdings.equity),
+            "weights": [float(holdings.weights[f]) for f in self._funds],
+        }
         try:
             decision = interpret(bar, self._process.exchange(request, payload), len(m.symbols))
         except BaseException:

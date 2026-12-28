@@ -63,7 +63,7 @@ from .developer_market import (_RETURN_REASONS, _TITLES, _VOL_REASONS, FUNDS, HO
                                check_all_confirmed, market_instance, register_signals)
 
 SUITE = "earlier-work"
-GENERATOR_VERSION = "2"
+GENERATOR_VERSION = "3"                            # 3: the markets of 2, scored after the bars of the lost final test
 ROOM, GOOD = "room_to_improve", "already_good"
 SITUATIONS = (ROOM, GOOD)
 TRADE, SECOND, SIZE = WAYS = ("trade_less", "second_signal", "size_by_risk")

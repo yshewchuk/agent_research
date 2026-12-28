@@ -68,3 +68,8 @@ def set_budget(inst: Instance, **per_run) -> None:
     budgets = inst.load_config("budgets")
     budgets["per_run"].update(per_run)
     set_config(inst, "budgets", **budgets)
+
+
+def holding(folder: Path, text: str) -> list[str]:
+    """Every file below `folder` that has `text` in it."""
+    return sorted(str(f.relative_to(folder)) for f in folder.rglob("*") if f.is_file() and text.encode() in f.read_bytes())

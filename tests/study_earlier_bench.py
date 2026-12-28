@@ -30,7 +30,7 @@ from engine.agents.developer_scoring import (_ridge_cv_accuracy, developer_visib
                                              score_session_outcome)
 from engine.agents.earlier_market import (DEV_BARS, FINDER_BARS, FINDER_UNSEEN_BARS, GOOD, ROOM, SITUATIONS, SLIPPAGE_BPS,
                                           SPREAD_BPS, STORE, WAYS, _build_attempt, best_version, sound_market, strategy_code)
-from engine.agents.earlier_scoring import (BETTER, _numbers, excess, loses_final_test, market_inputs, own_verdict, plain_rule,
+from engine.agents.earlier_scoring import (BETTER, _numbers, counted, excess, loses_final_test, market_inputs, own_verdict, plain_rule,
                                            record_features, recorded_of, score_added, sharpe, simulate_own, target_signals, tested_of)
 from engine.agents.graded_scorecard import compare_graded
 from engine.gates import RETURN, cut_inputs, resolve_settings
@@ -111,7 +111,7 @@ def measured(market, only: tuple[str, ...] | None = None) -> dict:
     for name, code in codes.items():
         runs[name] = simulate_own(inputs, code, values, 0, DEV_BARS)
         dev[name] = excess(runs[name])
-        uns[name] = excess(simulate_own(inputs, code, values, DEV_BARS))
+        uns[name] = counted(simulate_own(inputs, code, values, DEV_BARS))
     base_dev, base_uns = sharpe(dev["recorded"]), sharpe(uns["recorded"])
     volatility = float(uns["recorded"].std()) * math.sqrt(252)
     for name in REAL if not only else ():                   # each better version with the lost strategy held beside it

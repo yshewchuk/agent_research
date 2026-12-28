@@ -107,8 +107,8 @@ is checked, but no open is invented beyond the end of a run.
 
 The in-process source gives the strategy a `DataView` and a copy of the holdings with
 `state.signal(id)`. The values of a signal that ranks a group of funds are read one fund at a
-time, as `state.signal("sig-0001:AAA")`; `SIGNALS` lists the signal itself. Even the arrays behind them end at the current bar. Copying these
-prefixes takes work proportional to the square of the history length over a full run.
+time, as `state.signal("sig-0001:AAA")`; `SIGNALS` lists the signal itself. Even the arrays behind them hold nothing after the current bar:
+they are a buffer that grows bar by bar, as in the sandbox.
 Each simulation should use a fresh source so strategy globals start fresh too.
 
 `simulate` raises `RuleBreach` with the bar, rule and detail. `check_constraints` runs
@@ -213,7 +213,9 @@ nearby = nearby_parameters(inputs, make_source, declared, **options)
 
 `make_source(params)` gives a fresh source for one simulation, and each simulation closes
 its source when it ends. `parallel` runs up to that many simulations at once (each sandboxed
-one in its own process); the results do not depend on it.
+one in its own process); the results do not depend on it. The engine's side of all of them shares one
+processor, unless `apart` is given: a `Processes` (`engine/sim/processes.py`), which runs each simulation,
+accounts included, in an engine process of its own.
 
 The first test begins at `start + train_bars` (`start` is 0 by default). For each test, fit on
 all bars from `start` to the test except the last `gap`. The grid can be a mapping of names to choices or a list of parameter
@@ -249,7 +251,8 @@ through the instance's mapping before they meet a disguised store.
 `run_research_backtest` runs the strategy over the run's data with its declared values and
 the four benchmarks, the walk-forward test with the lengths in config/research.yaml
 (`walk_forward_train_bars`, `walk_forward_test_bars`, `walk_forward_gap`), and the nearby
-values, with up to `parallel_simulations` (config/runner.yaml) at once. It counts one trial
+values, with up to `parallel_simulations` (config/runner.yaml) at once, each in an engine process of its
+own unless that is 1. The benchmarks and the first points of the cost search run side by side too. It counts one trial
 per distinct parameter setting asked for (1 without a grid, else the grid's distinct points);
 its trial-log entry also records the simulations run and the grid points tried.
 `submit_strategy` freezes a strategy only when this exact code had a successful backtest in

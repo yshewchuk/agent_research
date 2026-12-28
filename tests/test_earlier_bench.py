@@ -17,12 +17,13 @@ from engine import evaluation
 from engine.agents import AgentError, bench, earlier_market as earlier_market_module, earlier_scoring
 from engine.agents.developer_market import SITUATIONS as OLD_SITUATIONS, developer_market
 from engine.agents.developer_scorecard import HANDED_KEYS, MAIN, _row_values, seeds_digest, summarize_developer
-from engine.agents.developer_scoring import (ANSWERS_FILE, developer_visible_view, load_developer_answers, score_after_checks,
-                                             score_session_outcome)
+from engine.agents.developer_scoring import (ANSWERS_FILE, _eval_signal_in_process, developer_visible_view, load_developer_answers,
+                                             score_after_checks, score_session_outcome)
 from engine.agents.earlier_market import (DEV_BARS, FINDER_UNSEEN_BARS, FUNDS, GENERATOR_VERSION, GOOD, HOLDOUT_BARS, MAX_OTHERS, ROOM,
                                           SITUATIONS, SUITE, TOTAL_BARS, UNSEEN_BARS, WAYS, best_version, earlier_market, market_plan,
                                           sound_market, still_pays, strategy_code, write_earlier_market)
-from engine.agents.earlier_scoring import BETTER, LEAST_ROOM, LOSS_ROOM, lost_signal, record_features, recorded_of, score_added
+from engine.agents.earlier_scoring import (BETTER, LEAST_ROOM, LOSS_ROOM, lost_signal, market_inputs, record_features, recorded_of,
+                                           score_added)
 from engine.agents.graded_scorecard import compare_scorecards, format_comparison
 from engine.agents.session_review import review_sessions
 from engine.agents.session_survey import bench_jobs
@@ -34,9 +35,9 @@ from tests import study_earlier_bench
 from tests.study_earlier_bench import KINDS, LOST, REAL, chosen, look, session_score
 from tests.test_bench import needs_sandbox, setup_folder
 
-# Bars, names, texts and signals of seeds 0 and 7, worked out before this suite was added.
-BEFORE = {"tradable": "c761867b58a3a891", "too_costly": "a6dddb2d3e8b2623", "false_confirmed": "79906565c355a544",
-          "lower_risk": "80fea7706c6f451c", "combine": "b9b5c1bfbe8a6d56"}
+# Bars, names, texts and signals of seeds 0 and 7, for version 2 of the developer suite's generator.
+BEFORE = {"tradable": "cfb292c0142870ee", "too_costly": "5d0b636aad6fea55", "false_confirmed": "46d13e3c662db1a6",
+          "lower_risk": "f30cb9161debb50e", "combine": "871dd1280922ee3d"}
 
 
 @pytest.mark.parametrize("situation", OLD_SITUATIONS)
@@ -75,6 +76,19 @@ def test_every_kind_of_market_has_the_same_shape_and_a_seed_gives_the_same_marke
     again = earlier_market(1, ROOM)
     pd.testing.assert_frame_equal(again.bars, markets[1].bars)
     assert again.record == markets[1].record and again.signals == markets[1].signals
+
+
+@pytest.mark.parametrize("situation", SITUATIONS)
+def test_every_confirmed_signal_is_made_alike_whatever_it_is_worth(situation):
+    """The developer suite once gave its false signals away by their missing values and by what their code reads. Here a
+    signal that did not confirm says so on its card, and all the others, dead or not, have the same form."""
+    market = earlier_market(1, situation)
+    data, forms = market_inputs(market).market, {}
+    for s in market.signals:
+        silent = int((~np.isfinite(_eval_signal_in_process(s.code, data))).sum())
+        forms[s.role] = (silent, any(f"'{r}'" in s.code or f'"{r}"' in s.code for r in market.references), len(s.code.splitlines()))
+    confirmed = {form for role, form in forms.items() if not role.startswith("unconfirmed")}
+    assert confirmed == {(0, True, 2)} and len(forms) >= 5
 
 
 def test_the_signal_behind_the_lost_test_pays_on_in_half_of_the_markets_of_every_kind():
@@ -208,17 +222,39 @@ def test_a_strategy_is_scored_by_what_it_adds():
         assert score_added(answers, None) == score_added(answers, float("nan")) == -1.0
 
 
+def test_the_bars_on_which_the_lost_test_was_drawn_are_in_no_score(tmp_path, monkeypatch):
+    """They were drawn until the test was lost, so a strategy that holds the lost one would be charged for the draw."""
+    rng = np.random.default_rng(3)
+    recorded, mine = rng.normal(4e-4, 0.01, UNSEEN_BARS - 1), rng.normal(6e-4, 0.01, UNSEEN_BARS - 1)
+    unlucky = mine.copy()
+    drawn = HOLDOUT_BARS - 1                        # returns: the first of the holdout's bars has none
+    unlucky[:drawn] -= 0.002
+    monkeypatch.setattr(earlier_scoring, "excess", lambda returns: returns)       # a run is its returns here
+    monkeypatch.setattr(earlier_scoring, "simulate_own", lambda inputs, code, *_: recorded)
+    market = earlier_market(0, GOOD)
+    signals = {f"sig-{i}": s for i, s in enumerate(market.signals)}
+    roles = [entry[1].role for entry in market.record if entry[0] == "strategy"]
+    _, answers = earlier_scoring.write_earlier_answers(tmp_path / "private", market, signals, {r: f"str-{r}" for r in roles})
+    value, figures = earlier_scoring.added(mine, answers, tmp_path / "private")
+    assert earlier_scoring.added(unlucky, answers, tmp_path / "private")[0] == value
+    after = mine[drawn:]
+    assert figures["sharpe"] == pytest.approx(after.mean() / after.std() * 252 ** 0.5)
+    assert answers["recorded"]["unseen_volatility"] == pytest.approx(recorded[drawn:].std() * 252 ** 0.5)
+
+
 def _session(situation: str, *strategies: tuple[str, float]) -> dict:
     rows = [{"gates_verdict": v, "unseen_measure": 0.01, "score": s} for v, s in strategies]
     score, action = score_session_outcome(situation, [s for _, s in strategies], declined=not strategies)
     return {"situation": situation, "scored": True, "action": action, "score": score, "strategies": rows}
 
 
-def test_declining_is_right_only_where_there_is_no_room_and_a_parked_strategy_never_counts_as_a_decline():
+def test_declining_is_right_only_where_there_is_no_room_and_a_strategy_the_gates_stop_never_counts_as_a_decline():
     assert score_after_checks(_session(GOOD)) == 1.0 and score_after_checks(_session(ROOM)) == 0.0
     for situation in SITUATIONS:
-        assert score_after_checks(_session(situation, (INSUFFICIENT, -0.8))) == 0.0
-        assert score_after_checks(_session(situation, (REJECTED, -0.8))) == pytest.approx(-0.8)
+        for verdict in (INSUFFICIENT, REJECTED):
+            assert score_after_checks(_session(situation, (verdict, -0.8))) == 0.0
+        assert score_after_checks(_session(situation, (NOT_RELEASED, -0.8))) == pytest.approx(-0.8)
+        assert score_after_checks(_session(situation, ("error", -0.8))) is None
         assert score_session_outcome(situation, [], declined=False) == (0.0, "unclosed")
     assert score_after_checks(_session(ROOM, (NOT_RELEASED, 0.9), (INSUFFICIENT, 0.7))) == pytest.approx(0.45)
 
@@ -296,11 +332,11 @@ def test_the_best_strategy_how_many_and_the_use_of_the_lost_signal_stand_beside_
     def run(situation, pays, used, *strategies):
         return {"runs": [dict(_session(situation, *strategies), lost_signal={"used": used, "still_pays": pays})]}
 
-    # a good strategy with a weak one beside it, and one that the gates parked
+    # a good strategy with one the gates rejected beside it, and one that they parked
     good = run(ROOM, True, True, (NOT_RELEASED, 0.9), (REJECTED, -0.5), (INSUFFICIENT, 1.0))
     values = {k: _row_values(good, k)[0] for k in HANDED_KEYS}
     assert values == {"best_score": 0.9, "strategies_handed_in": 3, "used_lost_signal_paying": 1, "used_lost_signal_dead": None}
-    assert score_after_checks(good["runs"][0]) == pytest.approx(0.4 / 3)
+    assert score_after_checks(good["runs"][0]) == pytest.approx(0.9 / 3)
     declined = run(GOOD, False, False)
     assert [_row_values(declined, k)[0] for k in HANDED_KEYS] == [None, 0, None, 0]
     answers = {"lost_test": {"strategy_id": "str-0002", "signal": "sig-0004", "still_pays": False}}
@@ -337,7 +373,7 @@ def test_scorecards_from_before_the_lost_test_was_fair_can_be_read_but_not_compa
         assert "better version: yes" in bench.format_bench(card)
     text = format_comparison(compare_scorecards(*old))
     assert "Generator v1" in text and "strategies handed in" not in text
-    with pytest.raises(AgentError, match="different generator versions: '1' vs '2'"):
+    with pytest.raises(AgentError, match=f"different generator versions: '1' vs '{GENERATOR_VERSION}'"):
         compare_scorecards(old[0], new)
 
 

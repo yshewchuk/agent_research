@@ -121,6 +121,9 @@ class StrategyError(Exception):
         self.error = error
         super().__init__(f"{error.get('type')}: {error.get('message')}")
 
+    def __reduce__(self):                        # so that it can come from another process
+        return type(self), (self.error,), self.__dict__
+
 
 @dataclass(frozen=True)
 class Limits:
@@ -939,20 +942,25 @@ class Runner:
 
 # ---------- a strategy, one bar at a time ----------
 
+def _pairs(items):
+    out = {}
+    for k, v in items:
+        if k in out:
+            raise ValueError("repeated key")
+        out[k] = v
+    return out
+
+
+def _constant(name):
+    raise ValueError(f"{name} is not allowed")
+
+
+_STRICT = json.JSONDecoder(object_pairs_hook=_pairs, parse_constant=_constant)
+
+
 def _strict_json(raw: bytes):
     """JSON with no NaN or infinity, no repeated keys, no non-UTF-8 text."""
-    def pairs(items):
-        out = {}
-        for k, v in items:
-            if k in out:
-                raise ValueError("repeated key")
-            out[k] = v
-        return out
-
-    def constant(name):
-        raise ValueError(f"{name} is not allowed")
-
-    return json.loads(raw.decode("utf-8"), object_pairs_hook=pairs, parse_constant=constant)
+    return _STRICT.decode(raw.decode("utf-8"))
 
 
 class StrategyProcess:

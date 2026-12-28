@@ -128,6 +128,27 @@ def make_trial_instance(source: Instance, target: Path, seed: Instance | Ledger 
     return Instance(path)
 
 
+def _drop_key(inst: str | Path) -> None:
+    """Take Claude's API key out of a throwaway instance. Its session needs the key, and nothing after it does.
+    Where the file cannot be written again, on a full disk, all of it goes."""
+    env = Path(inst) / ".env"
+    if env.is_file():
+        lines = env.read_text().splitlines()
+        rest = [line for line in lines if line.partition("=")[0].strip() != "ANTHROPIC_API_KEY"]
+        if rest != lines:
+            try:
+                _replace(env, "\n".join(rest) + "\n")
+            except OSError:
+                env.unlink()
+                env.with_name(f".{env.name}.new").unlink(missing_ok=True)
+
+
+def remove_keys(out: Path) -> None:
+    """Leave no API key of a set-up in a benchmark's output folder, however the benchmark ended."""
+    for f in (*(out / "setups").glob("*/*/.env"), *(out / "trials").glob("*/*/instances/*/.env")):
+        f.unlink()
+
+
 def _write(path: Path, text: str) -> None:
     with open(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
         fh.write(text)
@@ -399,9 +420,13 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
         except Exception as e:  # noqa: BLE001 - one run's failure must not take the others down
             entry.update(ended="error", detail=f"{type(e).__name__}: {e}"[:300])
             return
+        finally:
+            _drop_key(entry["instance"])
         entry.update(run=summary.get("run"), ended=summary.get("ended"), detail=summary.get("detail") or "",
                      summary=summary)
-        if bench_api and summary["ended"] in ("gate_failure", "error"):
+        if summary.get("lost_to_provider") and entry["ended"] not in FAILED_ENDS:       # its time ran out on a silent provider
+            entry.update(ended="error", detail=f"lost to the provider ({entry['ended']}) {entry['detail']}".strip())
+        if entry["ended"] in FAILED_ENDS:
             entry["scoring_problem"] = "provider session failed"
         if on_end is not None:
             on_end(entry)
@@ -491,6 +516,9 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
         cancel.set()
     finally:
         pool.shutdown(wait=True)
+        for entry in entries:           # those that never started have it still
+            if entry["instance"]:
+                _drop_key(entry["instance"])
 
     reviews = []
     for entry in entries if rows is None else ():
@@ -501,7 +529,7 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
             with _SCORING:
                 keep_and_score(entry)
         if review_answers is not None and interrupted is None:
-            failed = bool(bench_api and (not entry["run"] or entry.get("scoring_problem")))
+            failed = not entry["run"] or bool(entry.get("scoring_problem"))
             reviews.extend(score_reviews(Ledger(inst.ledger_dir), entry["run"], entry["submissions"],
                                          review_answers, allow_holdout, failed=failed))
         if not keep:

@@ -26,7 +26,7 @@ from engine.outcomes import OutcomeSpec, outcome_values
 from engine.runner import JobData, Runner, RunnerConfig
 from engine.sandbox import build_market, lockdown
 from tests import agent_stub
-from tests.agentkit import MODEL, ledger_rows
+from tests.agentkit import MODEL, holding, ledger_rows
 
 SUPPORT = lockdown.support()
 needs_sandbox = pytest.mark.skipif(
@@ -573,11 +573,30 @@ def test_the_answers_and_the_hidden_series_are_nowhere_a_run_can_read(flow):
     assert ledger_rows(replies[2]["result"]) == {}                       # and no other run's work in its ledger
 
 
-def test_a_setups_key_is_not_left_in_its_prepared_instances(flow):
-    out = flow["out"]
-    assert not list((out / "setups").rglob(".env")) and not list((out / "markets").rglob("*key-of-a-test*"))
-    for f in (out / "scorecard.json", out / "scorecard.txt"):
-        assert KEY not in f.read_text()
+def test_a_setups_key_is_left_nowhere_in_the_output_folder(flow):
+    assert list((flow["out"] / "trials").glob("*/*/instances/i-*/ledger"))                  # the instances were kept
+    assert holding(flow["out"], KEY) == [] and not list((flow["out"] / "setups").rglob(".env"))
+
+
+def test_a_bench_that_fails_while_it_makes_the_instances_leaves_no_key(tmp_path, monkeypatch):
+    from engine.agents import trial
+    make, seen = trial.make_trial_instance, []
+
+    def second_fails(*args, **kwargs):
+        if seen:
+            raise OSError("disk full")
+        inst = make(*args, **kwargs)
+        seen.extend(holding(inst.path, KEY))
+        return inst
+
+    settings = yaml.safe_load((TEMPLATES / "config" / "agents.yaml").read_text())
+    (tmp_path / "keyed" / "config").mkdir(parents=True)
+    (tmp_path / "keyed" / "config" / "agents.yaml").write_text(yaml.safe_dump({**settings, "auth": "api_key"}))
+    (tmp_path / "keyed" / ".env").write_text(f"ANTHROPIC_API_KEY={KEY}\n")
+    monkeypatch.setattr(trial, "make_trial_instance", second_fails)
+    with pytest.raises(OSError, match="disk full"):
+        run_bench(tmp_path / "out", [read_setup(str(tmp_path / "keyed"))], runs=2, model=MODEL, keep=True, **SMALL)
+    assert set(seen) == {".env"} and holding(tmp_path / "out", KEY) == []         # one, or one on each market
 
 
 @needs_sandbox

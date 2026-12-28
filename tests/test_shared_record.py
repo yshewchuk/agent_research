@@ -25,7 +25,7 @@ from engine.config import Instance
 from engine.instance import TEMPLATES
 from engine.ledger import Ledger
 from tests import codex_stub
-from tests.agentkit import MODEL, ledger_rows
+from tests.agentkit import MODEL, holding, ledger_rows
 from tests.codexkit import make_login
 from tests.test_bench import needs_sandbox, scripted as register, setup_folder
 from tests.test_marketwide_bench import outcome_of
@@ -512,6 +512,18 @@ def test_every_read_and_write_of_a_scorecard_is_under_one_lock(tmp_path, monkeyp
     rows.extend(out, 1, say=lambda _: None)
     assert held[:2] == [("read", False), ("read", True)]            # looked at first, and read again once nothing else can write
     assert all(what == "write" and yes for what, yes in held[2:]) and len(held) >= 6 and not locked()
+
+
+def test_the_instance_kept_to_go_on_from_has_no_key(tmp_path, monkeypatch, markets, one_market, quiet):
+    Agents(monkeypatch, lambda market, n: [])
+    settings = yaml.safe_load((TEMPLATES / "config" / "agents.yaml").read_text()) or {}
+    (tmp_path / "keyed" / "config").mkdir(parents=True)
+    (tmp_path / "keyed" / "config" / "agents.yaml").write_text(yaml.safe_dump({**settings, "auth": "api_key"}))
+    (tmp_path / "keyed" / ".env").write_text("ANTHROPIC_API_KEY=" + "test-key-not-real\n")
+    out = tmp_path / "out"
+    run_bench(out, [read_setup(str(tmp_path / "keyed"))], runs=2, keep=False, **quiet)
+    assert len(list((out / "trials").glob("*/*/instances/i-*"))) == 2                       # the last of each market's row
+    assert holding(out, "test-key-not-real") == []
 
 
 def test_a_refused_extension_leaves_no_key_behind(tmp_path, monkeypatch, markets, one_market, quiet):

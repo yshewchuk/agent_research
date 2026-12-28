@@ -11,7 +11,9 @@ registered signal reaches the match floor `PART = 0.10`:
   separate registrations on both legs union cleanly in the scorecard).
 - `group`: cross-sectional capture for `forward_group_return` (or single-fund /
   pair capture scaled by group coverage), unioned across covered funds in the
-  scorecard.
+  scorecard. A day on which the signal says nothing counts as 0 in the mean over
+  the days on which the effect is there, and a fund earns only by the share of
+  days on which the signal has a value for it.
 - `volatility` and `volume`: capture against the planted excess shift after
   residualising it against trailing yardsticks (5, 10, 20 and 60 bars), and
   requiring positive agreement between the signal's measured sign and its
@@ -275,8 +277,7 @@ def graded_judge(values: np.ndarray, card: dict, answers, references: dict, *, m
                 syms = tuple(outcome.get("symbols") or ())
                 if len(syms) != values.shape[1]:
                     continue
-                covered = [s for s in syms if s in gset]
-                if not covered:
+                if not gset.intersection(syms):
                     continue
                 x_mat = values[:end]
                 s_mat = np.column_stack([
@@ -295,13 +296,17 @@ def graded_judge(values: np.ndarray, card: dict, answers, references: dict, *, m
                 raw_share = min(1.0, (ms / mid) ** 2)
                 if raw_share < PART:
                     continue
-                cov = len(covered) / float(len(gfunds))
-                share = raw_share * cov
+                # a day counts with one fund left out: each fund earns by the share of those days on which it has a value
+                spoken = np.isfinite(x_mat[counts_s & counts_id]).mean(axis=0)
+                shares = {s: float(v) for s, v in zip(syms, spoken) if s in gset and v > 0}
+                covered = list(shares)
+                share = raw_share * sum(shares.values()) / float(len(gfunds))
                 match = {
                     "reference": f"group shift {rel.id}",
                     "capture": float(share),
                     "raw_capture": float(raw_share),
                     "covered_funds": covered,
+                    "fund_shares": shares,
                     "total_funds": len(gfunds),
                     "bars": int(counts_s.sum()),
                     "rank_correlation": float(ms),

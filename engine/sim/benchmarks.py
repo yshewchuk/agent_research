@@ -6,7 +6,8 @@ is not measured on."""
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from functools import partial
 
 from engine.sandbox import ta
 from .accounting import Inputs, RuleBreach, Simulation, simulate
@@ -84,30 +85,32 @@ def benchmark_report(inputs: Inputs, source: DecisionSource, *, benchmark_fund: 
                                    max_orders_per_week=max_orders_per_week)
 
 
+def _comparison(inputs: Inputs, _make_source, comparison: Callable[..., Strategy], args: tuple, options: dict) -> dict:
+    """A task (engine/sim/walkforward.py): one comparison's statistics, or its breach."""
+    try:
+        return stats(simulate(inputs, InProcessSource(inputs.market, comparison(*args)), **options))
+    except RuleBreach as exc:
+        return {"breach": {"bar": exc.bar, "rule": exc.rule, "detail": exc.detail}}
+
+
 def compare_with_benchmarks(inputs: Inputs, strategy: Simulation, *, benchmark_fund: str, starting_cash: float,
-                            max_orders_per_week: int | None = None, reinvest: bool = True) -> dict:
+                            max_orders_per_week: int | None = None, reinvest: bool = True,
+                            submit: Callable | None = None) -> dict:
     """benchmark_report for a strategy that has already run on `inputs`, with the same starting
-    cash and weekly limit. Every comparison starts from cash on the strategy's own first bar."""
+    cash and weekly limit. Every comparison starts from cash on the strategy's own first bar.
+    With `submit`, a `Pool`'s, they run side by side."""
     if benchmark_fund not in inputs.tradeable:
         raise ValueError("the benchmark fund must be tradeable")
     start = strategy.start
-
-    def run(decisions):
-        return simulate(inputs, decisions, starting_cash=starting_cash, start=start,
-                        max_orders_per_week=max_orders_per_week)
-
+    options = dict(starting_cash=starting_cash, start=start, max_orders_per_week=max_orders_per_week)
     comparisons = {
-        "buy_and_hold": buy_and_hold(benchmark_fund, start, reinvest=reinvest),
-        "fixed_mix": fixed_mix(strategy.weights.mean().to_dict(), start),
-        "moving_average": moving_average(benchmark_fund),
-        "volatility_target": volatility_target(benchmark_fund, start),
+        "buy_and_hold": (partial(buy_and_hold, reinvest=reinvest), (benchmark_fund, start)),
+        "fixed_mix": (fixed_mix, (strategy.weights.mean().to_dict(), start)),
+        "moving_average": (moving_average, (benchmark_fund,)),
+        "volatility_target": (volatility_target, (benchmark_fund, start)),
     }
     report = {"strategy": stats(strategy)}
-    for name, function in comparisons.items():
-        try:
-            comparison = run(InProcessSource(inputs.market, function))
-        except RuleBreach as exc:
-            report[name] = {"breach": {"bar": exc.bar, "rule": exc.rule, "detail": exc.detail}}
-        else:
-            report[name] = stats(comparison)
-    return report
+    if submit is None:
+        return report | {name: _comparison(inputs, None, *each, options) for name, each in comparisons.items()}
+    futures = {name: submit(_comparison, *each, options) for name, each in comparisons.items()}
+    return report | {name: future.result() for name, future in futures.items()}
