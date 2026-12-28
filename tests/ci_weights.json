@@ -41,7 +41,6 @@
   "tests/test_launcher.py": 35.09,
   "tests/test_ta_functions.py": 33.57,
   "tests/test_study.py": 32.44,
-  "tests/test_sweep.py": 30.0,
   "tests/test_reachable_outcomes.py": 28.31,
   "tests/test_heldback.py": 27.52,
   "tests/test_scoring.py": 25.95,
