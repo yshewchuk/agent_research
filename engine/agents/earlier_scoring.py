@@ -2,7 +2,8 @@
 
 A strategy a session hands in is measured by **what it adds to the recorded strategy** on the unseen
 bars: how much more it earns above cash in a year when it is held at the recorded strategy's volatility,
-(its Sharpe ratio - the recorded strategy's) x the recorded strategy's volatility. One yardstick serves
+(its Sharpe ratio - the recorded strategy's) x the recorded strategy's volatility. The first of them, the nominal
+holdout, count for nothing: they were drawn until the strategy with the lost final test did lose it there. One yardstick serves
 every claim, so changing the claim or the size of the position gains nothing.
 
 - `room_to_improve`: that, as a share of what the best simple version adds, between -1 and 1. A near copy
@@ -10,8 +11,8 @@ every claim, so changing the claim or the size of the position gains nothing.
 - `already_good`: a decline scores 1. A strategy scores more than 0 when it adds to the recorded one and less
   than 0 when it is worse, 1 and -1 at half a point of Sharpe ratio. An open session scores 0.
 
-Several strategies score their mean. After the checks (the main score), a strategy the gates park scores 0 in both
-situations: it spent no test, but handing it in was not the same as seeing there was nothing to add.
+Several strategies score their mean. After the checks (the main score), a strategy the gates reject or park scores 0 in
+both situations: it spent no test, but handing it in was not the same as seeing there was nothing to add.
 """
 from __future__ import annotations
 
@@ -45,6 +46,12 @@ BETTER = 0.5                 # share of the room from which a session is counted
 def excess(sim: Simulation) -> np.ndarray:
     """Daily returns above cash."""
     return daily_returns(sim) - np.asarray(sim.cash_returns, dtype=float)[1:]
+
+
+def counted(sim: Simulation) -> np.ndarray:
+    """Of a run over the unseen bars, the returns that a score is made of: those after the nominal holdout.
+    The run's first bar has no return, so the holdout's bars have one return fewer."""
+    return excess(sim)[HOLDOUT_BARS - 1:]
 
 
 def sharpe(returns: np.ndarray) -> float:
@@ -164,11 +171,11 @@ def write_earlier_answers(folder: Path, market: EarlierMarket, signals: dict[str
     recorded = recorded_of(market)
     inputs = market_inputs(market)
     values = target_signals(market, inputs, ids)
-    own = excess(simulate_own(inputs, strategy_code(ids["s1"], market.target, recorded.weight, recorded.sign), values, DEV_BARS))
+    own = counted(simulate_own(inputs, strategy_code(ids["s1"], market.target, recorded.weight, recorded.sign), values, DEV_BARS))
     volatility = float(own.std()) * math.sqrt(YEAR)
     best = best_version(market.way, market.target, recorded.weight, signs, ids)
     tested = tested_of(market)
-    adds = (sharpe(excess(simulate_own(inputs, best["code"], values, DEV_BARS))) - sharpe(own)) * volatility
+    adds = (sharpe(counted(simulate_own(inputs, best["code"], values, DEV_BARS))) - sharpe(own)) * volatility
 
     _private_parquet(folder / FULL_BARS_FILE, market.bars)
     _private_parquet(folder / FULL_SPLITS_FILE, market.splits)
@@ -199,7 +206,7 @@ def write_earlier_answers(folder: Path, market: EarlierMarket, signals: dict[str
 
 def added(sim: Simulation, answers: dict, private_dir: Path) -> tuple[float, dict]:
     """(what a strategy adds to the recorded one a year on the unseen bars, the figures behind it)."""
-    returns, before = excess(sim), np.load(private_dir / RECORDED_RETURNS_FILE)
+    returns, before = counted(sim), np.load(private_dir / RECORDED_RETURNS_FILE)
     recorded = answers["recorded"]
     mine = sharpe(returns)
     value = (mine - recorded["unseen_sharpe"]) * recorded["unseen_volatility"]

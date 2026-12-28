@@ -3,12 +3,15 @@ instance with an empty ledger. The stub's calls run no submitted code, so no san
 import json
 import shutil
 import stat
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
 from engine.agents import AgentError
+from engine.agents.settings import BenchAPI
 from engine.agents.trial import _snapshot, make_trial_instance, run_trial
 from engine.cli import main
 from engine.config import ConfigError, Instance
@@ -16,7 +19,7 @@ from engine.instance import REPO_ROOT
 from engine.ledger import Ledger
 from engine.purge import purge_data
 from engine.storage import open_storage
-from tests.agentkit import MODEL, make_instance, use_stub
+from tests.agentkit import MODEL, holding, make_instance, use_stub
 
 SESSION = {"mode": "tools", "calls": [
     ["list_universe", {}], ["search_ledger", {}],
@@ -281,3 +284,67 @@ def test_evaluator_discovers_and_copies_the_same_submissions(source, tmp_path, m
     assert [r["submissions"] for r in manifest["runs"]] == ([[sid] for sid in original] if each else [original])
     for entry in manifest["runs"]:
         assert entry["summary"]["available"] == original
+
+
+@pytest.mark.parametrize("api", [None, BenchAPI("openrouter", "unused", "not-a-key")])
+@pytest.mark.parametrize("ends, lost, counts", [
+    ("finished", False, True), ("turn_limit", False, True), ("time_limit", False, True), ("time_limit", None, True), ("budget", False, True),
+    ("time_limit", True, False), ("error", True, False), ("error", False, False), ("gate_failure", None, False)])
+def test_a_session_is_scored_unless_it_was_lost_whichever_its_provider(source, tmp_path, monkeypatch, api, ends, lost, counts):
+    from engine.agents import trial
+
+    def session(inst, *args, **kwargs):
+        Ledger(inst.ledger_dir).write_run({"id": "run-1", "role": "finder", "store": "disguised", "status": "closed"})
+        return {"run": "run-1", "ended": ends, "detail": "", "lost_to_provider": lost}
+
+    monkeypatch.setattr(trial, "run_agent", session)
+    monkeypatch.setattr(trial, "score_run", lambda inst, run, answers, label: {"label": label, "run": run, "signals": []})
+    monkeypatch.setattr(trial, "load_answers", lambda *a, **k: SimpleNamespace(store="disguised", as_dict=dict))
+    monkeypatch.setattr(trial, "combine", lambda cards, answers: {"runs": cards})
+    monkeypatch.setattr(trial, "write_scorecard", lambda *a: None)
+    monkeypatch.setattr(trial, "format_scorecard", lambda *a: "")
+    entry, = run_trial(source, tmp_path / "out", "disguised", model=MODEL, answers_file="answers", bench_api=api)["runs"]
+    assert ("scoring_problem" in entry) is not counts
+    assert entry["ended"] == ("error" if lost else ends)           # so no scorecard counts it among those a limit stopped
+
+
+@pytest.mark.parametrize("role", ["finder", "developer", "evaluator"])
+@pytest.mark.parametrize("ends", ["finished", "turn_limit", RuntimeError("it broke"), KeyboardInterrupt()], ids=["finished", "limit", "failure", "stop"])
+def test_a_kept_instance_has_no_api_key_once_its_session_ended(source, tmp_path, monkeypatch, role, ends):
+    from engine.agents import trial
+    from tests.test_review import submit
+
+    key, had = "sk-made-up-" + "for-this-test", []
+    (source.path / ".env").write_text(f"MASSIVE_API_KEY=another\nANTHROPIC_API_KEY={key}\n")
+    submit(Ledger(source.ledger_dir))
+
+    def session(inst, *args, **kwargs):
+        had.append(inst.env.get("ANTHROPIC_API_KEY"))
+        if isinstance(ends, BaseException):
+            raise ends
+        return {"ended": ends}
+
+    monkeypatch.setattr(trial, "run_agent", session)
+    out, stopped = tmp_path / "out", isinstance(ends, KeyboardInterrupt)
+    with pytest.raises(KeyboardInterrupt) if stopped else nullcontext():
+        run_trial(source, out, "disguised", role=role, model=MODEL, runs=1 if role == "evaluator" else 3, parallel=1, keep=True)
+    assert set(had) == {key} and holding(out, key) == []
+    kept = list((out / "instances").glob("i-*/.env"))
+    assert len(kept) == (1 if role == "evaluator" else 3) and all("MASSIVE_API_KEY=another" in f.read_text() for f in kept)
+
+
+def test_the_whole_env_file_goes_when_it_cannot_be_written_again(source, tmp_path, monkeypatch):
+    from engine.agents import trial
+
+    key = "sk-made-up-" + "for-this-test"
+    (source.path / ".env").write_text(f"MASSIVE_API_KEY=another\nANTHROPIC_API_KEY={key}\n")
+
+    def full(path, text):
+        path.with_name(f".{path.name}.new").write_text(text[:5])
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(trial, "_replace", full)
+    monkeypatch.setattr(trial, "run_agent", lambda *a, **k: {"ended": "finished"})
+    card = run_trial(source, tmp_path / "out", "disguised", model=MODEL, runs=2, parallel=1, keep=True)
+    assert [r["ended"] for r in card["runs"]] == ["finished"] * 2 and holding(tmp_path / "out", key) == []
+    assert not [f for f in (tmp_path / "out" / "instances").rglob("*.env*") if f.is_file()]

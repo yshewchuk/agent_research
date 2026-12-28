@@ -86,11 +86,12 @@ from .developer_market import (DEV_BARS as DEV_BENCH_BARS, FINDER_UNSEEN_BARS as
 from .developer_scorecard import (format_developer, seeds_digest as developer_seeds_digest, summarize_developer)
 from .developer_scoring import score_developer_trial, write_developer_answers
 from .earlier_scoring import write_earlier_answers
+from .endings import count_endings
 from .graded_market import GENERATOR_VERSION as GRADED_GENERATOR_VERSION, GradedMarket, graded_market
 from .failed_calls import KEY as FAILED_CALLS
 from .findable import draw
 from .failed_calls import CallWatch, with_failed_calls
-from .graded_scorecard import add_graded_scores, format_graded, seeds_digest, summarize_graded
+from .graded_scorecard import add_graded_scores, format_graded, seeds_digest, summarize_graded, unscored_line
 from .hard_market import HardMarket, hard_market
 from .hard_scorecard import add_scores, format_hard, planted_effects, summarize
 from .launcher import resolve_assignment
@@ -109,7 +110,7 @@ from .sources_market import SourcesMarket, sources_market
 from .sources_scorecard import (FAMILIES, add_sources_scores, format_sources, seeds_digest as sources_seeds_digest,
                                 summarize_sources)
 from .stocks_market import STORE as STOCKS_STORE, StocksMarket, stocks_market
-from .trial import make_trial_instance, review_queue, run_trial
+from .trial import make_trial_instance, remove_keys, review_queue, run_trial
 
 _ANEW = multiprocessing.get_context("spawn")   # how markets are built: a fork would keep the engine as it was when the bench began
 SEED_LIMIT = 1_000_000
@@ -383,6 +384,7 @@ class Setup:
     # for sessions that share a record: assignments dealt out along a row in turn, and a model for each place in it
     assignments: tuple[str, ...] | None = None
     models: tuple[str, ...] | None = None
+    options: dict = field(default_factory=dict, compare=False)      # all that its bench.yaml says
 
     def describe(self) -> str:
         return "the templates as they are" if self.path is None else str(self.path)
@@ -450,7 +452,7 @@ def read_setup(spec: str) -> Setup:
         series_val = None
     return Setup(name, path, assignment=options.get("assignment"), provider=options.get("provider"),
                  variants=None if variants is None else tuple(variants), model=options.get("model"),
-                 max_turns=turns, research=dict(research), effort=options.get("effort"), series=series_val, **several)
+                 max_turns=turns, research=dict(research), effort=options.get("effort"), series=series_val, options=options, **several)
 
 
 def apply_setup(inst: Instance, setup: Setup, provider: str | None = None) -> list[str]:
@@ -520,6 +522,12 @@ def setup_fingerprint(inst: Instance) -> str:
     return h.hexdigest()
 
 
+def options_fingerprint(setup: Setup) -> str:
+    """SHA-256 of what a set-up's bench.yaml says. It is kept beside `setup_fingerprint` and not in it, so that
+    scorecards written before it can still be held against new ones by their texts and config files."""
+    return hashlib.sha256(json.dumps(setup.options, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")).hexdigest()
+
+
 # ---------- one cell: one set-up on one market ----------
 
 def _mean(values: list) -> float | None:
@@ -571,8 +579,7 @@ def finder_cell(manifest: dict, planted: list[str]) -> dict:
             if row["unscored"] and card.get("problem"):
                 row["scoring_problem"] = card["problem"]
         rows.append(row)
-    cell = {"runs": rows, "report": None, "started": sum(r["run"] is not None for r in rows),
-            "finished": sum(r["ended"] == "finished" for r in rows), "scored": sum(r["scored"] for r in rows)}
+    cell = {"runs": rows, "report": None, **count_endings(rows)}
     cell["values"] = {key: [r[key] for r in rows] for key in MEASURES}
     for effect in planted:
         cell["values"][f"found:{effect}"] = [r["found"].get(effect) for r in rows]
@@ -874,6 +881,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                               else model_for(sources[s.name][first_market], role, s.model or model)),
                     "effort": efforts[s.name], "max_turns": s.max_turns or max_turns,
                     "contents_sha256": setup_fingerprint(sources[s.name][first_market]),
+                    "options_sha256": options_fingerprint(s),
                     **({"assignment": ", ".join(in_turn[s.name]), "assignments": in_turn[s.name],
                         "models": list(s.models or ()), "path": s.path and str(s.path),
                         "model_id": s.models[-1] if s.models else model_for(sources[s.name][first_market], role, s.model or model)}
@@ -1027,8 +1035,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
         raise
     finally:
         jobs.stop()
-        for f in (out / "setups").glob("*/*/.env"):      # it may hold a set-up's API key, which nothing needs any more
-            f.unlink()
+        remove_keys(out)
         held.close()
 
 
@@ -1125,6 +1132,9 @@ def _format_suite(card: dict) -> str:
         if card["missing"]:
             lines.append("Missing: " + "; ".join(card["missing"]) + ".")
         lines.append("")
+    runs_of = {n: [r for cell in card["cells"][n].values() for r in cell["runs"]] for n in names}
+    if unscored := unscored_line({n: (sum(bool(r["scored"]) for r in runs), len(runs)) for n, runs in runs_of.items()}):
+        lines += [*unscored, ""]
     lines += [
              f"Markets from seed {b['seed']}: {b['bars']} bars each. A finder sees the first {b['bars'] - b['held_back']}; "
              f"its signals are measured on the {b['held_back']} after them.",

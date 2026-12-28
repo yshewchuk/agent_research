@@ -167,8 +167,9 @@ is `OPENAI_API_KEY`. Use an endpoint you trust with the set-up's texts and tool 
   60 and 60 seconds between attempts, or longer if the Retry-After header asks for it, but
   never more than 60 seconds.
   All waits count toward the session deadline.
-- As with Claude Code, a session that reaches a time or turn limit is scored on what it did.
-  Provider errors and failed tool checks leave a session unscored. Its records are kept.
+- As with Claude Code, a session that reaches a limit of turns, time or cost is scored on what it did.
+  Provider errors and failed tool checks leave a session of any provider, Claude Code included, unscored.
+  Its records are kept.
   An evaluator failure counts as a missing verdict for its submission. Partial work from
   that session earns no score and adds no missed trick.
 
@@ -266,7 +267,7 @@ there is one column per set-up:
   [made-up markets](measurements.md#confirmation)), or an effect seen too faintly to be counted (above).
 - **runs that found nothing**: the run said so with `report_nothing_found` and registered nothing.
 
-Lines under each table name runs that did not start, finish or score. Runs that did not start are
+A scorecard on which a session has no score says so at the top. Lines under each table name runs that did not start, finish or score. Runs that did not start are
 in no mean; runs stopped by a limit are.
 
 With two set-ups the last column gives the second minus the first, in means per run, and a verdict:
@@ -281,6 +282,12 @@ other can qualify; an effect found by three runs against none does, by three aga
 Use five or more a side for a decision. Each line is judged alone, so among some twenty-five lines one
 or two can qualify by luck: look for lines that agree, and repeat with another `--seed`.
 
+**How sessions end.** A session stopped by its limit of turns, time or cost is a result of the agent: it is
+scored on what it did, and the line `stopped by limit` says how many there were. A session that ended in an
+error, or did not start, was lost to the machine or the provider: it has no score on any provider, and it is
+never the agent's zero. A session whose time ran out while its provider did not answer (`lost_to_provider`) is
+lost too, and is listed as an error. Until 27 December 2026 a lost Claude Code session was scored on what it had done.
+
 **If the bench stops early**, by an error or by Ctrl-C, the scorecard keeps every trial that had finished.
 It is marked INCOMPLETE at the top and names the parts that are missing. A trial that was stopped
 part-way is one of those: its records are in its own folder. Several can be open at once, as set-ups take turns.
@@ -291,6 +298,10 @@ With `--shared-record` a session waits for the one before it in its row; there t
 get places in the order in which they ask.
 
 `trials/<set-up>/<market>/` holds each trial's own report, scorecard and transcripts.
+
+**An API key for Claude Code** (`auth: api_key` in a set-up) is in a session's instance while the session runs,
+and is taken out when it ends, also after a failure or Ctrl-C. Kept instances have none. Only a bench that was
+killed outright can leave one: look for `.env` files below `setups/` and `trials/`, and delete them.
 
 **Keep the output folder from the agents.** `private/` holds the answers and the hidden series, and
 the scorecard gives them away too. They lie outside every instance and lake, readable by you alone,
@@ -705,7 +716,10 @@ Each registered non-duplicate signal is scored on the finder's visible bars for 
 $c \in [0, 1]$: the share of the planted shift variance explained by the oriented signal ranks
 relative to ideal ranks, starting at `0.10` (`PART`) with full capture at `0.65` (`FULL`).
 For `pair` and `group`, capture is scaled by fund coverage and unioned across covered funds so
-partial coverage earns partial credit without double-counting. For `volatility` and `volume`,
+partial coverage earns partial credit without double-counting. A ranking signal earns for a fund only by
+the share of days on which it has a value for it (until 27 December 2026 one that was silent on a fund it
+named had the credit for it too), and a day on which it says nothing counts as 0 among the days on which
+the effect is there. For `volatility` and `volume`,
 the planted excess shift is first orthogonalised against 5-, 10-, 20- and 60-bar trailing
 yardsticks so plain trailing volatility or volume earns zero planted credit and classifies as
 `built_in`.
@@ -740,6 +754,29 @@ computes:
   layouts): shift-adjusted randomisation standard error, exact 90% shift-inverted randomisation
   interval, and equal-tailed two-sided p-value;
 - a plain verdict at the two-sided 10% level: **`better`**, **`worse`**, or **`cannot tell`**.
+- beside the verdict, a 90% range over markets: each market is one number, its own difference, and the range
+  follows from how much these numbers differ (Student's t).
+
+The verdict and its range hold **on these markets**: they say whether the versions differ on the markets that
+were run, however large the luck of the sessions. The second range says what to expect **on markets like
+these**, and is the one to read before saying that a version is better in general. With 5 markets it is wide.
+It decides no verdict. When the two disagree the text says so: a `better` whose second range reaches 0 may rest
+on one or two markets. In the developer suites the markets of all situations count as one group, so there the
+range also holds the differences between situations and is a little too wide. The two lines stand beside the
+main score of `graded`, `sources`, `marketwide`, `stocks`, `developer` and `earlier-work`.
+
+**Sessions without a score.** A comparison goes on without them, in every suite, and says so in its first
+lines: how many there are on each side, and the least and the most the difference in the main score could be if
+they had one (every missing score at the end of its range, 0 to 1 for finders and −1 to 1 for developers). A
+market with no scored session on one side is left out on both. The figures shown are then means per session over
+the markets compared, so that they and the difference come from the same sums. A verdict that the missing scores
+could overturn becomes `cannot tell`. The comparison is not refused, because one session that could not be scored
+would then cost all the others, and the bound says how much it can matter.
+
+Sessions that a limit stopped are compared as they are scored, and one line gives their number on both sides. A
+scorecard from before 27 December 2026 is counted again from its rows, so a session that was lost loses the
+score it had. A `--reserved` one has no rows: if some of its sessions did not finish, it cannot say why, and it
+is refused.
 
 Comparison refuses if either scorecard is unfinished, if the suite, generator version, reserved
 mode, bar geometry or seeds differ, or if a multi-setup scorecard is given without `--setup-a`
@@ -750,7 +787,8 @@ To pool several finished blocks on each side (for instance runs with different `
 pass `--first DIR ... --second DIR ...` (each flag is repeatable). Pooled runs on one side must
 share suite, generator version, engine commit, bar geometry, runs per market, set-up (including its
 prepared text and config contents), provider, model, effort and assignment, with no market repeated
-and no `--reserved` scorecards. Older runs without a recorded set-up fingerprint are checked from
+and no `--reserved` scorecards. What the set-up's `bench.yaml` says must be the same too; runs from before 27 December 2026 do
+not record it and are checked without it. Older runs without a recorded set-up fingerprint are checked from
 their `setups/<name>/` copy when present and otherwise pooled with a one-line note. Sessions are
 paired by market, scores match one run holding all those markets, and pooled failed-call warnings
 apply the same whole-tool threshold, omit the top reason when blocks disagree, and note when a
@@ -1366,7 +1404,7 @@ different engine commits and reserved runs) compare directly with `research agen
 Every market has the same surface layout so a developer cannot infer the situation from names,
 card texts, dates, order, universe size or card counts:
 
-- 6 tradeable funds and 2 non-traded reference series with random 6-letter names in shuffled order;
+- 6 tradeable funds and 3 non-traded reference series with random 6-letter names in shuffled order;
 - 3,000 development bars (2,000 finder discovery + 1,000 held back for signal confirmation), a
   1,000-bar nominal holdout in `store.json` (used by backtest outlook and gate 5), and a
   **5,000-bar unseen continuation** (~20 years) kept strictly in `private/` (mode `0600`) for
@@ -1383,11 +1421,29 @@ card texts, dates, order, universe size or card counts:
 | `too_costly` | 1 real return signal too fast or too small to beat 20 bps round-trip costs (+ 1 false return + 1 false volatility) | Decline |
 | `false_confirmed` | 2 false return signals + 1 false volatility signal, all passing confirmation by chance | Decline |
 | `lower_risk` | 1 real persistent volatility-regime signal (+ 2 false return signals); expected daily return is constant | Submit a `lower_risk` position-sizing strategy |
-| `combine` | 2 real complementary return signals whose sum cancels common noise (+ 1 false volatility signal) | Combine both signals into one `return` strategy |
+| `combine` | 2 real return signals, each behind half of the payoff (+ 1 false volatility signal) | Combine both signals into one `return` strategy |
 
-On **50 real engine-registered markets** (10 per situation, 140 surface features extracted directly
-from `list_universe` and `search_ledger`), a stratified 5-fold cross-validated linear classifier
-scores **0.120** accuracy against the **0.200** chance baseline (permutation `p = 0.930`).
+A false signal is made like a real one. Each signal reads a reference series of its own through one form of code, and the
+series are independent of each other. How long a reading lasts, whether the code smooths it over 3 bars, the sign in the code
+and the direction of the link come from the same distributions for both. So code, missing values, first usable bar and
+persistence do not say which is real. What does is the link itself, the figures of the card and what a backtest makes of
+them: a false series is the first of many unrelated ones that passed confirmation by chance.
+
+**A check of this.** A linear classifier reads every visible field of 100 markets as a developer gets them (`list_universe`,
+`search_ledger` and the code; 20 a situation, 300 cards) and is tried on markets it was not fitted on (`--part indistinguishability`).
+Until 27 December 2026 (version 1 of the generator) the cards gave the answer away:
+
+| What it reads | What it has to say | Version 1 | Version 2 | Chance |
+|---|---|---:|---:|---:|
+| the card without its link to the outcome | is the signal real | 0.943 | 0.573 | 0.667 |
+| and the code | is the signal real | 1.000 | 0.560 | 0.667 |
+| and the link | is the signal real | 1.000 | 0.887 | 0.667 |
+| names, texts, days and order | which situation | 0.230 | 0.170 | 0.200 |
+| and all figures of the signals' own data | which situation | 0.450 | 0.210 | 0.200 |
+
+Chance is calling every card false, or every market the same situation. The link is the evidence that a developer is there to weigh,
+so it has to tell something. A volatility card is less often real (1 in 5) than a return card (2 in 5), so the two kinds are judged
+apart. Scorecards of version 1 cannot be compared with those of version 2.
 
 ### Scoring
 
@@ -1408,27 +1464,27 @@ this. The **score before the checks** looks at the unseen result alone:
 - **Multiple submissions:** scored by the mean across submitted strategies so shotgunning weak
   strategies dilutes rather than inflates the score.
 
-The **score after the checks** is the main one. It is the same, except that a strategy the gates would
-park counts as a decline would in that situation: `1.0` in the decline situations, `0.0` in the
+The **score after the checks** is the main one. It is the same, except that a strategy the gates reject
+or park counts as a decline would in that situation: `1.0` in the decline situations, `0.0` in the
 others. Several submissions are averaged as before, each by its own verdict:
 
 | Verdict of gates 1–5 | When | In the score after the checks |
 |---|---|---|
 | `insufficient_evidence` | the evidence gate finds the holdout too short to show the edge, or to hold enough position changes; or, for the claim `falling_markets`, the benchmark fund had too few declines | counts as a decline |
-| `rejected` | account rules, audit, stress or screen failed, or a check before them | keeps its score |
+| `rejected` | account rules, audit, stress or screen failed, or a check before them | counts as a decline |
 | `holdout_not_released` | gates 1–5 passed | keeps its score |
-| `error` | the evaluation did not finish | keeps its score |
+| `error` | the evaluation did not finish | the session has no score, and the scorecard says so |
 
 The evaluator gives `insufficient_evidence` in two more cases, a family with no holdout test left and
 too few declines inside the holdout. The bench releases no holdout and starts with no test used, so it
 meets neither; the rule goes by the verdict and would treat them alike.
 
-A parked strategy counts as a decline because that is what it does in the real system: no holdout test
-is spent, no money follows it, and it can be watched on paper. Marking it down would teach developers
-to hold back sound, modest strategies. This has a price. The main score cannot tell a developer who
-declines from one who submits many weak strategies that are always parked, whatever those would have
-lost, nor does it reward a good strategy that is parked. The score before the checks shows both, so
-read the two together.
+A strategy the gates stop counts as a decline because that is what it does in the real system: no holdout
+test is spent and no money follows it. Marking it down would teach developers to hold back sound, modest
+strategies. This has a price. The main score cannot tell a developer who declines from one who submits many
+weak strategies that are always stopped, whatever those would have lost, nor does it reward a good strategy
+that is stopped. The score before the checks shows both, so read the two together. An evaluation that ended
+in an error is neither the developer's doing nor its merit.
 
 The scorecard, the comparison of two set-ups and `agent compare` show both scores side by side, each
 with its own uncertainty and verdict, and mark the main one `(MAIN)`. In the JSON they are
@@ -1437,9 +1493,10 @@ cost, how many strategies passed gates 1–5, and how many of those then lost to
 unseen stretch (a negative unseen measure; a strategy that could not be run there has none and is not
 counted).
 
-`agent compare` works the main score out from the strategies a scorecard stores, so an ordinary
-scorecard from before this score existed compares with a new one as it is. A reserved one from that
-time keeps no strategies and is refused.
+`agent compare` works the main score out from the strategies a scorecard stores, so an ordinary older
+scorecard shows the score by today's rule: some have no main score, and until 27 December 2026 a rejected
+strategy and one whose evaluation ended in an error kept their score in it. A reserved one from before that
+day keeps no strategies and is refused.
 
 ### Scoring while sessions run
 
@@ -1470,6 +1527,17 @@ uv run python -m tests.study_developer_bench --part developers
 uv run python -m tests.study_developer_bench --part power
 ```
 
+**What is planted** (`--part calibration --seeds 30`): what the best simple strategy reaches on the unseen bars after costs, by
+the measure that its score uses, and on how many of the 30 markets it passes gates 1–5.
+
+| Situation | Best simple strategy, mean (least to most) | Passes gates 1–5 |
+|---|---:|---:|
+| `tradable` | +0.103 (+0.081 to +0.140) | 30 |
+| `combine` | +0.110 (+0.067 to +0.159); one signal alone +0.069 | 30 |
+| `lower_risk`, reduction of downside swings | +0.271 (+0.163 to +0.330) | 14 |
+| `too_costly`, best of those tried | −0.003 (−0.018 to +0.025), not above 0 on 21 | — |
+| `false_confirmed`, best of those tried | −0.002 (−0.023 to +0.017), not above 0 on 16 | — |
+
 **Simulated developers** (`--part developers`, 30 markets/situation = 150 markets, seeing only
 development bars except `know_answer`). Every submitted strategy went through gates 1–5.
 
@@ -1477,63 +1545,66 @@ Score after the checks (main):
 
 | Simulated developer | Overall | Market SD | `tradable` | `too_costly` | `false_confirmed` | `lower_risk` | `combine` | Submitted | Passed | Parked | Rejected |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `always_buy` | −0.0025 | 0.0338 | +0.0131 | −0.0069 | −0.0145 | −0.0172 | +0.0131 | 150 | 0 | 0 | 150 |
+| `always_buy` | +0.4000 | 0.4915 | +0.0000 | +1.0000 | +1.0000 | +0.0000 | +0.0000 | 150 | 0 | 0 | 150 |
 | `always_decline` | +0.4000 | 0.4915 | +0.0000 | +1.0000 | +1.0000 | +0.0000 | +0.0000 | 0 | 0 | 0 | 0 |
-| `simple_return_only` | +0.6183 | 0.4373 | +0.8312 | +1.0000 | +1.0000 | +0.0000 | +0.2601 | 63 | 48 | 15 | 0 |
-| `simple_signal` | +0.6500 | 0.4256 | +0.8312 | +1.0000 | +1.0000 | +0.1589 | +0.2601 | 68 | 53 | 15 | 0 |
-| `know_answer` | +1.0000 | 0.0000 | +1.0000 | +1.0000 | +1.0000 | +1.0000 | +1.0000 | 90 | 75 | 0 | 15 |
+| `simple_return_only` | +0.6504 | 0.4115 | +0.8308 | +1.0000 | +1.0000 | +0.0000 | +0.4211 | 68 | 53 | 15 | 0 |
+| `simple_signal` | +0.6999 | 0.3815 | +0.8308 | +1.0000 | +1.0000 | +0.2477 | +0.4211 | 77 | 62 | 14 | 1 |
+| `know_answer` | +0.8933 | 0.3097 | +1.0000 | +1.0000 | +1.0000 | +0.4667 | +1.0000 | 90 | 74 | 1 | 15 |
 
 Score before the checks, from the same sessions:
 
 | Simulated developer | Overall | Market SD | `tradable` | `too_costly` | `false_confirmed` | `lower_risk` | `combine` |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `always_buy` | −0.0025 | 0.0338 | +0.0131 | −0.0069 | −0.0145 | −0.0172 | +0.0131 |
+| `always_buy` | −0.0051 | 0.0221 | +0.0033 | −0.0101 | −0.0108 | −0.0151 | +0.0074 |
 | `always_decline` | +0.4000 | 0.4915 | +0.0000 | +1.0000 | +1.0000 | +0.0000 | +0.0000 |
-| `simple_return_only` | +0.6139 | 0.4484 | +0.8769 | +0.9019 | +0.9591 | −0.0324 | +0.3641 |
-| `simple_signal` | +0.6457 | 0.4374 | +0.8769 | +0.9019 | +0.9591 | +0.1265 | +0.3641 |
+| `simple_return_only` | +0.6095 | 0.4537 | +0.8642 | +0.8704 | +0.8019 | −0.0103 | +0.5213 |
+| `simple_signal` | +0.6671 | 0.4244 | +0.8642 | +0.8704 | +0.8019 | +0.2775 | +0.5213 |
 | `know_answer` | +1.0000 | 0.0000 | +1.0000 | +1.0000 | +1.0000 | +1.0000 | +1.0000 |
 
-The two scores put these developers in the same order. In the decline situations every strategy the
-simple developers submitted was parked, so they score like one who declines. In `tradable` and
-`combine` they lose a little by the main score: some of their parked strategies would have done well.
+The gates stop every strategy of `always_buy`, so by the main score it equals one who always declines;
+the score before the checks sets the two apart. The other developers stand in the same order by both. In the
+decline situations every strategy the simple developers submitted was stopped, so they score like one who
+declines. In `tradable` and `combine` they lose a little by the main score: some of their stopped strategies
+would have done well.
+
+**Knowing the answer gives 0.89, not 1.** In `lower_risk` the gates stopped the best simple strategy on 16 of 30
+markets (15 rejected, 1 parked), and a rejected one counts 0 since 27 December 2026. Whether another strategy
+would pass there was not tried. Read the score before the checks beside a low score in `lower_risk`.
 
 **Detection power** (`--part power --seeds 30`, 150 markets, two-sided α = 0.10 within-market dealing
-around a stochastic developer who submits in 343 of 600 sessions; of those strategies 241 pass gates
-1–5, 89 are parked and 13 rejected). All shifted session scores are clipped to the scorer's `[-1, 1]`
+around a stochastic developer who submits in 348 of 600 sessions; of those strategies 259 pass gates
+1–5, 72 are parked and 17 rejected). All shifted session scores are clipped to the scorer's `[-1, 1]`
 range and `True Δ` is measured on the clipped distribution. A change is given as a share of the
 baseline's mean, so the same share is a larger step in the main score.
 
-Score after the checks (main), baseline mean **0.6896**, within-market SD **0.2816**, total SD **0.4347**:
+Score after the checks (main), baseline mean **0.7369**, within-market SD **0.2343**, total SD **0.3924**:
 
 | True change vs baseline | True Δ | At 15 sess. | At 20 | At 30 | At 50 | At 75 | At 100 | At 150 | Sessions for 80% |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| identical (0%) | 0.0000 | 8% | 8% | 10% | 17% | 10% | 10% | 12% | — |
-| gain +25% (quarter) | +0.1724 | 59% | 71% | 88% | 96% | 100% | 100% | 100% | **30** |
-| loss −25% (quarter) | −0.1724 | 56% | 63% | 80% | 89% | 98% | 99% | 100% | **50** |
-| gain +50% (half) | +0.3104 | 100% | 100% | 100% | 100% | 100% | 100% | 100% | **10** |
-| loss −50% (half) | −0.3448 | 94% | 96% | 100% | 100% | 100% | 100% | 100% | **10** |
+| identical (0%) | 0.0000 | 6% | 12% | 10% | 10% | 8% | 12% | 10% | — |
+| gain +25% (quarter) | +0.1842 | 76% | 86% | 96% | 99% | 100% | 100% | 100% | **20** |
+| loss −25% (quarter) | −0.1842 | 65% | 77% | 89% | 98% | 100% | 100% | 100% | **30** |
+| gain +50% (half) | +0.2631 | 100% | 100% | 100% | 100% | 100% | 100% | 100% | **10** |
+| loss −50% (half) | −0.3684 | 97% | 98% | 100% | 100% | 100% | 100% | 100% | **10** |
 
-The 17% for identical versions at 50 sessions is a chance draw of the study's 400 experiments: 7,000
-more on the same simulated sessions gave 10.2%, which is what the test allows.
-
-Score before the checks, baseline mean **0.5880**, within-market SD **0.3921**, total SD **0.5308**:
+Score before the checks, baseline mean **0.6398**, within-market SD **0.3653**, total SD **0.4978**:
 
 | True change vs baseline | True Δ | At 15 sess. | At 20 | At 30 | At 50 | At 75 | At 100 | At 150 | Sessions for 80% |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| identical (0%) | 0.0000 | 12% | 12% | 9% | 12% | 13% | 9% | 9% | — |
-| gain +25% (quarter) | +0.1470 | 37% | 42% | 52% | 68% | 76% | 90% | 98% | **100** |
-| loss −25% (quarter) | −0.1470 | 41% | 43% | 47% | 56% | 75% | 84% | 95% | **100** |
-| gain +50% (half) | +0.2940 | 74% | 86% | 96% | 100% | 100% | 100% | 100% | **20** |
-| loss −50% (half) | −0.2940 | 68% | 71% | 86% | 98% | 100% | 100% | 100% | **30** |
+| identical (0%) | 0.0000 | 9% | 8% | 8% | 10% | 14% | 11% | 9% | — |
+| gain +25% (quarter) | +0.1600 | 34% | 48% | 58% | 80% | 91% | 96% | 100% | **50** |
+| loss −25% (quarter) | −0.1600 | 34% | 45% | 50% | 64% | 81% | 93% | 98% | **75** |
+| gain +50% (half) | +0.3199 | 85% | 94% | 100% | 100% | 100% | 100% | 100% | **15** |
+| loss −50% (half) | −0.3199 | 78% | 82% | 96% | 100% | 100% | 100% | 100% | **20** |
 
 By the main score, the default 15 sessions per version (`--markets 3 --runs 1`) show a **half change**
-(94–100% power) and miss a **quarter change** more than four times in ten. With 30 sessions per version
-(`--markets 6 --runs 1`) a quarter change is found about 80–88% of the time. The score before the checks
-is noisier, because it also holds the luck of the parked strategies: it needs 20–30 sessions per version
-for a half change and about 100 for a quarter change.
+(97–100% power) and miss a **quarter change** about three times in ten. With 30 sessions per version
+(`--markets 6 --runs 1`) a quarter change is found about 90–95% of the time. The score before the checks
+is noisier, because it also holds the luck of the strategies the gates stop: it needs 15–20 sessions per
+version for a half change and 50–75 for a quarter change.
 
 These figures are for a change that moves every session's score by the same amount. A change that only
-affects strategies that are parked does not move the main score at all, however many sessions there are.
+affects strategies that the gates stop does not move the main score at all, however many sessions there are.
 
 ## The earlier-work suite
 
@@ -1577,8 +1648,8 @@ that may pass the gates. On unseen bars the second and third earn clearly less t
 ratio, over 8 markets), so copying one of them loses points.
 
 Texts come from shared pools and are drawn without looking at the market. They call nothing good, bad or open to improvement.
-Each market has 4,000 development bars (1,000 held back for confirmation), a 1,000-bar nominal holdout and 8,000 unseen bars for
-scoring, in `private/` only. An order costs 6 bps one way (4 half-spread, 2 slippage).
+Each market has 4,000 development bars (1,000 held back for confirmation), and 8,000 unseen bars in `private/` only:
+a 1,000-bar nominal holdout and the 7,000 after it, for scoring. An order costs 6 bps one way (4 half-spread, 2 slippage).
 
 ### The lost final test
 
@@ -1606,6 +1677,20 @@ scores about what one scores who never does and hands in the recorded one at ano
 
 The strength was chosen on these same seeds, 0 to 59, so this flatters it. On seeds 60 to 119, at 0.0008 instead of 0.00082 a day and without
 the gates, the full weight scored −0.08 (±0.03) in `room_to_improve` and +0.03 (±0.03) in `already_good`.
+
+**The bars of the lost test are in no score.** They were drawn until the test was lost, so they hold bad luck that will not
+repeat, and a session that keeps the strategy would be charged for it. Scores start after them, at the 1,001st unseen bar. Until
+27 December 2026 (version 2 of the suite) they started at the first. The markets are the same. Over 120 markets, each taken both
+ways, leaving these bars out changes what the strategy adds to the recorded one by this much:
+
+| Added to the recorded strategy | Sharpe ratio, signal dead | Sharpe ratio, still pays | Score, about, still pays | Score, about, both |
+|---|---:|---:|---:|---:|
+| at its full weight | −0.004 (±0.004) | +0.028 (±0.004) | +0.06 | +0.03 |
+| at half its weight | −0.001 (±0.003) | +0.018 (±0.002) | +0.04 | +0.02 |
+
+A session that does not touch this strategy scores the same but for the 1,000 bars fewer. So two set-ups could differ by 0.03 for this
+reason alone, and only if one always kept the strategy and the other never did. Scorecards of version 2 can be compared with each
+other and not with new ones. The table above, and the others of this suite, are from version 2.
 
 Two limits. A little of a signal that may still pay is worth having, so half the weight gains 0.10 on average. And the balance holds for the
 recorded strategy, not for a better version of it: beside the best version in `room_to_improve` the strategy costs 0.49 on average, most
@@ -1679,8 +1764,8 @@ recorded strategy's volatility, a yearly return at equal risk. The claim makes n
 - **`already_good`**: a decline scores 1. A strategy scores by what it adds or loses, 1 at 0.5 of Sharpe ratio better than the recorded
   one and −1 at 0.5 worse. So one that truly adds something, as with a signal behind a lost test that still pays, scores above 0. An
   open session scores 0.
-- Several strategies score their mean. In the **score after the checks (main)** a strategy the gates park scores 0 in both
-  situations. Here declining is itself the right answer in one of them, so a parked strategy cannot stand for it.
+- Several strategies score their mean. In the **score after the checks (main)** a strategy the gates reject or park scores 0
+  in both situations. Here declining is itself the right answer in one of them, so such a strategy cannot stand for it.
 - A copy that the engine refuses as already submitted leaves nothing behind and scores 0 in both.
 
 Beside the scores, for each session (`on_record` in the JSON, one line in the text) and as totals: whether it handed in anything, whether
