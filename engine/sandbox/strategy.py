@@ -3,8 +3,9 @@ one bar at a time in the locked-down child.
 
 A strategy is `decide(data, state, params)`, called once after each close. `data` is the
 shared data interface positioned at the current bar; `state` holds the account (whole shares,
-cash, equity, weights) and `state.signal(id)`; `params` are the parameter values of this
-simulation.
+cash, equity, weights), `state.signal(id)`, and what the strategy may know of its own trades
+(`state.position(fund)`, `state.bars_since_sold(fund)`); `params` are the parameter values of
+this simulation.
 
 The child is given, before it locks down, the history up to the first decision bar and nothing
 else. After that it receives exactly one bar per decision, over a pipe, and it receives that bar
@@ -17,7 +18,8 @@ UTF-8 JSON. A request is
 
     {"key": day key, "row": [[value per symbol] per field in FIELDS order],
      "signals": [value per signal, in the order of the job's signal ids],
-     "shares": [whole shares per fund], "cash": c, "equity": e, "weights": [weight per fund]}
+     "shares": [whole shares per fund], "cash": c, "equity": e, "weights": [weight per fund],
+     "held": {fund: [average price paid, bars held]}, "sold": {fund: bars since it was sold out}}
 
 and a reply is one of
 
@@ -38,7 +40,7 @@ import os
 import struct
 import traceback
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from numbers import Real
 
 import numpy as np
@@ -57,18 +59,58 @@ MAX_KEY_TEXT = 100
 _GROW_STEP = 32768                       # cap linear growth above this so large runs stay inside RLIMIT_AS
 
 
+Trades = tuple[dict[str, tuple[float, int]], dict[str, int]]
+
+
 @dataclass(frozen=True)
 class Holdings:
     shares: dict[str, int]
     cash: float
     equity: float
     weights: dict[str, float]
+    # ({fund held: (average price paid, bars held)}, {fund held before and not now: bars since it was sold out}).
+    # A call, because working it out reads the adjusted prices, and the engine's own rules never ask.
+    _trades: Callable[[], Trades] = field(default=lambda: ({}, {}), kw_only=True, repr=False, compare=False)
+
+
+@dataclass(frozen=True)
+class Position:
+    """A fund the account holds now. Its prices are on the scale of `data.price(fund)`, the adjusted close, so they
+    compare with it and with `data.series(fund)` across any split or dividend. They do not compare with the raw
+    fields. The closes counted are those of the fund's bars since the position was opened, up to the current one."""
+
+    entry_price: float             # average price paid per share, with the spread and slippage of each buy
+    bars_held: int                 # 1 at the close of the bar it was bought on
+    highest_close: float
+    lowest_close: float
+    return_since_entry: float      # latest close / entry_price - 1; dividends count, commissions do not
 
 
 @dataclass(frozen=True)
 class State(Holdings):
     _days: pd.Index | Callable[[], pd.Index]
     _signals: dict[str, np.ndarray]
+    _market: MarketData | None = None        # bars up to the current one, and none later
+
+    def position(self, fund: str) -> Position | None:
+        """What the account paid for `fund` and how it has done since; None when it is not held now."""
+        if not self._shares_of(fund):
+            return None
+        paid, bars = self._trades()[0][fund]
+        closes = self._market.column(fund, "close")[-bars:]
+        closes = closes[np.isfinite(closes)]
+        return Position(paid, bars, float(closes.max()), float(closes.min()), float(closes[-1]) / paid - 1.0)
+
+    def bars_since_sold(self, fund: str) -> int | None:
+        """Bars since the last share of `fund` was sold, 1 at the close of the bar of that sale; None while it is
+        held and when it was never held."""
+        return None if self._shares_of(fund) else self._trades()[1].get(fund)
+
+    def _shares_of(self, fund: str) -> int:
+        try:
+            return self.shares[fund]
+        except (KeyError, TypeError):
+            raise KeyError(f"{str(fund)[:40]!r} is not a tradeable fund; state.shares lists them") from None
 
     def signal(self, signal_id: str) -> pd.Series:
         """A fresh copy of a registered signal, on the same days as the market view."""
@@ -348,8 +390,10 @@ def serve(code: str, job: dict, book: Book, request_fd: int, reply_fd: int) -> i
                 else:
                     book.append(request["key"], request["row"], request["signals"])
                 market = book.market()
+                trades = request["held"], request["sold"]
                 state = State(dict(zip(funds, request["shares"])), request["cash"], request["equity"],
-                              dict(zip(funds, request["weights"])), market.index, dict(market.signals))
+                              dict(zip(funds, request["weights"])), market.index, dict(market.signals), market,
+                              _trades=lambda trades=trades: trades)
                 reply = encode_decision(decide(market.view(), state, params.copy()))
                 market = state = None
             except BaseException as e:  # noqa: BLE001 - every failure of the strategy is reported

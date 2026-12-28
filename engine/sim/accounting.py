@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 from fractions import Fraction
+from functools import partial
 from numbers import Real
 
 import numpy as np
@@ -292,6 +293,48 @@ class RuleBreach(ValueError):
 
     def __reduce__(self):                        # so that it can come from another process
         return type(self), (self.bar, self.rule, self.detail), self.__dict__
+
+
+class _Trades:
+    """What each fund held now was bought for and when, and when a fund held before was sold out, from the fills the
+    account really had (`State.position` and `State.bars_since_sold` in engine/sandbox/strategy.py).
+
+    The average price is kept on the scale of the adjusted close, which is what a strategy compares it with. A fill is
+    put on that scale with its own bar's adjusted close / raw close: a strategy is next asked after that close. Since
+    adjusted prices are carried forward from the first bar, no later split or dividend changes a price already there.
+    So a split moves nothing here, and a dividend shows as a gain in the closes that follow. A purchase that adds to a
+    position moves the average, by shares, and a sale of a part moves nothing. Both leave the day it was opened.
+
+    Changes are only noted down as they happen. They are worked out when a source asks, so that a run of the engine's
+    own rules never has the adjusted prices of a large market made for it.
+    """
+
+    def __init__(self, market: MarketData):
+        self.market = market
+        self.noted: list[tuple[int, str, int, int, float]] = []      # bar, fund, shares before and after, price paid
+        self.held: dict[str, tuple[float, int]] = {}                 # average price, bar it was opened on
+        self.sold: dict[str, int] = {}                               # bar of the last sale
+
+    def note(self, bar: int, fund: str, before: int, after: int, price: float = 0.0) -> None:
+        self.noted.append((bar, fund, before, after, price))
+
+    def fill(self, fill: Fill, after: int) -> None:
+        self.note(fill.bar, fill.fund, after - fill.shares, after, fill.price)
+
+    def at(self, bar: int) -> tuple[dict[str, tuple[float, int]], dict[str, int]]:
+        """What a strategy asked at the close of `bar` is told."""
+        for when, fund, before, after, price in self.noted:
+            if not after:
+                self.held.pop(fund, None)
+                self.sold[fund] = when
+            elif after > before:
+                scale = self.market.column(fund, "close")[when] / self.market.column(fund, "raw_close")[when]
+                average, opened = self.held.get(fund, (0.0, when))
+                self.held[fund] = float((average * before + price * scale * (after - before)) / after), opened
+                self.sold.pop(fund, None)
+        self.noted.clear()
+        return ({fund: (average, bar - opened + 1) for fund, (average, opened) in self.held.items()},
+                {fund: bar - when + 1 for fund, when in self.sold.items()})
 
 
 def _targets(bar: int, decision: Decision, inputs: Inputs, shares) -> dict[str, float] | None:
@@ -581,6 +624,7 @@ def _simulate_intraday(inputs: Inputs, source: DecisionSource, *, starting_cash:
     shares = dict.fromkeys(funds, 0)
     pending: dict[int, dict[str, tuple[int, int]]] = {}   # fill_bar -> {fund: (qty, decision_bar)}
     in_flight: dict[str, int] = {}                        # fund -> fill_bar
+    trades = _Trades(market)
     fills: list[Fill] = []
     fill_sessions: list[int] = []
     unfilled: list[Unfilled] = []
@@ -619,6 +663,8 @@ def _simulate_intraday(inputs: Inputs, source: DecisionSource, *, starting_cash:
                     continue
                 if cur_shares[j]:
                     whole, fraction = divmod(cur_shares[j] * ratio, 1)
+                    if not whole:                    # less than one new share: paid out below
+                        trades.note(bar, fund, cur_shares[j], 0)
                     cur_shares[j] = whole
                     shares[fund] = whole
                     if fraction:
@@ -663,6 +709,8 @@ def _simulate_intraday(inputs: Inputs, source: DecisionSource, *, starting_cash:
             cash = _trade_intraday(bar, i, due, shares, cur_shares, fund_idx, cash, open_mat,
                                    inputs.costs, so, fill_time, fills, unfilled)
             if len(fills) > before_fills:
+                for fill in fills[before_fills:]:
+                    trades.fill(fill, shares[fill.fund])
                 s_idx = int(session_idx_arr[i])
                 fill_sessions.extend([s_idx] * (len(fills) - before_fills))
                 if limit is not None and len(fill_sessions) > limit and fill_sessions[-limit - 1] >= s_idx - 4:
@@ -688,7 +736,7 @@ def _simulate_intraday(inputs: Inputs, source: DecisionSource, *, starting_cash:
                     w = float(v / equity_dec)
                     weights_arr[i, j] = w
                     weight[funds[j]] = w
-            holdings = Holdings(shares.copy(), float(cash), eq_f, weight)
+            holdings = Holdings(shares.copy(), float(cash), eq_f, weight, _trades=partial(trades.at, bar))
             targets = _targets(bar, source.decide(bar, holdings), inputs, shares)
             if targets is not None:
                 session_last = bar + int(to_close[bar])
@@ -857,6 +905,7 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
     last = dict.fromkeys(funds, 0.0)
     orders = {}
     fills, unfilled = [], []
+    trades = _Trades(market)
     ordered = []
     positions, weights, balances, equities = [], [], [], []
     income, interest = [], []
@@ -874,6 +923,8 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
             if fund not in shares:
                 continue
             whole, fraction = divmod(shares[fund] * ratio, 1)
+            if shares[fund] and not whole:           # less than one new share: paid out below
+                trades.note(bar, fund, shares[fund], 0)
             shares[fund] = whole
             if fraction:
                 cash += _decimal(opens[fund][bar]) * fraction.numerator / fraction.denominator
@@ -891,8 +942,11 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
                     unfilled.append(Unfilled(bar, fund, quantity, "missed"))
                     del orders[fund]
         if orders or cash < 0:
+            done = len(fills)
             cash = _trade(bar, orders, shares, cash, opens, inputs.costs, fills, unfilled)
             held = [s for s in funds if shares[s]]
+            for fill in fills[done:]:
+                trades.fill(fill, shares[fill.fund])
         # Fills are in time order. The last limit + 1 all fall in this window
         # exactly when the oldest of them is no more than four bars back.
         if limit is not None and len(fills) > limit and fills[-limit - 1].bar >= bar - 4:
@@ -911,7 +965,7 @@ def simulate(inputs: Inputs, source: DecisionSource, *, starting_cash: float,
         weights.append(weight)
         balances.append(float(cash))
         equities.append(float(equity))
-        holdings = Holdings(shares.copy(), float(cash), float(equity), weight.copy())
+        holdings = Holdings(shares.copy(), float(cash), float(equity), weight.copy(), _trades=partial(trades.at, bar))
         targets = _targets(bar, source.decide(bar, holdings), inputs, shares)
         if fill_delay:
             pending.append(targets)
