@@ -65,6 +65,7 @@ from ..sim.walkforward import Pool, nearby_parameters, walk_forward
 from ..staticcheck import check_code
 from .beside_mix import beside_mix
 from .common import Inputs, Rejected, Reply, no_later, static_check
+from .overlap import overlap
 from .records import _confirmation
 from .signals import values_of
 from .universe import store_names
@@ -474,7 +475,8 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     undeclared numbers in the code; the counts of simulations and grid points; the cost
     multiple at which the return edge disappears; and the outlook:
     how the evaluator will measure the full-period run at its screen and evidence check, and the
-    family's tests left (engine/tools/outlook.py), which runs no code and counts no trial.
+    family's tests left (engine/tools/outlook.py), which runs no code and counts no trial; and, on daily bars,
+    `overlap`: how closely its daily results follow those of the recorded strategies (engine/tools/overlap.py).
     """
     inp = Inputs(args, "code", "grid", "claim", "max_risk", "tries")
     code = inp.code("decide", "(data, state, params)")
@@ -600,6 +602,9 @@ def _backtest(ctx: RunContext, code: str, p: Prepared, grid: dict | None, claim:
                                       settings=None if measures is None else measures.settings,
                                       base_edge=outlook.get("edge", {}).get("annual_edge"), submit=submit))
     record["break_even_seconds"] = round(time.perf_counter() - clock, 3)
+    clock = time.perf_counter()
+    result["overlap"], record["overlap_simulations"] = overlap(ctx, full, inputs, local, measures)
+    record["overlap_seconds"] = round(time.perf_counter() - clock, 3)
     result["outlook"] = outlook
     record["backtest"] = result
     return Reply(result=result, trials=trials, record=record)
