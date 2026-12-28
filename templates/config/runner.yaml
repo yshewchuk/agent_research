@@ -36,5 +36,6 @@ limits:
   decision_seconds: 10   # a strategy's answer for one bar, run bar by bar
   simulation_seconds: 300  # a strategy's answers for one whole simulation (wall clock, and its processor time)
 
-# How many strategy simulations one tool call runs at once (each in its own locked-down process).
+# How many strategy simulations one tool call runs at once. Each has its own locked-down process and, unless
+# this is 1, an engine process beside it. Together the two use about one processor.
 parallel_simulations: 4

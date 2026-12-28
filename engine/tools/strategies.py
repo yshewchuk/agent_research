@@ -38,6 +38,7 @@ import hashlib
 import json
 import math
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from itertools import product
 
@@ -56,10 +57,11 @@ from ..sim.constraints import check_constraints as run_constraint_check
 from ..sim.declared import DeclarationError, read_declarations, read_stand_ins, undeclared_numbers
 from ..sim.funds import FUND_RULE, FundRecord, allowed_funds, inverse_in_store
 from ..sim.measured import described, may_hold, measured_start, without_value
+from ..sim.processes import Processes, Work
 from ..sim.sandboxed import sandbox_factory
 from ..sim.schedule import Schedule, ScheduleError, read_schedule
 from ..sim.stats import stats as _stats_of
-from ..sim.walkforward import nearby_parameters, walk_forward
+from ..sim.walkforward import Pool, nearby_parameters, walk_forward
 from ..staticcheck import check_code
 from .beside_mix import beside_mix
 from .common import Inputs, Rejected, Reply, no_later, static_check
@@ -321,6 +323,14 @@ def _factory(ctx: RunContext, code: str, inputs: SimInputs, signals: dict, funds
     return (lambda params: funds.guard(make(params))), declared
 
 
+def _apart(ctx: RunContext, code: str, inputs: SimInputs, signals: dict, funds: FundRecord | None):
+    """Processes for the simulations of one call, with the sources of `_factory`. None are needed for one at a time."""
+    if ctx.runner.config.parallel == 1:
+        return nullcontext()
+    work = Work(inputs, code, signals, ctx.runner, ctx.run_id, None if funds is None else funds.allowed)
+    return Processes(work, _started(ctx), funds)
+
+
 def _funds_refused(funds: FundRecord | None, record: dict) -> None:
     """Refuse a backtest in which any simulation reached a fund outside the allowed ones."""
     if funds is not None and funds.breach is not None:
@@ -471,12 +481,12 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     static_check(ctx, code)
     grid = _grid(args.get("grid"), _declarations(code)[0])         # what is wrong with the call itself comes first
     p = prepared(ctx, code)
-    declared, ids, funds, start = p.declared, p.ids, p.funds, p.start
+    inputs, local = account(ctx)
     if p.schedule is not None:
         from .intraday import backtest
-        return backtest(ctx, code, p, grid)
-    inputs, local = account(ctx)
-    m = inputs.market
+        with _apart(ctx, code, inputs, p.signals, p.funds) as apart:
+            return backtest(ctx, code, p, grid, apart)
+    m, funds, start = inputs.market, p.funds, p.start
     s = ctx.settings
     train, test, gap = s["walk_forward_train_bars"], s["walk_forward_test_bars"], s["walk_forward_gap"]
     if train >= len(m):
@@ -484,6 +494,14 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
                                        f"training window is {train} bars")
     if train >= len(m) - start:
         raise Rejected("walk_forward", _too_short(m, p, train))
+    with _apart(ctx, code, inputs, p.signals, funds) as apart:
+        return _backtest(ctx, code, p, grid, claim, max_risk, inputs, local, (train, test, gap), apart)
+
+
+def _backtest(ctx: RunContext, code: str, p: Prepared, grid: dict | None, claim: str, max_risk: float | None,
+              inputs: SimInputs, local: dict, windows: tuple[int, int, int], apart) -> Reply:
+    """The simulations of run_research_backtest on daily bars, and its reply."""
+    ids, funds, start, m, (train, test, gap) = p.ids, p.funds, p.start, inputs.market, windows
     make_source, declared = _factory(ctx, code, inputs, p.signals, funds)
     options = dict(starting_cash=local["starting_cash"], max_orders_per_week=local["max_orders_per_week"])
     parallel = ctx.runner.config.parallel
@@ -497,7 +515,9 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     try:
         full = simulate(inputs, source, start=start, **options)        # kept for the outlook
         # Keep the developer's original buy-and-hold figures until the changed reply is benchmarked.
-        report = compare_with_benchmarks(inputs, full, benchmark_fund=local["benchmark_fund"], reinvest=False, **options)
+        with Pool(inputs, make_source, parallel, apart) as pool:
+            report = compare_with_benchmarks(inputs, full, benchmark_fund=local["benchmark_fund"], reinvest=False,
+                                             submit=pool.submit, **options)
     except RuleBreach as exc:
         _funds_refused(funds, record)
         raise Rejected("constraints", "the strategy breaks an account rule with its declared parameters: "
@@ -507,13 +527,13 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
         source.close()
     try:
         wf = walk_forward(inputs, make_source, declared, train_bars=train, test_bars=test, gap=gap, grid=grid,
-                          parallel=parallel, start=start, **options)
+                          parallel=parallel, start=start, apart=apart, **options)
     except RuleBreach as exc:
         _funds_refused(funds, record)
         raise Rejected("constraints", "the strategy breaks an account rule in a walk-forward simulation: "
                                       f"day {m.label(exc.bar)}: {exc.rule}: {exc.detail[:300]}",
                        record=dict(record, breach=_breach(m, exc))) from None
-    near = nearby_parameters(inputs, make_source, declared, parallel=parallel, start=start, **options)
+    near = nearby_parameters(inputs, make_source, declared, parallel=parallel, start=start, apart=apart, **options)
     # a fund outside the signals' cards, reached in any simulation (a grid point or a neighbour)
     _funds_refused(funds, record)
     undeclared = [{"line": n.line, "value": n.value} for n in undeclared_numbers(code)]
@@ -563,12 +583,15 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     clock = time.perf_counter()
     record["break_even_simulations"] = 0
 
-    def cost_source():
-        record["break_even_simulations"] += 1
-        return make_source(declared)
+    with Pool(inputs, make_source, parallel, apart) as pool:
+        def submit(*task):
+            record["break_even_simulations"] += 1
+            return pool.submit(*task)
 
-    result.update(break_even_cost(inputs, cost_source, claim=claim, start=start, starting_cash=local["starting_cash"],
-                                  settings=None if measures is None else measures.settings, base_edge=outlook.get("edge", {}).get("annual_edge")))
+        result.update(break_even_cost(inputs, make_source, declared, claim=claim, start=start,
+                                      starting_cash=local["starting_cash"],
+                                      settings=None if measures is None else measures.settings,
+                                      base_edge=outlook.get("edge", {}).get("annual_edge"), submit=submit))
     record["break_even_seconds"] = round(time.perf_counter() - clock, 3)
     result["outlook"] = outlook
     record["backtest"] = result
