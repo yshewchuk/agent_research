@@ -434,18 +434,24 @@ def test_explore_and_chart_are_given_series_whose_names_the_code_puts_together(i
     chain = ('def explore(data):\n    try:\n        first = data.ref("LE" + "AD").notna().sum()\n    except KeyError:\n        return {"n": -1}\n'
              f'    return {{"n": int(data.ref("TR" + "AP").notna().sum()) if first == {CAPPED - HELD - 1} else 0}}\n')
     assert cells(tools.explore(inst, run_id, {"code": chain})) == {"n": CAPPED - HELD - 1}
-    assert jobs == [[], ["LEAD"], ["LEAD", "TRAP"]]
+    assert jobs == [[], ["LEAD"], ["LEAD", "TRAP", "YOUNG"]], "the last run is given all there are"
     # what the made-up numbers of the first run lead to is not the answer, a failure included
     jobs.clear()
     fails = 'def explore(data):\n    top = data.ref("LE" + "AD").max()\n    if top > 0.5:\n        raise ValueError(top)\n    return {"n": 1}\n'
     assert cells(tools.explore(inst, run_id, {"code": fails})) == {"n": 1} and jobs == [[], ["LEAD"]]
-    # but not without end
+    # so code that stops at made-up numbers, and asks for one more each time, is given all it needs
     jobs.clear()
-    endless = chain.replace('int(data.ref("TR" + "AP").notna().sum())', 'int(data.ref("YO" + "UNG").sum() if data.ref("TR" + "AP").isna().iloc[0] else 0)')
-    reply = tools.explore(inst, run_id, {"code": endless})
-    assert reply["status"] == "error" and reply["trials"] == 1 and len(jobs) == 3
-    assert "'YOUNG' was not given to this code, which kept asking" in reply["error"]["message"]
-    assert ledger.find_trial(reply["trial_id"])["series"] == ["LEAD", "TRAP"]
+    loop = ('def explore(data):\n    out = {}\n    for a, b in {"LE": "AD", "TR": "AP", "YOU": "NG"}.items():\n        x = data.ref(a + b)\n'
+            '        if x.notna().all():\n            raise ValueError(a)\n        out[a + b] = float(x.dropna().iloc[-1])\n    return out\n')
+    reply = tools.explore(inst, run_id, {"code": loop})
+    assert cells(reply) == cells(in_full) and jobs == [[], ["LEAD"], ["LEAD", "TRAP", "YOUNG"]]
+    assert ledger.find_trial(reply["trial_id"])["series"] == ["LEAD", "TRAP", "YOUNG"]
+    # one it was only offered is not recorded as read, also when the code fails in the end
+    for end, status in (("", "ok"), ("    raise ValueError(out)\n", "error")):
+        jobs.clear()
+        reply = tools.explore(inst, run_id, {"code": loop.replace(', "YOU": "NG"', "").replace("    return out", end + "    return out")})
+        assert reply["status"] == status and reply["trials"] == 1 and jobs[2] == ["LEAD", "TRAP", "YOUNG"]
+        assert ledger.find_trial(reply["trial_id"])["series"] == ["LEAD", "TRAP"]
 
     # a name the run may not read is no reason to run again
     jobs.clear()

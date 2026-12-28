@@ -4,9 +4,9 @@ that fails after its code has run counts one too; see `common.trials_counted`). 
 from the ledger alone.
 
 Both may read the run's series (engine/series.py) and the numbers this run made with `stock_group`
-with `data.ref(name)`; the trial line records which ones the code was given, under `series`. A job is
-given the series its code names. Code that puts a name together from parts asks for one it was not
-given: the engine then hands it over and runs the code again (`run_code`), all in one call and one
+with `data.ref(name)`; the trial line records which ones the code names or asked for, under `series`. A
+job is given the series its code names. Code that puts a name together from parts asks for one it was
+not given: the engine then hands it over and runs the code again (`run_code`), all in one call and one
 trial."""
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from ..charting import ChartError, render_chart
 from ..groups import columns
 from ..runner import MAX_SERIES, MAX_TEXT, series_named
 from ..runs import RunContext
-from ..sandbox.market import FIELDS
+from ..sandbox.market import A_FUND, FIELDS
 from ..sandbox.tables import CUT
 from ..sim.declared import SIGNAL_ID
 from .common import Inputs, Rejected, Reply, static_check
@@ -63,19 +63,30 @@ def data_for(ctx: RunContext, code: str):
 
 def run_code(ctx: RunContext, entry: str, code: str):
     """(the result, the series it read for the trial log). A run in which the code asked for series it
-    had not been given has no result, whatever the code did, and is repeated with them."""
-    record, also = series_record(ctx, code), []
+    had not been given has no result, whatever the code did, and is repeated with them. The made-up numbers
+    it got for them can end it before it asks for the rest, so the last run is given every series the run
+    offers, and the log gets those it read."""
+    asked: list[str] = []
+    series_record(ctx, code)
     data = data_for(ctx, code)
     for left in reversed(range(MAX_RUNS)):
+        also = asked if left else ctx.series_names
         run = ctx.submitted.run(entry, code, data, tag=ctx.run_id, also=also)
-        more = [name for name in run.asked if name in ctx.series_names and name not in also]
+        more = [name for name in run.asked if name in ctx.series_names and name not in asked]
         if not more or not left:
-            return run, record
-        also += more
-        record = series_record(ctx, code, also)
+            return run, series_record(ctx, code, [*asked, *(name for name in run.read if name in also)])
+        asked += more
+        series_record(ctx, code, asked)
 
 
-def _left_out(call: str, shown: int = 0, of: int = 0, made: int = 0, asked: int = 0) -> str:
+def _left_out(call: str = "", shown: int = 0, of: int = 0, made: int = 0, asked: int = 0, values: int = 0,
+              table: str | None = None) -> str:
+    if not call:
+        return (f"{'the table' if table is None else f'table {table!r}'} shows its first {shown} of {of} rows, in the order the code gave "
+                "them (not the strongest), as many as fit")
+    if values:
+        return (f"study.{call} took the first {values} of {of} values, each with all its funds, the most one call may take; "
+                "tried and luck cover those. Ask for the others in another call")
     if asked:
         return (f"study.{call} made the first {made} of {asked} comparisons, the most one call may make; "
                 "tried and luck cover those. Ask for the others in another call")
@@ -89,7 +100,8 @@ def explore(ctx: RunContext, args: dict) -> Reply:
     Output: {"table": {"columns": [...], "index": [...], "rows": [[...], ...]}}: at most 400
     cells, each a number, true/false, null or a string of at most 40 characters. A dict that holds
     several tables gives {"tables": {name: table, ...}} instead (engine/sandbox/tables.py). When `study`
-    had more than fits, `left_out` says in a line for each call what is not there. The same is
+    had more than fits, `left_out` says in a line for each call what is not there, and in one for each table of
+    the code's own that was a little too large that only its first rows are. The same is
     kept in the ledger, outputs/<run id>/<trial id>.json.
     """
     inp = Inputs(args, "code")
@@ -112,11 +124,11 @@ def explore(ctx: RunContext, args: dict) -> Reply:
 
 
 def series_record(ctx: RunContext, code: str, also: list[str] | tuple = ()) -> dict:
-    """For the trial log: the series a piece of code names or was given besides, if any ({"series":
+    """For the trial log: the series a piece of code names or asked for besides, if any ({"series":
     [...]} or {}). Kept for `common.call` too, which logs them when the call fails in a way that carries
     no record."""
     named = series_named(code, [*ctx.series_names, *saved(ctx)])
-    names = ctx.cache["series_named"] = [*named, *(name for name in also if name not in named)]
+    names = ctx.cache["series_named"] = list(dict.fromkeys([*named, *also]))
     return {"series": names} if names else {}
 
 
@@ -142,6 +154,8 @@ def _named_pairs(ctx: RunContext, pairs) -> list[tuple[str, np.ndarray]]:
                                     "(the name of a series from list_universe)")
         symbol, field = p.get("symbol"), p.get("field", "close")
         if symbol not in market.symbols:
+            if isinstance(symbol, str) and symbol in FIELDS:
+                raise Rejected("input", f'{symbol} is a field, not a fund; send {{"symbol": {A_FUND}, "field": "{symbol}"}}')
             raise Rejected("input", f"unknown symbol {str(symbol)[:MAX_TEXT]!r}; list_universe gives the symbols")
         if field not in FIELDS:
             raise Rejected("input", f"unknown field {str(field)[:MAX_TEXT]!r}; list_universe gives the fields")

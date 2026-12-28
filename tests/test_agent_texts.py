@@ -100,7 +100,7 @@ def test_the_session_reviewers_text_carries_the_rules_on_what_it_may_propose():
         assert phrase in text, phrase
 
 
-COUNTS = {"finder": "eight", "developer": "nine", "evaluator": "seven"}     # the five-minute texts give no count
+COUNTS = {"finder": "nine", "developer": "nine", "evaluator": "seven"}     # the five-minute texts give no count
 
 
 @pytest.mark.parametrize("name", ["finder", "finder_intraday", "developer", "developer_intraday", "evaluator"])

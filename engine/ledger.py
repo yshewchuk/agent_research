@@ -10,7 +10,8 @@ record of what was tried has a history that cannot be quietly rewritten.
     code/<sha256>.py               submitted code, stored once by content hash
     signals/<signal id>/card.json  one folder per signal card, with code.py beside it, and
                                    rechecks.jsonl once the owner has re-checked it: one line per
-                                   re-check, added beside the card, which is never rewritten
+                                   re-check, added beside the card, which is never rewritten;
+                                   corrections.jsonl the same way, once its finder has corrected it
     nothing_found/<id>.json        reports that an assignment produced no signal
     strategies/<id>/spec.json      one folder per submitted strategy spec, with code.py beside it
     declines/<id>.json             signals a developer closed with no strategy, and why
@@ -388,10 +389,12 @@ class Ledger:
 
     @staticmethod
     def _card(folder: Path) -> dict:
-        """The card and, under `rechecks`, what was added beside it since (oldest first)."""
-        card, added = json.loads((folder / "card.json").read_text()), folder / "rechecks.jsonl"
-        if added.is_file():
-            card["rechecks"] = [json.loads(line) for line in added.read_text().splitlines() if line.strip()]
+        """The card and, under `rechecks` and `corrections`, what was added beside it since (oldest first)."""
+        card = json.loads((folder / "card.json").read_text())
+        for name in ("rechecks", "corrections"):
+            added = folder / f"{name}.jsonl"
+            if added.is_file():
+                card[name] = [json.loads(line) for line in added.read_text().splitlines() if line.strip()]
         return card
 
     def read_signal(self, signal_id: str) -> dict:
@@ -411,6 +414,18 @@ class Ledger:
             with open(self.path / "signals" / signal_id / "rechecks.jsonl", "a") as fh:
                 fh.write(line)
         return True
+
+    def add_correction(self, signal_id: str, text: str, most: int) -> int | None:
+        """Add its finder's correction beside a signal card, which stays as it was written. Returns how many
+        the card has now, or None, and nothing written, when it has `most` already."""
+        with self._writing(f"correction: {_check_id(signal_id)}"):
+            have = len(self.read_signal(signal_id).get("corrections", []))
+            if have >= most:
+                return None
+            line = json.dumps({"text": text, "date": now_utc()}, sort_keys=True, allow_nan=False) + "\n"
+            with open(self.path / "signals" / signal_id / "corrections.jsonl", "a") as fh:
+                fh.write(line)
+        return have + 1
 
     def write_signal(self, card: dict, code: str, check: Callable[[], object] | None = None) -> dict:
         """Record a new signal card in its own folder, give it the next id, and rebuild the index.
