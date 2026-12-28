@@ -340,7 +340,8 @@ def unscored_line(scored: dict[str, tuple[int, int]]) -> list[str]:
     if all(have >= planned for have, planned in scored.values()):
         return []
     return ["INCOMPLETE SCORING. " + ", ".join(f"{name}: {have}/{planned} scored" for name, (have, planned) in scored.items())
-            + ". A session without a score is in no figure of the scores."]
+            + ". A session without a score is in no figure of the scores, and the figures that stand beside a difference are means per "
+            "session, counts too."]
 
 
 def bound_line(names: Sequence[str], c: dict) -> list[str]:

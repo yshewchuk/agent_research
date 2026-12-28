@@ -378,6 +378,18 @@ def test_sessions_without_a_score_are_left_out_and_named(developer, tmp_path):
     assert digest["sessions"] == 3 and digest["left_out"] == ["m01/01: not scored (the market could not be read)", "m02/01: its ledger is gone"]
 
 
+def test_an_older_scorecards_lost_session_is_left_out_though_it_had_a_score(developer, tmp_path):
+    out = tmp_path / "out"
+    shutil.copytree(developer, out)
+    card = json.loads((out / "scorecard.json").read_text())
+    row = card["cells"]["mine"]["m01"]["runs"][0]
+    row["ended"] = "error"
+    assert row["scored"]
+    (out / "scorecard.json").write_text(json.dumps(card))
+    _, _, digest = digest_of(out, tmp_path / "scratch")
+    assert "m01/01: not scored (the session was lost (error))" in digest["left_out"]
+
+
 # ---------- tool requests from a real instance ----------
 
 def test_requests_are_masked_and_only_those_of_the_role_are_taken(tmp_path):

@@ -227,7 +227,8 @@ def test_the_bars_on_which_the_lost_test_was_drawn_are_in_no_score(tmp_path, mon
     rng = np.random.default_rng(3)
     recorded, mine = rng.normal(4e-4, 0.01, UNSEEN_BARS - 1), rng.normal(6e-4, 0.01, UNSEEN_BARS - 1)
     unlucky = mine.copy()
-    unlucky[:HOLDOUT_BARS] -= 0.002
+    drawn = HOLDOUT_BARS - 1                        # returns: the first of the holdout's bars has none
+    unlucky[:drawn] -= 0.002
     monkeypatch.setattr(earlier_scoring, "excess", lambda returns: returns)       # a run is its returns here
     monkeypatch.setattr(earlier_scoring, "simulate_own", lambda inputs, code, *_: recorded)
     market = earlier_market(0, GOOD)
@@ -236,9 +237,9 @@ def test_the_bars_on_which_the_lost_test_was_drawn_are_in_no_score(tmp_path, mon
     _, answers = earlier_scoring.write_earlier_answers(tmp_path / "private", market, signals, {r: f"str-{r}" for r in roles})
     value, figures = earlier_scoring.added(mine, answers, tmp_path / "private")
     assert earlier_scoring.added(unlucky, answers, tmp_path / "private")[0] == value
-    after = mine[HOLDOUT_BARS:]
+    after = mine[drawn:]
     assert figures["sharpe"] == pytest.approx(after.mean() / after.std() * 252 ** 0.5)
-    assert answers["recorded"]["unseen_volatility"] == pytest.approx(recorded[HOLDOUT_BARS:].std() * 252 ** 0.5)
+    assert answers["recorded"]["unseen_volatility"] == pytest.approx(recorded[drawn:].std() * 252 ** 0.5)
 
 
 def _session(situation: str, *strategies: tuple[str, float]) -> dict:

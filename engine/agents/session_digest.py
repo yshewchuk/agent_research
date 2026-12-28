@@ -49,6 +49,7 @@ from ..runs import offered_names
 from . import SERVER_NAME, AgentError
 from .bench import ANSWERS_FILE, SCORECARD_JSON, SEED_LIMIT, _private, _table
 from .developer_scoring import score_after_checks, without_errors
+from .endings import without_lost
 from .graded_market import TIERS
 from .graded_scoring import _graded_outcome_fits
 from .launcher import SUMMARY_FILE, TRANSCRIPT_FILE
@@ -231,7 +232,7 @@ def read_sessions(done: Finished, scratch: Path) -> tuple[list[Session], list[st
     from copies in `scratch`, because opening one without its history would write in it."""
     sessions, left_out, scores = [], [], main_scores(done)
     for market, cell in done.card["cells"][done.setup["name"]].items():
-        for i, row in enumerate(map(without_errors, cell["runs"])):
+        for i, row in enumerate(without_errors(without_lost(r)) for r in cell["runs"]):
             sid = f"{market}/{row['label']}"
             if not row.get("scored") or not row.get("run"):
                 left_out.append(f"{sid}: not scored ({row.get('scoring_problem') or row.get('ended')})")

@@ -331,3 +331,20 @@ def test_a_kept_instance_has_no_api_key_once_its_session_ended(source, tmp_path,
     assert set(had) == {key} and holding(out, key) == []
     kept = list((out / "instances").glob("i-*/.env"))
     assert len(kept) == (1 if role == "evaluator" else 3) and all("MASSIVE_API_KEY=another" in f.read_text() for f in kept)
+
+
+def test_the_whole_env_file_goes_when_it_cannot_be_written_again(source, tmp_path, monkeypatch):
+    from engine.agents import trial
+
+    key = "sk-made-up-" + "for-this-test"
+    (source.path / ".env").write_text(f"MASSIVE_API_KEY=another\nANTHROPIC_API_KEY={key}\n")
+
+    def full(path, text):
+        path.with_name(f".{path.name}.new").write_text(text[:5])
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(trial, "_replace", full)
+    monkeypatch.setattr(trial, "run_agent", lambda *a, **k: {"ended": "finished"})
+    card = run_trial(source, tmp_path / "out", "disguised", model=MODEL, runs=2, parallel=1, keep=True)
+    assert [r["ended"] for r in card["runs"]] == ["finished"] * 2 and holding(tmp_path / "out", key) == []
+    assert not [f for f in (tmp_path / "out" / "instances").rglob("*.env*") if f.is_file()]
