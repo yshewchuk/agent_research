@@ -224,7 +224,7 @@ def cmd_agent_run(args) -> int:
             api = None
             if args.provider == "codex":
                 from .codex import Codex
-                api = Codex.for_own_data(inst, args.role, args.store, args.assignment, args.model, args.effort,
+                api = Codex.for_own_data(inst, args.role, args.store, args.assignment, args.model, args.effort, signal_id=args.signal,
                                          say=lambda text: print(text, file=sys.stderr, flush=True))
             summary = run_agent(inst, args.role, args.store, args.assignment, args.variant, args.model, args.max_turns,
                                 effort=args.effort, strategy_id=args.strategy, signal_id=args.signal, bench_api=api)

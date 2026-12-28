@@ -23,6 +23,7 @@ from engine.agents.settings import BenchAPI
 from engine.cli import main
 from engine.config import ConfigError
 from engine.instance import TEMPLATES
+from engine.ledger import Ledger
 from tests import codex_stub
 from tests.agentkit import FINDER_TOOLS, make_instance, set_budget
 from tests.codexkit import SECRET, Script, call, make_login, offline_codex
@@ -520,14 +521,15 @@ def own_run(inst, *more, role="finder", assignment="finder_open.md"):
                  "--model", MODEL, "--provider", "codex", *more])
 
 
-@pytest.mark.parametrize("allowed", [None, False, "true", 1])
+@pytest.mark.parametrize("allowed", [None, False, "true", 1, "no mapping"])
 def test_own_data_goes_nowhere_unless_the_owner_allows_it(tmp_path, scripted, capsys, allowed):
     """The login is not even looked at, and no run begins."""
     answer, seen = scripted
     answer(["Done."])
     inst = make_instance(tmp_path / "inst")
     login = dict(home=str(make_login(tmp_path / "login")), command=str(codex_stub.install(tmp_path / "bin")))
-    set_config(inst, "agents", work_dir=str(tmp_path / "work"), codex=login | ({} if allowed is None else {"own_data": allowed}))
+    set_config(inst, "agents", work_dir=str(tmp_path / "work"),
+               codex=True if allowed == "no mapping" else login | ({} if allowed is None else {"own_data": allowed}))
     assert own_run(inst) != 0 and "set codex.own_data: true" in capsys.readouterr().err
     assert seen == [] and codex._logins == {} and not list((inst.path / "ledger/runs").glob("*"))
 
@@ -551,6 +553,21 @@ def test_a_run_on_own_data(command, tmp_path, scripted, capsys):
     codex._logins.clear()                                                     # as another process would find it
     assert own_run(inst) != 0 and "another benchmark or run is using the login" in capsys.readouterr().err
     codex._logins.update(held)
+
+
+def test_a_run_on_own_data_about_a_named_signal(tmp_path, scripted, capsys):
+    """The dry run's ledger is empty, so the signal's name is filled in before it."""
+    answer, seen = scripted
+    model = answer(["Done."])
+    inst = make_instance(tmp_path / "inst")
+    set_config(inst, "agents", provider="claude", work_dir=str(tmp_path / "work"),
+               codex=dict(home=str(make_login(tmp_path / "login")), command=str(codex_stub.install(tmp_path / "bin")), own_data=True))
+    sid = Ledger(inst.ledger_dir).write_signal({"store": "disguised"}, "def signal(data):\n    return None\n")["signal_id"]
+    about = dict(role="developer", assignment="developer_one.md")
+    assert own_run(inst, **about) != 0 and "needs --signal" in capsys.readouterr().err
+    assert own_run(inst, "--signal", "sig-9999", **about) != 0 and "no signal 'sig-9999'" in capsys.readouterr().err and seen == []
+    assert own_run(inst, "--signal", sid, **about) == 0, capsys.readouterr().err
+    assert seen == [True, False] and sid in json.dumps(model.requests[0]["input"])
 
 
 def test_no_session_after_the_plans_limit(tmp_path, scripted, capsys):

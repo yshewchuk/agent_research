@@ -330,17 +330,25 @@ class Codex:
         return given
 
     @classmethod
-    def for_own_data(cls, inst: Instance, role: str, store: str, assignment: str, model: str | None, effort: str | None, say=print) -> Codex:
+    def for_own_data(cls, inst: Instance, role: str, store: str, assignment: str, model: str | None, effort: str | None, *,
+                     signal_id: str | None = None, say=print) -> Codex:
         """For one run on this instance's own data, after the dry run. Raises unless the owner allows it here."""
-        if (_mapping(inst, "agents").get("codex") or {}).get("own_data") is not True:
+        from .launcher import fill_signal, resolve_assignment
+
+        about = _mapping(inst, "agents").get("codex")
+        if not isinstance(about, dict) or about.get("own_data") is not True:
             raise AgentError("this would send texts, tables and charts made from this instance's data to OpenAI. To allow it, "
                              "set codex.own_data: true in config/agents.yaml (docs/bench.md, \"Codex on your own data\")")
         if role not in ("finder", "developer"):
             raise AgentError("only finders and developers can run on Codex")
         api = replace(cls.load(inst), own_data=True)
         api.check_model(model_for(inst, role, model), effort_for(inst, role, effort))
+        source, text = resolve_assignment(inst, assignment)
         with tempfile.TemporaryDirectory(prefix="research-codex-") as folder:
-            api.prepare(inst, role, store, assignment, [model], effort, folder=Path(folder) / "dry-run", parallel=1, say=say)
+            # the dry run's own ledger is empty, so the signal is looked up here
+            filled = Path(folder) / source.name
+            filled.write_text(fill_signal(inst, role, store, text, signal_id), encoding="utf-8")
+            api.prepare(inst, role, store, filled, [model], effort, folder=Path(folder) / "dry-run", parallel=1, say=say)
         return api
 
     def _executable(self) -> str:
@@ -388,7 +396,7 @@ class Codex:
                 raise AgentError(f"another benchmark or run is using the login in {home}") from None
             _logins[home] = fd
 
-    def prepare(self, source: Instance, role: str, store: str, assignment: str, models: list[str | None], effort: str | None, *,
+    def prepare(self, source: Instance, role: str, store: str, assignment: str | Path, models: list[str | None], effort: str | None, *,
                 folder: Path, parallel: int | None, seed: Instance | None = None, say=print) -> None:
         """The dry run of a set-up's sessions, one for each model. Raises AgentError, and then nothing starts."""
         from .launcher import run_agent
