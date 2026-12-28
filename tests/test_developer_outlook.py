@@ -584,6 +584,6 @@ def test_search_ledger_shows_no_outlook_and_no_holdout_number(inst):
         spec = ledger.read_strategy(sid)
         assert "outlook" in spec["development"] and "beside_fixed_mix" in spec["development"]["walk_forward"]
         walk = {k: v for k, v in spec["development"]["walk_forward"].items() if k != "beside_fixed_mix"}
-        assert card["development"] == {k: v for k, v in dict(spec["development"], walk_forward=walk).items() if k != "outlook"}
+        assert card["development"] == {k: v for k, v in dict(spec["development"], walk_forward=walk).items() if k not in ("outlook", "overlap")}
         text = json.dumps(card) + json.dumps(listing)
         assert "outlook" not in text and "holdout_bars" not in text and "prior_holdout_runs" not in text
