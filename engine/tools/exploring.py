@@ -20,7 +20,7 @@ from ..charting import ChartError, render_chart
 from ..groups import columns
 from ..runner import MAX_SERIES, MAX_TEXT, series_named
 from ..runs import RunContext
-from ..sandbox.market import FIELDS
+from ..sandbox.market import A_FUND, FIELDS
 from ..sandbox.tables import CUT
 from ..sim.declared import SIGNAL_ID
 from .common import Inputs, Rejected, Reply, static_check
@@ -142,6 +142,8 @@ def _named_pairs(ctx: RunContext, pairs) -> list[tuple[str, np.ndarray]]:
                                     "(the name of a series from list_universe)")
         symbol, field = p.get("symbol"), p.get("field", "close")
         if symbol not in market.symbols:
+            if isinstance(symbol, str) and symbol in FIELDS:
+                raise Rejected("input", f'{symbol} is a field, not a fund; send {{"symbol": {A_FUND}, "field": "{symbol}"}}')
             raise Rejected("input", f"unknown symbol {str(symbol)[:MAX_TEXT]!r}; list_universe gives the symbols")
         if field not in FIELDS:
             raise Rejected("input", f"unknown field {str(field)[:MAX_TEXT]!r}; list_universe gives the fields")

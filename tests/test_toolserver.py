@@ -27,8 +27,8 @@ SUPPORT = lockdown.support()
 needs_sandbox = pytest.mark.skipif(
     not SUPPORT["ok"], reason="runner isolation needs x86_64 Linux with Landlock and seccomp: " + "; ".join(SUPPORT["missing"]))
 
-FINDER = ["list_universe", "explore", "chart", "test_signal", "register_signal", "search_ledger", "report_nothing_found",
-          "request_tool"]
+FINDER = ["list_universe", "explore", "chart", "test_signal", "register_signal", "correct_signal", "search_ledger",
+          "report_nothing_found", "request_tool"]
 CHART = {"series": [{"symbol": "AAA"}, {"symbol": "BBB"}], "rebase": True, "ratio": True}
 SPREAD = """\
 def signal(data):
@@ -90,7 +90,7 @@ def test_the_server_offers_exactly_the_finders_tools(inst):
     assert by_name["explore"].input_schema["required"] == ["code"]
     assert by_name["test_signal"].input_schema["required"] == ["code", "outcome"]
     assert by_name["register_signal"].input_schema["required"] == ["trial_id", "title", "predicts", "reason"]
-    assert by_name["report_nothing_found"].input_schema["required"] == ["summary", "reasons", "tried"]
+    assert by_name["report_nothing_found"].input_schema["required"] == ["summary", "reasons"]
     for name in ("explore", "chart", "test_signal"):                              # one short example of the code's shape
         assert f"def {'signal' if name == 'test_signal' else name}(data):" in by_name[name].description
     end_run(inst, run_id)
@@ -141,6 +141,7 @@ VALID = {
     "chart": {"series": [{"symbol": "AAA"}]},
     "test_signal": {"code": SPREAD, "outcome": PAIR_OUTCOME},
     "register_signal": {"trial_id": "t", "title": "t", "predicts": "p", "reason": "r"},
+    "correct_signal": {"signal_id": "sig-0001", "correction": "c"},
     "report_nothing_found": {"summary": "s", "reasons": "r", "tried": "t"},
     "submit_strategy": {"code": "x", "title": "t", "description": "d", "rationale": "r"},
     "decline": {"signal_ids": ["sig-0001"], "reasons": "r", "tried": "t"},
@@ -158,6 +159,7 @@ def test_every_text_field_of_the_closing_tools_states_a_limit():
         ("search_ledger", "query"), ("chart", "title"), ("test_signal", "note"),
         ("register_signal", "trial_id"), ("register_signal", "title"), ("register_signal", "predicts"),
         ("register_signal", "reason"), ("register_signal", "notes"),
+        ("correct_signal", "signal_id"), ("correct_signal", "correction"),
         ("report_nothing_found", "summary"), ("report_nothing_found", "reasons"), ("report_nothing_found", "tried"),
         ("search_ledger", "id"), ("submit_strategy", "title"), ("submit_strategy", "description"),
         ("submit_strategy", "rationale"), ("decline", "reasons"), ("decline", "tried"),
@@ -180,13 +182,13 @@ def test_fields_that_ran_together_are_pointed_out(inst):
     """Seen with a real model: a long text field closed with the wrong mark swallows the next field."""
     run_id = new_run(inst)
     session = ToolSession(inst, run_id)
-    swallowed = {"summary": "nothing held up", "reasons": 'too thin to defend.</reasons>\n<parameter name="tried">a chart'}
+    swallowed = {"summary": 'nothing held up</summary>\n<parameter name="reasons">too thin to defend'}
     doc = session.call("report_nothing_found", swallowed).document
-    assert doc["status"] == "rejected" and doc["rejection"]["message"] == "tried is required and must be text"
-    assert doc["hint"] == ("The text sent as `reasons` contains the start of another field, `tried`: the two ran together "
-                           "when the call was written, so `tried` did not arrive as a field of its own. Send the call "
+    assert doc["status"] == "rejected" and doc["rejection"]["message"] == "reasons is required and must be text"
+    assert doc["hint"] == ("The text sent as `summary` contains the start of another field, `reasons`: the two ran together "
+                           "when the call was written, so `reasons` did not arrive as a field of its own. Send the call "
                            "again with each field separate.")
-    plain = session.call("report_nothing_found", {"summary": "nothing held up", "reasons": "too thin"}).document
+    plain = session.call("report_nothing_found", {"summary": "nothing held up"}).document
     assert plain["status"] == "rejected" and "hint" not in plain
     assert "hint" not in session.call("search_ledger", {"query": "ratio < 1 and > 0"}).document
     done = session.call("report_nothing_found", {"summary": "s", "reasons": "r",

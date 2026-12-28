@@ -66,7 +66,7 @@ from ..tools.exploring import MAX_SIGNALS_READ
 from ..tools.records import GROUPS, MAX_REQUEST_LENGTH, MAX_REQUESTS
 from ..tools.redaction import Scrubber
 from ..tools.review import CATEGORIES
-from ..tools.signals import MAX_SOURCE_LENGTH, MAX_SOURCES
+from ..tools.signals import MAX_CORRECTION, MAX_CORRECTIONS, MAX_SOURCE_LENGTH, MAX_SOURCES
 from ..tools.strategies import MAX_IDEA_LENGTH, MAX_IDEAS
 from . import ROLE_TOOLS, SERVER_NAME, AgentError
 from .settings import Budget, load_budget
@@ -117,9 +117,10 @@ _CODE_NOTE += (f" At most {MAX_CODE_BYTES} bytes of code, and in explore and cha
                "signals in one piece of it.")
 _FREE = "A call refused for how it is written, before anything runs, uses up no trial and no tool call."
 _STUDY_NOTE = ("Here the code also receives `study`, which works out how values relate to what came after them: "
-               "over many values and funds at once, by level of a value or of two together, inside and outside a state, "
-               "around an event, by period, and gives any outcome and the engine's baseline for it. "
-               f"A call may make up to {MAX_TRIED} comparisons and split the history into up to {MAX_PERIODS} periods. "
+               "over many values and funds at once, beyond the baseline or columns of yours (`beyond`), by level of a "
+               "value or of two together, inside and outside a state, around an event, by period, and gives any "
+               "outcome and the engine's baseline for it. "
+               f"A call may make up to {MAX_TRIED} comparisons (fewer on a long history) and split the history into up to {MAX_PERIODS} periods. "
                "A table too large for the reply keeps its strongest rows, and `left_out` says how many are missing. "
                "list_universe gives every call.")
 
@@ -342,6 +343,16 @@ TOOL_SPECS: dict[str, dict] = {
             "notes": _text("Optional working notes.", 4000),
         }, ("trial_id", "title", "predicts", "reason")),
     },
+    "correct_signal": {
+        "description": (
+            "Adds a short correction to the card of a signal this run registered, for something you learned later or got wrong "
+            "in words. Whoever reads the card sees it after your first text, which stays. The code, outcome and "
+            f"measurements cannot change. At most {MAX_CORRECTIONS} a card. It counts no trial."),
+        "schema": _object({
+            "signal_id": _text("A signal this run registered.", 60),
+            "correction": _text("What a reader should know.", MAX_CORRECTION),
+        }, ("signal_id", "correction")),
+    },
     "report_nothing_found": {
         "description": (
             "Closes the assignment with the finding that nothing held up. This is a proper result, and the "
@@ -354,7 +365,7 @@ TOOL_SPECS: dict[str, dict] = {
             "summary": _text("One short line.", 120),
             "reasons": _text("Why nothing held up.", 4000),
             "tried": _text("What was looked at and tested.", 4000),
-        }, ("summary", "reasons", "tried")),
+        }, ("summary", "reasons")),
     },
 }
 
@@ -619,7 +630,7 @@ INTRADAY_DESCRIPTIONS = {
         f"be a number, true or false, null, or text up to {MAX_TEXT} characters. A dict of tables comes back as `tables`, each under its name. To read the schedule, try\n\n"
         "def explore(data):\n"
         "    return {'sessions': data.clock()['session'].nunique()}\n\n"
-        f"{_STUDY_NOTE.replace(f'{MAX_TRIED} comp', f'{MAX_TRIED_INTRADAY} comp')} With placeholders for the values:\n\n"
+        f"{_STUDY_NOTE.replace(f'{MAX_TRIED} comparisons (fewer on a long history)', f'{MAX_TRIED_INTRADAY} comparisons')} With placeholders for the values:\n\n"
         + _study_example("{'kind': 'forward_return', 'symbol': data.symbols, 'window': 'to_close'}") +
         "Use data.signal with a literal signal id to read a registered signal, and data.ref(\"NAME\") to "
         "read a series that list_universe offers. A daily value is there from the next session "

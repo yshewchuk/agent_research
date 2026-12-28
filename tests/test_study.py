@@ -138,6 +138,10 @@ def test_explore_and_test_signal_give_the_same_figures(inst, finder):
     row = rows_of(doc)["x"]
     assert row["rank_correlation"] == m["rank_correlation"] and row["bars"] == m["usable_bars"]
     assert doc["trials"] == 1 and row["tried"] == 1 and row["luck"] > 0
+    doc = tools.explore(inst, finder, {"code": f"def explore(data):\n    return study.screen(data, {{'x': {VALUE}}}, {outcome}, beyond='baseline')\n"})
+    row, base = rows_of(doc)["x"], m["baseline"]
+    assert row["partial_rank_correlation"] == base["partial_rank_correlation"] is not None and row["bars"] == base["usable_bars"]
+    assert "rank_correlation" not in row and doc["trials"] == 1 and row["luck"] > 0
     table = rows_of(tools.explore(inst, finder, {"code": f"def explore(data):\n    return study.levels(data, {VALUE}, {outcome}, 5)\n"}))
     assert [table[f"{k} of 5"]["bars"] for k in range(1, 6)] == m["quintiles"]["counts"]
     assert [table[f"{k} of 5"]["mean"] for k in range(1, 6)] == [float(f"{v:.4g}") for v in m["quintiles"]["mean_outcome"]]
@@ -152,13 +156,16 @@ def test_the_figures_agree_on_five_minute_bars_too(tmp_path):
                 {"kind": "forward_volatility", "symbol": "BBB", "window": "bars", "horizon": 12},
                 {"kind": "forward_return", "symbol": "CCC", "window": "overnight"}):
         spec = outcomes.parse_outcome(doc, FIVE.symbols, 78, "5m")
-        after, base = outcomes.intraday_values(FIVE, spec)
+        after, base = outcomes.intraday_values(FIVE, spec)[0], outcomes.baseline_values(FIVE, spec)
         sessions, ends = outcomes.session_spans(FIVE, spec)
         m = measure.measure_signal(x.to_numpy(), after, base, [FIVE.session_label(i) for i in range(len(FIVE))], True,
                                    spec.horizon or 1, samples=20, sessions=sessions, end_sessions=ends)
         row = study.screen(d, {"x": x}, doc).iloc[0]
         assert row["rank_correlation"] == m["rank_correlation"] and row["bars"] == m["usable_bars"]
         assert m["rank_correlation"] is not None and row["sessions"] == m["usable_sessions"]
+        row = study.screen(d, {"x": x}, doc, beyond="baseline").iloc[0]
+        assert row["partial_rank_correlation"] == m["baseline"]["partial_rank_correlation"] is not None
+        assert row["bars"] == m["baseline"]["usable_bars"] and row["sessions"] == m["baseline"]["usable_sessions"]
 
 
 # ---------- each table against a plain calculation ----------
@@ -336,11 +343,11 @@ def test_levels_too_many_to_show_keep_whole_tables_or_the_strongest_cells_and_th
     t = study.levels(D, X, many, 9)
     assert t.size <= 400 and set(t["tried"]) == {81} and list(t.index) == [*(f"{k} of 9" for k in range(1, 10)), "all"] * (len(t) // 10)
     grid = {"a": X, "b": A, "c": D.series("CCC")}
-    t = study.levels(D, grid, RET, 7)
+    t = study.levels(D, grid, RET, 9)
     assert t.size <= 400 and t.index[-1] == "all" and len(t) == 400 // t.shape[1]
-    assert left_out() == [{"call": "levels", "shown": 30, "of": 90}, {"call": "levels", "shown": len(t), "of": 344}]
+    assert left_out() == [{"call": "levels", "shown": 30, "of": 90}, {"call": "levels", "shown": len(t), "of": 730}]
     monkeypatch.setattr(study, "MAX_CELLS", 10 ** 6)
-    whole = study.levels(D, grid, RET, 7)
+    whole = study.levels(D, grid, RET, 9)
     strongest = ((whole["mean"] - whole.loc["all", "mean"]).abs() / whole["luck"]).sort_values(ascending=False).index[:len(t) - 1]
     assert t.equals(whole[whole.index.isin([*strongest, "all"])])
 
@@ -370,23 +377,28 @@ def test_more_comparisons_than_one_call_may_make_are_made_as_far_as_it_goes(monk
 
 
 def test_a_table_leaves_room_for_the_smallest_part_another_can_be_shown_in(left_out):
-    many = {f"v{i}": X.shift(i) for i in range(40)}
-    wide = study.screen(D, many, RET, rows=40)                         # 40 rows of 6 columns
+    many = {f"v{i}": X.shift(i) for i in range(50)}
+    wide = study.screen(D, many, RET, rows=50)                         # 50 rows of 6 columns
     long = study.screen(D, X, RET, periods=40)                         # one comparison: shown for all of its periods or not at all
-    assert (wide.size, long.size) == (240, 280)
+    assert (wide.size, long.size) == (300, 280)
     one, two = study._fitted([wide, long], 400)
-    assert len(one) == 20 and len(two) == 40 and left_out() == [{"call": "screen", "shown": 20, "of": 40}]
+    assert len(one) == 20 and len(two) == 40 and left_out() == [{"call": "screen", "shown": 20, "of": 50}]
     assert study._fitted([long, study.screen(D, A, RET, periods=40)], 400) is None      # two that cannot be cut
+
+
+def test_a_call_makes_fewer_comparisons_on_a_long_history():
+    assert [study._most(n, False) for n in (90, 2500, 5000, 8400, 40_000)] == [2000, 2000, 1000, 595, 500]
+    assert study._most(90, True) == study._most(10 ** 6, True) == 500
 
 
 def test_settings_no_call_could_ever_try_are_not_written_out_first(left_out):
     t = study.nearby(D, lambda n: X.shift(n % 7), range(10 ** 12), RET, periods=5)
-    assert set(t["tried"]) == {500} and left_out()[-1] == {"call": "nearby", "made": 500, "asked": 5 * 10 ** 12}
+    assert set(t["tried"]) == {2000} and left_out()[-1] == {"call": "nearby", "made": 2000, "asked": 5 * 10 ** 12}
 
 
 def test_a_grid_too_large_is_refused_before_it_is_worked_out(monkeypatch):
     monkeypatch.setattr(study, "_Ask", None)                          # nothing may be compared
-    with pytest.raises(ValueError, match="8000 comparisons; at most 500 are made in one call. Ask for fewer levels, outcomes or periods"):
+    with pytest.raises(ValueError, match="8000 comparisons; at most 2000 are made in one call. Ask for fewer levels, outcomes or periods"):
         study.levels(D, {"a": X, "b": A, "c": D.series("CCC")}, RET, 20)
 
 
@@ -465,15 +477,85 @@ def test_a_reply_says_what_was_left_out_and_several_tables_share_its_room(inst, 
                                                                     "study.levels shows the strongest 12 of 36 rows"]
     kept = [abs(r[tables["a"]["columns"].index("rank_correlation")]) for r in tables["a"]["rows"]]
     assert kept == sorted(kept, reverse=True)
+    # a pair in 40 periods is shown whole or not at all, and leaves its room to the 50 single rows beside it
+    code = (f"def explore(data):\n    v = {{f'v{{i}}': {VALUE}.shift(i) for i in range(50)}}\n    one = {{**{outcome}, 'symbol': 'AAA', 'horizon': 1}}\n"
+            "    return {'periods': study.screen(data, v['v0'], one, periods=40), 'rows': study.screen(data, v, one, rows=50)}\n")
+    doc = tools.explore(inst, finder, {"code": code})
+    assert {k: len(t["rows"]) for k, t in doc["result"]["tables"].items()} == {"periods": 40, "rows": 20}
+    assert [s.split(",")[0] for s in doc["result"]["left_out"]] == ["study.screen shows the strongest 20 of 50 rows"]
     # a table of the code's own is never cut
     doc = tools.explore(inst, finder, {"code": "def explore(data):\n    t = data.frame().iloc[:60]\n    return {'a': t, 'b': t * 2, 'c': t * 3}\n"})
     assert doc["status"] == "error" and "at most 400 are returned" in doc["error"]["message"] and "left_out" not in str(doc)
 
 
+# ---------- beyond the baseline, or beyond columns ----------
+
+def test_beyond_other_columns_is_what_test_signal_gives_beyond_registered_signals():
+    other, third = A.diff(4), ta.zscore(D.series("CCC"), 15)
+    labels = [str(day) for day in D.days]
+    m = measure.measure_signal(X.to_numpy(), AFTER.to_numpy(), study.baseline(D, RET).to_numpy(), labels, True, 3, samples=20, registered=[
+        {"signal_id": f"sig-000{k}", "title": "", "values": v.to_numpy(), "same_outcome": True} for k, v in enumerate((other, third))])
+    theirs = m["registered"]["partial_rank_correlation"]
+    for beyond in ({"a": other, "b": third}, pd.DataFrame({"a": other, "b": third})):
+        assert study.screen(D, X, RET, beyond=beyond)["partial_rank_correlation"].iloc[0] == theirs is not None
+    both = study.screen(D, X, RET, beyond={"engine": "baseline", "other": other}).iloc[0]
+    known = X.notna() & AFTER.notna() & other.notna() & study.baseline(D, RET).notna()
+    assert both["bars"] == known.sum() and both["partial_rank_correlation"] == pytest.approx(measure.partial_spearman(
+        X[known].to_numpy(), AFTER[known].to_numpy(), [other[known].to_numpy(), study.baseline(D, RET)[known].to_numpy()]), abs=1e-12)
+
+
+def test_beyond_goes_with_every_outcome_period_lag_and_setting():
+    everything = {"kind": ["forward_return", "forward_volatility"], "symbol": D.symbols, "horizon": 3}
+    t = study.screen(D, D.frame().diff(3), everything, beyond="baseline")
+    assert len(t) == 18 and set(t["tried"]) == {18} and t["partial_rank_correlation"].abs().is_monotonic_decreasing
+    for name, row in t.iterrows():                                     # each outcome has a baseline of its own
+        fund, kind = row["outcome"].split()
+        alone = study.screen(D, D.series(name).diff(3), {"kind": f"forward_{kind}", "symbol": fund, "horizon": 3}, beyond="baseline")
+        assert alone["partial_rank_correlation"].iloc[0] == row["partial_rank_correlation"]
+    # with same_fund a fund's column of `beyond` goes with that fund
+    t = study.screen(D, D.frame().diff(3), {**RET, "symbol": D.symbols}, same_fund=True, beyond=D.frame())
+    assert t.loc["CCC", "partial_rank_correlation"] == study.screen(
+        D, D.series("CCC").diff(3), {**RET, "symbol": "CCC"}, beyond=D.series("CCC"))["partial_rank_correlation"].iloc[0]
+    split = study.screen(D, X, RET, periods=2, beyond="baseline")
+    first, base = (D.days >= split["period"].iloc[0][:10]) & (D.days <= split["period"].iloc[0][-10:]), study.baseline(D, RET)
+    use = first & X.notna() & AFTER.notna() & base.notna()
+    assert split["partial_rank_correlation"].iloc[0] == measure.partial_spearman(X[use].to_numpy(), AFTER[use].to_numpy(), [base[use].to_numpy()])
+    lags = study.lags(D, X, RET, [0, 2], beyond="baseline")
+    near = study.nearby(D, lambda n: X.shift(n), [0, 2], RET, beyond="baseline")
+    alone = study.screen(D, X.shift(2), RET, beyond="baseline")["partial_rank_correlation"].iloc[0]
+    assert lags["partial_rank_correlation"].tolist() == near["partial_rank_correlation"].tolist() and lags["partial_rank_correlation"].iloc[1] == alone
+
+
+def test_beyond_itself_nothing_is_left_and_a_mistake_is_answered():
+    t = study.screen(D, {"same": study.baseline(D, RET) * 2, "x": X}, RET, beyond="baseline")
+    assert math.isnan(t.loc["same", "partial_rank_correlation"]) and math.isnan(t.loc["same", "luck"]) and t.loc["x", "luck"] > 0
+    for beyond, outcome, said in (("engine", RET, 'beyond must be "baseline", a Series, a DataFrame'), ({}, RET, "beyond must be"),
+                                  ("baseline", AFTER, "a baseline for outcomes of its menu only"),
+                                  ({f"v{k}": X.shift(k) for k in range(11)}, RET, "from 1 to 10 columns for an outcome; it gives 11")):
+        with pytest.raises(ValueError, match=said):
+            study.screen(D, X, outcome, beyond=beyond)
+
+
+def test_what_is_known_already_is_gone_beyond_it_and_what_is_new_is_found():
+    """A value that only repeats what a column says falls below its luck beyond that column; one that adds to it does not."""
+    rng = np.random.default_rng(12)
+    d = luck.market(rng, 2000).view()
+    after = study.outcome(d, luck.ret(d, 1, "AAA"))
+    after = after / after.std()
+    known, new = (luck.series(d, rng.normal(size=2000)) for _ in range(2))
+    y = after + 0.3 * known + 0.15 * new
+    x = {"repeats": known + 0.5 * luck.series(d, rng.normal(size=2000)), "adds": known + new}
+    plain, beyond = study.screen(d, x, y), study.screen(d, x, y, beyond=known)
+    assert (plain["rank_correlation"] > plain["luck"]).all()
+    assert abs(beyond.loc["repeats", "partial_rank_correlation"]) < beyond.loc["repeats", "luck"]
+    assert beyond.loc["adds", "partial_rank_correlation"] > beyond.loc["adds", "luck"]
+
+
 # ---------- luck ----------
 
 @pytest.mark.parametrize("name, most", [("unrelated_slow", 0.15), ("own_past", 0.17), ("levels", 0.17), ("path", 0.17),
-                                        ("states_60", 0.15), ("states_250", 0.15), ("late_starts", 0.15)])
+                                        ("states_60", 0.15), ("states_250", 0.15), ("late_starts", 0.15), ("beyond_own", 0.17),
+                                        ("beyond_volatility", 0.17)])
 def test_with_nothing_there_the_best_seldom_passes_its_luck(name, most):
     """About 5% should pass; with 60 markets, more than `most` would come up less than once in 200.
     docs/measurements.md has the figures from many more markets (tests/study_luck.py)."""

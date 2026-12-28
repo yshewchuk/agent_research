@@ -72,11 +72,13 @@ from typing import Iterable
 import numpy as np
 import pandas as pd
 
+from . import exchange_days
 from .fills import DEFAULT_PLACEMENT_BARS
 
 ADJUSTED_PRICE_FIELDS = ("open", "high", "low", "close", "vwap")
 RAW_PRICE_FIELDS = ("raw_open", "raw_high", "raw_low", "raw_close")
 FIELDS = ADJUSTED_PRICE_FIELDS + ("volume",) + RAW_PRICE_FIELDS + ("raw_volume", "dividend")
+A_FUND = '"<fund>"'        # in a refusal that shows the right call; test_signal puts its outcome's fund there
 
 FIELD_NOTES = {
     "open": "adjusted for splits and dividends (total return), anchored at the symbol's first bar",
@@ -203,10 +205,13 @@ class MarketData:
                "it is not among those this run may read, which list_universe gives")
         raise KeyError(f"series {str(name)[:40]!r} was not given to this code; {why} (given: {given})")
 
-    def _column_of(self, symbol: str) -> int:
+    def _column_of(self, symbol: str, reader: str = "series") -> int:
         try:
             return self._col[symbol]
         except (KeyError, TypeError):
+            if isinstance(symbol, str) and symbol in FIELDS:
+                right = f'data.frame("{symbol}")' if reader == "frame" else f'data.{reader}({A_FUND}, "{symbol}")'
+                raise KeyError(f"{symbol} is one of data.fields, not a fund; write {right}") from None
             raise KeyError(f"unknown symbol {symbol!r}; data.symbols lists the available ones") from None
 
     def session_label(self, i: int) -> str:
@@ -243,6 +248,8 @@ class DataView:
         data.signal(signal_id, bars=None)               -> Series, a registered signal's values up to now
         data.ref(name, bars=None)                       -> Series, a series that is read and never held
         data.ref_names                                  -> the series this code was given
+        data.next_session(k=1, bars=None)               -> DataFrame, what is known of the k-th session to come
+                                                           (real days only)
 
     Day labels are calendar dates in a real store and whole numbers in a disguised one.
     """
@@ -298,7 +305,7 @@ class DataView:
         """One value, `back` bars ago (0 is the current bar). NaN before the first bar."""
         if isinstance(back, bool) or not isinstance(back, (int, np.integer)) or back < 0:
             raise ValueError("back must be 0 or more: later bars are not available")
-        col = self._m._column_of(symbol)
+        col = self._m._column_of(symbol, "price")
         _check_field(field)
         i = self._asof - int(back)
         if i < 0:
@@ -309,7 +316,7 @@ class DataView:
               bars: int | None = None) -> pd.DataFrame:
         """One column per symbol (all symbols when None), the last `bars` rows up to now."""
         names = self.symbols if symbols is None else list(symbols)
-        cols = [self._m._column_of(s) for s in names]
+        cols = [self._m._column_of(s, "frame") for s in names]
         stop = self._asof + 1
         start = stop - _check_bars(bars, stop)
         values = np.array(self._m.arrays[_check_field(field)][start:stop][:, cols], dtype=np.float64)
@@ -350,6 +357,20 @@ class DataView:
         stop = self._asof + 1
         start = stop - _check_bars(bars, stop)
         return pd.Series(np.array(values[start:stop], dtype=np.float64), index=self._m.index(stop, start), name=name)
+
+    def next_session(self, k: int = 1, bars: int | None = None) -> pd.DataFrame:
+        """What is known at each bar of the k-th session after its own, by the exchange's rules alone
+        (exchange_days.py): weekday (0 for Monday), day and month, left_in_month (sessions of its month
+        that follow it), after_holiday (a holiday on a weekday lies just before it) and short (it closes
+        early). Not where days are numbers: weekdays and holidays would say which days they are."""
+        if not self._m.calendar:
+            raise ValueError("data.next_session needs calendar dates, and the days of this store are numbers")
+        if isinstance(k, bool) or not isinstance(k, (int, np.integer)) or not 1 <= k <= exchange_days.MOST_AHEAD:
+            raise ValueError(f"k must be a whole number from 1 (the next session) to {exchange_days.MOST_AHEAD}")
+        stop = self._asof + 1
+        start = stop - _check_bars(bars, stop)
+        days = (self._m.keys if self._m.clock is None else self._m.clock["session"])[start:stop]
+        return pd.DataFrame(exchange_days.coming(days, int(k)), index=self._m.index(stop, start))
 
 
 class IntradayView(DataView):

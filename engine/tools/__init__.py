@@ -21,6 +21,7 @@ from .exploring import explore as _explore
 from .records import report_nothing_found as _report_nothing_found
 from .records import request_tool as _request_tool
 from .records import search_ledger as _search_ledger
+from .signals import correct_signal as _correct_signal
 from .signals import register_signal as _register_signal
 from .signals import test_signal as _test_signal
 from .stock_groups import stock_group as _stock_group
@@ -36,6 +37,7 @@ TOOLS = {
     "chart": _chart,
     "test_signal": _test_signal,
     "register_signal": _register_signal,
+    "correct_signal": _correct_signal,
     "search_ledger": _search_ledger,
     "report_nothing_found": _report_nothing_found,
     "check_constraints": _check_constraints,
@@ -53,7 +55,7 @@ TOOL_NAMES = tuple(TOOLS)
 
 # The tools each role is offered. A later role adds a line here.
 ROLE_TOOLS: dict[str, tuple[str, ...]] = {
-    "finder": ("list_universe", "explore", "chart", "test_signal", "register_signal", "search_ledger",
+    "finder": ("list_universe", "explore", "chart", "test_signal", "register_signal", "correct_signal", "search_ledger",
                "report_nothing_found", "request_tool"),
     "developer": ("list_universe", "search_ledger", "explore", "chart", "check_constraints",
                   "run_research_backtest", "submit_strategy", "decline", "request_tool"),
@@ -100,6 +102,10 @@ def register_signal(inst, run_id: str, args: dict) -> dict:
     return call_tool(inst, run_id, "register_signal", args)
 
 
+def correct_signal(inst, run_id: str, args: dict) -> dict:
+    return call_tool(inst, run_id, "correct_signal", args)
+
+
 def search_ledger(inst, run_id: str, args: dict | None = None) -> dict:
     return call_tool(inst, run_id, "search_ledger", args)
 
@@ -131,5 +137,5 @@ def request_tool(inst, run_id: str, args: dict) -> dict:
 test_signal.__test__ = False       # not a pytest test, whatever its name
 
 __all__ = ["TOOLS", "TOOL_NAMES", "ROLE_TOOLS", "MAX_FREE_FORM", "Rejected", "Reply", "ToolError", "call_tool", "list_universe",
-           "explore", "chart", "test_signal", "register_signal", "search_ledger", "report_nothing_found",
+           "explore", "chart", "test_signal", "register_signal", "correct_signal", "search_ledger", "report_nothing_found",
            "check_constraints", "run_research_backtest", "submit_strategy", "decline", "request_tool"]
