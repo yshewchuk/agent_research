@@ -60,6 +60,8 @@ lower_risk:
   return_weight: 2                 # return counts this many times as much as risk: with swings at S of the mix's, a share
                                    # 1 - S^(1/2) of its yearly return may be given up (11% of it at S = 0.8), also at twice the costs
   max_behind_holding_less: 0.0     # and at most this far below holding less of the mix at the same volatility
+  return_slack_errors: 0.5         # a yearly return is noisy: both limits on it get this many of its standard errors on top (0: none)
+  max_return_slack: 0.01           # and never more than this a year
   min_block_bars: 63               # resampling block: calm and wild stretches last for months
   reduction_share: 0.65            # share of the development reduction assumed to carry into the holdout
 

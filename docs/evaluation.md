@@ -520,9 +520,9 @@ and its fair benchmark are compared over the same bars, with the same costs.
 | --- | --- | --- |
 | `downside_size` | downside swings, `sqrt(252 × mean(min(daily return, 0)²))`, are at least 10% smaller than the mix's | `min_reduction` |
 | `downside_t` | the t-statistic of that reduction reaches 2.0 in development, and the holdout bar `z(1 − alpha_holdout / k)` in the test | `min_t` |
-| `yearly_return` | the yearly return given up is no more than the smaller swings are worth (below) | `return_weight` |
+| `yearly_return` | the yearly return given up is no more than the smaller swings are worth, and the slack (below) | `return_weight`, `return_slack_errors`, `max_return_slack` |
 | `worst_fall` | the deepest fall from a peak is no deeper than the mix's | |
-| `holding_less` | the yearly return is not below that of the mix scaled down to the strategy's volatility, the rest in cash | `max_behind_holding_less` |
+| `holding_less` | the yearly return is not below that of the mix scaled down to the strategy's volatility, the rest in cash, by more than the slack | `max_behind_holding_less`, `return_slack_errors`, `max_return_slack` |
 
 **What smaller swings are worth.** Return counts `return_weight` (2) times as much as risk: with R the
 strategy's yearly return over the mix's and S its downside swings over the mix's, the trade is worth it
@@ -538,9 +538,16 @@ while `R^2 / S ≥ 1`. So a share `1 − √S` of the mix's yearly return may be
 Return is the compound yearly return on both sides, idle cash's interest included, because that is what an
 account earns. Where the mix earned nothing or lost, the ratio means nothing and no return may be given up:
 the strategy must do at least as well. The report gives the return given up, the return that may be
-given up, and the 90% range of the difference, from the same block means. That range decides nothing and
-is wide: about 5 points a year over ten years and 6 over seven for the sizing below, against an allowance of about
+given up, the slack, and the 90% range of the difference, from the same block means. That range is
+wide: about 5 points a year over ten years and 6 over seven for the sizing below, against an allowance of about
 half a point. Whether a strategy costs a little return is therefore judged with little certainty.
+
+**The slack.** With so wide a range, a strategy that truly costs nothing is short of an exact limit in many
+histories by bad luck alone. Both limits on the return therefore get `return_slack_errors` (0.5) standard errors of the
+difference in yearly return on top, and never more than `max_return_slack` (1% a year), so that the wildest strategy does not
+get the most room. It is worked out anew from the bars being judged: in development, in every stressed run, in every
+resampled holdout of the evidence check and in the test. The swings, their t-statistic and the worst fall get none.
+Set `return_slack_errors` to 0 for the exact limits.
 
 The t-statistic is `log(mix's swings / strategy's swings)` over its standard error. To first order that
 log ratio is a mean over days of `(y/ȳ − x/x̄) / 2`, with x and y the squared falling-day returns of the
@@ -552,7 +559,7 @@ What each gate does for this claim:
 
 - **Account fit and audit** are the same.
 - **Stress.** Under a stressed run the claim *stands* when the swings are smaller than the mix's and
-  no more return is given up than that is worth. `costs` (at twice), `late_fills`, `missed_orders` (in 80% of the
+  no more return is given up than that is worth, with the slack. `costs` (at twice), `late_fills`, `missed_orders` (in 80% of the
   seeds), `nearby_parameters` (at every ±10% neighbour, and the median reduction at least half the
   base's) and `benchmarks` ask that in place of a positive edge.
 - **Screen.** All five checks on the development run.
@@ -596,30 +603,48 @@ share passing `downside_t`; it should be near 2.3% and 10% for a strategy whose 
 | No skill | True change in swings | Development: bar alone, all rules | Test: bar alone, all rules | Both |
 | --- | --- | --- | --- | --- |
 | same holdings, moved in time | +4.3% | 0.3%, 0.2% | 2.5%, 1.2% | 0.0% |
-| random holdings that wander | +4.6% | 0.6%, 0.4% | 4.0%, 2.0% | 0.0% |
-| nearly constant holdings | +0.7% | 2.6%, 0.2% | 10.2%, 0.2% | 0.0% |
+| random holdings that wander | +4.6% | 0.6%, 0.5% | 4.0%, 2.1% | 0.0% |
+| nearly constant holdings | +0.7% | 2.6%, 0.2% | 10.2%, 0.4% | 0.0% |
 | in and out at random | +42% | 0.0%, 0.0% | 0.0%, 0.0% | 0.0% |
-| holding less at random | +11.8% | 0.2%, 0.1% | 2.0%, 1.7% | 0.0% |
+| holding less at random | +11.8% | 0.2%, 0.1% | 2.0%, 1.8% | 0.0% |
 | away once, for two years | +3.4% | 0.1%, 0.1% | 0.9%, 0.4% | 0.0% |
 | always the safer fund; mostly cash, always | 0.0% | 0.0%, 0.0% | 0.0%, 0.0% | 0.0% |
-| between two funds at random | +7.1% | 0.4%, 0.1% | 2.8%, 0.8% | 0.0% |
-| a real gain undone by random moves | −2.6% | 2.9%, 2.2% | 10.9%, 6.5% | 0.1% |
-| the best of 20 random holdings | −1.5% | 14.1%, 4.1% | 5.5%, 1.6% | 0.1% |
-| hidden falls, one in 2 years | +3.3% | 3.1%, 2.7% | 7.6%, 5.1% | 0.1% |
-| hidden falls, one in 5 years | −4.7% | 19.5%, 13.9% | 36.5%, 21.2% | 2.2% |
-| hidden falls, one in 20 years | −13.3% | 60.2%, 36.1% | 74.9%, 42.1% | 16.4% |
+| between two funds at random | +7.1% | 0.4%, 0.1% | 2.8%, 1.2% | 0.0% |
+| a real gain undone by random moves | −2.6% | 2.9%, 2.6% | 10.9%, 8.5% | 0.1% |
+| the best of 20 random holdings | −1.5% | 14.1%, 4.5% | 5.5%, 1.7% | 0.1% |
+| hidden falls, one in 2 years | +3.3% | 3.1%, 2.9% | 7.6%, 5.7% | 0.1% |
+| hidden falls, one in 5 years | −4.7% | 19.5%, 15.5% | 36.5%, 25.3% | 3.2% |
+| hidden falls, one in 20 years | −13.3% | 60.2%, 44.7% | 74.9%, 50.2% | 23.2% |
 
 | Sizing by a forecast of risk | True change in swings | Development: bar alone, all rules | Test: bar alone, all rules | Both |
 | --- | --- | --- | --- | --- |
-| weak spells | −10.2% | 59%, 26% | 78%, 26% | 8% |
-| usual spells | −18.8% | 92%, 57% | 97%, 50% | 29% |
-| strong spells | −27.8% | 96%, 66% | 99%, 61% | 40% |
-| usual, half the gain pays for risk | −18.3% | 90%, 42% | 98%, 42% | 19% |
-| usual, all the gain pays for risk | −18.0% | 89%, 31% | 98%, 31% | 10% |
-| usual, and the market changes for the test | −13.2% | 61%, 33% | 77%, 33% | 11% |
+| weak spells | −10.2% | 59%, 32% | 78%, 31% | 11% |
+| usual spells | −18.8% | 92%, 70% | 97%, 62% | 43% |
+| strong spells | −27.8% | 96%, 79% | 99%, 74% | 58% |
+| usual, half the gain pays for risk | −18.3% | 90%, 57% | 98%, 54% | 31% |
+| usual, all the gain pays for risk | −18.0% | 89%, 46% | 98%, 46% | 22% |
+| usual, and the market changes for the test | −13.2% | 61%, 41% | 77%, 40% | 16% |
 
 The smaller swings themselves are seen nearly every time at the usual strength. What costs true passes is the
 yearly return and the worst fall, which are noisy over seven or ten years.
+
+**What the slack lets through** (`slack`; the share passing development and the test together, usual spells, with a strategy
+made to give up more and more return a year for true; its smaller swings are worth about 0.5%):
+
+| | No slack | As set | One standard error |
+| --- | --- | --- | --- |
+| costs nothing | 28% | 41% | 51% |
+| costs 1% a year | 9% | 20% | 34% |
+| costs 2% a year | 2% | 6% | 16% |
+| costs 3% a year | 0% | 1% | 5% |
+| hidden falls, one in 5 years | 2.6% | 3.5% | 4.3% |
+| hidden falls, one in 20 years | 16% | 22% | 28% |
+| a gain undone by random moves | 0.5% | 0.7% | 0.7% |
+| the best of 20 random holdings | 0.1% | 0.2% | 0.2% |
+
+The slack averages 0.7% a year in development and is at its most in 18% of markets. Without that most the figures are
+within about one point of those as set. Strategies without skill gain next to nothing from it. What it costs is that one which
+truly gives up too much gets through more often, and so does one that hides a rare large loss.
 
 The evaluator itself, on 60 simulated accounts of each kind that trade once a week (`full`), passes 9 that size by a
 forecast of risk, none that hold the same amounts at other times and none that hold random amounts. Of the 51 others, 26 stop at
@@ -627,7 +652,7 @@ the stress checks, nearly always because the yearly return is already short in t
 evidence check and 11 at the holdout.
 
 **The limit of any such rule.** A strategy that hides a rare large loss is caught when the loss is in the data: a fall every two years
-passes development in 2.1% of the markets that show one. A loss that has not happened yet leaves no trace in returns,
+passes development in 2.2% of the markets that show one. A loss that has not happened yet leaves no trace in returns,
 and the last row shows how often that gets through. `most_invested` is reported so that a
 reader sees what a sudden fall could cost.
 
@@ -635,8 +660,8 @@ reader sees what a sudden fall could cost.
 
 - **The test's mix is at the test's own weights.** The return claim's test keeps the development weights. For
   this claim that would reward merely holding less in the test: with development weights, strategies with no skill passed all rules in up to
-  9.8% of tests, against 1.4% with their own (`weights`; the two built around a real gain and hidden falls aside).
-  Real sizing by risk passes more often too (52% against 39%).
+  12.8% of tests, against 2.1% with their own (`weights`; the two built around a real gain and hidden falls aside).
+  Real sizing by risk passes more often too (62% against 49%).
 - **Blocks of 63 bars, not 10.** Wild and calm stretches last for months. With 10-bar blocks a gain undone by random
   moves passed development in 8.9% of markets, with 21 in 5.7%, with 63 in 1.9% (`settings`).
 - **Return weighing twice as much as risk** is a preference, not a measurement, so it is a setting. Of real sizing by risk,
@@ -646,9 +671,9 @@ reader sees what a sudden fall could cost.
   more than about twice what cash does; when it earns less, the ratio would accept it, and this check is what is left. It
   costs real sizing little (55.5% pass development with it, 58.4% without), and in markets that pay in full for risk, where smaller
   swings are worth least, a little more (31.1% against 35.4%). The default lets nothing be lost against holding less.
-- **How much of the reduction carries over.** Among strategies that passed development, 0.83 to 0.86 of the reduction
+- **How much of the reduction carries over.** Among strategies that passed development, 0.82 to 0.88 of the reduction
   carried into the test when the market stayed as it was, and about 0.6 with weak spells or when the market changed (`share`). 0.65 is near the
-  lower figures. At 0.65 the evidence check's share averages 0.32 to 0.43, against 0.24 to 0.59 of tests passed.
+  lower figures. At 0.65 the evidence check's share averages 0.33 to 0.46, against 0.29 to 0.75 of tests passed.
 
 ## The steady-growth claim
 

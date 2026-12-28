@@ -32,7 +32,7 @@ COLUMNS = ("first_day", "bars", "yearly_return", "mix_yearly_return", "sharpe", 
 CHAINED = "chained"              # the label of the last row
 # the claim's own figures for the chained blocks, under the names its measure gives them
 SHOWN = {LOWER_RISK: ("downside_change", "downside_t", "return_difference", "return_difference_range_90",
-                      "return_may_be_given_up", "worst_fall", "mix_worst_fall", "over_holding_less"),
+                      "return_may_be_given_up", "return_slack", "worst_fall", "mix_worst_fall", "over_holding_less"),
          STEADY: ("share_beating_cash", "mix_share_beating_cash", "plain_share_beating_cash", "worst_stretch",
                   "plain_worst_stretch", "over_mix", "over_mix_t", "over_plain", "over_plain_t"),
          FALLING: ("declines", "declines_beating_cash", "above_cash", "above_cash_t", "beyond_mix", "beyond_mix_t",
