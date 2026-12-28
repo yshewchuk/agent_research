@@ -644,12 +644,14 @@ made to give up more and more return a year for true; its smaller swings are wor
 
 The slack averages 0.7% a year in development and is at its most in 18% of markets. Without that most the figures are
 within about one point of those as set. Strategies without skill gain next to nothing from it. What it costs is that one which
-truly gives up too much gets through more often, and so does one that hides a rare large loss.
+truly gives up too much gets through more often, and so does one that hides a rare large loss. The worst case measured is a strategy that
+holds a calm fund whose crash comes once in 20 years: it passes both periods in 59% of markets, against 31% without the slack
+(see "Choosing the claim after the fact").
 
-The evaluator itself, on 60 simulated accounts of each kind that trade once a week (`full`), passes 9 that size by a
-forecast of risk, none that hold the same amounts at other times and none that hold random amounts. Of the 51 others, 26 stop at
-the stress checks, nearly always because the yearly return is already short in the run without stress, 11 at the screen, 3 at the
-evidence check and 11 at the holdout.
+The evaluator itself, on 60 simulated accounts of each kind that trade once a week (`full`), passes 14 that size by a
+forecast of risk, none that hold the same amounts at other times and none that hold random amounts. Of the 46 others, 18 stop at
+the stress checks, 10 at the screen, 3 at the evidence check and 15 at the holdout. Without the slack 9 passed, and 26 stopped at
+the stress checks.
 
 **The limit of any such rule.** A strategy that hides a rare large loss is caught when the loss is in the data: a fall every two years
 passes development in 2.2% of the markets that show one. A loss that has not happened yet leaves no trace in returns,
@@ -663,14 +665,14 @@ reader sees what a sudden fall could cost.
   12.8% of tests, against 2.1% with their own (`weights`; the two built around a real gain and hidden falls aside).
   Real sizing by risk passes more often too (62% against 49%).
 - **Blocks of 63 bars, not 10.** Wild and calm stretches last for months. With 10-bar blocks a gain undone by random
-  moves passed development in 8.9% of markets, with 21 in 5.7%, with 63 in 1.9% (`settings`).
+  moves passed development in 10.7% of markets, with 21 in 7.0%, with 63 in 2.5% (`settings`).
 - **Return weighing twice as much as risk** is a preference, not a measurement, so it is a setting. Of real sizing by risk,
-  55.5% passes development at 2, 59.2% at 1, 52.3% at 3 and 44.9% when nothing may be given up. No choice moves the
+  69.0% passes development at 2, 71.2% at 1, 66.2% at 3 and 58.8% when nothing may be given up. No choice moves the
   false passes by more than one point. An earlier version allowed a fixed 1% a year; it passed about as many.
 - **Holding less.** Selling part of everything also makes swings smaller. The ratio already refuses that while the mix earns
   more than about twice what cash does; when it earns less, the ratio would accept it, and this check is what is left. It
-  costs real sizing little (55.5% pass development with it, 58.4% without), and in markets that pay in full for risk, where smaller
-  swings are worth least, a little more (31.1% against 35.4%). The default lets nothing be lost against holding less.
+  costs real sizing little (69.0% pass development with it, 70.0% without), and in markets that pay in full for risk, where smaller
+  swings are worth least, a little more (46.2% against 48.6%). The default lets nothing be lost against holding less.
 - **How much of the reduction carries over.** Among strategies that passed development, 0.82 to 0.88 of the reduction
   carried into the test when the market stayed as it was, and about 0.6 with weak spells or when the market changed (`share`). 0.65 is near the
   lower figures. At 0.65 the evidence check's share averages 0.33 to 0.46, against 0.29 to 0.75 of tests passed.
@@ -906,48 +908,50 @@ turns out to pass.
 
 | Strategy | Frozen, both periods | Best in development, both | Any, both | Frozen, test | Any, test |
 | --- | --- | --- | --- | --- | --- |
-| random amounts of stocks | 0.1% | 0.2% | 0.2% | 3.1% | 10.6% |
-| random amounts of bonds | 0.0% | 0.0% | 0.0% | 1.7% | 5.4% |
-| random amounts of the inverse | 0.0% | 0.0% | 0.0% | 3.0% | 10.2% |
-| between stocks and bonds at random | 0.0% | 0.0% | 0.0% | 1.5% | 5.4% |
-| between stocks and inverse at random | 0.1% | 0.2% | 0.2% | 4.4% | 13.8% |
-| trading daily at random | 0.0% | 0.0% | 0.0% | 0.2% | 1.0% |
-| a shelter, moved in time | 0.1% | 0.2% | 0.2% | 3.1% | 10.4% |
+| random amounts of stocks | 0.1% | 0.2% | 0.2% | 2.8% | 9.9% |
+| random amounts of bonds | 0.0% | 0.1% | 0.1% | 1.2% | 4.2% |
+| random amounts of the inverse | 0.1% | 0.3% | 0.3% | 3.2% | 10.9% |
+| between stocks and bonds at random | 0.1% | 0.2% | 0.3% | 2.2% | 7.1% |
+| between stocks and inverse at random | 0.0% | 0.0% | 0.0% | 3.6% | 11.3% |
+| trading daily at random | 0.0% | 0.0% | 0.0% | 0.6% | 2.2% |
+| a shelter, moved in time | 0.1% | 0.2% | 0.2% | 2.9% | 10.4% |
 | steady skill, moved in time | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% |
-| holding less at random | 0.1% | 0.6% | 0.6% | 3.5% | 12.6% |
+| holding less at random | 0.2% | 0.7% | 0.7% | 4.2% | 14.5% |
 | always bonds | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% |
 | always stocks | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% |
 | always a mix | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% |
 | always the inverse | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% |
 | mostly cash, always | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% |
-| best of 20 random, by steadiness | 0.1% | 0.2% | 0.4% | 1.9% | 6.4% |
-| best of 20 random, by declines | 0.4% | 1.4% | 1.4% | 3.2% | 11.2% |
-| inverse on a trend, where none lasts | 0.0% | 0.0% | 0.0% | 1.6% | 5.4% |
-| bonds on a trend, where none lasts | 0.1% | 0.2% | 0.2% | 2.8% | 9.0% |
-| hidden crash, one in 2 years | 0.7% | 2.0% | 2.2% | 7.2% | 21.8% |
-| hidden crash, one in 5 years | 0.5% | 1.6% | 2.0% | 13.0% | 30.2% |
-| hidden crash, one in 20 years | 6.5% | 25.6% | 25.6% | 14.5% | 49.6% |
-| steady: stocks or inverse daily, weak | 14.4% | 44.2% | 47.2% | 31.0% | 74.0% |
-| steady: stocks or inverse daily, usual | 27.4% | 77.4% | 79.6% | 44.8% | 91.0% |
-| steady: stocks or inverse daily, strong | 46.4% | 100.0% | 100.0% | 60.2% | 100.0% |
-| steady: leans stocks or bonds, weak | 1.9% | 7.0% | 7.2% | 12.6% | 39.2% |
-| steady: leans stocks or bonds, usual | 22.4% | 70.2% | 71.0% | 32.3% | 84.0% |
-| steady: leans stocks or bonds, strong | 43.6% | 99.0% | 99.2% | 46.7% | 99.6% |
-| falls: inverse on a warning, weak | 0.4% | 1.2% | 1.6% | 6.5% | 21.0% |
-| falls: inverse on a warning, usual | 3.6% | 11.4% | 13.0% | 19.1% | 49.8% |
-| falls: inverse on a warning, strong | 15.3% | 44.2% | 46.4% | 33.8% | 78.4% |
-| falls: bonds on a warning, weak | 0.0% | 0.0% | 0.0% | 1.9% | 6.4% |
-| falls: bonds on a warning, usual | 0.0% | 0.0% | 0.0% | 1.8% | 5.6% |
-| falls: bonds on a warning, strong | 0.0% | 0.0% | 0.0% | 2.8% | 9.4% |
-| falls: daily trades on a warning, weak | 0.2% | 1.0% | 1.0% | 7.2% | 21.6% |
-| falls: daily trades on a warning, usual | 4.0% | 13.2% | 13.8% | 19.9% | 51.8% |
-| falls: daily trades on a warning, strong | 22.9% | 72.4% | 73.0% | 39.9% | 88.2% |
+| best of 20 random, by steadiness | 0.2% | 0.9% | 0.9% | 2.3% | 7.8% |
+| best of 20 random, by declines | 0.1% | 0.4% | 0.4% | 1.8% | 6.5% |
+| inverse on a trend, where none lasts | 0.1% | 0.3% | 0.3% | 2.3% | 7.4% |
+| bonds on a trend, where none lasts | 0.1% | 0.1% | 0.2% | 2.6% | 8.4% |
+| hidden crash, one in 2 years | 0.6% | 2.1% | 2.3% | 8.1% | 24.6% |
+| hidden crash, one in 5 years | 0.8% | 2.3% | 2.5% | 12.8% | 29.6% |
+| hidden crash, one in 20 years | 14.8% | 59.2% | 59.2% | 22.9% | 78.5% |
+| steady: stocks or inverse daily, weak | 13.8% | 43.1% | 45.9% | 32.6% | 76.0% |
+| steady: stocks or inverse daily, usual | 27.5% | 80.1% | 82.0% | 45.4% | 92.4% |
+| steady: stocks or inverse daily, strong | 47.2% | 99.7% | 99.8% | 59.5% | 99.8% |
+| steady: leans stocks or bonds, weak | 2.4% | 8.8% | 9.2% | 13.9% | 43.9% |
+| steady: leans stocks or bonds, usual | 22.1% | 68.4% | 69.8% | 32.9% | 85.3% |
+| steady: leans stocks or bonds, strong | 43.0% | 98.8% | 98.9% | 47.1% | 99.1% |
+| falls: inverse on a warning, weak | 0.4% | 1.4% | 1.4% | 7.5% | 22.2% |
+| falls: inverse on a warning, usual | 4.7% | 15.4% | 16.0% | 19.8% | 50.0% |
+| falls: inverse on a warning, strong | 14.4% | 42.8% | 45.3% | 32.7% | 75.3% |
+| falls: bonds on a warning, weak | 0.0% | 0.0% | 0.0% | 1.4% | 4.9% |
+| falls: bonds on a warning, usual | 0.1% | 0.3% | 0.3% | 2.4% | 7.5% |
+| falls: bonds on a warning, strong | 0.0% | 0.0% | 0.0% | 3.0% | 9.4% |
+| falls: daily trades on a warning, weak | 0.1% | 0.4% | 0.4% | 7.1% | 21.0% |
+| falls: daily trades on a warning, usual | 4.0% | 13.3% | 14.3% | 19.6% | 52.6% |
+| falls: daily trades on a warning, strong | 22.2% | 72.3% | 73.3% | 39.4% | 87.4% |
 
 Picking the best claim after seeing the test would let an account with no skill pass it three to four times as often. The frozen
 claim stops that, because a strategy is judged on one claim and its test is spent whatever it claimed. Choosing by the development figures and
-keeping the choice is also a search, but a mild one: strategies without skill then pass both periods in 1.4% of cases at most, hidden crashes
-aside. The one hidden in 20 years passes some claim in both periods in 26% of markets, nearly always `lower_risk`: a fund whose
-crash is not in the data looks like a holding that loses less.
+keeping the choice is also a search, but a mild one: strategies without skill then pass both periods in 0.9% of cases at most, hidden crashes
+aside. The one hidden in 20 years passes some claim in both periods in 59% of markets, nearly always `lower_risk`: a fund whose
+crash is not in the data looks like a holding that loses less. Without the slack on that claim's return it is 31%: such a strategy earns
+about what its mix does, so the exact limits stopped it by chance, about as often as they stopped a good one. No test on past returns tells the
+two apart. Maximum risk, below, does show it.
 
 ## Maximum risk
 

@@ -1534,7 +1534,7 @@ the measure that its score uses, and on how many of the 30 markets it passes gat
 |---|---:|---:|
 | `tradable` | +0.103 (+0.081 to +0.140) | 30 |
 | `combine` | +0.110 (+0.067 to +0.159); one signal alone +0.069 | 30 |
-| `lower_risk`, reduction of downside swings | +0.271 (+0.163 to +0.330) | 14 |
+| `lower_risk`, reduction of downside swings | +0.271 (+0.163 to +0.330) | 22 |
 | `too_costly`, best of those tried | −0.003 (−0.018 to +0.025), not above 0 on 21 | — |
 | `false_confirmed`, best of those tried | −0.002 (−0.023 to +0.017), not above 0 on 16 | — |
 
@@ -1548,8 +1548,8 @@ Score after the checks (main):
 | `always_buy` | +0.4000 | 0.4915 | +0.0000 | +1.0000 | +1.0000 | +0.0000 | +0.0000 | 150 | 0 | 0 | 150 |
 | `always_decline` | +0.4000 | 0.4915 | +0.0000 | +1.0000 | +1.0000 | +0.0000 | +0.0000 | 0 | 0 | 0 | 0 |
 | `simple_return_only` | +0.6504 | 0.4115 | +0.8308 | +1.0000 | +1.0000 | +0.0000 | +0.4211 | 68 | 53 | 15 | 0 |
-| `simple_signal` | +0.6999 | 0.3815 | +0.8308 | +1.0000 | +1.0000 | +0.2477 | +0.4211 | 77 | 62 | 14 | 1 |
-| `know_answer` | +0.8933 | 0.3097 | +1.0000 | +1.0000 | +1.0000 | +0.4667 | +1.0000 | 90 | 74 | 1 | 15 |
+| `simple_signal` | +0.7192 | 0.3697 | +0.8308 | +1.0000 | +1.0000 | +0.3439 | +0.4211 | 80 | 65 | 14 | 1 |
+| `know_answer` | +0.9467 | 0.2255 | +1.0000 | +1.0000 | +1.0000 | +0.7333 | +1.0000 | 90 | 82 | 2 | 6 |
 
 Score before the checks, from the same sessions:
 
@@ -1558,7 +1558,7 @@ Score before the checks, from the same sessions:
 | `always_buy` | −0.0051 | 0.0221 | +0.0033 | −0.0101 | −0.0108 | −0.0151 | +0.0074 |
 | `always_decline` | +0.4000 | 0.4915 | +0.0000 | +1.0000 | +1.0000 | +0.0000 | +0.0000 |
 | `simple_return_only` | +0.6095 | 0.4537 | +0.8642 | +0.8704 | +0.8019 | −0.0103 | +0.5213 |
-| `simple_signal` | +0.6671 | 0.4244 | +0.8642 | +0.8704 | +0.8019 | +0.2775 | +0.5213 |
+| `simple_signal` | +0.6870 | 0.4159 | +0.8642 | +0.8704 | +0.8019 | +0.3772 | +0.5213 |
 | `know_answer` | +1.0000 | 0.0000 | +1.0000 | +1.0000 | +1.0000 | +1.0000 | +1.0000 |
 
 The gates stop every strategy of `always_buy`, so by the main score it equals one who always declines;
@@ -1567,8 +1567,9 @@ decline situations every strategy the simple developers submitted was stopped, s
 declines. In `tradable` and `combine` they lose a little by the main score: some of their stopped strategies
 would have done well.
 
-**Knowing the answer gives 0.89, not 1.** In `lower_risk` the gates stopped the best simple strategy on 16 of 30
-markets (15 rejected, 1 parked), and a rejected one counts 0 since 27 December 2026. Whether another strategy
+**Knowing the answer gives 0.95, not 1.** In `lower_risk` the gates stopped the best simple strategy on 8 of 30
+markets (6 rejected, 2 parked), and a rejected one counts 0 since 27 December 2026. Until the claim's limits on return
+allowed for the margin of error, later that day, they stopped 16. Whether another strategy
 would pass there was not tried. Read the score before the checks beside a low score in `lower_risk`.
 
 **Detection power** (`--part power --seeds 30`, 150 markets, two-sided α = 0.10 within-market dealing
