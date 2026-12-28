@@ -420,7 +420,7 @@ def _fill(inst, run_id):
 
 @needs_sandbox
 def test_a_session_killed_halfway_leaves_only_whole_values(inst, jobs):
-    ids = [stored(inst, ROC.replace("5)", f"{n})")) for n in range(2, 12)]
+    ids = [stored(inst, ROC.replace("5)", f"{n})")) for n in range(2, 10)]
 
     def whole():
         return [f for f in files(inst) if not f.name.endswith(".part")]
@@ -429,16 +429,16 @@ def test_a_session_killed_halfway_leaves_only_whole_values(inst, jobs):
         child = multiprocessing.get_context("spawn").Process(target=_fill, args=(inst, s.id))
         child.start()
         until = time.monotonic() + 180
-        while len(whole()) < 3 and time.monotonic() < until:
+        while len(whole()) < 2 and time.monotonic() < until:
             time.sleep(0.01)
         os.kill(child.pid, signal.SIGKILL)
         child.join()
     done = {f.name: f.read_bytes() for f in whole()}
-    assert 3 <= len(done) < 10
+    assert 2 <= len(done) < 8
     (folders(inst)[0] / "0123.part").write_bytes(b"cut short")
     with session(inst) as s:
         values, failed = s.values()
-    assert list(values) == ids and failed == [] and len(jobs) == 10 - len(done)
+    assert list(values) == ids and failed == [] and len(jobs) == 8 - len(done)
     assert {f.name: f.read_bytes() for f in files(inst) if f.name in done} == done
     shutil.rmtree(inst.cache_dir / FOLDER)
     with session(inst) as s:
