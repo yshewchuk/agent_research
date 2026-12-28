@@ -124,7 +124,8 @@ _STUDY_NOTE = ("Here the code also receives `study`, which works out how values 
                "value or of two together, inside and outside a state, around an event, by period, and gives any "
                "outcome and the engine's baseline for it. "
                f"A call may make up to {MAX_TRIED} comparisons (fewer on a long history) and split the history into up to {MAX_PERIODS} periods. "
-               "A table too large for the reply keeps its strongest rows, and `left_out` says how many are missing. "
+               "A table of `study` too large for the reply keeps its strongest rows, one of your own that is a little too "
+               "large its first, and `left_out` says how many are missing. "
                "list_universe gives every call.")
 
 

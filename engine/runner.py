@@ -578,7 +578,7 @@ def _check_table(t) -> tuple[dict, int]:
 
 def _check_left_out(given) -> list[dict]:
     """What `study` left out (engine/sandbox/study.py, `_left_out`): names of its functions and counts, no text."""
-    fields = ({"call", "shown", "of"}, {"call", "made", "asked"})
+    fields = ({"call", "shown", "of"}, {"call", "made", "asked"}, {"call", "values", "of"})
     if not isinstance(given, list) or len(given) > MAX_LEFT_OUT or not all(
             isinstance(d, dict) and set(d) in fields and d["call"] in study.__all__
             and all(type(v) is int and 0 <= v < 10 ** 9 for k, v in d.items() if k != "call") for d in given):
@@ -598,6 +598,16 @@ def _check_looked_at(given) -> dict:
             for kind, d in outcomes.items()):
         raise _BadOutput("the record of what the code looked at is malformed")
     return given
+
+
+def _first_rows(t: dict, name: str | None) -> list[dict]:
+    """For the same list: a checked table of the code's own that holds only the first of its rows."""
+    if "of" not in t:
+        return []
+    shown, of = len(t["rows"]), t["of"]
+    if type(of) is not int or not shown < of < 10 ** 9:
+        raise _BadOutput("the number of rows of a table is malformed")
+    return [{"table": name, "shown": shown, "of": of}]
 
 
 def _check_error(e) -> dict:
@@ -649,16 +659,20 @@ def _validate(entry: str, doc, output: Path, bars: int, columns: int | None = No
         arrays = {f"series_{i}": _load_array(output / f"series_{i}.npy", bars) for i in range(len(names))}
         return JobResult(ok=True, arrays=arrays, payload={"names": list(names)})
     if entry == "explore":
-        note = {"left_out": _check_left_out(doc["left_out"])} if "left_out" in doc else {}
+        missing = _check_left_out(doc.get("left_out", []))
         if "tables" not in doc:
-            return JobResult(ok=True, payload={"table": _check_table(doc.get("table"))[0], **note})
+            table = _check_table(doc.get("table"))[0]
+            missing = [*missing, *_first_rows(doc["table"], None)]
+            return JobResult(ok=True, payload={"table": table, **({"left_out": missing} if missing else {})})
         given = doc["tables"]
         if not isinstance(given, dict) or not 1 <= len(given) <= MAX_CELLS or not all(len(k) <= MAX_NAME for k in given):
             raise _BadOutput("the tables are malformed")
         checked = {name: _check_table(t) for name, t in given.items()}
         if sum(cells for _, cells in checked.values()) > MAX_CELLS:
             raise _BadOutput(f"the tables have more than {MAX_CELLS} cells")
-        return JobResult(ok=True, payload={"tables": {name: t for name, (t, _) in checked.items()}, **note})
+        missing = [*missing, *(said for name, t in given.items() for said in _first_rows(t, name))]
+        return JobResult(ok=True, payload={"tables": {name: t for name, (t, _) in checked.items()},
+                                           **({"left_out": missing} if missing else {})})
     if entry == "probe":
         return JobResult(ok=True, payload={"value": doc.get("value")})
     raise _BadOutput("unknown entry")

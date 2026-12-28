@@ -758,30 +758,45 @@ def _least(made: _Made) -> int:
     return min(len(made.table), len(strongest) if made.whole else 2) * max(made.table.shape[1], 1)
 
 
-def _fitted(tables: list, cells: int) -> list | None:
+def _is_ours(table) -> bool:
+    """Whether a table was made here. One that the code has changed since is its own."""
+    return id(table) in _made and table.equals(_made[id(table)].first)
+
+
+def _fitted(tables: list, cells: int, others: bool = False) -> list | None:
     """These tables, those made here cut so that all of them hold at most `cells` cells together; None when
-    that cannot be done. One that the code has changed since is its own. For what `explore` returns (tables.py)."""
+    that cannot be done. `others`: those of the code's own are cut too, to their first rows. For what
+    `explore` returns (tables.py)."""
     def size(t):
         return max(1, *t.shape, t.shape[0] * t.shape[1])
 
-    ours: dict[int, list[int]] = {}                           # where each stands: one may be returned twice
+    def first_rows(t, room):
+        return t.iloc[:room // max(t.shape[1], 1)] if size(t) > room else t
+
+    where: dict = {}                                          # one may be returned twice
     for k, t in enumerate(tables):
-        if id(t) in _made and t.equals(_made[id(t)].first):
-            ours.setdefault(id(t), []).append(k)
-    todo = sum(map(len, ours.values()))
-    least = {key: _least(_made[key]) for key in ours}
-    kept = sum(least[key] * len(places) for key, places in ours.items())        # for the tables still to come
-    left, out = cells - sum(size(t) for t in tables if id(t) not in ours), list(tables)
-    for key, places in sorted(ours.items(), key=lambda item: size(tables[item[1][0]])):
-        kept -= least[key] * len(places)
+        if _is_ours(t):
+            where.setdefault(id(t), []).append(k)
+    parts = [(places, _least(_made[key]), _functools.partial(_fit, _made[key])) for key, places in where.items()]
+    if others:
+        parts += [([k], max(t.shape[1], 1) if len(t) else size(t), _functools.partial(first_rows, t))
+                  for k, t in enumerate(tables) if not _is_ours(t)]
+    todo = sum(len(places) for places, *_ in parts)
+    kept = sum(least * len(places) for places, least, _cut in parts)            # for the tables still to come
+    cuttable = {k for places, *_ in parts for k in places}
+    left, out = cells - sum(size(t) for k, t in enumerate(tables) if k not in cuttable), list(tables)
+    if kept > left:                                           # said before anything is cut: the caller may ask again
+        return None
+    for places, least, cut in sorted(parts, key=lambda part: size(tables[part[0][0]])):
+        kept -= least * len(places)
         # a small one leaves its share to the larger, and none takes what another needs to be shown at all
-        fitted = _fit(_made[key], min(max(left // todo, least[key]), (left - kept) // len(places)))
+        fitted = cut(min(max(left // todo, least), (left - kept) // len(places)))
         if fitted is None:
             return None
         for k in places:
             out[k] = fitted
         left, todo = left - size(fitted) * len(places), todo - len(places)
-    return out if ours and left >= 0 else None
+    return out if parts and left >= 0 else None
 
 
 def _left_out() -> list[dict]:
@@ -841,6 +856,18 @@ def _check_tried(bars: _Bars, count: int, fewer: str = "values, outcomes or peri
     if count > bars.most:
         raise ValueError(f"that is {count} comparisons; at most {bars.most} are made in one call. Ask for fewer {fewer}")
     return count
+
+
+def _whole_values(bars: _Bars, tables: list, comparisons: int, columns: int, fewer: str = "values, outcomes or periods") -> list:
+    """As many of the values as one call may take, each with all of its funds, from the first on; the rest are
+    never made. `comparisons` and `columns` are those of one value: where not even one fits, the call is refused."""
+    fit = min(bars.most // comparisons, MAX_COLUMNS // columns)
+    if not fit:
+        _check_tried(bars, len(tables) * comparisons, fewer)
+        _check_work(len(tables) * columns)
+    if fit < len(tables):
+        _not_made.append({"call": "screen", "values": fit, "of": len(tables)})
+    return tables[:fit]
 
 
 def _in_blocks(rows: list, size: int) -> list[list[int]]:
@@ -927,10 +954,11 @@ def _windows(days: np.ndarray, horizon: int) -> dict:
 
 def _relate_groups(bars: _Bars, values, groups: list[_Funds], periods: int, beyond=None) -> list[dict]:
     """The mean daily rank correlation of every table of values with every group outcome."""
-    tables = _tables(values)
-    tried = _check_tried(bars, len(tables) * len(groups) * _count(periods))
+    each = len(groups) * _count(periods)
     # taking rankings out of a group is most of the work, and is done again for each outcome
-    _check_work(len(tables) * sum(len(funds) for funds in ({o.funds for o in groups} if beyond is None else [o.funds for o in groups])))
+    tables = _whole_values(bars, _tables(values), each,
+                           sum(len(funds) for funds in ({o.funds for o in groups} if beyond is None else [o.funds for o in groups])))
+    tried = len(tables) * each
     after = [_Ranked(o.after) for o in groups]
     controls = [None if beyond is None else [np.column_stack(c) for c in _beyond_funds(bars, beyond, o, True)] for o in groups]
     seen, found = np.any([y.known.any(axis=1) for y in after], axis=0), []
@@ -1105,10 +1133,10 @@ def _placed(v: np.ndarray, use: np.ndarray, order: np.ndarray | None = None) -> 
 
 def _relate_pools(bars: _Bars, values, pools: list[_Funds], periods: int, alone: bool, beyond=None) -> list[dict]:
     """The rank correlation in each fund, and their average weighted by bars."""
-    tables = _tables(values)
-    count = len(tables) * _count(periods)
-    tried = _check_tried(bars, count * sum(len(_lines(o, alone)) for o in pools), 'values, outcomes or periods, or for pool="only"')
-    _check_work(count * sum(len(o.funds) for o in pools))
+    each = _count(periods) * sum(len(_lines(o, alone)) for o in pools)
+    tables = _whole_values(bars, _tables(values), each, _count(periods) * sum(len(o.funds) for o in pools),
+                           'values, outcomes or periods, or for pool="only"')
+    tried = len(tables) * each
     controls = [None if beyond is None else list(zip(*_beyond_funds(bars, beyond, o, False))) for o in pools]
     given: dict = {}
     for name, table in tables:
@@ -1374,9 +1402,11 @@ def _show(call: str, rows: list[dict]) -> pd.DataFrame:
 
 
 @_offer("rank correlation of every value with every outcome, strongest first (the first `rows`). same_fund=True sets "
-        "each column of a frame of funds only against outcomes of the fund it is named after. beyond adds "
-        "partial_rank_correlation, once what it names is taken out of both, and the order and luck are then for that: "
-        "\"baseline\" (the engine's, as test_signal reports it), a Series, a DataFrame, or a dict of names to these")
+        "each column of a frame of funds only against outcomes of the fund it is named after. beyond "
+        "asks what a value tells you that something simpler does not tell you already. Name the simpler thing: \"baseline\" (the "
+        "engine's own simple predictor of that outcome, as in test_signal), a Series, a DataFrame, or a dict of names to "
+        "these. The table then also has partial_rank_correlation, what is left of the relationship once the simpler thing is "
+        "accounted for: near 0, the value adds little to it. The order of the rows and luck are then for that figure")
 def screen(data, values, outcome, same_fund=False, periods=1, rows=40, pool=False, beyond=None):
     bars = _Bars(data)
     if isinstance(rows, bool) or not isinstance(rows, (int, np.integer)) or rows < 1:
