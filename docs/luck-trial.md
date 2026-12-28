@@ -37,8 +37,10 @@ which the effect halves after the finder's years.
 - **Lets through** is the share of lucky and of real cases that pass the check at its bar.
 - **What it adds** is the figure that decides. A signal already has a finder's t and an unseen t. The two are combined as well as they
   can be, with and without the check, and the difference is what the check adds. A check that repeats them adds nothing, however good its
-  own share looks. The verdict comes from the range: *adds something* if all of it is above 0; *adds nothing measurable* if it holds 0
-  and stays under 0.03; otherwise *too few cases to say*.
+  own share looks. The verdict comes from the range: *adds something* if all of it is above 0, with *too little to be of use* if it also
+  stays under 0.03; *adds nothing measurable* if it holds 0 and stays under 0.03; otherwise *too few cases to say*.
+  It is an average over the made-up mix: half of the real signals have their full effect on the related funds too, a quarter of them
+  half of it, and a quarter of them a quarter.
 
 The second part, `--part sets`, asks which of several weak signals on one fund to combine: only the confirmed ones, the better half of
 [the ranked list](ranking.md), all of them, all weighted by their chance, or the truly real ones as the ceiling.
@@ -82,19 +84,21 @@ it; half of the effect left.
 In short:
 
 - **Shuffling adds nothing worth having.** Shuffling one signal is the weak form. Shuffling the whole search is stricter the more ideas
-  it held, and tells no better: it is the finder's t with a higher bar. At 200 ideas it would turn away 91% of the real signals.
+  it held, and tells no better: it is the finder's t with a higher bar. At 200 ideas and its
+  usual bar of 95% it would turn away 91% of the real signals of strength 0.5.
 - **Half against half adds nothing,** for a signal or for a choice of settings.
 - **The same idea on related funds adds something,** the only check here that did. It is only as good as the assumption that they share the
-  effect. Where they have a quarter of it the check points the wrong way (0.37 to 0.45), because related funds share a lucky signal's
-  luck too. So a failure on related funds is not evidence against an effect that has a reason to be this fund's own.
+  effect. Where they have a quarter of it the check points the wrong way (0.37 to 0.45): related funds share part of a lucky signal's
+  luck, and that is more than they show of such an effect. So a failure on related funds
+  is not evidence against an effect that has a reason to be this fund's own.
 - **The average of a sweep is safer to hold, not a better test.** Where all settings share the effect it earned as much later as the best
   one, more steadily (t 1.38 against 1.04). Where a quarter of them do, it earned 0.5% a year against 2.8%.
 - **Combining more than the confirmed signals paid.** On a fund with a dozen effects of 0.3, holding only the confirmed ones gave a yearly
   Sharpe ratio of 0.07, since more than half the funds had none. The better half of the ranked list gave 0.21, all of them 0.21, and the truly
   real ones 0.38. The ranked list was no better than holding everything registered.
 
-A full run took 11 minutes on three processes of a busy machine; `--cases 300 --real 75` takes half of that, with ranges about 1.4 times as
-wide.
+A full run took 11 minutes on three processes of a busy machine; `--cases 300 --real 75` should take a little over half of
+that, with ranges about 1.4 times as wide.
 
 ## Adding a check
 

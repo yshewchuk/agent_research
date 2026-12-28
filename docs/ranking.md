@@ -29,7 +29,8 @@ signals that is mostly the starting assumption: about one registered signal in t
 ## Near-copies
 
 Two signals whose results share most of their luck count as one piece of evidence, by the average of their results. The
-list names them. Examples are one formula at 5 and at 10 days, or on two funds that move as one.
+list names them. Examples are one formula at 5 and at 10 days, or on two funds that move as one. Copies are joined in chains: if A is
+like B and B like C, the three count once.
 
 ## What a signal adds
 
