@@ -1052,7 +1052,8 @@ def test_report_nothing_found_closes_the_assignment_and_run_end_leaves_nothing_b
 
 def test_run_end_of_the_main_run_leaves_the_cache_empty(cal, run):
     end_run(cal, run)
-    assert [p.name for p in cal.cache_dir.iterdir()] == [FOLDER]      # no working copy, no jobs folder
+    # no working copy, no jobs folder; the kept values are there only if an earlier test compared a signal
+    assert {p.name for p in cal.cache_dir.iterdir()} <= {FOLDER}
     with pytest.raises(RunError):
         end_run(cal, "run-19990101T000000Z-ffffff")
 
