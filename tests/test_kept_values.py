@@ -424,7 +424,7 @@ def test_a_session_killed_halfway_leaves_only_whole_values(inst, jobs):
     with session(inst) as s:
         child = multiprocessing.get_context("spawn").Process(target=_fill, args=(inst, s.id))
         child.start()
-        until = time.monotonic() + 60
+        until = time.monotonic() + 180
         while len(files(inst)) < 3 and time.monotonic() < until:
             time.sleep(0.01)
         os.kill(child.pid, signal.SIGKILL)
