@@ -478,7 +478,7 @@ def _pool_developer(docs: list[dict], suite: str, name: str, ref_entry: dict, la
     runs = int(ref_b["runs"])
     counts = Counter(sit for _, sit, _ in plan)
     markets_per_sit = counts[sits[0]] if len(counts) == len(sits) and len(set(counts.values())) == 1 else len(plan)
-    extra = {k: ref_b[k] for k in ("earlier", "market_settings") if k in ref_b}
+    extra = {name: ref_b[name] for of, name in ((EARLIER_SUITE, "earlier"), (DEEPER_SUITE, "market_settings")) if suite == of}
     digest = dev_seeds_digest(
         plan, reserved=False,
         dev_bars=int(ref_b["dev_bars"]),

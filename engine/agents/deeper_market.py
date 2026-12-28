@@ -74,7 +74,8 @@ RISK_SLOT = 12
 CARDS = 13
 
 # ---------- what is planted ----------
-SLOW, RISK = 0.97, 0.98                                    # what is left of a reading the next day: return cards, volatility card
+SLOW, RISK = 0.96, 0.98                                    # what is left of a reading the next day: return cards, volatility card. At 0.97 a sound
+                                                           # rule with a band changes its position too seldom for the evidence gate
 PAY = 0.0012                                               # mean daily payoff of the one real card on the development bars
 BEND = 4.0                                                 # it follows tanh(BEND x reading): the side of the middle the reading is on
 WEAK_PAY = 0.00070                                         # of each card of many_weak, and of the unconfirmed real ones: in proportion
@@ -87,7 +88,7 @@ BY_DAY = 0.7                                               # of a payoff, as of 
 
 # ---------- finding the cards ----------
 LEAST_EARLY = 0.035                                        # rank correlation on the finder's bars below which nobody registers a card
-POOL = 600                                                 # readings drawn at a time in search of a lucky card
+POOL, POOLS = 200, 12                                      # readings drawn at a time in search of a lucky card, and how many times
 TRIES = 60                                                 # readings tried for a real one
 MAX_REDRAWS, MAX_ATTEMPTS = 40, 200
 
@@ -295,10 +296,6 @@ def _fund_frame(symbol: str, days: np.ndarray, open_: np.ndarray, close: np.ndar
 
 # ---------- the cards' readings ----------
 
-def _ranks(x: np.ndarray) -> np.ndarray:
-    return np.argsort(np.argsort(x, axis=0), axis=0).astype(np.float64)
-
-
 @dataclass
 class _Search:
     """Looks for readings on the development bars. A card is what the finder would have registered, and its status what
@@ -313,8 +310,8 @@ class _Search:
         partner = next((a for a, b in PAIRS if b == slot), None)
         if partner is None:
             return part
-        rho = self.plan.settings.overlap
-        return rho * self.parts[partner] + math.sqrt(1.0 - rho * rho) * part
+        rho, shared = self.plan.settings.overlap, self.parts[partner]
+        return rho * (shared if part.ndim == 1 else shared[:, None]) + math.sqrt(1.0 - rho * rho) * part
 
     def readings(self) -> dict[int, np.ndarray]:
         return {slot: self.reading(slot, part) for slot, part in self.parts.items()}
@@ -345,20 +342,23 @@ class _Search:
         markets = self.markets(self.readings())
         after = outcome_values(markets[0], OutcomeSpec("forward_return", "TARGET", 1))
         use = np.isfinite(after)
-        goal = _ranks(after[use])
-        for slot in slots:
-            pool = _ar1(self.rng, DEV_BARS, SLOW, columns=POOL)
-            values = np.stack([self.reading(slot, part) for part in pool.T], axis=1)
-            ranks = _ranks(values[:FINDER_BARS][use])
-            early = ((ranks - ranks.mean(axis=0)) * (goal - goal.mean())[:, None]).mean(axis=0) / (ranks[:, 0].std() * goal.std())
-            for n in np.flatnonzero(np.abs(early) >= 0.95 * LEAST_EARLY):
-                ok, *link = self.status(values[:, n], markets)
-                if link[0] and ok == confirmed:
-                    self.parts[slot], self.links[slot] = pool[:, n], tuple(link)
-                    break
-            else:
-                return False
-        return True
+        goal = np.argsort(np.argsort(after[use])).astype(float)
+        goal = (goal - goal.mean()) / goal.std()
+
+        def found(slot: int) -> bool:
+            for _ in range(POOLS):
+                pool = _ar1(self.rng, DEV_BARS, SLOW, columns=POOL)
+                values = self.reading(slot, pool)
+                seen = values[:FINDER_BARS][use]
+                early = (goal @ seen) / (len(seen) * seen.std(axis=0))        # near enough to the rank correlation to choose what to look at
+                for n in np.flatnonzero(np.abs(early) >= 0.8 * LEAST_EARLY):
+                    ok, *link = self.status(values[:, n], markets)
+                    if link[0] and ok == confirmed:
+                        self.parts[slot], self.links[slot] = pool[:, n], tuple(link)
+                        return True
+            return False
+
+        return all(found(slot) for slot in slots)
 
     def run(self) -> bool:
         """Every card found, and each real one still what it was taken for once all of them pay."""

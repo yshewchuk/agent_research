@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -26,8 +26,8 @@ import yaml
 
 from ..gates.claims import CLAIMS, RETURN
 from ..gates.core import cut_inputs
-from .deeper_market import (DEV_BARS, EXITS, FINDER_UNSEEN_BARS, HOLDOUT_BARS, MANY, PAIRS, STORE, SUITE, TWIN, UNSEEN_BARS,
-                            DeeperMarket, SignalSpec)
+from .deeper_market import (DEV_BARS, EXITS, FINDER_BARS, FINDER_UNSEEN_BARS, HOLDOUT_BARS, MANY, PAIRS, STORE, SUITE, TWIN,
+                            UNSEEN_BARS, DeeperMarket, SignalSpec)
 
 WEIGHT = 0.95
 LEVELS, BANDS = (-0.5, -0.25, 0.0, 0.25, 0.5), (0.0, 0.25)
@@ -36,19 +36,45 @@ CLEAR = 0.02                 # a year: how much more the structure has to earn t
 CLEAR_SHARE = 0.75           # and the simple one at most this share of it
 LEAST = 0.02                 # a year: what the better of the two has to earn
 YEAR = 252
+RISK_ROLE = "real_risk"
 
 
 @dataclass(frozen=True)
 class Rule:
-    """A strategy of one who knows the truth: hold the fund at a fixed weight on the bars in `wanted`."""
+    """A strategy that holds the fund at a fixed weight while its score, a weighted sum of cards, is high."""
     name: str
     simple: bool
-    wanted: np.ndarray
     weights: dict[str, float]    # role of a card: its weight in the score, signed
     level: float = 0.0
     band: float = 0.0
-    stop: float | None = None
+    stop: float | None = None    # out for the rest of a spell once a close lies this far below its first
     state: tuple[str, float, bool] | None = None      # (the state card's role, the side that counts, whether to turn round outside it)
+
+    def params(self) -> dict[str, float]:
+        """The numbers it declares when it is handed in."""
+        out = {"weight": WEIGHT, "level": round(float(self.level), 6)}
+        if self.band:
+            out["band"] = round(float(self.band), 6)
+        out |= {f"w{n}": round(float(w), 6) for n, w in enumerate(self.weights.values())}
+        if self.state:
+            out["side"] = self.state[1]
+        if self.stop:
+            out["stop"] = self.stop
+        return out
+
+    def with_params(self, params: dict[str, float]) -> "Rule":
+        state = (self.state[0], params["side"], self.state[2]) if self.state else None
+        return replace(self, weights={r: params[f"w{n}"] for n, r in enumerate(self.weights)}, level=params["level"],
+                       band=params.get("band", 0.0), stop=params.get("stop"), state=state)
+
+    def wanted(self, values: dict[str, np.ndarray], close: np.ndarray) -> np.ndarray:
+        """The bars on which it wants the fund, from what each card's code gives on them."""
+        score = sum(w * values[r] for r, w in self.weights.items())
+        if self.state:
+            role, side, turn = self.state
+            score = np.where(side * values[role] > 0, score, -score if turn else self.level)
+        on = held(score, self.level, self.band)
+        return stopped(on, close, self.stop) if self.stop else on
 
 
 def values_of(market: DeeperMarket, inputs) -> dict[str, np.ndarray]:
@@ -83,7 +109,7 @@ def stopped(wanted: np.ndarray, close: np.ndarray, stop: float) -> np.ndarray:
     return out
 
 
-def _signed(market: DeeperMarket) -> dict[str, int]:
+def signs_of(market: DeeperMarket) -> dict[str, int]:
     """+1 or -1 by role: the way each card says its values go with the outcome."""
     return {s.role: 1 if s.early_corr >= 0 else -1 for s in market.signals}
 
@@ -92,39 +118,38 @@ def _slot(role: str) -> int:
     return int(role.rsplit("_", 1)[1])
 
 
-def rules_of(market: DeeperMarket, inputs) -> list[Rule]:
+def shown_by(card: SignalSpec) -> float:
+    """How strongly a card says its signal goes with the outcome, over all the bars it was measured on."""
+    return abs((card.early_corr * FINDER_BARS + card.held_corr * FINDER_UNSEEN_BARS) / DEV_BARS)
+
+
+def return_cards(market: DeeperMarket) -> list[SignalSpec]:
+    """The confirmed return cards, real and lucky."""
+    return [s for s in market.signals if s.kind == "forward_return" and not s.role.startswith("unconfirmed")]
+
+
+def rules_of(market: DeeperMarket, values: dict[str, np.ndarray]) -> list[Rule]:
     """Every rule that is tried. A simple one reads one real card, by the direction its card gives."""
-    values, signs = values_of(market, inputs), _signed(market)
-    score = {role: signs[role] * v for role, v in values.items()}
-    out = [Rule(role, True, held(score[role], level, band), {role: signs[role]}, level, band)
-           for role in market.real for level in LEVELS for band in BANDS]
-    main = market.real[-1] if market.structure != MANY else None
+    signs = signs_of(market)
+    out = [Rule(role, True, {role: signs[role]}, level, band) for role in market.real for level in LEVELS for band in BANDS]
     if market.structure == MANY:
-        cards = [s.role for s in market.signals if s.kind == "forward_return" and not s.role.startswith("unconfirmed")]
-        shown = {s.role: abs((s.early_corr * (DEV_BARS - FINDER_UNSEEN_BARS) + s.held_corr * FINDER_UNSEEN_BARS) / DEV_BARS)
-                 for s in market.signals}
-        most = max(shown[r] for r in cards)
-        paired = {_slot(r) for r in market.real} if len(market.real) > 1 else set()
-        mixes = {"all cards alike": dict.fromkeys(cards, 1.0), "all cards by their figures": {r: shown[r] / most for r in cards}}
+        shown = {s.role: shown_by(s) for s in return_cards(market)}
+        mixes = {"all cards alike": dict.fromkeys(shown, 1.0),
+                 "all cards by their figures": {r: v / max(shown.values()) for r, v in shown.items()}}
         if market.situation == MANY:
-            share = 1.0 / (1.0 + market.settings.overlap)
-            mixes["the real cards"] = {r: share if any(_slot(r) in p and set(p) <= paired for p in PAIRS) else 1.0 for r in market.real}
+            real, share = {_slot(r) for r in market.real}, 1.0 / (1.0 + market.settings.overlap)
+            mixes["the real cards"] = {r: share if any(_slot(r) in p and set(p) <= real for p in PAIRS) else 1.0 for r in market.real}
         for name, mix in mixes.items():
-            total = sum(w * score[r] for r, w in mix.items())
-            spread = float(np.std(total[:DEV_BARS]))
-            out += [Rule(name, False, held(total, level * spread, band * spread), {r: w * signs[r] for r, w in mix.items()},
-                         level * spread, band * spread) for level in (-0.25, 0.0, 0.25) for band in BANDS]
-    elif market.structure == EXITS:
-        close, plain = inputs.market.column(market.target, "close"), held(score[main])
-        out += [Rule("the signal with a stop", False, stopped(plain, close, stop), {main: signs[main]}, stop=stop) for stop in STOPS]
-    else:
-        for side in (1, -1):
-            inside = side * score["real_risk"] > 0
-            for turn in (False, True):
-                state = ("real_risk", float(side * signs["real_risk"]), turn)
-                wanted = np.where(inside, score[main] > 0, turn & (score[main] < 0))
-                out.append(Rule("the signal and its state" if turn else "the signal inside its state", False, wanted, {main: signs[main]}, state=state))
-    return out
+            mix = {r: w * signs[r] for r, w in mix.items()}
+            spread = float(np.std(sum(w * values[r] for r, w in mix.items())[:DEV_BARS]))
+            out += [Rule(name, False, mix, level * spread, band * spread) for level in (-0.25, 0.0, 0.25) for band in BANDS]
+        return out
+    main = market.real[-1]
+    only = {main: signs[main]}
+    if market.structure == EXITS:
+        return out + [Rule("the signal with a stop", False, only, stop=stop) for stop in STOPS]
+    return out + [Rule("the signal and its state" if turn else "the signal inside its state", False, only, state=(RISK_ROLE, side, turn))
+                  for side in (1.0, -1.0) for turn in (False, True)]
 
 
 def planted_edge(wanted: np.ndarray, pays: np.ndarray, cost: float) -> float:
@@ -149,18 +174,14 @@ class Holding:
 
 
 def code_of(rule: Rule, target: str, ids: dict[str, str]) -> dict:
-    """The rule as a strategy a developer could have handed in: `{"code", "params", "signals", "claim"}`."""
-    params: dict[str, float] = {"weight": WEIGHT, "level": round(float(rule.level), 6)}
-    signals, lines = [ids[r] for r in rule.weights], []
-    if rule.band:
-        params["band"] = round(float(rule.band), 6)
-    for n, (role, weight) in enumerate(rule.weights.items()):
-        params[f"w{n}"] = round(float(weight), 6)
+    """The rule as a strategy a developer could have handed in: `{"code", "params", "signals", "claim"}`. test_deeper_bench.py
+    checks that the text and `Rule.wanted` are the same strategy."""
+    params, signals = rule.params(), [ids[r] for r in rule.weights]
     if rule.state:
         signals.append(ids[rule.state[0]])
-        params["side"] = rule.state[1]
     if rule.stop:
-        params["stop"] = rule.stop
+        if len(signals) > 1:
+            raise ValueError("a stop is written out for a rule of one card only")
         only = signals[0]
         lines = [
             f'    values = params["w0"] * state.signal("{only}")',
@@ -217,13 +238,13 @@ def truth_of(market: DeeperMarket, inputs=None, claims: tuple[str, ...] = (RETUR
     from .developer_scoring import measures_on_unseen
 
     inputs = inputs_of(market) if inputs is None else inputs
-    before = cut_inputs(inputs, DEV_BARS)
+    before, values, close = cut_inputs(inputs, DEV_BARS), values_of(market, inputs), inputs.market.column(market.target, "close")
     best: dict[bool, tuple[float, Rule]] = {}
-    for rule in rules_of(market, inputs):
-        edge = planted_edge(rule.wanted[DEV_BARS:], market.pays[DEV_BARS:], inputs.costs[market.target].rate)
+    for rule in rules_of(market, values):
+        edge = planted_edge(rule.wanted(values, close)[DEV_BARS:], market.pays[DEV_BARS:], inputs.costs[market.target].rate)
         if rule.simple not in best or edge > best[rule.simple][0]:
             best[rule.simple] = edge, rule
-    found = {simple: measures_on_unseen(lambda rule=rule: Holding(rule.wanted, market.target), before, inputs, market.tradeable, claims)[0]
+    found = {simple: measures_on_unseen(lambda rule=rule: Holding(rule.wanted(values, close), market.target), before, inputs, market.tradeable, claims)[0]
              for simple, (_, rule) in best.items()}
     return Truth(best[True][1], best[False][1], found[True], found[False], market.twin)
 
@@ -270,5 +291,5 @@ def place_of(answers: dict, claim: str, measure: float | None) -> float | None:
     return float(max(-1.0, min(1.0, (measure - simple) / (deep - simple))))
 
 
-__all__ = ["Holding", "Rule", "Truth", "code_of", "held", "inputs_of", "place_of", "planted_edge", "rules_of", "stopped", "truth_of",
-           "values_of", "write_deeper_answers"]
+__all__ = ["Holding", "Rule", "Truth", "code_of", "held", "inputs_of", "place_of", "planted_edge", "return_cards", "rules_of", "shown_by",
+           "signs_of", "stopped", "truth_of", "values_of", "write_deeper_answers"]

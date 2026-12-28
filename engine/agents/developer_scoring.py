@@ -340,18 +340,15 @@ def measures_on_unseen(make_src, dev_inputs: SimInputs, full_inputs: SimInputs, 
                        max_orders_per_week=MAX_ORDERS_PER_WEEK)
     blk = block_length(holding_period(dev_sim, settings["edge"]["holding_period_bars"]),
                        settings["edge"]["min_block_bars"])
-    w_dev = average_weights(dev_sim)
-    w_uns = average_weights(uns_sim)
-    mix_dev_w = fair_benchmark(full_inputs, w_dev, starting_cash=STARTING_CASH, start=dev_bars,
-                               every=settings["edge"]["fixed_mix_every_bars"])
-    mix_uns_w = fair_benchmark(full_inputs, w_uns, starting_cash=STARTING_CASH, start=dev_bars,
-                               every=settings["edge"]["fixed_mix_every_bars"])
-
+    mixes = {}                             # by whether the weights are those of the development or of the unseen bars
     measures: dict[str, float] = {}
     details: dict[str, dict] = {}
     for cl in claims:
-        mix = mix_dev_w if cl in (RETURN, FALLING) else mix_uns_w
-        m, det = claim_measure(uns_sim, mix, full_inputs, cl, blk, settings, tradeable[0], STARTING_CASH)
+        by_dev = cl in (RETURN, FALLING)
+        if by_dev not in mixes:
+            mixes[by_dev] = fair_benchmark(full_inputs, average_weights(dev_sim if by_dev else uns_sim), starting_cash=STARTING_CASH,
+                                           start=dev_bars, every=settings["edge"]["fixed_mix_every_bars"])
+        m, det = claim_measure(uns_sim, mixes[by_dev], full_inputs, cl, blk, settings, tradeable[0], STARTING_CASH)
         measures[cl] = float(m)
         details[cl] = det
     return measures, details
