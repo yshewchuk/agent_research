@@ -1,0 +1,141 @@
+"""A grid's settings taken together, in run_research_backtest's reply (`sweep`), before the single best one.
+
+The best of a grid is picked for being best, so it flatters. The reply first says what the whole sweep did: how many
+settings beat holding their own average weights, what the account would have done with an equal part of it following each
+setting, and the middle one. Then one short row for every setting, in the order of the parameters' values and not of the
+results, and the best one last.
+
+Every setting is run once over the full period (the declared one was already) and measured as the outlook measures the
+declared one. The parts start equal and are then left alone, so no money moves between them. The walk-forward view reads
+the same runs over the test days: all settings are held and nothing is chosen, beside the setting chosen on each training
+window. The latter starts each block from cash and pays to get in again; the parts do not.
+
+It counts no trial, since the grid's settings are counted already. A setting that breaks an account rule or fails
+is counted and has an empty row, and nothing here can make a backtest fail. Daily bars only.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+
+import numpy as np
+import pandas as pd
+
+from ..gates.edge import t_statistic
+from ..gates.outlook import development_edge
+from ..runner import StrategyError
+from ..sim.accounting import Inputs, RuleBreach, Simulation
+from ..sim.stats import BARS_PER_YEAR, summarize
+from ..sim.walkforward import Pool, WalkForward, _points, _run
+from .beside_mix import Measures, short
+
+MOST_ROWS = 20                   # today's largest grid; of a larger one every second (third, ...) setting has a row
+COLUMNS = ("held", "yearly_return", "sharpe", "worst_fall", "yearly_edge", "edge_t")
+FIGURES = ("yearly_edge", "edge_t", "worst_fall")        # of each setting, after its parameters
+ALL = "all settings, an equal part of the account each"
+NOTE = ("Look at the whole sweep before its best setting, which was picked on these same days and flatters. yearly_edge is the "
+        "mean daily return over the setting's own fixed mix (its average weights), per year, and edge_t its t-statistic, both "
+        "as in the outlook. beat_fixed_mix counts settings with a yearly_edge above 0; settings of one sweep move together, so "
+        "most can be ahead by luck. In equal parts, each part starts equal and keeps to its setting; each was run on the whole "
+        "starting cash, so whole shares and fixed commissions weigh a little more on a real part. In walk_forward the equal "
+        "parts choose nothing. each_setting is in the order of the parameters' values; a setting that failed has empty figures. "
+        "middle_setting and best_setting have the same columns.")
+
+
+def _kept(inputs: Inputs, run: Simulation, cash: float, settings: Mapping) -> dict:
+    """What is needed of a setting's run: its account and that of its own fixed mix, day by day, and its t."""
+    dev = development_edge(run, inputs, starting_cash=cash, settings=settings)
+    return {"equity": run.equity, "cash_returns": run.cash_returns, "mix": dev.mix.equity, "block": dev.block}
+
+
+def _setting(inputs: Inputs, make_source, options: dict, params: Mapping, start: int, settings: Mapping) -> dict:
+    return _kept(inputs, _run(inputs, make_source, options, params, start), options["starting_cash"], settings)
+
+
+def _together(kept: list[dict], first: int) -> dict:
+    """The account with an equal part for each, beside that of their mixes, from day `first` on. Its t uses the
+    longest of their blocks."""
+    def parts(name):
+        return sum(k[name].iloc[first:] / k[name].iloc[first] for k in kept) / len(kept)
+
+    return {"equity": parts("equity"), "mix": parts("mix"), "cash_returns": kept[0]["cash_returns"].iloc[first:],
+            "block": max(k["block"] for k in kept)}
+
+
+def _figures(account: Mapping) -> dict:
+    equity, mix = account["equity"], account["mix"]
+    nothing = np.zeros(len(equity))
+    found = summarize(pd.DataFrame({"equity": equity, "cash": nothing, "cash_return": account["cash_returns"],
+                                    "traded": nothing, "orders": nothing.astype(int)}))
+    over = np.diff(equity) / equity.to_numpy()[:-1] - np.diff(mix) / mix.to_numpy()[:-1]
+    return {"yearly_return": found["annualised_return"], "sharpe": found["sharpe"], "worst_fall": found["max_drawdown"],
+            "yearly_edge": float(over.mean() * BARS_PER_YEAR), "edge_t": t_statistic(over, account["block"])}
+
+
+def _row(held: str, figures: Mapping) -> list:
+    return [held, *(short(figures[name], name) for name in COLUMNS[1:])]
+
+
+def _line(names: list[str], point: Mapping, figures: Mapping | None) -> list:
+    return [*(point[name] for name in names), *(None if figures is None else short(figures[name], name) for name in FIGURES)]
+
+
+def _each(names: list[str], found: list[tuple[dict, dict | None]]) -> dict:
+    """One row a setting, by the parameters' values: the first parameter of the grid moves slowest."""
+    found = sorted(found, key=lambda one: tuple(one[0][name] for name in names))
+    step = -(-len(found) // MOST_ROWS)
+    rows = [_line(names, *one) for one in found[::step]]
+    return {"columns": [*names, *FIGURES], "rows": rows, "settings_without_a_row": len(found) - len(rows)}
+
+
+def whole_sweep(*args, **options) -> tuple[dict, int]:
+    try:
+        return _whole_sweep(*args, **options)
+    except Exception as exc:  # noqa: BLE001 - the view must never make a backtest fail
+        return {"unavailable": f"the sweep could not be worked out ({type(exc).__name__})"}, 0
+
+
+def _whole_sweep(inputs: Inputs, make_source, declared: Mapping, grid: Mapping, full: Simulation, walk: WalkForward,
+                 beside: Mapping, measures: Measures | None, *, options: Mapping, parallel: int,
+                 apart: Callable | None) -> tuple[dict, int]:
+    """(the view, simulations of the strategy it took). `full` is the declared setting's run, `beside` the
+    `beside_fixed_mix` view of the walk-forward test."""
+    if measures is None:
+        return {"unavailable": "it is measured as the outlook is, and the outlook is unavailable"}, 0
+    points, names, ran, found, accounts = _points(declared, grid), list(grid), 0, [], []
+    with Pool(inputs, make_source, parallel, apart) as pool:
+        waiting = []
+        for point in points:
+            again = repr(point) != repr(dict(declared))
+            ran += again
+            waiting.append(pool.submit(_setting, dict(options), point, full.start, measures.settings) if again else None)
+        for point, one in zip(points, waiting):
+            try:
+                kept = _kept(inputs, full, options["starting_cash"], measures.settings) if one is None else one.result()
+            except (RuleBreach, StrategyError):
+                found.append((point, None))
+                continue
+            accounts.append(kept)
+            found.append((point, _figures(kept)))
+    if not accounts:
+        return {"unavailable": "no setting of the grid runs through the full period"}, ran
+    order = sorted((one for one in found if one[1] is not None), key=lambda one: one[1]["yearly_edge"])
+    middle, best = order[(len(order) - 1) // 2], order[-1]
+    ahead = sum(f["yearly_edge"] > 0 for _, f in order)
+    before_test = walk.blocks[0].start - full.start - 1                          # the close the first test day starts from
+    chosen = walk.stats
+    return {
+        "note": NOTE, "settings": len(points), "failed": len(points) - len(order),
+        "beat_fixed_mix": ahead, "share_beating_fixed_mix": short(ahead / len(order)),
+        "columns": list(COLUMNS),
+        "full_period": [_row(ALL, _figures(_together(accounts, 0))),
+                        _row("the middle setting by yearly_edge", middle[1])],
+        "walk_forward": [_row(ALL, _figures(_together(accounts, before_test))),
+                         _row("the setting chosen on each training window", {
+                             "yearly_return": chosen["annualised_return"], "sharpe": chosen["sharpe"],
+                             "worst_fall": chosen["max_drawdown"],
+                             "yearly_edge": beside["rows"][-1][-1] if beside.get("rows") else None,
+                             # the claims other than a higher return have a t of their own there, not the edge's
+                             "edge_t": beside.get("claim_figures", {}).get("t")})],
+        "each_setting": _each(names, found),
+        "middle_setting": _line(names, *middle), "best_setting": _line(names, *best),
+    }, ran
