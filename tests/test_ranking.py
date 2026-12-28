@@ -386,3 +386,27 @@ def test_the_command_recomputes_on_development_days_and_writes_nothing(world, ca
     assert "Nothing was recomputed" in out and "and 5 more" in out
     assert cli.main(["signals", "rank", "--instance", str(world.inst.path), "--store", "noise"]) == 0
     assert "no registered signals" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(not lockdown.support()["ok"], reason="runner isolation needs x86_64 Linux with Landlock and seccomp")
+def test_the_command_works_out_what_an_older_card_lacks_and_shows_one_kind(world, capsys, monkeypatch):
+    run = runs.start_run(world.inst, open_storage(world.inst), "finder", "curated")["id"]
+    runs.end_run(world.inst, run)
+    code = f'def signal(data):\n    return data.series("{FUNDS[0]}").pct_change().rolling(4).std()\n'
+    old = activity_card(1, None, None, kind=VOLATILITY, symbol=FUNDS[0], horizon=1, run=run, seen_through="2025-09-30")
+    for number, fields in enumerate((old, card(2, symbol=FUNDS[1], horizon=1, run=run))):
+        world.ledger.write_signal({k: v for k, v in fields.items() if k != "signal_id"}, code.replace("4", str(4 + number)))
+
+    def said(*more):
+        assert cli.main(["signals", "rank", "--instance", str(world.inst.path), "--store", "curated", *more]) == 0
+        return capsys.readouterr().out
+
+    before = world.ledger.read_signal("sig-0001")
+    assert "Not measured beyond the baseline" in said("--cards-only")
+    assert "Not measured beyond the baseline" in said()                              # its plain result is not the card's
+    monkeypatch.setattr(evidence, "SAME_RESULT", 2.0)
+    out = said("--kind", "volatility")
+    assert "Not measured beyond" not in out and "sig-0002" not in out
+    row = next(line for line in out.splitlines() if "beyond the baseline on" in line)
+    assert "unseen t" in row and "Its card: confirmed" in row
+    assert world.ledger.read_signal("sig-0001") == before
