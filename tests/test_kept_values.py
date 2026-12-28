@@ -421,15 +421,19 @@ def _fill(inst, run_id):
 @needs_sandbox
 def test_a_session_killed_halfway_leaves_only_whole_values(inst, jobs):
     ids = [stored(inst, ROC.replace("5)", f"{n})")) for n in range(2, 12)]
+
+    def whole():
+        return [f for f in files(inst) if not f.name.endswith(".part")]
+
     with session(inst) as s:
         child = multiprocessing.get_context("spawn").Process(target=_fill, args=(inst, s.id))
         child.start()
         until = time.monotonic() + 180
-        while len(files(inst)) < 3 and time.monotonic() < until:
+        while len(whole()) < 3 and time.monotonic() < until:
             time.sleep(0.01)
         os.kill(child.pid, signal.SIGKILL)
         child.join()
-    done = {f.name: f.read_bytes() for f in files(inst) if not f.name.endswith(".part")}
+    done = {f.name: f.read_bytes() for f in whole()}
     assert 3 <= len(done) < 10
     (folders(inst)[0] / "0123.part").write_bytes(b"cut short")
     with session(inst) as s:
