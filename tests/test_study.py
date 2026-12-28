@@ -236,6 +236,9 @@ def test_pairs_go_with_a_pool_levels_states_and_columns_to_look_beyond():
     assert levels[levels["outcome"] == "CCC-AAA"]["mean"].tolist() == study.levels(D, x["CCC-AAA"], single, 3)["mean"].tolist()
     alone = study.states(D, x["CCC-AAA"] > 0, single)
     assert states[states["outcome"] == "CCC-AAA"]["mean"].tolist() == pytest.approx(alone["mean"].drop("luck").tolist())
+    # an empty `pairs` beside symbol and symbol_b is none at all: the outcome goes with its first fund's column
+    empty, funds = {**single, "pairs": None}, D.frame().diff(3)
+    assert study.screen(D, funds, empty, same_fund=True).equals(study.screen(D, funds, single, same_fund=True))
     # with same_fund a pair's column of `beyond` goes with that pair
     t = study.screen(D, x, PAIRS, same_fund=True, beyond=slow)
     assert t.loc["CCC-AAA", "partial_rank_correlation"] == study.screen(D, x["CCC-AAA"], single, beyond=slow["CCC-AAA"])["partial_rank_correlation"].iloc[0]
@@ -516,6 +519,9 @@ def test_two_outcomes_that_would_share_a_name_are_not_merged():
     (lambda: study.screen(D, of_pairs(D, abs).rename(columns={"CCC-AAA": "AAA-CCC"}), PAIRS, same_fund=True),
      "missing: CCC-AAA; the name of no pair: AAA-CCC"),
     (lambda: study.screen(D, of_pairs(D, abs), PAIRS, same_fund=True, beyond=D.frame()), "a column for each fund or pair, named after it; missing: AAA-BBB"),
+    # two frames that each lack a pair are not one whole frame together
+    (lambda: study.screen(D, of_pairs(D, abs), PAIRS, same_fund=True, beyond={"a": of_pairs(D, abs)[["AAA-BBB"]], "b": of_pairs(D, abs)[["CCC-AAA", "BBB-CCC"]]}),
+     "named after it; missing: CCC-AAA, BBB-CCC"),
     (lambda: study.screen(D, D.frame(), PAIRS, pool=True), "missing: AAA-BBB"),
     (lambda: study.screen(D, X, {**PAIRS, "pairs": [("AAA", "AAA")]}), 'give pairs: a list of two different symbols of data.symbols each, such as [("'),
     (lambda: study.screen(D, X, {**PAIRS, "pairs": "AAA-BBB"}), "give pairs: a list of two different symbols"),

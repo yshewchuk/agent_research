@@ -239,7 +239,7 @@ def _wanted(bars: _Bars, asked) -> dict:
     out: dict = {}
     for d in asked:
         for o in _later.parse(d, bars.symbols, bars.intraday, bars.market.placement_bars):
-            out.setdefault(o, o.fund if "pairs" in d else o.symbol)
+            out.setdefault(o, o.symbol if d.get("pairs") is None else o.fund)
     return out
 
 
@@ -421,12 +421,14 @@ def _beyond_each(bars: _Bars, given, outcomes: list[_Column], pairs: list[tuple[
     if given is None:
         return None
     engine, own = _beyond(given)
-    own = _values(bars, own, "beyond") if own else []
     asked = {j for _i, j in pairs}
-    named = {c.fund for c in own if c.fund is not None} if same_fund else set()
-    if missing := [f for f in dict.fromkeys(y.fund for j, y in enumerate(outcomes) if j in asked) if named and f not in named]:
-        raise ValueError("with same_fund a frame given as beyond needs a column for each fund or pair, named after it; "
-                         f"missing: {', '.join(missing[:5])}")
+    funds = dict.fromkeys(y.fund for j, y in enumerate(outcomes) if j in asked)
+    for name, table in own.items() if same_fund else ():
+        named = {c.fund for c in _values(bars, {name: table}, "beyond")} - {None}
+        if missing := [f for f in funds if named and f not in named]:
+            raise ValueError("with same_fund a frame given as beyond needs a column for each fund or pair, named after it; "
+                             f"missing: {', '.join(missing[:5])}")
+    own = _values(bars, own, "beyond") if own else []
     return [_controls([c.x for c in own if not same_fund or c.fund in (None, y.fund)] + ([_expected(bars, y.of)] if engine else []))
             if j in asked else [] for j, y in enumerate(outcomes)]
 
