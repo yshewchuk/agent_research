@@ -214,6 +214,22 @@ def test_work_of_another_store_or_on_later_data_stays_out(recorded):
     assert looked == ["str-0003"]
 
 
+def test_a_real_backtest_in_the_record_of_what_was_tried(recorded):
+    """The rest of `versions_of` is tested on made-up records in tests/test_tried.py."""
+    code = STRATEGY.replace('"entry": 1.0', '"entry": 0.9').replace('return {"BBB"', 'return {} if data.price("BBB") < 0 else {"BBB"')
+    rid = new_run(recorded)
+    result = backtest(recorded, code, rid, grid={"entry": [0.7, 0.9]}, claim="lower_risk", tries="Lower bar, both funds")["result"]
+    tried = tools.search_ledger(recorded, rid, {"versions_of": "sig-0001"})["result"]["tried"]
+    end_run(recorded, rid)
+    found = [dict(zip(tried["columns"], row)) for row in tried["rows"]]
+    (row,) = [r for r in found if r["tries"]]
+    assert row == {"id": row["id"], "tries": "Lower bar, both funds", "claim": "lower_risk", "funds": ["AAA", "BBB"],
+                   "params": {"entry": [0.9, 0.7], "weight": 0.9}, "other_signals": [], "position_details": [],
+                   "annual_edge": round(result["outlook"]["edge"]["annual_edge"], 4), "t": round(result["outlook"]["screen"]["t"], 2),
+                   "walk_forward_sharpe": round(result["walk_forward"]["chained"]["sharpe"], 2), "submitted_as": None}
+    assert "str-0002" in [r["submitted_as"] for r in found]
+
+
 def test_the_card_leaves_it_out(recorded):
     ledger = Ledger(recorded.ledger_dir)
     spec = next(s for s in ledger.strategies() if s["strategy_id"] == "str-0002")

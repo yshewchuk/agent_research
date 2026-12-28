@@ -521,7 +521,7 @@ def _tried_row(ctx: RunContext, trial: dict, signal_id: str, submitted: dict[tup
     if funds is None:                 # not logged where a strategy may hold any fund
         funds = sorted(f for f, weight in (edge.get("fair_benchmark_weights") or {}).items() if weight)
     declared = trial.get("declared") or result.get("parameters") or {}
-    params = {name: [value, *(v for v in grid[name] if v != value)] if name in grid else value for name, value in declared.items()}
+    params = {name: list(dict.fromkeys([value, *grid[name]])) if name in grid else value for name, value in declared.items()}
     row = [trial["id"], trial.get("tries"), claim_of(trial), funds, params,
            [s for s in _signals_read(trial) if s != signal_id], _position_details(ctx.ledger.read_code(trial["code_sha256"])),
            _rounded(edge.get("annual_edge"), 4), _rounded(screen["t"] if "t" in screen else edge.get("t"), 2),

@@ -297,7 +297,9 @@ def test_scripted_developer_submits_and_traces(developer, capsys):
     checked = call(session, "check_constraints", code=CODE)
     assert checked["permitted"] and checked["measured_from"]["bar"] == 70
     grid = {"size": [.5, 1, 1]}
-    result = call(session, "run_research_backtest", code=CODE, grid=grid)
+    unused = call(session, "search_ledger", not_used_in="backtests")["counts"]["signals"]
+    result = call(session, "run_research_backtest", code=CODE, grid=grid, tries="Hold while the pulse is on")
+    assert "overlap" not in result                                  # on daily bars only
     assert result["trials_counted"] == 2 and result["grid_points_tried"] == 6
     assert result["simulations"] == 8  # declared run reused, one other grid point, three tests, three stresses
     assert result["measured_from"] == checked["measured_from"]
@@ -317,6 +319,13 @@ def test_scripted_developer_submits_and_traces(developer, capsys):
     assert beside["claim_figures"]["t"] > 2 and len(beside["by_year"]["rows"]) == len(result["full_period"]["by_year"])
     submitted = call(session, "submit_strategy", code=CODE, title="Pulse", description="Test", rationale="Test")
     sid = submitted["strategy_id"]
+    tried = call(session, "search_ledger", versions_of="sig-0001")["tried"]
+    row = dict(zip(tried["columns"], tried["rows"][0]))
+    assert (row["tries"], row["submitted_as"], row["params"]["size"]) == ("Hold while the pulse is on", sid, [1, .5])
+    assert (row["annual_edge"], row["t"]) == (round(result["outlook"]["edge"]["annual_edge"], 4), round(result["outlook"]["edge"]["t"], 2))
+    assert row["walk_forward_sharpe"] == round(result["walk_forward"]["chained"]["sharpe"], 2)
+    assert row["schedule"] == {"decisions": ["close-7", "close-2"], "flat": True} and row["funds"]
+    assert call(session, "search_ledger", not_used_in="strategies")["counts"]["signals"] == unused - 1
     end_run(inst, rid)
     ledger = Ledger(inst.ledger_dir)
     spec, code = checked_spec(ledger, sid)
