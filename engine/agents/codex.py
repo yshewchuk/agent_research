@@ -30,7 +30,7 @@ from typing import ClassVar
 
 from ..config import ConfigError, Instance
 from . import SERVER_NAME, AgentError
-from .settings import _mapping, check_outside, inside, load_agents_config, load_budget
+from .settings import _mapping, check_outside, effort_for, inside, load_agents_config, load_budget, model_for
 
 TESTED = ("0.180.0",)
 SYSTEM_SETTINGS = Path("/etc/codex")       # read by every session, whatever its home: settings, requirements, skills
@@ -287,11 +287,12 @@ def check_login(home: Path) -> None:
 
 @dataclass
 class Codex:
-    """What stands where settings.BenchAPI does for the other providers. Kept only by the bench."""
+    """What stands where settings.BenchAPI does for the other providers. Kept only by the bench and by `for_own_data`."""
     home: Path                                   # holds the login, and is never a session's home
     command: str
     models: dict[str, dict] = field(repr=False)  # Codex's own list: the efforts of each model and what it is sent
     stand_in: StandIn | None = None              # set for a dry run
+    own_data: bool = False                       # a run on the owner's data, which the instance allows (`for_own_data`)
     provider: ClassVar[str] = "codex"
     takes_effort: ClassVar[bool] = True
 
@@ -327,6 +328,20 @@ class Codex:
         except (ValueError, KeyError, TypeError):
             raise AgentError("Codex did not list its models") from None
         return given
+
+    @classmethod
+    def for_own_data(cls, inst: Instance, role: str, store: str, assignment: str, model: str | None, effort: str | None, say=print) -> Codex:
+        """For one run on this instance's own data, after the dry run. Raises unless the owner allows it here."""
+        if (_mapping(inst, "agents").get("codex") or {}).get("own_data") is not True:
+            raise AgentError("this would send texts, tables and charts made from this instance's data to OpenAI. To allow it, "
+                             "set codex.own_data: true in config/agents.yaml (docs/bench.md, \"Codex on your own data\")")
+        if role not in ("finder", "developer"):
+            raise AgentError("only finders and developers can run on Codex")
+        api = replace(cls.load(inst), own_data=True)
+        api.check_model(model_for(inst, role, model), effort_for(inst, role, effort))
+        with tempfile.TemporaryDirectory(prefix="research-codex-") as folder:
+            api.prepare(inst, role, store, assignment, [model], effort, folder=Path(folder) / "dry-run", parallel=1, say=say)
+        return api
 
     def _executable(self) -> str:
         found = shutil.which(self.command, path=environment(self.home)["PATH"])
@@ -370,7 +385,7 @@ class Codex:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 os.close(fd)
-                raise AgentError(f"another benchmark is using the login in {home}") from None
+                raise AgentError(f"another benchmark or run is using the login in {home}") from None
             _logins[home] = fd
 
     def prepare(self, source: Instance, role: str, store: str, assignment: str, models: list[str | None], effort: str | None, *,

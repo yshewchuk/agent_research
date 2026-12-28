@@ -398,7 +398,7 @@ def test_one_benchmark_for_each_login(made, tmp_path, monkeypatch):
     api.stopped = "the limit was reached"
     assert linked.stopped == other.stopped == "the limit was reached" and BenchAPI.load(inst, "codex", None).stopped is None      # a new benchmark tries again
     monkeypatch.setattr(codex, "_logins", {})                         # as another process would find it
-    with pytest.raises(AgentError, match="another benchmark is using the login"):
+    with pytest.raises(AgentError, match="another benchmark or run is using the login"):
         api.hold()
 
 
@@ -505,6 +505,44 @@ def test_ctrl_c_leaves_nothing_running(command, tmp_path, scripted, capsys):
         worker.join()
     assert ended == 130
     assert none_left(tmp_path) and list((tmp_path / "work").iterdir()) == []
+
+
+def own_run(inst, *more, role="finder", assignment="finder_open.md"):
+    return main(["agent", "run", "--instance", str(inst.path), "--role", role, "--store", "disguised", "--assignment", assignment,
+                 "--model", MODEL, "--provider", "codex", *more])
+
+
+@pytest.mark.parametrize("allowed", [None, False, "true", 1])
+def test_own_data_goes_nowhere_unless_the_owner_allows_it(tmp_path, scripted, capsys, allowed):
+    """The login is not even looked at, and no run begins."""
+    answer, seen = scripted
+    answer(["Done."])
+    inst = make_instance(tmp_path / "inst")
+    login = dict(home=str(make_login(tmp_path / "login")), command=str(codex_stub.install(tmp_path / "bin")))
+    set_config(inst, "agents", work_dir=str(tmp_path / "work"), codex=login | ({} if allowed is None else {"own_data": allowed}))
+    assert own_run(inst) != 0 and "set codex.own_data: true" in capsys.readouterr().err
+    assert seen == [] and codex._logins == {} and not list((inst.path / "ledger/runs").glob("*"))
+
+
+def test_a_run_on_own_data(command, tmp_path, scripted, capsys):
+    answer, seen = scripted
+    model = answer([call("list_universe", {})], [NOTHING], ["Final report."])
+    inst = make_instance(tmp_path / "inst")
+    set_config(inst, "agents", provider="claude", work_dir=str(tmp_path / "work"),
+               codex=dict(home=str(make_login(tmp_path / "login")), command=str(command), own_data=True))
+    assert own_run(inst, role="evaluator", assignment="evaluator_open.md") != 0
+    assert "only finders and developers" in capsys.readouterr().err and seen == []
+    assert own_run(inst, "--effort", "high") == 0, capsys.readouterr().err
+    assert seen == [True, False] and len(model.requests) == 3                 # a dry run on a copy, then the session
+    assert "exactly our tools and texts" in capsys.readouterr().err
+    folder, = (inst.path / "reports/runs").iterdir()                          # the dry run left nothing in the instance
+    summary = json.loads((folder / "agent_summary.json").read_text())
+    assert (summary["provider"], summary["model"], summary["effort"], summary["ended"]) == ("codex", MODEL, "high", "finished")
+    assert summary["nothing_found_reported"] and none_left(tmp_path)
+    held = codex._logins.copy()
+    codex._logins.clear()                                                     # as another process would find it
+    assert own_run(inst) != 0 and "another benchmark or run is using the login" in capsys.readouterr().err
+    codex._logins.update(held)
 
 
 def test_no_session_after_the_plans_limit(tmp_path, scripted, capsys):

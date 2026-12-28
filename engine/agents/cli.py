@@ -33,6 +33,9 @@ def add_parsers(sub, add_instance) -> None:
     r.add_argument("--effort", choices=EFFORTS,
                    help="effort level (default: efforts.<role> in config/budgets.yaml, else medium)")
     r.add_argument("--max-turns", type=int, metavar="N", help="default: per_run.max_turns in config/budgets.yaml")
+    r.add_argument("--provider", choices=("claude", "codex"), default="claude",
+                   help="codex: OpenAI's Codex CLI on a ChatGPT plan, only where codex.own_data in config/agents.yaml is true: "
+                        "what the agent sees of your data then goes to OpenAI (docs/bench.md)")
     r.set_defaults(func=cmd_agent_run)
 
     s = asub.add_parser("score", help="compare what ended runs registered with the relationships known to be in a store")
@@ -218,8 +221,13 @@ def cmd_agent_run(args) -> int:
     inst = resolve_instance(args.instance)
     try:
         with terminate_as_interrupt():
+            api = None
+            if args.provider == "codex":
+                from .codex import Codex
+                api = Codex.for_own_data(inst, args.role, args.store, args.assignment, args.model, args.effort,
+                                         say=lambda text: print(text, file=sys.stderr, flush=True))
             summary = run_agent(inst, args.role, args.store, args.assignment, args.variant, args.model, args.max_turns,
-                                effort=args.effort, strategy_id=args.strategy, signal_id=args.signal)
+                                effort=args.effort, strategy_id=args.strategy, signal_id=args.signal, bench_api=api)
     except KeyboardInterrupt:
         print("interrupted: the agent was stopped, its run ended and its folders removed", file=sys.stderr)
         return 130
