@@ -326,9 +326,15 @@ Volatility and volume mostly go on as they were. A signal that only restates the
 
 **Why the partial result has to be corrected.** The baseline is one mixture of a few averages of the past. Any other average still adds a little to it, on the finder's bars and on the held-back bars alike, so a range around the measured figure confirmed up to a third of such signals. And a rank within the held-back stretch knows what the rest of the stretch was like, which gives signals made from the fund's own price the lean described above. `result_less_lean` is the same figure with both taken out:
 
-1. The outcome is divided by the baseline, which takes its level out, and placed among the finder's bars as for returns (on five-minute bars, among those at the same time of day). The signal is placed among the finder's values.
-2. The recent past is described by averages of the outcome's own past, each as the log of its ratio to the baseline: exponential averages over 2, 5, 10, 20, 40 and 100 bars and the average of all bars so far. On five-minute bars they are the averages of the last 3, 10, 30, 78, 390 and 1,560 bars and of today so far, and for volatility the root mean square of the last 78 and 390, each against what is usual at those times of day. The baseline's own place, its square and its cube are added.
+1. The outcome is divided by the baseline, which takes its level out, and placed among the finder's bars as for returns. The signal is placed among the finder's values.
+2. The recent past is described by averages of the outcome's own past, each as the log of its ratio to the baseline: exponential averages over 2, 5, 10, 20, 40 and 100 bars and the average of all bars so far. The baseline's own place, its square and its cube are added.
 3. The signal's and the outcome's parts are regressed on these, over the finder's bars only. The correlation is that of what the two fits leave on the held-back bars.
+
+On five-minute bars the day has a shape, and the past says more at some times of day than at others. So there:
+
+- The outcome is placed among the finder's at the same time of day. The signal and each part of the past are taken less their average on the finder's bars at that time of day. A signal that only says what time it is has nothing left.
+- The past is described by exponential averages over 2, 4, 8 and so on up to 2,048 bars, the average of all bars and of today so far, the roots of averages of squares over 10, 30, 78 and 390 bars, and the usual outcome at that time of day.
+- Each part of the past is also added times the time of day and times its square.
 
 **The range** is made as for returns, from runs of *L* units about zero, with *L* at least *N* / 8. The finder's bars give the fits, so the variance of the fit is added: what each finder's bar contributes to the sum through the coefficients, in runs of *L* units too. A signal that is the baseline on another scale has nothing left, and counts as unconfirmed.
 
@@ -354,7 +360,10 @@ Volatility and volume mostly go on as they were. A signal that only restates the
 | distance from own 200-day average | 2 / 4 / 2 | 4 / 2 / 4 | 4 / 5 / 4 | 8 / 7 / 9 | 12 / 9 / 8 | 13 / 12 / 12 |
 | a value without effect | 2 / 6 / 4 | 2 / 4 / 3 | 6 / 6 / 3 | 8 / 6 / 5 | 2 / 4 / 4 | 6 / 3 / 5 |
 
-@@NOTES
+- *Overall.* Signals that restate the past are confirmed 4.4% of the time on average and 9.0% at most, against 78% and 100% by rule 2. Signals that know nothing: 3.8% and 8.0%, against 7.2% and 15.0%.
+- *By direction*, no case had more than 7.5% on one side.
+- *Without the drift* (80 markets, so each figure is uncertain by about 2.4 points): 3.3% on average for signals that restate the past, 4.7% for those that know nothing, 11.2% at most.
+- *With 1,000 and 252 bars* (80 markets): 3.4% and 3.1% on average, 10.0% at most.
 
 **What it can confirm.** A value that moves the next bar's log volatility and log volume by a given amount for each standard deviation of itself (`--planted`), 120 markets each (`--drift 0.5 --seed 20261228`), confirmed at horizons 1 / 5 / 20, with the average partial result on the held-back bars:
 

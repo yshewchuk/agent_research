@@ -145,6 +145,23 @@ def test_the_recent_past_holds_nothing_later(bars):
         assert np.isfinite(whole[-1]).all() and np.allclose(whole[:cut], part_, rtol=1e-9, atol=0, equal_nan=True)
 
 
+def test_on_five_minute_bars_the_time_of_day_adds_nothing():
+    market, _, _, known = study.session_activity(np.random.default_rng(3), 125, 0.3, 0.5)
+    spec, day = OutcomeSpec("forward_volume", "A", 5, window="bars"), study.SESSION
+    clock = market.clock["since_open"].astype(float)
+
+    def of(values):
+        whole = stretch(market, values, spec, 25 * day)
+        return whole.only(whole.units < 40), stretch(market, values, spec, 65 * day)
+    assert judge(spec, *of(np.cos(clock)), None)["unavailable"].endswith("the time of day taken out")
+    finder, held = of(known)
+    assert judge(spec, finder, held, None)["range_90"][0] > 0
+    # a time of day the finder had no bar at has nothing to be set against, and is left out
+    early = finder.only(finder.slots < 60)
+    got = judge(spec, early, held, None)
+    assert got["result_less_lean"] == judge(spec, early, held.only(held.slots < 60), None)["result_less_lean"]
+
+
 def test_old_cards_are_judged_against_todays_baseline():
     """The baseline of the first definition was easy to add to. The outcome is the same under each."""
     market, signals, _ = activity()

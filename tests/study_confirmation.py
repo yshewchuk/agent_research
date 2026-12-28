@@ -369,7 +369,9 @@ def activity_sessions(finder, held, drift, planted, seed, i) -> dict:
     out = {}
     for kind in ("forward_volatility", "forward_volume"):
         size = (market.arrays["volume"][:, 0] if kind == "forward_volume" else np.abs(np.diff(a, prepend=0.0))) / shape
-        signals = {"PLANTED": known} if planted else {**nothing, "a value without effect": known, **restated(size, shape)}
+        plain = {"restated: mean of 12, day's shape left in": size * shape, "restated: mean of 12, day's shape taken out": size}
+        plain = {k: pd.Series(v).rolling(12, min_periods=1).mean().to_numpy() for k, v in plain.items()}
+        signals = {"PLANTED": known} if planted else {**nothing, "a value without effect": known, **restated(size, shape), **plain}
         for window in ({"horizon": 12}, {"window": "to_close"}, {"window": "overnight"}):
             if (kind, window.get("window")) == ("forward_volume", "overnight"):
                 continue
