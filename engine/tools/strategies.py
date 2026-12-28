@@ -77,6 +77,7 @@ CHECK_NAMES = {"static": "the static check", "backtest": "a successful run_resea
                "undeclared": "no undeclared numbers"}
 MAX_IDEAS = 5                # ideas handed back to the finders with one decline or submission
 MAX_IDEA_LENGTH = 500
+MAX_TRIES = 200              # characters of `tries`, a developer's own line on a version
 MEASURED_CHECK = "measured_period"      # the check that refuses a strategy with no bar to measure
 STAND_IN_EXAMPLE = "STAND_INS = {\"<the late signal>\": \"<another signal listed in SIGNALS>\"}"
 MEASURED_NOTE = ("The strategy is measured from this day: the first on which every signal it reads (or the signal's "
@@ -461,7 +462,8 @@ def _distinct_points(declared: dict, grid: dict | None) -> int:
 def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     """Input: {"code": strategy text, "grid": optional {parameter: [values]}, "claim": optional,
     one of CLAIMS, `return` when left out: which claim the outlook measures, "max_risk": optional, the most
-    the strategy will risk, a share of the account}.
+    the strategy will risk, a share of the account, "tries": optional, a line in the developer's own words on what
+    this version tries, kept in the trial log for search_ledger's `versions_of`}.
 
     Output: the first measured day (`measured_from`: {"day", "bar", "bars", "last_to_start",
     "note"}); the full-period statistics from that day and by year; the four benchmarks from the
@@ -474,9 +476,9 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     how the evaluator will measure the full-period run at its screen and evidence check, and the
     family's tests left (engine/tools/outlook.py), which runs no code and counts no trial.
     """
-    inp = Inputs(args, "code", "grid", "claim", "max_risk")
+    inp = Inputs(args, "code", "grid", "claim", "max_risk", "tries")
     code = inp.code("decide", "(data, state, params)")
-    claim, max_risk = take_claim(ctx, inp), take_max_risk(ctx, inp)
+    claim, max_risk, tries = take_claim(ctx, inp), take_max_risk(ctx, inp), inp.text("tries", MAX_TRIES, required=False)
     inp.check()
     static_check(ctx, code)
     grid = _grid(args.get("grid"), _declarations(code)[0])         # what is wrong with the call itself comes first
@@ -485,7 +487,7 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     if p.schedule is not None:
         from .intraday import backtest
         with _apart(ctx, code, inputs, p.signals, p.funds) as apart:
-            return backtest(ctx, code, p, grid, apart)
+            return _with_tries(backtest(ctx, code, p, grid, apart), tries)
     m, funds, start = inputs.market, p.funds, p.start
     s = ctx.settings
     train, test, gap = s["walk_forward_train_bars"], s["walk_forward_test_bars"], s["walk_forward_gap"]
@@ -495,7 +497,12 @@ def run_research_backtest(ctx: RunContext, args: dict) -> Reply:
     if train >= len(m) - start:
         raise Rejected("walk_forward", _too_short(m, p, train))
     with _apart(ctx, code, inputs, p.signals, funds) as apart:
-        return _backtest(ctx, code, p, grid, claim, max_risk, inputs, local, (train, test, gap), apart)
+        return _with_tries(_backtest(ctx, code, p, grid, claim, max_risk, inputs, local, (train, test, gap), apart), tries)
+
+
+def _with_tries(reply: Reply, tries: str | None) -> Reply:
+    reply.record["tries"] = tries
+    return reply
 
 
 def _backtest(ctx: RunContext, code: str, p: Prepared, grid: dict | None, claim: str, max_risk: float | None,

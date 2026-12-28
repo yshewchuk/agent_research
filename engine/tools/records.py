@@ -1,6 +1,7 @@
 """search_ledger, report_nothing_found and request_tool."""
 from __future__ import annotations
 
+import ast
 import json
 import re
 from collections import Counter
@@ -381,7 +382,9 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
     """Input, all optional: {"group": one of GROUPS' names, "fund", "outcome_kind", "query": text
     in a title or an outcome, a signal id used, or the name of what a formula reads, "after": an
     item's id, to list only older ones, "id": one item's full card, whatever else is sent}. The
-    filters are combined. A developer in a daily store also has "confirmation".
+    filters are combined. A developer in a daily store also has "confirmation", and every developer "not_used_in"
+    (one of UNUSED: only the confirmed signals that no recorded strategy reads, or that no backtest with a result
+    has read) and "versions_of": a signal's id.
 
     Output without `id`: {"cap", "rule", "counts", "signals_by_fund", "left", "signals",
     "nothing_found", "strategies", "declines", "detail"} for the run's own store. Each group is a
@@ -395,6 +398,9 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
 
     With `id`: {"cap", "rule", "item"}, that item's full card.
 
+    With `versions_of`: {"cap", "rule", "tried"}, the strategies backtested with that signal in any run of this store
+    on data no later than this run's (`_tried`), from the trial log. `after` is then the id of a row.
+
     Work seen through a later date than the run's cap shows only its id, title, outcome and
     status, and is filtered by those alone. A signal's full card may hold `unseen`, its
     measurements on bars its finder never saw: in full for a developer, and for anyone else only
@@ -406,19 +412,26 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
     see and nothing else, so it is the same whether or not such work exists.
     """
     confirmable = ctx.role == "developer" and ctx.interval != "5m"      # a five-minute developer sees confirmed signals only
-    inp = Inputs(args, "group", "fund", "outcome_kind", "query", "after", "id", *(("confirmation",) if confirmable else ()))
+    developer = ("not_used_in", "versions_of") if ctx.role == "developer" else ()
+    inp = Inputs(args, "group", "fund", "outcome_kind", "query", "after", "id", *(("confirmation",) if confirmable else ()),
+                 *developer)
     kinds = OUTCOME_KINDS if ctx.interval == "5m" else (*OUTCOME_KINDS, GROUP_KIND)
     group, outcome_kind = _one_of(inp, "group", tuple(GROUPS.values())), _one_of(inp, "outcome_kind", kinds)
     status = _one_of(inp, "confirmation", (confirmation.CONFIRMED, confirmation.UNCONFIRMED)) if confirmable else None
     fund = (inp.text("fund", 40, required=False) or "").upper() or None
     query = inp.text("query", 100, required=False)
-    after, wanted = inp.text("after", 40, required=False), inp.text("id", 40, required=False)
+    after, wanted = inp.text("after", 120, required=False), inp.text("id", 40, required=False)
+    unused, versions_of = (_one_of(inp, "not_used_in", UNUSED), inp.text("versions_of", 40, required=False)) if developer else (None, None)
+    if wanted and versions_of:
+        inp.problem("send id for a card or versions_of for what was tried with a signal, not both")
     inp.check()
     entries = _newest_first(_entries(ctx))
     scope = {"cap": ctx.cap, "rule": VISIBILITY_RULE}
     if ctx.interval == "5m" and ctx.role == "developer":
         scope.update(interval="5m", blocks=ctx.record["blocks"],
                      rule="Only confirmed signals and work on five-minute bars through this run's cap are shown.")
+    if versions_of:
+        return Reply(result={**scope, "tried": _tried(ctx, entries, versions_of, after)})
     position = {ident: i for i, (_, ident, _) in enumerate(entries)}
     for name, ident in (("id", wanted), ("after", None if wanted else after)):
         if ident and ident not in position:
@@ -427,9 +440,12 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
         return Reply(result={**scope, "item": _full(ctx, *entries[position[wanted]])})
 
     outcomes = {ident: rec.get("outcome") for kind, ident, rec in entries if kind == "signal"}
+    used = _used(ctx, entries, unused) if unused else set()
+    if unused and confirmable and _has_confirmations(ctx):
+        status = status or confirmation.CONFIRMED
     items, start, left_out = [], 0, 0          # what matches, how much of it `after` skips, and what cannot be judged
     for i, (kind, ident, rec) in enumerate(entries):
-        if (group and GROUPS[kind] != group) or (status and kind != "signal"):
+        if (group and GROUPS[kind] != group) or ((status or unused) and kind != "signal") or ident in used:
             continue
         item = _compact(ctx, kind, ident, rec)
         found = [_about(kind, item, rec, outcomes, fund, outcome_kind) if fund or outcome_kind else True,
@@ -449,8 +465,110 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
         head["hidden"] = HIDDEN
     if left_out:
         head["left_out"] = f"{left_out} more items do not say what these filters ask about, and are not counted or listed"
-    given = {"group": group, "fund": fund, "outcome_kind": outcome_kind, "confirmation": status, "query": query}
+    given = {"group": group, "fund": fund, "outcome_kind": outcome_kind, "confirmation": status, "query": query,
+             "not_used_in": unused}
     return Reply(result=_listing(ctx, head, items, start, {k: v for k, v in given.items() if v}, _built_on(ctx, entries)))
+
+
+# ---------- what was tried with a signal ----------
+
+MAX_TRIED = 6_000            # bytes of the versions in one reply
+UNUSED = ("strategies", "backtests")                       # what `not_used_in` may name
+TRIED_COLUMNS = ("id", "tries", "claim", "funds", "params", "other_signals", "position_details", "annual_edge", "t",
+                 "walk_forward_sharpe", "submitted_as")
+# the names by which a strategy reads its own trades from `state` (engine/sandbox/strategy.py)
+POSITION_DETAILS = ("entry_price", "bars_held", "highest_close", "lowest_close", "return_since_entry", "bars_since_sold")
+TRIED_NOTE = ("A record of what was run, not a list of what is closed. A row rules out only itself: the same signal with another "
+              "entry, exit, holding time or size is another version, and one that is not here has no result on the record. "
+              "Under params a list holds the values tried, the declared one first. position_details are what the code "
+              "reads of its own trades. The figures are those the backtest itself gave on its development data; t is that of "
+              "the claim's screen. tries is the line its developer wrote, where there is one.")
+
+
+def _signals_read(trial: dict) -> list[str]:
+    return trial.get("signals") or (trial.get("backtest") or {}).get("signals") or []
+
+
+def _backtests(ctx: RunContext, listed: set[str], signal_id: str | None = None) -> list[dict]:
+    """The backtests with a result that this run may see, newest first: of its store, on data no later than its own, and
+    reading only signals it is shown (as `_built_on`)."""
+    found = [t for t in ctx.ledger.backtests(signal_id)
+             if t.get("store") == ctx.store and no_later(t.get("cap"), ctx.cap) and listed.issuperset(_signals_read(t))]
+    return sorted(found, key=lambda t: (t.get("time") or "", t["id"]), reverse=True)
+
+
+def _version(trial: dict) -> tuple:
+    """What makes two backtests one version: the same code, tried in the same way for the same job."""
+    return trial.get("code_sha256"), claim_of(trial), trial.get("max_risk"), json.dumps(trial.get("grid"), sort_keys=True)
+
+
+def _position_details(code: str) -> list[str]:
+    """Which of its position's details a strategy's text reads."""
+    try:
+        read = {node.attr for node in ast.walk(ast.parse(code)) if isinstance(node, ast.Attribute)}
+    except (SyntaxError, ValueError):
+        return []
+    return [name for name in POSITION_DETAILS if name in read]
+
+
+def _tried_row(ctx: RunContext, trial: dict, signal_id: str, submitted: dict[tuple, str]) -> list:
+    """One version, from its line in the trial log. Only named figures are taken: the outlook also holds how many
+    final tests were used, which is not about this version."""
+    result = trial.get("backtest") or {}
+    outlook, chained = result.get("outlook") or {}, (result.get("walk_forward") or {}).get("chained") or {}
+    edge, screen, grid = outlook.get("edge") or {}, outlook.get("screen") or {}, trial.get("grid") or {}
+    funds = (trial.get("funds") or {}).get("targeted")
+    if funds is None:                 # not logged where a strategy may hold any fund
+        funds = sorted(f for f, weight in (edge.get("fair_benchmark_weights") or {}).items() if weight)
+    declared = trial.get("declared") or result.get("parameters") or {}
+    params = {name: [value, *(v for v in grid[name] if v != value)] if name in grid else value for name, value in declared.items()}
+    row = [trial["id"], trial.get("tries"), claim_of(trial), funds, params,
+           [s for s in _signals_read(trial) if s != signal_id], _position_details(ctx.ledger.read_code(trial["code_sha256"])),
+           _rounded(edge.get("annual_edge"), 4), _rounded(screen["t"] if "t" in screen else edge.get("t"), 2),
+           _rounded(chained.get("sharpe"), 2), submitted.get(_version(trial)[:3])]
+    return [*row, trial.get("schedule")] if ctx.interval == "5m" else row
+
+
+def _rounded(value, places: int):
+    return round(value, places) if isinstance(value, float) else value
+
+
+def _tried(ctx: RunContext, entries: list[tuple[str, str, dict]], signal_id: str, after: str | None) -> dict:
+    """The versions of a strategy that were backtested with one signal, newest first, as many as fit in MAX_TRIED."""
+    recs = {ident: rec for kind, ident, rec in entries if kind == "signal"}
+    if signal_id not in recs:
+        raise Rejected("versions_of", f"nothing in this store's ledger is a signal with the id {signal_id!r}")
+    versions = {}
+    for trial in _backtests(ctx, set(recs), signal_id):
+        if signal_id in _signals_read(trial):
+            versions.setdefault(_version(trial), trial)               # the newest of a version that was run again
+    trials = list(versions.values())
+    start = 0
+    if after:
+        start = next((i for i, t in enumerate(trials, 1) if t["id"] == after), None)
+        if start is None:
+            raise Rejected("after", f"no version listed for {signal_id} has the id {after!r}; send no after to begin with the newest")
+    submitted = {(rec.get("code_sha256"), claim_of(rec), rec.get("max_risk")): ident for kind, ident, rec in entries
+                 if kind == "strategy" and no_later(rec.get("seen_through"), ctx.cap)}
+    rows, room = [], MAX_TRIED
+    for trial in trials[start:]:
+        row = _tried_row(ctx, trial, signal_id, submitted)
+        room -= _size(row) + 2
+        if room < 0 and rows:
+            break
+        rows.append(row)
+    left = len(trials) - start - len(rows)
+    return {"signal_id": signal_id, "title": recs[signal_id].get("title"), "versions": len(trials), "left": left,
+            **({"next": {"versions_of": signal_id, "after": rows[-1][0]}} if left else {}),
+            "columns": [*TRIED_COLUMNS, *(["schedule"] if ctx.interval == "5m" else [])], "rows": rows, "note": TRIED_NOTE}
+
+
+def _used(ctx: RunContext, entries: list[tuple[str, str, dict]], where: str) -> set[str]:
+    """The signals that a recorded strategy reads, or that a backtest with a result has read. A decline is neither."""
+    if where == "strategies":
+        return set(_built_on(ctx, entries))
+    listed = {ident for kind, ident, _ in entries if kind == "signal"}
+    return {sid for trial in _backtests(ctx, listed) for sid in _signals_read(trial)}
 
 
 def _one_of(inp: Inputs, key: str, choices: tuple[str, ...]) -> str | None:
