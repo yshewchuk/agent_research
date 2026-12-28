@@ -579,9 +579,18 @@ def test_a_reply_says_what_was_left_out_and_several_tables_share_its_room(inst, 
     doc = tools.explore(inst, finder, {"code": code})
     assert {k: len(t["rows"]) for k, t in doc["result"]["tables"].items()} == {"periods": 40, "rows": 20}
     assert [s.split(",")[0] for s in doc["result"]["left_out"]] == ["study.screen shows the strongest 20 of 50 rows"]
-    # a table of the code's own is never cut
+    # a table of the code's own keeps its first rows beside them, unless its rows are bars
+    code = (f"def explore(data):\n    own = pd.DataFrame({{c: range(90) for c in 'abcde'}})\n"
+            f"    return {{'own': own, 'study': study.screen(data, {many}, {outcome})}}\n")
+    doc = tools.explore(inst, finder, {"code": code})
+    tables, said = doc["result"]["tables"], doc["result"]["left_out"]
+    assert sum(len(t["rows"]) * len(t["columns"]) for t in tables.values()) <= 400 and min(len(t["rows"]) for t in tables.values()) > 25
+    assert len(said) == 2 and said[0].startswith("study.screen shows the strongest ")
+    assert f"table 'own' shows its first {len(tables['own']['rows'])} of 90 rows, in the order the code gave them (not the strongest), as many as fit" in said
+    assert tables["own"]["rows"][:2] == [[0] * 5, [1] * 5]
     doc = tools.explore(inst, finder, {"code": "def explore(data):\n    t = data.frame().iloc[:60]\n    return {'a': t, 'b': t * 2, 'c': t * 3}\n"})
-    assert doc["status"] == "error" and "at most 400 are returned" in doc["error"]["message"] and "left_out" not in str(doc)
+    assert doc["status"] == "error" and "at most 400 are returned, and one with a row for each bar is not cut" in doc["error"]["message"]
+    assert "left_out" not in str(doc)
 
 
 @needs_sandbox

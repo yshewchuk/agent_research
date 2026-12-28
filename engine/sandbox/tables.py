@@ -4,8 +4,10 @@ One table comes back as `table`. A dict that holds tables, or dicts with values 
 back as `tables`: each under its name, names inside names joined with " / ". What fits one table
 stays one: named numbers, and columns that share their row labels. Nothing is dropped or blanked
 silently: what a cell cannot show is refused with a message that says how to return it, text too long for a
-cell ends in an ellipsis, and only NaN, NaT and None are null. Tables that `study` made and that are too
-large together are cut to their strongest rows, and the reply says so (study.py, `_left_out`).
+cell ends in an ellipsis, and only NaN, NaT and None are null. Tables too large together share the room, and
+the reply says so: those that `study` made keep their strongest rows (study.py, `_left_out`), those of the
+code's own their first. Two things are refused instead: more than CUT_UP_TO times the room, and a table to
+be cut whose rows are bars. An agent gets summaries, and cutting is no way to read the first bars.
 """
 from __future__ import annotations
 
@@ -17,6 +19,8 @@ import pandas as pd
 
 CUT = "\u2026"
 MAX_NAME = 120                     # characters in a table's name
+CUT_UP_TO = 2                      # times the cells of a reply: tables larger than that together are no summary
+FEWEST_BARS = 10                   # fewer rows than this with a day for a label are no stretch of bars
 MAX_LABELS = 110                   # characters of a table's labels in an error: two lists fit the message
 HOW = ("Return tables by name, such as {'first': table_a, 'second': table_b}: each comes back labelled. For numbers, give "
        "each its own column")
@@ -143,27 +147,52 @@ def _check_summary(table: pd.DataFrame, ends) -> None:
         raise ValueError("summarise the five-minute bars before returning a table, even on a short history")
 
 
-def readable(out, data, job: dict) -> dict:
-    """{"table": one} or {"tables": {name: one, ...}}, one being {"columns", "index", "rows"}."""
-    limit, max_cells = int(job["max_text"]), int(job["max_cells"])
-    found = _split(out)
-    sizes = [t.shape for _, t in found]
-    cells = sum(max(1, r, c, r * c) for r, c in sizes)
-    if cells > max_cells and len(found) > 1:
-        from .study import _fitted
+def _are_bars(table: pd.DataFrame, days, to_the_minute: bool) -> bool:
+    """Whether the table has a row, or a column, for most bars of a stretch: then it holds bars and no summary
+    of them. Goes by its labels and by each of its columns, in any order, and by dates written as text too."""
+    long = 16 if to_the_minute else 10
 
-        cut = _fitted([t for _, t in found], max_cells)
-        if cut is not None:
-            found, cells = [(name, t) for (name, _), t in zip(found, cut)], max_cells
-    if len(found) == 1 and sizes[0][0] * sizes[0][1] > max_cells:
-        raise ValueError("the table has {} rows x {} columns = {} cells; at most {} are returned".format(
-            *sizes[0], sizes[0][0] * sizes[0][1], max_cells))
-    if cells > max_cells and len(found) > 1:
-        raise ValueError(f"the {len(found)} tables have {cells} cells together; at most {max_cells} are returned")
-    shown = {}
-    for name, table in found:
-        if job.get("interval") == "5m":
-            _check_summary(table, data.days)
+    def text(v) -> str:
+        s = str(v)
+        return s[:long] if not isinstance(v, str) or s[long:] in (":00", " 00:00:00") else s
+
+    place = {text(d): k for k, d in enumerate(days)}
+    labels = [axis.get_level_values(k) for axis in (table.index, table.columns) for k in range(axis.nlevels)]
+    for held in (*labels, *(table.iloc[:, k] for k in range(table.shape[1]))):
+        at = {place[t] for t in map(text, held) if t in place}
+        if len(at) >= FEWEST_BARS and len(at) > (max(at) - min(at) + 1) / 2:
+            return True
+    return False
+
+
+def _in_room(given: list[pd.DataFrame], data, job: dict) -> list[pd.DataFrame]:
+    """The tables as the reply shows them: cut where they have too many cells together, or refused."""
+    from .study import _fitted, _is_ours
+
+    max_cells, five_minutes = int(job["max_cells"]), job.get("interval") == "5m"
+    cells, cut = sum(max(1, r, c, r * c) for r, c in (t.shape for t in given)), given
+    if cells > max_cells:
+        cut = _fitted(given, max_cells) or (_fitted(given, max_cells, others=True) if cells <= CUT_UP_TO * max_cells else None)
+        said = (f"the {len(given)} tables have {cells} cells together" if len(given) > 1 else
+                "the table has {} rows x {} columns = {} cells".format(*given[0].shape, cells)) + f"; at most {max_cells} are returned"
+        if cut is None:
+            raise ValueError(said)
+    for whole, table in zip(given, cut):
+        if five_minutes:
+            _check_summary(whole, data.days)
+        if len(table) < len(whole) and not _is_ours(table) and _are_bars(whole, data.days, five_minutes):
+            raise ValueError(f"{said}, and one with a row for each bar is not cut. Summarise the bars first")
+    return cut
+
+
+def readable(out, data, job: dict) -> dict:
+    """{"table": one} or {"tables": {name: one, ...}}, one being {"columns", "index", "rows"}, and "of", the
+    rows it had, when it is a table of the code's own of which only the first are there."""
+    from .study import _is_ours
+
+    limit, found, shown = int(job["max_text"]), _split(out), {}
+    given = [t for _, t in found]
+    for (name, whole), table in zip(found, _in_room(given, data, job)):
         columns = [_text(c, limit) if isinstance(c, tuple) else _cell(c, limit, "a column label") for c in table.columns]
         index = [_text(i, limit) if isinstance(i, tuple) else _cell(i, limit, "a row label") for i in table.index]
         inside = "" if name is None else f" of table {_text(name, limit)!r}"
@@ -173,4 +202,6 @@ def readable(out, data, job: dict) -> dict:
         if label in shown:
             raise ValueError(f"two tables have the name {label!r}; give each a name of its own")
         shown[label] = {"columns": columns, "index": index, "rows": rows}
+        if len(table) < len(whole) and not _is_ours(table):
+            shown[label]["of"] = len(whole)
     return {"table": shown[None]} if None in shown else {"tables": shown}

@@ -369,14 +369,47 @@ def test_every_table_fits_a_reply_and_keeps_its_strongest_rows():
     for t, together in ((study.levels(D, X, GROUP, 5, periods=9), 6), (study.levels(D, X, EACH, 9, pool=True), 10),
                         (study.screen(D, X, EACH, pool=True, periods=9), 9), (study.states(D, X > 0, EACH, value=X, pool=True, periods=3), 3)):
         assert 200 < t.size <= 400 and len(t) % together == 0 and t["tried"].iloc[0] > len(t)
-    with pytest.raises(ValueError, match="2100 comparisons; at most 2000 are made in one call"):
-        study.screen(D, {f"v{i}": X for i in range(100)}, {**GROUP, "horizon": list(range(1, 22))})
-    with pytest.raises(ValueError, match="that is 2100 columns"):      # ranking is done once, taking rankings out for each outcome
-        study.screen(D, {f"v{i}": X for i in range(100)}, {**GROUP, "horizon": [1, 2, 3]}, beyond="baseline")
-    for call in (lambda: study.screen(D, {f"v{i}": X for i in range(450)}, GROUP), lambda: study.screen(
-            D, {f"v{i}": X for i in range(100)}, EACH, pool="only", periods=5)):
-        with pytest.raises(ValueError, match=r"that is 3\d\d\d columns .* at most 2000 are taken in one call. Ask for fewer"):
-            call()
+
+
+@needs_sandbox
+def test_the_reply_says_which_values_of_a_pool_were_taken(inst, finder):
+    doc = tools.explore(inst, finder, {"code": "def explore(data):\n    values = {f'v{i}': data.frame().shift(i) for i in range(110)}\n"
+                                               "    o = {'kind': 'forward_return', 'symbol': data.symbols, 'horizon': [1, 2, 3, 4, 5]}\n"
+                                               "    return study.screen(data, values, o, pool=True, rows=5)\n"})
+    fit = 2000 // (5 * (len(tools.list_universe(inst, finder)["result"]["symbols"]) + 1))
+    assert doc["status"] == "ok" and fit < 110, doc
+    assert doc["result"]["left_out"] == [f"study.screen took the first {fit} of 110 values, each with all its funds, the most one call may take; "
+                                         "tried and luck cover those. Ask for the others in another call"]
+
+
+def test_a_group_or_pool_over_the_limit_takes_the_first_values_with_all_their_funds(monkeypatch):
+    funds, many = len(D.symbols), {f"v{i}": X.shift(i) for i in range(12)}
+    for limits, call, fits, each in (
+            ({"MAX_TRIED": 15}, lambda v: study.screen(D, v, {**GROUP, "horizon": [1, 3]}), 7, 2),                 # comparisons bind
+            ({"MAX_COLUMNS": 5 * funds}, lambda v: study.screen(D, v, {**GROUP, "horizon": [1, 3]}), 5, 2),        # ranked once for both
+            ({"MAX_COLUMNS": 5 * funds}, lambda v: study.screen(D, v, {**GROUP, "horizon": [1, 3]}, beyond="baseline"), 2, 2),
+            ({"MAX_COLUMNS": 9 * funds}, lambda v: study.screen(D, v, EACH, pool="only", periods=2), 4, 2),
+            ({"MAX_TRIED": 3 * (funds + 1) + 1}, lambda v: study.screen(D, v, EACH, pool=True, rows=400), 3, funds + 1)):
+        with monkeypatch.context() as m:
+            m.setattr(study, "_not_made", [])
+            m.setattr(study, "MAX_TRIED_INTRADAY", 1)
+            for name, value in limits.items():
+                m.setattr(study, name, value)
+            t = call(many)
+            assert study._not_made == [{"call": "screen", "values": fits, "of": 12}] and set(t["tried"]) == {fits * each}
+            assert set(t.index) == {f"v{i}" for i in range(fits)}
+            alone = call({f"v{i}": many[f"v{i}"] for i in range(fits)})                    # as if only those had been asked for
+            pd.testing.assert_frame_equal(t, alone)
+            assert len(study._not_made) == 1
+    with monkeypatch.context() as m:                                                       # the first value alone is too much
+        m.setattr(study, "MAX_COLUMNS", funds)
+        with pytest.raises(ValueError, match=f"that is {24 * funds} columns .* at most {funds} are taken in one call. Ask for fewer"):
+            study.screen(D, many, EACH, pool="only", periods=2)
+    with monkeypatch.context() as m:
+        m.setattr(study, "MAX_TRIED", 1)
+        m.setattr(study, "MAX_TRIED_INTRADAY", 1)
+        with pytest.raises(ValueError, match="that is 24 comparisons; at most 1 are made in one call. Ask for fewer values, outcomes or periods"):
+            study.screen(D, many, {**GROUP, "horizon": [1, 3]})
 
 
 FIVES = FIVE.view()
