@@ -2,7 +2,8 @@
 
 A card keeps the status it was registered with. When the rule changes, `research recheck-signals`
 runs each card's stored code once on the bars it was measured on, checks that this gives the
-result the card records, and applies the new rule. By default it only says what would change. With
+result the card records, and applies the rule in force for what it predicts. By default it only lists
+what would change, with the plain result and the one judged, and writes nothing. With
 --record the outcome is added beside the card (`rechecks.jsonl`, engine/ledger.py), with its date
 and the rule's number, and from then on decides which strategies may read the signal
 (engine/confirmation.py). The card itself, its first status included, stays as it was.
@@ -22,7 +23,7 @@ import numpy as np
 
 from .config import Instance
 from .confirmation import confirmation, status_text
-from .heldback import RULE, stretch
+from .heldback import RULE, ADDED_RULE, rule_of, stretch
 from .ledger import Ledger, LedgerError
 from .measure import spearman
 from .outcomes import group_of, stored_outcome
@@ -71,15 +72,17 @@ def _refuse(card: Mapping) -> None:
     if "measurements" not in unseen:
         raise LeftAlone(f"its held-back measurement is unavailable ({unseen.get('unavailable')}), so there is nothing to "
                         "reproduce")
-    if (unseen.get("judged") or {}).get("rule") == RULE:
-        raise LeftAlone(f"it was registered under rule {RULE} already")
+    rule = rule_of(card["outcome"]["kind"])
+    if (unseen.get("judged") or {}).get("rule") == rule:
+        raise LeftAlone(f"it was registered under rule {rule} already")
     for r in card.get("rechecks") or []:
-        if r.get("rule") == RULE:
-            raise LeftAlone(f"it was re-checked by rule {RULE} on {r['date'][:10]} already")
+        if r.get("rule") == rule:
+            raise LeftAlone(f"it was re-checked by rule {rule} on {r['date'][:10]} already")
 
 
-def _judged(ctx, card: Mapping) -> dict:
-    """The `judged` block for the card, once its recorded results have been reproduced."""
+def _judged(ctx, card: Mapping) -> tuple[dict, float | None]:
+    """The `judged` block for the card, once its recorded results have been reproduced, and its plain rank
+    correlation on the held-back bars."""
     try:
         data = ctx.signal_data(card, ctx.unseen_data())
         market = data.market()
@@ -109,12 +112,12 @@ def _judged(ctx, card: Mapping) -> dict:
                for k, v in {"usable_bars": len(own.values), "result": result}.items() if not _same(before[k], v)]
     if differ:
         raise LeftAlone("it does not reproduce what its card records (" + "; ".join(differ[:3]) + ")")
-    return block["judged"]
+    return block["judged"], block["measurements"]["rank_correlation"]
 
 
 def recheck(inst: Instance, store: str, ids: list[str] | None = None, record: bool = False) -> Iterator[dict]:
     """One row per signal of the store (or of `ids`), in the order of their runs: {"signal_id", "title", "duplicate_of",
-    "before", "after", "judged", "recorded"}, or "left_alone" with the reason."""
+    "before", "after", "plain", "judged", "recorded"}, or "left_alone" with the reason."""
     ledger = Ledger(inst.ledger_dir)
     cards = [ledger.read_signal(i) for i in ids] if ids else ledger.signals()
     other = [c["signal_id"] for c in cards if ids and c.get("store") != store]
@@ -149,20 +152,20 @@ def recheck(inst: Instance, store: str, ids: list[str] | None = None, record: bo
         with context as ctx:
             for card in due:
                 try:
-                    judged = _judged(ctx, card)
+                    judged, plain = _judged(ctx, card)
                 except LeftAlone as e:
                     yield row(card, left_alone=str(e))
                     continue
-                entry = {"rule": RULE, "judged": judged, "engine_commit": commit}
+                entry = {"rule": judged["rule"], "judged": judged, "engine_commit": commit}
                 after = confirmation({**card, "rechecks": [entry]})
                 saved = record and ledger.add_recheck(card["signal_id"], dict(entry, confirmation=after))
-                yield row(card, after=status_text(after), judged=judged, recorded=saved)
+                yield row(card, after=status_text(after), plain=plain, judged=judged, recorded=saved)
 
 
 def report(rows: Iterator[dict], store: str, record: bool) -> Iterator[str]:
     """The command's output, line by line."""
     changed = same = left = 0
-    yield f"Signals of the {store} store, judged by rule {RULE}:"
+    yield f"Signals of the {store} store, judged by rule {RULE} (returns) or {ADDED_RULE} (volatility and volume):"
     for r in rows:
         name = f"{r['signal_id']} ({r['title']}" + (f"; duplicate of {r['duplicate_of']})" if r["duplicate_of"] else ")")
         if "left_alone" in r:
@@ -180,7 +183,9 @@ def report(rows: Iterator[dict], store: str, record: bool) -> Iterator[str]:
             detail = j["unavailable"]
         else:
             low, high = j["range_90"]
-            detail = (f"{j['statistic']} {j['result']:.4g} on the held-back bars, {j['result_less_lean']:.4g} without its lean, "
+            both = "" if j["rule"] != ADDED_RULE else (f"plain rank_correlation {r['plain']:.4g} on the held-back bars. Beyond "
+                                                       f"the baseline: {j['finder_result']:.4g} on the finder's bars, ")
+            detail = (f"{both or j['statistic'] + ' '}{j['result']:.4g} on the held-back bars, {j['result_less_lean']:.4g} without its lean, "
                       f"90% range {low:.4g} to {high:.4g}")
         yield f"  {name}: {text}. {detail[:1].upper()}{detail[1:]}."
     yield f"{changed} changed, {same} as before, {left} left alone."

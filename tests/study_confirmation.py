@@ -22,7 +22,7 @@ import pandas as pd
 from engine.confirmation import CONFIRMED, confirmation
 from engine.heldback import LEVEL_BLOCKS, STANDARD_ERRORS, _variance, judge, stretch
 from engine.measure import bootstrap_range, rank, session_bootstrap_range, spearman
-from engine.outcomes import ENTRIES, OutcomeSpec, baseline_values, outcome_values as outcomes, parse_outcome, time_units
+from engine.outcomes import ENTRIES, OutcomeSpec, baseline_values, parse_outcome, time_units
 from engine.payoff import MIN_BLOCK, difference_range, high_and_low, smallest_effect
 from engine.sandbox.market import FIELDS, MarketData
 
@@ -165,15 +165,14 @@ def plain_verdict(own, held) -> int:
 
 
 def beyond(market, signals: dict, spec, start: int, cut: int) -> dict:
-    """{signal: [by the present rule, by rule 2]}. The bars of a specification are worked out once for all signals."""
-    ones, units = np.ones(len(market)), time_units(market, spec, start)
-    own, held = stretch(market, ones, spec, start), stretch(market, ones, spec, cut)
-    at = [np.flatnonzero(np.isfinite(baseline_values(market, spec)) & np.isfinite(outcomes(market, spec)) & (np.arange(len(market)) >= s))
-          for s in (start, cut)]
-    inside = (units[0] + units[1])[at[0] - start] <= units[0][cut - start]           # the finder's outcomes end at its cap
+    """{signal: [by the present rule, by rule 2, its result beyond the baseline, and that less its lean]}. The bars of a
+    specification are worked out once for all its signals."""
+    bars, units = np.arange(len(market), dtype=float), time_units(market, spec, start)
+    own, held = stretch(market, bars, spec, start), stretch(market, bars, spec, cut)      # each bar's value is its number
+    own = own.only((units[0] + units[1])[own.values.astype(int) - start] <= units[0][cut - start])      # ending at the finder's cap
     out = {}
     for name, x in signals.items():
-        a, b = replace(own, values=x[at[0]]).only(inside), replace(held, values=x[at[1]])
+        a, b = (replace(s, values=x[s.values.astype(int)]) for s in (own, held))
         a, b = (s.only(np.isfinite(s.values)) for s in (a, b))
         judged = judge(spec, a, b, None)
         out[name] = [verdict(judged.get("finder_result") or 1.0, {"judged": judged}, "order"), plain_verdict(a, b),

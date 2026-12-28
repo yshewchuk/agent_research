@@ -9,10 +9,15 @@ reasons: the range includes zero, it lies on the opposite side, or the measureme
 unavailable.
 
 Which range depends on when the card was judged. The `judged` block beside the measurements holds
-the range of rule 2 (engine/heldback.py). A card registered before that block existed has none, and
+the range of the rule it was judged by (engine/heldback.py): rule 2 for returns, rule 3 for
+volatility and volume. A card registered before that block existed has none, and
 keeps the range of its ordinary measurement and so its status, until the owner re-checks it
 (engine/recheck.py): the latest re-check, kept beside the card, then decides. A signal that ranks a
 group of funds has no such block either: its own range (engine/groups.py) is the rule for it.
+
+Volatility and volume mostly go on as they were, so a signal of either is judged by rule 3 on what it
+says beyond the baseline (`baseline.partial_rank_correlation`), on the side of the finder's own. A card
+judged by an earlier rule was judged on its plain rank correlation and keeps its status until re-checked.
 
 That is a claim about **order**, the default. A signal tested under `"claim": "payoff"` is judged by
 the same rule on the statistic it claimed and no other: the mean outcome where it is high minus the
@@ -78,6 +83,11 @@ def judged_by(card: Mapping) -> Mapping | None:
     return block if isinstance(block, Mapping) else None
 
 
+def judged_beyond(card: Mapping) -> bool:
+    """Whether the status in force rests on what the signal says beyond the baseline (rule 3)."""
+    return (judged_by(card) or {}).get("statistic") == ADDED
+
+
 def confirmation(card: Mapping) -> dict | None:
     """{"status": "confirmed" or "unconfirmed", "reason": None or one of REASONS} from the
     card's own measurements, or None for a card with no `unseen` block (registered in a run that
@@ -94,7 +104,7 @@ def confirmation(card: Mapping) -> dict | None:
     else:
         statistic = "rank_correlation"
     found = _number(own.get(statistic)) if isinstance(own, Mapping) else None
-    if judged is not None and judged.get("statistic") == ADDED:
+    if judged_beyond(card):
         found = _number(judged.get("finder_result"))      # beyond today's baseline, which an older card was not measured with
     if judged is not None:
         span = judged.get("range_90")
