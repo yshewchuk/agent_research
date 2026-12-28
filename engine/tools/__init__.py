@@ -8,13 +8,16 @@ Each tool is a function of an open run and a JSON object, and gives back one JSO
 
 `call_tool` is the one way in: it runs the tool and writes the call to the run's trial log,
 whatever its fate (`request_tool` alone is kept elsewhere, and its document has no `trial_id`).
-A run is offered only its role's tools (ROLE_TOOLS); any other is refused.
+A run is offered only its role's tools (ROLE_TOOLS, and of OPTIONAL_TOOLS those its settings switch on);
+any other is refused.
 The same call is available as `research tool NAME --run RUN --json TEXT`.
 """
 from __future__ import annotations
 
 from ..ledger import Ledger
 from . import review
+from .closing import close_session as _close_session
+from .closing import switches
 from .common import MAX_FREE_FORM, Rejected, Reply, ToolError, call
 from .exploring import chart as _chart
 from .exploring import explore as _explore
@@ -52,6 +55,8 @@ TOOLS = {
     "request_tool": _request_tool,
 }
 TOOL_NAMES = tuple(TOOLS)
+# a finder's, in the runs whose record says so (`tools_for`)
+OPTIONAL_TOOLS = {"close_session": _close_session, "stock_group": _stock_group}
 
 # The tools each role is offered. A later role adds a line here.
 ROLE_TOOLS: dict[str, tuple[str, ...]] = {
@@ -66,18 +71,20 @@ ROLE_TOOLS: dict[str, tuple[str, ...]] = {
 
 def tools_for(role: str, record: dict | None = None) -> tuple[str, ...]:
     names = ROLE_TOOLS[role]
+    if role == "finder" and any(switches(record).values()):
+        names = (*names, "close_session")
     if role == "finder" and record and record.get("stock_groups") and record["store"] == "curated":
-        return (*names, "stock_group")
+        names = (*names, "stock_group")
     return names
 
 
 def call_tool(inst, run_id: str, name: str, args: dict | None = None) -> dict:
     """Run tool `name` for run `run_id` with the input `args`; returns the tool's JSON document."""
     tools, roles = TOOLS, ROLE_TOOLS
-    if name == "stock_group":
+    if name in OPTIONAL_TOOLS:
         record = Ledger(inst.ledger_dir).read_run(run_id)
         if name in tools_for(record["role"], record):
-            tools = dict(TOOLS, stock_group=_stock_group)
+            tools = {**TOOLS, name: OPTIONAL_TOOLS[name]}
             roles = dict(ROLE_TOOLS, finder=tools_for("finder", record))
     return call(inst, run_id, name, {} if args is None else args, tools, roles)
 
@@ -114,6 +121,10 @@ def report_nothing_found(inst, run_id: str, args: dict) -> dict:
     return call_tool(inst, run_id, "report_nothing_found", args)
 
 
+def close_session(inst, run_id: str, args: dict | None = None) -> dict:
+    return call_tool(inst, run_id, "close_session", args)
+
+
 def check_constraints(inst, run_id: str, args: dict) -> dict:
     return call_tool(inst, run_id, "check_constraints", args)
 
@@ -136,6 +147,6 @@ def request_tool(inst, run_id: str, args: dict) -> dict:
 
 test_signal.__test__ = False       # not a pytest test, whatever its name
 
-__all__ = ["TOOLS", "TOOL_NAMES", "ROLE_TOOLS", "MAX_FREE_FORM", "Rejected", "Reply", "ToolError", "call_tool", "list_universe",
+__all__ = ["TOOLS", "TOOL_NAMES", "OPTIONAL_TOOLS", "ROLE_TOOLS", "MAX_FREE_FORM", "Rejected", "Reply", "ToolError", "call_tool", "list_universe",
            "explore", "chart", "test_signal", "register_signal", "correct_signal", "search_ledger", "report_nothing_found",
-           "check_constraints", "run_research_backtest", "submit_strategy", "decline", "request_tool"]
+           "close_session", "check_constraints", "run_research_backtest", "submit_strategy", "decline", "request_tool"]

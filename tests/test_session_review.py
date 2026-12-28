@@ -213,6 +213,19 @@ def test_a_folder_without_a_benchmark_and_an_unknown_setup_are_refused(developer
 # ---------- the digest of finders ----------
 
 @needs_sandbox
+def test_the_reviewer_is_given_the_tools_the_settings_of_the_sessions_switch_on(graded):
+    done = open_finished(graded, None)
+    inst = done.instance(next(iter(done.card["markets"])))
+    before = (inst.config_dir / "research.yaml").read_bytes()
+    assert "close_session" not in agent_texts(done)[0]
+    set_config(inst, "research", closing_step=True)
+    try:
+        assert "overview" in agent_texts(done)[0]["close_session"]
+    finally:
+        (inst.config_dir / "research.yaml").write_bytes(before)
+
+
+@needs_sandbox
 def test_the_digest_follows_every_planted_effect_through_a_session(graded, tmp_path):
     before = {name: contents(graded / name) for name in ("markets", "setups", "trials", "private")}
     done, sessions, digest = digest_of(graded, tmp_path)

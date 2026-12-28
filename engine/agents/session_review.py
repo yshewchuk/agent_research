@@ -146,11 +146,13 @@ def agent_texts(done: Finished) -> tuple[dict[str, str], str]:
     different in the role text the sessions were given."""
     name = f"{done.role}.md"
     today = (TEMPLATES / "roles" / name).read_text(encoding="utf-8")
-    given = instance_text(done.instance(next(iter(done.card["markets"]))), "roles", name)[1]
-    store, record = STORE, None
+    inst = done.instance(next(iter(done.card["markets"])))
+    given = instance_text(inst, "roles", name)[1]
+    # as its runs froze them: some tools and texts are there only where a setting is on (engine/tools/closing.py)
+    store, record = STORE, {"store": STORE, "measured_with": {"settings": inst.load_config("research")}}
     if done.suite == "stocks":              # the one suite in the real store, where `stock_group` may be offered
         store = STOCKS_STORE
-        record = {"store": store, "stock_groups": bool(done.setup.get("stock_groups"))}
+        record.update(store=store, stock_groups=bool(done.setup.get("stock_groups")))
     texts = {ROLE_TEXT: today, **{t.name: t.description for t in tool_definitions(done.role, store, record)}}
     changed = difflib.unified_diff(today.splitlines(), given.splitlines(), "today", "these sessions", lineterm="", n=0)
     return texts, "\n".join(changed)

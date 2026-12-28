@@ -396,6 +396,8 @@ def test_explore_and_chart_read_series_and_record_which(inst, run_id):
     reply = tools.chart(inst, run_id, {"series": [{"ref": "LEAD"}, {"symbol": "FOL"}]})
     assert reply["status"] == "ok", reply
     assert reply["result"]["series"][0]["name"] == "LEAD" and reply["result"]["series"][0]["points"] == CAPPED - HELD - 1
+    logged = Ledger(inst.ledger_dir).find_trial(reply["trial_id"])
+    assert logged["series"] == ["LEAD"] and logged["looked_at"] == {"funds": ["FOL"], "outcomes": {}}
     # a chart that fails after its code has run is logged with the series the code named
     fails = {"nothing to plot": ('{"a": data.ref("LEAD") * np.nan}', {}),
              "no second series": ('{"a": data.ref("LEAD")}', {"ratio": True})}

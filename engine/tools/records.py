@@ -7,13 +7,14 @@ from collections import Counter
 
 from .. import confirmation
 from ..gates.claims import claim_of
-from ..ledger import TooManyRequests, now_utc
+from ..ledger import TooManyRequests
 from ..payoff import displayed
 from ..outcomes import GROUP_KIND, OUTCOME_KINDS, definition_note
 from ..runner import text_constants
 from ..sim.funds import funds_named
 from ..sizes import without_costs
-from ..runs import RunContext
+from ..runs import RunContext, close_with_nothing_found
+from .closing import ALL, DEAD_ENDS_NOTE, OTHER, asks_first, hand_over, show_overview, take_dead_ends
 from .common import Inputs, Rejected, Reply, json_safe, no_later
 
 VISIBILITY_RULE = ("Titles, outcomes and statuses of all past work in this store are shown. Measurements and "
@@ -109,6 +110,8 @@ def _entries(ctx: RunContext) -> list[tuple[str, str, dict]]:
     for dec in ctx.ledger.declines():
         if dec.get("store") == ctx.store and not _hidden_from_finder(ctx, "decline", dec):
             out.append(("decline", dec["decline_id"], dec))
+    if DEAD_ENDS in _groups(ctx).values():
+        out += [("dead_end", d["dead_end_id"], d) for d in ctx.ledger.dead_ends() if d.get("store") == ctx.store]
     if ctx.interval == "5m" and ctx.role == "developer":
         return [(kind, ident, rec) for kind, ident, rec in out
                 if no_later(rec.get("seen_through"), ctx.cap)
@@ -116,8 +119,16 @@ def _entries(ctx: RunContext) -> list[tuple[str, str, dict]]:
     return out
 
 
-ID_KEYS = {"signal": "signal_id", "nothing_found": "report_id", "strategy": "strategy_id", "decline": "decline_id"}
+ID_KEYS = {"signal": "signal_id", "nothing_found": "report_id", "strategy": "strategy_id", "decline": "decline_id",
+           "dead_end": "dead_end_id"}
 GROUPS = {"signal": "signals", "nothing_found": "nothing_found", "strategy": "strategies", "decline": "declines"}
+DEAD_ENDS = "dead_ends"
+
+
+def _groups(ctx: RunContext) -> dict[str, str]:
+    """The groups this run is shown. What finders tried and dropped (engine/tools/closing.py) is for
+    finders, and only where that setting is on."""
+    return {**GROUPS, "dead_end": DEAD_ENDS} if ctx.role == "finder" and ctx.settings["dead_ends"] else GROUPS
 
 
 def _compact(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
@@ -136,6 +147,10 @@ def _compact(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
                 item["headline"]["usable_sessions"] = rec["measurements"].get("usable_sessions")
     elif kind == "nothing_found":
         item.update(title=rec.get("summary"), status="nothing_found")
+    elif kind == "dead_end":
+        item.update(tried=rec["tried"], about=f"{rec['outcome_kind']} {','.join(rec['funds'])} {rec['horizon']}")
+        if seen:
+            item["seen"] = rec["seen"]
     elif kind == "strategy":
         item.update(title=rec.get("title"), claim=claim_of(rec) if seen else None,
                     signals=rec.get("signals") if seen else None,
@@ -181,6 +196,8 @@ def _full(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
             item["unseen"] = _unseen(ctx, rec)
     elif kind == "nothing_found":
         item.update(reasons=rec.get("reasons"), tried=rec.get("tried"), trials=rec.get("trials"))
+    elif kind == "dead_end":
+        item["note"] = DEAD_ENDS_NOTE
     elif kind == "strategy":
         # the outlook the developer saw at submission, and the walk-forward view measured like it, are a
         # record for the owner, not part of this card
@@ -205,7 +222,6 @@ MAX_FULL_FORM = 15_000       # and of one in the full form
 MAX_FUND_ROWS = 100          # funds counted one by one
 MAX_IN_A_CELL = 20           # ids or evaluations in one cell
 WITHHELD = "hidden"          # in place of what this run may not see
-OTHER = "other"              # a kind of outcome that is not on the menu
 # each group's columns: those of the short form, and what the full form adds
 COLUMNS = {
     "signals": (("id", "predicts", "title", "rank_correlation", "partial_rank_correlation"),
@@ -214,8 +230,9 @@ COLUMNS = {
     "strategies": (("id", "title", "signals", "sharpe", "walk_forward_sharpe", "evaluations"),
                    ("claim", "annualised_return", "max_drawdown")),
     "declines": (("id", "signals"), ()),
+    DEAD_ENDS: (("id", "about", "tried", "seen"), ()),
 }
-ALWAYS_SHOWN = ("id", "predicts", "title", "status")      # whatever date the work was seen through
+ALWAYS_SHOWN = ("id", "predicts", "title", "status", "about", "tried")      # whatever date the work was seen through
 DETAIL = ("signals: by the kind of outcome they predict, with the funds and the horizon in bars or the window under "
           "predicts. signals_by_fund: a signal of a pair or a group counts under each of its funds. Send an id for one "
           "item's full card")
@@ -301,7 +318,10 @@ def _about(kind: str, item: dict, rec: dict, outcomes: dict[str, dict], fund: st
            outcome_kind: str | None) -> bool | None:
     """Whether an item is about this fund and this kind of outcome: a signal by its outcome, a
     strategy or decline by those of its signals (`outcomes`: each listed signal's), a nothing-found
-    report by the funds its text names. None when what this run is shown of the item does not say."""
+    report by the funds its text names, a dead end by what it says it was tried on. None when what this
+    run is shown of the item does not say."""
+    if kind == "dead_end":
+        return (not fund or fund in rec["funds"] or rec["funds"] == [ALL]) and outcome_kind in (None, rec["outcome_kind"])
     of = [outcomes[s] for s in (item.get("signals") or [item[ID_KEYS[kind]]]) if outcomes.get(s)]
     if of:
         return any((not fund or fund in funds_named([{"outcome": o}])) and outcome_kind in (None, o.get("kind"))
@@ -318,6 +338,8 @@ def _mentions(ctx: RunContext, kind: str, item: dict, rec: dict, query: str) -> 
     """Whether the query is in the title, the outcome or the ids of the signals used, or is the
     name of something the signal's formula reads: a fund, a field or a series. None when it is in
     nothing this run is shown of an item that keeps the rest hidden."""
+    if kind == "dead_end":                                   # all of it that is shown is searched
+        return query in f"{item['about']} {item['tried']} {item.get('seen', '')}".lower()
     if query in f"{item['title']} {rec.get('outcome_key', '')} {' '.join(item.get('signals') or [])}".lower():
         return True
     if "hidden" in item and kind != "nothing_found":        # of a report only the title is searched
@@ -354,13 +376,17 @@ def _listing(ctx: RunContext, head: dict, items: list[tuple[str, dict]], start: 
              built_on: dict[str, list[str]]) -> dict:
     """`head` and the items from position `start` on that fit in MAX_LISTING, whole and in order. In
     the full form when all of them would fit in MAX_FULL_FORM that way, and otherwise in the short one."""
+    groups = _groups(ctx)
+    listed = [g for g in groups.values() if g != DEAD_ENDS or filters.get("group") == g]
     for full, limit in ((True, MAX_FULL_FORM), (False, MAX_LISTING)):
-        columns = {g: _columns(ctx, g, full) for g in GROUPS.values()}
+        columns = {g: _columns(ctx, g, full) for g in listed}
         result = {**head, "left": len(items), "next": {**filters, "after": ""},
                   **{g: {"columns": c, "rows": []} for g, c in columns.items()}, "detail": DETAIL + NEXT}
+        if DEAD_ENDS in columns:
+            result[DEAD_ENDS]["note"] = DEAD_ENDS_NOTE
         result["signals"]["rows"] = by_kind = {k: [] for k in (*OUTCOME_KINDS, GROUP_KIND, OTHER)}
-        rows = [(by_kind[_kind(item)] if kind == "signal" else result[GROUPS[kind]]["rows"],
-                 _row(kind, item, columns[GROUPS[kind]], built_on)) for kind, item in items]
+        rows = [(by_kind[_kind(item)] if kind == "signal" else result[groups[kind]]["rows"],
+                 _row(kind, item, columns[groups[kind]], built_on)) for kind, item in items]
         room = limit - _size(result) - max((len(row[0]) for _, row in rows), default=0)       # the id under `after`
         if sum(_size(row) + 2 for _, row in rows) <= room:         # 2: the comma and space between rows
             break
@@ -395,6 +421,9 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
     every item that matches, on this page or not. `left_out` counts the items that a filter could not
     judge from what this run is shown of them.
 
+    A finder whose run has the setting `dead_ends` on has that group too: what earlier finders tried and
+    dropped. It is listed when the group is asked for; any other listing gives its number and says so.
+
     With `id`: {"cap", "rule", "item"}, that item's full card.
 
     Work seen through a later date than the run's cap shows only its id, title, outcome and
@@ -410,7 +439,8 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
     confirmable = ctx.role == "developer" and ctx.interval != "5m"      # a five-minute developer sees confirmed signals only
     inp = Inputs(args, "group", "fund", "outcome_kind", "query", "after", "id", *(("confirmation",) if confirmable else ()))
     kinds = OUTCOME_KINDS if ctx.interval == "5m" else (*OUTCOME_KINDS, GROUP_KIND)
-    group, outcome_kind = _one_of(inp, "group", tuple(GROUPS.values())), _one_of(inp, "outcome_kind", kinds)
+    groups = _groups(ctx)
+    group, outcome_kind = _one_of(inp, "group", tuple(groups.values())), _one_of(inp, "outcome_kind", kinds)
     status = _one_of(inp, "confirmation", (confirmation.CONFIRMED, confirmation.UNCONFIRMED)) if confirmable else None
     fund = (inp.text("fund", 40, required=False) or "").upper() or None
     query = inp.text("query", 100, required=False)
@@ -430,8 +460,9 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
 
     outcomes = {ident: rec.get("outcome") for kind, ident, rec in entries if kind == "signal"}
     items, start, left_out = [], 0, 0          # what matches, how much of it `after` skips, and what cannot be judged
+    dead_ends = 0                              # those that match and are not listed, since their group was not asked for
     for i, (kind, ident, rec) in enumerate(entries):
-        if (group and GROUPS[kind] != group) or (status and kind != "signal"):
+        if (group and groups[kind] != group) or (status and kind != "signal"):
             continue
         item = _compact(ctx, kind, ident, rec)
         found = [_about(kind, item, rec, outcomes, fund, outcome_kind) if fund or outcome_kind else True,
@@ -442,11 +473,16 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
         if None in found:
             left_out += 1
             continue
+        if kind == "dead_end" and not group:
+            dead_ends += 1
+            continue
         items.append((kind, item))
         start += bool(after) and i <= position[after]
-    groups = Counter(GROUPS[kind] for kind, _ in items)
-    head = {**scope, "counts": {g: groups[g] for g in GROUPS.values()},
+    counts = Counter({DEAD_ENDS: dead_ends}) + Counter(groups[kind] for kind, _ in items)
+    head = {**scope, "counts": {g: counts[g] for g in groups.values()},
             "signals_by_fund": _by_fund([item for kind, item in items if kind == "signal"])}
+    if dead_ends:
+        head[DEAD_ENDS] = f"{dead_ends} tried and dropped by earlier sessions; send group {DEAD_ENDS} to read them"
     if any("hidden" in item for _, item in items):
         head["hidden"] = HIDDEN
     if left_out:
@@ -465,27 +501,25 @@ def _one_of(inp: Inputs, key: str, choices: tuple[str, ...]) -> str | None:
 def report_nothing_found(ctx: RunContext, args: dict) -> Reply:
     """Input: {"summary": one line, "reasons": why nothing held up, "tried": what was tried}. Without
     `tried` the record says so, and holds the engine's own count of the run's trials by tool in its place.
+    With the setting `dead_ends` on also "dead_ends".
 
     Records the report and closes the run's assignment: after it, only list_universe,
     search_ledger and request_tool still answer. Output: {"report_id", "assignment": "closed", "trials"}.
+    With the setting `closing_step` on, the first call that would close the session is answered with an
+    overview instead (engine/tools/closing.py).
     """
-    inp = Inputs(args, "summary", "reasons", "tried")
+    inp = Inputs(args, "summary", "reasons", "tried", *(("dead_ends",) if ctx.settings["dead_ends"] else ()))
     summary, reasons, tried = inp.text("summary", 120), inp.text("reasons", 4000), inp.text("tried", 4000, required=False)
+    entries = take_dead_ends(ctx, inp, required=False)
     inp.check()
-    totals = ctx.ledger.run_totals(ctx.run_id)
-    if tried is None:
-        counts = ", ".join(f"{tool} {n['trials']}" for tool, n in totals["by_tool"].items() if n["trials"]) or "none"
-        tried = f"Not described by the agent. The engine's count of its trials, by tool: {counts}."
-    report = ctx.ledger.write_nothing_found({
-        "run": ctx.run_id, "role": ctx.role, "store": ctx.store, "store_kind": ctx.store_kind,
-        "seen_through": ctx.cap, "summary": summary, "reasons": reasons, "tried": tried,
-        "ancestry": [t["id"] for t in ctx.ledger.trials(ctx.run_id)], "trials": totals["trials"],
-    })
-    record = dict(ctx.record, assignment_closed={"by": "report_nothing_found", "report_id": report["report_id"],
-                                                 "time": now_utc()})
-    ctx.ledger.write_run(record, f"run {ctx.run_id}: assignment closed, nothing found")
-    ctx.record = record
-    return Reply(result={"report_id": report["report_id"], "assignment": "closed", "trials": totals["trials"]},
+    report = {"run": ctx.run_id, "role": ctx.role, "store": ctx.store, "store_kind": ctx.store_kind,
+              "seen_through": ctx.cap, "summary": summary, "reasons": reasons, "tried": tried}
+    first = asks_first(ctx, "report_nothing_found", report)
+    handed = hand_over(ctx, entries)
+    if first:
+        return show_overview(ctx, "report_nothing_found", handed)
+    report = close_with_nothing_found(ctx.ledger, ctx.run_id, report)
+    return Reply(result={"report_id": report["report_id"], "assignment": "closed", "trials": report["trials"], **handed},
                  record={"report_id": report["report_id"]})
 
 

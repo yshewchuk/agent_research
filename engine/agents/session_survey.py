@@ -64,6 +64,7 @@ from ..ledger import now_utc, read_ledger
 from ..sandbox import study, ta
 from ..sandbox.market import FIELDS, IntradayView
 from ..sandbox.strategy import State
+from ..tools.closing import SWITCHES
 from ..toolrequests import IDENTIFIER, RESULT, masked, printable
 from . import SERVER_NAME, AgentError
 from .bench import _private, _table
@@ -94,6 +95,7 @@ LIMITS = ("turn_limit", "time_limit", "budget")
 HANDED_IN = {"finder": ("register_signal", "registered a signal"), "developer": ("submit_strategy", "submitted a strategy")}
 CLOSED = {"finder": ("report_nothing_found", "reported that nothing was found"), "developer": ("decline", "declined")}
 NOTHING = "handed in nothing and did not close"
+ALL_ON = {"measured_with": {"settings": dict.fromkeys(SWITCHES, True)}}      # a run with the optional tools and texts of closing
 STOPPING = re.compile(r"\b(?:stop\w*|end(?:ed|ing)?|finish\w*|enough|ran out|run out|used up|left|budget|limit\w*|turns|time|trials|calls|because|"
                       r"nothing|no (?:more|further|other|form|candidate\w*)|could not|cannot|unable|not worth|diminish\w*|decid\w*|exhaust\w*)\b", re.I)
 MAX_STOPPING = 500
@@ -117,7 +119,7 @@ def engine_words() -> frozenset[str]:
     texts = [stock_groups.DESCRIPTION, json.dumps(stock_groups.SCHEMA), *FIELDS]
     for role in ROLES:
         for store in (None, TRACK):
-            for tool in tool_definitions(role, store):
+            for tool in tool_definitions(role, store, ALL_ON):
                 texts += [tool.name, tool.description or "", json.dumps(tool.input_schema)]
     texts += [f.read_text(encoding="utf-8") for f in sorted((TEMPLATES / "config").glob("*.yaml"))]
     return frozenset(re.findall(r"\b[a-z][a-z_]*\b", "\n".join(texts)))
@@ -414,7 +416,7 @@ def _raises(code: str, kind: str) -> bool:
 
 @cache
 def _tool_names() -> frozenset[str]:
-    return frozenset(tool.name for role in ROLES for store in (None, TRACK) for tool in tool_definitions(role, store))
+    return frozenset(tool.name for role in ROLES for store in (None, TRACK) for tool in tool_definitions(role, store, ALL_ON))
 
 
 def _reasons(call: Call, reply: dict, symbols: frozenset[str]) -> dict[tuple[str, str], str | None]:
@@ -462,9 +464,9 @@ def _stopping(facts: Facts, calls: list[Call], report: str, symbols: frozenset[s
     def prose(texts) -> list[str]:           # line by line: a list or a heading often has no full stop
         return [t for text in texts for line in re.sub(r"[*#`|]+", " ", text).splitlines() if (t := blanked_prose(line.lstrip(" -"), symbols))]
 
-    closing = CLOSED[facts.role][0]
-    said = prose(str(call.input.get(k) or "") for call, made in zip(calls, facts.calls) if call.tool == closing and not made.reasons
-                 for k in ("summary", "reasons"))
+    # the last one alone: where the first is answered with an overview, the same report is sent twice
+    closing = [call for call, made in zip(calls, facts.calls) if call.tool == CLOSED[facts.role][0] and not made.reasons][-1:]
+    said = prose(str(call.input.get(k) or "") for call in closing for k in ("summary", "reasons"))
     if not said:
         sentences = [x for line in prose([report]) for x in re.split(r"(?<=[.!?;])\s+", line)]
         said = [x for x in sentences if STOPPING.search(x)] or sentences

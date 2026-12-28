@@ -51,7 +51,7 @@ from typing import Any
 import numpy as np
 import yaml
 
-from .sandbox import lockdown, study
+from .sandbox import later, lockdown, study
 from .sandbox.fills import DEFAULT_PLACEMENT_BARS
 from .sandbox.market import CLOCK_FIELDS, FIELDS, MarketData, day_keys, market_from_columns
 from .sandbox.strategy import HEADER, MAX_REPLY_BYTES, write_frame
@@ -467,6 +467,7 @@ class JobResult:
     lockdown: dict = field(default_factory=dict)
     seconds: float = 0.0
     asked: list = field(default_factory=list)    # series the code asked for and was not given (then not ok)
+    looked_at: dict = field(default_factory=dict)    # the funds it read and the outcomes `study` gave it (child.py, `_looked_at`)
 
 
 class _BadOutput(Exception):
@@ -581,6 +582,20 @@ def _check_left_out(given) -> list[dict]:
             isinstance(d, dict) and set(d) in fields and d["call"] in study.__all__
             and all(type(v) is int and 0 <= v < 10 ** 9 for k, v in d.items() if k != "call") for d in given):
         raise _BadOutput("the note on what was left out is malformed")
+    return given
+
+
+def _check_looked_at(given) -> dict:
+    """What the code read and had `study` work out (engine/sandbox/child.py, `_looked_at`): names and horizons, no text."""
+    def names(value) -> bool:
+        return isinstance(value, list) and all(isinstance(n, str) and len(n) <= MAX_TEXT for n in value)
+
+    outcomes = given.get("outcomes") if isinstance(given, dict) and set(given) == {"funds", "outcomes"} else None
+    if not isinstance(outcomes, dict) or not names(given["funds"]) or not all(
+            kind in (*later.KINDS, later.GROUP_KIND) and isinstance(d, dict) and set(d) == {"funds", "over"} and names(d["funds"])
+            and isinstance(d["over"], list) and all(type(o) is int or o in later.WINDOWS for o in d["over"])
+            for kind, d in outcomes.items()):
+        raise _BadOutput("the record of what the code looked at is malformed")
     return given
 
 
@@ -904,6 +919,8 @@ class Runner:
         try:
             doc = json.loads(_read_limited(output / "result.json", MAX_RESULT_BYTES).decode("utf-8"))
             result = _validate(entry, doc, output, bars, columns)
+            if "looked_at" in doc:
+                result.looked_at = _check_looked_at(doc["looked_at"])
         except _BadOutput as e:
             result = JobResult(ok=False, error={"type": "BadOutput", "message": str(e)[:MAX_MESSAGE], "line": None})
         except (ValueError, RecursionError):

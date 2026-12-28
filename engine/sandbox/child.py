@@ -306,6 +306,18 @@ def _asked_for(names: list[str]) -> dict:
         "write their names out in full in the code")}}
 
 
+def _looked_at(market) -> dict:
+    """For the run's record: the funds the code read, and the outcomes it had `study` work out, as
+    {kind: {"funds": [...], "over": [horizons in bars, and windows]}}."""
+    outcomes: dict = {}
+    for kind, funds, over in market.measured:
+        found = outcomes.setdefault(kind, {"funds": set(), "over": set()})
+        found["funds"].update(funds)
+        found["over"].add(over)
+    return {"funds": sorted(market.read),
+            "outcomes": {k: {"funds": sorted(v["funds"]), "over": sorted(v["over"], key=str)} for k, v in outcomes.items()}}
+
+
 def main(job_dir: str, status_fd: int) -> int:
     sys.dont_write_bytecode = True
     input_dir = os.path.join(job_dir, "input")
@@ -376,6 +388,8 @@ def main(job_dir: str, status_fd: int) -> int:
         result = _run(code, job, data)
         if market.asked:
             result = _asked_for(market.asked)
+        elif result["ok"]:
+            result["looked_at"] = _looked_at(market)
     try:
         text = json.dumps(result, allow_nan=False)
     except (TypeError, ValueError) as e:

@@ -256,6 +256,7 @@ Names may change during the build.
 | | `test_signal` | Runs a formula against an outcome chosen from a menu; applies the automatic checks; returns the standard measurements and the free-form result |
 | | `register_signal` | Records a signal card in the ledger. The engine also measures the signal on a stretch of development data the finder never sees, and writes the result on the card for the developer |
 | | `report_nothing_found` | Closes an assignment with no signal, with the reasons |
+| | `close_session` | Optional. Closes an assignment that registered a signal. It can first show, once, what the session has not looked at, and hand what was tried and dropped to later finders |
 | Strategy developer | `list_universe` | The funds that can be traded, the account's rules and costs, and the strategy interface |
 | | `search_ledger` | A short listing of the registered signals, and one signal's full card when asked for by its identifier |
 | | `explore`, `chart` | As for the signal finder. The code can read a registered signal's values with `data.signal(id)` |

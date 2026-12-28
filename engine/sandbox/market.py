@@ -159,6 +159,10 @@ class MarketData:
         # given, because the code does not name them, and those of them the code then asked for
         self.offered: frozenset[str] | None = None
         self.asked: list[str] = []
+        # for the run's record: the funds read, and the outcomes `study` worked out (later.py), each as
+        # (kind, its funds, its horizon or window)
+        self.read: set[str] = set()
+        self.measured: set[tuple] = set()
         self._col = {s: i for i, s in enumerate(self.symbols)}
 
     def __len__(self) -> int:
@@ -207,12 +211,14 @@ class MarketData:
 
     def _column_of(self, symbol: str, reader: str = "series") -> int:
         try:
-            return self._col[symbol]
+            col = self._col[symbol]
         except (KeyError, TypeError):
             if isinstance(symbol, str) and symbol in FIELDS:
                 right = f'data.frame("{symbol}")' if reader == "frame" else f'data.{reader}({A_FUND}, "{symbol}")'
                 raise KeyError(f"{symbol} is one of data.fields, not a fund; write {right}") from None
             raise KeyError(f"unknown symbol {symbol!r}; data.symbols lists the available ones") from None
+        self.read.add(symbol)
+        return col
 
     def session_label(self, i: int) -> str:
         """The session date of bar i of a five-minute market, as 'YYYY-MM-DD'."""

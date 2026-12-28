@@ -375,6 +375,11 @@ def _finder(page, ledger, rid, cards, reports):
         page.section("report_nothing_found", f"nothing_found/{report['report_id']}.json", 3)
         for key in ("summary", "reasons", "tried"):
             page.field(key.capitalize(), report.get(key))
+    if dead_ends := [d for d in ledger.dead_ends() if d["run"] == rid]:
+        page.section("Tried and dropped, in the agent's words", f"dead_ends/{dead_ends[0]['dead_end_id']}.json", 3)
+        for d in dead_ends:
+            about = f"{d['outcome_kind']} {', '.join(d['funds'])} {d['horizon']}"
+            page.line(f"- `{d['dead_end_id']}` ({_one_line(about)}): {_one_line(d['tried'], 200)} Seen: {_one_line(d['seen'], 300)}")
     for trial in ledger.trials(rid):
         if trial["tool"] == "register_signal" and trial["status"] == "rejected":
             page.section(f"Rejected registration {trial['id']}", f"trials/{rid}.jsonl", 3)

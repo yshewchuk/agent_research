@@ -21,8 +21,7 @@ from engine.config import Instance
 from engine.instance import init_instance
 from engine.ledger import Ledger
 from engine.lookahead import choose_cutoffs, registration_bands, test_bands
-from engine.payoff import ADDED, displayed
-from engine.sizes import without_costs
+from engine.payoff import ADDED
 from engine.runner import JobResult, Runner, RunnerError
 from engine.runs import RunError, end_run, list_runs, open_run, start_run
 from engine.sandbox import lockdown
@@ -533,7 +532,8 @@ def test_register_signal_copies_the_trial_and_refuses_anything_else(cal, run):
         assert commits(cal) == before + 2                                       # the card, then the log line
         r = doc["result"]
         assert r["signal_id"] == "sig-0001" and r["status"] == "registered" and r["duplicate_of"] is None
-        assert r["seen_through"] == CAP_DAY and r["measurements"] == displayed(without_costs(passing["measurements"]))
+        # a receipt: what the test's own reply held is not repeated (tests/test_closing.py compares the two)
+        assert r["seen_through"] == CAP_DAY and not {"outcome", "measurements"} & set(r) and passing["id"] in r["card"]
         card = ledger.read_signal("sig-0001")
         assert card["measurements"] == passing["measurements"] and card["outcome"] == OUTCOME
         assert card["free_form"] == passing["free_form"] and card["seen_through"] == CAP_DAY

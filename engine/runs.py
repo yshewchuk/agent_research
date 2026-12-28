@@ -105,6 +105,9 @@ DEFAULT_SETTINGS = {
     "min_independent_windows": 0,
     "stock_groups": False,
     "stock_group_minimum": 20,
+    # how a finder's session ends (engine/tools/closing.py). Both off in the template.
+    "closing_step": False,              # it is shown once what it has not looked at before it closes
+    "dead_ends": False,                 # it hands over what it tried and dropped, for later sessions to find
 }
 # the settings that are whole numbers, with the range each may take (None: no upper end)
 WHOLE_NUMBER_SETTINGS = {
@@ -122,7 +125,7 @@ WHOLE_NUMBER_SETTINGS = {
     "stock_group_minimum": (2, None),
 }
 OPTIONAL_SETTINGS = ("max_strategies_per_signal",)     # null means none
-BOOLEAN_SETTINGS = ("strategy_funds_from_signals", "stock_groups")    # true or false
+BOOLEAN_SETTINGS = ("strategy_funds_from_signals", "stock_groups", "closing_step", "dead_ends")    # true or false
 # the instance config files a run depends on; those that exist are hashed into the run record
 CONFIG_FILES = ("research", "runner", "universe", "costs", "constraints", "budgets")
 
@@ -542,8 +545,22 @@ def _working_copy_path(inst: Instance, record: dict) -> Path:
     return path
 
 
+def close_with_nothing_found(ledger: Ledger, run_id: str, report: dict) -> dict:
+    """Record a finder's report that nothing held up and close its run's assignment with it."""
+    totals = ledger.run_totals(run_id)
+    if report["tried"] is None:
+        counts = ", ".join(f"{tool} {n['trials']}" for tool, n in totals["by_tool"].items() if n["trials"]) or "none"
+        report = dict(report, tried=f"Not described by the agent. The engine's count of its trials, by tool: {counts}.")
+    report = ledger.write_nothing_found(dict(report, ancestry=[t["id"] for t in ledger.trials(run_id)], trials=totals["trials"]))
+    ledger.update_run(run_id, f"run {run_id}: assignment closed, nothing found", assignment_closed={
+        "by": "report_nothing_found", "report_id": report["report_id"], "time": now_utc()})
+    return report
+
+
 def end_run(inst: Instance, run_id: str) -> dict:
-    """Delete the run's working copy and any job directory left behind, and close the record."""
+    """Delete the run's working copy and any job directory left behind, and close the record. A finder
+    that sent a report that nothing was found, was shown what it had not looked at, and stopped there
+    without registering anything has its report recorded now."""
     ledger = Ledger(inst.ledger_dir)
     try:
         record = ledger.read_run(run_id)
@@ -557,6 +574,9 @@ def end_run(inst: Instance, run_id: str) -> dict:
             if jobs.parent == inst.cache_dir and not any(jobs.iterdir()):
                 jobs.rmdir()
     if record["status"] != "closed":
+        report = (record.get("closing") or {}).get("report")
+        if report and not record["assignment_closed"] and not any(c.get("run") == run_id for c in ledger.signals()):
+            close_with_nothing_found(ledger, run_id, report)
         record = ledger.update_run(run_id, f"run {run_id}: ended", status="closed", ended=now_utc(),
                                    totals=ledger.run_totals(run_id))
     runtimes.ended(record)

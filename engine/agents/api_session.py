@@ -194,7 +194,7 @@ async def _call(client, block: dict, names: set, images: bool) -> tuple[dict, bo
     if picture:
         content.append(picture)
     # Bench evaluators have one submission. The other closing tools say so in their result.
-    closing = name in ("report_nothing_found", "decline", "nothing_to_evaluate")
+    closing = name in ("report_nothing_found", "close_session", "decline", "nothing_to_evaluate")
     closed = doc.get("status") == "ok" and (
         name == "evaluate" or closing and doc["result"].get("assignment") == "closed")
     return dict(type="tool_result", tool_use_id=block["id"], content=content, is_error=failed), closed

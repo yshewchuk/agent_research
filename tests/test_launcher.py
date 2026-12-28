@@ -19,6 +19,7 @@ from engine.ledger import Ledger
 from engine.runner import NotReady
 from tests import agent_stub
 from tests.agentkit import FINDER_TOOLS, MODEL, make_instance, set_budget, use_stub
+from tests.stores import set_config
 
 ALLOWED_ENVIRONMENT = {"PATH", "HOME", "LANG", "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_CLAUDE_MDS"}
 SESSION = {"mode": "tools", "calls": [
@@ -142,6 +143,24 @@ def test_a_session_leaves_a_transcript_and_a_summary_and_no_working_copy(inst, w
         "engine.agents.toolserver", "--run", run_id, "--instance", str(inst.path)]
     assert set(server["research"]["env"]) == {"PATH", "HOME", "LANG"}
     assert any("finished" in line for line in said)
+
+
+def test_a_session_is_shown_what_it_has_not_looked_at_before_it_closes(inst, work, tmp_path):
+    set_config(inst, "research", closing_step=True, dead_ends=True)
+    universe, chart, (tool, report) = SESSION["calls"]
+    report = dict(report, dead_ends=[])
+    use_stub(inst, tmp_path / "stub", dict(SESSION, calls=[universe, chart, ["close_session", {"dead_ends": []}], [tool, report]]), work)
+    summary = run_agent(inst, "finder", "disguised", "finder_open.md", say=lambda text: None)
+    assert summary["ended"] == "finished", summary["detail"]
+    assert summary["session"]["tools"] == [*FINDER_TOOLS, "mcp__research__close_session"]
+    assert summary["nothing_found_reported"] is True and summary["trials"] == 1 and summary["final_text"] == SESSION["final_text"]
+    assert Ledger(inst.ledger_dir).read_run(summary["run"])["assignment_closed"]["by"] == "report_nothing_found"
+
+    # a session that stops at the overview has handed its report in all the same
+    use_stub(inst, tmp_path / "stub2", dict(SESSION, calls=[universe, chart, [tool, report]]), work)
+    summary = run_agent(inst, "finder", "disguised", "finder_open.md", say=lambda text: None)
+    assert summary["ended"] == "finished" and summary["nothing_found_reports"] == ["nf-0002"]
+
 
 
 def test_a_call_refused_for_its_form_is_in_the_statuses_and_not_in_the_calls(inst, work, tmp_path):

@@ -23,3 +23,6 @@ max_strategies_per_signal:     # strategies that may be submitted on one signal;
 # funds (inverse_of in config/universe.yaml) and cash; anything else is refused at backtest and at
 # submission and rejected in evaluation. true when the line is absent.
 strategy_funds_from_signals: true
+# How a finder's session ends (docs/measurements.md, "How a finder's session ends"). Each may be on without the other.
+closing_step: false   # true: before a session closes, the finder is shown once what it has not measured or read, and the budget left
+dead_ends: false      # true: on closing it hands over what it tried and dropped, which later finders find with search_ledger

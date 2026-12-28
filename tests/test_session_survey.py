@@ -16,6 +16,7 @@ from engine.agents.bench import RESERVED_START
 from engine.agents.session_digest import Call
 from engine.agents.session_reasons import MAX_GROUPS, numbered, read_groups
 from engine.agents.session_review import BadAnswer
+from engine.agents.session_survey import NOTHING as NOTHING_HANDED_IN
 from engine.agents.session_survey import (ANY_USE, ELSEWHERE, GONE, IN_CODE, NOWHERE, PARTLY, bench_jobs, blanked, blanked_prose, instance_jobs,
                                           place_of_name, read_all, shape, survey_bench, survey_sessions, uses_of)
 from engine.agents.session_wishes import LARGE, alike, likeness, most_different, wishes_of, words
@@ -675,6 +676,20 @@ def test_reasons_are_sorted_by_a_model_and_counted_by_the_engine(tmp_path, capsy
     assert message == (page / "message.md").read_text() and "4 texts follow" in message and "(finder, reported that nothing was found) Nothing Costs" in message
     assert not re.search(r"0777|4\.321|GLD|run-|2026|bench|confirmed|Sharpe|real", message)
     assert contents(inst / "ledger") == before and all(stat.S_IMODE(f.stat().st_mode) == 0o600 for f in page.iterdir())
+
+
+def test_a_report_sent_twice_is_read_once_and_the_closing_tools_have_their_names(tmp_path):
+    """Where a finder is shown an overview before its session closes, its first report does not close it."""
+    report = {"summary": "Nothing", "reasons": "Costs ate it.", "tried": "Much."}
+    calls = [ok("close_session", {"dead_ends": []}, assignment="open"), ok("report_nothing_found", report, assignment="open"), plain(1),
+             ok("report_nothing_found", dict(report, reasons="Costs ate it all."), assignment="closed")]
+    inst = write_instance(tmp_path / "inst", [{"calls": calls}])
+    (facts,) = read_all([replace(j, reasons=True) for j in instance_jobs(Instance(inst), None)])
+    assert facts.stopping == "Nothing Costs ate it all." and facts.end == "reported that nothing was found"
+    assert [c.tool for c in facts.calls] == [tool for tool, _, _ in calls]
+    # a session that only asked to close, with nothing to hand in, did not close
+    (facts,) = read_all(instance_jobs(Instance(write_instance(tmp_path / "two", [{"calls": calls[:1]}])), None))
+    assert facts.end == NOTHING_HANDED_IN
 
 
 @pytest.mark.parametrize("groups, message", [

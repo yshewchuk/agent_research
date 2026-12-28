@@ -61,6 +61,7 @@ from ..outcomes import (CLAIMS, ENTRIES, GROUP_KIND, INTRADAY_MAX_HORIZON, MAX_G
 from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
 from ..sandbox.study import MAX_PERIODS, MAX_TRIED, MAX_TRIED_INTRADAY
 from ..tools import MAX_FREE_FORM, call_tool, stock_groups, tools_for
+from ..tools.closing import close_session_definition, report_definition, search_definition
 from ..tools.common import MAX_CODE_BYTES, json_safe, submitted_code
 from ..tools.exploring import MAX_SIGNALS_READ
 from ..tools.records import GROUPS, MAX_REQUEST_LENGTH, MAX_REQUESTS
@@ -95,6 +96,8 @@ BUDGET_MESSAGES = {
                   "with submit_strategy, or close the assignment with decline, and then write your final report."),
 }
 BUDGET_MESSAGE = BUDGET_MESSAGES["finder"]
+# where a finder has close_session
+BUDGET_MESSAGE_CLOSING = BUDGET_MESSAGE.replace("with register_signal,", "with register_signal and call close_session,")
 
 
 # ---------- what the agent is told about each tool ----------
@@ -727,6 +730,10 @@ def tool_definitions(role: str, store: str | None = None, record: dict | None = 
         if name == "stock_group":
             definitions.append(types.Tool(name=name, description=stock_groups.DESCRIPTION, input_schema=stock_groups.SCHEMA))
             continue
+        if name == "close_session":
+            description, schema = close_session_definition(record)
+            definitions.append(types.Tool(name=name, description=description, input_schema=schema))
+            continue
         description = ROLE_DESCRIPTIONS.get((role, name), TOOL_SPECS[name]["description"])
         schema = TOOL_SPECS[name]["schema"]
         if name == "search_ledger" and role == "developer" and store != TRACK:       # that track lists confirmed signals only
@@ -766,6 +773,9 @@ def tool_definitions(role: str, store: str | None = None, record: dict | None = 
             elif name == "register_signal":
                 schema = deepcopy(schema)
                 schema["properties"]["predicts"] = _text("What it predicts and over which window.", 500)
+        if role == "finder" and name in ("search_ledger", "report_nothing_found"):
+            adapt = search_definition if name == "search_ledger" else report_definition
+            description, schema = adapt(record, description, schema)
         definitions.append(types.Tool(name=name, description=description, input_schema=schema))
     return definitions
 
@@ -817,6 +827,7 @@ class ToolSession:
             raise AgentError(f"no tools are defined for role {self.role!r}")
         self.record = record
         self.tool_names = tools_for(self.role, record)
+        self.budget_message = BUDGET_MESSAGE_CLOSING if "close_session" in self.tool_names else BUDGET_MESSAGES[self.role]
         self.budget: Budget = load_budget(inst)
         self.scrubber = Scrubber(inst)
         self._lock = threading.Lock()
@@ -845,7 +856,7 @@ class ToolSession:
             return None
 
     def _budget_rejection(self, name: str, args, what: str) -> dict:
-        rejection = {"check": "budget", "message": BUDGET_MESSAGES[self.role].format(what=what)}
+        rejection = {"check": "budget", "message": self.budget_message.format(what=what)}
         entry = {"role": self.role, "tool": name, "store": self.record.get("store"), "cap": self.record.get("cap"),
                  "outcome": None, "status": "rejected", "trials": 0, "code_ran": False, "signal_id": None,
                  "measurements": None, "seconds": 0.0, "rejection": rejection}
@@ -922,7 +933,7 @@ class ToolSession:
         left = self.remaining()
         if left["calls_left"] == 0 or left["trials_left"] == 0:
             what = "tool calls" if left["calls_left"] == 0 else "trials"
-            left["note"] = BUDGET_MESSAGES[self.role].format(what=what)
+            left["note"] = self.budget_message.format(what=what)
         doc["budget"] = left
         return doc
 

@@ -254,6 +254,7 @@ def values(market, bars: int, o: Outcome, close: np.ndarray | None = None,
            placement_bars: int | None = None) -> np.ndarray:
     """The outcome of each of the market's first `bars` bars, NaN where it has none."""
     pb = market.placement_bars if placement_bars is None else placement_bars
+    market.measured.add((o.kind, (o.symbol, o.symbol_b) if o.symbol_b else (o.symbol,), o.horizon or o.window))
 
     def read(symbol, field):
         if close is not None and field == "close" and symbol == o.symbol:
@@ -332,6 +333,7 @@ def group_baselines(market, bars: int, symbols: tuple[str, ...] | list[str], hor
 
 def group_values(market, bars: int, symbols: tuple[str, ...] | list[str], horizon: int) -> np.ndarray:
     """The outcome `forward_group_return`: the later return of each fund, one column per fund in `symbols`."""
+    market.measured.add((GROUP_KIND, tuple(symbols), horizon))
     with np.errstate(divide="ignore", invalid="ignore"):
         return np.column_stack([_daily_return(market.column(s, "open")[:bars], horizon) for s in symbols])
 

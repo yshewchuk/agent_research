@@ -14,12 +14,12 @@ import yaml
 from engine.agents import AgentError, STORES, api_session, bench
 from engine.agents.bench_market import bench_market
 from engine.agents.failed_calls import KEY as FAILED_CALLS
-from engine.agents.launcher import Session
+from engine.agents.launcher import Session, run_agent
 from engine.agents.session_digest import read_transcript
 from engine.agents.settings import BenchAPI, Budget
 from engine.cli import main
 from engine.config import ConfigError
-from tests.agentkit import FINDER_TOOLS
+from tests.agentkit import FINDER_TOOLS, make_instance
 from tests.stores import set_config
 
 
@@ -203,6 +203,19 @@ def test_gate_before_http(session):
     tools.append("shell")
     assert run()[0] == "gate_failure"
     assert not requests
+
+
+def test_a_closing_tool_ends_the_session_when_it_closes_and_not_before(api, tmp_path):
+    url, requests, replies = api
+    inst = make_instance(tmp_path / "inst")
+    set_config(inst, "agents", provider="openrouter", work_dir=str(tmp_path / "work"))
+    set_config(inst, "research", closing_step=True)
+    report = dict(summary="nothing held up", reasons="no look", tried="none")
+    replies.extend([reply(("close_session", {})), reply(("report_nothing_found", report)), reply(text="one more turn")])
+    summary = run_agent(inst, "finder", "disguised", "finder_open.md", model=MODEL, bench_api=BenchAPI("openrouter", url, KEY),
+                        say=lambda text: None)
+    assert summary["ended"] == "finished", summary["detail"]
+    assert summary["nothing_found_reported"] and len(replies) == 1                # the first answer was an overview, the second closed
 
 
 def test_text_only_compatible_model_and_normal_stop(session):

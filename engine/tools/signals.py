@@ -42,6 +42,7 @@ from ..sim.accounting import load_costs
 from ..sim.funds import inverse_in_store
 from ..sizes import move_and_cost, without_costs
 from ..stock_groups import GroupError
+from .closing import CLOSE_FIRST, switches
 from .common import MAX_FREE_FORM, Inputs, Rejected, Reply, json_safe, no_later, static_check
 from .stock_groups import definitions
 from .universe import store_names
@@ -377,6 +378,7 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
     m["registered"]["could_not_recompute"] = failed
     counted = 1 + len(free_form)
     record["free_form"] = free_form
+    record["looked_at"] = test.full.looked_at
     result = {"outcome": outcome, "baseline": baseline_name(spec), "bars": len(market),
               "measurements": displayed(without_costs(m)), "free_form": free_form, "trials_counted": counted}
     if read:
@@ -403,16 +405,14 @@ UNSEEN_BANDS = 4      # cut-offs of the look-ahead screen inside the held-back b
 
 def unseen_note(bars: int) -> str:
     """All a finder is told about the measurement on the bars it never sees."""
-    return (f"The engine measures every signal registered in this run on the {bars} bars after the last bar this run "
-            "can see, and records the result on the signal card for the strategy developer. The result is not "
-            "shown to you, here or in search_ledger.")
+    return (f"The engine measures each signal once on the {bars} bars after the last one this run can see, for the "
+            "strategy developer. The result is not shown to you, here or in search_ledger.")
 
 
 def unseen_note_intraday(first: str, last: str) -> str:
     """The same on five-minute bars, where the held-back stretch is the signal-test block."""
-    return (f"The engine measures every signal registered in this run once on the signal-test block, the five-minute "
-            f"bars from {first} to {last}, and records the result on the signal card for the strategy developer. The "
-            "result is not shown to you, here or in search_ledger.")
+    return (f"The engine measures each signal once on the signal-test block, the five-minute bars from {first} to "
+            f"{last}, for the strategy developer. The result is not shown to you, here or in search_ledger.")
 
 
 def held_back_block(ctx: RunContext, market, values: np.ndarray, longer: np.ndarray, spec) -> dict:
@@ -517,7 +517,8 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     with a denser set of cut-offs; if it fails, the call is rejected (counting one trial) and no
     card is written. Output: {"signal_id", "status", "duplicate_of", "most_similar" ({signal_id,
     title, rank_correlation} or null), "not_compared_with", "seen_through" (the run's cap),
-    "trials_behind", "outcome", "measurements"}.
+    "trials_behind", "card" (where to read the rest)}: what is new since the trial's own reply. Nothing
+    in that reply is measured again, so the outcome and the measurements are not repeated.
 
     A trial with fewer independent windows than `min_independent_windows` (config/research.yaml)
     is refused with check `too_few_windows` before any code runs, so it counts no trial. A
@@ -664,7 +665,8 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     result = {"signal_id": card["signal_id"], "status": card["status"], "duplicate_of": card["duplicate_of"],
               "most_similar": most, "not_compared_with": not_compared, "seen_through": ctx.cap,
               "trials_behind": {"trial_ids": len(behind["trial_ids"]), "trials": behind["trials"]},
-              "outcome": trial["outcome"], "measurements": displayed(without_costs(trial["measurements"]))}
+              "card": f"Its measurements are those of the reply to {trial_id}. search_ledger with the id "
+                      f"{card['signal_id']} gives the full card."}
     if fast is not None:
         result["needs_fast_action"] = fast
     if unseen is not None:
@@ -675,6 +677,8 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
         else:
             bars = ctx.settings["finder_unseen_bars"]
             result["unseen"] = {"bars": bars, "note": unseen_note(bars)}
+    if any(switches(ctx.record).values()):
+        result["closing"] = CLOSE_FIRST
     return Reply(result=result, code=code, outcome=trial["outcome"], signal_id=card["signal_id"], record=record)
 
 

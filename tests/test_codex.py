@@ -153,6 +153,17 @@ def test_a_long_reply_reaches_the_model_whole(command, made):
     assert summary["ended"] == "finished" and given in [part.get("text") for part in requests[1]["input"][-1]["output"]]
 
 
+def test_a_session_is_shown_what_it_has_not_looked_at_before_it_closes(command, made):
+    inst, api = made(command)
+    set_config(inst, "research", closing_step=True)
+    summary, _, requests = hold(inst, api, [call("close_session", {})], [NOTHING], ["Final report."])
+    assert summary["ended"] == "finished", summary["detail"]
+    assert summary["session"]["tools"] == [*FINDER_TOOLS, "mcp__research__close_session"]
+    assert "outcomes_never_measured" in json.dumps(requests[1]) and "outcomes_never_measured" not in json.dumps(requests[0])
+    assert summary["nothing_found_reported"] and summary["final_text"] == "Final report."
+
+
+
 def test_the_login_is_linked_and_seen_nowhere(command, made, tmp_path, monkeypatch, capfd):
     """With the made-up login in the owner's place: the engine gives Codex a link and never the content."""
     inst, api = made(command)

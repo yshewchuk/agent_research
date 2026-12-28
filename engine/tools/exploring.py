@@ -62,7 +62,7 @@ def data_for(ctx: RunContext, code: str):
 
 
 def run_code(ctx: RunContext, entry: str, code: str):
-    """(the result, the series it read for the trial log). A run in which the code asked for series it
+    """(the result, what it read for the trial log). A run in which the code asked for series it
     had not been given has no result, whatever the code did, and is repeated with them."""
     record, also = series_record(ctx, code), []
     data = data_for(ctx, code)
@@ -70,7 +70,7 @@ def run_code(ctx: RunContext, entry: str, code: str):
         run = ctx.submitted.run(entry, code, data, tag=ctx.run_id, also=also)
         more = [name for name in run.asked if name in ctx.series_names and name not in also]
         if not more or not left:
-            return run, record
+            return run, {**record, "looked_at": run.looked_at} if run.ok else record
         also += more
         record = series_record(ctx, code, also)
 
@@ -127,7 +127,7 @@ def _named_pairs(ctx: RunContext, pairs) -> list[tuple[str, np.ndarray]]:
     refs = [p["ref"] for p in pairs if isinstance(p, dict) and isinstance(p.get("ref"), str)]
     frozen = definitions(ctx, names=refs) if refs else {}
     market, out = ctx.signal_data({"stock_groups": frozen}).market(), []
-    if frozen:
+    if refs and set(refs) <= set(market.reference):
         ctx.cache["series_named"] = refs
     for p in pairs:
         if isinstance(p, dict) and set(p) == {"ref"}:
@@ -206,16 +206,16 @@ def chart(ctx: RunContext, args: dict) -> Reply:
     if bars is not None and (isinstance(bars, bool) or not isinstance(bars, int) or bars < 2):
         inp.problem("bars must be a whole number of at least 2")
     ratio = inp.take(_ratio_pair, args.get("ratio"))
-    code = named = None
+    code, named, read = None, None, {}
     if "code" in args and "series" not in args:
         code = inp.code("chart")
     elif "series" in args and "code" not in args:
         named = inp.take(_named_pairs, ctx, args["series"])
         if named is not None:
+            read["looked_at"] = {"funds": sorted({p["symbol"] for p in args["series"] if "symbol" in p}), "outcomes": {}}
             inp.take(_ratio_positions, ratio, len(named))
     inp.check()
     market = ctx.market
-    read = {}
     if code is not None:
         static_check(ctx, code, reads_later=True)
         run, read = run_code(ctx, "chart", code)

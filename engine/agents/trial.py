@@ -179,7 +179,7 @@ def _why_unsound(inst: Instance, entry: dict) -> str | None:
         ledger = Ledger(inst.ledger_dir)
         if ledger.read_run(entry["run"]).get("status") != "closed" or summary.get("ledger_problem"):
             return f"the session's run was not closed: {summary.get('run_end_problem') or summary.get('ledger_problem')}"[:300]
-        ledger.trials(entry["run"]), ledger.signals(), ledger.nothing_found()
+        ledger.trials(entry["run"]), ledger.signals(), ledger.nothing_found(), ledger.dead_ends()
     except Exception as e:  # noqa: BLE001 - whatever is wrong with it, the next session does without it
         return f"the ledger the session left cannot be read: {type(e).__name__}: {e}"[:300]
     return None

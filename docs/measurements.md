@@ -215,6 +215,8 @@ The same formula asked about another fund, or about another outcome, is another 
 
 A duplicate's card and reply carry `not_compared_with` too, when it applies. The engine never stores `registered` for a signal whose comparison was incomplete.
 
+The reply to `register_signal` is a receipt: the signal's id and status, this comparison, the number of trials behind it and the length of the stretch below. The outcome and the measurements are those of the `test_signal` reply it was registered from, which nothing measures again, so it names that call and does not repeat them. The full card is in `search_ledger`.
+
 ## The unseen stretch
 
 Every number on a signal card is measured on the data the signal was chosen on. A signal picked as the best of thousands of meaningless candidates therefore looks as good on its card as a real one. To give the card one number a search cannot inflate, a finder can be kept from the last part of the development data: `finder_unseen_bars` in `config/research.yaml` (504 in the template; 0, or no such line, turns it off).
@@ -464,6 +466,30 @@ How often the best of one call passed on made-up markets with nothing in them (f
 About 5% is right. Below it, a real relationship needs to be a little stronger to pass. Values from a fund's own long past come out a little above it, and a raw price level twice as high: such rows are usually marked `few swings`. A plain test of a state in spells of 60 to 250 bars, one that takes every bar as separate, is fooled in 36% to 65% of such markets. Daily lines are 2,000 bars and 500 or 600 markets (give or take 1 point), for several funds together 200 to 1,100 (1.5 to 0.7 points), beyond a baseline 300 (1.3), outcomes five bars ahead unless given; five-minute lines are 252 sessions and 200 markets (1.5 points).
 
 `note` marks what no level can settle: `few cases` (under 30 windows that do not overlap; sessions on five-minute bars), `few spells` or `few events` (under 10 separate stretches) and `few swings` (the value turns so seldom that the history holds under 15 separate values of it).
+
+## How a finder's session ends
+
+By default a finder ends its session when it wants to: with `report_nothing_found` when it registered nothing, or by stopping. Two settings of `config/research.yaml`, both off in the template, add to that (`engine/tools/closing.py`). A run keeps what it started with. Either one gives the finder the tool `close_session`, for a session that registered something, and neither changes anything for a developer or the evaluator.
+
+**`closing_step`.** The first call that would close the session, `close_session` or `report_nothing_found`, is answered with an overview and closes nothing. The finder then carries on, or calls again to close. The overview comes once a session. It does not come when a twentieth or less of the tool calls or of the trials is left: then the first call closes. A session that stops without closing is a session like any other. If it had sent a report that nothing was found and registered nothing after it, that report is recorded when the run ends.
+
+The engine makes the overview from the run's trial log, from the calls that succeeded, and it holds facts only: no advice, no order of merit, nothing about results.
+
+| Line | From |
+|---|---|
+| Tool calls and trials used and left | The run's totals and `config/budgets.yaml`. Turns, minutes and cost are not in it: the tools do not see them. |
+| Horizons measured by kind of outcome, and kinds never measured | The outcomes of `test_signal`, and those that `explore` and `chart` code had `study` work out |
+| Funds read but never an outcome, and funds never read | The funds whose bars the code read (the sandbox notes each one), those a chart plotted, and those in a measured outcome |
+| Series never read | The offered series that code named or a chart plotted |
+| `stock_group` | Named only where it is offered and was never used |
+
+What it cannot know: later values that code worked out for itself without `study`, and why something was read. Code that reads a table of every fund has read every fund. The overview says so in its last line. Each `explore`, `chart` and `test_signal` line of the trial log keeps what the call looked at under `looked_at`, whatever the settings.
+
+**`dead_ends`.** The call that closes also takes `dead_ends`, a list of what the finder tried and dropped: at most 10 in a call and 20 in a session, each with the idea in a line (`tried`, 200 characters), the funds, the kind of outcome, the horizon or window, and what was seen (`seen`, 300 characters). An empty list is fine. `close_session` needs the field; `report_nothing_found` goes through without it. They are kept in the ledger, one file each under `dead_ends/`, and are recorded with the first call that sends them.
+
+Later finders of the same store find them in `search_ledger` as the group `dead_ends`, with the filters of the other groups. They are listed only when that group is asked for, so that they never push signals out of a list; any other list gives their number. They are the agents' own words and labelled as such: it was tried this way, and this is what was seen. Of an entry from a session that saw later data than the reader's cap, `seen` is hidden. Developers are not shown them, and `research handoff` prints a run's own.
+
+Neither the overview nor closing counts a trial. Each call to a closing tool uses one tool call.
 
 ## Trial counting
 

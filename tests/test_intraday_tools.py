@@ -253,3 +253,28 @@ def test_a_signal_that_reads_later_bars_only_in_the_signal_test_block_is_refused
     assert tested["status"] == "ok", tested
     reg = tools.register_signal(inst, run["id"], dict(CARD, trial_id=tested["trial_id"]))
     assert reg["status"] == "rejected" and reg["rejection"]["check"] == "read_later_data", reg
+
+
+def test_a_five_minute_finder_closes_with_windows_in_its_overview(inst, planted):
+    receipt = planted[1]["result"]
+    assert receipt["needs_fast_action"] is False and not {"outcome", "measurements"} & set(receipt)
+    set_config(inst, "research", closing_step=True, dead_ends=True)
+    try:
+        rid = start_run(inst, open_storage(inst), "finder", "intraday")["id"]
+    finally:
+        set_config(inst, "research", closing_step=False, dead_ends=False)
+    try:
+        code = ("def explore(data):\n    x = data.series('PLT').pct_change(6)\n"
+                "    return study.screen(data, {'x': x}, {'kind': 'forward_return', 'symbol': ['PLT', 'THN'],"
+                " 'window': ['bars', 'to_close'], 'horizon': 12})\n")
+        assert tools.explore(inst, rid, {"code": code})["status"] == "ok"
+        entry = {"tried": "The last half hour's move", "funds": ["PLT"], "outcome_kind": "forward_return", "horizon": "to_close", "seen": "No order."}
+        shown = tools.close_session(inst, rid, {"dead_ends": [entry]})["result"]
+        assert shown["overview"]["horizons_measured"] == {"forward_return": "12, to_close"} and shown["dead_ends_recorded"] == ["de-0001"]
+        assert shown["overview"]["funds_never_read"] == "EVT" and "forward_group_return" not in json.dumps(shown)
+        daily_only = tools.close_session(inst, rid, {"dead_ends": [dict(entry, outcome_kind="forward_group_return")]})
+        assert "outcome_kind must be one of" in daily_only["rejection"]["message"]
+        rows = tools.search_ledger(inst, rid, {"group": "dead_ends", "fund": "PLT"})["result"]["dead_ends"]["rows"]
+        assert rows == [["de-0001", "forward_return PLT to_close", entry["tried"], entry["seen"]]]
+    finally:
+        end_run(inst, rid)

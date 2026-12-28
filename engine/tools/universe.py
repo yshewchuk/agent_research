@@ -125,6 +125,7 @@ def _per_job(ctx: RunContext) -> dict:
 
 def _finder_limits(ctx: RunContext) -> dict:
     """Every limit a finder can meet, from the constants that enforce them."""
+    from .closing import MAX_DEAD_ENDS, MAX_DEAD_ENDS_KEPT
     from .exploring import MAX_SIGNALS_READ
     from .records import MAX_REQUESTS
     from .signals import MAX_SOURCE_LENGTH, MAX_SOURCES
@@ -143,6 +144,7 @@ def _finder_limits(ctx: RunContext) -> dict:
                             "min_independent_windows": ctx.settings["min_independent_windows"],
                             "max_sources": MAX_SOURCES, "max_source_length": MAX_SOURCE_LENGTH},
         "request_tool": {"max_requests": MAX_REQUESTS},
+        **({"dead_ends": {"per_call": MAX_DEAD_ENDS, "per_session": MAX_DEAD_ENDS_KEPT}} if ctx.settings["dead_ends"] else {}),
         "per_job": _per_job(ctx),
     }
 

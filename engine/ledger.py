@@ -13,6 +13,8 @@ record of what was tried has a history that cannot be quietly rewritten.
                                    re-check, added beside the card, which is never rewritten;
                                    corrections.jsonl the same way, once its finder has corrected it
     nothing_found/<id>.json        reports that an assignment produced no signal
+    dead_ends/<id>.json            one per thing a finder tried and dropped, in its own words, handed over
+                                   when it closed its session
     strategies/<id>/spec.json      one folder per submitted strategy spec, with code.py beside it
     declines/<id>.json             signals a developer closed with no strategy, and why
     ideas/<run id>.jsonl           ideas a developer run handed back to the finders, one per line,
@@ -282,6 +284,18 @@ class Ledger:
             record.update(changes)
             (self.path / "runs" / f"{run_id}.json").write_text(_dump(record))
         return record
+
+    def begin_closing(self, run_id: str, closing: dict) -> bool:
+        """Note in the run's record that it asked to close for the first time (`closing`: by which
+        tool, and the report it sent, if any). False, and nothing written, when it had asked before:
+        of several calls sent together only one is the first."""
+        with self._writing(f"run {run_id}: asked to close"):
+            record = self.read_run(run_id)
+            first = "closing" not in record
+            if first:
+                record["closing"] = dict(closing, time=now_utc())
+                (self.path / "runs" / f"{run_id}.json").write_text(_dump(record))
+        return first
 
     def read_run(self, run_id: str) -> dict:
         with self._reading():
@@ -773,6 +787,29 @@ class Ledger:
         with self._reading():
             d = self.path / "nothing_found"
             return [json.loads(f.read_text()) for f in sorted(d.glob("nf-*.json"))] if d.is_dir() else []
+
+    # ----- dead ends -----
+
+    def write_dead_ends(self, run_id: str, entries: list[dict], limit: int) -> tuple[list[str], int]:
+        """Record what a run tried and dropped, one file each, in one commit. An entry the run has
+        handed over already is not recorded again, and of the others only as many as keep the run
+        at `limit`. Returns the ids of those recorded, and how many were past the limit."""
+        with self._writing(f"dead ends of run {_check_id(run_id)}"):
+            base = self.path / "dead_ends"
+            base.mkdir(exist_ok=True)
+            found = self.dead_ends()
+            own = [{k: v for k, v in d.items() if k not in ("dead_end_id", "time")} for d in found if d["run"] == run_id]
+            number = max((int(d["dead_end_id"].split("-")[1]) for d in found), default=0)
+            new = [e for i, e in enumerate(entries) if e not in own and e not in entries[:i]]
+            room = max(0, limit - len(own))
+            ids = [f"de-{number + i:04d}" for i, _ in enumerate(new[:room], 1)]
+            for ident, entry in zip(ids, new):
+                (base / f"{ident}.json").write_text(_dump(dict(entry, dead_end_id=ident, time=now_utc())))
+        return ids, len(new) - len(ids)
+
+    def dead_ends(self) -> list[dict]:
+        with self._reading():
+            return [json.loads(f.read_text()) for f in sorted((self.path / "dead_ends").glob("de-*.json"))]
 
     # ----- the two counts -----
 
