@@ -48,6 +48,7 @@ REASONS = (RANGE_INCLUDES_ZERO, OPPOSITE_SIGN, UNAVAILABLE)
 # strategy) asking, so it is not looked at there
 LATER_CAP = "its held-back measurement lies after this run's cap"
 UNCONFIRMED_SIGNAL = "unconfirmed_signal"       # the evaluation's failure category
+ADDED = "baseline.partial_rank_correlation"     # what rule 3 judges: a signal of volatility or volume, beyond the baseline
 # the share of signals with nothing behind them that chance confirms, as measured on made-up daily
 # markets (docs/measurements.md, "Confirmation"): by the rule in force, and by the ordinary range
 # that decides a card from before it, for each claim
@@ -93,6 +94,8 @@ def confirmation(card: Mapping) -> dict | None:
     else:
         statistic = "rank_correlation"
     found = _number(own.get(statistic)) if isinstance(own, Mapping) else None
+    if judged is not None and judged.get("statistic") == ADDED:
+        found = _number(judged.get("finder_result"))      # beyond today's baseline, which an older card was not measured with
     if judged is not None:
         span = judged.get("range_90")
     else:
