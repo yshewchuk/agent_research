@@ -23,9 +23,8 @@ from .measure import (BOOTSTRAP_SAMPLES, BOOTSTRAP_SEED, MAX_SIMILAR_LISTED, MIN
                       _sign, period_labels)
 from .outcomes import GroupSpec, forward_return
 from .sandbox import later
-from .sandbox.later import MIN_FUNDS, centred_ranks, daily_terms, overlap_kept
+from .sandbox.later import MIN_FUNDS, daily_terms, overlap_kept
 
-POSITIONS = 10        # places in a baseline's daily ranking that `remainder` tells apart
 MEASURED = ("Each day the funds are ranked by the signal's value and by their later return, and the two orders are "
             "compared by rank correlation. rank_correlation is the mean over the days. A day is one observation, "
             "however many funds are ranked: the range resamples whole days.")
@@ -65,7 +64,7 @@ def first_day(values) -> int | None:
     return int(found[0]) if len(found) else None
 
 
-# ---------- one day's ranking (`centred_ranks` and `daily_terms` are shared with `study`: engine/sandbox/later.py) ----------
+# ---------- one day's ranking (`daily_terms` and `remainder` are shared with `study`: engine/sandbox/later.py) ----------
 
 def daily_correlations(x: np.ndarray, y: np.ndarray, least: int = MIN_FUNDS) -> np.ndarray:
     """The rank correlation of each day that counts, in time order."""
@@ -122,47 +121,10 @@ def date_range(daily: np.ndarray, horizon: int, seed: int = BOOTSTRAP_SEED,
 
 # ---------- what is left once other rankings are removed ----------
 
-def _unit_ranks(x: np.ndarray, use: np.ndarray) -> np.ndarray:
-    ranks = centred_ranks(x, use)
-    size = np.sqrt((ranks * ranks).sum(axis=1, keepdims=True))
-    return ranks / np.where(size > 0, size, 1.0)
-
-
 def remainder(x: np.ndarray, y: np.ndarray, controls: list[np.ndarray]) -> np.ndarray | None:
-    """One value per day whose mean is the partial rank correlation of x and y across the funds
-    once the controls' rankings are removed; None when nothing of x or y is left, or no day
-    counts.
-
-    A control is removed by place: the average rank (of x, and of y) of the funds that hold each
-    place in the control's daily ranking is taken out, over all days at once, for all controls
-    together. A straight line through the places would not do: when one fund is far riskier than
-    the rest, which are alike, a signal that only puts it first would seem to add to a ranking
-    by risk. A group of up to POSITIONS funds has a place for each; a larger one shares them."""
-    use = np.isfinite(x) & np.isfinite(y)
-    for c in controls:
-        use &= np.isfinite(c)
-    use &= use.sum(axis=1, keepdims=True) >= MIN_FUNDS
-    a, b = _unit_ranks(x, use), _unit_ranks(y, use)
-    counts = (a != 0).any(axis=1) & (b != 0).any(axis=1)
-    use &= counts[:, None]
-    if not counts.any():
-        return None
-    held = use.sum(axis=1, keepdims=True)
-    design = []
-    for c in controls:
-        share = (centred_ranks(c, use) + held / 2.0) / np.maximum(held, 1)          # (rank - 1/2) / funds
-        place = np.minimum(np.floor(POSITIONS * share + 1e-9), POSITIONS - 1)[use]
-        design.append((place[:, None] == np.arange(POSITIONS)).astype(np.float64))
-    columns = np.hstack(design)
-    both = np.column_stack([a[use], b[use]])
-    left = both - columns @ np.linalg.lstsq(columns, both, rcond=None)[0]
-    days = int(counts.sum())
-    power = (left * left).sum(axis=0)
-    if power.min() < 1e-9 * days:
-        return None
-    each = np.zeros(use.shape)
-    each[use] = left[:, 0] * left[:, 1]
-    return each[counts].sum(axis=1) * days / math.sqrt(float(power[0] * power[1]))
+    """`later.remainder` of the days that count, in time order; None when nothing is left."""
+    days = later.remainder(x, y, controls)
+    return None if days is None else days[np.isfinite(days)]
 
 
 # ---------- on a market ----------

@@ -112,7 +112,7 @@ def _session_limits(ctx: RunContext) -> dict:
 
 
 def _study_limits(ctx: RunContext) -> dict:
-    return {"comparisons_per_call": study.MAX_TRIED_INTRADAY if ctx.interval == "5m" else study.MAX_TRIED,
+    return {"comparisons_per_call": study._most(len(ctx.market), ctx.interval == "5m"),
             "periods": study.MAX_PERIODS,
             "columns_over_several_funds": study.MAX_COLUMNS, "equal_parts_of_a_value": study.MAX_PARTS, "values_taken_together_by_level": study.MAX_LEVELLED}
 
@@ -162,6 +162,12 @@ DATA_INTERFACE = {
                             "nothing new became known; in a signal, name it written out in full, such as data.ref(\"VIX\")",
     "ref_names": "the series this code was given",
 }
+# where days are dates (engine/sandbox/exchange_days.py): on a disguised store it would give them away
+NEXT_SESSION = {
+    "next_session(k=1, bars=None)": "what is known at each bar of the k-th session after it, from the exchange's published "
+                                    "rules, as a DataFrame: weekday (0 for Monday), day, month, left_in_month (sessions of "
+                                    "that month after it), after_holiday, short (closes early)",
+}
 # what the data object adds on five-minute bars (engine/sandbox/market.py, IntradayView)
 INTRADAY_INTERFACE = {
     "signal(signal_id, bars=None)": READ_A_SIGNAL,          # no signal ranks a group there
@@ -176,6 +182,10 @@ INTRADAY_INTERFACE = {
                             "it became known, and holds for every bar of that session; a count of days to an event is therefore "
                             "the one of the session before (1 on the event's own day)",
 }
+
+
+def _data_interface(ctx: RunContext) -> dict:
+    return {**DATA_INTERFACE, **(NEXT_SESSION if ctx.market.calendar else {})}
 
 
 def _told_once(entries: list[dict]) -> tuple[list[dict], dict[str, str]]:
@@ -254,7 +264,7 @@ def _developer_universe(ctx: RunContext) -> dict:
                              "Optionally STAND_INS = {\"sig-0002\": \"sig-0001\"} beside SIGNALS, both listed "
                              "there: sig-0001 is read while sig-0002 has no value, and the measurement starts where "
                              "each signal or its stand-in has one",
-            "data": DATA_INTERFACE,
+            "data": _data_interface(ctx),
             "state": {"shares": "{fund: whole shares}", "cash": "cash", "equity": "cash plus holdings at the close",
                       "weights": "{fund: share of equity}",
                       "position(fund)": "None for a fund not held now; otherwise entry_price (the average price paid, "
@@ -355,7 +365,7 @@ def list_universe(ctx: RunContext, args: dict) -> Reply:
                                     "pair (Series, dict of named numbers), the dict being the free-form result. For "
                                     "the outcome forward_group_return, a DataFrame in place of the Series, with "
                                     "exactly one column per fund of outcome.symbols"},
-            "data": DATA_INTERFACE,
+            "data": _data_interface(ctx),
             "ta": ta_section(),
             "study": study_section(),
             "also_available": ["np", "pd", "math"],
@@ -386,7 +396,7 @@ def _intraday_universe(ctx: RunContext) -> dict:
     blocks = ctx.record.get("blocks") or {}
     sessions = market.clock["session"]
     _days, bars_per_session = np.unique(sessions, return_counts=True)
-    interface = dict(DATA_INTERFACE)
+    interface = _data_interface(ctx)
     interface.update(INTRADAY_INTERFACE)
     bars = {"interval": "5m", "what": BARS_NOTE,
             "sessions": len(bars_per_session), "short_sessions": int((bars_per_session < 78).sum())}

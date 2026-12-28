@@ -143,7 +143,7 @@ def test_list_universe_says_what_the_store_is_and_what_is_allowed(cal, run):
     assert r["limits"]["explore"] == {"max_cells": 400, "max_text_length": 40}
     assert r["limits"]["session"] == {"tool_calls": 400, "trials": 300, "minutes": 90.0, "turns": 150,
                                       "note": r["limits"]["session"]["note"]}
-    assert r["limits"]["study"]["comparisons_per_call"] == 500 and r["limits"]["signals_per_code"] == 10
+    assert r["limits"]["study"]["comparisons_per_call"] == 2000 and r["limits"]["signals_per_code"] == 10
     assert r["limits"]["register_signal"]["max_sources"] == 20 and "uses up no tool call" in r["counting"]
     assert r["limits"]["chart"] == {"max_series": 6} and r["limits"]["test_signal"]["max_free_form_values"] == 20
     assert "sma(s, n)" in r["interface"]["ta"]["averages and lines"] and r["interface"]["imports_allowed"][0] == "numpy"
@@ -324,8 +324,8 @@ def test_failed_calls_count_a_trial_and_malformed_calls_are_logged_with_none(cal
 
     fits = tools.explore(cal, run, {"code": "def explore(data):\n    return data.frame(bars=41).T\n"})     # 2 x 41 cells
     assert fits["status"] == "ok" and fits["trials"] == 1 and len(fits["result"]["table"]["columns"]) == 41
-    too_big = tools.explore(cal, run, {"code": "def explore(data):\n    return pd.DataFrame(np.zeros((21, 20)))\n"})
-    assert too_big["status"] == "error" and "420 cells" in too_big["error"]["message"] and too_big["trials"] == 1
+    too_big = tools.explore(cal, run, {"code": "def explore(data):\n    return pd.DataFrame(np.zeros((41, 20)))\n"})
+    assert too_big["status"] == "error" and "820 cells" in too_big["error"]["message"] and too_big["trials"] == 1
 
     bad = [
         ("test_signal", {"code": SOUND}),                                                  # no outcome
@@ -374,11 +374,10 @@ def test_one_rejection_names_every_missing_or_invalid_field(cal, run):
 
     # everything missing at once, not one field per call
     assert problems("report_nothing_found", {}) == [
-        "summary is required and must be text", "reasons is required and must be text",
-        "tried is required and must be text"]
+        "summary is required and must be text", "reasons is required and must be text"]
     assert problems("report_nothing_found", {"summary": "s", "tried": ["a", "list"], "extra": 1}) == [
         "unknown input field(s): extra; this tool takes: summary, reasons, tried",
-        "reasons is required and must be text", "tried is required and must be text"]
+        "reasons is required and must be text", "tried is optional, and must be text when given"]
     assert problems("report_nothing_found", {"summary": "s" * 121, "reasons": "r", "tried": "t"}) == [
         "summary is longer than 120 characters"]
     assert problems("register_signal", {"title": 5, "sources": "one text", "notes": 7}) == [
@@ -408,6 +407,8 @@ def test_one_rejection_names_every_missing_or_invalid_field(cal, run):
         "ratio must be true (first series over second) or the positions of two different series, counted from 0, "
         "such as [0, 1]",
         "unknown symbol 'ZZZ'; list_universe gives the symbols"]
+    assert problems("chart", {"series": [{"symbol": "low"}]}) == [
+        'low is a field, not a fund; send {"symbol": "<fund>", "field": "low"}']
     assert problems("chart", {"series": [{"symbol": "AAA"}], "ratio": True}) == [
         "ratio must be true (first series over second) or the positions of two different series, counted from 0, "
         "such as [0, 1]; there is 1 series"]
@@ -419,6 +420,16 @@ def test_one_rejection_names_every_missing_or_invalid_field(cal, run):
     assert problems("search_ledger", {"query": 5, "limit": 3}) == [
         "unknown input field(s): limit; this tool takes: group, fund, outcome_kind, query, after, id",
         "query is optional, and must be text when given"]
+
+
+def test_a_field_asked_for_as_a_fund_is_answered_with_the_right_call(cal, run):
+    code = "def signal(data):\n    return ta.atr(data.series('high'), data.series('low'), data.series('close'), 5)\n"
+    said = "high is one of data.fields, not a fund; write data.series({}, \"high\")"
+    for outcome, fund in ((OUTCOME, '"AAA"'), ({"kind": "forward_relative_return", "symbol": "AAA", "symbol_b": "BBB", "horizon": 3}, '"<fund>"')):
+        doc = tools.test_signal(cal, run, {"code": code, "outcome": outcome})
+        assert doc["status"] == "error" and said.format(fund) in doc["error"]["message"] and doc["error"]["line"] == 2
+    doc = tools.explore(cal, run, {"code": "def explore(data):\n    return data.price('close')\n"})
+    assert 'write data.price("<fund>", "close")' in doc["error"]["message"]
 
 
 def test_a_blank_optional_text_field_is_the_same_as_leaving_it_out():
@@ -554,6 +565,37 @@ def test_register_signal_copies_the_trial_and_refuses_anything_else(cal, run):
                                    "duplicate_of": None}]
     finally:
         end_run(cal, other)
+
+
+def test_a_finder_corrects_its_own_card_and_nothing_measured_changes(cal, run):
+    ledger, folder = Ledger(cal.ledger_dir), cal.ledger_dir / "signals" / "sig-0001"
+    before, text = ledger.read_signal("sig-0001"), (folder / "card.json").read_bytes()
+    doc = tools.correct_signal(cal, run, {"signal_id": "sig-0001", "correction": "It is about three bars, not five."})
+    assert doc["status"] == "ok" and doc["trials"] == 0 and doc["result"] == {"signal_id": "sig-0001", "corrections": 1}, doc
+    assert log(cal, run)[-1]["tool"] == "correct_signal" and log(cal, run)[-1]["signal_id"] is None
+    card = ledger.read_signal("sig-0001")
+    assert [c["text"] for c in card.pop("corrections")] == ["It is about three bars, not five."] and card == before
+    assert (folder / "card.json").read_bytes() == text
+
+    other = start_run(cal, open_storage(cal), "finder", "disguised")["id"]
+    try:
+        # whoever reads the card sees the first text and the correction; only the run that wrote it may add one
+        shown = tools.search_ledger(cal, other, {"id": "sig-0001"})["result"]
+        assert "It is about three bars, not five." in json.dumps(shown) and before["title"] in json.dumps(shown)
+        foreign = tools.correct_signal(cal, other, {"signal_id": "sig-0001", "correction": "x"})
+        assert foreign["status"] == "rejected" and "did not register 'sig-0001'" in foreign["rejection"]["message"]
+    finally:
+        end_run(cal, other)
+    for given, said in (({"signal_id": "sig-0099", "correction": "x"}, "it can correct sig-0001"),
+                        ({"signal_id": "sig-0001", "correction": "x" * 1001}, "longer than 1000 characters"),
+                        ({"signal_id": "sig-0001", "correction": "x", "measurements": {}}, "unknown input field")):
+        refused = tools.correct_signal(cal, run, given)
+        assert refused["status"] == "rejected" and said in refused["rejection"]["message"], refused
+    for n in range(2, 6):
+        assert tools.correct_signal(cal, run, {"signal_id": "sig-0001", "correction": str(n)})["result"]["corrections"] == n
+    full = tools.correct_signal(cal, run, {"signal_id": "sig-0001", "correction": "6"})
+    assert full["status"] == "rejected" and "has 5 corrections" in full["rejection"]["message"]
+    assert len(ledger.read_signal("sig-0001")["corrections"]) == 5
 
 
 def test_later_signals_are_compared_with_the_registered_one_and_duplicates_are_marked(cal, run):
@@ -1012,6 +1054,28 @@ def test_run_end_of_the_main_run_leaves_the_cache_empty(cal, run):
     assert list(cal.cache_dir.iterdir()) == []                        # no working copy, no jobs folder
     with pytest.raises(RunError):
         end_run(cal, "run-19990101T000000Z-ffffff")
+
+
+def test_a_report_without_tried_holds_the_engine_s_count(cal):
+    """And whoever reads such a record gets it like any other; one of an older engine may have no `tried` at all."""
+    ledger = Ledger(cal.ledger_dir)
+    for work, counted in ((False, "none"), (True, "explore 1, test_signal 3")):
+        rid = start_run(cal, open_storage(cal), "finder", "disguised")["id"]
+        tools.list_universe(cal, rid)
+        if work:
+            assert tools.explore(cal, rid, {"code": "def explore(data):\n    return 1\n"})["status"] == "ok"
+            assert tools.test_signal(cal, rid, {"code": SOUND, "outcome": OUTCOME})["status"] == "ok"
+        done = tools.report_nothing_found(cal, rid, {"summary": "Nothing held up", "reasons": "too thin", "tried": " "})
+        assert done["status"] == "ok" and done["result"]["assignment"] == "closed"
+        report = ledger.nothing_found()[-1]
+        assert report["tried"] == f"Not described by the agent. The engine's count of its trials, by tool: {counted}."
+        assert tools.search_ledger(cal, rid, {"id": report["report_id"]})["result"]["item"]["tried"] == report["tried"]
+        end_run(cal, rid)
+    old = ledger.write_nothing_found({"run": rid, "store": "disguised", "seen_through": CAP_DAY, "summary": "Old", "reasons": "r"})
+    rid = start_run(cal, open_storage(cal), "finder", "disguised")["id"]
+    assert tools.search_ledger(cal, rid, {"id": old["report_id"]})["result"]["item"]["tried"] is None
+    assert tools.search_ledger(cal, rid, {"fund": "AAA", "group": "nothing_found"})["status"] == "ok"
+    end_run(cal, rid)
 
 
 # ---------- search_ledger: visibility follows the cap ----------

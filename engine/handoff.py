@@ -354,6 +354,8 @@ def _finder(page, ledger, rid, cards, reports):
         page.section(sid, f"signals/{sid}/card.json", 3)
         for key in ("title", "predicts", "reason", "notes", "outcome", "status"):
             page.field(key.capitalize(), card.get(key))
+        for correction in card.get("corrections") or []:
+            page.field(f"Correction of {correction['date'][:10]}", correction["text"])
         page.field("Claim", CLAIMS[confirmation.claim_of(card)])
         found = confirmation.confirmation(card)
         if found is not None:

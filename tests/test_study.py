@@ -14,6 +14,7 @@ from engine import measure, outcomes, tools
 from engine.runner import JobData, Limits, Runner, RunnerConfig
 from engine.runs import end_run, start_run
 from engine.sandbox import later, lockdown, study, ta
+from engine.sandbox.tables import readable
 from engine.staticcheck import check_code
 from engine.storage import open_storage
 from tests import study_luck as luck
@@ -138,6 +139,10 @@ def test_explore_and_test_signal_give_the_same_figures(inst, finder):
     row = rows_of(doc)["x"]
     assert row["rank_correlation"] == m["rank_correlation"] and row["bars"] == m["usable_bars"]
     assert doc["trials"] == 1 and row["tried"] == 1 and row["luck"] > 0
+    doc = tools.explore(inst, finder, {"code": f"def explore(data):\n    return study.screen(data, {{'x': {VALUE}}}, {outcome}, beyond='baseline')\n"})
+    row, base = rows_of(doc)["x"], m["baseline"]
+    assert row["partial_rank_correlation"] == base["partial_rank_correlation"] is not None and row["bars"] == base["usable_bars"]
+    assert row["rank_correlation"] is not None and doc["trials"] == 1 and row["luck"] > 0
     table = rows_of(tools.explore(inst, finder, {"code": f"def explore(data):\n    return study.levels(data, {VALUE}, {outcome}, 5)\n"}))
     assert [table[f"{k} of 5"]["bars"] for k in range(1, 6)] == m["quintiles"]["counts"]
     assert [table[f"{k} of 5"]["mean"] for k in range(1, 6)] == [float(f"{v:.4g}") for v in m["quintiles"]["mean_outcome"]]
@@ -152,13 +157,16 @@ def test_the_figures_agree_on_five_minute_bars_too(tmp_path):
                 {"kind": "forward_volatility", "symbol": "BBB", "window": "bars", "horizon": 12},
                 {"kind": "forward_return", "symbol": "CCC", "window": "overnight"}):
         spec = outcomes.parse_outcome(doc, FIVE.symbols, 78, "5m")
-        after, base = outcomes.intraday_values(FIVE, spec)
+        after, base = outcomes.intraday_values(FIVE, spec)[0], outcomes.baseline_values(FIVE, spec)
         sessions, ends = outcomes.session_spans(FIVE, spec)
         m = measure.measure_signal(x.to_numpy(), after, base, [FIVE.session_label(i) for i in range(len(FIVE))], True,
                                    spec.horizon or 1, samples=20, sessions=sessions, end_sessions=ends)
         row = study.screen(d, {"x": x}, doc).iloc[0]
         assert row["rank_correlation"] == m["rank_correlation"] and row["bars"] == m["usable_bars"]
         assert m["rank_correlation"] is not None and row["sessions"] == m["usable_sessions"]
+        row = study.screen(d, {"x": x}, doc, beyond="baseline").iloc[0]
+        assert row["partial_rank_correlation"] == m["baseline"]["partial_rank_correlation"] is not None
+        assert row["bars"] == m["baseline"]["usable_bars"] and row["sessions"] == m["baseline"]["usable_sessions"]
 
 
 # ---------- each table against a plain calculation ----------
@@ -188,6 +196,93 @@ def test_screen_covers_every_pair_and_sorts_by_strength():
     first = both & (pd.Series(range(len(X)), X.index) < len(X) / 2)
     assert split["bars"].sum() == both.sum() and list(split["tried"]) == [2, 2]
     assert split["rank_correlation"].iloc[0] == later.spearman(X[first].to_numpy(), AFTER[first].to_numpy())
+
+
+PAIRS = {"kind": "forward_relative_return", "pairs": [("AAA", "BBB"), ("CCC", "AAA"), ("BBB", "CCC")], "horizon": 5}
+
+
+def of_pairs(data, make):
+    return pd.DataFrame({f"{a}-{b}": make(data.series(a) / data.series(b)) for a, b in PAIRS["pairs"]})
+
+
+@pytest.mark.parametrize("beyond", [None, "baseline"])
+def test_one_call_over_many_pairs_gives_the_figures_of_each_and_one_luck_for_all(beyond):
+    values = {"near": of_pairs(D, lambda r: r.pct_change(3)), "far": of_pairs(D, lambda r: ta.zscore(r, 20))}
+    t = study.screen(D, values, {**PAIRS, "horizon": [1, 5]}, same_fund=True, beyond=beyond)
+    figure = "partial_rank_correlation" if beyond else "rank_correlation"
+    assert len(t) == 2 * 3 * 2 and set(t["tried"]) == {12} and t[figure].abs().is_monotonic_decreasing
+    for name, row in t.iterrows():
+        (value, pair), (of, h) = name.split(), row["outcome"].split()
+        a, b = pair.split("-")
+        alone = study.screen(D, values[value][pair], {"kind": "forward_relative_return", "symbol": a, "symbol_b": b, "horizon": int(h[1:])},
+                             beyond=beyond).iloc[0]
+        assert pair == of and row["bars"] == alone["bars"] and row["rank_correlation"] == alone["rank_correlation"]
+        assert row[figure] == alone[figure] and row["luck"] > alone["luck"]            # the strongest of 12 reaches further by chance
+    # Series named after the pairs do as well as a frame, and without same_fund every value meets every pair
+    columns = {c: values["near"][c] for c in values["near"]}
+    assert study.screen(D, columns, PAIRS, same_fund=True).equals(study.screen(D, values["near"], PAIRS, same_fund=True))
+    assert set(study.screen(D, columns, PAIRS)["tried"]) == {9} and list(study.outcome(D, PAIRS)) == list(columns)
+
+
+def test_pairs_go_with_a_pool_levels_states_and_columns_to_look_beyond():
+    x, slow = of_pairs(D, lambda r: r.pct_change(3)), of_pairs(D, lambda r: ta.zscore(r, 20))
+    single = {"kind": "forward_relative_return", "symbol": "CCC", "symbol_b": "AAA", "horizon": 5}
+    pooled, each = study.screen(D, x, PAIRS, pool=True), study.screen(D, x, PAIRS, same_fund=True).set_index("outcome")
+    assert list(pooled["outcome"]) == ["pool", *(f"{a}-{b}" for a, b in PAIRS["pairs"])]
+    funds = pooled.set_index("outcome").drop("pool")
+    assert (funds["rank_correlation"] == each["rank_correlation"].reindex(funds.index)).all()
+    assert pooled["rank_correlation"].iloc[0] == pytest.approx(np.average(funds["rank_correlation"], weights=funds["bars"]))
+    levels, states = study.levels(D, x, PAIRS, 3, pool=True), study.states(D, x > 0, PAIRS, pool=True)
+    assert levels[levels["outcome"] == "CCC-AAA"]["mean"].tolist() == study.levels(D, x["CCC-AAA"], single, 3)["mean"].tolist()
+    alone = study.states(D, x["CCC-AAA"] > 0, single)
+    assert states[states["outcome"] == "CCC-AAA"]["mean"].tolist() == pytest.approx(alone["mean"].drop("luck").tolist())
+    # an empty `pairs` beside symbol and symbol_b is none at all: the outcome goes with its first fund's column
+    empty, funds = {**single, "pairs": None}, D.frame().diff(3)
+    assert study.screen(D, funds, empty, same_fund=True).equals(study.screen(D, funds, single, same_fund=True))
+    # with same_fund a pair's column of `beyond` goes with that pair
+    t = study.screen(D, x, PAIRS, same_fund=True, beyond=slow)
+    assert t.loc["CCC-AAA", "partial_rank_correlation"] == study.screen(D, x["CCC-AAA"], single, beyond=slow["CCC-AAA"])["partial_rank_correlation"].iloc[0]
+
+
+def test_all_pairs_of_many_funds_fit_in_one_call_also_on_five_minute_bars():
+    many = luck.market(np.random.default_rng(4), 400, funds=22).view()
+    every = luck.every_pair(many, 5)
+    values = {f"v{n}": luck.of_pairs(every, lambda a, b: (many.series(a) / many.series(b)).pct_change(n)) for n in range(1, 9)}
+    t = study.screen(many, values, every, same_fund=True)
+    assert set(t["tried"]) == {231 * 8} and len(t) == 40 and all(i.split()[1] == o for i, o in zip(t.index, t["outcome"]))
+    five = FIVE.view()
+    t = study.screen(five, of_pairs(five, lambda r: r.pct_change(3)), {**PAIRS, "window": ["bars", "to_close"], "horizon": 6}, same_fund=True)
+    assert set(t["tried"]) == {6} and set(t.index) == {f"{a}-{b}" for a, b in PAIRS["pairs"]}
+
+
+def test_every_funds_values_with_every_funds_outcome_in_one_call():
+    x = D.frame().diff(3)
+    t = study.screen(D, x, {**RET, "symbol": D.symbols})
+    assert set(zip(t.index, t["outcome"])) == {(a, b) for a in D.symbols for b in D.symbols} and set(t["tried"]) == {9}
+    for a, row in t.iterrows():
+        assert row["rank_correlation"] == study.screen(D, x[a], {**RET, "symbol": row["outcome"]})["rank_correlation"].iloc[0]
+
+
+def test_every_row_is_labelled_with_what_it_was_worked_out_from():
+    """Sorted, cut to `rows`, pooled, by period, and cut to fit a reply: each row's figure, once more from its labels."""
+    frames = {"move": D.frame().pct_change(5), "level": D.frame(), "gap": D.frame("open") / D.frame().shift(1)}
+    single = {f"{n} {f}": v[f] for n, v in frames.items() for f in v}
+    asked, checked = {**RET, "symbol": D.symbols, "horizon": [1, 5]}, 0
+    after = {f"{f} h{h}": study.outcome(D, {**RET, "symbol": f, "horizon": h}) for f in D.symbols for h in (1, 5)}
+    for periods, rows in ((1, 7), (3, 400)):
+        tables = study.screen(D, single, asked, periods=periods, rows=rows), study.screen(D, frames, asked, periods=periods, rows=rows, pool=True)
+        for pooled, table in enumerate(readable({"a": tables[0], "b": tables[1]}, D, {"max_text": 40, "max_cells": 400})["tables"].values()):
+            for name, cells in zip(table["index"], table["rows"]):
+                row = dict(zip(table["columns"], cells))
+                if row["outcome"].startswith("pool") or row["rank_correlation"] is None:
+                    continue
+                x, y = single[f"{name} {row['outcome'].split()[0]}" if pooled else name], after[row["outcome"]]
+                if periods > 1:
+                    x = x[[row["period"][:10] <= str(d)[:10] <= row["period"][-10:] for d in x.index]]
+                both = pd.concat([x, y], axis=1, join="inner").dropna()
+                assert row["bars"] == len(both) and row["rank_correlation"] == pytest.approx(both.iloc[:, 0].rank().corr(both.iloc[:, 1].rank()))
+                checked += 1
+    assert checked > 40
 
 
 def test_levels_by_cut_points_and_of_two_values():
@@ -336,11 +431,11 @@ def test_levels_too_many_to_show_keep_whole_tables_or_the_strongest_cells_and_th
     t = study.levels(D, X, many, 9)
     assert t.size <= 400 and set(t["tried"]) == {81} and list(t.index) == [*(f"{k} of 9" for k in range(1, 10)), "all"] * (len(t) // 10)
     grid = {"a": X, "b": A, "c": D.series("CCC")}
-    t = study.levels(D, grid, RET, 7)
+    t = study.levels(D, grid, RET, 9)
     assert t.size <= 400 and t.index[-1] == "all" and len(t) == 400 // t.shape[1]
-    assert left_out() == [{"call": "levels", "shown": 30, "of": 90}, {"call": "levels", "shown": len(t), "of": 344}]
+    assert left_out() == [{"call": "levels", "shown": 30, "of": 90}, {"call": "levels", "shown": len(t), "of": 730}]
     monkeypatch.setattr(study, "MAX_CELLS", 10 ** 6)
-    whole = study.levels(D, grid, RET, 7)
+    whole = study.levels(D, grid, RET, 9)
     strongest = ((whole["mean"] - whole.loc["all", "mean"]).abs() / whole["luck"]).sort_values(ascending=False).index[:len(t) - 1]
     assert t.equals(whole[whole.index.isin([*strongest, "all"])])
 
@@ -370,23 +465,28 @@ def test_more_comparisons_than_one_call_may_make_are_made_as_far_as_it_goes(monk
 
 
 def test_a_table_leaves_room_for_the_smallest_part_another_can_be_shown_in(left_out):
-    many = {f"v{i}": X.shift(i) for i in range(40)}
-    wide = study.screen(D, many, RET, rows=40)                         # 40 rows of 6 columns
+    many = {f"v{i}": X.shift(i) for i in range(50)}
+    wide = study.screen(D, many, RET, rows=50)                         # 50 rows of 6 columns
     long = study.screen(D, X, RET, periods=40)                         # one comparison: shown for all of its periods or not at all
-    assert (wide.size, long.size) == (240, 280)
+    assert (wide.size, long.size) == (300, 280)
     one, two = study._fitted([wide, long], 400)
-    assert len(one) == 20 and len(two) == 40 and left_out() == [{"call": "screen", "shown": 20, "of": 40}]
+    assert len(one) == 20 and len(two) == 40 and left_out() == [{"call": "screen", "shown": 20, "of": 50}]
     assert study._fitted([long, study.screen(D, A, RET, periods=40)], 400) is None      # two that cannot be cut
+
+
+def test_a_call_makes_fewer_comparisons_on_a_long_history():
+    assert [study._most(n, False) for n in (90, 2500, 5000, 8400, 40_000)] == [2000, 2000, 1000, 595, 500]
+    assert study._most(90, True) == study._most(10 ** 6, True) == 500
 
 
 def test_settings_no_call_could_ever_try_are_not_written_out_first(left_out):
     t = study.nearby(D, lambda n: X.shift(n % 7), range(10 ** 12), RET, periods=5)
-    assert set(t["tried"]) == {500} and left_out()[-1] == {"call": "nearby", "made": 500, "asked": 5 * 10 ** 12}
+    assert set(t["tried"]) == {2000} and left_out()[-1] == {"call": "nearby", "made": 2000, "asked": 5 * 10 ** 12}
 
 
 def test_a_grid_too_large_is_refused_before_it_is_worked_out(monkeypatch):
     monkeypatch.setattr(study, "_Ask", None)                          # nothing may be compared
-    with pytest.raises(ValueError, match="8000 comparisons; at most 500 are made in one call. Ask for fewer levels, outcomes or periods"):
+    with pytest.raises(ValueError, match="8000 comparisons; at most 2000 are made in one call. Ask for fewer levels, outcomes or periods"):
         study.levels(D, {"a": X, "b": A, "c": D.series("CCC")}, RET, 20)
 
 
@@ -414,6 +514,20 @@ def test_two_outcomes_that_would_share_a_name_are_not_merged():
     (lambda: study.screen(FIVE.view(), FIVE.view().series("AAA"), {"kind": "forward_return", "symbol": "AAA"}), "horizon is needed"),
     (lambda: study.screen(D, D.series("AAA").reset_index(drop=True), RET), "must be indexed by data.days"),
     (lambda: study.screen(D, X, RET, same_fund=True), "same_fund needs values as a DataFrame"),
+    (lambda: study.screen(D, D.frame(), PAIRS, same_fund=True), "with pairs same_fund needs one column for each pair, named after its two "
+     "funds in the order given, such as 'AAA-BBB'; missing: AAA-BBB, CCC-AAA, BBB-CCC; the name of no pair: AAA, BBB, CCC"),
+    (lambda: study.screen(D, of_pairs(D, abs).rename(columns={"CCC-AAA": "AAA-CCC"}), PAIRS, same_fund=True),
+     "missing: CCC-AAA; the name of no pair: AAA-CCC"),
+    (lambda: study.screen(D, of_pairs(D, abs), PAIRS, same_fund=True, beyond=D.frame()), "a column for each fund or pair, named after it; missing: AAA-BBB"),
+    # two frames that each lack a pair are not one whole frame together
+    (lambda: study.screen(D, of_pairs(D, abs), PAIRS, same_fund=True, beyond={"a": of_pairs(D, abs)[["AAA-BBB"]], "b": of_pairs(D, abs)[["CCC-AAA", "BBB-CCC"]]}),
+     "named after it; missing: CCC-AAA, BBB-CCC"),
+    (lambda: study.screen(D, D.frame(), PAIRS, pool=True), "missing: AAA-BBB"),
+    (lambda: study.screen(D, X, {**PAIRS, "pairs": [("AAA", "AAA")]}), 'give pairs: a list of two different symbols of data.symbols each, such as [("'),
+    (lambda: study.screen(D, X, {**PAIRS, "pairs": "AAA-BBB"}), "give pairs: a list of two different symbols"),
+    (lambda: study.screen(D, X, {**PAIRS, "symbol": "AAA"}), "in place of symbol and symbol_b"),
+    (lambda: study.screen(D, X, {**RET, "pairs": PAIRS["pairs"]}), "pairs goes with forward_relative_return alone"),
+    (lambda: study.screen(D, X, {"kind": "forward_relative_return", "symbol": ["AAA"], "symbol_b": ["BBB"], "horizon": 5}), "for several pairs give"),
     (lambda: study.levels(D, X, RET, [1, 0]), "increasing numbers"),
     (lambda: study.states(D, X, RET), "state must be a condition"),
     (lambda: study.path(D, X > 1, "AAA", 1, 1, "price"), "measure must be one of return, change, level"),
@@ -465,15 +579,133 @@ def test_a_reply_says_what_was_left_out_and_several_tables_share_its_room(inst, 
                                                                     "study.levels shows the strongest 12 of 36 rows"]
     kept = [abs(r[tables["a"]["columns"].index("rank_correlation")]) for r in tables["a"]["rows"]]
     assert kept == sorted(kept, reverse=True)
-    # a table of the code's own is never cut
+    # a pair in 40 periods is shown whole or not at all, and leaves its room to the 50 single rows beside it
+    code = (f"def explore(data):\n    v = {{f'v{{i}}': {VALUE}.shift(i) for i in range(50)}}\n    one = {{**{outcome}, 'symbol': 'AAA', 'horizon': 1}}\n"
+            "    return {'periods': study.screen(data, v['v0'], one, periods=40), 'rows': study.screen(data, v, one, rows=50)}\n")
+    doc = tools.explore(inst, finder, {"code": code})
+    assert {k: len(t["rows"]) for k, t in doc["result"]["tables"].items()} == {"periods": 40, "rows": 20}
+    assert [s.split(",")[0] for s in doc["result"]["left_out"]] == ["study.screen shows the strongest 20 of 50 rows"]
+    # a table of the code's own keeps its first rows beside them, unless its rows are bars
+    code = (f"def explore(data):\n    own = pd.DataFrame({{c: range(90) for c in 'abcde'}})\n"
+            f"    return {{'own': own, 'study': study.screen(data, {many}, {outcome})}}\n")
+    doc = tools.explore(inst, finder, {"code": code})
+    tables, said = doc["result"]["tables"], doc["result"]["left_out"]
+    assert sum(len(t["rows"]) * len(t["columns"]) for t in tables.values()) <= 400 and min(len(t["rows"]) for t in tables.values()) > 25
+    assert len(said) == 2 and said[0].startswith("study.screen shows the strongest ")
+    assert f"table 'own' shows its first {len(tables['own']['rows'])} of 90 rows, in the order the code gave them (not the strongest), as many as fit" in said
+    assert tables["own"]["rows"][:2] == [[0] * 5, [1] * 5]
     doc = tools.explore(inst, finder, {"code": "def explore(data):\n    t = data.frame().iloc[:60]\n    return {'a': t, 'b': t * 2, 'c': t * 3}\n"})
-    assert doc["status"] == "error" and "at most 400 are returned" in doc["error"]["message"] and "left_out" not in str(doc)
+    assert doc["status"] == "error" and "at most 400 are returned, and one with a row for each bar is not cut" in doc["error"]["message"]
+    assert "left_out" not in str(doc)
+
+
+@needs_sandbox
+def test_a_name_a_table_does_not_have_is_answered_with_those_it_has(inst, finder):
+    states = f"study.states(data, {VALUE} > 0, {RET})"
+    for code, said in ((f"{states}['difference']", "its rows (read with .loc) are inside, outside, difference, luck"),
+                       (f"{states}.loc['difference']['bars_inside']", "The labels of this Series are bars, spells, mean,"),
+                       (f"study.screen(data, {VALUE}, {dict(RET, symbol=['AAA', 'CCC'])}).pivot_table(index='fund', values='luck')",
+                        "The columns of this table are outcome, rank_correlation, bars, luck, tried, note; its rows (read with .loc) are value")):
+        doc = tools.explore(inst, finder, {"code": f"def explore(data):\n    return {code}\n"})
+        assert doc["status"] == "error" and doc["error"]["type"] == "KeyError" and doc["error"]["line"] == 2
+        assert said in doc["error"]["message"], doc["error"]
+    kept = f"def explore(data):\n    try:\n        return {states}['difference']\n    except KeyError as e:\n        return {{'said': str(e)}}\n"
+    assert rows_of(tools.explore(inst, finder, {"code": kept}))["said"]["value"] == "'difference'"      # nothing the code sees is changed
+
+
+# ---------- beyond the baseline, or beyond columns ----------
+
+def test_beyond_other_columns_is_what_test_signal_gives_beyond_registered_signals():
+    other, third = A.diff(4), ta.zscore(D.series("CCC"), 15)
+    labels = [str(day) for day in D.days]
+    m = measure.measure_signal(X.to_numpy(), AFTER.to_numpy(), study.baseline(D, RET).to_numpy(), labels, True, 3, samples=20, registered=[
+        {"signal_id": f"sig-000{k}", "title": "", "values": v.to_numpy(), "same_outcome": True} for k, v in enumerate((other, third))])
+    theirs = m["registered"]["partial_rank_correlation"]
+    for beyond in ({"a": other, "b": third}, pd.DataFrame({"a": other, "b": third})):
+        assert study.screen(D, X, RET, beyond=beyond)["partial_rank_correlation"].iloc[0] == theirs is not None
+    both = study.screen(D, X, RET, beyond={"engine": "baseline", "other": other}).iloc[0]
+    known = X.notna() & AFTER.notna() & other.notna() & study.baseline(D, RET).notna()
+    assert both["bars"] == known.sum() and both["partial_rank_correlation"] == pytest.approx(measure.partial_spearman(
+        X[known].to_numpy(), AFTER[known].to_numpy(), [other[known].to_numpy(), study.baseline(D, RET)[known].to_numpy()]), abs=1e-12)
+
+
+def test_beyond_goes_with_every_outcome_period_lag_and_setting():
+    everything = {"kind": ["forward_return", "forward_volatility"], "symbol": D.symbols, "horizon": 3}
+    t = study.screen(D, D.frame().diff(3), everything, beyond="baseline")
+    assert len(t) == 18 and set(t["tried"]) == {18} and t["partial_rank_correlation"].abs().is_monotonic_decreasing
+    for name, row in t.iterrows():                                     # each outcome has a baseline of its own
+        fund, kind = row["outcome"].split()
+        alone = study.screen(D, D.series(name).diff(3), {"kind": f"forward_{kind}", "symbol": fund, "horizon": 3}, beyond="baseline")
+        assert alone["partial_rank_correlation"].iloc[0] == row["partial_rank_correlation"]
+    # with same_fund a fund's column of `beyond` goes with that fund
+    t = study.screen(D, D.frame().diff(3), {**RET, "symbol": D.symbols}, same_fund=True, beyond=D.frame())
+    assert t.loc["CCC", "partial_rank_correlation"] == study.screen(
+        D, D.series("CCC").diff(3), {**RET, "symbol": "CCC"}, beyond=D.series("CCC"))["partial_rank_correlation"].iloc[0]
+    # an outcome that no value is compared with needs no column of its own
+    one = D.frame()[["AAA"]]
+    t = study.screen(D, one.diff(3), {**RET, "symbol": ["AAA", "BBB"]}, same_fund=True, beyond=one)
+    assert len(t) == 1 and t["partial_rank_correlation"].iloc[0] == study.screen(
+        D, D.series("AAA").diff(3), {**RET, "symbol": "AAA"}, beyond=D.series("AAA"))["partial_rank_correlation"].iloc[0]
+    split = study.screen(D, X, RET, periods=2, beyond="baseline")
+    first, base = (D.days >= split["period"].iloc[0][:10]) & (D.days <= split["period"].iloc[0][-10:]), study.baseline(D, RET)
+    use = first & X.notna() & AFTER.notna() & base.notna()
+    assert split["partial_rank_correlation"].iloc[0] == measure.partial_spearman(X[use].to_numpy(), AFTER[use].to_numpy(), [base[use].to_numpy()])
+    lags = study.lags(D, X, RET, [0, 2], beyond="baseline")
+    near = study.nearby(D, lambda n: X.shift(n), [0, 2], RET, beyond="baseline")
+    alone = study.screen(D, X.shift(2), RET, beyond="baseline")["partial_rank_correlation"].iloc[0]
+    assert lags["partial_rank_correlation"].tolist() == near["partial_rank_correlation"].tolist() and lags["partial_rank_correlation"].iloc[1] == alone
+
+
+def test_beyond_gives_the_plain_figure_too_and_goes_by_the_partial_one():
+    values, base = {"x": X, "own": A.diff(), "slow": ta.sma(A, 60)}, study.baseline(D, RET)
+    t = study.screen(D, values, {**RET, "horizon": [3]}, beyond="baseline")
+    assert list(t.columns[:3]) == ["outcome", "rank_correlation", "partial_rank_correlation"]
+    for name, row in t.iterrows():
+        same_bars = study.screen(D, values[name].where(base.notna()), RET).iloc[0]
+        assert row["rank_correlation"] == same_bars["rank_correlation"] and row["bars"] == same_bars["bars"]
+    # what code written in one go does with the table
+    wide = study.screen(D, values, {**RET, "horizon": [1, 3]}, beyond="baseline")
+    for figure in ("rank_correlation", "partial_rank_correlation"):
+        assert wide.reset_index().pivot_table(index="outcome", columns="index", values=figure).shape == (2, 3)
+        assert wide[[figure, "luck"]].notna().all(axis=None)
+    # the order, and the strength by which a table that does not fit is cut, are those of the partial figure
+    rows = [{"value": n, "outcome": "o", "rank_correlation": r, "partial_rank_correlation": p, "bars": 9, "luck": 0.1} for n, r, p in
+            (("a", 0.9, 0.0), ("b", 0.0, 0.5))]
+    assert list(study._strongest(rows, 1, 40).index) == ["b", "a"] and list(study._made.values())[-1].strength == [0.5, 0.0]
+
+
+def test_beyond_itself_nothing_is_left_and_a_mistake_is_answered():
+    t = study.screen(D, {"same": study.baseline(D, RET) * 2, "x": X}, RET, beyond="baseline")
+    assert math.isnan(t.loc["same", "partial_rank_correlation"]) and math.isnan(t.loc["same", "luck"]) and t.loc["x", "luck"] > 0
+    assert t.loc["same", "rank_correlation"] == study.screen(D, study.baseline(D, RET), RET)["rank_correlation"].iloc[0]
+    for beyond, outcome, said in (("engine", RET, 'beyond must be "baseline", a Series, a DataFrame'), ({}, RET, "beyond must be"),
+                                  ("baseline", AFTER, "a baseline for outcomes of its menu only"),
+                                  ({f"v{k}": X.shift(k) for k in range(11)}, RET, "from 1 to 10 columns for an outcome; it gives 11"),
+                                  ({1: X, "1": X.shift(1)}, RET, "two of beyond have the same name")):
+        with pytest.raises(ValueError, match=said):
+            study.screen(D, X, outcome, beyond=beyond)
+
+
+def test_what_is_known_already_is_gone_beyond_it_and_what_is_new_is_found():
+    """A value that only repeats what a column says falls below its luck beyond that column; one that adds to it does not."""
+    rng = np.random.default_rng(12)
+    d = luck.market(rng, 2000).view()
+    after = study.outcome(d, luck.ret(d, 1, "AAA"))
+    after = after / after.std()
+    known, new = (luck.series(d, rng.normal(size=2000)) for _ in range(2))
+    y = after + 0.3 * known + 0.15 * new
+    x = {"repeats": known + 0.5 * luck.series(d, rng.normal(size=2000)), "adds": known + new}
+    plain, beyond = study.screen(d, x, y), study.screen(d, x, y, beyond=known)
+    assert (plain["rank_correlation"] > plain["luck"]).all()
+    assert abs(beyond.loc["repeats", "partial_rank_correlation"]) < beyond.loc["repeats", "luck"]
+    assert beyond.loc["adds", "partial_rank_correlation"] > beyond.loc["adds", "luck"]
 
 
 # ---------- luck ----------
 
 @pytest.mark.parametrize("name, most", [("unrelated_slow", 0.15), ("own_past", 0.17), ("levels", 0.17), ("path", 0.17),
-                                        ("states_60", 0.15), ("states_250", 0.15), ("late_starts", 0.15)])
+                                        ("states_60", 0.15), ("states_250", 0.15), ("late_starts", 0.15), ("beyond_own", 0.17),
+                                        ("beyond_volatility", 0.17), ("pairs_own", 0.17), ("funds_across", 0.17)])
 def test_with_nothing_there_the_best_seldom_passes_its_luck(name, most):
     """About 5% should pass; with 60 markets, more than `most` would come up less than once in 200.
     docs/measurements.md has the figures from many more markets (tests/study_luck.py)."""

@@ -27,13 +27,15 @@ MIN_GROUP = 5
 MAX_GROUP = 30
 MIN_FUNDS = MIN_GROUP - 1        # with a value and an outcome for a day to count: one may be missing, or left out
 MIN_BLOCK = 10                   # days in a block, at least (engine/measure.py)
+POSITIONS = 10                   # places in a control's daily ranking that `remainder` tells apart
 GROUP_VOLATILITY_BARS = yardstick.GROUP_VOLATILITY_BARS
 RETURNS = ("forward_return", "forward_relative_return")
 WINDOWS = ("bars", "to_close", "overnight")
 PERIODS_PER_YEAR = 252
 MIN_PAIRS = 3
 ENTRIES = ("by_hand", "next_open")       # where a five-minute return starts: engine/outcomes.py
-_FIELDS = ("kind", "symbol", "symbol_b", "horizon", "window", "entry")
+_FIELDS = ("kind", "symbol", "symbol_b", "pairs", "horizon", "window", "entry")
+PAIRS = 'pairs: a list of two different symbols of data.symbols each, such as [("<fund>", "<fund>"), ...]'
 
 
 @dataclass(frozen=True)
@@ -60,8 +62,9 @@ def _listed(value) -> list:
 
 def parse(doc: dict, symbols: list[str], intraday: bool, placement_bars: int = DEFAULT_PLACEMENT_BARS) -> list[Outcome]:
     """The outcomes an object asks for. It is the object `test_signal` takes, and `kind`, `symbol`,
-    `horizon`, `window` and `entry` may also be lists: then every combination is meant. `placement_bars`:
-    how long an order takes to place (fills.py). Raises ValueError naming the first two things that
+    `horizon`, `window` and `entry` may also be lists: then every combination is meant. For
+    `forward_relative_return`, `pairs` may stand in place of `symbol` and `symbol_b`: many pairs at once.
+    `placement_bars`: how long an order takes to place (fills.py). Raises ValueError naming the first two things that
     are wrong, which is what fits a reply."""
     problems = []
     # a claim says which figure of a test is judged; what came after each bar is the same
@@ -74,13 +77,21 @@ def parse(doc: dict, symbols: list[str], intraday: bool, placement_bars: int = D
                          "with other outcomes; here give forward_return and a list of funds as symbol")
     if not kinds or any(k not in KINDS for k in kinds):
         problems.append(f"kind must be one of {', '.join(KINDS)}")
-    if not funds or any(s not in symbols for s in funds):
-        problems.append("symbol must be a symbol of data.symbols, or a list of them")
-    other = doc.get("symbol_b")
-    if ("forward_relative_return" in kinds) != (other is not None):
-        problems.append("symbol_b goes with forward_relative_return, and only with it")
-    elif other is not None and other not in symbols:
-        problems.append("symbol_b must be a symbol of data.symbols")
+    other, pairs = doc.get("symbol_b"), doc.get("pairs")
+    if pairs is not None:
+        if kinds != ["forward_relative_return"] or "symbol" in doc or other is not None:
+            problems.append("pairs goes with forward_relative_return alone, in place of symbol and symbol_b")
+        elif not isinstance(pairs, (list, tuple)) or not pairs or any(
+                not isinstance(p, (list, tuple)) or len(p) != 2 or p[0] == p[1] or any(s not in symbols for s in p) for p in pairs):
+            problems.append(f"give {PAIRS}")
+    else:
+        if not funds or any(s not in symbols for s in funds):
+            problems.append("symbol must be a symbol of data.symbols, or a list of them")
+        if ("forward_relative_return" in kinds) != (other is not None):
+            problems.append("symbol_b goes with forward_relative_return, and only with it")
+        elif other is not None and other not in symbols:
+            problems.append("symbol_b must be a symbol of data.symbols" + (
+                f"; for several pairs give, in place of symbol and symbol_b, {PAIRS}" if isinstance(other, (list, tuple)) else ""))
     windows = _listed(doc.get("window", "bars")) if intraday else [None]
     if not intraday and "window" in doc:
         problems.append("window is for five-minute bars; on daily bars give horizon")
@@ -108,8 +119,8 @@ def parse(doc: dict, symbols: list[str], intraday: bool, placement_bars: int = D
         raise ValueError("; ".join(problems[:2]))
     out = []
     for kind in kinds:
-        for symbol in funds:
-            if kind == "forward_relative_return" and symbol == other:
+        for symbol, against in pairs or [(s, other if kind == "forward_relative_return" else None) for s in funds]:
+            if symbol == against:
                 continue                                      # a fund against itself, in a list of every fund
             for window in windows:
                 if kind == "forward_volume" and window == "overnight":
@@ -117,8 +128,7 @@ def parse(doc: dict, symbols: list[str], intraday: bool, placement_bars: int = D
                                      "the open")
                 for h in (horizons if window in (None, "bars") else [None]):
                     for entry in entries:
-                        out.append(Outcome(kind, symbol, None if h is None else int(h),
-                                           other if kind == "forward_relative_return" else None, window, entry))
+                        out.append(Outcome(kind, symbol, None if h is None else int(h), against, window, entry))
     if not out:
         raise ValueError("symbol and symbol_b must be different funds")
     return list(dict.fromkeys(out))
@@ -369,6 +379,51 @@ def daily_terms(x: np.ndarray, y: np.ndarray, least: int = MIN_FUNDS) -> tuple[n
     return terms_of(centred_ranks(x, use), centred_ranks(y, use), use, least)
 
 
+def _unit_ranks(x: np.ndarray, use: np.ndarray) -> np.ndarray:
+    ranks = centred_ranks(x, use)
+    size = np.sqrt((ranks * ranks).sum(axis=1, keepdims=True))
+    return ranks / np.where(size > 0, size, 1.0)
+
+
+def remainder(x: np.ndarray, y: np.ndarray, controls: list[np.ndarray]) -> np.ndarray | None:
+    """One value per day, NaN on days that do not count, whose mean is the partial rank correlation of x
+    and y across the funds once the controls' rankings are removed; None when nothing of x or y is left,
+    or no day counts.
+
+    A control is removed by place: the average rank (of x, and of y) of the funds that hold each
+    place in the control's daily ranking is taken out, over all days at once, for all controls
+    together. A straight line through the places would not do: when one fund is far riskier than
+    the rest, which are alike, a signal that only puts it first would seem to add to a ranking
+    by risk. A group of up to POSITIONS funds has a place for each; a larger one shares them."""
+    use = np.isfinite(x) & np.isfinite(y)
+    for c in controls:
+        use &= np.isfinite(c)
+    use &= use.sum(axis=1, keepdims=True) >= MIN_FUNDS
+    a, b = _unit_ranks(x, use), _unit_ranks(y, use)
+    counts = (a != 0).any(axis=1) & (b != 0).any(axis=1)
+    use &= counts[:, None]
+    if not counts.any():
+        return None
+    held = use.sum(axis=1, keepdims=True)
+    design = []
+    for c in controls:
+        share = (centred_ranks(c, use) + held / 2.0) / np.maximum(held, 1)          # (rank - 1/2) / funds
+        place = np.minimum(np.floor(POSITIONS * share + 1e-9), POSITIONS - 1)[use]
+        design.append((place[:, None] == np.arange(POSITIONS)).astype(np.float64))
+    columns = np.hstack(design)
+    both = np.column_stack([a[use], b[use]])
+    left = both - columns @ np.linalg.lstsq(columns, both, rcond=None)[0]
+    days = int(counts.sum())
+    power = (left * left).sum(axis=0)
+    if power.min() < 1e-9 * days:
+        return None
+    each = np.zeros(use.shape)
+    each[use] = left[:, 0] * left[:, 1]
+    out = np.full(len(use), np.nan)
+    out[counts] = each[counts].sum(axis=1) * days / np.sqrt(float(power[0] * power[1]))
+    return out
+
+
 def overlap_kept(window: int, block: int) -> float:
     """How much of the variance that overlapping outcome windows cause is seen in the sums of
     blocks, since a block cuts the overlap at its ends: exact for a signal that stays the same
@@ -404,3 +459,18 @@ def ranked_together(a: np.ndarray, b: np.ndarray) -> float:
     if size == 0.0 or not np.isfinite(size):
         return float("nan")
     return float(max(-1.0, min(1.0, float(da @ db) / size)))
+
+
+def design(count: int, controls: list[np.ndarray]) -> np.ndarray:
+    """What `left_over` takes out of ranks: a constant and the ranks of the controls, `count` values each."""
+    return np.column_stack([np.ones(count)] + [rank(c) for c in controls])
+
+
+def left_over(ranks: np.ndarray, taken: np.ndarray) -> np.ndarray | None:
+    """What is left of the `rank` of an array once the columns of `design` are taken out by least squares; None
+    when there are too few values, or nothing is left. The correlation of what is left of two arrays is their
+    partial rank correlation (engine/measure.py)."""
+    if len(ranks) < MIN_PAIRS + taken.shape[1] - 1:
+        return None
+    e = ranks - taken @ np.linalg.lstsq(taken, ranks, rcond=None)[0]
+    return None if float(e @ e) < 1e-9 * len(ranks) else e

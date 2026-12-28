@@ -11,7 +11,7 @@ import pandas as pd
 import pytest
 
 from engine import measure, outcomes, tools
-from engine.groups import daily_correlations, group_baselines, group_outcomes, measure_group
+from engine.groups import daily_correlations, group_baselines, group_outcomes, measure_group, remainder
 from engine.runs import end_run, start_run
 from engine.sandbox import later, lockdown, study, ta
 from engine.sandbox.market import MarketData
@@ -60,6 +60,15 @@ def test_the_figures_of_a_group_are_those_of_test_signal_to_the_last_bit():
         theirs = measured(values[name], h)
         assert row["rank_correlation"] == theirs["rank_correlation"] and row["days"] == theirs["usable_bars"]
         assert row["independent"] == round(theirs["independent_observations"], 1)
+    t = study.screen(D, values, {**GROUP, "horizon": [1, 5, 20]}, beyond="baseline")
+    assert len(t) == 9 and t["partial_rank_correlation"].abs().is_monotonic_decreasing
+    known = study.baseline(D, GROUP)["trailing_volatility"].notna()
+    for name, row in t.iterrows():
+        h = int(row["outcome"].removeprefix("group h"))
+        assert row["partial_rank_correlation"] == measured(values[name], h)["baseline"]["partial_rank_correlation"] is not None
+        both = known & study.baseline(D, {**GROUP, "horizon": h})["trailing_return"].notna()
+        plain = study.screen(D, values[name].where(both), {**GROUP, "horizon": h}).iloc[0]            # on the same days and funds
+        assert (row["rank_correlation"], row["days"]) == (plain["rank_correlation"], plain["days"])
     spec = outcomes.parse_outcome(GROUP, D.symbols)
     assert np.array_equal(later.group_values(M, len(M), spec.symbols, 5), group_outcomes(M, spec), equal_nan=True)
 
@@ -71,6 +80,11 @@ def test_a_group_by_period_is_measured_on_the_days_of_the_period():
     for _name, row in t.iterrows():
         first, last = (D.days.get_loc(day) for day in row["period"].split(" to "))
         assert row["rank_correlation"] == daily_correlations(a[first:last + 1], b[first:last + 1]).mean()
+    other = CLOSE[sorted(D.symbols)].to_numpy()                       # beyond a table of the caller's own
+    for _name, row in study.screen(D, X, GROUP, periods=4, beyond=CLOSE).iterrows():
+        first, last = (D.days.get_loc(day) for day in row["period"].split(" to "))
+        days = remainder(a[first:last + 1], b[first:last + 1], [other[first:last + 1]])
+        assert row["partial_rank_correlation"] == days.mean() and row["days"] == len(days)
 
 
 def test_the_luck_of_one_ranking_is_the_range_test_signal_gives():
@@ -105,6 +119,14 @@ def test_a_pool_has_the_figure_of_each_fund_and_their_average_by_bars():
         funds, pool = lines.loc[D.symbols], lines.loc["pool"]
         assert pool["bars"] == funds["bars"].sum()
         assert pool["rank_correlation"] == pytest.approx(np.average(funds["rank_correlation"], weights=funds["bars"]))
+    for beyond in ("baseline", CLOSE["AAA"], {"own": CLOSE, "engine": "baseline"}):
+        left = study.screen(D, X, EACH, pool=True, beyond=beyond).set_index("outcome")
+        for fund in D.symbols:
+            mine = {k: v[fund] if isinstance(v, pd.DataFrame) else v for k, v in beyond.items()} if isinstance(beyond, dict) else beyond
+            alone = study.screen(D, X[fund], {**EACH, "symbol": fund}, beyond=mine).iloc[0]
+            assert all(left.loc[fund, c] == alone[c] for c in ("rank_correlation", "partial_rank_correlation", "bars"))
+        for c in ("rank_correlation", "partial_rank_correlation"):
+            assert left.loc["pool", c] == pytest.approx(np.average(left[c].iloc[1:], weights=left["bars"].iloc[1:]))
     only = study.screen(D, X, {**EACH, "horizon": [1, 5]}, pool="only", periods=2)
     assert list(only["outcome"]) == ["pool h1", "pool h5"] * 2 and set(only["tried"]) == {4}
     own = study.screen(D, X, Y, pool=True)                            # the caller's own outcomes, a column per fund
@@ -239,7 +261,8 @@ def test_similar_funds_are_counted_as_little_more_than_one():
 
 @pytest.mark.parametrize("name, most", [("group_own", 0.15), ("group_slow:alike", 0.15), ("group_fixed", 0.15), ("group_levels", 0.15),
                                         ("group_states", 0.15), ("pool_own", 0.17), ("pool_own_only:alike", 0.17),
-                                        ("pool_levels_only", 0.17), ("pool_ownstates_only", 0.17), ("pool_slow_only:late", 0.15)])
+                                        ("pool_levels_only", 0.17), ("pool_ownstates_only", 0.17), ("pool_slow_only:late", 0.15),
+                                        ("group_beyond", 0.15), ("pool_beyond_only", 0.17)])
 def test_with_nothing_there_the_best_seldom_passes_its_luck(name, most):
     """As in tests/test_study.py, for ten funds that move together: about 5% should pass."""
     assert luck.share_passing(name, 60, 700, 5) <= most
@@ -346,12 +369,47 @@ def test_every_table_fits_a_reply_and_keeps_its_strongest_rows():
     for t, together in ((study.levels(D, X, GROUP, 5, periods=9), 6), (study.levels(D, X, EACH, 9, pool=True), 10),
                         (study.screen(D, X, EACH, pool=True, periods=9), 9), (study.states(D, X > 0, EACH, value=X, pool=True, periods=3), 3)):
         assert 200 < t.size <= 400 and len(t) % together == 0 and t["tried"].iloc[0] > len(t)
-    with pytest.raises(ValueError, match="2100 comparisons; at most 500 are made in one call"):
-        study.screen(D, {f"v{i}": X for i in range(100)}, {**GROUP, "horizon": list(range(1, 22))})
-    for call in (lambda: study.screen(D, {f"v{i}": X for i in range(450)}, GROUP), lambda: study.screen(
-            D, {f"v{i}": X for i in range(100)}, EACH, pool="only", periods=5)):
-        with pytest.raises(ValueError, match=r"that is 3\d\d\d columns .* at most 2000 are taken in one call. Ask for fewer"):
-            call()
+
+
+@needs_sandbox
+def test_the_reply_says_which_values_of_a_pool_were_taken(inst, finder):
+    doc = tools.explore(inst, finder, {"code": "def explore(data):\n    values = {f'v{i}': data.frame().shift(i) for i in range(110)}\n"
+                                               "    o = {'kind': 'forward_return', 'symbol': data.symbols, 'horizon': [1, 2, 3, 4, 5]}\n"
+                                               "    return study.screen(data, values, o, pool=True, rows=5)\n"})
+    fit = 2000 // (5 * (len(tools.list_universe(inst, finder)["result"]["symbols"]) + 1))
+    assert doc["status"] == "ok" and fit < 110, doc
+    assert doc["result"]["left_out"] == [f"study.screen took the first {fit} of 110 values, each with all its funds, the most one call may take; "
+                                         "tried and luck cover those. Ask for the others in another call"]
+
+
+def test_a_group_or_pool_over_the_limit_takes_the_first_values_with_all_their_funds(monkeypatch):
+    funds, many = len(D.symbols), {f"v{i}": X.shift(i) for i in range(12)}
+    for limits, call, fits, each in (
+            ({"MAX_TRIED": 15}, lambda v: study.screen(D, v, {**GROUP, "horizon": [1, 3]}), 7, 2),                 # comparisons bind
+            ({"MAX_COLUMNS": 5 * funds}, lambda v: study.screen(D, v, {**GROUP, "horizon": [1, 3]}), 5, 2),        # ranked once for both
+            ({"MAX_COLUMNS": 5 * funds}, lambda v: study.screen(D, v, {**GROUP, "horizon": [1, 3]}, beyond="baseline"), 2, 2),
+            ({"MAX_COLUMNS": 9 * funds}, lambda v: study.screen(D, v, EACH, pool="only", periods=2), 4, 2),
+            ({"MAX_TRIED": 3 * (funds + 1) + 1}, lambda v: study.screen(D, v, EACH, pool=True, rows=400), 3, funds + 1)):
+        with monkeypatch.context() as m:
+            m.setattr(study, "_not_made", [])
+            m.setattr(study, "MAX_TRIED_INTRADAY", 1)
+            for name, value in limits.items():
+                m.setattr(study, name, value)
+            t = call(many)
+            assert study._not_made == [{"call": "screen", "values": fits, "of": 12}] and set(t["tried"]) == {fits * each}
+            assert set(t.index) == {f"v{i}" for i in range(fits)}
+            alone = call({f"v{i}": many[f"v{i}"] for i in range(fits)})                    # as if only those had been asked for
+            pd.testing.assert_frame_equal(t, alone)
+            assert len(study._not_made) == 1
+    with monkeypatch.context() as m:                                                       # the first value alone is too much
+        m.setattr(study, "MAX_COLUMNS", funds)
+        with pytest.raises(ValueError, match=f"that is {24 * funds} columns .* at most {funds} are taken in one call. Ask for fewer"):
+            study.screen(D, many, EACH, pool="only", periods=2)
+    with monkeypatch.context() as m:
+        m.setattr(study, "MAX_TRIED", 1)
+        m.setattr(study, "MAX_TRIED_INTRADAY", 1)
+        with pytest.raises(ValueError, match="that is 24 comparisons; at most 1 are made in one call. Ask for fewer values, outcomes or periods"):
+            study.screen(D, many, {**GROUP, "horizon": [1, 3]})
 
 
 FIVES = FIVE.view()
@@ -386,4 +444,6 @@ def test_the_interface_says_where_several_funds_are_not_covered():
     from engine.tools.library import study_section
     daily, five = study_section(), study_section("5m")
     assert {"groups", "pools"} <= set(daily) and not {"groups", "pools"} & set(five)
+    assert "luck covers all of them" in five["pairs"] and '"window"' in five["pairs"] and "pool" not in five["pairs"]
+    assert '"AAA-BBB"' in daily["pairs"] and "pool takes pairs" in daily["pairs"] and "every fund's outcome" in daily["across_funds"]
     assert "daily bars only" in five["several_funds"] and str(study.MAX_COLUMNS) not in json.dumps(five)

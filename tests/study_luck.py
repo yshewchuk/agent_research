@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import sys
 import time
+from itertools import combinations
 from pathlib import Path
 
 import numpy as np
@@ -23,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from engine.sandbox import study, ta  # noqa: E402
 from engine.sandbox.market import FIELDS, MarketData  # noqa: E402
 
-FUNDS = ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF", "GGG", "HHH", "III", "JJJ"]
+FUNDS = [letter * 3 for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
 
 
 def returns(rng, n: int, funds: int, calm: bool = False, alike: float = 0.75) -> np.ndarray:
@@ -103,6 +104,15 @@ def group(data, h):
     return {"kind": "forward_group_return", "symbols": data.symbols, "horizon": h}
 
 
+def every_pair(data, h) -> dict:
+    return {"kind": "forward_relative_return", "pairs": list(combinations(data.symbols, 2)), "horizon": h}
+
+
+def of_pairs(outcome: dict, make) -> pd.DataFrame:
+    """A column for each pair of the outcome, named as `study` wants it."""
+    return pd.DataFrame({f"{a}-{b}": make(a, b) for a, b in outcome["pairs"]})
+
+
 def ret(data, h, funds=None):
     return {"kind": "forward_return", "symbol": funds or data.symbols, "horizon": h}
 
@@ -115,11 +125,14 @@ def stated(luck) -> None:
 
 def passes(table: pd.DataFrame, statistic: str = "rank_correlation") -> bool:
     stated(table["luck"])
+    statistic = "partial_" + statistic if "partial_" + statistic in table else statistic
     return bool((table[statistic].abs() > table["luck"]).any())
 
 
 def any_figure(table: pd.DataFrame) -> bool:
     """The figures of a table over several funds: each stands in the row of its luck."""
+    if "partial_rank_correlation" in table:
+        return passes(table)
     pairs = [(c, m) for c, m in (("difference", "luck"), ("rank_correlation", "luck"), ("mean", "mean_luck"))
              if c in table and m in table and not (c == "rank_correlation" and "difference" in table)]
     return any([passes(table.rename(columns={m: "luck", "luck": "_"} if m != "luck" else {}), c) for c, m in pairs])
@@ -154,6 +167,9 @@ def together(name: str, rng, n: int, h: int) -> pd.DataFrame:
         return study.screen(d, x, outcome, **pool)
     if what == "own":
         return study.screen(d, {"a": ta.roc(close, 5), "b": ta.zscore(close, 20), "c": ta.rsi(close, 14)}, outcome, **pool)
+    if what == "beyond":                           # own past, beyond the engine's baseline
+        x = {"a": ta.roc(close, 10), "b": ta.zscore(close, 20), "c": ta.zscore(close, 120), "d": ta.sma(close, 5) / close}
+        return study.screen(d, x, outcome, beyond="baseline", **pool)
     if what == "ownslow":
         return study.screen(d, {"a": ta.zscore(close, 120), "b": ta.roc(close, 100), "c": ta.percent_rank(close, 250)},
                             outcome, **pool)
@@ -178,6 +194,16 @@ def together(name: str, rng, n: int, h: int) -> pd.DataFrame:
 
 
 def case(name: str, rng, n: int, h: int) -> bool:
+    if name.startswith(("pairs", "funds")):             # ten funds: every pair by its own past, or every fund's by every other's
+        d = market(rng, n, funds=10).view()
+        close, every = d.frame(), every_pair(d, h)
+        if name == "funds_across":
+            return passes(study.screen(d, ta.zscore(close, 20), ret(d, h)))
+        ratio = of_pairs(every, lambda a, b: close[a] / close[b])
+        values = {"a": ta.roc(ratio, 5), "b": ta.zscore(ratio, 20), "c": ta.rsi(ratio, 14)}
+        if name == "pairs_unrelated":
+            values = {k: pd.DataFrame(rng.normal(size=v.shape), v.index, v.columns) for k, v in values.items()}
+        return passes(study.screen(d, values, every, same_fund=True, beyond="baseline" if name == "pairs_beyond" else None))
     if name.startswith(("group", "pool")):
         return any_figure(together(name, rng, n, h))
     late = (0.8, 0.5) if name == "late_starts" else ()
@@ -194,6 +220,12 @@ def case(name: str, rng, n: int, h: int) -> bool:
     if name == "own_slow":
         return passes(study.screen(d, {"a": ta.zscore(own, 120), "b": ta.roc(own, 100), "c": ta.percent_rank(own, 250)},
                                    ret(d, h)))
+    if name.startswith("beyond"):                  # own past, or slow values; beyond the engine's baseline and a column
+        kind = {"beyond_volatility": "forward_volatility"}.get(name, "forward_return")
+        x = {"a": ta.roc(own, 5), "b": ta.zscore(own, 20), "c": ta.zscore(own, 120)} if name == "beyond_own" else frame(
+            d, unrelated(rng, n, 8, 0.98))
+        beyond = {"engine": "baseline", "column": ta.roc(close["AAA"], 60)} if name == "beyond_two" else "baseline"
+        return passes(study.screen(d, x, {**ret(d, h), "kind": kind}, beyond=beyond))
     if name == "price_level":
         return passes(study.screen(d, own, ret(d, h)))
     if name == "volatility":
@@ -220,18 +252,21 @@ def case(name: str, rng, n: int, h: int) -> bool:
     if name.startswith("five_minute"):
         clock = d.clock()
         window = {"five_minute_bars": {"horizon": h}, "five_minute_close": {"window": "to_close"},
-                  "five_minute_night": {"window": "overnight"}}[name]
+                  "five_minute_night": {"window": "overnight"}}[name.removesuffix("_beyond")]
         values = {"a": ta.roc(own, 12), "b": own / ta.session(own, clock, "first", 0) - 1,
                   "c": ta.roc(own, 390), "d": ta.same_time(d.series("AAA", "volume"), clock, 10)["ratio"]}
-        return passes(study.screen(d, values, {"kind": "forward_return", "symbol": d.symbols[:3], **window}))
+        return passes(study.screen(d, values, {"kind": "forward_return", "symbol": d.symbols[:3], **window},
+                                   beyond="baseline" if name.endswith("_beyond") else None))
     raise ValueError(f"unknown case {name}")
 
 
 CASES = ("unrelated_fast", "unrelated_slow", "own_past", "own_slow", "price_level", "late_starts", "volatility",
          "by_period", "nearby", "levels", "two_values", "path", "states_60", "states_250", "states_own",
-         "five_minute_bars", "five_minute_close", "five_minute_night")
+         "five_minute_bars", "five_minute_close", "five_minute_night", "beyond_own", "beyond_slow", "beyond_two",
+         "beyond_volatility", "five_minute_close_beyond", "pairs_unrelated", "pairs_own", "pairs_beyond",
+         "funds_across")
 TOGETHER = ("group_fast", "group_slow", "group_fixed", "group_own", "group_ownslow", "group_volatility", "group_periods",
-            "group_levels", "group_cuts", "group_states", "pool_fast", "pool_slow", "pool_slow_only", "pool_own", "pool_own_only",
+            "group_levels", "group_cuts", "group_states", "group_beyond", "pool_beyond", "pool_beyond_only", "pool_fast", "pool_slow", "pool_slow_only", "pool_own", "pool_own_only",
             "pool_ownslow_only", "pool_latervol_only", "pool_periods_only", "pool_levels", "pool_levels_only", "pool_cuts_only",
             "pool_states_only", "pool_ownstates_only")
 

@@ -138,7 +138,7 @@ def test_agent_registers_and_scores_on_the_discovery_block_only(tmp_path, capsys
     replies = _replies(inst, run["id"])
     universe, explored, huge, tested, blocked, registered, listed, detail = replies
     assert universe["result"]["bars"]["interval"] == "5m"
-    assert explored["result"]["table"]["rows"][0][0] == universe["result"]["bars"]["sessions"]
+    assert explored["result"]["table"]["rows"][0][1] == universe["result"]["bars"]["sessions"]
     assert huge["status"] == "error" and "400" in huge["error"]["message"] and "result" not in huge
     assert tested["budget"]["trials_left"] == 0 and tested["budget"]["calls_left"] == 6
     assert blocked["rejection"]["check"] == "budget"
