@@ -141,7 +141,7 @@ def test_explore_and_test_signal_give_the_same_figures(inst, finder):
     doc = tools.explore(inst, finder, {"code": f"def explore(data):\n    return study.screen(data, {{'x': {VALUE}}}, {outcome}, beyond='baseline')\n"})
     row, base = rows_of(doc)["x"], m["baseline"]
     assert row["partial_rank_correlation"] == base["partial_rank_correlation"] is not None and row["bars"] == base["usable_bars"]
-    assert "rank_correlation" not in row and doc["trials"] == 1 and row["luck"] > 0
+    assert row["rank_correlation"] is not None and doc["trials"] == 1 and row["luck"] > 0
     table = rows_of(tools.explore(inst, finder, {"code": f"def explore(data):\n    return study.levels(data, {VALUE}, {outcome}, 5)\n"}))
     assert [table[f"{k} of 5"]["bars"] for k in range(1, 6)] == m["quintiles"]["counts"]
     assert [table[f"{k} of 5"]["mean"] for k in range(1, 6)] == [float(f"{v:.4g}") for v in m["quintiles"]["mean_outcome"]]
@@ -488,6 +488,20 @@ def test_a_reply_says_what_was_left_out_and_several_tables_share_its_room(inst, 
     assert doc["status"] == "error" and "at most 400 are returned" in doc["error"]["message"] and "left_out" not in str(doc)
 
 
+@needs_sandbox
+def test_a_name_a_table_does_not_have_is_answered_with_those_it_has(inst, finder):
+    states = f"study.states(data, {VALUE} > 0, {RET})"
+    for code, said in ((f"{states}['difference']", "its rows (read with .loc) are inside, outside, difference, luck"),
+                       (f"{states}.loc['difference']['bars_inside']", "The labels of this Series are bars, spells, mean,"),
+                       (f"study.screen(data, {VALUE}, {dict(RET, symbol=['AAA', 'CCC'])}).pivot_table(index='fund', values='luck')",
+                        "The columns of this table are outcome, rank_correlation, bars, luck, tried, note; its rows (read with .loc) are value")):
+        doc = tools.explore(inst, finder, {"code": f"def explore(data):\n    return {code}\n"})
+        assert doc["status"] == "error" and doc["error"]["type"] == "KeyError" and doc["error"]["line"] == 2
+        assert said in doc["error"]["message"], doc["error"]
+    kept = f"def explore(data):\n    try:\n        return {states}['difference']\n    except KeyError as e:\n        return {{'said': str(e)}}\n"
+    assert rows_of(tools.explore(inst, finder, {"code": kept}))["said"]["value"] == "'difference'"      # nothing the code sees is changed
+
+
 # ---------- beyond the baseline, or beyond columns ----------
 
 def test_beyond_other_columns_is_what_test_signal_gives_beyond_registered_signals():
@@ -526,9 +540,28 @@ def test_beyond_goes_with_every_outcome_period_lag_and_setting():
     assert lags["partial_rank_correlation"].tolist() == near["partial_rank_correlation"].tolist() and lags["partial_rank_correlation"].iloc[1] == alone
 
 
+def test_beyond_gives_the_plain_figure_too_and_goes_by_the_partial_one():
+    values, base = {"x": X, "own": A.diff(), "slow": ta.sma(A, 60)}, study.baseline(D, RET)
+    t = study.screen(D, values, {**RET, "horizon": [3]}, beyond="baseline")
+    assert list(t.columns[:3]) == ["outcome", "rank_correlation", "partial_rank_correlation"]
+    for name, row in t.iterrows():
+        same_bars = study.screen(D, values[name].where(base.notna()), RET).iloc[0]
+        assert row["rank_correlation"] == same_bars["rank_correlation"] and row["bars"] == same_bars["bars"]
+    # what code written in one go does with the table
+    wide = study.screen(D, values, {**RET, "horizon": [1, 3]}, beyond="baseline")
+    for figure in ("rank_correlation", "partial_rank_correlation"):
+        assert wide.reset_index().pivot_table(index="outcome", columns="index", values=figure).shape == (2, 3)
+        assert wide[[figure, "luck"]].notna().all(axis=None)
+    # the order, and the strength by which a table that does not fit is cut, are those of the partial figure
+    rows = [{"value": n, "outcome": "o", "rank_correlation": r, "partial_rank_correlation": p, "bars": 9, "luck": 0.1} for n, r, p in
+            (("a", 0.9, 0.0), ("b", 0.0, 0.5))]
+    assert list(study._strongest(rows, 1, 40).index) == ["b", "a"] and list(study._made.values())[-1].strength == [0.5, 0.0]
+
+
 def test_beyond_itself_nothing_is_left_and_a_mistake_is_answered():
     t = study.screen(D, {"same": study.baseline(D, RET) * 2, "x": X}, RET, beyond="baseline")
     assert math.isnan(t.loc["same", "partial_rank_correlation"]) and math.isnan(t.loc["same", "luck"]) and t.loc["x", "luck"] > 0
+    assert t.loc["same", "rank_correlation"] == study.screen(D, study.baseline(D, RET), RET)["rank_correlation"].iloc[0]
     for beyond, outcome, said in (("engine", RET, 'beyond must be "baseline", a Series, a DataFrame'), ({}, RET, "beyond must be"),
                                   ("baseline", AFTER, "a baseline for outcomes of its menu only"),
                                   ({f"v{k}": X.shift(k) for k in range(11)}, RET, "from 1 to 10 columns for an outcome; it gives 11")):
