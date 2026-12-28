@@ -12,8 +12,8 @@ worth using, and for each a twin with the same card figures in which using it on
                       outside it. Twin `works_always`: the same two payoffs, dealt out day by day.
 
 **A twin has the same ingredients, dealt at random.** In the last two pairs the reading and the next day's return have
-one joint distribution in a market and its twin, so the card of the signal cannot tell them apart. Only what a developer
-finds out about the path, or about the state, can.
+one joint distribution in a market and its twin, so the strength on the signal's card is the same. What differs is the
+path, or the signal inside and outside the state, and with them how much the fund trends.
 
 **Every market has the same shape.** Six funds and thirteen reference series, one behind each card: eight confirmed
 return cards on one fund, one confirmed volatility card, and four return cards that did not confirm, two of them real

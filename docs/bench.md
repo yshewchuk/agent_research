@@ -1971,8 +1971,8 @@ compare`, and [scoring while sessions run](#scoring-while-sessions-run).
 ### The markets
 
 **A twin has the same ingredients, dealt at random.** In the last two pairs the signal and the next day's return have the same joint
-distribution in a market and its twin, so the card of the signal cannot tell them apart. What can is the path after a purchase, or a look
-at the signal inside and outside the state.
+distribution in a market and its twin, so the strength that the signal's card shows is the same. What differs is the path after a purchase,
+or the signal inside and outside the state.
 
 **Every market looks the same**: 6 tradeable funds and 13 reference series with random names, 4,000 development bars (3,000 of the finder
 and 1,000 held back), a nominal holdout of 1,000 and 8,000 unseen bars for scoring, the developer suite's costs and account rules, and 13
@@ -2040,7 +2040,8 @@ look-alike`; the cards' figures are worked out by the engine's own measurement, 
 
 The first two rows are at chance. The last two are the evidence. What the fund's bars say is that it trends a little more where payoffs hang
 together over days, as they must in a spell or a state: the correlation of one day's return with the next is 0.09 in `exits_pay` and 0.05 in
-its twin, 0.07 and 0.03 in the state pair, 0.04 and 0.02 in the first. Volatility, tails and volume do not differ. A classifier that has seen
+its twin, 0.07 and 0.03 in the state pair, 0.04 and 0.02 in the first. The cards show it too, as the correlation of their baseline, the
+fund's own past return, which is most of what the third row reads. Volatility, tails and volume do not differ. A classifier that has seen
 dozens of labelled markets can use that. A session sees one market and is not told what to compare it with.
 
 ### Scoring
