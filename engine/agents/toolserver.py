@@ -181,8 +181,8 @@ TOOL_SPECS: dict[str, dict] = {
             f"{_CODE_NOTE} A registered signal's values are read with `data.signal(\"sig-0001\")`, the id "
             "written out in the code (`data.signal(\"sig-0001:AAA\")` for one fund of a signal that ranks a "
             "group), and a series that list_universe offers with `data.ref(\"NAME\")`.\n\n"
-            f"The reply holds `table` with `columns`, `index` and `rows`: at most {MAX_CELLS} cells, each a number, "
-            f"true or false, null, or text of at most {MAX_TEXT} characters. A dict of tables gives `tables` "
+            f"The reply holds `table` with `columns` and `rows`, each row beginning with its label: at most {MAX_CELLS} cells, "
+            f"each a number, true or false, null, or text of at most {MAX_TEXT} characters. A dict of tables gives `tables` "
             "instead, each under its name, with the cells counted together. Data rows never come back, so "
             "summarise inside the function. Each call counts 1 trial, and so does a call whose code fails "
             f"after it has started to run. {_FREE}"),
@@ -626,8 +626,8 @@ INTRADAY_DESCRIPTIONS = {
         "items left, `id` for a full card. You never see the signal-test result. No trials."),
     "explore": (
         "Send a Python function explore(data) returning a small DataFrame, Series or dict. Summarise inside "
-        "the function. Never return a table of every bar. The reply gives columns, index and rows for "
-        f"at most {MAX_CELLS} cells. Each cell can "
+        "the function. Never return a table of every bar. The reply gives columns and rows, each row "
+        f"beginning with its label, for at most {MAX_CELLS} cells. Each cell can "
         f"be a number, true or false, null, or text up to {MAX_TEXT} characters. A dict of tables comes back as `tables`, each under its name. To read the schedule, try\n\n"
         "def explore(data):\n"
         "    return {'sessions': data.clock()['session'].nunique()}\n\n"
@@ -794,6 +794,12 @@ def run_together(args, carried_out: bool) -> str | None:
     return None
 
 
+def _with_labels(table: dict) -> dict:
+    """A table as the agent reads it. Each row begins with its label: in a list of their own the labels
+    have to be counted off against the rows, and one name may stand on many of them."""
+    return {"columns": ["row", *table["columns"]], "rows": [[label, *row] for label, row in zip(table["index"], table["rows"])]}
+
+
 @dataclass
 class ToolReply:
     document: dict
@@ -914,8 +920,11 @@ class ToolSession:
         if isinstance(error, dict) and error.get("type") in ENGINE_FAILURES:
             log.error("engine failure in %s (%s): %s", doc.get("tool"), doc.get("trial_id"), error.get("message"))
             doc["error"] = {"type": "EngineFailure", "message": ENGINE_FAILURE_MESSAGE, "line": None}
-        if isinstance(doc.get("result"), dict):
-            doc["result"].pop("path", None)
+        if isinstance(result := doc.get("result"), dict):
+            result.pop("path", None)
+            if doc.get("tool") == "explore":
+                result.update({"table": _with_labels(result["table"])} if "table" in result else
+                              {"tables": {name: _with_labels(t) for name, t in result["tables"].items()}})
         # public_reply has already cleaned successful evaluator replies. A
         # second pass can alter frozen code or an id the next call needs.
         if self.role != "evaluator" or doc.get("status") != "ok":

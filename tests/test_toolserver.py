@@ -235,6 +235,8 @@ def test_every_tool_answers_and_no_reply_says_where_the_agent_is(tmp_path):
         universe, _ = await do("list_universe")
         await do("search_ledger")
         table, _ = await do("explore", {"code": "def explore(data):\n    return data.frame().pct_change().corr().round(3)\n"})
+        tables, _ = await do("explore", {"code": "def explore(data):\n    return {'one': pd.DataFrame({'n': [1]}, index=['a']), "
+                                                 "'two': pd.DataFrame({'n': [2, 3]}, index=['b', 'b'])}\n"})
         picture, picture_result = await do("chart", CHART)
         await do("chart", {"code": "def chart(data):\n    return {'ratio': data.series('AAA') / data.series('BBB')}\n",
                            "title": "ratio"})
@@ -256,14 +258,17 @@ def test_every_tool_answers_and_no_reply_says_where_the_agent_is(tmp_path):
         await do("no_such_tool", {})
         closed, _ = await do("report_nothing_found", {"summary": "closing", "reasons": "to call every tool", "tried": "all"})
         await do("explore", {"code": "def explore(data):\n    return {'a': 1}\n"})          # after closing
-        return replies, universe, table, picture, picture_result, tested, registered, ledger, closed
+        return replies, universe, table, tables, picture, picture_result, tested, registered, ledger, closed
 
-    replies, universe, table, picture, picture_result, tested, registered, ledger, closed = with_client(inst, run_id, work)
+    replies, universe, table, tables, picture, picture_result, tested, registered, ledger, closed = with_client(inst, run_id, work)
 
     # each tool did its job
     assert universe["status"] == "ok" and universe["result"]["store_kind"] == "disguised"
     assert [s["symbol"] for s in universe["result"]["symbols"]] == ["AAA", "BBB", "CCC"]
-    assert table["status"] == "ok" and table["result"]["table"]["columns"] == ["AAA", "BBB", "CCC"] and table["trials"] == 1
+    assert table["status"] == "ok" and table["result"]["table"]["columns"] == ["row", "AAA", "BBB", "CCC"] and table["trials"] == 1
+    assert [r[0] for r in table["result"]["table"]["rows"]] == ["AAA", "BBB", "CCC"]
+    assert all(row[1 + i] == 1.0 for i, row in enumerate(table["result"]["table"]["rows"])) and "index" not in table["result"]["table"]
+    assert {name: t["rows"] for name, t in tables["result"]["tables"].items()} == {"one": [["a", 1]], "two": [["b", 2], ["b", 3]]}
     assert picture["status"] == "ok" and picture["result"]["picture"] == "attached" and "path" not in picture["result"]
     assert [b.type for b in picture_result.content] == ["text", "image"]
     image = picture_result.content[1]
@@ -273,13 +278,13 @@ def test_every_tool_answers_and_no_reply_says_where_the_agent_is(tmp_path):
     assert ledger["result"]["item"]["signal_id"] == registered["result"]["signal_id"]
     assert closed["status"] == "ok" and closed["result"]["assignment"] == "closed"
     statuses = [(name, doc["status"], (doc.get("rejection") or doc.get("error") or {}).get("check")
-                 or (doc.get("error") or {}).get("type")) for name, doc, _ in replies[8:]]
+                 or (doc.get("error") or {}).get("type")) for name, doc, _ in replies[9:]]
     assert statuses == [
         ("explore", "error", "ValueError"), ("explore", "rejected", "static"), ("explore", "rejected", "static"),
         ("test_signal", "rejected", "look_ahead"), ("test_signal", "rejected", "input"),
         ("register_signal", "rejected", "trial"), ("chart", "rejected", "input"), ("explore", "rejected", "input"),
         ("no_such_tool", "error", "EngineFailure"), ("report_nothing_found", "ok", None), ("explore", "rejected", "closed")]
-    assert replies[16][2].is_error is True and all(not r.is_error for i, (_, _, r) in enumerate(replies) if i != 16)
+    assert replies[17][2].is_error is True and all(not r.is_error for i, (_, _, r) in enumerate(replies) if i != 17)
 
     # the fields the test_signal description explains exist under those names
     m = tested["result"]["measurements"]
