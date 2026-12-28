@@ -193,8 +193,9 @@ folder holds the scorecard, transcript and summary.
 ### Codex on a ChatGPT plan
 
 Provider `codex` runs the sessions with OpenAI's [Codex CLI](https://learn.chatgpt.com/docs/codex/cli),
-whose use counts against the limits of a ChatGPT plan. It is for markets made by the bench only, like the
-APIs above: `agent run` and `agent trial` refuse it on every store.
+whose use counts against the limits of a ChatGPT plan. It is for markets made by the bench, like the
+APIs above. `agent trial` refuses it on every store, and `agent run` too unless you allow it for
+[your own data](#codex-on-your-own-data).
 
 **Set-up.** Install the version the engine was tested with (`npm install -g @openai/codex@0.180.0`; any
 other is refused). Make a folder for the login, used for nothing else, and log in to it:
@@ -259,6 +260,32 @@ refused. The summary holds the tokens by kind (reasoning is a part of the output
 (`plan_limits`) and `credits`: the tokens at [OpenAI's credit rates](https://learn.chatgpt.com/docs/pricing)
 of 2026-12-27. Credits are not dollars and are not added to any cost; the cost of these sessions is left
 empty. A reply that was under way when a session was stopped is not counted.
+
+### Codex on your own data
+
+Off unless you switch it on. In the instance's own `config/agents.yaml`:
+
+```yaml
+codex:
+  home: /home/me/codex-bench
+  own_data: true
+```
+
+Then name the provider and the model on each run. All other runs stay on Claude Code:
+
+```sh
+uv run research agent run --instance "$HOME/my-research" --role finder --store curated \
+    --assignment finder_open.md --provider codex --model gpt-6.3-astra --effort medium
+```
+
+**What goes to OpenAI**: everything a session sees. That is the role text and the assignment, the names of the
+funds, the small tables and charts the tools make from your data, and what the agent reads of the ledger, such as
+your recorded signals. No data file goes. A personal plan has no option to have nothing kept. **Check first
+that the terms of your data providers allow it**, and whether the account lets OpenAI train on content.
+
+A run is confined, checked and limited like a benchmark's session, with a dry run before it. Only finders and
+developers can use it. A login serves one run or benchmark at a time, so start runs one after another. A run
+that hits the plan's limit ends with status 1 and `lost_to_provider` in its summary.
 
 ## The basic markets
 

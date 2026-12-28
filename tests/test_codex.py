@@ -23,6 +23,7 @@ from engine.agents.settings import BenchAPI
 from engine.cli import main
 from engine.config import ConfigError
 from engine.instance import TEMPLATES
+from engine.ledger import Ledger
 from tests import codex_stub
 from tests.agentkit import FINDER_TOOLS, make_instance, set_budget
 from tests.codexkit import SECRET, Script, call, make_login, offline_codex
@@ -192,10 +193,18 @@ def test_the_most_turns(command, made, tmp_path):
 
 
 def test_one_answer_more_than_the_most_turns_is_no_finish(command, made, monkeypatch):
-    """We read what Codex recorded a moment after it wrote it: here, once let go on, only when it has ended."""
-    read, ended, over = Record.read, codex_session._ended, []
+    """We read what Codex recorded a moment after it wrote it: here, of its replies, only when it has ended."""
+    read, take, ended, held, over = Record.read, Record._take, codex_session._ended, [], []
+
+    def late(record):
+        while over and held:
+            take(record, *held.pop(0))
+        read(record)
+
     monkeypatch.setattr(codex_session, "_ended", lambda *a: over.append(True) or ended(*a))
-    monkeypatch.setattr(Record, "read", lambda record: None if record.checked and not over else read(record))
+    monkeypatch.setattr(Record, "_take", lambda record, kind, body: held.append((kind, body)) if kind == "token_usage_record" and not over
+                        else take(record, kind, body))
+    monkeypatch.setattr(Record, "read", late)
     summary, events, requests = hold(*made(command), [call("list_universe", {})], ["Done."], max_turns=1)
     assert summary["ended"] == "turn_limit" and events[-1]["subtype"] == "error_max_turns" and events[-1]["num_turns"] == 2
 
@@ -398,7 +407,7 @@ def test_one_benchmark_for_each_login(made, tmp_path, monkeypatch):
     api.stopped = "the limit was reached"
     assert linked.stopped == other.stopped == "the limit was reached" and BenchAPI.load(inst, "codex", None).stopped is None      # a new benchmark tries again
     monkeypatch.setattr(codex, "_logins", {})                         # as another process would find it
-    with pytest.raises(AgentError, match="another benchmark is using the login"):
+    with pytest.raises(AgentError, match="another benchmark or run is using the login"):
         api.hold()
 
 
@@ -505,6 +514,60 @@ def test_ctrl_c_leaves_nothing_running(command, tmp_path, scripted, capsys):
         worker.join()
     assert ended == 130
     assert none_left(tmp_path) and list((tmp_path / "work").iterdir()) == []
+
+
+def own_run(inst, *more, role="finder", assignment="finder_open.md"):
+    return main(["agent", "run", "--instance", str(inst.path), "--role", role, "--store", "disguised", "--assignment", assignment,
+                 "--model", MODEL, "--provider", "codex", *more])
+
+
+@pytest.mark.parametrize("allowed", [None, False, "true", 1, "no mapping"])
+def test_own_data_goes_nowhere_unless_the_owner_allows_it(tmp_path, scripted, capsys, allowed):
+    """The login is not even looked at, and no run begins."""
+    answer, seen = scripted
+    answer(["Done."])
+    inst = make_instance(tmp_path / "inst")
+    login = dict(home=str(make_login(tmp_path / "login")), command=str(codex_stub.install(tmp_path / "bin")))
+    set_config(inst, "agents", work_dir=str(tmp_path / "work"),
+               codex=True if allowed == "no mapping" else login | ({} if allowed is None else {"own_data": allowed}))
+    assert own_run(inst) != 0 and "set codex.own_data: true" in capsys.readouterr().err
+    assert seen == [] and codex._logins == {} and not list((inst.path / "ledger/runs").glob("*"))
+
+
+def test_a_run_on_own_data(command, tmp_path, scripted, capsys):
+    answer, seen = scripted
+    model = answer([call("list_universe", {})], [NOTHING], ["Final report."])
+    inst = make_instance(tmp_path / "inst")
+    set_config(inst, "agents", provider="claude", work_dir=str(tmp_path / "work"),
+               codex=dict(home=str(make_login(tmp_path / "login")), command=str(command), own_data=True))
+    assert own_run(inst, role="evaluator", assignment="evaluator_open.md") != 0
+    assert "only finders and developers" in capsys.readouterr().err and seen == []
+    assert own_run(inst, "--effort", "high") == 0, capsys.readouterr().err
+    assert seen == [True, False] and len(model.requests) == 3                 # a dry run on a copy, then the session
+    assert "exactly our tools and texts" in capsys.readouterr().err
+    folder, = (inst.path / "reports/runs").iterdir()                          # the dry run left nothing in the instance
+    summary = json.loads((folder / "agent_summary.json").read_text())
+    assert (summary["provider"], summary["model"], summary["effort"], summary["ended"]) == ("codex", MODEL, "high", "finished")
+    assert summary["nothing_found_reported"] and none_left(tmp_path)
+    held = codex._logins.copy()
+    codex._logins.clear()                                                     # as another process would find it
+    assert own_run(inst) != 0 and "another benchmark or run is using the login" in capsys.readouterr().err
+    codex._logins.update(held)
+
+
+def test_a_run_on_own_data_about_a_named_signal(tmp_path, scripted, capsys):
+    """The dry run's ledger is empty, so the signal's name is filled in before it."""
+    answer, seen = scripted
+    model = answer(["Done."])
+    inst = make_instance(tmp_path / "inst")
+    set_config(inst, "agents", provider="claude", work_dir=str(tmp_path / "work"),
+               codex=dict(home=str(make_login(tmp_path / "login")), command=str(codex_stub.install(tmp_path / "bin")), own_data=True))
+    sid = Ledger(inst.ledger_dir).write_signal({"store": "disguised"}, "def signal(data):\n    return None\n")["signal_id"]
+    about = dict(role="developer", assignment="developer_one.md")
+    assert own_run(inst, **about) != 0 and "needs --signal" in capsys.readouterr().err
+    assert own_run(inst, "--signal", "sig-9999", **about) != 0 and "no signal 'sig-9999'" in capsys.readouterr().err and seen == []
+    assert own_run(inst, "--signal", sid, **about) == 0, capsys.readouterr().err
+    assert seen == [True, False] and sid in json.dumps(model.requests[0]["input"])
 
 
 def test_no_session_after_the_plans_limit(tmp_path, scripted, capsys):

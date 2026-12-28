@@ -1,6 +1,7 @@
 """The launcher starts one agent with the run's tools and nothing else.
 By default it runs headless Claude Code. A benchmark on a generated market can instead
-use api_session, which checks the MCP tool list directly before making a model request.
+use api_session, which checks the MCP tool list directly before making a model request, or
+codex_session, which a run on the owner's data can use too where the instance allows it.
 
     research agent run --role finder --store STORE --assignment FILE [--variant a|b|c] [--model M] [--effort E] [--max-turns N]
 
@@ -498,8 +499,9 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
     config = load_agents_config(inst)
     if bench_api is None:
         require_claude(config)
-    elif bench_api.provider != config.provider:
+    elif bench_api.provider != config.provider and not getattr(bench_api, "own_data", False):
         raise AgentError("benchmark provider changed during setup")
+    provider = bench_api.provider if bench_api else config.provider
     prefix = text_prefix(role, store)
     assignment_source, assignment_text = resolve_assignment(inst, assignment)
     assignment_text = fill_signal(inst, role, store, assignment_text, signal_id)
@@ -547,7 +549,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         out_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(out_dir, 0o700)
         servers = mcp_configuration(inst, run_id, env)
-        how = " ".join([*([f"via {config.provider}"] if bench_api else []), *([f"at {effort} effort"] if effort else [])])
+        how = " ".join([*([f"via {provider}"] if bench_api else []), *([f"at {effort} effort"] if effort else [])])
         say(f"{run_id}: starting the {role} on the {store} store with {model} {how}")
         codex = bench_api is not None and bench_api.provider == "codex"
         if codex:
@@ -581,7 +583,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         detail = "interrupted" if isinstance(e, KeyboardInterrupt) else f"{type(e).__name__}: {e}"[:300]
     finally:
         summary = _finish(inst, run_id, out_dir, private, work, session, {
-            "provider": config.provider, "run": run_id, "role": role, "store": store, "model": model, "effort": effort, "variant": variant,
+            "provider": provider, "run": run_id, "role": role, "store": store, "model": model, "effort": effort, "variant": variant,
             "assignment": {"file": assignment_source.name, "sha256": _sha256(assignment_text),
                            "method_file": method_source.name if method_source else None,
                            "prompt_sha256": _sha256(prompt)},
