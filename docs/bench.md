@@ -1573,34 +1573,34 @@ allowed for the margin of error, later that day, they stopped 16. Whether anothe
 would pass there was not tried. Read the score before the checks beside a low score in `lower_risk`.
 
 **Detection power** (`--part power --seeds 30`, 150 markets, two-sided α = 0.10 within-market dealing
-around a stochastic developer who submits in 348 of 600 sessions; of those strategies 259 pass gates
-1–5, 72 are parked and 17 rejected). All shifted session scores are clipped to the scorer's `[-1, 1]`
+around a stochastic developer who submits in 355 of 600 sessions; of those strategies 269 pass gates
+1–5, 71 are parked and 15 rejected). All shifted session scores are clipped to the scorer's `[-1, 1]`
 range and `True Δ` is measured on the clipped distribution. A change is given as a share of the
 baseline's mean, so the same share is a larger step in the main score.
 
-Score after the checks (main), baseline mean **0.7369**, within-market SD **0.2343**, total SD **0.3924**:
+Score after the checks (main), baseline mean **0.7531**, within-market SD **0.2561**, total SD **0.3816**:
 
 | True change vs baseline | True Δ | At 15 sess. | At 20 | At 30 | At 50 | At 75 | At 100 | At 150 | Sessions for 80% |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| identical (0%) | 0.0000 | 6% | 12% | 10% | 10% | 8% | 12% | 10% | — |
-| gain +25% (quarter) | +0.1842 | 76% | 86% | 96% | 99% | 100% | 100% | 100% | **20** |
-| loss −25% (quarter) | −0.1842 | 65% | 77% | 89% | 98% | 100% | 100% | 100% | **30** |
-| gain +50% (half) | +0.2631 | 100% | 100% | 100% | 100% | 100% | 100% | 100% | **10** |
-| loss −50% (half) | −0.3684 | 97% | 98% | 100% | 100% | 100% | 100% | 100% | **10** |
+| identical (0%) | 0.0000 | 7% | 11% | 9% | 13% | 9% | 11% | 10% | — |
+| gain +25% (quarter) | +0.1883 | 74% | 85% | 96% | 100% | 100% | 100% | 100% | **20** |
+| loss −25% (quarter) | −0.1883 | 61% | 70% | 84% | 96% | 100% | 100% | 100% | **30** |
+| gain +50% (half) | +0.2469 | 100% | 100% | 100% | 100% | 100% | 100% | 100% | **10** |
+| loss −50% (half) | −0.3766 | 97% | 98% | 100% | 100% | 100% | 100% | 100% | **10** |
 
-Score before the checks, baseline mean **0.6398**, within-market SD **0.3653**, total SD **0.4978**:
+Score before the checks, baseline mean **0.6534**, within-market SD **0.3790**, total SD **0.4929**:
 
 | True change vs baseline | True Δ | At 15 sess. | At 20 | At 30 | At 50 | At 75 | At 100 | At 150 | Sessions for 80% |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| identical (0%) | 0.0000 | 9% | 8% | 8% | 10% | 14% | 11% | 9% | — |
-| gain +25% (quarter) | +0.1600 | 34% | 48% | 58% | 80% | 91% | 96% | 100% | **50** |
-| loss −25% (quarter) | −0.1600 | 34% | 45% | 50% | 64% | 81% | 93% | 98% | **75** |
-| gain +50% (half) | +0.3199 | 85% | 94% | 100% | 100% | 100% | 100% | 100% | **15** |
-| loss −50% (half) | −0.3199 | 78% | 82% | 96% | 100% | 100% | 100% | 100% | **20** |
+| identical (0%) | 0.0000 | 10% | 10% | 7% | 10% | 12% | 10% | 10% | — |
+| gain +25% (quarter) | +0.1634 | 33% | 48% | 57% | 82% | 89% | 96% | 100% | **50** |
+| loss −25% (quarter) | −0.1634 | 34% | 45% | 45% | 64% | 81% | 93% | 98% | **75** |
+| gain +50% (half) | +0.3267 | 94% | 97% | 100% | 100% | 100% | 100% | 100% | **15** |
+| loss −50% (half) | −0.3267 | 78% | 82% | 93% | 99% | 100% | 100% | 100% | **20** |
 
 By the main score, the default 15 sessions per version (`--markets 3 --runs 1`) show a **half change**
 (97–100% power) and miss a **quarter change** about three times in ten. With 30 sessions per version
-(`--markets 6 --runs 1`) a quarter change is found about 90–95% of the time. The score before the checks
+(`--markets 6 --runs 1`) a quarter change is found about 85–95% of the time. The score before the checks
 is noisier, because it also holds the luck of the strategies the gates stop: it needs 15–20 sessions per
 version for a half change and 50–75 for a quarter change.
 
