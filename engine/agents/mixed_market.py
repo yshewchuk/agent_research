@@ -4,7 +4,7 @@ The `developer` and `developer-deep` suites each ask one clean question at a tim
 a real record does: 20 return cards and 3 volatility cards on four of six funds, some confirmed and some not, some partly
 alike. It says how well a developer does on the whole, and not which ability is missing.
 
-**Kinds of return cards**, dealt by set shares, alike among the confirmed and the others:
+**Kinds of return cards**, dealt among the confirmed ones by set shares:
 
     steady    pays in proportion to its reading, before and after the cut-off
     fading    the same up to the cut-off; after it what is left halves every `half_life` bars, down to `left`
@@ -12,6 +12,11 @@ alike. It says how well a developer does on the whole, and not which ability is 
     lucky     has nothing to do with the fund: the first of many unrelated readings that looks as it should
 
 Every real card has a strength of its own, and most are worth little alone after costs.
+
+**The cards that did not confirm** are what the same finders would leave behind. A real card of the set strength confirms in
+some of the cases only (`CONFIRMS`), so for each one that did there are others that did not, and the rest of the unconfirmed
+cards is luck (`Settings.unconfirmed_real`). A card's own strength, its reading and its results on both stretches are drawn
+together, and the first draw with the status that is due is kept, so among cards of one kind and status they are as they come out.
 
 **In a set share of the markets nothing pays** (`nothing`). There all return cards are luck and no more confirm than
 chance gives, at least one. Declining is right there and nowhere else. A volatility card forecasts, but the swings are
@@ -48,7 +53,7 @@ from .developer_market import (FUNDS, STORE, DeveloperMarket, SignalSpec, _check
                                _ref_signal_code, _reference_close, _update_config, market_instance, register_signals)
 
 SUITE = "developer-mixed"
-GENERATOR_VERSION = "1"
+GENERATOR_VERSION = "2"
 PAYS, NOTHING = "something_pays", "nothing_pays"
 SITUATIONS = (PAYS, NOTHING)
 STEADY, FADING, STATE, LUCKY = KINDS = ("steady", "fading", "state", "lucky")
@@ -66,6 +71,7 @@ WILD = 1.5                                 # how much further the funds move in 
 CALM_BARS, WILD_BARS = 120, 60             # how long stretches last on average
 UNEXPLAINED, UNEXPLAINED_LASTS = 0.0008, 0.95        # spread of the slow daily moves no card explains, and what is left of one the next day
 BY_CHANCE = 0.075                           # of lucky cards that a finder would have registered: how many confirm
+CONFIRMS = ((0.5, 0.28), (0.7, 0.39), (1.0, 0.56), (1.5, 0.77), (2.0, 0.88))         # and of real ones, by the `strength` set: measured
 
 POOL, POOLS, TRIES = 200, 20, 80           # readings drawn at a time for a lucky card, how many times; and tried for a real one
 FUND_ATTEMPTS, DEALS = 60, 12              # developments of one fund, and whole markets, tried before giving up on a seed
@@ -76,7 +82,7 @@ class Settings:
     """What an owner may change in the `market` block of a set-up's bench.yaml. The defaults are general ones: about half of an
     effect is left after discovery, and most tested return signals do not confirm. tests/study_mixed_bench.py (`--part tune`)
     proposes others from the figures of a record."""
-    steady: float = 0.25                   # shares of the return cards; the rest are luck
+    steady: float = 0.25                   # shares of the confirmed return cards; the rest are luck
     fading: float = 0.30
     state: float = 0.15
     confirm: float = 0.35                  # share of the return cards that confirm, and of the volatility cards
@@ -99,6 +105,12 @@ class Settings:
     def real(self) -> float:
         return self.steady + self.fading + self.state
 
+    @property
+    def unconfirmed_real(self) -> float:
+        """The share of the unconfirmed return cards that is real: as many as real cards of this strength leave behind for those that confirm."""
+        rate = float(np.interp(self.strength, *zip(*CONFIRMS)))
+        return min(1.0, self.confirm * self.real * (1.0 - rate) / rate / (1.0 - self.confirm))
+
     def described(self) -> dict[str, float]:
         return {name: float(getattr(self, name)) for name in self.__dataclass_fields__}
 
@@ -120,7 +132,8 @@ class Card:
     kind: str                              # one of KINDS, or "risk" and "lucky_risk"
     fund: int
     confirmed: bool
-    pay: float = 0.0                       # of a real return card, a unit of its reading a day, on average over the states
+    pay: float = 0.0                       # of a real return card, a unit of its reading a day, on average over the states: until the card
+                                           # is found, that of the average one
     state: tuple[int, int] | None = None   # (the slot of its volatility card, the side on which it pays)
     partner: int | None = None             # the earlier card that it is partly like
 
@@ -151,8 +164,9 @@ def _number(rng: np.random.Generator, share: float, count: int) -> int:
 def _cards(rng: np.random.Generator, situation: str, settings: Settings) -> list[Card]:
     if situation == PAYS:
         confirmed = max(1, _number(rng, settings.confirm, RETURN_CARDS))
-        shares = [settings.steady, settings.fading, settings.state, max(0.0, 1.0 - settings.real)]
-        kinds = [KINDS[k] for n in (confirmed, RETURN_CARDS - confirmed) for k in rng.permutation(_dealt(rng, shares, n))]
+        each = np.array([settings.steady, settings.fading, settings.state]) / settings.real
+        kinds = [KINDS[k] for n, real in ((confirmed, min(1.0, settings.real)), (RETURN_CARDS - confirmed, settings.unconfirmed_real))
+                 for k in rng.permutation(_dealt(rng, [*(each * real), 1.0 - real], n))]
     else:
         confirmed = min(MOST_CONFIRMED, max(1, int(rng.binomial(RETURN_CARDS, BY_CHANCE))))
         kinds = [LUCKY] * RETURN_CARDS
@@ -172,9 +186,9 @@ def _cards(rng: np.random.Generator, situation: str, settings: Settings) -> list
             alone -= set(pairs[-1])
     paired = {slot for pair in pairs for slot in pair}
     for slot, card in enumerate(cards[:RETURN_CARDS]):
-        own, risk, side = rng.uniform(WEAKEST, STRONGEST), RETURN_CARDS + int(rng.integers(risks)), int(rng.choice([-1, 1]))
+        risk, side = RETURN_CARDS + int(rng.integers(risks)), int(rng.choice([-1, 1]))
         if card.real:                      # one of a pair is paid less, so that with its partner's part it shows as much as another
-            card = replace(card, pay=PAY * settings.strength * own / (1.0 + OVERLAP if slot in paired else 1.0))
+            card = replace(card, pay=PAY * settings.strength / (1.0 + OVERLAP if slot in paired else 1.0))
         cards[slot] = replace(card, state=(risk, side) if card.kind == STATE else None, partner=next((a for a, b in pairs if b == slot), None))
     return cards
 
@@ -337,8 +351,10 @@ class _Fund:
                                    finder_bars=FINDER_BARS, dev_bars=DEV_BARS)
 
     def find_real(self, card: Card) -> bool:
+        """A strength of its own and a reading, drawn together until the card has the status that is due."""
         for part in _many(self.rng, DEV_BARS, SLOW, TRIES).T:
             values = self.reading(card, part)
+            self.plan.cards[card.slot] = replace(card, pay=card.pay * self.rng.uniform(WEAKEST, STRONGEST))
             ok, early, _ = self.status(card, values, self.markets({**self.readings(), card.slot: values}))
             if early > 0 and ok == card.confirmed:
                 self.parts[card.slot] = part
@@ -487,9 +503,9 @@ def settled_market(seed: int, situation: str, settings: Settings = Settings(), *
             if i not in with_signals:
                 others[i] = own
                 break
-            fund = _Fund(plan, i, shared, own, own_rng)
+            fund = _Fund(replace(plan, cards=list(plan.cards)), i, shared, own, own_rng)
             if fund.run():
-                funds[i] = fund
+                funds[i], plan = fund, fund.plan
                 break
         else:
             return None

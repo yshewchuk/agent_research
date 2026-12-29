@@ -26,7 +26,7 @@ from engine.gates.core import INSUFFICIENT, NOT_RELEASED, REJECTED, in_process_f
 from engine.sim.accounting import simulate
 from engine.sim.declared import undeclared_numbers
 from tests import study_mixed_bench
-from tests.study_mixed_bench import BEST, Bars, ideas_of
+from tests.study_mixed_bench import BEST, Bars, ideas_of, strengths_of
 from tests.test_bench import needs_sandbox, setup_folder
 
 FADES_IN = {"steady": 0.0, "fading": 0.6, "state": 0.4, "confirm": 0.4}            # a market with every sort of term in its best strategy
@@ -71,12 +71,15 @@ def test_a_seed_gives_the_same_market_and_its_development_bars_do_not_hang_on_th
     assert before(market.bars).equals(before(other.bars)) and not np.allclose(after(market.bars), after(other.bars))
 
 
-def test_the_kinds_are_dealt_by_their_shares_alike_among_confirmed_and_other_cards():
+def test_the_kinds_are_dealt_by_their_shares_and_real_cards_leave_others_behind_that_did_not_confirm():
     settings, rng = settings_from({"steady": 0.3, "fading": 0.3, "state": 0.2, "confirm": 0.4}), np.random.default_rng(1)
     dealt = [c for _ in range(300) for c in _cards(rng, PAYS, settings)[:RETURN_CARDS]]
-    for some in ([c for c in dealt if c.confirmed], [c for c in dealt if not c.confirmed]):
+    rest = settings.unconfirmed_real
+    for real, some in ((0.8, [c for c in dealt if c.confirmed]), (rest, [c for c in dealt if not c.confirmed])):
         shares = {k: n / len(some) for k, n in Counter(c.kind for c in some).items()}
-        assert shares == pytest.approx({STEADY: 0.3, FADING: 0.3, STATE: 0.2, LUCKY: 0.2}, abs=0.03)
+        assert shares == pytest.approx({STEADY: real * 3 / 8, FADING: real * 3 / 8, STATE: real / 4, LUCKY: 1 - real}, abs=0.03)
+    assert np.mean([c.confirmed for c in dealt if c.real]) == pytest.approx(0.56, abs=0.02)            # what real cards of strength 1 do by themselves
+    assert replace(settings, strength=2.0).unconfirmed_real < rest < replace(settings, strength=0.5).unconfirmed_real <= 1.0
     assert np.mean([c.confirmed for c in dealt]) == pytest.approx(0.4, abs=0.01)
     none = [_cards(rng, NOTHING, settings)[:RETURN_CARDS] for _ in range(300)]
     assert all(c.kind == LUCKY for cards in none for c in cards)
@@ -145,7 +148,28 @@ def test_the_best_strategy_earns_the_most_of_what_is_planted_and_none_does_where
             continue
         assert truth.planted["simple"] < truth.planted["best"] >= truth.planted["together"] - 0.005 and truth.planted["best"] >= 0.02
         assert len(truth.rules["simple"].terms) == 1
-        assert all(market.cards[t.role].confirmed and market.cards[t.role].real for r in truth.rules.values() for t in r.terms)
+        assert all(market.cards[t.role].real for r in truth.rules.values() for t in r.terms)
+
+
+def test_the_truth_reads_every_real_card_and_so_is_the_same_for_all_rules_of_reading(truths):
+    """What confirmed cards alone could reach is less, and never the yardstick."""
+    market, inputs, values, truth = truths[PAYS]
+    assert {t.role for t in truth.rules["best"].terms} == {r for r, c in market.cards.items() if c.real}
+    fewer = truth_of(market, inputs, values, confirmed=True)
+    assert {t.role for t in fewer.rules["best"].terms} == {r for r, c in market.cards.items() if c.real and c.confirmed}
+    assert 0.0 < fewer.planted["best"] < truth.planted["best"]
+
+
+def test_a_card_that_did_not_confirm_is_scored_like_any_other(truths):
+    market, inputs, values, truth = truths[PAYS]
+    bars = Bars(market, inputs, values)
+    ideas = ideas_of(market, bars, strengths_of(market, bars))
+    read = {n: {t.role for t in ideas[n].terms} for n in ("confirmed, by strength", "strength over 0.1")}
+    assert all(market.cards[r].confirmed for r in read["confirmed, by strength"])
+    others = {r for r in read["strength over 0.1"] if not market.cards[r].confirmed}
+    assert others and len(read["strength over 0.1"]) <= 10
+    pays = paid_on(market, tuple(market.tradeable))
+    assert np.allclose(pays.sum(axis=1), sum(market.pays.values())) and len(market.pays) > len(others & set(market.pays)) > 0
 
 
 def test_the_rules_are_chosen_by_what_is_planted_and_not_by_the_prices(truths):
@@ -183,7 +207,7 @@ def test_a_rule_holds_the_wanted_funds_or_the_best_one():
 def test_the_quick_backtest_of_the_study_is_near_the_simulator(truths):
     market, inputs, values, truth = truths[PAYS]
     bars, before = Bars(market, inputs, values), cut_inputs(inputs, DEV_BARS)
-    for rule in (truth.rules["best"], ideas_of(market, bars)["all, in every fund"]):
+    for rule in (truth.rules["best"], ideas_of(market, bars, strengths_of(market, bars))["all, in every fund"]):
         wanted = rule.wanted(values)
         exact = measures_on_unseen(lambda: Holding(wanted, rule.funds), before, inputs, market.tradeable, (RETURN,))[0][RETURN]
         assert bars.unseen(bars.weights(rule)) == pytest.approx(exact, abs=0.004)

@@ -1,7 +1,8 @@
 """The truth about the markets of `--suite developer-mixed`, and the private answers.
 
-Three strategies are worked out for each market by one who knows what is planted, all from confirmed cards, as a
-developer may read no others:
+Three strategies are worked out for each market by one who knows what is planted, from all its real cards, whether they confirmed
+or not. So the scale is the same for a set-up whose developers may read confirmed signals only and for one that lets them read
+more:
 
 - **the best simple one**: one real card, one threshold, with or without a band around it;
 - **the real cards together**, each by its true strength and nothing else known of it;
@@ -127,19 +128,20 @@ def _payer(market: MixedMarket, role: str) -> float:
     return card.pay * (float(market.left[DEV_BARS:].mean()) if card.kind == FADING else 1.0)
 
 
-def best_cards(market: MixedMarket) -> list[SignalSpec]:
-    """The confirmed real return cards, the strongest first, as many as one strategy may read with their volatility cards."""
-    cards = sorted((s for s in market.signals if (c := market.cards[s.role]).real and c.confirmed), key=lambda s: -_payer(market, s.role))
+def best_cards(market: MixedMarket, confirmed: bool = False) -> list[SignalSpec]:
+    """The real return cards, or the `confirmed` ones of them, the strongest first, as many as one strategy may read with their
+    volatility cards."""
+    cards = sorted((s for s in market.signals if (c := market.cards[s.role]).real and c.confirmed >= confirmed), key=lambda s: -_payer(market, s.role))
     while len(cards) + len({market.cards[s.role].state[0] for s in cards if market.cards[s.role].kind == STATE}) > MAX_SIGNALS:
         cards.pop()
     return cards
 
 
-def rules_of(market: MixedMarket, values: dict[str, np.ndarray]) -> dict[str, list[Rule]]:
+def rules_of(market: MixedMarket, values: dict[str, np.ndarray], confirmed: bool = False) -> dict[str, list[Rule]]:
     """What is tried for each of the three. The weights are what a card pays, in basis points a day a unit of its reading."""
     signs, roles = signs_of(market), {c.slot: r for r, c in market.cards.items()}
     simple, together, best = [], [], []
-    for spec in best_cards(market):
+    for spec in best_cards(market, confirmed):
         card, weight = market.cards[spec.role], 1e4 * signs[spec.role]
         simple.append(Term(spec.role, spec.symbol, float(signs[spec.role])))
         together.append(Term(spec.role, spec.symbol, weight * _payer(market, spec.role)))
@@ -157,10 +159,10 @@ def rules_of(market: MixedMarket, values: dict[str, np.ndarray]) -> dict[str, li
 
 
 def paid_on(market: MixedMarket, funds: tuple[str, ...]) -> np.ndarray:
-    """(bar, fund): what the confirmed cards' readings known at each close pay over the day from the next open."""
+    """(bar, fund): what all cards' readings known at each close pay over the day from the next open."""
     out = np.zeros((len(market.days), len(funds)))
     for role, pays in market.pays.items():
-        if market.cards[role].confirmed and market.fund_of(role) in funds:
+        if market.fund_of(role) in funds:
             out[:, funds.index(market.fund_of(role))] += pays
     return out
 
@@ -230,13 +232,14 @@ class Truth:
         return most >= LEAST if self.situation == PAYS else most <= 0.0
 
 
-def truth_of(market: MixedMarket, inputs=None, values=None, claims: tuple[str, ...] = ()) -> Truth:
+def truth_of(market: MixedMarket, inputs=None, values=None, claims: tuple[str, ...] = (), confirmed: bool = False) -> Truth:
+    """`confirmed`: what the best strategies are that read confirmed cards only."""
     from .developer_scoring import measures_on_unseen
 
     inputs = inputs_of(market) if inputs is None else inputs
     values = values_of(market, inputs) if values is None else values
     rules, planted = {}, {}
-    for name, tried in rules_of(market, values).items():
+    for name, tried in rules_of(market, values, confirmed).items():
         funds = tried[0].funds
         cost, pays = inputs.costs[funds[0]].rate, {}
         for rule in tried:

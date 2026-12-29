@@ -2134,14 +2134,19 @@ Each has six tradeable funds and 23 reference series with random names, and the 
 the finder, 1,000 held back, a nominal holdout of 1,000 and 8,000 unseen bars for scoring. The ledger holds, in random order, 20 return cards
 on four of the funds and 3 volatility cards. Some confirmed and some did not. Three pairs of return cards are partly alike.
 
-| Kind of return card | What it does | Share |
+| Kind of return card | What it does | Share of the confirmed cards |
 |---|---|---:|
 | steady | pays in proportion to its reading, before and after the cut-off | 25% |
 | fading | the same up to the cut-off. After it what is left shrinks a little with every bar, half of the way in `half_life` bars, down to `left` | 30% |
 | state-bound | pays only while a volatility card is on one side, and twice as much there | 15% |
 | lucky | has nothing to do with the fund: the first of many unrelated readings whose card comes out as it should | 30% |
 
-The shares hold among the confirmed cards and among the others. Each real card has a strength of its own, and most are worth little alone.
+**Among the cards that did not confirm there are real ones too, as many as the same finders would leave behind.** A real card confirms in 56% of
+the cases at the default strength (28% at a strength of 0.5, 77% at 1.5), so for each one that did there are 0.8 that did not. That makes 30% of the
+unconfirmed cards real, of the same three kinds. The rest is luck. How many confirm is set, and which strength, reading and results a card
+of that status then has is not chosen: they are drawn together, and the first draw with that status is kept.
+
+Each real card has a strength of its own, and most are worth little alone.
 All funds go through calm and wild stretches of months together, and move 1.5 times as far in a wild one. Each fund also has slow moves that no
 card explains, and readings are slow, so **the payoffs of a card hang together over neighbouring days**: summed over 20 days they vary 1.25
 times as much as those of independent days, over 60 days 1.36 times.
@@ -2157,7 +2162,7 @@ do not confirm.
 
 ```yaml
 market:
-  steady: 0.25              # shares of the return cards; the rest are lucky
+  steady: 0.25              # shares of the confirmed return cards; the rest are lucky
   fading: 0.30
   state: 0.15
   confirm: 0.35             # share of the return cards that confirm, 0.1 to 0.5
@@ -2201,8 +2206,8 @@ paying show better figures than were asked for, and a few cannot be made. A reco
 
 ### The proof
 
-Three strategies are worked out for each market from what is planted, with confirmed cards only, as a developer may read no others. Their
-settings are chosen by what is planted and not by the prices, so none is the luckiest of many. What each earns a year over its fixed mix, after
+Three strategies are worked out for each market from what is planted, **from all its real cards, confirmed or not**. So the scale is the same
+for a set-up whose developers may read confirmed signals only and for one that lets them read more. Their settings are chosen by what is planted and not by the prices, so none is the luckiest of many. What each earns a year over its fixed mix, after
 costs, on the unseen bars of 64 markets in which something pays (median, 10% to 90%):
 
 | Strategy | From what is planted alone | With the luck of the prices | Passes the screen and the evidence gate |

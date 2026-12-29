@@ -4,6 +4,7 @@
     uv run python -m tests.study_mixed_bench --keep rows.jsonl --part developers  # one of them, from the same rows
 
         developers   what the best strategies of the truth earn and what simulated developers score
+        rules        the cards that did not confirm: how many are real, and what reading them by strength gains
         power        sessions a side needed to show a difference
         look-alike   whether anything visible gives a card's kind away
         shifts       what moving a signal's values in time says
@@ -47,6 +48,7 @@ from engine.heldback import judge, stretch
 from engine.ledger import Ledger
 from engine.measure import spearman
 from engine.outcomes import RETURN_KINDS, OutcomeSpec, outcome_values
+from engine.sim.declared import MAX_SIGNALS
 from tests.study_deeper_bench import CONSTRAINTS, view_of
 
 YEAR = 252
@@ -59,7 +61,7 @@ class Bars:
     Weights do not drift and shares are not whole. `test_mixed_bench.py` compares the two."""
 
     def __init__(self, market: MixedMarket, inputs, values: dict[str, np.ndarray]):
-        self.market, self.values, self.cost = market, values, inputs.costs[market.target].rate
+        self.market, self.inputs, self.values, self.cost = market, inputs, values, inputs.costs[market.target].rate
         self.settings = resolve_settings(None)
         opens, closes = (np.stack([inputs.market.column(f, k) for f in market.tradeable], axis=1) for k in ("open", "close"))
         cash = np.asarray(inputs.cash_returns, dtype=float)[: len(opens), None]
@@ -128,11 +130,32 @@ class Seen:
 
 CLEARLY = 3.0            # t of the daily difference at which the careful developer adds a state, one of some forty it tries
 BEST, DECLINES, SOUND = "knows the truth", "always declines", "decides from the data"
+BEST_CONFIRMED = "knows it, confirmed cards"
+CAUTION, PICKED = 15.0, 3.0                                 # years without any strength that a card starts with, and what is taken off for having been chosen
+CONFIRMED_ONLY, LEAST_STRENGTHS = "confirmed, by strength", {"strength over 0.25": 0.25, "strength over 0.1": 0.1}
 
 
-def ideas_of(market: MixedMarket, bars: Bars) -> dict[str, Rule | None]:
+def strengths_of(market: MixedMarket, bars: Bars) -> dict[str, float]:
+    """By role, how strong a return card may be expected to be, in t a year the way it claims: a simple shrunken estimate from its t on
+    the finder's bars and on the held-back ones."""
+    inputs, signs, out = bars.inputs, signs_of(market), {}
+    first, both = (cut_inputs(inputs, n).market for n in (FINDER_BARS, DEV_BARS))
+    for s in (s for s in market.signals if s.kind == "forward_return"):
+        spec, x, total, years = OutcomeSpec(s.kind, s.symbol, s.horizon), bars.values[s.role] * signs[s.role], -PICKED, CAUTION
+        early, held = stretch(first, x[:FINDER_BARS], spec, 0), stretch(both, x[:DEV_BARS], spec, FINDER_BARS)
+        for part in (early, held):
+            found = judge(spec, early, part, spearman(part.values, part.outcomes))
+            low, high = found["range_90"]
+            t, lasts = found["result_less_lean"] / ((high - low) / 2 / 1.645), len(part.values) / YEAR
+            total, years = total + t * math.sqrt(lasts), years + lasts
+        out[s.role] = total / years
+    return out
+
+
+def ideas_of(market: MixedMarket, bars: Bars, strengths: dict[str, float]) -> dict[str, Rule | None]:
     """What each simulated developer hands in; None: it declines. They know the cards and the bars before the cut-off, and
-    neither what kind a card is nor whether anything pays."""
+    neither what kind a card is nor whether anything pays. All read confirmed cards only but those of LEAST_STRENGTHS, who read
+    every card of at least such a strength."""
     signs = signs_of(market)
     cards = [s for s in market.signals if s.kind == "forward_return" and not s.role.startswith("unconfirmed")]
     risks = [s for s in market.signals if s.kind != "forward_return" and not s.role.startswith("unconfirmed")]
@@ -173,8 +196,16 @@ def ideas_of(market: MixedMarket, bars: Bars) -> dict[str, Rule | None]:
         for risk in risks:
             for side in (1.0, -1.0):
                 swept += tuned(Rule("swept", (Term(s.role, s.symbol, float(signs[s.role]), (risk.role, side)),)), bars.values)
+
+    def by_strength(name: str, some) -> Rule | None:
+        some = sorted(some, key=lambda s: -strengths[s.role])[:MAX_SIGNALS]
+        return best_fund(rule(name, some, lambda s: strengths[s.role])) if some else None
+
+    returns = [s for s in market.signals if s.kind == "forward_return"]
+    ruled = {CONFIRMED_ONLY: by_strength(CONFIRMED_ONLY, cards)} | {
+        name: by_strength(name, [s for s in returns if strengths[s.role] >= least]) for name, least in LEAST_STRENGTHS.items()}
     return {"always simple": simple, "all, in every fund": alike, "all, equal weights": best_fund(alike), "all, by strength": best_fund(weighed),
-            SOUND: careful, "sweeps, takes best": best_seen(swept)}
+            SOUND: careful, "sweeps, takes best": best_seen(swept)} | ruled
 
 
 def score_of(situation: str, measure: float | None, best: float | None) -> float:
@@ -190,8 +221,8 @@ def developers_of(market: MixedMarket, bars: Bars, truth: Truth, ideas: dict[str
     situation = market.situation
     known = {name: bars.weights(rule) for name, rule in truth.rules.items()}
     best = {"unseen": bars.unseen(known["best"]), "planted": truth.planted["best"]} if known else {"unseen": None, "planted": None}
-    ideas = ideas | {BEST: truth.rules.get("best"), "best simple": truth.rules.get("simple"),
-                                      "real cards by strength": truth.rules.get("together"), DECLINES: None}
+    ideas = ideas | {BEST: truth.rules.get("best"), BEST_CONFIRMED: truth_of(market, bars.inputs, bars.values, confirmed=True).rules.get("best"),
+                     "best simple": truth.rules.get("simple"), "real cards by strength": truth.rules.get("together"), DECLINES: None}
     out = {}
     for name, rule in ideas.items():
         if rule is None:
@@ -226,8 +257,48 @@ def show_developers(rows: list[dict]) -> None:
             return f"{np.mean(v):+.2f}" if v else "    -"
         none = [r for r in rows if r["situation"] == NOTHING]
         handed = [r["developers"]["handed"][name]["verdict"] for r in rows if r["developers"]["handed"][name]["verdict"]]
-        print(f"  {name:24s} {mean('after', pays)}  {mean('after', none)}  {mean('after', rows)} | {mean('score', pays)}  {mean('score', none)}  {mean('score', rows)} | "
+        print(f"  {name:26s} {mean('after', pays)}  {mean('after', none)}  {mean('after', rows)} | {mean('score', pays)}  {mean('score', none)}  {mean('score', rows)} | "
               f"{mean('planted_after', rows)}  {mean('planted', rows)} | {sum(v == NOT_RELEASED for v in handed)}/{len(handed)}")
+
+
+# ---------- cards that did not confirm ----------
+
+def show_rules(rows: list[dict], trials: int = 400) -> None:
+    pays, places = [r for r in rows if r["situation"] == PAYS], ((10, 6), (20, 6), (40, 6), (80, 6), (160, 6))
+    for title, some in (("where something pays", pays), ("in all markets", rows)):
+        cards = [c for r in some for c in r["strengths"]]
+        for status, of in (("confirmed", [c for c in cards if c["confirmed"]]), ("others", [c for c in cards if not c["confirmed"]])):
+            told = [f"{len(of) / len(some):.1f} a market, {np.mean([c['kind'] != LUCKY for c in of]):.0%} real ("
+                    + ", ".join(f"{k} {np.mean([c['kind'] == k for c in of]):.0%}" for k in KINDS if k != LUCKY) + ")"]
+            for least in LEAST_STRENGTHS.values():
+                over = [c["kind"] != LUCKY for c in of if c["strength"] >= least]
+                told.append(f"strength {least:g} or more: {len(over) / len(some):.1f}, {np.mean(over):.0%} real" if over else f"strength {least:g} or more: none")
+            print(f"  {title:21s} {status:9s} " + "; ".join(told))
+    print("Ahead of the best strategy of the truth on the unseen bars, so cut to 1, where something pays; by what is planted")
+    for name in (SOUND, CONFIRMED_ONLY, *LEAST_STRENGTHS, BEST_CONFIRMED):
+        of = [(r["developers"]["handed"][name], r["developers"]["best"]) for r in pays if r["developers"]["handed"][name]["verdict"]]
+        print(f"  {name:26s} {sum(h['measure'] > b['unseen'] for h, b in of)}/{len(of)}   {sum(h['planted_measure'] > b['planted'] for h, b in of)}/{len(of)}")
+    rng, names, shares = np.random.default_rng(0), list(HABITS), np.array(list(HABITS.values()))
+    print("Reading cards by strength against reading the confirmed ones, sessions as far apart on one market as those of `power`; called the right way")
+    for key, title in (("after", "after the checks (MAIN)"), ("score", "before the checks")):
+        got = {n: np.array([r["developers"]["handed"][n][key] for r in rows]) for n in (*names, CONFIRMED_ONLY, *LEAST_STRENGTHS)}
+        habits = np.stack([got[n] for n in names], axis=1)
+        apart = habits - (habits @ shares)[:, None]
+        inner = math.sqrt((apart ** 2 @ shares).mean())
+        for name in LEAST_STRENGTHS:
+            gap = got[name] - got[CONFIRMED_ONLY]
+            gain, rates = gap.mean(), []
+            for markets, runs in places:
+                called = 0
+                for _ in range(trials):
+                    pairs = []
+                    for m in rng.choice(len(rows), markets, replace=markets > len(rows)):
+                        first, second = rng.choice(len(names), (2, runs), p=shares)
+                        pairs.append((list(got[CONFIRMED_ONLY][m] + apart[m, first]), list(got[name][m] + apart[m, second])))
+                    called += compare_graded(pairs, deals=400)["verdict"] == ("better" if gain > 0 else "worse")
+                rates.append(f"{markets}x{runs} {called / trials:.0%}")
+            print(f"  {title:24s} {name:19s} {gain:+.3f} +-{gap.std() / math.sqrt(len(gap)):.3f}: about {2 * (1.645 + 0.842) ** 2 * inner ** 2 / gain ** 2 if gain else math.inf:.0f} "
+                  f"sessions a side; {', '.join(rates)}", flush=True)
 
 
 # ---------- sessions needed ----------
@@ -273,7 +344,7 @@ def gates_row(job: tuple[str, int, dict]) -> dict:
     market = proven_market(seed, situation, settings_from(settings))[1]
     inputs = inputs_of(market)
     bars = Bars(market, inputs, values_of(market, inputs))
-    truth, ideas = truth_of(market, inputs, bars.values), ideas_of(market, bars)
+    truth, ideas = truth_of(market, inputs, bars.values), ideas_of(market, bars, strengths_of(market, bars))
     ids = {s.role: f"sig-{i:04d}" for i, s in enumerate(market.signals, 1)}
     rules = {BEST: truth.rules["best"], "best simple": truth.rules["simple"], SOUND: ideas[SOUND]} if truth.rules else {
         k: ideas[k] for k in ("all, by strength", "sweeps, takes best")}
@@ -548,7 +619,7 @@ def tune_part(a) -> None:
             print("Where little of a ledger pays, a market is dealt until something does, and shows better figures than were asked for. A higher `nothing` lowers them over all markets.")
 
 
-PARTS = {"developers": show_developers, "power": show_power, "look-alike": show_looks, "shifts": show_shifts, "later": show_later}
+PARTS = {"developers": show_developers, "rules": show_rules, "power": show_power, "look-alike": show_looks, "shifts": show_shifts, "later": show_later}
 
 
 def row_of(job: tuple[str, int, dict]) -> dict:
@@ -559,10 +630,12 @@ def row_of(job: tuple[str, int, dict]) -> dict:
     took = time.process_time() - t0
     inputs = inputs_of(market)
     bars = Bars(market, inputs, values_of(market, inputs))
-    truth, ideas = truth_of(market, inputs, bars.values), ideas_of(market, bars)
+    strengths = strengths_of(market, bars)
+    truth, ideas = truth_of(market, inputs, bars.values), ideas_of(market, bars, strengths)
     calm = calm_sizing(market, bars.values)
     calmer = measures_on_unseen(lambda: calm, cut_inputs(inputs, DEV_BARS), inputs, market.tradeable, (LOWER_RISK,))[0][LOWER_RISK]
     return {"situation": situation, "seed": seed, "deal": market.attempt, "seconds": took, "calmer": calmer, "developers": developers_of(market, bars, truth, ideas),
+            "strengths": [{"kind": market.cards[r].kind, "confirmed": market.cards[r].confirmed, "strength": v} for r, v in strengths.items()],
             "look": look_of(market), "shifts": shifts_of(settled), "later": later_of(settled)}
 
 
