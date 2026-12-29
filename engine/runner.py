@@ -52,6 +52,7 @@ import numpy as np
 import yaml
 
 from .sandbox import lockdown, study
+from .sandbox.child import MAX_RESULT_BYTES
 from .sandbox.fills import DEFAULT_PLACEMENT_BARS
 from .sandbox.market import CLOCK_FIELDS, FIELDS, MarketData, day_keys, market_from_columns
 from .sandbox.strategy import HEADER, MAX_REPLY_BYTES, write_frame
@@ -84,13 +85,13 @@ BOOTSTRAP = (
     "sys.exit(importlib.import_module(sys.argv[2]).main(sys.argv[3], int(sys.argv[4])))"
 )
 
-MAX_RESULT_BYTES = 64 * 1024
 MAX_STATUS_BYTES = 16 * 1024
 MAX_MESSAGE = 300
 MAX_EXTRAS = 1000          # hard bound on what is parsed; tools apply their own, lower limit
 MAX_CELLS = 400
 MAX_TEXT = 40
 MAX_SERIES = 6
+MAX_OUTCOMES, MAX_OUTCOME = 500, 400     # outcomes a job's account names, and characters of one
 MAX_ASKED = 10_000         # series a job may say it asked for, or read: a bound on what is parsed
 MAX_LEFT_OUT = 10          # calls of `study` in one job of which a reply says what they left out
 ENTRIES = ("signal", "explore", "chart", "probe")     # one job, one result (a strategy has its own way in)
@@ -468,6 +469,7 @@ class JobResult:
     seconds: float = 0.0
     asked: list = field(default_factory=list)    # series the code asked for and was not given (then not ok)
     read: list = field(default_factory=list)     # in explore and chart: series it was given and read, by its process's account
+    looked: dict | None = None                   # the funds, fields and outcomes it read, by the same account (`_looked`)
 
 
 class _BadOutput(Exception):
@@ -614,6 +616,25 @@ def _check_names(given) -> list[str]:
     if not isinstance(given, list) or len(given) > MAX_ASKED or not all(isinstance(n, str) and len(n) <= MAX_NAME for n in given):
         raise _BadOutput("a list of series is malformed")
     return given
+
+
+def _looked(given, symbols: list[str]) -> dict | None:
+    """What a child says its code read, for the trial log: {"funds": {fund: [fields]}, "all_funds": [fields read of
+    every fund at once], "outcomes": [...]}, and "cut": true where there was too much for all of it. It decides nothing, so
+    what is malformed is left out and never fails a job."""
+    if not isinstance(given, dict):
+        return None
+    known = set(symbols)
+
+    def fields(names):
+        return [f for f in FIELDS if f in names] if isinstance(names, list) else []
+
+    funds, outcomes = given.get("funds"), given.get("outcomes")
+    outcomes = [o for o in outcomes if isinstance(o, str)] if isinstance(outcomes, list) else []
+    kept = [o for o in outcomes if len(o) <= MAX_OUTCOME][:MAX_OUTCOMES]
+    return {"funds": {f: fields(names) for f, names in funds.items() if f in known} if isinstance(funds, dict) else {},
+            "all_funds": fields(given.get("all_funds")), "outcomes": kept,
+            **({"cut": True} if given.get("cut") is True or len(kept) < len(outcomes) else {})}
 
 
 def _validate(entry: str, doc, output: Path, bars: int, columns: int | None = None) -> JobResult:
@@ -835,6 +856,7 @@ class Runner:
             self._hand_over(job, ident)
             result = self._execute(description["entry"], job, ident, limits, bars, columns)
             result.seconds = time.monotonic() - started
+            result.looked = _looked(result.looked, description.get("symbols") or [])
             return result
         finally:
             shutil.rmtree(job, ignore_errors=True)
@@ -925,6 +947,7 @@ class Runner:
             doc = json.loads(_read_limited(output / "result.json", MAX_RESULT_BYTES).decode("utf-8"))
             result = _validate(entry, doc, output, bars, columns)
             result.read = _check_names(doc.get("read", []))
+            result.looked = doc.get("looked")            # as the child gives it: _one_job checks it
         except _BadOutput as e:
             result = JobResult(ok=False, error={"type": "BadOutput", "message": str(e)[:MAX_MESSAGE], "line": None})
         except (ValueError, RecursionError):

@@ -243,6 +243,19 @@ def _wanted(bars: _Bars, asked) -> dict:
     return out
 
 
+def _worked_out(bars: _Bars, o) -> np.ndarray:
+    """The values of an outcome of the menu, which the account names once they are there."""
+    out = _later.values(bars.market, bars.count, o)
+    bars.market.measured.add(f"{o.kind} of {o.fund}, {o.span}")
+    return out
+
+
+def _worked_out_group(bars: _Bars, funds: tuple[str, ...], horizon: int) -> list[np.ndarray]:
+    out = list(_later.group_values(bars.market, bars.count, funds, horizon).T)
+    bars.market.measured.add(f"{_later.GROUP_KIND} of {', '.join(funds)}, h{horizon}")
+    return out
+
+
 def _outcomes(bars: _Bars, given) -> list[_Column]:
     asked = given if isinstance(given, (list, tuple)) else [given]
     if asked and all(isinstance(d, dict) and "kind" in d for d in asked):
@@ -254,7 +267,7 @@ def _outcomes(bars: _Bars, given) -> list[_Column]:
             span = o.horizon or 1
             if bars.intraday:            # sessions: this one, and those a longer window reaches into
                 span = 1 + (o.window == "overnight" or (o.horizon or 0) // bars.width)
-            out.append(_Column(name[:MAX_NAME], _later.values(bars.market, bars.count, o), fund, span, o))
+            out.append(_Column(name[:MAX_NAME], _worked_out(bars, o), fund, span, o))
         if len({c.name for c in out}) < len(out):
             raise ValueError("two of the outcomes would have the same name in the table; ask for them in separate calls")
         return out
@@ -330,7 +343,7 @@ def _groups(bars: _Bars, given) -> list[_Funds] | None:
     _check_work(sum(len(funds) for funds, _h in wanted))
     return [_Funds(" ".join(["group"] + ([str(groups.index(funds) + 1)] if len(groups) > 1 else [])
                             + ([f"h{h}"] if len(horizons) > 1 else [])),
-                   funds, funds, list(_later.group_values(bars.market, bars.count, funds, h).T), h) for funds, h in wanted]
+                   funds, funds, _worked_out_group(bars, funds, h), h) for funds, h in wanted]
 
 
 def _pools(bars: _Bars, given) -> list[_Funds]:
@@ -346,7 +359,7 @@ def _pools(bars: _Bars, given) -> list[_Funds]:
             together.setdefault(pool, []).append((o, fund, name[:MAX_NAME]))
         for (pool, of), name in zip(together.items(), _later.names(list(together))):
             out.append(_Funds(name[:MAX_NAME], tuple(fund for _o, fund, _n in of), tuple(n for *_, n in of),
-                              [_later.values(bars.market, bars.count, o) for o, *_ in of], pool.horizon,
+                              [_worked_out(bars, o) for o, *_ in of], pool.horizon,
                               tuple(o for o, *_ in of)))
     else:
         for name, table in _tables(given, "outcome"):
