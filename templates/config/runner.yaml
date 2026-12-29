@@ -37,5 +37,6 @@ limits:
   simulation_seconds: 300  # a strategy's answers for one whole simulation (wall clock, and its processor time)
 
 # How many strategy simulations one tool call runs at once. Each has its own locked-down process and, unless
-# this is 1, an engine process beside it. Together the two use about one processor.
+# this is 1, an engine process beside it. Together the two use about one processor. As many registered signals are
+# worked out at once when a session needs their values and they are not in the cache.
 parallel_simulations: 4
