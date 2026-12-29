@@ -178,6 +178,17 @@ def most_similar(each: list[dict]) -> dict | None:
     return {k: each[0][k] for k in ("signal_id", "title", "rank_correlation", "shared_funds")}
 
 
+def against_registered(values: np.ndarray, outcomes: np.ndarray, spec: GroupSpec, registered: list[dict]) -> dict:
+    """The `registered` block of measure_group: the signal beside each of these registered group signals."""
+    each = compared(values, spec, registered)
+    same_outcome = [r for r in registered if r.get("outcome_key") == spec.key()]
+    beyond = remainder(values, outcomes, [r["values"] for r in same_outcome]) if same_outcome else None
+    return {"compared": sum(e["rank_correlation"] is not None for e in each), "most_similar": most_similar(each),
+            "rank_correlations": each[:MAX_SIMILAR_LISTED],
+            "same_outcome_signals": [r["signal_id"] for r in same_outcome],
+            "partial_rank_correlation": None if beyond is None else _mean(beyond)}
+
+
 # ---------- all of it ----------
 
 def _result(daily: np.ndarray, horizon: int, seed: int, samples: int) -> dict:
@@ -251,10 +262,6 @@ def measure_group(values: np.ndarray, outcomes: np.ndarray, baselines: dict[str,
                                          if _sign(partial_rho) != 0 and _sign(r["partial_rank_correlation"]) == _sign(partial_rho)),
     }
 
-    registered = registered or []
-    each = compared(values, spec, registered)
-    same_outcome = [r for r in registered if r.get("outcome_key") == spec.key()]
-    beyond = remainder(values, outcomes, [r["values"] for r in same_outcome]) if same_outcome else None
     first = np.flatnonzero(counts)
     enough = ranked.sum(axis=1) >= MIN_FUNDS
     return {
@@ -269,10 +276,7 @@ def measure_group(values: np.ndarray, outcomes: np.ndarray, baselines: dict[str,
         "without_largest_contributor": without,
         "baseline": base,
         "stability": stability,
-        "registered": {"compared": sum(e["rank_correlation"] is not None for e in each), "most_similar": most_similar(each),
-                       "rank_correlations": each[:MAX_SIMILAR_LISTED],
-                       "same_outcome_signals": [r["signal_id"] for r in same_outcome],
-                       "partial_rank_correlation": None if beyond is None else _mean(beyond)},
+        "registered": against_registered(values, outcomes, spec, registered or []),
         "coverage": {
             "first_usable_bar": labels[int(first[0])] if days else None,
             "funds_needed_per_day": MIN_FUNDS,

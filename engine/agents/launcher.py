@@ -55,6 +55,7 @@ from pathlib import Path
 
 from ..config import Instance
 from ..ledger import Ledger, LedgerError, now_utc
+from ..own_work import copied_unseen
 from ..runs import ROLES, end_run, start_run
 from ..storage import open_storage
 from . import SERVER_NAME, AgentError, agent_tool_names, text_prefix
@@ -469,6 +470,18 @@ def resolve_assignment(inst: Instance, assignment: str | Path) -> tuple[Path, st
     raise AgentError(f"there is no assignment file {given}")
 
 
+NEEDS_RECORD = "{needs_record}"
+# all that a session without earlier work is told of it, after its assignment. It must stay true, and say no more
+FRESH_EYES = ("Earlier sessions have worked on this store. You do not see their work, so that you look with fresh eyes: the "
+              "tools show you only what you have registered yourself, and finding again what somebody else has found is no fault.")
+
+
+def without_mark(text: str) -> tuple[str, bool]:
+    """An assignment without its mark {needs_record}, and whether it had one: it asks for something that rests on
+    what earlier sessions registered, so its session must see the record (fresh_eyes.py)."""
+    return text.replace(NEEDS_RECORD + "\n", "").replace(NEEDS_RECORD, ""), NEEDS_RECORD in text
+
+
 def fill_signal(inst: Instance, role: str, store: str, text: str, signal_id: str | None) -> str:
     """Name the signal in a developer assignment before starting a run."""
     if signal_id is None:
@@ -483,16 +496,19 @@ def fill_signal(inst: Instance, role: str, store: str, text: str, signal_id: str
         raise AgentError(f"no signal {signal_id!r} in the {store} store") from None
     if card.get("store") != store:
         raise AgentError(f"no signal {signal_id!r} in the {store} store")
+    if first := copied_unseen(card):
+        raise AgentError(f"{signal_id} is a copy of {first}, found again by a session that did not see it: name {first}")
     return text.replace("{signal_id}", signal_id)
 
 
 def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, variant: str | None = None,
               model: str | None = None, max_turns: int | None = None, cancel: threading.Event | None = None,
               say=None, *, effort: str | None = None, strategy_id: str | None = None,
-              signal_id: str | None = None, bench_api: BenchAPI | None = None) -> dict:
+              signal_id: str | None = None, bench_api: BenchAPI | None = None, fresh_eyes: dict | None = None) -> dict:
     """Run one agent for one new run and return its summary (also written beside the
     transcript). Raises AgentError when the run could not be set up at all. A session that
-    started and then failed, the gate included, is reported in the summary's `ended`."""
+    started and then failed, the gate included, is reported in the summary's `ended`.
+    `fresh_eyes`: what `fresh_eyes.choose` said of this session. Trials and benchmarks never ask it."""
     say = say or (lambda text: print(text, file=sys.stderr, flush=True))
     if role not in ROLES:
         raise AgentError(f"role must be one of: {', '.join(ROLES)}")
@@ -504,7 +520,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
     provider = bench_api.provider if bench_api else config.provider
     prefix = text_prefix(role, store)
     assignment_source, assignment_text = resolve_assignment(inst, assignment)
-    assignment_text = fill_signal(inst, role, store, assignment_text, signal_id)
+    assignment_text = fill_signal(inst, role, store, without_mark(assignment_text)[0], signal_id)
     budget = load_budget(inst)
     model = model_for(inst, role, model)
     effort = session_effort(bench_api, inst, role, effort)
@@ -521,6 +537,8 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
     elif role == "evaluator" and "{strategy_id}" in assignment_text:
         raise AgentError("this assignment needs --strategy or a trial with --each-strategy")
     prompt, method_source = assignment_text.strip() + "\n", None
+    if fresh_eyes and not fresh_eyes["sees_record"]:
+        prompt += "\n" + FRESH_EYES + "\n"
     if not bench_api and prompt.startswith("-"):
         raise AgentError(f"the assignment in {assignment_source.name} begins with '-', which Claude Code would read as "
                          "an option on its command line; begin it with a word")
@@ -543,13 +561,14 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         prompt_file = private / (assignment_source.stem + (f"+{variant}" if variant else "") + assignment_source.suffix)
         prompt_file.write_text(prompt, encoding="utf-8")
         record = start_run(inst, open_storage(inst), role, store, prompt_file, strategy_id=strategy_id, max_turns=turns,
-                           model=model, effort=effort)
+                           model=model, effort=effort, fresh_eyes=fresh_eyes)
         run_id = record["id"]
         out_dir = inst.reports_dir / "runs" / run_id
         out_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(out_dir, 0o700)
         servers = mcp_configuration(inst, run_id, env)
-        how = " ".join([*([f"via {provider}"] if bench_api else []), *([f"at {effort} effort"] if effort else [])])
+        how = " ".join([*([f"via {provider}"] if bench_api else []), *([f"at {effort} effort"] if effort else []),
+                        *([f"{'with' if fresh_eyes['sees_record'] else 'without'} earlier work ({fresh_eyes['chosen']})"] if fresh_eyes else [])])
         say(f"{run_id}: starting the {role} on the {store} store with {model} {how}")
         codex = bench_api is not None and bench_api.provider == "codex"
         if codex:
@@ -591,7 +610,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
                           "from_templates": inst.path not in role_source.parents},
             "ended": ended, "detail": detail, "started": started, "finished": now_utc(),
             "wall_seconds": round(time.monotonic() - clock, 1), "max_turns": turns, "exit_status": exit_code,
-            "pictures_seen": len(pictures),
+            "pictures_seen": len(pictures), **({"fresh_eyes": fresh_eyes} if fresh_eyes else {}),
         }, budget)
     if interrupted is not None and not isinstance(interrupted, Exception):
         raise interrupted                       # Ctrl-C and the like: cleaned up, now pass it on
