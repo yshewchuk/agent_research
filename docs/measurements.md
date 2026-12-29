@@ -234,6 +234,7 @@ In a store that holds bars back from finders (`finder_unseen_bars` above 0), eve
 | `confirmed` | The `unseen` block has measurements, and the 90% range of its result (`unseen.judged.range_90`, below) lies wholly on the same side of zero as the `rank_correlation` on the finder's bars (strictly: a range that touches zero is not wholly on one side). |
 | | For a signal whose outcome claims a **payoff** the same three rules read `high_low.mean_difference` in place of the rank correlation, and nothing else. |
 | `unconfirmed`, reason `range includes zero` | The range on the held-back bars includes zero. |
+| `unconfirmed`, reason `range includes zero once discounted for the years its web source had seen` | The range lies on the right side, but no longer once it is moved towards zero by the `d` standard errors of `unseen.discount`. Only a signal whose idea came from a web page has that ([web-access.md](web-access.md#the-discount)). |
 | `unconfirmed`, reason `opposite sign` | The range lies wholly on the other side of zero. |
 | `unconfirmed`, reason `measurement unavailable` | The block is `{"unavailable": ...}`, either stretch was too short for a range, the finder's result is null or zero, or (where bars are held back) the card was registered in a run that held nothing back and has no `unseen` block. |
 

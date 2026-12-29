@@ -223,7 +223,7 @@ def load_agents_config(inst: Instance) -> AgentsConfig:
         if not share <= 1:                       # NaN too
             raise ConfigError(f"{where}: {key} must be a number from 0 to 1")
     developers = m.get("web_access_developers")
-    if developers not in (None, True, False) or isinstance(developers, (int, float)) and not isinstance(developers, bool):
+    if developers is not None and not isinstance(developers, bool):
         raise ConfigError(f"{where}: web_access_developers must be true or false")
     blocked = d.blocked_domains if m.get("blocked_domains") is None else m["blocked_domains"]
     if not isinstance(blocked, (list, tuple)) or not all(isinstance(s, str) and SITE.fullmatch(s) for s in blocked):
