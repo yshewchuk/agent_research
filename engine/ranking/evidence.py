@@ -5,11 +5,15 @@ divided by its standard error, and on the shuffle of the finder's years where th
 Dividing by the standard error weighs a result by the data behind it. All three read the same thing (`_statistic`):
 
     returns, groups        what decides the card's confirmation (engine/confirmation.py)
-    volatility, volume     what is left beyond the baseline. The plain correlation, which confirms such a card, is
-                           mostly that things go on as they were: a copy of the baseline has a very high one
+    volatility, volume     what is left beyond the baseline. The plain correlation is mostly that things go on as they
+                           were: a copy of the baseline has a very high one
 
-A card of the second sort without that figure is never read by its plain one. It is worked out from the stored code
-on the card's own days (`development_values`), or the signal is set apart (`not_beyond`).
+A card of the second sort is read from the judgment in force (`judgment`: rule 3 of engine/heldback.py, at registration or
+at the latest re-check): the finder's result beyond today's baseline, and on the unseen years what is left with the whole
+recent past taken out. A card without one is read by its measurements beyond the baseline, on both sides. That is a kinder
+figure (`kinder`): a signal that only restates the past can still add a little to it. A card without even that is never
+read by its plain correlation. The figure is worked out from the stored code on the card's own days (`development_values`),
+or the signal is set apart (`not_beyond`).
 
 Two signals are near-copies when their results share most of their luck. A result is a sum, over the days, of the
 signal's place times the outcome's place, so two results move together by about
@@ -31,7 +35,7 @@ import numpy as np
 
 from .. import groups
 from ..config import Instance
-from ..confirmation import claim_of, judged_by
+from ..confirmation import claim_of, judged_beyond, judged_by
 from ..ledger import Ledger, LedgerError
 from ..measure import measure_signal, partial_spearman, rank
 from ..outcomes import GroupSpec, baseline_values, group_of, outcome_values, stored_outcome
@@ -119,6 +123,26 @@ def _statistic(card: Mapping, measured) -> tuple:
     return measured.get(name), measured.get(f"{name}_range_90")
 
 
+def judgment(card: Mapping) -> Mapping | None:
+    """For volatility and volume: what the card's status in force rests on (rule 3), or None where there is no such
+    judgment or it is unavailable."""
+    block = judged_by(card) if beyond_baseline(card) and judged_beyond(card) else None
+    return block if block and _number(block.get("finder_result")) and _t(block.get("result_less_lean"), block.get("range_90")) is not None else None
+
+
+def kinder(card: Mapping) -> bool:
+    """Whether a signal of volatility or volume is read by the figure that may be too high, for want of a judgment."""
+    return beyond_baseline(card) and judgment(card) is None
+
+
+def _finders(card: Mapping) -> tuple:
+    """(the finder's result, a 90% range that gives its error). A judgment holds the result without a range, so the
+    error is that of the card's own measurement."""
+    result, span = _statistic(card, card.get("measurements"))
+    block = judgment(card)
+    return (block["finder_result"] if block else result), span
+
+
 def _years(measured: Mapping) -> float:
     return (measured.get("usable_sessions") or measured.get("usable_bars") or 0) / YEAR
 
@@ -133,23 +157,24 @@ def _unseen(card: Mapping) -> Mapping | None:
 def not_beyond(card: Mapping) -> bool:
     """Whether a card of volatility or volume lacks its result beyond the baseline, on either stretch it was
     measured on."""
-    stretches = [m for m in (card.get("measurements"), _unseen(card)) if m is not None]
-    return beyond_baseline(card) and any(_t(*_statistic(card, m)) is None for m in stretches)
+    if not beyond_baseline(card):
+        return False
+    later = _unseen(card) if judgment(card) is None else None
+    return _t(*_finders(card)) is None or later is not None and _t(*_statistic(card, later)) is None
 
 
 def results(card: Mapping) -> tuple[Result, Result | None] | None:
     """(the finder's result, the unseen one or None), or None for a card whose own result has no range."""
-    own = card.get("measurements")
-    finder = _t(*_statistic(card, own))
+    finder = _t(*_finders(card))
     if not finder:
         return None
     measured, after = _unseen(card), None
     if measured is not None:
-        judged = None if beyond_baseline(card) else judged_by(card)
+        judged = judgment(card) if beyond_baseline(card) else judged_by(card)
         t = _t(judged.get("result_less_lean"), judged.get("range_90")) if judged is not None else _t(*_statistic(card, measured))
         if t is not None and _years(measured) > 0:
             after = Result(math.copysign(1.0, finder) * t, _years(measured))
-    return Result(abs(finder), _years(own)), after
+    return Result(abs(finder), _years(card["measurements"])), after
 
 
 def new_results(rows: Sequence[Mapping]) -> dict[str, Result]:
@@ -174,13 +199,13 @@ def running_total(*parts: Result | None) -> Result | None:
 
 def claimed(card: Mapping) -> bool:
     """Whether the card says which way its signal goes, beyond the baseline for volatility and volume."""
-    return _number(_statistic(card, card.get("measurements"))[0]) is not None
+    return _number(_finders(card)[0]) is not None
 
 
 def direction(card: Mapping) -> float:
     """1 where higher values are claimed to come before higher outcomes, else -1: beyond the baseline for volatility
     and volume."""
-    return math.copysign(1.0, _statistic(card, card.get("measurements"))[0])
+    return math.copysign(1.0, _finders(card)[0])
 
 
 # ---------- the signals' values ----------

@@ -17,8 +17,8 @@ from ..ledger import Ledger
 from ..runs import store_cap
 from ..storage import open_storage
 from ..toolrequests import printable
-from .evidence import (Entry, Result, Values, add_to_those_above, beyond_baseline, development_values, entry, near_copies,
-                       new_results, not_beyond, results, target)
+from .evidence import (Entry, Result, Values, add_to_those_above, beyond_baseline, development_values, entry, kinder,
+                       near_copies, new_results, not_beyond, results, target)
 from .model import HELD_UP, Belief, Fit
 from .proof import LEAST_IN_BAND, about_as_strong, band_line, on_made_up, on_the_store, strengths_on_the_store, why_not, why_off
 from .strength import PIECES, Forecast, Found, Settings, Start
@@ -79,7 +79,8 @@ def expected_strengths(inst: Instance, signal_ids: Sequence[str], store: str = "
                        parallel: int = 1) -> dict[str, Expected | None]:
     """{signal id: its Expected, or None where there is nothing to go by}, in the order asked for. All of the store's
     signals are read, since they say what each kind of evidence has been worth. Near-copies share one figure. Those on
-    volatility and volume may read too high (docs/ranking.md, "What is read"). For the owner's reports only: no agent may see it."""
+    volatility and volume may read too high where the card has no judgment by the rule in force (docs/ranking.md, "What is
+    read"). For the owner's reports only: no agent may see it."""
     r = ranking(inst, store, cards_only, parallel)
     found = {c["signal_id"]: Expected(e.strength.expected, e.strength.low, e.strength.high, None if r.against else e.chance)
              for e in r.entries for c in e.cards}
@@ -167,6 +168,25 @@ def _status(card: dict) -> str:
 
 def _past(e: Entry) -> str:
     return " beyond the baseline" if beyond_baseline(e.cards[0]) else ""
+
+
+def _new_days_count(e: Entry) -> bool:
+    return beyond_baseline(e.cards[0]) and e.new_years > 0
+
+
+def _may_read_high(e: Entry) -> bool:
+    return any(map(kinder, e.cards)) or _new_days_count(e)
+
+
+def _too_high(entries: list[Entry]) -> Iterator[str]:
+    """The warning for signals of volatility and volume that are read, in part or whole, by a figure kinder than the judgment."""
+    without, new, both = (sum(map(some, entries)) for some in (lambda e: any(map(kinder, e.cards)), _new_days_count, _may_read_high))
+    if both:
+        why = [f"{without} have no judgment by the rule in force and are read by a kinder figure (`research recheck-signals` judges them)"] if without else []
+        why += [f"{new} count new days, which are measured against an easier baseline"] if new else []
+        yield ""
+        yield (f"SIGNALS ON VOLATILITY OR VOLUME THAT MAY READ TOO HIGH: {both}, marked below. {'; '.join(why)}. There a signal that only "
+               "restates the past can still seem to add a little, and the checks below cannot see it.")
 
 
 def _why(r: Ranking, e: Entry) -> str:
@@ -336,11 +356,9 @@ def report(r: Ranking, top: int | None = None, kind: str | None = None) -> Itera
     yield ("No cost, turnover, profit or strategy result is read, and a signal too weak to trade alone is not marked down for it. "
            "A signal that fades loses its strength as its new years come in.")
     if apart or any(beyond_baseline(e.cards[0]) for _, e in entries):
-        yield ("For volatility, downside volatility and volume \"held up\" means beyond the baseline, which is what the outcome's own "
-               "recent past forecasts. It can differ from the card's status, which reads the plain correlation and stands beside each.")
-        yield ""
-        yield ("THESE THREE KINDS MAY READ TOO HIGH. A signal that only restates the past, as an average over a length the baseline does "
-               "not hold, can still add a little to it, on the finder's years and on the unseen ones alike. The checks below cannot see this.")
+        yield ("For volatility, downside volatility and volume \"held up\" means beyond what the outcome's own recent past forecasts. "
+               "The status of a card judged by a rule before the third rests on its plain correlation, so it can differ.")
+    yield from _too_high([e for _, e in entries])
     if r.off:
         yield ""
         yield "DO NOT READ THE STRENGTHS AS SIZES, only the order, because " + "; and ".join(r.off) + "."
@@ -392,6 +410,7 @@ def report(r: Ranking, top: int | None = None, kind: str | None = None) -> Itera
         chance = "" if r.against else f"  chance {e.chance:.0%}"
         s, shown = e.strength, _shown(r, e)
         doubt = " (size in doubt)" if r.off or e.pair.kind in r.off_by_kind else ""
+        doubt += " (may read too high)" if _may_read_high(e) else ""
         yield (f"{place:4d}.  {s.expected:+.2f} a year ({s.low:+.2f} to {s.high:+.2f}){doubt}{chance}  {e.signal_id}  {about(card)}  "
                f"| {_line(card.get('title'))}")
         yield f"         {shown[:1].upper()}{shown[1:]}. Its card: {_status(card)}."

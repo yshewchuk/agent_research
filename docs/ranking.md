@@ -21,22 +21,37 @@ strategy, and nothing here counts it for or against the signals in it.
 Two numbers are read from each card: the result on the finder's years and the result on the unseen years, each divided by
 its standard error (its *t*). Both measure the same thing:
 
-| Outcome | What is read on both sides |
+| Outcome | What is read |
 |---|---|
 | returns, relative returns, groups | what decides the card's confirmation: the rank correlation, or for a payoff claim the difference of the means |
-| volatility, downside volatility, volume | what is left **beyond the baseline**: `baseline.partial_rank_correlation` and its range |
+| volatility, downside volatility, volume | what is left **beyond the outcome's own recent past**, from the judgment in force ([rule 3](measurements.md#confirmation)), of the latest re-check or of registration |
 
 Calm follows calm. A signal that only repeats an outcome's recent past has a very high plain correlation with it, on the finder's
-years and on the unseen ones, and its card is confirmed. The baseline is that recent past, so what counts here is what the signal
-says beyond it. For these kinds "held up" can therefore differ from the card's `confirmed`. The card's status stands beside each signal.
+years and on the unseen ones. So what counts here is what the signal says beyond that past. From the judgment are read:
 
-**These three kinds may read too high.** The baseline is one mixture of a few averages. An average of the past over a length it does not
-hold still adds a little to it, on the finder's years and on the unseen ones alike. On made-up markets, 360 signals that only restated the past
-held up beyond the baseline 15% of the time (22% on volume), against 3% for 120 lucky ones. Among the 48 with a finder's t above 1.645 the mean
-chance was 48%, and the range of the strength lay above zero for 33%, although their true strength is zero. The head of the list says so. The honesty
-check cannot see it, because both sides share the fault. The remedy is a figure that takes averages over many lengths out of both the signal and the outcome.
+- on the unseen years `result_less_lean` and its range, which decide the status. The `result` beside it is a kinder figure and is not read;
+- on the finder's years `finder_result`, the result beyond the baseline. The judgment has no range for it, so its error is that of the card's own measurement.
 
-Some older cards lack that figure on one of the two stretches. They are never read by the plain one. The command works the figure
+**A card without such a judgment, or with an unavailable one, may read too high.** It is read by `baseline.partial_rank_correlation` on both
+sides. The baseline is one mixture of a few averages, and an average of the past over a length it does not hold still adds a little to it, on the
+finder's years and on the unseen ones alike. The list marks these signals and says how many there are. The honesty check cannot see the fault, because both
+sides share it. `research recheck-signals --record` gives such a card its judgment. On 720 made-up signals:
+
+| | Without a judgment | With it |
+|---|---|---|
+| only restate the past (360): held up on the unseen years | 15% (volume 22%) | 4% (volume 5%) |
+| lucky (120): held up | 3% | 2% |
+| restate the past, finder's t above 1.645 (48): range of the strength above zero, though the true strength is zero | 33% | 4% |
+| the same 48: mean chance | 48% | 49% |
+| know more than the past, finder's t above 1.645 (127): range above zero | 74% | 47% |
+
+The judgment mends the strengths and costs power. It does not lower the mean chance of signals picked for a high finder's t in this small set, most of which are real.
+
+Returns are read as before. In a store with several kinds their figures still move a little when others are judged, since the kinds lean on each other: beside
+90 judged volatility and volume signals the mean chance of 90 returns was 30% instead of 37%, and their mean strength 0.155 instead of 0.175 (true 0.143). On returns
+alone it was 32% and 0.152.
+
+Some older cards lack even the kinder figure on a stretch that needs it. They are never read by the plain one. The command works the figure
 out from the stored code, on the card's own days, and uses it if the plain result comes out as on the card. With `--cards-only`, or if
 that fails, the signal is listed apart as not measured beyond the baseline. A card from before the present baseline is measured
 beyond the simpler one of its time.
@@ -238,7 +253,7 @@ it learns the weights of its averages from all earlier outcomes, those of the he
 same averages of the recent past equal weights that never change. It reads earlier prices or volumes, and no outcome of an earlier
 day. A card that does not say which way its signal goes beyond the baseline is listed as not measured.
 
-It is easier to beat than the card's. A copy of it holds up by luck only (2% to 6% of the time on made-up markets, where 5% is expected). But a
+It is easier to beat than the card's, so the ranked list marks such signals once they count new days. A copy of it holds up by luck only (2% to 6% of the time on made-up markets, where 5% is expected). But a
 signal that is only a better average of the same past still gets something. The card's own baseline, tried as if it were a signal, held
 up over a year and a half in 24% of cases for volatility and 97% for volume. So "held up" for these kinds can still mean a better average of the past.
 

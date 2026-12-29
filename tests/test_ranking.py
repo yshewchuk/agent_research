@@ -121,14 +121,83 @@ def copying():
     return market, spec, copy, more, [engine_card(1, market, copy, spec, finder, held), engine_card(2, market, more, spec, finder, held)]
 
 
-def test_a_copy_of_the_baseline_is_confirmed_and_still_ranks_below_one_that_holds_more(copying):
-    cards = copying[-1]
-    plain = [evidence._t(c["measurements"]["rank_correlation"], c["measurements"]["rank_correlation_range_90"]) for c in cards]
-    assert min(plain) > 10 and all(confirmation(c)["status"] == "confirmed" for c in cards)
-    (copy, copy_after), (more, more_after) = map(results, cards)
-    assert copy.t < 2.5 and copy_after.t < 1.6449 and more.t > 5 and more_after.t > 3
-    found = listing.ranked("noise", cards, {}, {})
-    assert [e.signal_id for e in found.entries] == ["sig-0002", "sig-0001"]
+def before_rule_3(found):
+    """The card as one from before the judgment beyond the baseline, whose plain result decides."""
+    return {**found, "unseen": {k: v for k, v in found["unseen"].items() if k != "judged"}}
+
+
+def judged_card(number, finder_t=3.0, left_t=2.0, finder_result=0.05, recheck=False, **more):
+    """A card of volume judged by rule 3: its finder's result, and what was left on the unseen years. The kinder figures
+    beside them are far higher."""
+    found = activity_card(number, finder_t, 9.0, **more)
+    left = math.copysign(0.03, left_t)
+    block = {"rule": 3, "statistic": "baseline.partial_rank_correlation", "finder_result": finder_result, "result": 0.2,
+             "lean": 0.2 - left, "result_less_lean": left, "range_90": span(left, left_t)}
+    if recheck:
+        found["rechecks"] = [{"date": "2026-01-01", "rule": 2, "judged": {"rule": 2, "result_less_lean": 0.5, "range_90": [0.4, 0.6]}},
+                             {"date": "2026-02-01", "rule": 3, "judged": block}]
+    else:
+        found["unseen"]["judged"] = block
+    return found
+
+
+def test_a_copy_of_the_baseline_ranks_below_a_signal_that_holds_more_whichever_rule_judged_it(copying):
+    for cards, status in ((copying[-1], "unconfirmed"), ([before_rule_3(c) for c in copying[-1]], "confirmed")):
+        plain = [evidence._t(c["measurements"]["rank_correlation"], c["measurements"]["rank_correlation_range_90"]) for c in cards]
+        assert min(plain) > 10 and [confirmation(c)["status"] for c in cards] == [status, "confirmed"]
+        (copy, copy_after), (more, more_after) = map(results, cards)
+        assert copy.t < 2.5 and copy_after.t < 1.6449 and more.t > 5 and more_after.t > 1.6449
+        found = listing.ranked("noise", cards, {}, {})
+        assert [e.signal_id for e in found.entries] == ["sig-0002", "sig-0001"]
+
+
+def test_the_judgment_in_force_is_read_on_both_sides():
+    for recheck in (False, True):
+        found = judged_card(1, 3.0, 1.2, recheck=recheck)
+        (finder, after), status = results(found), confirmation(found)["status"]
+        assert (finder.t, after.t, after.years) == (pytest.approx(3.0), pytest.approx(1.2), 3.0) and status == "unconfirmed"     # not the 9 beside it
+        assert not evidence.kinder(found) and not not_beyond(found)
+    # its finder's result decides the size and the side, not the older measurement, which gives the error
+    other = judged_card(1, 3.0, -2.0, finder_result=-0.025)
+    assert evidence.direction(other) == -1 and [r.t for r in results(other)] == pytest.approx([1.5, 2.0]) and confirmation(other)["status"] == "confirmed"
+    # the unseen measurement beyond the baseline is not needed then, the finder's still is
+    found["unseen"]["measurements"]["baseline"] = None
+    assert not not_beyond(found)
+    found["measurements"]["baseline"] = None
+    assert not_beyond(found)
+
+
+def test_without_a_judgment_that_can_be_read_the_measurements_are_read_as_before():
+    plain = activity_card(1, 2.4, 0.7)
+    for block in ({"rule": 2, "result_less_lean": 0.5, "range_90": [0.4, 0.6]}, {"rule": 3, "statistic": "baseline.partial_rank_correlation", "unavailable": "no"}):
+        found = {**plain, "unseen": {**plain["unseen"], "judged": block}}
+        assert evidence.kinder(found) and results(found) == results(plain) and [r.t for r in results(found)] == pytest.approx([2.4, 0.7])
+
+
+def test_only_signals_read_by_the_kinder_figure_are_marked():
+    def page(cards, new=None):
+        found = listing.ranked("curated", cards, {}, {}, new=new)
+        text = "\n".join(listing.report(found))
+        return text, {line.split("sig-")[1][:4] for line in text.splitlines() if "(may read too high)" in line}
+
+    judged, unjudged = [judged_card(1), judged_card(2, 2.5, 1.0, recheck=True)], activity_card(3, 3.0, 2.0)
+    text, marked = page([*judged, card(4)])
+    assert not marked and "TOO HIGH" not in text
+    text, marked = page([*judged, unjudged, card(4)])
+    assert marked == {"0003"} and "MAY READ TOO HIGH: 1, marked below. 1 have no judgment by the rule in force" in text
+    text, marked = page([*judged, card(4)], {"sig-0002": evidence.Result(1.0, 0.5), "sig-0004": evidence.Result(1.0, 0.5)})
+    assert marked == {"0002"} and "1 count new days, which are measured against an easier baseline" in text and "no judgment" not in text
+
+
+def test_returns_payoffs_and_groups_are_read_as_their_judgment_or_measurement_says():
+    block = {"rule": 2, "statistic": "rank_correlation", "result_less_lean": 0.03, "range_90": span(0.03, 1.1), "finder_result": 0.5}
+    order, payoff, group = card(1, 3.0, 1.1), card(2, 3.0, 1.1), card(3, 3.0, 1.1, kind="forward_group_return")
+    order["unseen"]["judged"] = payoff["unseen"]["judged"] = block
+    payoff["outcome"]["claim"], payoff["measurements"]["high_low"] = "payoff", {"mean_difference": -0.02, "mean_difference_range_90": span(-0.02, 2.2)}
+    del group["unseen"]["judged"]
+    assert [r.t for r in results(order)] == pytest.approx([3.0, 1.1]) and [r.t for r in results(payoff)] == pytest.approx([2.2, -1.1])
+    assert results(group)[1].t == pytest.approx(evidence._t(0.5, [0.4, 0.6]))
+    assert not any(map(evidence.kinder, (order, payoff, group))) and evidence.direction(payoff) == -1
 
 
 def test_a_card_without_the_figure_is_set_apart_and_never_read_by_its_plain_one():
@@ -148,7 +217,7 @@ def test_a_card_without_the_figure_is_set_apart_and_never_read_by_its_plain_one(
 def test_the_missing_figure_is_worked_out_on_the_cards_own_days(copying):
     market, spec, copy, more, cards = copying
     y, base = outcome_values(market, spec), baseline_values(market, spec)
-    for values, right in zip((copy, more), cards):
+    for values, right in zip((copy, more), map(before_rule_3, cards)):
         lacking = {**right, "measurements": {**right["measurements"], "baseline": {"rank_correlation": 0.5}},
                    "unseen": {**right["unseen"], "measurements": {**right["unseen"]["measurements"], "baseline": None}}}
         assert not_beyond(lacking)
@@ -160,6 +229,10 @@ def test_the_missing_figure_is_worked_out_on_the_cards_own_days(copying):
         # where the plain result does not come out as on the card, these are not the card's days
         lacking["unseen"]["measurements"]["rank_correlation"] += 0.05
         assert not_beyond(evidence._filled(lacking, *args))
+    # a judged card lacks only what gives the error of its finder's result
+    lacking = {**cards[1], "measurements": {**cards[1]["measurements"], "baseline": None}}
+    filled = evidence._filled(lacking, *args)
+    assert not_beyond(lacking) and [r.t for r in results(filled)] == pytest.approx([r.t for r in results(cards[1])])
 
 
 def test_nothing_about_costs_profit_or_strategies_is_read():
@@ -279,10 +352,10 @@ def test_one_kind_can_be_listed_and_the_head_counts_each_kind():
     found = listing.ranked("curated", cards, {}, {})
     text = "\n".join(listing.report(found))
     assert "volume: 2 signals, 2 in the top half" in text and "  return: 3 signals, 1 in the top half" in text
-    assert "means beyond the baseline" in text and "2 held up beyond the baseline (2 confirmed on their cards)" in text
+    assert "\"held up\" means beyond what" in text and "2 held up beyond the baseline (2 confirmed on their cards)" in text
     assert text.count("Its card: confirmed") == 2 and text.count("Its card: ") == 5
     returns = "\n".join(listing.report(found, kind=RETURN))
-    assert "sig-0001" not in returns and "top half" not in returns and "beyond the baseline" not in returns
+    assert "sig-0001" not in returns and "top half" not in returns and "beyond" not in returns.split("What the strengths")[0]
     assert "MAY READ TOO HIGH" in text and "MAY READ TOO HIGH" in "\n".join(listing.report(found, kind=VOLUME)) and "MAY READ" not in returns
     assert re.search(r"   3\.  [+-]\d\.\d\d a year .*sig-0003", returns) and "5 signals" in returns                   # its place among all, and the fit of all
     assert "and 1 more" in "\n".join(listing.report(found, top=1, kind=VOLUME))
