@@ -484,7 +484,8 @@ TRIED_NOTE = ("A record of what was run, not a list of what is closed. A row rul
               "entry, exit, holding time or size is another version, and one that is not here has no result on the record. "
               "Under params a list holds the values tried, the declared one first. position_details are what the code "
               "reads of its own trades. The figures are those the backtest itself gave on its development data; t is that of "
-              "the claim's screen. tries is the line its developer wrote, where there is one.")
+              "the claim's screen. tries is the line its developer wrote, where there is one. funds is null where the "
+              "record does not say.")
 
 
 def _signals_read(trial: dict) -> list[str]:
@@ -520,8 +521,8 @@ def _tried_row(ctx: RunContext, trial: dict, signal_id: str, submitted: dict[tup
     outlook, chained = result.get("outlook") or {}, (result.get("walk_forward") or {}).get("chained") or {}
     edge, screen, grid = outlook.get("edge") or {}, outlook.get("screen") or {}, trial.get("grid") or {}
     funds = (trial.get("funds") or {}).get("targeted")
-    if funds is None:                 # not logged where a strategy may hold any fund
-        funds = sorted(f for f, weight in (edge.get("fair_benchmark_weights") or {}).items() if weight)
+    if funds is None and (weights := edge.get("fair_benchmark_weights")) is not None:     # not logged where any fund may be held
+        funds = sorted(f for f, weight in weights.items() if weight)
     declared = trial.get("declared") or result.get("parameters") or {}
     params = {name: list(dict.fromkeys([value, *grid[name]])) if name in grid else value for name, value in declared.items()}
     row = [trial["id"], trial.get("tries"), claim_of(trial), funds, params,
