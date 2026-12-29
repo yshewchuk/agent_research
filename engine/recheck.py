@@ -84,7 +84,7 @@ def _judged(ctx, card: Mapping) -> tuple[dict, float | None]:
     """The `judged` block for the card, once its recorded results have been reproduced, and its plain rank
     correlation on the held-back bars."""
     try:
-        data = ctx.signal_data(card, ctx.unseen_data())
+        data = ctx.signal_data(card, ctx.unseen_data(), fresh=True)
         market = data.market()
     except (UnseenUnavailable, GroupError) as e:
         raise LeftAlone(f"its bars cannot be read again: {e}") from None
