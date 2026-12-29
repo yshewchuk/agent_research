@@ -1,8 +1,8 @@
 """What each signal's card says, which cards are near-copies, and what a signal adds to others on its target.
 
-The chance rests on two numbers from the card and nothing else: the result on the finder's years and the one on the
-unseen years, each divided by its standard error. That is how a result is weighed by the data behind it. Both measure
-the same thing (`_statistic`):
+The chance rests on two numbers from the card, the result on the finder's years and the one on the unseen years, each
+divided by its standard error, and on the shuffle of the finder's years where the signal's values are there (shuffle.py).
+Dividing by the standard error weighs a result by the data behind it. All three read the same thing (`_statistic`):
 
     returns, groups        what decides the card's confirmation (engine/confirmation.py)
     volatility, volume     what is left beyond the baseline. The plain correlation, which confirms such a card, is
