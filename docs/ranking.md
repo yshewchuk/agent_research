@@ -2,7 +2,8 @@
 
 `research signals rank --store S` lists an instance's registered signals by the strength to be expected of them from here on, each
 with the chance that its effect is real. `research signals new-days` measures the same signals on days that came after them. Both are
-for the owner: no agent tool shows them, and they change no card, confirmation or test.
+for the owner: no agent tool shows them, and they change no card, confirmation or test. By a setting that is off, developers
+can [choose signals by a strength](#choosing-signals-by-strength) worked out in the same way from the cards alone.
 
 `--kind volume` lists one kind alone, each signal at its place among all. The whole list says how many of each kind stand in its top
 half, since one kind can fill it.
@@ -99,6 +100,42 @@ One that fades loses its strength as its new years come in.
 
 Other parts of the engine get these figures from `expected_strengths(inst, signal_ids, store)` in `engine/ranking/listing.py`: for each id the
 expected strength, its range and the chance. Near-copies share one figure, so do not add them up as if they were two.
+
+## Choosing signals by strength
+
+A strategy may read confirmed signals only. With this in `config/research.yaml` it may also read any other whose expected strength is high enough:
+
+    strategy_signals: strength      # confirmed, or no line at all: as before
+    least_strength: 0.25            # in t a year; 0.25 when the line is absent
+
+**What the least strength means.** At 0.25 t a year, four more years are expected to show a t of 0.5, and it takes sixteen to expect a t of 1. That is a
+weak signal, and one that can still add to others. A higher figure offers fewer signals; 0 offers every one that is expected to go on at all in the
+direction its finder found. An unconfirmed signal needs no rule of its own: what it lacked on the unseen years has lowered its strength already.
+
+**What a developer sees.** `search_ledger` gives each signal's `strength` and `strength_range_90` beside its confirmation, which stays as a note.
+`order: "strength"` lists the signals alone, the strongest of each kind of outcome first. The role text, the assignment and the tool descriptions tell of
+this rule instead of the other (`engine/agents/strength_texts.py`). The chance and the workings of the list are not shown. Finders and evaluators see nothing new.
+
+**How it differs from the list above.** The strengths are read from the cards, as with `--cards-only`: no shuffle, no results on new days, and only those near-copies
+that the cards themselves name. So they can differ from the list's figures. In return they need no sandbox or prices and take a fraction of a second for 700 signals.
+What the [honesty check](#are-the-figures-honest) says of the list with `--cards-only` holds for them; it is not run at a session's start.
+
+**Nothing later than the session's last day counts.** A card on which anything was measured after that day is left out altogether, so it moves neither its own strength nor
+what is learned from the store, and its signal cannot be read, as before. Results on new days, paper accounts, final tests and evaluations are not
+on the cards and are never read.
+
+**Frozen.** The strengths are worked out when the session starts and kept in its run record as `signal_rule`. A submitted strategy keeps, in its `spec.json`, the rule and
+what each of its signals had: strength, range and confirmation. The evaluation judges by that, whatever the cards or the setting say by then. The owner's
+handoff and trace pages of such a strategy show what each signal had and has now. One submitted when strategies could read confirmed signals only is judged by
+that, whatever the setting says by then.
+
+**One function decides**, `usable` in `engine/confirmation.py`: for `check_constraints`, the research backtest, `submit_strategy`, the evaluation, an assignment that
+names a signal, and the handoff page that offers signals to developers. The five-minute track follows the same setting. There `search_ledger` lists only
+what a strategy may read, and `explore` and `chart` read only that.
+
+**Before switching it on**, run `research recheck-signals --record` on the store: a card of volatility or volume without a judgment [may read too high](#what-is-read) and
+would be offered for it. An instance with its own copy of the developer's role text may have to take today's wording first; the launcher refuses to start a developer
+whose role text still tells of confirmed signals only.
 
 ## The chance that it is real
 

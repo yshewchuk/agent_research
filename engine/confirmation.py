@@ -60,11 +60,12 @@ REASONS = (RANGE_INCLUDES_ZERO, OPPOSITE_SIGN, UNAVAILABLE)
 LATER_CAP = "its held-back measurement lies after this run's cap"
 UNCONFIRMED_SIGNAL = "unconfirmed_signal"       # the evaluation's failure category
 ADDED = "baseline.partial_rank_correlation"     # what rule 3 judges: a signal of volatility or volume, beyond the baseline
+# `strategy_signals` in config/research.yaml: CONFIRMED, as when the line is absent, or this
+STRENGTH = "strength"
 # the share of signals with nothing behind them that chance confirms, as measured on made-up daily
 # markets (docs/measurements.md, "Confirmation"): by the rule in force, and by the ordinary range
 # that decides a card from before it, for each claim
 CHANCE_SHARE = 0.05
-STRENGTH = "strength"        # `strategy_signals` in config/research.yaml: this, or CONFIRMED as when the line is absent
 CHANCE_SHARE_BEFORE = {"order": 0.10, "payoff": 0.06}
 
 
