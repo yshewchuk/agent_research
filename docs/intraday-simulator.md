@@ -342,6 +342,7 @@ the gates on synthetic session returns, and enforce one-use release and family l
 
 `research agent intraday-market --market developer --out DIR` runs the finder tools to
 register two signals. One fund's later return contains an effect from its opening bars.
-A second fund has independent return shocks. Its activity predicts later volume, giving
-it a genuine confirmation with no planted directional edge. The private answers file
+A second fund has independent return shocks. Its volume in the opening bars returns in its last
+bars, which its volume so far does not say, giving it a genuine confirmation with no planted
+directional edge. The private answers file
 identifies both. No strategy-test prices or model calls are needed.

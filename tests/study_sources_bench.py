@@ -16,7 +16,7 @@ import argparse
 import math
 import time
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -44,7 +44,7 @@ from engine.agents.sources_scoring import price_controls, sources_judge
 from engine.confirmation import CONFIRMED, confirmation
 from engine.groups import daily_correlations, date_range
 from engine.heldback import judge as heldback_judge, stretch as heldback_stretch
-from engine.measure import partial_spearman, rank, spearman
+from engine.measure import partial_spearman, spearman
 from engine.outcomes import GroupSpec, OutcomeSpec, baseline_values, outcome_values, trailing_volatility
 from engine.runner import JobData
 
@@ -64,26 +64,13 @@ def _build_markets(m: SourcesMarket, *, include_series: bool = True):
     return full, finder
 
 
-def _excess_stretch(market, values: np.ndarray, spec: OutcomeSpec, start: int):
-    """The stretch with what the outcome's yardstick leaves of the signal's and the outcome's
-    ranks in place of both, as in `partial_spearman`."""
-    base = baseline_values(market, spec)
-    y = outcome_values(market, spec)
-    st = heldback_stretch(market, np.where(np.isfinite(base), values, np.nan), spec, start)
-    use = np.isfinite(values) & np.isfinite(y) & np.isfinite(base) & (np.arange(len(y)) >= start)
-    design = np.column_stack([np.ones(use.sum()), rank(base[use])])
-    rx, ry = (r - design @ np.linalg.lstsq(design, r, rcond=None)[0] for r in (rank(st.values), rank(st.outcomes)))
-    return replace(st, values=rx, outcomes=ry)
-
-
 def _confirm_single(values: np.ndarray, finder_data, full_data, spec: OutcomeSpec,
-                    early: float | None, late: float | None, *, excess: bool = False) -> bool:
-    """Whether rule 2 confirms the signal: on its rank correlation, as the engine does, or with
-    `excess` on its rank correlation beyond the outcome's yardstick (volatility and volume)."""
+                    early: float | None, late: float | None) -> bool:
+    """Whether the engine's rule confirms the signal."""
     if early is None or late is None:
         return False
-    st = _excess_stretch if excess else heldback_stretch
-    judged = heldback_judge(spec, st(finder_data, values[:CAP], spec, 0), st(full_data, values, spec, CAP), late)
+    judged = heldback_judge(spec, heldback_stretch(finder_data, values[:CAP], spec, 0),
+                            heldback_stretch(full_data, values, spec, CAP), late)
     dec = confirmation({"measurements": {"rank_correlation": early}, "unseen": {"judged": judged}})
     return dec["status"] == CONFIRMED
 
@@ -309,9 +296,7 @@ def _price_only_seed(seed: int) -> list[dict]:
                 late = partial_spearman(pred[hk], y[hk], [b_full[hk]])
                 early_raw = spearman(pred[seen_ok], y[seen_ok])
                 late_raw = spearman(pred[held_ok], y[held_ok])
-                # A price-only predictor that copies RV20 is built-in structure: rule 2 is applied
-                # to what it says beyond trailing volatility.
-                conf = _confirm_single(pred, finder_no, full_no, spec, early, late, excess=True)
+                conf = _confirm_single(pred, finder_no, full_no, spec, early, late)
             else:
                 early = spearman(pred[seen_ok], y[seen_ok])
                 late = spearman(pred[held_ok], y[held_ok])
@@ -342,7 +327,7 @@ def run_price_only(seeds: int, workers: int) -> pd.DataFrame:
         rows = [r for batch in pool.map(_price_only_seed, range(seeds)) for r in batch]
     df = pd.DataFrame(rows)
     print(f"=== Strong price-only ceiling on series effects ({seeds} markets, {time.perf_counter() - t0:.1f}s) ===")
-    print("For iv_excess_vol, `finder`, `held` and the rule-2 `confirmed` are all beyond the volatility yardstick.")
+    print("For iv_excess_vol, `finder`, `held` and `confirmed` are all beyond the volatility yardstick.")
     for model in ("price_ridge_y", "price_ridge_shift"):
         sub = df[df.model == model]
         print(f"\nModel: {model} (by kind, all tiers):")

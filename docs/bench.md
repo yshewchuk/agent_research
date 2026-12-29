@@ -1068,7 +1068,8 @@ uv run python -m tests.study_sources_bench --part power
   kinds (including `strong` tier). Their mean held-back correlation is between −0.001 and 0.011 for
   every kind, and rule 2 confirms 5.8% and 5.7% of them, about the chance rate. On `iv_excess_vol`
   the correlation and the rule are for what the predictor says beyond the volatility yardstick
-  (confirmed 8.0% and 5.5%).
+  (confirmed 8.0% and 5.5%, by rule 2 applied to what is left; the engine now has
+  [rule 3](measurements.md#volatility-and-volume-what-a-signal-adds) for that).
 - **Useless series (200 empty markets):** 10 rate and IV formulas across horizons 1 and 5 confirm
   on returns at **5.15%** (and orthogonal IV/rate formulas on 5-bar volatility at **3.87%**),
   matching the ~5% chance baseline. Raw `IV30` adds ~0.016 discovery / ~0.003 held-back partial
@@ -1544,6 +1545,11 @@ Until 27 December 2026 (version 1 of the generator) the cards gave the answer aw
 Chance is calling every card false, or every market the same situation. The link is the evidence that a developer is there to weigh,
 so it has to tell something. A volatility card is less often real (1 in 5) than a return card (2 in 5), so the two kinds are judged
 apart. Scorecards of version 1 cannot be compared with those of version 2.
+
+Version 3 (28 December 2026) changes the volatility card: like every such card it is now confirmed on
+[what it adds to the baseline](measurements.md#volatility-and-volume-what-a-signal-adds), so another false series is often the first to
+pass. Where no series passes for a card, the market is built again from new draws, and then the other cards and the prices on
+development differ from version 2 too. The days a strategy is scored on never do. The figures of this section are those of version 2.
 
 ### Scoring
 

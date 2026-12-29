@@ -35,9 +35,9 @@ from tests import study_earlier_bench
 from tests.study_earlier_bench import KINDS, LOST, REAL, chosen, look, session_score
 from tests.test_bench import needs_sandbox, setup_folder
 
-# Bars, names, texts and signals of seeds 0 and 7, for version 2 of the developer suite's generator.
-BEFORE = {"tradable": "cfb292c0142870ee", "too_costly": "5d0b636aad6fea55", "false_confirmed": "46d13e3c662db1a6",
-          "lower_risk": "f30cb9161debb50e", "combine": "871dd1280922ee3d"}
+# Bars, names, texts and signals of seeds 0 and 7, for version 3 of the developer suite's generator.
+BEFORE = {"tradable": "2c247a787b895122", "too_costly": "1c9ea00c48240209", "false_confirmed": "35cc5e0744eb45c1",
+          "lower_risk": "f30cb9161debb50e", "combine": "a1a07c88a992093d"}
 
 
 @pytest.mark.parametrize("situation", OLD_SITUATIONS)

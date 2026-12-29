@@ -336,8 +336,10 @@ def test_an_old_card_is_checked_again_exactly_as_it_was_measured(inst):
     rows = {r["signal_id"]: r for r in recheck(inst, "intraday")}
     assert not any("left_alone" in r for r in rows.values()), rows          # each result was reproduced to the last figure
     for sid, card in before.items():
-        assert rows[sid]["judged"]["result"] == pytest.approx(card["unseen"]["measurements"]["rank_correlation"], abs=1e-12)
+        assert rows[sid]["plain"] == pytest.approx(card["unseen"]["measurements"]["rank_correlation"], abs=1e-12)
         assert not {"move_size", "size_and_cost"} & set(card["measurements"])
+    assert rows["sig-0001"]["judged"]["result"] == rows["sig-0001"]["plain"] and rows["sig-0001"]["judged"]["rule"] == 2
+    assert rows["sig-0002"]["judged"]["rule"] == 3                          # the volatility card, against today's baseline
     # and it matters: under today's definition the return card's result is another one
     file = inst.ledger_dir / "signals" / "sig-0001" / "card.json"
     kept = file.read_text()

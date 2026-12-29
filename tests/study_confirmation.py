@@ -3,10 +3,13 @@ present rule (engine/heldback.py) and by the one before it. The figures in docs/
 "Confirmation", come from here. From the repository root,
 
     uv run python -m tests.study_confirmation chance [--claim payoff] [--finder N --held N] [--before]
-    uv run python -m tests.study_confirmation trend|reversal|slow|rare|effect|activity|sessions [--entry next_open]
+    uv run python -m tests.study_confirmation trend|reversal|slow|rare|effect|sessions [--entry next_open]
+    uv run python -m tests.study_confirmation activity [--drift 0.5] [--planted 0.1]
+    uv run python -m tests.study_confirmation activity-sessions [--drift 0.5] [--planted 0.1]
 
 --seed names a fresh set of markets. The method was chosen on other markets than those reported.
---before adds the earlier rule, which resamples and is slow: use fewer --markets."""
+--before adds the first rule, which resamples and is slow: use fewer --markets. For the two parts on
+volatility and volume, "before" is rule 2 on the plain result and is always there."""
 import argparse
 import math
 from concurrent.futures import ProcessPoolExecutor
@@ -17,9 +20,9 @@ import numpy as np
 import pandas as pd
 
 from engine.confirmation import CONFIRMED, confirmation
-from engine.heldback import judge, stretch
-from engine.measure import bootstrap_range, session_bootstrap_range, spearman
-from engine.outcomes import ENTRIES, OutcomeSpec, parse_outcome, time_units
+from engine.heldback import LEVEL_BLOCKS, STANDARD_ERRORS, _variance, judge, stretch
+from engine.measure import bootstrap_range, rank, session_bootstrap_range, spearman
+from engine.outcomes import ENTRIES, OutcomeSpec, baseline_values, parse_outcome, time_units
 from engine.payoff import MIN_BLOCK, difference_range, high_and_low, smallest_effect
 from engine.sandbox.market import FIELDS, MarketData
 
@@ -112,17 +115,86 @@ def rare_gains(rng, n: int) -> tuple[MarketData, dict]:
     return market_of({"A": np.cumsum(r)}), {"a flag before rare large gains": (flag, ONE)}
 
 
-def activity(rng, n: int, drift: float) -> tuple[MarketData, dict]:
-    """Volatility as the outcome: unrelated signals, and one that does forecast it."""
-    r = moves(rng, n, drift)
-    a = np.cumsum(r)
-    s = OutcomeSpec("forward_volatility", "A", 1)
-    return market_of({"A": a}), {
-        "new every day": (rng.normal(size=n), s), "slow, unrelated (0.98)": (slow(rng, 0.98, n), s),
-        "very slow, unrelated (0.995)": (slow(rng, 0.995, n), s), "own 20-day return": (change(a, 20), s),
-        "distance from own 200-day average": (a - average(a, 200), s),
-        "a state in spells of 120 days": (spells(rng, 120, n), s),
-        "past 20-day volatility (a real effect)": (np.sqrt(average(r * r, 20)), s)}
+# ---------- volatility and volume ----------
+
+KINDS = ("forward_volatility", "forward_downside_volatility", "forward_volume")
+SPEEDS = (((0.98, 0.4),), ((0.99, 0.4), (0.8, 0.35)))     # (memory, size) of what moves the level; every other market has two
+
+
+def restated(size: np.ndarray, usual: np.ndarray) -> dict:
+    """Formulas that say no more than that things go on as they were. `size`: each bar's own amount
+    against what is usual, `usual`: what is usual for the outcome there."""
+    s = pd.Series(size)
+    spans = (1, 5, 20, 60, 250) if len(size) < 20000 else (3, 26, 78, 390, 1950)      # bars, or five-minute bars
+    out = {f"mean of {k}": s.rolling(k, min_periods=1).mean() * usual for k in spans}
+    out[f"smooth {spans[2]}"] = s.ewm(span=spans[2]).mean() * usual
+    out[f"root of {spans[2]}"] = (s * s).rolling(spans[2], min_periods=1).mean() ** 0.5 * usual
+    out[f"mean of {spans[2]} over mean of {spans[4]}"] = out[f"mean of {spans[2]}"] / out[f"mean of {spans[4]}"]
+    return {f"restated: {k}": np.asarray(v, dtype=np.float64) for k, v in out.items()}
+
+
+def activity(rng, i: int, n: int, drift: float, planted: float) -> tuple:
+    """A daily market whose volatility and volume move at one or two speeds, with `drift` over years too, and in which
+    a value known at each bar raises the next bar's by `planted`. Returns the market, signals that say
+    nothing about either, each kind's own amounts, and that value."""
+    known = slow(rng, 0.9, n)
+    level = sum(size * slow(rng, memory, n) for memory, size in SPEEDS[i % 2]) + drift * slow(rng, 0.999, n)
+    level = level + planted * np.r_[0.0, known[:-1]]
+    r = rng.standard_t(5, size=n) / math.sqrt(5 / 3) * DAY * np.exp(level)
+    a, volume = np.cumsum(r), 1e6 * np.exp(level + 0.3 * rng.normal(size=n))
+    market = market_of({"A": a})
+    market.arrays["volume"] = volume[:, None]
+    nothing = {"new every day": rng.normal(size=n), "slow, unrelated (0.98)": slow(rng, 0.98, n),
+               "very slow, unrelated (0.995)": slow(rng, 0.995, n), "a flag on 5% of days": (rng.random(n) < 0.05).astype(float),
+               "a state in spells of 120 days": spells(rng, 120, n), "own 20-day return": change(a, 20),
+               "distance from own 200-day average": a - average(a, 200)}
+    return market, nothing, {k: volume if k == "forward_volume" else np.abs(r) for k in KINDS}, known
+
+
+def plain_verdict(own, held) -> int:
+    """Rule 2 for volatility and volume, as it was: the plain result, with blocks of an eighth of the stretch."""
+    found, x, y = spearman(own.values, own.outcomes), rank(held.values), rank(held.outcomes)
+    if not found or spearman(held.values, held.outcomes) is None:
+        return 0
+    x, y, count = x - x.mean(), y - y.mean(), int(held.units[-1]) + 1
+    scale = math.sqrt(float((x * x).sum()) * float((y * y).sum()))
+    block = max(MIN_BLOCK, 2 * held.window, count // LEVEL_BLOCKS)
+    result = float((x * y).sum()) / scale
+    margin = STANDARD_ERRORS * math.sqrt(_variance(x * y, held.units, count, block, held.window)) / scale
+    return 1 if found > 0 and result > margin else -1 if found < 0 and result < -margin else 0
+
+
+def beyond(market, signals: dict, spec, start: int, cut: int) -> dict:
+    """{signal: [by the present rule, by rule 2, its result beyond the baseline, and that less its lean]}. The bars of a
+    specification are worked out once for all its signals."""
+    bars, units = np.arange(len(market), dtype=float), time_units(market, spec, start)
+    own, held = stretch(market, bars, spec, start), stretch(market, bars, spec, cut)      # each bar's value is its number
+    past_end = units[0] + units[1] + (market.clock is None)      # a daily outcome reads bar t + h itself
+    own = own.only(past_end[own.values.astype(int) - start] <= units[0][cut - start])      # ending at the finder's cap
+    out = {}
+    for name, x in signals.items():
+        a, b = (replace(s, values=x[s.values.astype(int)]) for s in (own, held))
+        a, b = (s.only(np.isfinite(s.values)) for s in (a, b))
+        judged = judge(spec, a, b, None)
+        out[name] = [verdict(judged.get("finder_result") or 1.0, {"judged": judged}, "order"), plain_verdict(a, b),
+                     judged.get("result", 0.0), judged.get("result_less_lean", 0.0)]
+    return out
+
+
+def activity_day(finder, held, drift, planted, seed, i) -> dict:
+    rng = np.random.default_rng([seed, i])
+    market, nothing, size, known = activity(rng, i, WARM + finder + held, drift, planted)
+    out = {}
+    for kind in KINDS:
+        signals = {"PLANTED": known}
+        if not planted:
+            base = baseline_values(market, OutcomeSpec(kind, "A", 5))
+            signals = {**nothing, "a value without effect": known, **restated(size[kind], np.ones(len(market))),
+                       "restated: the baseline, with noise": np.log(base) + 0.3 * rng.normal(size=len(base))}
+        for h in (1, 5, 20):
+            for name, row in beyond(market, signals, OutcomeSpec(kind, "A", h), WARM, WARM + finder).items():
+                out[f"{kind[8:]}: {name}", h] = row
+    return out
 
 
 # ---------- both rules on one market ----------
@@ -181,6 +253,29 @@ def one(make, claim, horizons, finder, held, before, seed, i) -> dict:
         for h in horizons:
             out[name, h] = decisions(market, values, replace(spec, horizon=h, claim=claim), WARM, finder, before)
     return out
+
+
+def summary(a, work) -> None:
+    """The two parts on volatility and volume: each signal's shares at each horizon, and the worst of each sort."""
+    with ProcessPoolExecutor(max_workers=a.workers) as pool:
+        rows = list(pool.map(work, range(a.markets), chunksize=2))
+    print(f"{a.part}: {a.markets} markets (seed {a.seed}), {a.finder} finder {'bars' if a.part == 'activity' else 'sessions'}, "
+          f"{a.held} held back, drift {a.drift}, planted {a.planted}")
+    print("confirmed now (highest in one direction) / by rule 2; result beyond the baseline, and less its lean")
+    sorts: dict = {}
+    for name in dict.fromkeys(k[0] for k in rows[0]):
+        text = f"{name:62}"
+        for h in [k[1] for k in rows[0] if k[0] == name]:
+            v = np.array([r[name, h] for r in rows], dtype=float)
+            now, one, before = np.mean(v[:, 0] != 0), max(np.mean(v[:, 0] > 0), np.mean(v[:, 0] < 0)), np.mean(v[:, 1] != 0)
+            text += f"  {h!s:>8} {now:6.1%} ({one:5.1%}) / {before:6.1%} {v[:, 2].mean():+.3f} {v[:, 3].mean():+.3f}"
+            sort = "restated" if "restated" in name else "planted" if "PLANTED" in name else "knows nothing"
+            sorts.setdefault(sort, []).append((now, one, before))
+        print(text)
+    for sort, v in sorts.items():
+        now, one, before = np.array(v).T
+        print(f"{sort}: now mean {now.mean():.1%}, highest {now.max():.1%} ({one.max():.1%} in one direction); "
+              f"by rule 2 mean {before.mean():.1%}, highest {before.max():.1%}", flush=True)
 
 
 def study(make, a, horizons=HORIZONS, work=None) -> None:
@@ -242,6 +337,51 @@ def sessions(finder, held, before, claim, entry, seed, i) -> dict:
             for name, values in signals.items() for label, s in SESSION_OUTCOMES.items() if s.entry == entry}
 
 
+def session_activity(rng, days: int, drift: float, planted: float) -> tuple:
+    """A five-minute market, busier near the open and the close. The level of its volatility and volume moves over
+    sessions and within them; a value that lasts about ten bars raises the bar after it by `planted`."""
+    n, day = days * SESSION, np.repeat(np.arange(days), SESSION)
+    since = np.tile(np.arange(1, SESSION + 1), days)
+    known = slow(rng, 0.9, n)
+    level = (0.4 * slow(rng, 0.95, days) + drift * slow(rng, 0.998, days))[day] + 0.25 * slow(rng, 0.97, n)
+    level = level + planted * np.r_[0.0, known[:-1]]
+    shape = 1.0 + 1.5 * ((since - 39) / 39.0) ** 2
+    r = rng.standard_t(5, size=n) / math.sqrt(5 / 3) * shape * np.exp(level) * DAY / math.sqrt(2 * SESSION)
+    r[::SESSION] *= 6.0                                                 # the night's move
+    a = np.cumsum(r)
+    market = market_of({"A": a}, {"session": day, "since_open": since, "to_close": SESSION - since})
+    first = np.arange(0, n, SESSION)
+    market.arrays["open"][first, 0] = np.exp(a[first])
+    market.arrays["volume"] = (1e4 * shape * np.exp(level + 0.3 * rng.normal(size=n)))[:, None]
+    return market, a, shape, known
+
+
+def activity_sessions(finder, held, drift, planted, seed, i) -> dict:
+    """Volatility and volume on five-minute bars."""
+    rng = np.random.default_rng([seed, i, 6])
+    warm = 40
+    days = warm + finder + held
+    market, a, shape, known = session_activity(rng, days, drift, planted)
+    n, since = len(a), market.clock["since_open"]
+    nothing = {"new every bar": rng.normal(size=n), "new every session": np.repeat(rng.normal(size=days), SESSION),
+               "slow over sessions (0.98)": np.repeat(slow(rng, 0.98, days), SESSION), "the time of day": since.astype(float),
+               "own return over a session": change(a, SESSION),
+               "distance from own 20-session average": a - average(a, 20 * SESSION)}
+    out = {}
+    for kind in ("forward_volatility", "forward_volume"):
+        size = (market.arrays["volume"][:, 0] if kind == "forward_volume" else np.abs(np.diff(a, prepend=0.0))) / shape
+        plain = {"restated: mean of 12, day's shape left in": size * shape, "restated: mean of 12, day's shape taken out": size}
+        plain = {k: pd.Series(v).rolling(12, min_periods=1).mean().to_numpy() for k, v in plain.items()}
+        signals = {"PLANTED": known} if planted else {**nothing, "a value without effect": known, **restated(size, shape), **plain}
+        for window in ({"horizon": 12}, {"window": "to_close"}, {"window": "overnight"}):
+            if (kind, window.get("window")) == ("forward_volume", "overnight"):
+                continue
+            spec = parse_outcome({"kind": kind, "symbol": "A", **window}, ["A"], interval="5m")
+            for name, row in beyond(market, signals, spec, warm * SESSION, (warm + finder) * SESSION).items():
+                out[f"{kind[8:]}: {name}", window.get("window", "12 bars")] = row
+    return out
+
+
 # ---------- smallest_effect ----------
 
 def effect(finder, held, claim, seed, i) -> dict:
@@ -280,27 +420,30 @@ def planted(outcome, x, h, finder, claim) -> int:
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("part", choices=("chance", "trend", "reversal", "slow", "rare", "effect", "activity", "sessions"))
+    p.add_argument("part", choices=("chance", "trend", "reversal", "slow", "rare", "effect", "activity", "sessions",
+                                    "activity-sessions"))
     p.add_argument("--claim", choices=("order", "payoff"), default="order")
     p.add_argument("--entry", choices=ENTRIES, default=ENTRIES[0], help="sessions: where a return starts")
     p.add_argument("--markets", type=int, default=400)
     p.add_argument("--finder", type=int, default=2400)
     p.add_argument("--held", type=int, default=754)
     p.add_argument("--seed", type=int, default=1)
-    p.add_argument("--drift", type=float, default=0.0, help="activity: how far volatility wanders over years")
+    p.add_argument("--drift", type=float, default=0.0, help="activity: how far volatility and volume wander over years")
+    p.add_argument("--planted", type=float, default=0.0, help="activity: how much a known value moves the next bar's")
     p.add_argument("--before", action="store_true", help="also by the earlier rule")
     p.add_argument("--workers", type=int, default=4)
     a = p.parse_args()
     if a.part == "effect" and a.before:
         p.error("effect plants what the present rule should confirm; it does not measure the earlier one")
-    if a.part == "activity" and a.claim != "order":
+    if a.part.startswith("activity") and a.claim != "order":
         p.error("a volatility outcome can only claim an order")
     if a.part == "sessions":
         study(None, a, work=partial(sessions, a.finder, a.held, 200 if a.before else 0, a.claim, a.entry, a.seed))
     elif a.part == "effect":
         study(None, a, work=partial(effect, a.finder, a.held, a.claim, a.seed))
-    elif a.part == "activity":
-        study(partial(activity, drift=a.drift), a, horizons=(5, 20))
+    elif a.part.startswith("activity"):
+        make = activity_day if a.part == "activity" else activity_sessions
+        summary(a, partial(make, a.finder, a.held, a.drift, a.planted, a.seed))
     else:
         study({"chance": nothing_there, "trend": partial(own_effect, size=0.05), "rare": rare_gains,
                "reversal": partial(own_effect, size=-0.05), "slow": partial(slow_effect, size=0.15)}[a.part], a)

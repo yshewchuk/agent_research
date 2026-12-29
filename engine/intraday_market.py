@@ -44,6 +44,7 @@ class Fund:
     # over the first `planted_bars` bars, plus the usual noise
     planted: float = 0.0
     planted_bars: int = 6
+    volume_echo: float = 0.0      # the same for volume: what the first bars' volume has beyond the session's level, in logs
     reversion: float = 0.0        # fraction of the deviation from the shared path removed per bar
     log_vol_sd: float = 0.0       # standard deviation of the fund's own log volatility by session
     dividends: list = field(default_factory=list)    # (ex date, cash per share)
@@ -106,7 +107,11 @@ def make_market(funds: dict[str, Fund], first: date, last: date, seed: int, mark
         close = (close - cash) * raw_factor
         high = np.maximum(open_, close) * (1 + np.abs(rng.normal(0, 0.0003, n)))
         low = np.minimum(open_, close) * (1 - np.abs(rng.normal(0, 0.0003, n)))
-        volume = np.round(f.volume * profile * level * rng.lognormal(0.0, 0.3, n) / raw_factor)
+        noise = rng.normal(0.0, 0.3, n)
+        if f.volume_echo:
+            extra = np.bincount(which, weights=np.where(since <= f.planted_bars, noise, 0.0), minlength=len(sessions))
+            noise = noise + np.where(to_close < f.planted_bars, f.volume_echo * extra[which] / f.planted_bars, 0.0)
+        volume = np.round(f.volume * profile * level * np.exp(noise) / raw_factor)
         keep = rng.random(n) >= f.missing
         bars = pd.DataFrame({
             "ticker": name, "date": dates, "known_date": dates,
@@ -190,8 +195,9 @@ def trial_market(first: date, last: date, seed: int, *, planted: bool, funds: in
 def _developer_signals(inst: Instance) -> dict:
     """Register both controls through the ordinary finder tools, including the signal test.
 
-    As in the daily controls, activity really does predict volume. This lets the developer
-    trade the empty control without planting a return effect or inventing a confirmation.
+    As in the daily controls, activity really does predict volume, beyond what volume's own past
+    says: the last bars echo the first ones. This lets the developer trade the empty control
+    without planting a return effect or inventing a confirmation.
     """
     from . import tools
     from .ledger import Ledger
@@ -211,7 +217,7 @@ def _developer_signals(inst: Instance) -> dict:
             ("planted", "Opening return", "FABLE-01", "forward_return",
              'data.series("FABLE-01") / data.series("FABLE-01", "open").shift(5) - 1'),
             ("empty", "Opening activity", "FABLE-02", "forward_volume",
-             'np.log(data.series("FABLE-02", "volume") / 100000)'),
+             'np.log(data.series("FABLE-02", "volume").rolling(6).mean() / 100000)'),
         ):
             code = f'''def signal(data):
     c = data.clock()
@@ -242,6 +248,7 @@ def build_intraday_market(out: str | Path, seed: int = 0, *, planted: bool, fund
     if developer:
         universe = {f"FABLE-{i:02d}": Fund(beta=0.0) for i in range(1, funds + 1)}
         universe["FABLE-01"] = Fund(planted=2.5)
+        universe["FABLE-02"] = Fund(beta=0.0, volume_echo=2.5)
         tables = make_market(universe, dates["discovery_start"], dates["signal_test_end"], seed)
         answers = {"store": TRACK, "role": "developer"}
     else:
