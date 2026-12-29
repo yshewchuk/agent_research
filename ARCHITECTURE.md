@@ -271,7 +271,7 @@ Names may change during the build.
 
 The outcome menu for `test_signal` includes a fund's later return, its later volatility and volume, and the later return of one fund relative to another.
 
-Inside a strategy, `state.signal(id)` gives a registered signal's values up to the current bar. The strategy names the signals it reads in a `SIGNALS` list and its tunable values in a `PARAMS` dict. Both are read from the code without running it.
+Inside a strategy, `state.signal(id)` gives a registered signal's values up to the current bar, and `state.position(fund)` what the account paid for a fund it holds and how it has done since. The strategy names the signals it reads in a `SIGNALS` list and its tunable values in a `PARAMS` dict. Both are read from the code without running it.
 
 `explore` and `chart` are for forming ideas. Each call is logged and counts as one trial. An explicit way to report that nothing was found matters, because an agent with no such exit tends to force a result.
 
