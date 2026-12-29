@@ -3,9 +3,10 @@ opened, and its paper account.
 
 THE SEALED YEARS. The days after a strategy's cap are held back for its final test. They are read here in one place only,
 `final_test`, and only once the ledger holds the release of that very strategy's test. Until then `development_side`
-gives what comes from the days up to the cap, and nothing else of an evaluation is looked at: not its verdict, which a
-test decides, and not its last gate. The strategies are run again only on their run's own capped copy (engine/similar.py).
-Their signals are ranked on the days up to the store's cap; new days count only where `new_days_are_safe`.
+gives what comes from the days up to the cap, and nothing else of an evaluation counts: not its verdict, which a test
+decides, and not its last gate. The strategies are run again only on their run's own capped copy (engine/similar.py).
+Their signals are ranked beside those that were measured on no later day than the strategy's cap, and their new days
+count only where `new_days_are_safe`.
 
 What is measured is what the evaluator compares for the job (engine/gates), as a yearly return:
 
@@ -100,10 +101,9 @@ def final_test(ledger: Ledger, spec: Mapping, evaluation: Mapping) -> dict | Non
     return {"figures": (evaluation.get("figures") or {}).get("holdout"), "bars": (gate.get("numbers") or {}).get("bars")}
 
 
-def new_days_are_safe(ledger: Ledger, last_day) -> bool:
-    """Whether the signals' new days (`research signals new-days`) lie after every final test still to come. Without
+def new_days_are_safe(rows: Sequence[Mapping], last_day) -> bool:
+    """Whether what `research signals new-days` kept of the signals lies after every final test still to come. Without
     `holdout_last_day` a test runs to the store's last day, those days among them."""
-    rows = ledger.new_days()
     return not rows or (last_day is not None and not isinstance(last_day, int)
                         and all(parse_date(row["first_day"]) > parse_date(last_day) for row in rows))
 

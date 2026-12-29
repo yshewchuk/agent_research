@@ -17,7 +17,7 @@ from ..ledger import Ledger
 from ..runs import store_cap
 from ..storage import open_storage
 from ..toolrequests import printable
-from .evidence import (Entry, Result, Values, add_to_those_above, beyond_baseline, development_values, entry, near_copies,
+from .evidence import (Entry, Result, Values, _day, _last_day, add_to_those_above, beyond_baseline, development_values, entry, near_copies,
                        new_results, not_beyond, results, target)
 from .model import HELD_UP, Belief, Fit
 from .proof import LEAST_IN_BAND, band_line, on_made_up, on_the_store, strengths_on_the_store, why_not, why_off
@@ -50,10 +50,11 @@ class Ranking:
     settings: Settings = Settings()                      # and of the expected strength
 
 
-def ranking(inst: Instance, store: str, cards_only: bool = False, parallel: int = 1, new_days: bool = True) -> Ranking:
-    """new_days: count what `research signals new-days` has kept of them as well."""
+def ranking(inst: Instance, store: str, cards_only: bool = False, parallel: int = 1, new_days: bool = True, through=None) -> Ranking:
+    """new_days: count what `research signals new-days` has kept of them as well. through: leave out signals that were
+    measured on a later day than this one."""
     ledger = Ledger(inst.ledger_dir)
-    cards = [c for c in ledger.signals() if c.get("store") == store]
+    cards = [c for c in ledger.signals() if c.get("store") == store and (through is None or _day(_last_day(c)) <= _day(through))]
     values, failed = {}, {}
     if cards and not cards_only and store != TRACK:
         cap, _ = store_cap(inst, open_storage(inst), store)

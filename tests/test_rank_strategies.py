@@ -4,6 +4,7 @@ import dataclasses
 import json
 import math
 import re
+import shutil
 from datetime import timedelta
 from pathlib import Path
 
@@ -184,8 +185,8 @@ def test_the_signals_new_days_count_only_where_no_final_test_can_reach_them(worl
     world.ledger.write_signal({k: v for k, v in card(1).items() if k != "signal_id"}, "def signal(data): return 1")
     add(world, signals=["sig-0001"])
     asked = []
-    monkeypatch.setattr(listing, "ranking", lambda inst, store, cards_only, parallel, new_days, real=listing.ranking: (
-        asked.append(new_days), real(inst, store, cards_only, parallel, new_days))[1])
+    monkeypatch.setattr(listing, "ranking", lambda inst, store, cards_only, parallel, new_days, through, real=listing.ranking: (
+        asked.append(new_days), real(inst, store, cards_only, parallel, new_days, through))[1])
     first = next_session(HOLDOUT + timedelta(days=10))
     world.ledger.add_new_days([{"signal_id": "sig-0001", "first_day": str(first), "average_day": 0.9, "range_90": [0.8, 1.0], "days": 250}])
     without = text(world, cards_only=True)                       # no holdout_last_day: a test runs to the store's last day
@@ -194,6 +195,21 @@ def test_the_signals_new_days_count_only_where_no_final_test_can_reach_them(worl
     set_config(world.inst, "evaluation", holdout_last_day=str(HOLDOUT))
     counted = text(world, cards_only=True)
     assert asked == [False, False, True] and counted != without and "left out" not in counted
+
+
+def test_a_signal_measured_after_the_cap_says_nothing_of_a_strategy(world):
+    """Once the owner moves the cap, a later signal is measured on days that an earlier strategy's test still seals."""
+    def signal(number, **more):
+        world.ledger.write_signal({k: v for k, v in card(number, 4.0, 2.0, run=f"run-{number}", **more).items() if k != "signal_id"},
+                                  f"def signal(data): return {number}")
+    signal(1)
+    add(world, signals=["sig-0001"])
+    before = text(world, cards_only=True)
+    later = {"last_day": "2026-01-20", "measurements": card(1)["unseen"]["measurements"], "judged": {"rule": 2, "result_less_lean": 0.05, "range_90": [0.049, 0.051]}}
+    signal(2, duplicate_of="sig-0001", unseen=later)
+    signal(3, symbol="BBB", unseen=later)
+    assert text(world, cards_only=True) == before
+    assert listing.ranking(world.inst, "curated", True).entries[0].strength.expected > 1          # and they would have changed it
 
 
 # ---------- the expected result ----------
@@ -380,7 +396,7 @@ def test_what_is_not_listed_is_named(world):
     world.strategy(HOLD.replace("AAA", "CCC"), verdict=None)     # never evaluated
     out = text(world, cards_only=True)
     assert "str-0002: its record lacks the figures its job is measured by" in out or "str-0002: a figure of the evaluation is missing" in out
-    assert "2 more have not passed the checks on development data, and are not listed." in out
+    assert "Not listed: 2 more, which did not pass the checks on development data." in out
 
 
 def test_the_command_writes_nothing(world, capsys):
@@ -399,3 +415,78 @@ def test_nothing_an_agent_can_reach_names_the_list():
     seen = [f for folder in ("engine/tools", "engine/agents", "engine/sandbox", "templates") for f in (root / folder).rglob("*")
             if f.is_file() and f.suffix in (".py", ".md", ".yaml") and words.search(f.read_text())]
     assert [f.relative_to(root).as_posix() for f in seen] == ["templates/config/data.yaml"]
+
+
+# ---------- the check on a benchmark ----------
+
+def benchmark(folder, markets=6, sessions=3, **bench):
+    """A finished developer benchmark as its files look: what came later follows the average of the settings."""
+    cells = {}
+    for m in range(markets):
+        rows = []
+        for i in range(1, sessions + 1):
+            place = folder / "trials" / "base" / f"m{m}" / "runs" / f"{i:02d}" / "ledger-copy"
+            place.mkdir(parents=True)
+            ledger, edge, near = Ledger(place), 0.02 + 0.01 * ((m + 2 * i) % 5), 0.004 * ((3 * m + i) % 7)
+            ledger.write_signal({k: v for k, v in card(1).items() if k != "signal_id"}, "def signal(data): return 1")
+            full = {"annualised_return": 0.1 + edge, "annualised_volatility": 0.1, "sharpe": 1.0, "max_drawdown": 0.2, "orders": 90, "turnover": 9.0}
+            sid = ledger.write_strategy({
+                "title": "made up", "status": "submitted", "store": "disguised", "seen_through": 2520, "params": {}, "signals": ["sig-0001"], "claim": "return",
+                "checksum": f"{m:032d}{i:032d}", "trials": {"run": {"trials": 5}, "signals": {"sig-0001": {"trials": 2}}},
+                "development": {"bars": 2520, "full_period": full, "outlook": {"figures": figures(edge), "evidence": {"share": 0.1 * i}},
+                                "nearby_parameters": [{"parameter": "a", "value": 1, "stats": {**full, "annualised_return": 0.1 + near}},
+                                                      {"parameter": "a", "value": 2, "breach": {}, "stats": {**full, "annualised_return": 9.0}}]}},
+                "PARAMS = {}")[0]["strategy_id"]
+            shutil.rmtree(place / ".git")
+            rows.append({"label": f"{i:02d}", "instance": "/gone/run-1", "scored": True, "strategies": [
+                {"strategy_id": sid, "gates_passed": i < 3, "unseen_measure": edge + near}]})
+        cells[f"m{m}"] = {"runs": rows}
+    cells["m0"]["runs"] += [{"label": "07", "scored": True, "strategies": []}, {"label": "08", "scored": False},
+                            {"label": "09", "scored": True, "strategies": [{"strategy_id": "str-0001", "unseen_measure": 1.0}]}]
+    (folder / "scorecard.json").write_text(json.dumps({"bench": {"suite": "developer", "reserved": False, "finished": "now", **bench}, "cells": {"base": cells}}))
+    return folder
+
+
+def test_the_check_ranks_what_the_sessions_knew_and_leaves_the_folder_alone(tmp_path):
+    folder = benchmark(tmp_path / "bench")
+    before = {f: f.read_bytes() for f in folder.rglob("*") if f.is_file()}
+    found = check(folder)
+    assert len(found.cases) == 18 and found.left_out == {"the records of the session are gone": 1}
+    one = next(c for c in found.cases if c.market == "m1" and c.passed and c.scores["the evidence check alone"] == 0.1)
+    s = Strategy({"strategy_id": "x"}, RETURN, {"return": Side(0.05 / 3 * math.sqrt(10), (10, (0.05 + 0.016) / 2)), "risk": Side(
+        0.08 * math.sqrt(0.8) / 2 * -math.log(0.8) / 4 * math.sqrt(10), (10, worth(-0.2, 0.08, 2)))}, 0.05, 2, 7)
+    s.strength = {"return": strategy_check.signal_strengths([card(1)])["sig-0001"][2]}
+    # the setting that broke a rule is no setting, and the signals of the market give the start
+    assert one.scores["this list"] == pytest.approx(expect(s, Settings()).expected) and one.scores["the development result alone"] == 0.05
+    out = "\n".join(check_text(found))
+    assert "18 strategies of 6 markets" in out and "All that were handed in: 18 strategies, 6 markets" in out
+    assert "Those that passed the checks on development data, as in the list: 12 strategies, 6 markets" in out
+    assert "This list is better than the evidence check alone" in out and "Lower risk" not in out
+    assert before == {f: f.read_bytes() for f in folder.rglob("*") if f.is_file()}
+
+
+def test_a_folder_that_cannot_tell_the_truth_is_refused(tmp_path, world, capsys):
+    for name, more, why in (("a", {"suite": "earlier-work"}, "suite earlier-work"), ("b", {"reserved": True}, "reserved"), ("c", {"finished": None}, "not finished")):
+        with pytest.raises(NotReadable, match=why):
+            check(benchmark(tmp_path / name, markets=1, sessions=1, **more))
+        assert cli.main(["strategies", "rank", "--instance", str(world.inst.path), "--check", str(tmp_path / name)]) == 1
+        assert why in capsys.readouterr().out
+    with pytest.raises(NotReadable, match="no scorecard"):
+        check(tmp_path)
+    few = "\n".join(check_text(check(benchmark(tmp_path / "d", markets=2, sessions=1))))
+    assert "Too few to say anything" in few and "This list is" not in few
+
+
+def test_an_order_is_called_better_only_when_its_range_says_so():
+    rng = np.random.default_rng(0)
+
+    def cases(noise, count=60):
+        truth = rng.normal(size=count)
+        return [Case(f"m{i // 3}", RETURN, True, {"this list": t + rng.normal() * noise, "the development result alone": t + rng.normal() * 3,
+                                                  "the evidence check alone": t + rng.normal() * noise}, t) for i, t in enumerate(truth)]
+    found = strategy_check.judged(cases(0.5))
+    value, low, high = found["this list"]["order"]
+    assert low < value < high and value > 0.7 and found["this list"]["thirds"][1] > 0
+    assert found["the development result alone"]["over"][1] > 0                # clearly better than this one
+    assert found["the evidence check alone"]["over"][1] < 0 < found["the evidence check alone"]["over"][2]
+    assert strategy_check.order_agrees(np.ones(5), np.arange(5.0)) == 0 and strategy_check.order_agrees(np.arange(5.0), np.arange(5.0)) == pytest.approx(1)

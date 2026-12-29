@@ -73,7 +73,7 @@ def settings_of(inst: Instance) -> Settings:
         out[name] = float(value)
     found = Settings(**out)
     if found.return_weight <= 0 or found.development_year + min(found.caution, found.risk_caution) <= 0:
-        raise ConfigError(f"return_weight under {SETTING} in config/data.yaml must be above 0, and so must development_year or both cautions")
+        raise ConfigError(f"under {SETTING} in config/data.yaml return_weight must be above 0, and so must development_year or both cautions")
     return found
 
 
@@ -159,17 +159,18 @@ def figures_count(trust: tuple[float, float, float, float] | None) -> bool:
 
 # ---------- the list ----------
 
-def support(inst: Instance, store: str, cards_only: bool, parallel: int, new_days: bool) -> dict[str, tuple[int, str, float]]:
-    """{signal id: (its place among the ranked, near-copies sharing one; "return" or "risk"; expected strength in t a year)}"""
-    found = ranking(inst, store, cards_only, parallel, new_days)
-    return {card["signal_id"]: (place, "return" if family(e.pair.kind) == RETURNS else "risk", e.strength.expected)
-            for place, e in enumerate(found.entries) for card in e.cards}
+def support(inst: Instance, store: str, cards_only: bool, parallel: int, new_days: bool, cap) -> dict[str, tuple[str, str, float]]:
+    """{signal id: (its first near-copy's number, "return" or "risk", expected strength in t a year)}, from the signals that
+    were measured on no later day than `cap`: a later one was measured on the sealed years of a strategy with that cap."""
+    found = ranking(inst, store, cards_only, parallel, new_days, through=cap)
+    return {card["signal_id"]: (e.signal_id, "return" if family(e.pair.kind) == RETURNS else "risk", e.strength.expected)
+            for e in found.entries for card in e.cards}
 
 
-def add_support(s: Strategy, signals: Mapping[str, tuple[int, str, float]]) -> None:
+def add_support(s: Strategy, signals: Mapping[str, tuple[str, str, float]]) -> None:
     """Signals about returns start the return higher, those about volatility or volume the risk. Near-copies count once."""
     mine = {signals[sid] for sid in s.spec.get("signals") or [] if sid in signals}
-    s.signals = frozenset(place for place, _, _ in mine)
+    s.signals = frozenset(first for first, _, _ in mine)
     s.strength = {name: together(strength for _, kind, strength in mine if kind == name) for name in s.sides}
 
 
@@ -202,13 +203,14 @@ def strategy_list(inst: Instance, store: str = "curated", cards_only: bool = Fal
             unranked[sid] = str(e) if isinstance(e, ValueError) else "its record lacks a figure"
     signals, safe = {}, True
     if found:
-        safe = new_days_are_safe(ledger, evaluation_config(inst)[1])
-        signals = support(inst, store, cards_only, parallel, safe)
+        ours = {c["signal_id"] for c in ledger.signals() if c.get("store") == store}
+        safe = new_days_are_safe([row for row in ledger.new_days() if row["signal_id"] in ours], evaluation_config(inst)[1])
+        signals = {cap: support(inst, store, cards_only, parallel, safe, cap) for cap in {s.spec["seen_through"] for s in found.values()}}
     runs, failed = {}, {}
     if found and not cards_only:
         runs, failed = _replay(inst, ledger, {sid: s.spec for sid, s in found.items()}, store, True, _kept)
     for sid, s in found.items():
-        add_support(s, signals)
+        add_support(s, signals[s.spec["seen_through"]])
         if sid in runs:
             s.day = runs[sid][1]
     paper_out = {}
@@ -340,7 +342,8 @@ def report(r: Listing) -> Iterator[str]:
             yield from _strategy(place, row, r.settings)
         yield ""
     if r.jobs:
-        yield "The shares only illustrate how far apart the strategies stand. They are not advice: they know nothing of how the strategies move together."
+        yield ("The shares only illustrate how far apart the strategies stand. They are not advice: they know nothing of how the "
+               "strategies move together.")
     if r.apart:
         yield "Beyond a limit of yours, so not ranked:"
         yield from (f"  {s.strategy_id}  {'; '.join(why)}  | {_line(s.spec.get('title'))}" for s, why in r.apart)
@@ -348,7 +351,7 @@ def report(r: Listing) -> Iterator[str]:
         yield "Passed on development, but not ranked:"
         yield from (f"  {sid}: {_line(why)}" for sid, why in sorted(r.unranked.items()))
     if r.others:
-        yield f"{r.others} more {'has' if r.others == 1 else 'have'} not passed the checks on development data, and {'is' if r.others == 1 else 'are'} not listed."
+        yield f"Not listed: {r.others} more, which did not pass the checks on development data."
     closed = sum(m.test == "not opened" for rows in r.jobs.values() for row in rows for m in [row.strategy, *row.strategy.copies])
     if closed:
         yield f"The final tests of {closed} of the listed strategies are not opened. Nothing of those years was read."

@@ -117,14 +117,14 @@ def _session(folder: Path, setup: str, market: str, row: Mapping, settings: Sett
                    dict(zip((MINE, *SIMPLE), (expect(s, settings).expected, float(alone), share))), float(truth))
 
 
-def signal_strengths(cards: Sequence[dict]) -> dict[str, tuple[int, str, float]]:
+def signal_strengths(cards: Sequence[dict]) -> dict[str, tuple[str, str, float]]:
     """As strategies.support, from the cards alone and for the signals of one made-up market."""
     have = [c for c in cards if not not_beyond(c) and results(c) is not None]
     entries = [e for group in near_copies(have, {}) if (e := entry(group)) is not None]
     if not entries:
         return {}
     forecast = Forecast([e.pair for e in entries])
-    return {c["signal_id"]: (i, "return" if family(e.pair.kind) == RETURNS else "risk", forecast.strength(i).expected)
+    return {c["signal_id"]: (e.signal_id, "return" if family(e.pair.kind) == RETURNS else "risk", forecast.strength(i).expected)
             for i, e in enumerate(entries) for c in e.cards}
 
 
@@ -180,9 +180,10 @@ def _lead(name: str, x: tuple[float, float, float]) -> str:
 
 def check_text(found: Checked) -> Iterator[str]:
     yield f"The order of `research strategies rank` against what came later, on the made-up markets of {found.folder}."
-    yield (f"{len(found.cases)} strategies of {len({c.market for c in found.cases})} markets. Each order sees the development side only. "
-           "Rank correlation: 1 is the true order, 0 a coin toss. Thirds: what the best third by an order did later over what the last third did, "
-           "a year, in the measure of the job. Ranges are 90%, from drawing whole markets again.")
+    yield f"{len(found.cases)} strategies of {len({c.market for c in found.cases})} markets. Each order sees the development side only."
+    yield "  rank correlation   1 is the true order, 0 a coin toss"
+    yield "  thirds             what the best third by an order did later, over what the last third did, in the measure of the job"
+    yield "  (range)            90%, from drawing whole markets again"
     for why, n in sorted(found.left_out.items()):
         yield f"  Left out: {n}, because {why}."
     for claim in CLAIMS:
@@ -191,7 +192,8 @@ def check_text(found: Checked) -> Iterator[str]:
             continue
         yield ""
         yield JOBS[claim]
-        for words, some in (("All that were handed in", mine), ("Those that passed the checks on development data, as in the list", [c for c in mine if c.passed])):
+        for words, some in (("All that were handed in", mine),
+                            ("Those that passed the checks on development data, as in the list", [c for c in mine if c.passed])):
             markets = len({c.market for c in some})
             yield f"  {words}: {len(some)} strategies, {markets} markets"
             if len(some) < LEAST or markets < LEAST_MARKETS:
