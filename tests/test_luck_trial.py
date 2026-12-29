@@ -125,7 +125,7 @@ def test_shuffling_the_whole_search_asks_more_than_shuffling_one_signal(real):
         n = FINDER - case.horizon                       # moved by hand, once
         x = checks.places(case.signal[:n])
         y = checks.places(markets.later_returns(case.returns[:FINDER], case.horizon))
-        assert (np.roll(y, -7) @ x / n) == pytest.approx(checks._at_every_shift(x[None], y)[0, 7])
+        assert (np.roll(y, -7) @ x / n) == pytest.approx(checks.at_every_shift(x[None], y)[0, 7])
         assert own * np.sqrt(1) == pytest.approx(x @ y / n * np.sqrt(n / case.horizon))
         scores = [(m < case.finder_t).mean() for m in (lone, *searches)]
         assert scores == sorted(scores, reverse=True) and scores[0] > scores[-1]
