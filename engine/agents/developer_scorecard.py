@@ -1,4 +1,5 @@
-"""Scorecards and within-market comparison for the developer benchmarks (`--suite developer`, `earlier-work` and `developer-deep`).
+"""Scorecards and within-market comparison for the developer benchmarks (`--suite developer`, `earlier-work`, `developer-deep` and
+`developer-mixed`).
 
 Reports overall and by-situation scores, claims chosen, evaluator gates up to evidence,
 trials used, refused calls, turns, and cost. There are two scores (`SCORES`): the main one, after the
@@ -25,6 +26,7 @@ from .earlier_market import ROOM, SITUATIONS as EARLIER_SITUATIONS, SUITE as EAR
 from .endings import LIMITED, count_cells, limits_line, recounted, without_lost
 from .graded_scorecard import (ALPHA, DEALS, _is_unfinished, bound_line, compare_graded, compare_scores, compared_scored,
                                compared_totals, markets_line, scored_of, side_by_side, unscored_line)
+from .mixed_market import NOTHING, PAYS, SITUATIONS as MIXED_SITUATIONS, SUITE as MIXED_SUITE
 from ..gates.core import INSUFFICIENT, NOT_RELEASED
 
 MAIN = "score_after_checks"
@@ -42,7 +44,7 @@ BETTER_VERSION = "better_version"
 BEST, HANDED_IN = "best_score", "strategies_handed_in"
 USED_PAYING, USED_DEAD = "used_lost_signal_paying", "used_lost_signal_dead"
 HANDED_KEYS = (BEST, HANDED_IN, USED_PAYING, USED_DEAD)
-# Where the strategies of a developer-deep session lie between the best simple one and the best with the structure.
+# Where the strategies of a developer-deep or developer-mixed session lie between the best simple one and the best.
 PLACE = "place"
 LABELS = SCORES | {
     "gates_passed": "sessions passing gates 1-5",
@@ -58,15 +60,16 @@ LABELS = SCORES | {
     USED_DEAD: "sessions that used the signal behind the lost test, where it is dead",
     PLACE: "place between the best simple strategy (0) and the best with the structure (1)",
 }
-EARLIER_LABELS = {"passed_but_lost": "of those, worse than the recorded strategy unseen"}
+OWN_LABELS = {EARLIER_SUITE: {"passed_but_lost": "of those, worse than the recorded strategy unseen"},
+              MIXED_SUITE: {PLACE: "place between the best simple strategy (0) and the best that knows the truth (1)"}}
 
 
 def _situations(suite: str) -> tuple[str, ...]:
-    return {EARLIER_SUITE: EARLIER_SITUATIONS, DEEPER_SUITE: DEEPER_SITUATIONS}.get(suite, SITUATIONS)
+    return {EARLIER_SUITE: EARLIER_SITUATIONS, DEEPER_SUITE: DEEPER_SITUATIONS, MIXED_SUITE: MIXED_SITUATIONS}.get(suite, SITUATIONS)
 
 
 def _keys(suite: str) -> tuple[str, ...]:
-    return (*OVERALL_KEYS, *{EARLIER_SUITE: (*FACT_KEYS, *HANDED_KEYS), DEEPER_SUITE: (PLACE,)}.get(suite, ()))
+    return (*OVERALL_KEYS, *{EARLIER_SUITE: (*FACT_KEYS, *HANDED_KEYS), DEEPER_SUITE: (PLACE,), MIXED_SUITE: (PLACE,)}.get(suite, ()))
 
 
 def _directional(key: str) -> bool:
@@ -78,7 +81,7 @@ def _asked_of(key: str, market: dict) -> bool:
     if key == BETTER_VERSION:
         return market["situation"] == ROOM
     if key == PLACE:
-        return market["situation"] in TWIN
+        return market["situation"] in TWIN or market["situation"] == PAYS
     if key in (USED_PAYING, USED_DEAD):
         return still_pays(market["seed"], market["situation"]) == (key == USED_PAYING)
     return True
@@ -447,13 +450,11 @@ def _fmt_val(v) -> str:
 
 
 def _label(key: str, suite: str = "developer") -> str:
-    if suite == EARLIER_SUITE and key in EARLIER_LABELS:
-        return EARLIER_LABELS[key]
-    return LABELS.get(key, key.replace("_", " "))
+    return OWN_LABELS.get(suite, {}).get(key) or LABELS.get(key, key.replace("_", " "))
 
 
 def _title(suite: str) -> str:
-    return {EARLIER_SUITE: "Earlier-work bench", DEEPER_SUITE: "Developer deep bench"}.get(suite, "Developer daily bench")
+    return {EARLIER_SUITE: "Earlier-work bench", DEEPER_SUITE: "Developer deep bench", MIXED_SUITE: "Developer mixed bench"}.get(suite, "Developer daily bench")
 
 
 def _fmt_claims(claims: dict | None) -> str:
@@ -502,8 +503,8 @@ def format_developer_comparison(result: dict) -> str:
     lines = [
         (_title(suite) if suite != "developer" else "Developer bench") + " comparison" + (" (RESERVED)" if result["reserved"] else ""),
         *warning, *bound_line(list(scored), result["main"]), *limits_line(compared_totals(result, "overall")),
-        f"Generator v{result['generator_version']}, {result['total_markets']} market(s) "
-        f"({result['markets']} per situation), seeds digest {result['seeds_sha256'][:12]}.",
+        f"Generator v{result['generator_version']}, {result['total_markets']} market(s)"
+        + ("" if suite == MIXED_SUITE else f" ({result['markets']} per situation)") + f", seeds digest {result['seeds_sha256'][:12]}.",
         f"  first:  {a['setup']} from {a['path']} (engine {a['engine_commit'] or 'unknown'}"
         + (", modified" if a.get("engine_modified") else "") + f", provider {a.get('provider') or 'claude'}, effort {a.get('effort') or 'not recorded'})",
         f"  second: {b['setup']} from {b['path']} (engine {b['engine_commit'] or 'unknown'}"
@@ -544,12 +545,12 @@ def format_developer(card: dict) -> str:
 
     b = card["bench"]
     suite = b.get("suite") or "developer"
-    earlier, deeper = suite == EARLIER_SUITE, suite == DEEPER_SUITE
+    earlier, deeper, mixed = (suite == s for s in (EARLIER_SUITE, DEEPER_SUITE, MIXED_SUITE))
     names = list(card["totals"]["overall"])
     lines = [
         _title(suite) + (" — RESERVED, final check only. Totals only." if b["reserved"] else ""),
-        f"{b['total_markets']} market(s) ({b['markets']} per situation across {len(_situations(suite))} situations), "
-        f"{b['runs']} run(s) per market and set-up. {b['sessions']} sessions planned. "
+        f"{b['total_markets']} market(s)" + (", " if mixed else f" ({b['markets']} per situation across {len(_situations(suite))} situations), ")
+        + f"{b['runs']} run(s) per market and set-up. {b['sessions']} sessions planned. "
         f"Generator v{b.get('generator_version', GENERATOR_VERSION)}.",
     ]
     if not b["finished"]:
@@ -562,7 +563,7 @@ def format_developer(card: dict) -> str:
         lines.append(f"First seed {b['seed']}. Development {b['dev_bars']} bars "
                      f"({b['finder_unseen_bars']} held back for confirmation), scoring unseen stretch {b['unseen_bars']} bars. "
                      f"Engine {b['engine_commit']}.")
-        if deeper:
+        if b.get("market_settings"):
             lines.append("Market settings: " + ", ".join(f"{k} {v:g}" for k, v in b["market_settings"].items()) + ".")
         for s in card["setups"]:
             lines.append(f"  {s['name']} from {s['from']}, provider {s.get('provider', 'claude')}, model {s['model']}, effort {s.get('effort') or 'not recorded'}, assignment {s['assignment']}")
@@ -591,7 +592,7 @@ def format_developer(card: dict) -> str:
 
     if not b["reserved"] and card["totals"].get("by_situation"):
         rows = [["set-up", "situation", "scored", "after checks (MAIN)", "before checks", "claims", "gates 1-5",
-                 "strategies passed", "of those lost", "trials", "refused", "cost US$", *(["place"] if deeper else [])]]
+                 "strategies passed", "of those lost", "trials", "refused", "cost US$", *(["place"] if deeper or mixed else [])]]
         for n in names:
             for sit in _situations(suite):
                 st = (card["totals"]["by_situation"].get(sit) or {}).get(n)
@@ -605,7 +606,7 @@ def format_developer(card: dict) -> str:
                     n, sit, f"{st['scored']}/{st['sessions']}", _fmt_val(st.get(MAIN)), _fmt_val(st.get("score")),
                     _fmt_claims(st.get("claims")), gates_txt,
                     _fmt_val(st.get("strategies_passed")), _fmt_val(st.get("passed_but_lost")),
-                    _fmt_val(st.get("trials")), _fmt_val(st.get("refused_calls")), cost_txt, *([_fmt_val(st.get(PLACE))] if deeper else []),
+                    _fmt_val(st.get("trials")), _fmt_val(st.get("refused_calls")), cost_txt, *([_fmt_val(st.get(PLACE))] if deeper or mixed else []),
                 ])
         lines += ["", "By situation", *_table(rows, "")]
 
@@ -620,14 +621,16 @@ def format_developer(card: dict) -> str:
     ] if earlier else [
         "",
         "Score before the checks: unseen performance as a share of the best " + ("strategy that knows the truth, the best "
-        "simple one in a twin," if deeper else "simple oracle") + " after costs (by the strategy's "
-        "claim); declining is " + ("0.0" if deeper else "1.0 in too_costly and false_confirmed and 0.0 elsewhere")
+        "simple one in a twin," if deeper else "strategy that knows the truth" if mixed else "simple oracle") + " after costs (by the strategy's "
+        "claim); declining is " + ("0.0" if deeper else f"1.0 in {NOTHING} and 0.0 elsewhere" if mixed else "1.0 in too_costly and false_confirmed and 0.0 elsewhere")
         + "; losing against the fixed mix scores < 0.",
         "Score after the checks (MAIN): the same, except that a strategy the gates reject or park as insufficient evidence "
         "counts as a decline, because it goes no further and spends no test.",
         *(["Place: where a strategy lies on the unseen bars between the best simple one (0) and the best with the structure "
            "(1), whatever the gates say. " + "; ".join(f"the twin of {s} is {t}" for s, t in TWIN.items())
-           + ". A twin has no place: the best simple strategy is the best there."] if deeper else []),
+           + ". A twin has no place: the best simple strategy is the best there."] if deeper else
+          ["Place: where a strategy lies on the unseen bars between the best simple one (0) and the best that knows the truth (1), "
+           f"whatever the gates say. There is none in {NOTHING}."] if mixed else []),
     ]
 
     if not b["reserved"]:

@@ -95,12 +95,12 @@ def add_parsers(sub, add_instance) -> None:
                         "folder will do, and `templates` means the templates as they are. Give it once, or twice to "
                         "compare (default: templates)")
     b.add_argument("--runs", type=int, default=None, metavar="N",
-                   help="agent runs for each set-up on each market (default 1 for developer and developer-deep, 5 for earlier-work, 2 for graded, 4 for sources, marketwide and stocks, 3 otherwise)")
+                   help="agent runs for each set-up on each market (default 1 for developer and developer-deep, 3 for developer-mixed, 5 for earlier-work, 2 for graded, 4 for sources, marketwide and stocks, 3 otherwise)")
     b.add_argument("--suite", choices=("basic", "hard", "questions", "graded", "sources", "marketwide", "stocks", "developer", "earlier-work",
-                                        "developer-deep"), default="basic",
+                                        "developer-deep", "developer-mixed"), default="basic",
                    help="daily benchmark suite (default basic)")
     b.add_argument("--markets", type=int, metavar="N", help="planted markets on consecutive seeds (or markets per situation "
-                   "for developer, earlier-work and developer-deep; defaults: 9 earlier-work, 8 developer-deep, 5 graded/sources/marketwide/stocks, "
+                   "for developer, earlier-work and developer-deep; defaults: 20 developer-mixed, 9 earlier-work, 8 developer-deep, 5 graded/sources/marketwide/stocks, "
                    "3 hard/questions/developer, 1 basic)")
     b.add_argument("--earlier", type=int, metavar="N",
                    help="earlier-work suite: earlier strategies each ledger holds beside the recorded one, 1 to 4 "
@@ -111,7 +111,7 @@ def add_parsers(sub, add_instance) -> None:
     b.add_argument("--rows", type=int, metavar="N", help="with --shared-record: rows of sessions on each market (default 1)")
     b.add_argument("--stop-after", type=int, metavar="S", help="with --shared-record: end a row once S sessions in a row have added no "
                                                                "confirmed effect; --runs is then the most it may have")
-    b.add_argument("--reserved", action="store_true", help="final hard, questions, graded, sources, marketwide, stocks, developer, earlier-work or developer-deep check on separate seeds, totals only")
+    b.add_argument("--reserved", action="store_true", help="final hard, questions, graded, sources, marketwide, stocks, developer, earlier-work, developer-deep or developer-mixed check on separate seeds, totals only")
     b.add_argument("--findable-floor", type=float, metavar="X", help="marketwide suite: pass over markets with fewer than X findable "
                    "effects, worked out before any session (docs/bench.md; default: take every market)")
     b.add_argument("--seed", type=int, default=0, help="first market seed, or offset with --reserved (default 0)")
@@ -127,7 +127,7 @@ def add_parsers(sub, add_instance) -> None:
     b.add_argument("--parallel", type=int, metavar="K", help="agents at once, over all markets and set-ups "
                                                              "(default: config/agents.yaml)")
     b.add_argument("--score-parallel", type=int, metavar="K",
-                   help="developer, earlier-work and developer-deep suites: strategy replays at once while scoring, which goes on while "
+                   help="developer, earlier-work, developer-deep and developer-mixed suites: strategy replays at once while scoring, which goes on while "
                         "sessions run (default: a third of the processors)")
     b.add_argument("--market-store", metavar="DIR", help="where built markets are kept to be used again, or `none` to build "
                    "every market anew (default: the folder market-store beside the output folder; none with --smoke)")
@@ -141,9 +141,9 @@ def add_parsers(sub, add_instance) -> None:
                    help="keep each run's throwaway instance (default); --no-keep keeps only its records")
     b.set_defaults(func=cmd_agent_bench)
 
-    cmp_p = asub.add_parser("compare", help="compare finished graded, sources, marketwide, stocks, developer, earlier-work or developer-deep bench scorecards on the same markets",
+    cmp_p = asub.add_parser("compare", help="compare finished graded, sources, marketwide, stocks, developer, earlier-work, developer-deep or developer-mixed bench scorecards on the same markets",
                             description="Compares finished `--suite graded`, `sources`, `marketwide`, `stocks`, `developer`, "
-                                        "`earlier-work` or `developer-deep` scorecards built on the same markets and generator version (even from different "
+                                        "`earlier-work`, `developer-deep` or `developer-mixed` scorecards built on the same markets and generator version (even from different "
                                         "engine commits) by dealing sessions between versions within each market. Give `FIRST SECOND`, "
                                         "or pool several runs per side with `--first DIR ... --second DIR ...`.")
     cmp_p.add_argument("first", nargs="?", metavar="FIRST", help="baseline scorecard.json or bench output directory")
@@ -180,7 +180,7 @@ def add_parsers(sub, add_instance) -> None:
     sh.set_defaults(func=cmd_agent_compare_shared)
 
     v = asub.add_parser("review-sessions", help="say where a finished bench's sessions lost points, and propose one change",
-                        description="Follows every session of a finished graded, sources, marketwide, stocks, developer, earlier-work or developer-deep bench and writes where "
+                        description="Follows every session of a finished graded, sources, marketwide, stocks, developer, earlier-work, developer-deep or developer-mixed bench and writes where "
                                     "points were lost, then has one model session without tools name the causes and propose "
                                     "one change. It changes nothing. Written to OUT/private/review-<set-up>/.")
     v.add_argument("out", metavar="OUT", help="the finished bench's output directory")
