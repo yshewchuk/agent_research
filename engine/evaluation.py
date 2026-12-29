@@ -80,6 +80,7 @@ from .sim.funds import OUTSIDE_FUNDS, allowed_funds, inverse_in_store
 from .sim.measured import NO_MEASURED_BAR, described, may_hold, measured_start, signals_from, without_value
 from .sim.sandboxed import sandbox_factory
 from .simconfig import simulator_settings
+from .sources import discount, discount_factor, idea_behind
 from .storage import Storage, open_storage
 from .tools.common import no_later
 from .tools.strategies import build_account, code_checksum
@@ -187,6 +188,23 @@ def _account(inst: Instance, store: str, loaded: _Loaded, sim: dict):
         raise EvaluationError(str(e)) from None
 
 
+def _market_days(storage: Storage) -> list[date]:
+    """The trading days of the raw zone's market-days calendar."""
+    days = json.loads(storage.get(MARKET_DAYS_KEY)).get("days", {})
+    return sorted(date.fromisoformat(d) for d, v in days.items() if (v or {}).get("status") == "ok")
+
+
+def web_discount(inst: Instance, storage: Storage, idea: dict | None, seen_through, last_day, holdout_bars: int) -> dict | None:
+    """What a web source behind a strategy takes off its holdout result (engine/sources.py), with `seen_bars`, the bars of the
+    holdout on or before its date, counted from the calendar as holdout_span does. None without such a source; only
+    signals and strategies of the real store can have one."""
+    if idea is None:
+        return None
+    seen, last = parse_date(seen_through), min(parse_date(last_day), parse_date(idea["date"]))
+    bars = sum(seen < day <= last for day in _market_days(storage))
+    return {**discount(idea, bars, holdout_bars, discount_factor(inst)), "seen_bars": bars}
+
+
 def holdout_span(inst: Instance, storage: Storage, store: str, seen_through, last_setting, dev_market) -> tuple:
     """(the holdout's last day, its number of bars): the bars from the day after seen-through to
     the last day, which is `last_setting` or else the store's last day. Read from the store's
@@ -212,8 +230,7 @@ def holdout_span(inst: Instance, storage: Storage, store: str, seen_through, las
         if not storage.exists(MARKET_DAYS_KEY):
             raise EvaluationError("the holdout's length is counted from the market-days calendar, and the lake has "
                                   "none; run `research ingest market-days` first")
-        days = json.loads(storage.get(MARKET_DAYS_KEY)).get("days", {})
-        calendar = sorted(date.fromisoformat(d) for d, v in days.items() if (v or {}).get("status") == "ok")
+        calendar = _market_days(storage)
         dev_days = [date(1970, 1, 1) + timedelta(days=int(k)) for k in keys]
         if not matches_calendar(calendar, dev_days, seen):
             raise EvaluationError("the market-days calendar does not match the development bars day for day, so it "
@@ -609,6 +626,8 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     last_day, holdout_bars = holdout_span(inst, storage, store, seen_through, last_setting, development.market)
     if holdout_bars < 2:
         raise EvaluationError(f"the holdout after {seen_through} has {holdout_bars} bar(s); at least 2 are needed")
+    idea = idea_behind(spec, [ledger.read_signal(sid) for sid in codes])
+    taken = web_discount(inst, storage, idea, seen_through, last_day, holdout_bars)
 
     tag = f"evaluate-{strategy_id}-{secrets.token_hex(4)}"     # this evaluation's own jobs, and no other's
     try:
@@ -658,7 +677,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
     subject = Subject(make_source=sources, declared=dict(spec["params"]), code=code, reported=reported,
                       trials=trials["total"], prior_holdout_runs=prior, allowed_funds=allowed,
                       signals_from=signals_from(dev_signals, stand_ins), claim=claim_of(spec),
-                      max_risk=spec.get("max_risk"))
+                      max_risk=spec.get("max_risk"), **({"discount": taken["d"], "seen_bars": taken["seen_bars"]} if taken else {}))
 
     def each_closed(function, items):
         # a replay in a process of its own closes the strategies it started there itself
@@ -725,6 +744,7 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
         "max_risk": spec.get("max_risk"),
         "simulator_same_as_submission": spec.get("simulator") == sim, "measured_with": frozen,
         "started": started,
+        **({"web_source": {**taken, "from": idea["from"]}} if taken else {}),
     }
     if review is not None:
         record.update(review=review, run=review["run"])
@@ -816,6 +836,7 @@ def report_text(record: dict, evaluation=None) -> str:
         *_measured_lines(record),
         f"Holdout: {record['holdout']['bars']} bars to {record['holdout']['last_day']}"
         f"{'' if record['holdout_requested'] else ' (not requested: --no-holdout)'}",
+        *_source_lines(record),
         f"Trials behind it: {t['total']} (developer run {t['run']}, signals "
         f"{json.dumps(t['signals'], sort_keys=True)}; reported, deciding nothing); earlier holdout runs in its "
         f"signal families: {record['subject']['prior_holdout_runs']}",
@@ -838,9 +859,20 @@ def report_text(record: dict, evaluation=None) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _source_lines(record: dict) -> list[str]:
+    """What the web source behind the strategy, or behind a signal it reads, took off the holdout's result."""
+    found = record.get("web_source")
+    if not found:
+        return []
+    return [f"Web source: {found['from']}. {found['why']} The bar of the strategy test is raised by that much.",
+            f"  d = {found['factor']:g} x s / sqrt(L x n) with s = {found['seen_years']:.2f} years seen of n = {found['years']:.2f}, and L = "
+            f"{found['source_years']:.1f} years of data behind the source ({'stated' if found['source_years_stated'] else 'not stated'})"]
+
+
 def _figures_lines(record: dict) -> list[str]:
     """Every claim's figures side by side and the maximum risk, for each period the evaluation reached."""
-    names = {"development": "On development bars", "holdout": "In the holdout"}
+    names = {"development": "On development bars", "holdout": "In the holdout",
+             "holdout_seen": "In the part of the holdout that its web source can have seen", "holdout_after": "In the rest of the holdout"}
     return [line for period, found in (record.get("figures") or {}).items()
             for line in (f"{names[period]}, beside the fixed mix:", *figure_lines(found),
                          *(risk_lines(record["maximum_risk"][period], record.get("max_risk"))

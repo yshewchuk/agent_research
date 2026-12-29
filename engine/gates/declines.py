@@ -19,7 +19,7 @@ from functools import cached_property
 
 import numpy as np
 
-from .edge import shortest_length, t_statistics
+from .edge import bar_by_length, shortest_length, t_statistics
 
 ROUNDING = 1e-9
 SEARCH_SAMPLES, SEARCH_PRECISION = 200, 5       # each length searched means finding every decline again
@@ -197,13 +197,14 @@ class Declines:
             hits += int(np.logical_and.reduce(list(passed.values())).sum())
         return hits / samples
 
-    def evidence(self, holdout_bars: int, bar: float) -> dict:
+    def evidence(self, holdout_bars: int, bar: float, discount: float = 0.0) -> dict:
         ev = self.settings["evidence"]
         share = self._share_passing(holdout_bars - 1, bar, ev["samples"])
         needed = None
         if share < ev["threshold"]:
             samples, limit = min(ev["samples"], SEARCH_SAMPLES), ev["max_holdout_bars"]
-            needed = shortest_length(lambda bars: self._share_passing(bars - 1, bar, samples) >= ev["threshold"],
+            by_length = bar_by_length(bar, discount, holdout_bars)
+            needed = shortest_length(lambda bars: self._share_passing(bars - 1, by_length(bars), samples) >= ev["threshold"],
                                      start=min(holdout_bars + 1, limit), limit=limit, precision=SEARCH_PRECISION)
         return {"passed": share >= ev["threshold"], "share": share, "holdout_bars": holdout_bars, "bar": bar,
                 "holdout_bars_needed": needed, "searched_up_to_bars": ev["max_holdout_bars"], "samples": ev["samples"],

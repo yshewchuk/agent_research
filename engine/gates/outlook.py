@@ -17,7 +17,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from engine.sim.accounting import Inputs, Simulation
-from .edge import (Edge, average_weights, block_length, edge_of, evidence_share, fair_benchmark, holding_period,
+from .edge import (Edge, average_weights, bar_by_length, block_length, edge_of, evidence_share, fair_benchmark, holding_period,
                    length_needed)
 
 # The developer's backtest searches for the holdout length that would be enough more coarsely
@@ -73,11 +73,13 @@ def screen(edge: Edge, settings: Mapping) -> dict:
     return {"passed": t is not None and t >= level, "t": t, "level": level}
 
 
-def holdout_bar(prior_holdout_runs: int, settings: Mapping) -> tuple[float, int]:
+def holdout_bar(prior_holdout_runs: int, settings: Mapping, discount: float = 0.0) -> tuple[float, int]:
     """(the holdout bar z(1 - alpha_holdout / k), k): k counts this run and the earlier
-    holdout runs in any of the strategy's signal families."""
+    holdout runs in any of the strategy's signal families. `discount`: the standard errors taken off
+    the result because a web source had seen part of the holdout (engine/sources.py). Every
+    statistic is compared with the bar alone, so they are added to it, which is the same thing."""
     k = max(0, int(prior_holdout_runs)) + 1
-    return z_upper(settings["evidence"]["alpha_holdout"] / k), k
+    return z_upper(settings["evidence"]["alpha_holdout"] / k) + discount, k
 
 
 def family_tests(prior_holdout_runs: int, settings: Mapping) -> dict:
@@ -90,23 +92,23 @@ def family_tests(prior_holdout_runs: int, settings: Mapping) -> dict:
 
 
 def evidence(edge: Edge, run: Simulation, holdout_bars: int, prior_holdout_runs: int, settings: Mapping, *,
-             quick_search: bool = False) -> dict:
+             quick_search: bool = False, discount: float = 0.0) -> dict:
     """Gate 5's two checks, each as {"passed", and the numbers the gate reports}:
     {"edge_shows": ..., "position_changes": ...}. With quick_search (the developer's backtest,
     never the gate) the length that would be enough is searched as QUICK_SEARCH says, so it is
     approximate; every other number is the gate's."""
     ev = settings["evidence"]
-    bar, k = holdout_bar(prior_holdout_runs, settings)
+    bar, k = holdout_bar(prior_holdout_runs, settings, discount)
     options = dict(share=ev["edge_share"], samples=ev["samples"], seed=ev["seed"])
     share = evidence_share(edge, holdout_bars - 1, bar, **options)
-    needed = None
+    needed, by_length = None, bar_by_length(bar, discount, holdout_bars)
     if share < ev["threshold"] and not quick_search:
-        needed = length_needed(edge, bar, threshold=ev["threshold"], start=holdout_bars,
+        needed = length_needed(edge, by_length, threshold=ev["threshold"], start=holdout_bars,
                                limit=ev["max_holdout_bars"], **options)
     elif share < ev["threshold"]:
         # the full search found the holdout's own length short, so the quick one starts after it
         options["samples"] = min(ev["samples"], QUICK_SEARCH["samples"])
-        needed = length_needed(edge, bar, threshold=ev["threshold"],
+        needed = length_needed(edge, by_length, threshold=ev["threshold"],
                                start=min(holdout_bars + 1, ev["max_holdout_bars"]), limit=ev["max_holdout_bars"],
                                precision=QUICK_SEARCH["precision"], **options)
     return {

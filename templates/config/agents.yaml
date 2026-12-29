@@ -34,3 +34,14 @@ parallel: 3            # how many agents `research agent trial` runs at once
 # session as it starts; 0: every session sees the record. `research agent fresh-eyes` compares the two
 # (docs/fresh-eyes.md). An assignment that builds on known signals must say so: see there.
 fresh_eyes_share: 0
+
+# Web access (docs/web-access.md), on the instance's own store only and with provider claude. The share of finder
+# sessions that can search and read the web, from 0 to 1, drawn like the share above and apart from it.
+# `research agent web-access` compares the two.
+web_access_share: 0
+web_access_developers: false     # true: every developer session can
+# Sites that no session can find in a search or open, with every address below them. Left out: the sites that host
+# code, where this repository or a copy could be found. A list here takes the place of that one.
+blocked_domains:
+# How much less a result proves in years that the web page behind its idea had seen: 0 takes nothing off.
+source_discount: 2
