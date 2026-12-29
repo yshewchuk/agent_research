@@ -11,6 +11,7 @@ from ..gates.claims import claim_of
 from ..ledger import TooManyRequests, now_utc
 from ..payoff import displayed
 from ..outcomes import GROUP_KIND, OUTCOME_KINDS, definition_note
+from ..own_work import copied_unseen
 from ..runner import text_constants
 from ..sim.funds import funds_named
 from ..sizes import without_costs
@@ -19,6 +20,7 @@ from .common import Inputs, Rejected, Reply, json_safe, no_later
 
 VISIBILITY_RULE = ("Titles, outcomes and statuses of all past work in this store are shown. Measurements and "
                    "details are shown only for work whose seen-through date is no later than this run's cap.")
+OWN_WORK_RULE = "Only what this run has recorded is shown."        # to a run that does not see earlier work
 HIDDEN = "seen through a later date than this run's cap"
 UNSEEN_NOTE = ("measured by the engine on a later stretch of data that the finder who registered it never saw; "
                "the result is shown to strategy developers only")
@@ -99,7 +101,7 @@ def _entries(ctx: RunContext) -> list[tuple[str, str, dict]]:
     """(kind, id, record) for every item of the run's own store, in ledger order."""
     out = []
     for card in ctx.ledger.signals():
-        if card.get("store") == ctx.store:
+        if card.get("store") == ctx.store and not (ctx.role == "developer" and copied_unseen(card)):
             out.append(("signal", card["signal_id"], card))
     for rep in ctx.ledger.nothing_found():
         if rep.get("store") == ctx.store:
@@ -115,6 +117,12 @@ def _entries(ctx: RunContext) -> list[tuple[str, str, dict]]:
                 if no_later(rec.get("seen_through"), ctx.cap)
                 and (kind != "signal" or _confirmation(ctx, rec)["status"] == confirmation.CONFIRMED)]
     return out
+
+
+def _copy_left_out(ctx: RunContext, signal_id: str) -> str | None:
+    """For a developer, the signal in whose place this copy is not listed."""
+    return next((copied_unseen(c) for c in ctx.ledger.signals()
+                 if c["signal_id"] == signal_id and c.get("store") == ctx.store and no_later(c.get("seen_through"), ctx.cap)), None)
 
 
 ID_KEYS = {"signal": "signal_id", "nothing_found": "report_id", "strategy": "strategy_id", "decline": "decline_id"}
@@ -428,7 +436,7 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
         inp.problem("send id for a card or versions_of for what was tried with a signal, not both")
     inp.check()
     entries = _newest_first(_entries(ctx))
-    scope = {"cap": ctx.cap, "rule": VISIBILITY_RULE}
+    scope = {"cap": ctx.cap, "rule": VISIBILITY_RULE if ctx.sees_record else OWN_WORK_RULE}
     if ctx.interval == "5m" and ctx.role == "developer":
         scope.update(interval="5m", blocks=ctx.record["blocks"],
                      rule="Only confirmed signals and work on five-minute bars through this run's cap are shown.")
@@ -437,6 +445,8 @@ def search_ledger(ctx: RunContext, args: dict) -> Reply:
     position = {ident: i for i, (_, ident, _) in enumerate(entries)}
     for name, ident in (("id", wanted), ("after", None if wanted else after)):
         if ident and ident not in position:
+            if ctx.role == "developer" and (first := _copy_left_out(ctx, ident)):
+                raise Rejected(name, f"{ident} is a copy of {first}: send {first}")
             raise Rejected(name, f"nothing in this store's ledger has the id {ident!r}; send no {name} to list everything")
     if wanted:
         return Reply(result={**scope, "item": _full(ctx, *entries[position[wanted]])})

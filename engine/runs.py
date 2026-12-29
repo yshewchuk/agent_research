@@ -60,6 +60,7 @@ from .ingest.market_days import MANIFEST_KEY as MARKET_DAYS_KEY
 from .ledger import Ledger, now_utc
 from .lookahead import DEFAULT_BANDS, DEFAULT_REGISTRATION_BANDS
 from .outcomes import DEFAULT_MAX_HORIZON
+from .own_work import OwnWork, sees_record
 from .runner import JobData, Runner, RunnerConfig, runner_for
 from .sandbox.fills import DEFAULT_PLACEMENT_BARS
 from .sandbox.market import MarketData, day_keys
@@ -393,7 +394,7 @@ def _finder_settings(inst: Instance) -> dict:
 
 
 def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file, max_turns: int | None = None,
-                    model: str | None = None, effort: str | None = None) -> dict:
+                    model: str | None = None, effort: str | None = None, fresh_eyes: dict | None = None) -> dict:
     """Physically cut both ends of the visible blocks before opening a run."""
     b = intraday.blocks(inst)
     frozen = measured_with(inst)
@@ -434,6 +435,8 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
             record["model"] = model
         if effort:
             record["effort"] = effort
+        if fresh_eyes:
+            record["fresh_eyes"] = fresh_eyes
         runtimes.keep_for(record, inst, sandbox)
         Ledger(inst.ledger_dir).write_run(record, f"run {record['id']}: started ({role}, {intraday.TRACK})")
     except BaseException:
@@ -445,17 +448,21 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
 
 def start_run(inst: Instance, storage: Storage, role: str, store: str, assignment_file: str | Path | None = None,
               *, strategy_id: str | None = None, max_turns: int | None = None,
-              model: str | None = None, effort: str | None = None) -> dict:
+              model: str | None = None, effort: str | None = None, fresh_eyes: dict | None = None) -> dict:
     """`max_turns`: how many turns the launcher gives the agent, for list_universe to say.
-    `model` and `effort`: what the launcher starts the agent with; a run started by hand has neither."""
+    `model` and `effort`: what the launcher starts the agent with; a run started by hand has neither.
+    `fresh_eyes`: whether a finder sees earlier work, and how that was decided (engine/agents/fresh_eyes.py). Without
+    it the run sees the record, and its own record says nothing of it."""
     if role not in ROLES:
         raise RunError(f"role must be one of: {', '.join(ROLES)}")
+    if fresh_eyes and role != "finder":
+        raise RunError("only a finder may be started without earlier work")
     if store == intraday.TRACK:
         if role == "evaluator":
             raise RunError(intraday.EVALUATOR_REFUSAL)
         if strategy_id is not None:
             raise RunError("a strategy assignment is only for the evaluator")
-        return _start_intraday(inst, storage, role, assignment_file, max_turns, model, effort)
+        return _start_intraday(inst, storage, role, assignment_file, max_turns, model, effort, fresh_eyes)
     cap, day_range = store_cap(inst, storage, store)
     frozen = measured_with(inst)             # checks config/research.yaml before anything is built
     held = frozen["settings"]["finder_unseen_bars"] if role == "finder" else 0
@@ -520,6 +527,8 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
             record["model"] = model
         if effort:
             record["effort"] = effort
+        if fresh_eyes:
+            record["fresh_eyes"] = fresh_eyes
         if (role == "finder" and store == "curated" and frozen["settings"]["stock_groups"]
                 and stock_groups.available(load_index(storage), record["cap"])):
             record["stock_groups"] = True
@@ -610,8 +619,12 @@ class RunContext:
     made for each tool call."""
 
     def __init__(self, inst: Instance, record: dict, ledger: Ledger):
-        self.inst, self.record, self.ledger = inst, record, ledger
+        self.inst, self.record = inst, record
         self.run_id: str = record["id"]
+        # `ledger` is what the tools show from. `whole_ledger` is for the engine's own comparisons, never for a reply
+        self.whole_ledger = ledger
+        self.sees_record = sees_record(record)
+        self.ledger = ledger if self.sees_record else OwnWork(ledger, self.run_id)
         self.role: str = record["role"]
         self.store: str = record["store"]
         self.store_kind: str = record["store_kind"]

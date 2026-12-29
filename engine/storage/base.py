@@ -59,6 +59,12 @@ class Storage(ABC):
     def get(self, key: str) -> bytes:
         return self._get(normalize_key(key))
 
+    def holds(self, key: str, sha256: str) -> bool:
+        """Whether what is stored under `key` has this checksum. The backend is asked for the one it keeps, where it
+        keeps one of the whole content; otherwise the content is read."""
+        key = normalize_key(key)
+        return (self._stored_sha256(key) or hashlib.sha256(self._get(key)).hexdigest()) == sha256
+
     def get_to_file(self, key: str, path: str | Path) -> int:
         data = self.get(key)
         Path(path).write_bytes(data)
@@ -94,6 +100,10 @@ class Storage(ABC):
 
     @abstractmethod
     def _get(self, key: str) -> bytes: ...
+
+    def _stored_sha256(self, key: str) -> str | None:
+        """The checksum that the backend itself worked out over the whole content, or None when it has none."""
+        return None
 
     @abstractmethod
     def _exists(self, key: str) -> bool: ...
