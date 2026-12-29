@@ -78,6 +78,32 @@ def test_known_good_strategy_passes_and_the_holdout_is_released_exactly_once():
     assert [g["name"] for g in evaluation.gates] == ["account_fit", "audit", "stress", "screen",
                                                      "evidence", "holdout"]
     assert all(g["passed"] for g in evaluation.gates)
+    # the figures of the final test for its reader, with the 90% range of its yearly result
+    numbers, edge = evaluation.gates[-1]["numbers"], check(evaluation, "holdout", "edge_t")
+    assert numbers["clears_bar"] is edge["numbers"]["clears_bar"] is True and edge["passed"] is None
+    result, half = edge["numbers"]["annual_edge"], 1.6449 * edge["numbers"]["annual_edge"] / edge["numbers"]["t"]
+    assert numbers["yearly_result"] == result and numbers["yearly_result_range_90"] == pytest.approx([result - half, result + half])
+    assert numbers["years"] == 2 and numbers["holdout_runs_including_this"] == 1
+
+
+def test_a_weak_result_is_tested_all_the_same_and_a_fault_is_rejected():
+    inputs, subject = good()
+    unreachable = {**FAST, "evidence": {**FAST["evidence"], "alpha_holdout": 1e-12, "threshold": 0.0}}
+    weak, _ = run(good(0.25)[1], good(0.25)[0], settings=unreachable)
+    assert weak.verdict == TESTED and weak.failure is None and weak.holdout_released
+    assert gate(weak, "holdout")["numbers"]["clears_bar"] is False
+    assert "Verdict: tested" in render(weak) and "edge_t: below its bar" in render(weak)
+
+    cap = len(inputs.market) - HOLDOUT
+
+    def breaks(params, market):                       # it runs on the development bars, and raises on the first of the test
+        source = subject.make_source(params, market)
+        decide = source.decide
+        source.decide = lambda bar, holdings: decide(bar, holdings) if bar < cap else 1 / 0
+        return source
+
+    broken, _ = run(Subject(breaks, subject.declared), inputs)
+    assert broken.verdict == REJECTED and broken.failure == {"gate": "holdout", "checks": ["account_rules"]}
 
 
 def test_holdout_is_not_touched_when_an_earlier_gate_fails():

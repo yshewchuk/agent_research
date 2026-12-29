@@ -34,7 +34,7 @@ def list_submissions(ctx, args):
     for spec in _pending(ctx):
         sid = spec["strategy_id"]
         rows.append({"strategy_id": sid, "title": spec["title"], "claim": claim_of(spec), "max_risk": spec.get("max_risk"), "signals": spec["signals"],
-                     "evaluations": [{k: v for k, v in for_agents(e).items() if k != "evaluation_id"}
+                     "evaluations": [{"verdict": e["verdict"], "failure_category": e["failure_category"]}
                                      for e in earlier if e["strategy_id"] == sid]})
     return Reply(result={"submissions": rows})
 

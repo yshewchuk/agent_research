@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from .core import GATES, INSUFFICIENT, PASSED, REJECTED, TESTED
+from .core import GATES, INSUFFICIENT, PASSED, REJECTED, TESTED, TOO_FEW_DECLINES
 
 # the checks of a final test that say how strong its result was, by job; whatever else fails in one is a fault
 STRENGTH = frozenset({
@@ -79,8 +79,10 @@ def report_for_agents(evaluation: Mapping) -> dict:
     report, seen = evaluation["report"], for_agents(evaluation)
     if not evaluation.get("holdout_released"):
         return report
-    tested = seen["verdict"] == TESTED
+    tested, failure = seen["verdict"] == TESTED, report.get("failure")
+    if failure:
+        failure = {**failure, "checks": [name for name in failure["checks"] if name != TOO_FEW_DECLINES]}
     last = {"gate": len(GATES), "name": GATES[-1], "passed": None if tested else False, "checks": [],
             "numbers": {"note": UNSEEN_NOTE if tested else "The final test found a fault. Nothing else of it is shown to any agent."}}
-    return {**report, "verdict": seen["verdict"], "failure": None if tested else report.get("failure"),
+    return {**report, "verdict": seen["verdict"], "failure": None if tested else failure,
             "gates": [*(g for g in report["gates"] if g["name"] != GATES[-1]), last]}
