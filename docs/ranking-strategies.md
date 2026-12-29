@@ -67,7 +67,8 @@ release of that strategy's own test:
 - A strategy's signals are ranked beside those that were measured on no later day than its cap. Their [new days](ranking.md#new-days) count only if `holdout_last_day` in
   `config/evaluation.yaml` is set and lies before all of them. Without it a coming test would run through those days. The list says so.
 
-Paper days count as they are recorded. [Paper trading](paper-trading.md) starts them after the sealed years, and leaves out a period that
+Paper days count as they are recorded, against the fixed mix. For steady growth that is one mix and not the harder of two, since a paper
+account follows no plain mix. [Paper trading](paper-trading.md) starts them after the sealed years, and leaves out a period that
 a later test overlaps.
 
 `tests/test_rank_strategies.py` holds the proof. An evaluation without a release gets sealed results that would change the list: the list

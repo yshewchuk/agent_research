@@ -7,6 +7,7 @@ import re
 import shutil
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -315,6 +316,47 @@ def test_every_recorded_day_on_paper_counts(world):
     years, result = rows[sid].strategy.sides["return"].paper
     assert (years, result) == pytest.approx((len(days) / 252, (own - mix).sum() / (len(days) / 252)))
     assert rows[sid].expected.parts["paper"] != 0 and rows[other].expected == without[other].expected
+
+
+def followed(own, mix, market=None, cash=0.0):
+    """A paper account with these daily returns, its fixed mix's and the benchmark fund's."""
+    def equity(returns):
+        return 1000 * np.cumprod(1 + np.asarray(returns, dtype=float))
+
+    sides = zip(equity(own), equity(mix), equity(mix if market is None else market))
+    days = [{"equity": a, "adjustment": 0.0, "cash_return": cash, "comparisons": {
+        "fair_mix": {"equity": b, "adjustment": 0.0}, "buy_and_hold": {"equity": c, "adjustment": 0.0}}} for a, b, c in sides]
+    return SimpleNamespace(record=SimpleNamespace(days=days, account={"simulator": {"starting_cash": 1000}}),
+                           evaluation={"thresholds": {"falling_markets": {"min_fall": 0.1, "rise_to_end": 0.2}}})
+
+
+def on_paper(claim, *accounts):
+    s = made(claim=claim, years=10)
+    if claim in (RETURN, LOWER_RISK):
+        s.sides["risk"] = Side(0.01, (10, 0.01))
+    for account in accounts:
+        strategy_evidence.add_paper(s, account, {"bars_per_year": 252, "figures": figures()}, 2.0)
+    return s
+
+
+def test_each_job_is_measured_on_paper_by_its_own_comparison():
+    rng = np.random.default_rng(1)
+    mix = rng.normal(0.0003, 0.01, 126)
+    # half the swings of the mix and the same return on average
+    calm = on_paper(LOWER_RISK, followed(mix.mean() + (mix - mix.mean()) / 2, mix))
+    assert calm.sides["risk"].paper == pytest.approx((0.5, 0.08 * (1 - math.sqrt(0.5))), abs=2e-3)
+    assert calm.sides["return"].paper == pytest.approx((0.5, 0.0), abs=0.02)
+    # steadier: the mix is brought to the strategy's own swings, so half of the mix gains nothing and a steady lead does
+    assert on_paper(STEADY, followed(mix / 2, mix)).sides["return"].paper == pytest.approx((0.5, 0.0), abs=1e-9)
+    assert on_paper(STEADY, followed(mix / 2 + 0.0004, mix)).sides["return"].paper == pytest.approx((0.5, 0.0004 * 252))
+    # a fall of a fifth in 20 of 120 days: only they count, as so many years as development had for them (a fifth of its days)
+    market = np.r_[np.full(50, 0.001), np.full(20, -0.011), np.full(50, 0.02)]
+    fell = on_paper(FALLING, followed(np.where(market < 0, 0.001, 0.005), np.zeros(120), market))
+    assert fell.sides["return"].paper == pytest.approx((20 / 252 / 0.2, 20 * math.log(1.001) / (20 / 252 / 0.2)))
+    assert on_paper(FALLING, followed(np.full(60, 0.001), np.zeros(60), np.full(60, 0.001))).unseen_years == 0
+    # two accounts, one after the other, are one running total
+    twice = on_paper(RETURN, followed(np.full(63, 0.001), np.zeros(63)), followed(np.full(63, 0.0), np.zeros(63)))
+    assert twice.sides["return"].paper == pytest.approx((0.5, 0.0005 * 252))
 
 
 # ---------- near-copies, limits, shares ----------
