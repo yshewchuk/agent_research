@@ -26,7 +26,8 @@ any code runs counts 0. submit_strategy and
 decline run nothing and count 0.
 
 What a strategy may build on (docs/evaluation.md, "What a strategy may build on"): in a store
-that holds bars back from finders, it may read confirmed signals only (engine/confirmation.py),
+that holds bars back from finders, it may read confirmed signals only, or by the instance's setting
+those with enough expected strength as well (engine/confirmation.py),
 and with `strategy_funds_from_signals` on it may hold only the funds its signals' cards name,
 their inverse funds and cash (engine/sim/funds.py). check_constraints, run_research_backtest and
 submit_strategy refuse anything else, naming the signal or the fund.
@@ -67,7 +68,7 @@ from ..staticcheck import check_code
 from .beside_mix import beside_mix
 from .common import Inputs, Rejected, Reply, no_later, static_check
 from .overlap import overlap
-from .records import _confirmation
+from .records import _confirmation, may_read, signal_rule
 from .signals import ORIGIN_FIELDS, declared_origin, values_of
 from .sweep import whole_sweep
 from .universe import store_names
@@ -182,7 +183,8 @@ def _cards(ctx: RunContext, ids: list[str]) -> dict[str, dict]:
 
 
 def check_confirmed(ctx: RunContext, ids: list[str]) -> None:
-    """Refuse, naming each, the signals a strategy may not read because they are unconfirmed.
+    """Refuse, naming each, the signals a strategy may not read because they are unconfirmed or, in a run
+    that chooses by strength, neither confirmed nor strong enough (engine/confirmation.py, `usable`).
     In a store that holds nothing back every signal may be read. A signal whose held-back
     measurement ends after this run's cap is refused without looking at that measurement, so
     neither the refusal nor its reason tells the run anything about bars after its cap."""
@@ -191,9 +193,8 @@ def check_confirmed(ctx: RunContext, ids: list[str]) -> None:
     if ctx.interval == "5m":
         problems.extend(f"{sid} is not a signal available on this track at this cap" for sid in ids if sid not in cards)
     for sid, card in cards.items():
-        found = _confirmation(ctx, card)
-        if found is not None and found["status"] != confirmation.CONFIRMED:
-            problems.append(confirmation.refusal(sid, found))
+        if not may_read(ctx, card):
+            problems.append(confirmation.refusal(sid, _confirmation(ctx, card), signal_rule(ctx)))
     if problems:
         raise Rejected("signals", "; ".join(problems))
 
@@ -780,6 +781,8 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
                    "signals": behind},
         "ancestry": [t["id"] for t in log],
     }
+    if rule := signal_rule(ctx):          # what allowed its signals goes with it, and the evaluation judges by that
+        spec["signal_rule"] = confirmation.kept_rule(rule, {sid: _confirmation(ctx, card) for sid, card in _cards(ctx, ids).items()})
     if origin:
         # for the owner and the final test (engine/evaluation.py): no reply says anything of it
         said, idea = declared_origin(ctx, origin)

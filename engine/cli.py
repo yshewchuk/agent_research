@@ -314,6 +314,16 @@ def build_parser() -> argparse.ArgumentParser:
             r.add_argument("--since", required=True, type=date.fromisoformat, metavar="YYYY-MM-DD",
                            help="signals registered on or after this UTC date")
         r.set_defaults(func=cmd_similar, kind=kind)
+        if kind == "strategies":
+            r = of_kind.add_parser("rank", help="list strategies by what is expected of them from here, for the owner")
+            _add_instance(r)
+            r.add_argument("--store", default="curated", choices=[*STORE_ROOTS], help="default: curated")
+            r.add_argument("--cards-only", action="store_true",
+                           help="read the records and run nothing: near-copies and worst days are then not known")
+            r.add_argument("--parallel", type=int, default=3, metavar="N", help="signals recomputed at a time (default: 3)")
+            r.add_argument("--check", type=Path, metavar="FOLDER",
+                           help="instead of the list, test its order on a finished developer benchmark, where what came later is known")
+            r.set_defaults(func=cmd_rank_strategies)
         if kind == "signals":
             r = of_kind.add_parser("rank", help="list signals by the strength expected of them, with the chance that each is real, for the owner")
             _add_instance(r)
@@ -806,6 +816,26 @@ def cmd_rank_signals(args) -> int:
         raise ValueError("--parallel and --top must be at least 1")
     found = ranking(resolve_instance(args.instance), args.store, args.cards_only, args.parallel)
     for line in report(found, args.top, next((k for k, name in NAMES.items() if name == args.kind), None)):
+        print(line)
+    return 0
+
+
+def cmd_rank_strategies(args) -> int:
+    from .ranking.strategies import report, settings_of, strategy_list
+    from .ranking.strategy_check import NotReadable, check, check_text
+
+    if args.parallel < 1:
+        raise ValueError("--parallel must be at least 1")
+    inst = resolve_instance(args.instance)
+    if args.check:
+        try:
+            lines = check_text(check(args.check, settings_of(inst)))
+        except NotReadable as e:
+            print(f"Not checked: {e}.")
+            return 1
+    else:
+        lines = report(strategy_list(inst, args.store, args.cards_only, args.parallel))
+    for line in lines:
         print(line)
     return 0
 
