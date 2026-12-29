@@ -475,7 +475,7 @@ def test_a_folder_that_cannot_tell_the_truth_is_refused(tmp_path, world, capsys)
     with pytest.raises(NotReadable, match="no scorecard"):
         check(tmp_path)
     few = "\n".join(check_text(check(benchmark(tmp_path / "d", markets=2, sessions=1))))
-    assert "Too few to say anything" in few and "This list is" not in few
+    assert "Too few to say anything" in few and "This list" not in few
 
 
 def test_an_order_is_called_better_only_when_its_range_says_so():

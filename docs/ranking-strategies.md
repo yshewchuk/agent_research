@@ -25,7 +25,8 @@ strategy's own measures. Under each figure stand its parts, which add up to it.
 | **its signals** | the start a strategy has before its own years count. It is expected to reach a share of what its signals could earn together: the root of the sum of their squared [expected strengths](ranking.md). So strong signals start it higher, two independent ones higher than one, and near-copies count as one |
 | **final test, paper** | every unseen year at full weight, as one running total. The final test counts only where its release is recorded |
 
-`caution` is the number of years that the start is worth. It keeps a strategy with a short record close to its start.
+`caution` is the number of years that the start is worth. It keeps a strategy with a short record close to its start. The start knows
+nothing of costs: a signal that is real but too dear to trade starts a strategy too high, until its own years pull it down.
 
 A strategy gets nothing for being old or for a good recent stretch, and no rule drops one. One that fades loses its place by itself.
 

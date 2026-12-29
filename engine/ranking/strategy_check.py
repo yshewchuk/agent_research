@@ -7,7 +7,8 @@ against those later days. Two simple orders stand beside it: the development res
 share alone. Nothing in the folder is changed, and no strategy is run again.
 
 What such a record cannot test: there are no final tests and no paper accounts in it, a strategy's other settings are
-known by their plain returns only (strategy_evidence), and near-copies are not looked for.
+known by their plain returns only (strategy_evidence), and near-copies are not looked for. What came later is in the
+measure of the job alone, so for the return job the part of the list that prices the risk can only cost it order here.
 """
 from __future__ import annotations
 
@@ -174,8 +175,8 @@ def _range(x: tuple[float, float, float], form: str = "+.2f") -> str:
 
 
 def _lead(name: str, x: tuple[float, float, float]) -> str:
-    verdict = "better than" if x[1] > 0 else "worse than" if x[2] < 0 else "cannot be told from"
-    return f"    This list is {verdict} {name}: rank correlation {_range(x)} higher."
+    verdict = "is better than" if x[1] > 0 else "is worse than" if x[2] < 0 else "cannot be told from"
+    return f"    This list {verdict} {name}: its rank correlation less that one's is {_range(x)}."
 
 
 def check_text(found: Checked) -> Iterator[str]:
