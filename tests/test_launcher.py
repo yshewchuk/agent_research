@@ -19,6 +19,7 @@ from engine.ledger import Ledger
 from engine.runner import NotReady
 from tests import agent_stub
 from tests.agentkit import FINDER_TOOLS, MODEL, make_instance, set_budget, use_stub
+from tests.stores import set_config
 
 ALLOWED_ENVIRONMENT = {"PATH", "HOME", "LANG", "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_CLAUDE_MDS"}
 SESSION = {"mode": "tools", "calls": [
@@ -518,3 +519,31 @@ def test_named_signal_fills_both_places_and_leaves_the_developer_all_its_tools(i
     assert expected.count(sid) == 2 and record["assignment"]["text"] == seen["argv"][1] == expected
     transcript = inst.reports_dir / "runs" / record["id"] / "transcript.jsonl"
     assert other["signal_id"] in transcript.read_text()
+
+
+def test_a_developer_who_chooses_by_strength_is_told_so_from_the_first_word(inst, tmp_path, work, capsys):
+    """The role text, the tool descriptions and the replies of one session, with `strategy_signals: strength`."""
+    stub = use_stub(inst, tmp_path / "stub", {"mode": "tools", "calls": [["search_ledger", {"order": "strength"}]]}, work)
+    args = ["agent", "run", "--instance", str(inst.path), "--role", "developer", "--store", "disguised", "--model", MODEL]
+    assert main([*args, "--assignment", "developer_open.md"]) == 0
+    before = agent_stub.observed(stub)[-1]
+    set_config(inst, "research", strategy_signals="strength", finder_unseen_bars=100)
+    assert main([*args, "--assignment", "developer_open.md"]) == 0
+    now = agent_stub.observed(stub)[-1]
+    told = [json.dumps(seen, ensure_ascii=False) for seen in (before, now)]
+    assert ["Build only on confirmed signals" in text for text in told] == [True, False]
+    assert ["at least 0.25 t a year" in text for text in told] == [False, True]
+    ledger = Ledger(inst.ledger_dir)
+    assert sorted("signal_rule" in record for record in ledger.runs()) == [False, True]
+    # a signal that no strategy may read is not handed out, and no run is left behind
+    weak = ledger.write_signal({"store": "disguised", "outcome": {"kind": "forward_return", "symbol": "AAA", "horizon": 5}, "measurements": {}},
+                               "def signal(data):\n    return None\n")["signal_id"]
+    capsys.readouterr()
+    assert main([*args, "--assignment", "developer_one.md", "--signal", weak]) == 2
+    assert f"{weak} is unconfirmed (measurement unavailable), with no expected strength" in capsys.readouterr().err
+    assert len(ledger.runs()) == 2
+    # nor is a session started under a role text of the instance's own that tells the other rule
+    role = inst.path / "roles/developer.md"
+    role.write_text(role.read_text() + "\nRead only the confirmed signals.\n")
+    assert main([*args, "--assignment", "developer_open.md"]) == 2 and len(ledger.runs()) == 2
+    assert "roles/developer.md still tells the developer to use 'confirmed signals'" in capsys.readouterr().err

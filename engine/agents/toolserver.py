@@ -70,7 +70,7 @@ from ..tools.redaction import Scrubber
 from ..tools.review import CATEGORIES
 from ..tools.signals import MAX_CORRECTION, MAX_CORRECTIONS, MAX_SOURCE_LENGTH, MAX_SOURCES
 from ..tools.strategies import MAX_IDEA_LENGTH, MAX_IDEAS, MAX_TRIES
-from . import ROLE_TOOLS, SERVER_NAME, AgentError
+from . import ROLE_TOOLS, SERVER_NAME, AgentError, strength_texts
 from .settings import Budget, load_budget
 
 log = logging.getLogger("research.toolserver")
@@ -773,8 +773,15 @@ _ORIGIN_FIELDS = {
 }
 
 
+def _by_strength(schema, least: float):
+    """The schema with its descriptions in the wording for signals chosen by strength."""
+    if isinstance(schema, dict):
+        return {k: _by_strength(v, least) for k, v in schema.items()}
+    return strength_texts.by_strength(schema, least) if isinstance(schema, str) else schema
+
+
 def tool_definitions(role: str, store: str | None = None, record: dict | None = None) -> list[types.Tool]:
-    definitions = []
+    definitions, rule = [], (record or {}).get("signal_rule") if role == "developer" else None
     for name in tools_for(role, record):
         if name == "stock_group":
             definitions.append(types.Tool(name=name, description=stock_groups.DESCRIPTION, input_schema=stock_groups.SCHEMA, _meta=WHOLE_REPLIES))
@@ -801,8 +808,10 @@ def tool_definitions(role: str, store: str | None = None, record: dict | None = 
             schema = deepcopy(schema)
             schema["properties"].update(versions_of=_text("A signal's id: what was backtested with it.", 40),
                                         not_used_in={"type": "string", "enum": list(UNUSED)})
-            if store != TRACK:                       # that track lists confirmed signals only
+            if store != TRACK:                       # that track lists only what a strategy may read
                 schema["properties"]["confirmation"] = {"type": "string", "enum": [CONFIRMED, UNCONFIRMED]}
+            if rule:
+                schema["properties"]["order"] = {"type": "string", "enum": ["strength"]}
         if store == TRACK and role == "finder":
             description = INTRADAY_DESCRIPTIONS.get(name, description)
             if name == "test_signal":
@@ -822,6 +831,9 @@ def tool_definitions(role: str, store: str | None = None, record: dict | None = 
             elif name == "register_signal":
                 schema = deepcopy(schema)
                 schema["properties"]["predicts"] = _text("What it predicts and over which window.", 500)
+        if rule:                                         # signals are chosen by strength in this run
+            description = strength_texts.by_strength(description, rule["least_strength"])
+            schema = _by_strength(schema, rule["least_strength"])
         if has_web(record or {}) and name in ("register_signal", "submit_strategy"):
             description += _ORIGIN
             schema = deepcopy(schema)

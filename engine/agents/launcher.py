@@ -60,7 +60,7 @@ from ..own_work import copied_unseen
 from ..runs import ROLES, end_run, start_run
 from ..sources import TRANSCRIPT_FILE, WEB_TOOLS, has_web
 from ..storage import open_storage
-from . import SERVER_NAME, SUMMARY_FILE, AgentError, agent_tool_names, text_prefix, web_access
+from . import SERVER_NAME, SUMMARY_FILE, AgentError, agent_tool_names, strength_texts, text_prefix, web_access
 from .settings import (AgentsConfig, BenchAPI, Budget, check_outside, instance_text, load_agents_config, load_budget,
                        model_for, require_claude, session_effort)
 
@@ -540,6 +540,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
     env = _base_environment() if bench_api else agent_environment(inst, config)
     executable = None if bench_api else _executable(config, env)
     role_source, role_text = instance_text(inst, "roles", f"{prefix}.md")
+    role_text, assignment_text = strength_texts.filled(inst, role, role_text, f"roles/{role_source.name}", assignment_text)
     if strategy_id is not None:
         if role != "evaluator" or "{strategy_id}" not in assignment_text:
             raise AgentError("a named strategy needs an evaluator assignment containing {strategy_id}")
@@ -556,6 +557,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
                          "an option on its command line; begin it with a word")
     if variant:
         method_source, method = instance_text(inst, "assignments", f"{prefix}_method_{variant}.md")
+        method, _ = strength_texts.filled(inst, role, method, f"assignments/{method_source.name}")
         prompt = prompt + "\n" + method.strip() + "\n"
 
     private = Path(tempfile.mkdtemp(prefix="research-agent-"))
@@ -573,7 +575,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         prompt_file = private / (assignment_source.stem + (f"+{variant}" if variant else "") + assignment_source.suffix)
         prompt_file.write_text(prompt, encoding="utf-8")
         record = start_run(inst, open_storage(inst), role, store, prompt_file, strategy_id=strategy_id, max_turns=turns,
-                           model=model, effort=effort, fresh_eyes=fresh_eyes, web=web)
+                           model=model, effort=effort, signal_id=signal_id, fresh_eyes=fresh_eyes, web=web)
         run_id = record["id"]
         out_dir = inst.reports_dir / "runs" / run_id
         out_dir.mkdir(parents=True, exist_ok=True)
