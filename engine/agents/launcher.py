@@ -57,7 +57,7 @@ from ..config import Instance
 from ..ledger import Ledger, LedgerError, now_utc
 from ..runs import ROLES, end_run, start_run
 from ..storage import open_storage
-from . import SERVER_NAME, AgentError, agent_tool_names, text_prefix
+from . import SERVER_NAME, AgentError, agent_tool_names, strength_texts, text_prefix
 from .settings import (AgentsConfig, BenchAPI, Budget, check_outside, instance_text, load_agents_config, load_budget,
                        model_for, require_claude, session_effort)
 
@@ -514,6 +514,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
     env = _base_environment() if bench_api else agent_environment(inst, config)
     executable = None if bench_api else _executable(config, env)
     role_source, role_text = instance_text(inst, "roles", f"{prefix}.md")
+    role_text, assignment_text = strength_texts.filled(inst, role, role_text, f"roles/{role_source.name}", assignment_text)
     if strategy_id is not None:
         if role != "evaluator" or "{strategy_id}" not in assignment_text:
             raise AgentError("a named strategy needs an evaluator assignment containing {strategy_id}")
@@ -543,7 +544,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         prompt_file = private / (assignment_source.stem + (f"+{variant}" if variant else "") + assignment_source.suffix)
         prompt_file.write_text(prompt, encoding="utf-8")
         record = start_run(inst, open_storage(inst), role, store, prompt_file, strategy_id=strategy_id, max_turns=turns,
-                           model=model, effort=effort)
+                           model=model, effort=effort, signal_id=signal_id)
         run_id = record["id"]
         out_dir = inst.reports_dir / "runs" / run_id
         out_dir.mkdir(parents=True, exist_ok=True)

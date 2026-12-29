@@ -485,17 +485,17 @@ def unconfirmed_signals(ledger: Ledger, spec: dict, settings: dict) -> dict[str,
     """{signal id: its confirmation} for each signal the strategy reads that it may not read,
     by the research settings `settings` (none where the store holds nothing back). A held-back
     measurement that ends after the strategy's seen-through day is not looked at, as in the
-    developer's tools: such a signal counts as unconfirmed for this strategy."""
+    developer's tools: such a signal counts as unconfirmed for this strategy. A strategy whose run chose
+    signals by strength is judged by the strengths and statuses frozen with it."""
     found = {}
     for sid in spec["signals"]:
         try:
             card = ledger.read_signal(sid)
         except LedgerError as e:
             raise EvaluationError(str(e)) from None
-        status = confirmation.required(card, settings, after_cap=confirmation.measured_after(
-            card, spec.get("seen_through"), no_later))
-        if status is not None and status["status"] != confirmation.CONFIRMED:
-            found[sid] = status
+        how = {"after_cap": confirmation.measured_after(card, spec.get("seen_through"), no_later), "rule": spec.get("signal_rule")}
+        if not confirmation.usable(card, settings, **how):
+            found[sid] = confirmation.required(card, settings, **how)
     return found
 
 
@@ -570,6 +570,8 @@ def evaluate_strategy(inst: Instance, strategy_id: str, *, release: bool = True,
             "release": None, "report": {"gates": []},
             "measured_with": frozen,
         }
+        if spec.get("signal_rule"):
+            record["signal_rule"] = spec["signal_rule"]
         if review is not None:
             record.update(review=review, run=review["run"])
         else:
@@ -793,10 +795,13 @@ def report_text(record: dict, evaluation=None) -> str:
         return "\n".join([f"Evaluation {record['evaluation_id']} of {record['strategy_id']}",
                           *review_lines, "Verdict: rejected at code review. No gates ran. No holdout released."]) + "\n"
     if record.get("failure_category") == confirmation.UNCONFIRMED_SIGNAL:
-        lines = [f"  {sid}: {c['status']} ({c.get('reason')})" for sid, c in (record.get("unconfirmed") or {}).items()]
+        rule = record.get("signal_rule")
+        lines = [f"  {sid}: {c['status']} ({c.get('reason')})" + (f", {confirmation.strength_text(rule, sid)}" if rule else "")
+                 for sid, c in (record.get("unconfirmed") or {}).items()]
+        why = ("the strategy reads a signal that is not confirmed on the bars its finder never saw." if not rule else
+               f"the strategy reads a signal it may not. It was submitted under the rule: {confirmation.may_read(rule)}.")
         return "\n".join([f"Evaluation {record['evaluation_id']} of {record['strategy_id']}", *review_lines,
-                          "Verdict: rejected: the strategy reads a signal that is not confirmed on the bars its "
-                          "finder never saw.", *lines, "No gates ran. No holdout released."]) + "\n"
+                          f"Verdict: rejected: {why}", *lines, "No gates ran. No holdout released."]) + "\n"
     if record.get("failure_category") == NO_MEASURED_BAR:
         return "\n".join([f"Evaluation {record['evaluation_id']} of {record['strategy_id']}", *review_lines,
                           "Verdict: rejected: no bar to measure the strategy from. A strategy is measured from the "

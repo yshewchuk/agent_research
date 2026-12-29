@@ -1,0 +1,51 @@
+"""The expected strengths by which a developer's session chooses signals: `strategy_signals: strength` in
+config/research.yaml (docs/ranking.md, "Choosing signals by strength").
+
+They are the strengths of the owner's list (strength.py), with two differences. They are read from the cards alone, as with
+`--cards-only`: no signal's code runs and no price is read, so every place that asks gets the same answer at once. And
+they know no more than the session may: a card counts only when everything on it was measured by the session's last day.
+A later one is left out of the whole calculation, so it moves neither its own strength nor what the ranking learns from the
+store. Results on new days, paper accounts, final tests and evaluations are not on the cards and are never read.
+
+The list's check of its own figures is not made here. It takes most of a minute and changes no strength.
+"""
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+
+from ..config import Instance
+from ..confirmation import STRENGTH, by_strength, measured_after
+from ..ledger import Ledger
+from ..tools.common import no_later
+from .evidence import entry, near_copies, not_beyond, results
+from .listing import believed
+from .strength import Forecast, Settings
+
+DECIMALS = 3          # of the strengths as they are kept, shown and held against the least that is asked
+
+
+def known_by(cards: Iterable[Mapping], store: str, cap) -> list[dict]:
+    """The store's cards on which nothing was measured after the day `cap`."""
+    return [c for c in cards if c.get("store") == store and no_later(c.get("seen_through"), cap) and not measured_after(c, cap, no_later)]
+
+
+def strengths(cards: Iterable[dict], settings: Settings = Settings()) -> dict[str, dict]:
+    """{signal id: {"strength", "range_90"}} in t a year, for each card that has a result with a range. Near-copies share
+    one figure, as in the owner's list."""
+    entries = [entry(group) for group in near_copies([c for c in cards if not not_beyond(c) and results(c) is not None], {})]
+    forecast = Forecast([e.pair for e in entries], settings)
+    out = {}
+    for i, e in enumerate(entries):
+        s = forecast.strength(i)
+        middle, low, high = (round(v, DECIMALS) + 0.0 for v in (s.expected, s.low, s.high))
+        out.update({c["signal_id"]: {"strength": middle, "range_90": [low, high]} for c in e.cards})
+    return dict(sorted(out.items()))
+
+
+def signal_rule(inst: Instance, ledger: Ledger, store: str, cap, research: Mapping) -> dict | None:
+    """The rule a developer's session on this store works under, as its record keeps it, or None where strategies read
+    confirmed signals only. `cap`: the session's last day. `research`: the research settings it starts with."""
+    if not by_strength(research):
+        return None
+    return {"rule": STRENGTH, "least_strength": research["least_strength"],
+            "signals": strengths(known_by(ledger.signals(), store, cap), believed(inst)[1])}

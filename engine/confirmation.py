@@ -33,6 +33,12 @@ used. In one that does, a strategy may read confirmed signals only: `check_const
 `run_research_backtest` and `submit_strategy` refuse any other, and the evaluation rejects it
 with the failure category UNCONFIRMED_SIGNAL.
 
+With `strategy_signals: strength` in config/research.yaml it may also read a signal whose expected
+strength reaches `least_strength`. The strengths are worked out once when a developer's session starts
+(engine/ranking/for_sessions.py) and kept in its record as `signal_rule`. A submitted strategy keeps its
+signals' part of that rule, with the status each one then had, and is judged by it ever after. `usable`
+decides in every place, by whichever rule it is given.
+
 What an agent is shown is the status and the reason's fixed phrase, never a number: a finder
 sees neither (it must not learn how its signals did there), the evaluator sees both, and the
 developer sees both beside the `unseen` block it is shown in full anyway.
@@ -58,6 +64,7 @@ ADDED = "baseline.partial_rank_correlation"     # what rule 3 judges: a signal o
 # markets (docs/measurements.md, "Confirmation"): by the rule in force, and by the ordinary range
 # that decides a card from before it, for each claim
 CHANCE_SHARE = 0.05
+STRENGTH = "strength"        # `strategy_signals` in config/research.yaml: this, or CONFIRMED as when the line is absent
 CHANCE_SHARE_BEFORE = {"order": 0.10, "payoff": 0.06}
 
 
@@ -146,16 +153,26 @@ def holds_back(settings: Mapping) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
-def required(card: Mapping, settings: Mapping, *, after_cap: bool = False) -> dict | None:
+def by_strength(settings: Mapping) -> bool:
+    """Whether a strategy may also read signals for their expected strength."""
+    return settings.get("strategy_signals") == STRENGTH
+
+
+def required(card: Mapping, settings: Mapping, *, after_cap: bool = False, always: bool = False,
+             rule: Mapping | None = None) -> dict | None:
     """The status that decides whether a strategy may read the signal: None when the store
     holds nothing back (every signal can be used). Otherwise the card's confirmation, a card
     never measured on held-back bars counting as unconfirmed with the measurement unavailable.
+    `always`: the five-minute track, which has a signal test whatever `finder_unseen_bars` says.
+    `rule`: a submitted strategy's `signal_rule`, which holds the status each signal had then: that one decides.
 
     With `after_cap` (the card's held-back measurement ends after the cap of the run or
     strategy asking), the measurement is not looked at: the signal counts as unconfirmed with
     the reason LATER_CAP, whatever it showed, so that neither the decision nor its reason can
     tell anything about bars after that cap."""
-    if not holds_back(settings):
+    if "confirmation" in (mine := _under(rule, card.get("signal_id"))):
+        return mine["confirmation"]
+    if not (always or holds_back(settings)):
         return None
     if after_cap:
         return {"status": UNCONFIRMED, "reason": LATER_CAP}
@@ -170,16 +187,50 @@ def measured_after(card: Mapping, cap, no_later) -> bool:
     return last is not None and not no_later(last, cap)
 
 
-def usable(card: Mapping, settings: Mapping, *, after_cap: bool = False) -> bool:
-    found = required(card, settings, after_cap=after_cap)
-    return found is None or found["status"] == CONFIRMED
+def usable(card: Mapping, settings: Mapping, *, after_cap: bool = False, always: bool = False,
+           rule: Mapping | None = None) -> bool:
+    """Whether a strategy may read the signal. Every place asks here. It may where the store holds nothing back, where
+    the signal is confirmed, and under `rule` where its expected strength is at least the least the rule asks for.
+
+    `rule`: the `signal_rule` of a run or of a submitted strategy; None for confirmed signals only."""
+    found = required(card, settings, after_cap=after_cap, always=always, rule=rule)
+    strength = _under(rule, card.get("signal_id")).get("strength")
+    return found is None or found["status"] == CONFIRMED or strength is not None and strength >= rule["least_strength"]
 
 
-def refusal(signal_id: str, found: Mapping) -> str:
-    """The plain message for a strategy that reads an unconfirmed signal."""
+def _under(rule: Mapping | None, signal_id) -> Mapping:
+    """What a rule holds of one signal: its "strength" and "range_90" where it had them, and in a strategy's rule its
+    "confirmation"."""
+    return (rule or {}).get("signals", {}).get(signal_id) or {}
+
+
+def kept_rule(rule: Mapping, found: Mapping[str, Mapping | None]) -> dict:
+    """The part of a session's rule that a strategy keeps. `found`: the status of each signal it reads."""
+    return {**rule, "signals": {sid: {**_under(rule, sid), "confirmation": status} for sid, status in found.items()}}
+
+
+def may_read(rule: Mapping | None) -> str:
+    if rule is None:
+        return "confirmed signals only"
+    return f"only signals that are confirmed or have an expected strength of at least {rule['least_strength']:g} t a year"
+
+
+def strength_text(rule: Mapping | None, signal_id: str) -> str:
+    mine = _under(rule, signal_id)
+    if mine.get("strength") is None:
+        return "no expected strength"
+    low, high = mine["range_90"]
+    return f"expected strength {mine['strength']:g} t a year, 90% range {low:g} to {high:g}"
+
+
+def refusal(signal_id: str, found: Mapping, rule: Mapping | None = None) -> str:
+    """The plain message for a strategy that reads a signal it may not."""
     if found.get("reason") == LATER_CAP:
         return (f"{signal_id} cannot be read here: {LATER_CAP}, so whether it held is not known on this data, and "
-                "a strategy may read confirmed signals only")
+                f"a strategy may read {may_read(rule)}")
+    if rule is not None:
+        return (f"{signal_id} is {status_text(found)}, with {strength_text(rule, signal_id)} when this session began, and a "
+                f"strategy may read {may_read(rule)}")
     return (f"{signal_id} is unconfirmed ({found.get('reason') or 'no reason recorded'}): it did not hold on the bars "
             "its finder never saw, and a strategy may read confirmed signals only")
 
