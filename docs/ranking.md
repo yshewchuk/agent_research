@@ -33,7 +33,7 @@ says beyond it. For these kinds "held up" can therefore differ from the card's `
 **These three kinds may read too high.** The baseline is one mixture of a few averages. An average of the past over a length it does not
 hold still adds a little to it, on the finder's years and on the unseen ones alike. On made-up markets, 360 signals that only restated the past
 held up beyond the baseline 15% of the time (22% on volume), against 3% for 120 lucky ones. Among the 48 with a finder's t above 1.645 the mean
-chance was 48%, and the range of the strength lay above zero for 38%, although their true strength is zero. The head of the list says so. The honesty
+chance was 48%, and the range of the strength lay above zero for 33%, although their true strength is zero. The head of the list says so. The honesty
 check cannot see it, because both sides share the fault. The remedy is a figure that takes averages over many lengths out of both the signal and the outcome.
 
 Some older cards lack that figure on one of the two stretches. They are never read by the plain one. The command works the figure
