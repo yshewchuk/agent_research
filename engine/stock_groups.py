@@ -151,9 +151,10 @@ def compute(storage, index_sha256, runner, tag, keys, definition, bands):
         raise GroupError() from None
 
 
-def with_groups(data, definitions, storage, index_sha256, runner, tag, bands=DEFAULT_BANDS):
+def with_groups(data, definitions, storage, index_sha256, runner, tag, bands=DEFAULT_BANDS, kept=None):
     """Add only daily numbers, stamped for that close. The usual series cut then applies
-    to every shortened signal job. Also return the last session with stock observations."""
+    to every shortened signal job. Also return the last session with stock observations, unless `kept`
+    (KeptGroups in tools/kept_values.py) has the numbers: a caller that asks for that day passes none."""
     if not definitions:
         return data, None
     if data.clock is not None or not data.calendar:
@@ -163,7 +164,11 @@ def with_groups(data, definitions, storage, index_sha256, runner, tag, bands=DEF
     for name, definition in definitions.items():
         if name != name_of(definition) or name in names:
             raise GroupError()
-        daily, _, last, _ = compute(storage, index_sha256, runner, tag, keys, definition, bands)
+        daily = kept.read(definition) if kept else None
+        if daily is None:
+            daily, _, last, _ = compute(storage, index_sha256, runner, tag, keys, definition, bands)
+            if kept:
+                kept.write(definition, daily)
         keep = np.isfinite(daily)
         rows.append({"name": np.full(keep.sum(), len(names), np.int32), "date": keys[keep],
                      "known_date": keys[keep], "value": daily[keep]})
