@@ -81,7 +81,7 @@ def _refuse(card: Mapping) -> None:
 def _judged(ctx, card: Mapping) -> dict:
     """The `judged` block for the card, once its recorded results have been reproduced."""
     try:
-        data = ctx.signal_data(card, ctx.unseen_data())
+        data = ctx.signal_data(card, ctx.unseen_data(), fresh=True)
         market = data.market()
     except (UnseenUnavailable, GroupError) as e:
         raise LeftAlone(f"its bars cannot be read again: {e}") from None
