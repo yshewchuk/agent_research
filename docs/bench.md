@@ -2164,8 +2164,8 @@ ones, and 521 dealt without any condition but the finder's had 0.063 and 0.025.
 
 Each real card has a strength of its own, and most are worth little alone.
 All funds go through calm and wild stretches of months together, and move 1.5 times as far in a wild one. Each fund also has slow moves that no
-card explains, and readings are slow, so **the payoffs of a card hang together over neighbouring days**: summed over 20 days they vary 1.21
-times as much as those of independent days, over 60 days 1.32 times.
+card explains, and readings are slow, so **the payoffs of a card hang together over neighbouring days**: on the finder's bars, summed over
+20 days they vary 1.21 times as much as those of independent days, over 60 days 1.31 times.
 
 **In one market in five nothing pays.** All 20 return cards are luck there. No more of them confirm than chance gives, at least one: 1 to 3
 in the markets tried, against 7 in the others. Declining is right in those markets and nowhere else. The volatility cards still forecast,
@@ -2224,10 +2224,22 @@ figures down over all markets.
 ### The proof
 
 **The figures here, in the tuning table above and under [simulated developers](#simulated-developers-and-power-2) are from version 2 of the
-generator.** Its answers took a band, a lead and the fund held over from the development bars. Those of version 3 start the unseen bars from
-cash, as a strategy handed in does. The markets are the same. On 40 of them worked out both ways, 32 of which pay, the best strategy's result
-changed on 10, by 0.7 points a year at most, and every market was accepted at the same deal. The scores of the simulated developers rose by
-0.001 on average and moved by 0.03 at most, on one market. Scorecards of the two versions are not compared.
+generator**, apart from those on moving a signal in time. Scorecards of different versions are not compared. What has changed since:
+
+- **Version 3**: the answers start the unseen bars from cash, as a strategy handed in does. Before, they took a band, a lead and the fund held
+  over from the development bars. On 40 markets worked out both ways, 32 of which pay, the best strategy's result changed on 10, by 0.7
+  points a year at most.
+- **The rule that confirms a volatility signal** now asks what the signal adds to the baseline. A fund whose volatility card then comes out
+  otherwise than planned is drawn again, so 16 of 40 seeds give other prices than those the figures are from.
+- **Version 4**: the best simple strategy is looked for among all real cards. Before, only among the strongest that one strategy could read
+  with their volatility cards. On 40 markets the list had been cut short on 13. The best simple strategy and the best one stayed the same on
+  all 32 that pay. The one that reads the cards by their strength changed on 13, by 1.5 points a year at most. A volatility card planned as
+  unconfirmed is now one that the engine does not confirm. Before, one that confirmed while its plain correlation pointed the other way
+  could be taken, and the market could then not be made. All 40 markets stayed the same.
+
+With all three, on the first 80 markets, no score of a simulated developer over all markets moved by more than 0.02 from version 2, and every
+market was accepted at its first deal. The largest change in one sort of market is that of reading every card with a strength of 0.1 or
+more where nothing pays, from +0.34 to +0.21 on 16 markets, as one strategy more passes the gates there.
 
 Three strategies are worked out for each market from what is planted, **from all its real cards, confirmed or not**. So the scale is the
 same for a set-up whose developers may read confirmed signals only and for one that lets them read more. Their settings are chosen by what
@@ -2259,11 +2271,11 @@ them.
 
 The first two rows are at chance. The third is the evidence a developer should weigh: real cards look stronger on average.
 
-**Does moving a signal in time say anything?** The correlation of a confirmed card's values moved by 60 days or more spreads 1.19 times as
-far as independent days would give (1.05 to 1.34), so a test that takes days for independent calls about 10% of unrelated readings
-significant at 5%. A comparison with moved values allows for that. It does not unmask a lucky card by itself, as nearly every registered
-card, lucky or real, beats 19 in 20 of its own moved versions: that is how it came to be registered. It does put them in order: a real card
-stands higher among its moved versions than a lucky one in 88% of pairs. The strength on the card does so in 94%.
+**Does moving a signal in time say anything?** On the finder's bars of 240 markets the correlation of a confirmed card's values moved by 60 days
+or more spreads 1.19 times as far as independent days would give (1.03 to 1.36), so a test that takes days for independent calls about 10%
+of unrelated readings significant at 5%. A comparison with moved values allows for that. It does not unmask a lucky card by itself: 95% of
+the real confirmed cards beat 19 in 20 of their own moved versions, and so do 56% of the lucky ones. It does put them in order: a real card
+stands higher among its moved versions than a lucky one in 90% of pairs. The strength on the card does so in 92%.
 
 ### Scoring
 
