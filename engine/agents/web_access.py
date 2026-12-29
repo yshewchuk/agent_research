@@ -53,12 +53,11 @@ def choose(inst: Instance, role: str, store: str, wanted: bool | None = None, pr
 
     config = load_agents_config(inst)
     own, refused = config.web_tools == ENGINE, None
-    needed = assignment is not None and NEEDS_WEB in without_marks(resolve_assignment(inst, assignment)[1])[1]
     if role == "evaluator":
-        if wanted is not None or needed:
-            raise AgentError("--web-access and --no-web-access are for finders and developers" if not needed else
-                             "this assignment needs web access ({needs_web}), which an evaluator never has")
+        if wanted is not None:
+            raise AgentError("--web-access and --no-web-access are for finders and developers")
         return None
+    needed = assignment is not None and NEEDS_WEB in without_marks(resolve_assignment(inst, assignment)[1])[1]
     if not real_store(inst, store):
         refused = NOT_HERE, f"a session on the {store} store of a {inst.kind} instance never gets web access: only one on your own store can"
     elif provider != "claude" and not own:

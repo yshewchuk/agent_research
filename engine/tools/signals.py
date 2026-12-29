@@ -589,7 +589,17 @@ def _sources(args: dict) -> list[str]:
     return [s.strip() for s in v]
 
 
-ORIGIN_FIELDS = ("origin", "known_work", "web_sources")      # of register_signal and submit_strategy, with web access only
+ORIGIN_FIELDS = ("origin", "known_work", "web_sources", "no_page_about_it")      # of register_signal and submit_strategy, with web access only
+
+
+def _transcript(ctx: RunContext) -> Path:
+    return ctx.inst.reports_dir / "runs" / ctx.run_id / web_sources.TRANSCRIPT_FILE
+
+
+def ask_about_pages(ctx: RunContext, origin: dict | None) -> None:
+    """Asked before anything runs, and it tells nothing of the data, so the call that is sent again has cost nothing."""
+    if origin and (question := web_sources.pages_in_question(origin, web_sources.read_web(_transcript(ctx)))):
+        raise Rejected("input", question)
 
 
 def declared_origin(ctx: RunContext, origin: dict | None) -> tuple[dict | None, dict | None]:
@@ -597,9 +607,8 @@ def declared_origin(ctx: RunContext, origin: dict | None) -> tuple[dict | None, 
     transcript shows, and the idea's date (None without a web source). (None, None) without web access."""
     if origin is None:
         return None, None
-    transcript = ctx.inst.reports_dir / "runs" / ctx.run_id / web_sources.TRANSCRIPT_FILE
     for wait in (1.0, 0.0):                  # the launcher may still be writing down the page just read
-        seen = web_sources.read_web(transcript)
+        seen = web_sources.read_web(_transcript(ctx))
         found = web_sources.checked(origin["sources"], seen, now_utc()[:10])
         if all(source["opened"] for source in found):
             break
@@ -721,6 +730,7 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
                        "a long horizon each leave fewer windows. A shorter horizon, or a signal defined on more "
                        "bars, has more. No card was written and no trial is counted.",
                        outcome=trial["outcome"])
+    ask_about_pages(ctx, origin)
 
     # a second, denser look-ahead test before anything is written: more cut-offs than test_signal
     # uses, from a fresh hidden seed. Its full run also gives the values to compare with.

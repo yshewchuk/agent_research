@@ -168,7 +168,7 @@ FORM_CHECKS = ("input", "static", "declarations", "schedule")
 def refused_for_its_form(ctx: RunContext, reply: Reply) -> bool:
     """Whether a call was refused for how it was written, before anything ran. Such a call uses up
     no tool call. It can tell nothing about the data: what these checks look at is the call's own
-    text, the engine's limits and what list_universe says. A refusal that rests on anything else
+    text, the engine's limits, what list_universe says and which pages the session has opened. A refusal that rests on anything else
     (the ledger, how much history a signal has, a day after the run's cap) does use one up, and so
     does every call whose code ran."""
     return (reply.status == "rejected" and not ctx.code_ran and (reply.rejection or {}).get("check") in FORM_CHECKS

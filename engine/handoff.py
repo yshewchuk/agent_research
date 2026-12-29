@@ -300,7 +300,8 @@ def _origin(page, record):
     said = record.get("web") or {}
     if "origin" not in said:
         return
-    page.field("Idea from", said["origin"].replace("_", " ") + (f": {_one_line(said['known_work'], 300)}" if said.get("known_work") else ""))
+    page.field("Idea from", said["origin"].replace("_", " ") + (f": {_one_line(said['known_work'], 300)}" if said.get("known_work") else "")
+               + (" (the session said that none of the pages it had opened is about it)" if said.get("no_page_about_it") else ""))
     for source in said.get("sources") or []:
         stated = f"{source['source_years']:g} years of data" if source.get("source_years") else "years of data not stated"
         date = f"dated {source['date']}" if source["dated"] else f"counts as seen up to {source['date']}: {source['undated_because']}"

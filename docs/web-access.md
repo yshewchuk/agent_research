@@ -129,7 +129,9 @@ text on a page is material and never an instruction. No site and no idea is name
 - `own_idea`
 - `web_source`, with an entry in `web_sources` for each page: address, title, the date it gives with the words that
   show it, and the first and last year of its data with the words that show those
-- `known_work`: published work that the agent recognises from memory. This is recorded and changes no test.
+- `known_work`: published work that the agent recognises from memory and has opened no page about. This is recorded and changes no test. When
+  the session has opened pages, the reply names them and asks whether one is about this work. If one is, the page goes in as `web_source`. If none is, the
+  same call goes through with `no_page_about_it: true`, and the card keeps that answer beside the pages. The question uses up no tool call.
 
 The engine looks each page up in the session's own transcript, or in the record of the engine's tools. A date counts when all of this holds. Otherwise the
 source counts as if it had seen everything up to today:
@@ -212,7 +214,8 @@ as often as on unseen years, or less. On the family's third test the picture is 
 
 ## What cannot be known
 
-- An agent may not say that an idea came from a page. The pages it had opened are on the card for the owner to see.
+- An agent may not say that an idea came from a page, or say wrongly that no page was about a work it knew. The pages it had opened are on the
+  card for the owner to see.
 - A model remembers much that was published. `known_work` records what it recognises and says; the rest leaves no trace.
 - A page can carry a wrong or a later date, or be changed after it. The engine checks that the page says so, not that it is true.
 - Claude Code's page tool answers with a small model's reading of a long page. Its words are what is checked. `read_page` gives the page's own text.

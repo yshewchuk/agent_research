@@ -161,7 +161,7 @@ def opened_before(web: Mapping) -> list[dict]:
 # ---------- what the session says ----------
 
 def take_origin(inp, args: Mapping) -> dict:
-    """The fields `origin`, `known_work` and `web_sources` of a call, each problem noted on `inp` (tools/common.py)."""
+    """The fields `origin`, `known_work`, `web_sources` and `no_page_about_it` of a call, each problem noted on `inp` (tools/common.py)."""
     origin = args.get("origin")
     if origin not in ORIGINS:
         inp.problem(f"origin is required: one of {', '.join(ORIGINS)}")
@@ -172,7 +172,23 @@ def take_origin(inp, args: Mapping) -> dict:
         given = []
     if origin == "web_source" and not given:
         inp.problem("web_sources is required when origin is web_source: one entry for each page")
-    return {"origin": origin, "known_work": work, "sources": [_source(inp, s, i) for i, s in enumerate(given, 1)]}
+    none = args.get("no_page_about_it")
+    if none is not None and not isinstance(none, bool):
+        inp.problem("no_page_about_it must be true or false")
+    return {"origin": origin, "known_work": work, "sources": [_source(inp, s, i) for i, s in enumerate(given, 1)],
+            **({"no_page_about_it": True} if none and origin == "known_work" else {})}
+
+
+def pages_in_question(origin: Mapping, web: Mapping) -> str | None:
+    """What an agent is asked that names a work it knew before, with no page, in a session that has opened some: a work
+    whose page was opened is a web source. None once it has said that none of them is about the work."""
+    if origin["origin"] != "known_work" or origin["sources"] or origin.get("no_page_about_it"):
+        return None
+    opened = {address_key(p["url"]): p["url"] for p in web["pages"] if p["opened"]}
+    return None if not opened else (
+        f"This session opened {len(opened)} page(s) before this call: {', '.join(opened.values())}. Is one of them about this work? Then the "
+        "idea counts as coming from that page, also when you knew the work before: send the call again with origin web_source and "
+        "the page in web_sources. If none of them is, send the same call again with no_page_about_it true. Nothing is recorded yet, and nothing is lost.")
 
 
 def _source(inp, given: Mapping, number: int) -> dict:

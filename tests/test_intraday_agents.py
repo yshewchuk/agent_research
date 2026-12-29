@@ -59,7 +59,7 @@ def test_evaluator_refused_before_model_or_copy(research_instance, tmp_path, cap
 def test_upgrade_supplies_the_track_texts(research_instance, capsys):
     path = research_instance.path
     files = [path / "roles" / "finder_intraday.md", *sorted((path / "assignments").glob("finder_intraday*"))]
-    assert len(files) == 5
+    assert len(files) == 6
     for f in files:
         f.unlink()
     command = ["upgrade-instance", "--instance", str(path)]

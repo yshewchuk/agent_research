@@ -752,7 +752,8 @@ DEVELOPER_INTRADAY = {
 _ORIGIN = (
     " This session can read the web, so say where the idea came from, as `origin`: `own_idea`; `web_source` when a page you "
     "opened gave you the idea or a part of it, such as its formula, a setting or the fund to try, also when you have changed or improved it since; or `known_work` for published work "
-    "that you recognise from memory, named in `known_work`. For each page send an entry in `web_sources`: its `url` as you opened it, its `title`, "
+    "that you recognise from memory and have opened no page about in this session, named in `known_work`. Once you have opened one, the idea is a "
+    "`web_source` with that page, also when you knew the work before. For each page send an entry in `web_sources`: its `url` as you opened it, its `title`, "
     "`published`, the date the page gives (its latest update when it names one; leave it out when it gives none), and "
     "`date_quote`, the words that show it. When the page says which years of data its result rests on, send them as `data_from` and `data_to` "
     "with the words that show them as `data_quote`. Copy the words exactly as WebFetch returned them: they are looked up in its "
@@ -764,6 +765,8 @@ _ENGINE_ORIGIN = _ORIGIN.replace(
 _ORIGIN_FIELDS = {
     "origin": {"type": "string", "enum": list(ORIGINS), "description": "Where the idea came from."},
     "known_work": _text("For known_work: which published work.", MAX_TITLE),
+    "no_page_about_it": {"type": "boolean", "description": "For known_work, when the reply has named the pages you opened: true when none of them "
+                                                           "is about this work. Leave it out until you are asked."},
     "web_sources": {"type": "array", "maxItems": MAX_WEB_SOURCES, "description": "For web_source: the pages the idea came from.",
                     "items": _object({
                         "url": _text("The address you opened.", MAX_URL),

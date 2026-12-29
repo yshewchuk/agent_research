@@ -186,7 +186,7 @@ def test_only_two_tools_change_and_only_with_web_access(store):
         plain, without, with_ = all_of({}), all_of({"web": {"access": False, "chosen": SET}}), all_of({"web": ON})
         assert plain == without
         assert [n for n in plain if plain[n] != with_[n]] == [name]
-        assert set(with_[name][1]["properties"]) - set(plain[name][1]["properties"]) == {"origin", "known_work", "web_sources"}
+        assert set(with_[name][1]["properties"]) - set(plain[name][1]["properties"]) == {"origin", "known_work", "web_sources", "no_page_about_it"}
         assert with_[name][1]["required"] == [*plain[name][1]["required"], "origin"]
 
 
@@ -269,9 +269,9 @@ def test_a_session_from_the_command_to_the_card(tmp_path, capsys):
 class Session:
     """One session with web access whose transcript shows it opening pages, by the tool server's own code."""
 
-    def __init__(self, inst, role="finder", store="curated", pages=()):
+    def __init__(self, inst, role="finder", store="curated", pages=(), web=ON):
         self.inst, self.replies = inst, []
-        self.run = start_run(inst, open_storage(inst), role, store, web=ON)["id"]
+        self.run = start_run(inst, open_storage(inst), role, store, web=web)["id"]
         self.tools = ToolSession(inst, self.run)
         lines = []
         for i, (url, text) in enumerate(pages):

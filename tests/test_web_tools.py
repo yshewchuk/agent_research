@@ -38,7 +38,8 @@ from tests.test_fresh_eyes import write
 from tests.test_intraday_tools import PLANTED, TO_CLOSE, inst as five_minute_inst  # noqa: F401
 from tests.test_stock_group_tool import OUTCOME, instance
 from tests.test_stock_groups import needs_sandbox
-from tests.test_web_access import CLOSED_ADDRESSES, MOMENTUM, ODD_ADDRESSES
+from tests.test_web_access import CLOSED_ADDRESSES, MOMENTUM, ODD_ADDRESSES, Session, dated
+from tests.test_web_access import page as page_of
 from tests.web_stub import EXTRACT, KEYS, METADATA, SEARCH, TRANSCRIPT, VIDEOS, Stand
 
 ON = {"access": True, "chosen": SET, "tools": "engine"}
@@ -170,12 +171,14 @@ def test_an_assignment_that_needs_the_web(tmp_path, store, file):
     set_config(inst, "agents", web_tools="engine", web_access_share=0.5)
     for provider in ("claude", "codex"):
         assert choose(inst, "finder", store, provider=provider, assignment=file) == {**ON, "chosen": ASSIGNMENT}     # never drawn
-    for refused in (dict(wanted=False), dict(store="disguised"), dict(role="evaluator")):
+    for refused in (dict(wanted=False), dict(store="disguised")):
         with pytest.raises(AgentError, match="needs web access"):
             choose(inst, **{"role": "finder", "store": store, "assignment": file, **refused})
-    # and by any other way: a session, a trial
-    with pytest.raises(AgentError, match="needs web access"):
-        launcher.run_agent(inst, "finder", store, file, model="m")
+    # and by any other way: a session of any role, a trial
+    assert choose(inst, "evaluator", store, assignment=file) is None
+    for role in ("finder", *(["evaluator"] if store == "curated" else [])):       # nothing is evaluated on five-minute bars yet
+        with pytest.raises(AgentError, match="needs web access"):
+            launcher.run_agent(inst, role, store, file, model="m")
     with pytest.raises(AgentError, match="needs web access"):
         run_trial(inst, tmp_path / "out", store, file, model="m")
     assert not (tmp_path / "out").exists() and not Ledger(inst.ledger_dir).runs()
@@ -252,6 +255,7 @@ def test_what_the_agent_is_told():
         assert "as read_page returned them" in text(ON) and "for a video the day it was posted" in text(ON) and "WebFetch" not in text(ON)
         for web in (ON, {"access": True, "chosen": SET}):
             assert "also when you have changed or improved it since" in text(web)
+            assert "have opened no page about in this session" in text(web) and "also when you knew the work before" in text(web)
     for description, schema in web_tools.SPECS.values():
         assert "/root" not in description and "instance" not in description and schema["additionalProperties"] is False
 
@@ -560,6 +564,71 @@ def test_the_keys_are_nowhere(web, monkeypatch, caplog):
         assert key not in said and holding(web.inst.path, key) == [".env"] and holding(web.stand.folder, key) == (["answers.json"] if key == TAVILY_KEY else [])
     assert {(r["host"], r["path"]) for r in web.stand.requests()} <= {("api.tavily.com", SEARCH), ("api.tavily.com", EXTRACT), *(
         ("transcriptapi.com", p) for p in (VIDEOS, TRANSCRIPT, METADATA))}
+
+
+# ---------- a known work whose page was opened ----------
+
+@needs_sandbox
+@pytest.mark.parametrize("kind", ["claude", "engine"])
+def test_a_known_work_is_a_web_source_once_its_page_was_opened(tmp_path, monkeypatch, capsys, kind):
+    inst = instance(tmp_path / "inst", enabled=False, table=False)
+    give_keys(inst)
+    (paper, words), other = page_of("2021-11-12"), "https://example.org/other"
+    stand = Stand(tmp_path / "stand", pages={paper: words, other: "Something else."})
+    monkeypatch.setattr(web_services, "TRANSPORT", stand.transport())
+    known = {"origin": "known_work", "known_work": "A paper"}
+
+    def session(role, *pages):
+        if kind == "claude":
+            return Session(inst, role, pages=[(a, words if a == paper else "Something else.") for a in pages])
+        made = Session(inst, role, web=ON)
+        for address in pages:
+            made.call("read_page", address=address)
+        return made
+
+    def asked(by, name, pages, **args) -> None:
+        """The call is not accepted: the reply names the pages, and it has cost and recorded nothing."""
+        before = by.tools.remaining()
+        for more in ({}, {"no_page_about_it": False}):
+            doc = by.tools.call(name, {**args, **known, **more}).document
+            assert doc["status"] == "rejected" and doc["trials"] == 0 and doc["budget"] == before
+            assert f"opened {len(pages)} page(s) before this call: {', '.join(pages)}." in doc["rejection"]["message"]
+            assert "origin web_source" in doc["rejection"]["message"] and "no_page_about_it true" in doc["rejection"]["message"]
+
+    def signal(pages, answer):
+        by = session("finder", *pages)
+        trial = by.call("test_signal", code=MOMENTUM, outcome=OUTCOME)["trial_id"]
+        args = dict(trial_id=trial, title="t", predicts="p", reason="r")
+        if pages:
+            asked(by, "register_signal", pages, **args)
+        card = ledger.read_signal(by.call("register_signal", **args, **answer)["signal_id"])
+        end_run(inst, by.run)
+        return by.run, card
+
+    ledger = Ledger(inst.ledger_dir)
+    _run, card = signal([], known)                             # as before: nothing is asked, and nothing more is kept
+    assert card["web"]["known_work"] == "A paper" and card["web"]["pages"] == [] and "no_page_about_it" not in card["web"] and "idea" not in card
+    run, card = signal([other], {**known, "no_page_about_it": True})
+    assert card["web"]["no_page_about_it"] is True and [p["url"] for p in card["web"]["pages"]] == [other] and "idea" not in card
+    assert main(["handoff", "--run", run, "--instance", str(inst.path)]) == 0
+    assert "known work: A paper (the session said that none of the pages it had opened is about it)" in capsys.readouterr().out
+    _run, card = signal([other, paper], dated("2021-11-12"))
+    assert card["idea"]["date"] == card["unseen"]["discount"]["date"] == "2021-11-12" and card["web"]["origin"] == "web_source"
+
+    set_config(inst, "research", finder_unseen_bars=0)         # so that a developer may read a signal of pure noise
+    sid = ledger.signals()[0]["signal_id"]
+    for weight, pages, answer in ((0.5, [other], {**known, "no_page_about_it": True}), (0.4, [other, paper], dated("2021-11-12"))):
+        by = session("developer", *pages)
+        code = (f'PARAMS = {{"weight": {weight}}}\nSIGNALS = ["{sid}"]\n\n\ndef decide(data, state, params):\n'
+                f'    s = state.signal("{sid}").iloc[-1]\n    return {{"SPY": params["weight"]}} if s > 0 else {{}}\n')
+        by.call("run_research_backtest", code=code)
+        args = dict(code=code, title="t", description="d", rationale="r")
+        asked(by, "submit_strategy", pages, **args)
+        assert len(ledger.strategies()) == (weight == 0.4)
+        spec = ledger.read_strategy(by.call("submit_strategy", **args, **answer)["strategy_id"])
+        end_run(inst, by.run)
+        assert spec["web"]["origin"] == answer["origin"] and spec["web"].get("no_page_about_it") == answer.get("no_page_about_it")
+        assert (spec.get("idea") or {}).get("date") == ("2021-11-12" if weight == 0.4 else None)
 
 
 # ---------- whole sessions ----------

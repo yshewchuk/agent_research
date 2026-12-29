@@ -16,7 +16,7 @@ from engine.gates.outlook import holdout_bar
 from engine.gates.settings import resolve_settings
 from engine.heldback import STANDARD_ERRORS
 from engine.recheck import report
-from engine.sources import checked, discount, discount_factor, idea_behind, label, read_web, take_origin
+from engine.sources import checked, discount, discount_factor, idea_behind, label, pages_in_question, read_web, take_origin
 from engine.tools.common import Inputs, Rejected
 from tests.stores import set_config
 from tests.study_source_discount import shares
@@ -106,6 +106,23 @@ def test_a_wrong_answer_is_explained(args, said):
     take_origin(inp, args)
     with pytest.raises(Rejected, match=said):
         inp.check()
+
+
+def test_only_a_known_work_without_a_page_is_asked_about():
+    def asked(pages=(("https://example.org/a", True), ("http://www.example.org/a/", True), ("https://example.org/b", False)), **args):
+        inp = Inputs(args, "origin", "known_work", "web_sources", "no_page_about_it")
+        origin = take_origin(inp, args)
+        inp.check()
+        return pages_in_question(origin, {"pages": [{"url": url, "opened": opened} for url, opened in pages]})
+
+    known = {"origin": "known_work", "known_work": "A paper"}
+    question = asked(**known)                                  # one page opened twice, and one that could not be opened
+    assert question.startswith("This session opened 1 page(s) before this call: http://www.example.org/a/.")
+    assert asked(**known, no_page_about_it=False) == question
+    for args in ({**known, "no_page_about_it": True}, {**known, "web_sources": [SOURCE]}, {"origin": "own_idea"}, {**known, "pages": ()}):
+        assert asked(**args) is None
+    with pytest.raises(Rejected, match="no_page_about_it must be true or false"):
+        asked(**known, no_page_about_it="yes")
 
 
 def test_a_known_work_or_an_own_idea_has_no_date():
