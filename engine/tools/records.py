@@ -8,7 +8,8 @@ from collections import Counter
 
 from .. import confirmation
 from ..gates.claims import claim_of
-from ..gates.tested import TESTED, UNSEEN_NOTE, for_agents
+from ..gates.tested import TESTED, for_agents
+from ..gates.tested import UNSEEN_NOTE as TESTED_NOTE
 from ..ledger import TooManyRequests, now_utc
 from ..payoff import displayed
 from ..outcomes import GROUP_KIND, OUTCOME_KINDS, definition_note
@@ -204,7 +205,7 @@ def _full(ctx: RunContext, kind: str, ident: str, rec: dict) -> dict:
                 development["walk_forward"] = {k: v for k, v in development["walk_forward"].items()
                                                if k != "beside_fixed_mix"}
         if any(e["verdict"] == TESTED for e in item["evaluations"]):
-            item["evaluations_note"] = UNSEEN_NOTE
+            item["evaluations_note"] = TESTED_NOTE
         item.update(description=rec.get("description"), rationale=rec.get("rationale"), params=rec.get("params"),
                     development=development, trials_behind=rec.get("trials"))
     else:

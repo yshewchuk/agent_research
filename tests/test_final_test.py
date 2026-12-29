@@ -13,7 +13,7 @@ from engine.agents import earlier_market
 from engine.agents.review_scoring import load_review_answers
 from engine.evaluation import EvaluationError
 from engine.gates import GATES, REJECTED, TESTED, clears_bar, read_verdict
-from engine.gates.tested import STRENGTH
+from engine.gates.tested import STRENGTH, faults
 from engine.ledger import Ledger
 from engine.runs import end_run, start_run
 from engine.sessions import next_session
@@ -137,7 +137,7 @@ def test_agents_get_the_same_replies_whatever_the_test_showed(inst, monkeypatch)
     for whole in (True, False):                               # records with the figures of development, and without them
         assert len({text for name, text in seen.items() if ("figures" in RISKY[name][0]) is whole}) == 1
     for text in seen.values():
-        assert "tested" in text and "How it went is not shown" in text
+        assert "tested" in text and text.count("How it went is not shown to any agent.") == 2      # the strategy's card, and the reply of `evaluate`
         assert not any(word in text for word in ("rejected", ': "passed"', "ev-0001 passed", "clears_bar", "yearly_result",
                                                  "insufficient", "enough_declines", "too_few_declines"))
         assert not any(str(number) in text for number in SECRETS)
@@ -260,8 +260,12 @@ def test_older_review_answers_hold_the_verdict_a_session_gets_now(tmp_path):
     row = {"kind": "made_up", "finding": "clean", "holdout_released": True, "lines": {}}
     rows = {"str-0001": dict(row, verdict="passed", failure_category=None, failed_checks=[]),
             "str-0002": dict(row, verdict="rejected", failure_category="holdout", failed_checks=["edge_t"]),
-            "str-0003": dict(row, verdict="rejected", failure_category="screen", failed_checks=["edge_t"], holdout_released=False)}
+            "str-0003": dict(row, verdict="rejected", failure_category="screen", failed_checks=["edge_t"], holdout_released=False),
+            "str-0004": dict(row, verdict="rejected", failure_category="holdout", failed_checks=["costs"], final_test_faults=["costs"])}
     file = tmp_path / "answers.json"
     file.write_text(json.dumps({"store": "disguised", "strategies": rows}))
     found = load_review_answers(file, "disguised", list(rows))
-    assert [(r["verdict"], r["failure_category"]) for r in found.values()] == [(TESTED, None), (TESTED, None), ("rejected", "screen")]
+    assert [(r["verdict"], r["failure_category"]) for r in found.values()] == [
+        (TESTED, None), (TESTED, None), ("rejected", "screen"), ("rejected", "holdout")]
+    assert faults(FAULTS["dearer costs broke off"]) == ["costs"] and faults(FAULTS["maximum risk"]) == ["maximum_risk"]
+    assert not any(faults(found) for found, _ in WITHOUT_FAULT.values())

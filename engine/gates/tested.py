@@ -32,13 +32,17 @@ def _of_strength(check: Mapping) -> bool:
     return check["name"] in STRENGTH and not {"error", "breach"} & (check.get("numbers") or {}).keys()
 
 
+def faults(evaluation: Mapping) -> list[str]:
+    """The names of the failed checks of a final test that found a fault, and not a weak result."""
+    return [c["name"] for c in _last_gate(evaluation).get("checks") or [] if c.get("passed") is False and not _of_strength(c)]
+
+
 def read_verdict(evaluation: Mapping) -> tuple[str | None, str | None]:
     """(the verdict, the failure category) of a recorded evaluation as they are read today. An older `passed` is `tested`,
     and so is an older `rejected` at the final test where nothing but the strength of the result fell short."""
     verdict, category = evaluation.get("verdict"), evaluation.get("failure_category")
     if verdict == REJECTED and evaluation.get("holdout_released"):
-        failed = [c for c in _last_gate(evaluation).get("checks") or [] if c.get("passed") is False]
-        if failed and all(map(_of_strength, failed)):
+        if any(c.get("passed") is False for c in _last_gate(evaluation).get("checks") or []) and not faults(evaluation):
             verdict = TESTED
     return (TESTED, None) if verdict in (PASSED, TESTED) else (verdict, category)
 

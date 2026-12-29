@@ -30,7 +30,8 @@ def load_review_answers(path, store, ids):
 
 def _as_read_today(row):
     """Answers written when a final test still passed or rejected a strategy, with the verdict that a session gets now."""
-    checks = [{"name": name, "passed": False} for name in row.get("failed_checks") or []]
+    broken = row.get("final_test_faults") or []             # a name alone does not say that a run broke off
+    checks = [{"name": name, "passed": False, "numbers": {"error": True} if name in broken else {}} for name in row.get("failed_checks") or []]
     verdict, category = read_verdict({**row, "report": {"gates": [{"name": "holdout", "checks": checks}]}})
     return {**row, "verdict": verdict, "failure_category": category}
 
