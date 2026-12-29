@@ -30,6 +30,9 @@ JOBS = {RETURN: "Return: more than the fixed mix at its own average holdings",
         LOWER_RISK: "Lower risk: smaller swings than that mix, for little or no return given up",
         STEADY: "Steady growth: a steadier gain over cash than either mix",
         FALLING: "Falling markets: gains while the market falls, beyond that mix"}
+# what an opened test showed, in the measure of the job (strategy_evidence)
+BEYOND = {RETURN: "a year beyond the fixed mix", LOWER_RISK: "a year of growth beyond the fixed mix",
+          STEADY: "a year for being steadier than the harder mix", FALLING: "a year beyond the fixed mix, in the declines"}
 # Forecasts can be told from nothing once their unseen years add up to this much, in standard errors squared: a one-sided
 # test at 5% then finds them right in 8 of 10 cases, if they are right
 ENOUGH = (1.6449 + 0.8416) ** 2
@@ -197,8 +200,9 @@ def strategy_list(inst: Instance, store: str = "curated", cards_only: bool = Fal
             others += 1
             continue
         try:
+            test = final_test(ledger, spec, evaluation)
             s = read(spec, side, settings.return_weight)
-            add_test(s, side, final_test(ledger, spec, evaluation), settings.return_weight)
+            add_test(s, side, test, settings.return_weight)
             found[sid] = s
         except (ValueError, KeyError, TypeError) as e:
             unranked[sid] = str(e) if isinstance(e, ValueError) else "its record lacks a figure"
@@ -315,11 +319,15 @@ def _strategy(place: int, row: Row, settings: Settings) -> Iterator[str]:
     paper = _stretch(main.paper[0]) if main.paper[0] else "none"
     test = (_stretch(main.test[0]) + (f" ({s.test})" if s.copies else "")) if main.test[0] else s.test
     yield f"         Years: {main.development[0]:.1f} on development, final test {test}, paper {paper}."
+    if main.test[0]:
+        swings = f"; its swings there were worth {_points(s.sides['risk'].test[1])}" if "risk" in s.sides and s.sides["risk"].test[0] else ""
+        yield f"         Final test: {_points(main.test[1])} {BEYOND[s.claim]}, over {_stretch(main.test[0])}{swings}."
     text = (f"Development: {_points(main.development[1])} a year as the average of {s.settings} settings, {_points(s.submitted)} as submitted"
             if s.settings > 1 else f"Development: {_points(s.submitted)} a year; only one setting is on record")
     text += f", {_points(s.dear)} at twice the costs" if s.dear is not None else ", not known at twice the costs"
     if "risk" in s.sides:
         text += f". Its swings beside the mix's are worth {_points(s.sides['risk'].development[1])}"
+        text += " (counted as 0 where an older record does not hold them)" if s.older else ""
     yield f"         {text}."
     day = "not known" if s.day is None else f"{s.day:.1%}"
     fall = "not known" if s.fall is None else f"{-s.fall:.1%}"

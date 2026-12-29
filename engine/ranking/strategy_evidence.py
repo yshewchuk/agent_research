@@ -72,6 +72,7 @@ class Strategy:
     strength: dict[str, float] = field(default_factory=dict)      # of its signals together, for each side
     signals: frozenset = frozenset()             # their places among the ranked signals, near-copies as one
     copies: list["Strategy"] = field(default_factory=list)
+    older: bool = False          # an evaluation from before `figures` holds no swings: what they are worth counts as 0
 
     @property
     def strategy_id(self) -> str:
@@ -93,13 +94,31 @@ def development_side(evaluation: Mapping) -> dict:
 
 
 def final_test(ledger: Ledger, spec: Mapping, evaluation: Mapping) -> dict | None:
-    """What the final test said: None until the ledger records the release of this strategy's test."""
+    """What the final test said: None until the ledger records the release of this strategy's test. Raises ValueError where
+    an older record lacks the figure of its job, so that an opened test never passes for one that is not opened."""
     release = ledger.holdout_release(spec["checksum"])
     if (release is None or release.get("strategy_id") != spec["strategy_id"]
             or evaluation.get("checksum") != spec["checksum"]):
         return None
     gate = next((g for g in (evaluation.get("report") or {}).get("gates") or [] if g["name"] == GATES[-1]), {})
-    return {"figures": (evaluation.get("figures") or {}).get("holdout"), "bars": (gate.get("numbers") or {}).get("bars")}
+    figures = _older_test(claim_of(spec), gate) if evaluation.get("figures") is None else evaluation["figures"].get("holdout")
+    return {"figures": figures, "bars": (gate.get("numbers") or {}).get("bars")}
+
+
+def _older_test(claim: str, gate: Mapping) -> dict:
+    """The figures of a final test in an evaluation from before `figures` was kept (engine/gates, up to 23 December 2026).
+
+    Its one check held the return over the fixed mix: the mean daily difference to a mix at the average holdings of
+    development, times the days of a year. That is `annual_edge` of today's figures, to the last digit, and so is the
+    worst fall. The swings are not there, for development neither, so nothing is counted for the risk. What that leaves
+    out is `worth` of them: with a mix that earns 8% a year and swings a fifth smaller or larger than the mix's, 0.8
+    points a year."""
+    found = next((c.get("numbers") or {} for c in gate.get("checks") or [] if c["name"] == "edge_t"), {})
+    numbers = gate.get("numbers") or {}
+    if claim != RETURN or found.get("annual_edge") is None or not numbers.get("bars"):
+        raise ValueError("its final test was opened, but its older record does not hold the figure for this job")
+    return {"difference": {"annual_edge": found["annual_edge"], "edge_t": found.get("t"), "downside_swings": None, "downside_t": None},
+            "strategy": {"worst_fall": numbers.get("max_drawdown")}}
 
 
 def new_days_are_safe(rows: Sequence[Mapping], last_day) -> bool:
@@ -203,6 +222,7 @@ def tries_of(spec: Mapping) -> int:
 def read(spec: dict, side: Mapping, weight: float) -> Strategy:
     """A strategy from its development side alone. Raises ValueError where a figure its job needs is not there."""
     claim, found, development = claim_of(spec), side["figures"], spec.get("development") or {}
+    older = found is None
     full = development.get("full_period") or {}
     try:
         numbers = (side["gates"].get("audit") or {}).get("numbers") or {}
@@ -226,7 +246,7 @@ def read(spec: dict, side: Mapping, weight: float) -> Strategy:
     return Strategy(spec, claim, sides, base, 1 + len(near), side.get("tries") or tries_of(spec), dear[0][0] if dear else None,
                     (found.get("strategy") or {}).get("worst_fall", full.get("max_drawdown")),
                     orders=None if full.get("orders") is None else full["orders"] / years,
-                    turnover=None if full.get("turnover") is None else full["turnover"] / years)
+                    turnover=None if full.get("turnover") is None else full["turnover"] / years, older=older)
 
 
 def add_test(s: Strategy, side: Mapping, test: Mapping | None, weight: float) -> None:
@@ -339,4 +359,4 @@ def as_one(members: Sequence[Strategy]) -> Strategy:
                     middle(m.orders for m in members), middle(m.turnover for m in members),
                     f"{opened[0].test} for {', '.join(m.strategy_id for m in opened)} only" if opened else "not opened",
                     {name: middle(m.strength.get(name) for m in members) for name in first.strength},
-                    frozenset().union(*(m.signals for m in members)), list(members[1:]))
+                    frozenset().union(*(m.signals for m in members)), list(members[1:]), any(m.older for m in members))
