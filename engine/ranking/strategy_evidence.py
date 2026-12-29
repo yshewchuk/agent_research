@@ -307,12 +307,12 @@ def as_one(members: Sequence[Strategy]) -> Strategy:
         sides[name] = Side(middle(x.noise for x in some), *(
             (middle(y for y, _ in have), _joined(*have)[1]) if (have := [st for x in some if (st := getattr(x, part))[0] > 0]) else NONE
             for part in ("development", "test", "paper")))
-    first = members[0]
+    first, opened = members[0], [m for m in members if m.test != "not opened"]
     return Strategy(first.spec, first.claim, sides, middle(m.submitted for m in members), sum(m.settings for m in members),
                     max(m.tries for m in members), middle(m.dear for m in members),
                     max((m.fall for m in members if m.fall is not None), default=None),
                     min((m.day for m in members if m.day is not None), default=None),
                     middle(m.orders for m in members), middle(m.turnover for m in members),
-                    next((m.test for m in members if m.test != "not opened"), "not opened"),
+                    f"{opened[0].test} for {', '.join(m.strategy_id for m in opened)} only" if opened else "not opened",
                     {name: middle(m.strength.get(name) for m in members) for name in first.strength},
                     frozenset().union(*(m.signals for m in members)), list(members[1:]))

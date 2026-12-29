@@ -55,6 +55,7 @@ class Listing:
     replayed: bool
     paper_out: dict[str, str]    # paper accounts left out, and why
     new_days: bool               # whether the signals' new days count
+    closed: int                  # strategies in the jobs whose final test is not opened
     trust: tuple[float, float, float, float] | None              # `trusted`
 
 
@@ -240,7 +241,8 @@ def listed(store: str, strategies: Sequence[Strategy], settings: Settings, holdi
         single += ones
         if ones:
             jobs[claim] = ordered(ones, settings)
-    return Listing(store=store, settings=settings, jobs=jobs, apart=apart, trust=trusted(single, settings), **more)
+    closed = sum(s.test == "not opened" for s in strategies if s.strategy_id not in out)
+    return Listing(store=store, settings=settings, jobs=jobs, apart=apart, closed=closed, trust=trusted(single, settings), **more)
 
 
 # ---------- the page ----------
@@ -311,7 +313,7 @@ def _strategy(place: int, row: Row, settings: Settings) -> Iterator[str]:
            f"{_line(s.spec.get('title'))}")
     yield f"         {_why(s, e)}"
     paper = _stretch(main.paper[0]) if main.paper[0] else "none"
-    test = _stretch(main.test[0]) if main.test[0] else s.test
+    test = (_stretch(main.test[0]) + (f" ({s.test})" if s.copies else "")) if main.test[0] else s.test
     yield f"         Years: {main.development[0]:.1f} on development, final test {test}, paper {paper}."
     text = (f"Development: {_points(main.development[1])} a year as the average of {s.settings} settings, {_points(s.submitted)} as submitted"
             if s.settings > 1 else f"Development: {_points(s.submitted)} a year; only one setting is on record")
@@ -352,9 +354,8 @@ def report(r: Listing) -> Iterator[str]:
         yield from (f"  {sid}: {_line(why)}" for sid, why in sorted(r.unranked.items()))
     if r.others:
         yield f"Not listed: {r.others} more, which did not pass the checks on development data."
-    closed = sum(m.test == "not opened" for rows in r.jobs.values() for row in rows for m in [row.strategy, *row.strategy.copies])
-    if closed:
-        yield f"The final tests of {closed} of the listed strategies are not opened. Nothing of those years was read."
+    if r.closed:
+        yield f"The final tests of {r.closed} of the listed strategies are not opened. Nothing of those years was read."
     if not r.new_days:
         yield ("The signals' new days (research signals new-days) are left out: without a holdout_last_day in config/evaluation.yaml that "
                "lies before them, they may fall inside a final test still to come.")

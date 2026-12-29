@@ -45,11 +45,12 @@ much as risk (`return_weight`). Swings come back year after year and profits muc
 signals about volatility or volume support the risk.
 
 Beside the figure stand the result at twice the costs, the worst fall, the worst day, and how much the strategy trades. These do not
-move it. You can set a limit on three of them in `config/data.yaml`. A strategy beyond a limit is listed apart, and so is one whose
+move it. The worst day is that of development and paper, since a final test records none. You can set a limit on three of them in `config/data.yaml`. A strategy beyond a limit is listed apart, and so is one whose
 figure is not known. The defaults hold no limit.
 
 **Near-copies** stand together and count once, by their average, with the largest number of tries among them. They are found as
-`research strategies similar` finds them, inside one job.
+[`research strategies similar`](evaluation.md#similar-submissions) finds them, by what they hold, inside one job. The same strategy at half
+the size holds different weights, so it is not found.
 
 **The share of the money** is what each strategy would get if money were split by expected result inside its job. It only illustrates how
 far apart they stand. It knows nothing of how strategies move together, and it is not advice.
@@ -60,17 +61,17 @@ The days after a strategy's cap are held back for its final test. The list reads
 release of that strategy's own test:
 
 - One function reads a final test (`final_test` in `engine/ranking/strategy_evidence.py`), and it asks the ledger for the release first.
-- Of an evaluation, only the first five checks and the development figures are looked at. Its verdict is not, since a test decides it.
+- Of an evaluation, only the first five checks and the development figures count. Its verdict does not, since a test decides it.
 - Strategies are run again only on their session's own copy of the data, which ends at the cap.
-- Signals are ranked on the days up to the cap. Their [new days](ranking.md#new-days) count only if `holdout_last_day` in
+- A strategy's signals are ranked beside those that were measured on no later day than its cap. Their [new days](ranking.md#new-days) count only if `holdout_last_day` in
   `config/evaluation.yaml` is set and lies before all of them. Without it a coming test would run through those days. The list says so.
 
 Paper days count as they are recorded. [Paper trading](paper-trading.md) starts them after the sealed years, and leaves out a period that
 a later test overlaps.
 
 `tests/test_rank_strategies.py` holds the proof. An evaluation without a release gets sealed results that would change the list: the list
-stays the same to the letter, and it breaks if a sealed field is so much as touched. Prices after the cap are changed: again the same.
-Once the release is recorded, the same results count.
+stays the same to the letter, and the test fails if a sealed field is so much as touched. Prices after the cap are changed, and a signal
+that was measured on later days is added: again the same. Once the release is recorded, the same results count.
 
 ## How far to believe it
 

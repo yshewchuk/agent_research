@@ -339,6 +339,7 @@ def test_near_copies_do_not_add_up_their_unseen_days():
     one, two = made("str-0001", unseen=(1.0, 0.06)), made("str-0002", unseen=(1.0, 0.02))
     assert as_one([one, two]).sides["return"].paper == pytest.approx((1.0, 0.04))
     assert as_one([one, made("str-0003")]).sides["return"].paper == (1.0, 0.06)
+    assert as_one([one, two]).test == "not opened" and as_one([one, dataclasses.replace(two, test="opened")]).test == "opened for str-0002 only"
 
 
 def test_a_strategy_beyond_a_limit_of_the_owner_is_listed_apart(world):
