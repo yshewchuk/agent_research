@@ -51,6 +51,8 @@ def decide(data, state, params):
 
 An empty dict sells everything; `None` changes nothing.
 
+A strategy can also see its own trades. `state.position("QRS")` gives the average price paid for a fund held now, the bars it has been held, the highest and lowest close since and the return since entry (`None` when it is not held), and `state.bars_since_sold("QRS")` the bars since it was last sold; `list_universe` describes both.
+
 A strategy is measured from the first day on which every signal it reads has a value and every fund it may hold (`list_universe` says which), bought or not, has a price. Nothing before that day counts, for the strategy or for the benchmarks beside it, and the backtest reply gives the day as `measured_from`. If a signal starts late and another confirmed signal can do its work until then, name that one as its stand-in beside `SIGNALS`, with both listed there, as in `STAND_INS = {"sig-0002": "sig-0001"}`, and read the stand-in only while the first has no value; the measurement then starts where each signal or its stand-in has one. A period too short to measure fails as too little evidence, like any other.
 
 ## How you will be judged

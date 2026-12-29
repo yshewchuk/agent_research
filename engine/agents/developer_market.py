@@ -55,7 +55,7 @@ from ..util import pretty_json
 from ..workingcopy import STORE_ROOTS
 from . import AgentError
 
-GENERATOR_VERSION = "2"
+GENERATOR_VERSION = "3"         # 3: the false volatility card is one that passed by what it adds to the baseline
 STORE = "disguised"
 
 SITUATIONS = ("tradable", "too_costly", "false_confirmed", "lower_risk", "combine")
@@ -227,7 +227,7 @@ def _make_names(rng: np.random.Generator, count: int) -> list[str]:
 
 def _check_confirmation(values: np.ndarray, finder_md, dev_md, spec: OutcomeSpec, min_abs_early: float = 0.035,
                         finder_bars: int = FINDER_BARS, dev_bars: int = DEV_BARS) -> tuple[bool, float, float]:
-    """Exact rule-2 confirmation check matching `engine/tools/signals.py` + `engine/heldback.py`."""
+    """Exact confirmation check, by the rule for what `spec` predicts, matching `engine/tools/signals.py` + `engine/heldback.py`."""
     y_f = outcome_values(finder_md, spec)
     x_f = values[:finder_bars]
     ok_f = np.isfinite(x_f) & np.isfinite(y_f)
@@ -248,7 +248,9 @@ def _check_confirmation(values: np.ndarray, finder_md, dev_md, spec: OutcomeSpec
     hst = heldback_stretch(dev_md, values[:dev_bars], spec, finder_bars)
     judged = heldback_judge(spec, fst, hst, late)
     dec = confirmation({"measurements": {"rank_correlation": early}, "unseen": {"judged": judged}})
-    return dec["status"] == CONFIRMED, float(early), float(late)
+    # a volatility card says which way it points from `early`: what it adds to the baseline must point there too
+    agrees = judged.get("finder_result", early) * early > 0
+    return dec["status"] == CONFIRMED and agrees, float(early), float(late)
 
 
 def _not_duplicate(values: np.ndarray, existing: list[np.ndarray], limit: float = 0.72) -> bool:
@@ -373,7 +375,7 @@ def _carried_on(rng: np.random.Generator, dev: np.ndarray, persistence: float) -
 def _pick_false_signal(candidates, finder_md, dev_md, spec: OutcomeSpec, *,
                        max_abs_early: float = 0.14) -> tuple[int, float, float] | None:
     """(which, its rank correlation on the finder's bars and on the held-back ones) of the first of `candidates`, arrays
-    of values, that passes rule-2 confirmation: a genuine false positive."""
+    of values, that passes confirmation: a genuine false positive."""
     for n, values in enumerate(candidates):
         ok, early, held = _check_confirmation(values, finder_md, dev_md, spec)
         if ok and abs(early) <= max_abs_early:
