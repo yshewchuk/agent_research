@@ -60,8 +60,16 @@ def test_an_old_line_that_lacks_the_later_fields_is_still_read(inst, ask):      
         "tool": "run_research_backtest", "status": "ok", "store": "disguised", "cap": CAP, "trials": 1,
         "backtest": {"signals": ["sig-0001"], "parameters": {"window": 5}, "outlook": {"unavailable": "no settings"}}}, code(5))
     _, (row,) = tried(ask)
-    assert row["params"] == {"window": 5} and row["claim"] == "return" and row["funds"] == []
+    assert row["params"] == {"window": 5} and row["claim"] == "return"
     assert row["annual_edge"] is row["t"] is row["walk_forward_sharpe"] is row["tries"] is None
+    assert row["funds"] is None                  # which funds it held is not on record: no list, rather than an empty one
+
+
+def test_funds_that_were_not_logged_come_from_the_mix_where_there_is_one(inst, ask):   # noqa: F811
+    made = MadeUp(inst)
+    made.add(made.confirmed())
+    backtested(made.ledger, code(20), funds=None)
+    assert tried(ask)[1][0]["funds"] == ["AAA"]
 
 
 def test_each_version_once_newest_first_and_whether_it_was_submitted(inst, ask):        # noqa: F811
