@@ -24,10 +24,12 @@ from engine.config import ConfigError, Instance
 from engine.instance import TEMPLATES, init_instance
 from engine.ledger import Ledger
 from engine.runs import end_run, start_run
-from engine.sources import ENGINE_WEB_TOOLS, TRANSCRIPT_FILE, WEB_FILE, address_key, checked, has_web, read_web, video_in
+from engine.sources import ENGINE_WEB_TOOLS, TRANSCRIPT_FILE, WEB_FILE, address_key, checked, has_web, read_calls, read_web, video_in
 from engine.storage import open_storage
 from engine.tools import ROLE_TOOLS, ToolError, call_tool, tools_for
+from engine.tools import signals as signals_tool
 from engine.tools import web as web_tools
+from engine.tools.common import Rejected
 from tests import agent_stub, codex_stub, web_stub
 from tests.agentkit import holding, use_stub
 from tests.codexkit import call as asks
@@ -191,6 +193,8 @@ def test_an_assignment_that_needs_the_web(tmp_path, store, file):
             launcher.run_agent(inst, role, store, file, model="m")
     with pytest.raises(AgentError, match="needs web access"):
         run_trial(inst, tmp_path / "out", store, file, model="m")
+    with pytest.raises(AgentError, match="needs web access"):                    # one of the rows' own assignments, not the default
+        run_trial(inst, tmp_path / "out", store, model="m", rows=[[(None, None, None), (file, None, None)]])
     assert not (tmp_path / "out").exists() and not Ledger(inst.ledger_dir).runs()
 
 
@@ -402,6 +406,27 @@ def test_a_video(web, address, layout):
     assert (dated["date"], dated["dated"], dated["source_years"]) == ("2011-03-03", True, 20)
 
 
+def test_another_port_is_another_page():
+    plain = address_key("https://example.org/a")
+    assert address_key("http://www.example.org:80/a/") == address_key("https://example.org:443/a") == plain
+    assert address_key("https://example.org:8443/a") != plain and address_key("https://example.org:none/a") == plain
+
+
+def test_a_page_that_is_written_down_a_moment_later_is_asked_about(monkeypatch):
+    page = {"url": PAGE, "opened": True}
+    seen, waits = iter([{"pages": []}, {"pages": [page]}, {"pages": []}, {"pages": []}]), []
+    monkeypatch.setattr(signals_tool, "_transcript", lambda ctx: None)
+    monkeypatch.setattr(signals_tool.web_sources, "read_web", lambda path: next(seen))
+    monkeypatch.setattr(signals_tool, "time", SimpleNamespace(sleep=waits.append))
+    known = {"origin": "known_work", "known_work": "A paper", "sources": []}
+    with pytest.raises(Rejected, match="opened 1 page"):
+        signals_tool.ask_about_pages(None, known)
+    signals_tool.ask_about_pages(None, known)                                     # none came
+    assert waits == [1.0, 1.0, 0.0]
+    signals_tool.ask_about_pages(None, {**known, "no_page_about_it": True})       # nothing is read, and nothing waited for
+    signals_tool.ask_about_pages(None, None)
+
+
 def test_addresses_of_videos():
     assert video_in("youtu.be/abcdefghij1") == "abcdefghij1" and address_key("https://youtu.be/abcdefghij1") == address_key(VIDEO)
     for other in ("https://www.youtube.com/@some", "https://www.youtube.com/watch?list=abcdefghij1", "https://youtu.be/abcdefghij12",
@@ -568,6 +593,14 @@ def test_a_page_without_text(web):
     assert not any(p["opened"] for p in read_web(web.transcript)["pages"])
 
 
+def test_a_video_that_only_the_failing_service_could_have_uses_up_nothing(web):
+    web.stand.know(pages={}, trouble={TRANSCRIPT: [402, 402]})
+    assert "TranscriptAPI has no credits left" in web.page(VIDEO)["unavailable"]
+    assert read_calls(web.inst.reports_dir / "runs" / web.run / WEB_FILE)[-1]["counts"] is False
+    alone = web_services.Services({web_services.KEYS[web_services.TAVILY]: TAVILY_KEY})
+    assert alone.video("abcdefghij1") is None                    # with one service set up there is nobody else to ask
+
+
 def test_after_the_assignment_is_closed_nothing_more_is_bought(web):
     web.stand.know(pages={PAGE: "text"})
     assert web.ask("report_nothing_found", summary="s", reasons="r")["status"] == "ok"
@@ -575,6 +608,16 @@ def test_after_the_assignment_is_closed_nothing_more_is_bought(web):
 
 
 # ---------- the keys, and where requests go ----------
+
+def test_a_key_that_comes_back_in_another_spelling(monkeypatch):
+    spelled = "".join(f"\\u{ord(c):04x}" for c in TAVILY_KEY)
+    text = '{"results": [{"url": "https://example.org/a", "raw_content": "so it is %s", "%s": 1}]}' % (spelled, spelled)
+    assert TAVILY_KEY not in text and TAVILY_KEY in json.dumps(json.loads(text))
+    monkeypatch.setattr(web_services, "TRANSPORT", web_services.httpx2.MockTransport(lambda r: web_services.httpx2.Response(200, text=text)))
+    services = web_services.Services({web_services.KEYS[web_services.TAVILY]: TAVILY_KEY})
+    assert services.page("https://example.org/a")["text"] == "so it is [hidden]"
+    assert TAVILY_KEY not in json.dumps(services._ask(web_services.TAVILY, "POST", "/extract"))
+
 
 @needs_sandbox
 def test_the_keys_are_nowhere(web, monkeypatch, caplog):

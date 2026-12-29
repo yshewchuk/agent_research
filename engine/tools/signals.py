@@ -598,8 +598,12 @@ def _transcript(ctx: RunContext) -> Path:
 
 def ask_about_pages(ctx: RunContext, origin: dict | None) -> None:
     """Asked before anything runs, and it tells nothing of the data, so the call that is sent again has cost nothing."""
-    if origin and (question := web_sources.pages_in_question(origin, web_sources.read_web(_transcript(ctx)))):
-        raise Rejected("input", question)
+    if not origin or origin["origin"] != "known_work" or origin["sources"] or origin.get("no_page_about_it"):
+        return
+    for wait in (1.0, 0.0):                  # the launcher may still be writing down the page just read
+        if question := web_sources.pages_in_question(origin, web_sources.read_web(_transcript(ctx))):
+            raise Rejected("input", question)
+        time.sleep(wait)
 
 
 def declared_origin(ctx: RunContext, origin: dict | None) -> tuple[dict | None, dict | None]:

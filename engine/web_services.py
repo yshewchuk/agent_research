@@ -41,6 +41,15 @@ class ServiceError(Exception):
     """A service gave no answer that can be used. The text is for the agent: one sentence without anything the service said."""
 
 
+def _without(key: str, value):
+    """What a service sent, with the key out of every text and every name in it."""
+    if isinstance(value, str):
+        return value.replace(key, "[hidden]")
+    if isinstance(value, list):
+        return [_without(key, v) for v in value]
+    return {_without(key, k): _without(key, v) for k, v in value.items()} if isinstance(value, dict) else value
+
+
 def _line(value) -> str:
     return " ".join(str(value or "").split())[:MAX_LINE]
 
@@ -69,7 +78,7 @@ class Services:
             status, wait = reply.status_code, reply.headers.get("Retry-After", "")
             if status == 200:
                 try:
-                    doc = json.loads(reply.text.replace(key, "[hidden]"))
+                    doc = _without(key, json.loads(reply.text))           # once decoded: JSON can spell a key in other ways
                 except ValueError:
                     doc = None
                 if not isinstance(doc, dict):
@@ -144,6 +153,7 @@ class Services:
                     about = {**known, **{k: v for k, v in about.items() if v}}
         except ServiceError as e:
             about["trouble"] = str(e)
+            trouble = trouble or (e if self._keys[TRANSCRIPTS] else None)       # without a second key there is nobody else to ask
         if not any(about.get(k) for k in ("title", "description", "transcript")):
             if trouble:
                 raise trouble

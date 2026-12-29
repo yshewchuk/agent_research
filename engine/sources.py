@@ -250,6 +250,10 @@ def address_key(url: str) -> str:
         return "youtube.com/watch?v=" + video
     parts = urlsplit(url if "//" in url else "//" + url)
     host = (parts.hostname or "").rstrip(".").removeprefix("www.")
+    try:
+        host += f":{parts.port}" if parts.port not in (None, 80, 443) else ""       # another port is another server
+    except ValueError:                                                              # no port at all, so nothing was read there
+        pass
     return host + parts.path.rstrip("/") + (f"?{parts.query}" if parts.query else "")
 
 

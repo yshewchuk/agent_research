@@ -338,7 +338,8 @@ def run_trial(source: Instance, out: str | Path, store: str, assignment: str | N
     given = {a: resolve_assignment(source, a or default)[0] for row in rows or () for a, _, _ in row}
     if evaluator and each_strategy != ("{strategy_id}" in assignment_text):
         raise AgentError("use {strategy_id} in the assignment exactly when using --each-strategy")
-    if NEEDS_WEB in assignment_text:
+    texts = [resolve_assignment(source, a or default)[1] for a in given] if rows else [assignment_text]
+    if any(NEEDS_WEB in text for text in texts):
         raise AgentError("this assignment needs web access ({needs_web}), which a trial never has: use `research agent run` on your own store")
     for v in {v for v in plan if v}:
         instance_text(source, "assignments", f"{prefix}_method_{v}.md")
