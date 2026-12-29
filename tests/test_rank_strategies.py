@@ -138,14 +138,126 @@ def test_a_final_test_counts_only_once_its_release_is_recorded(world):
     assert "The final tests of 1 of the listed strategies are not opened." in after
 
 
+def older(world, sid, edge=None, release_it=True, check="edge_t"):
+    """The strategy evaluated again as before evaluations kept `figures`. `edge`: what its final test gave, in the one check it had."""
+    done = evaluation(world.ledger.read_strategy(sid))
+    del done["figures"], done["maximum_risk"], done["claim"]
+    if edge is not None:
+        done["report"]["gates"][-1].update(
+            passed=False, numbers={"bars": 756, "first_bar": 2520, "max_drawdown": 0.33, "orders": 90, "total_return": 0.2},
+            checks=[{"name": check, "passed": False, "rule": "holdout edge t-statistic at least z(1 - 0.1 / 1)", "numbers": {
+                "annual_edge": edge, "annual_edge_volatility": 0.05, "edge_ratio": edge / 0.05, "t": edge * 20, "bar": 1.28,
+                "block_bars": 10, "returns": 755, "fair_benchmark_weights": {"BBB": 0.5}}}])
+    world.ledger.write_evaluation(done)
+    if release_it:
+        release(world, sid)
+
+
+def test_a_final_test_in_the_older_form_counts_and_says_what_it_showed(world):
+    good, untested, poor, broken = (add(world, HOLD + f"# {n}\n", title=str(n)) for n in range(4))
+    older(world, good, 0.05)
+    older(world, untested, release_it=False)
+    older(world, poor, -0.06)
+    older(world, broken, 0.05, check="account_rules")            # its test broke a rule, so no result was ever recorded
+    found = strategy_list(world.inst, cards_only=True)
+    rows = {r.strategy.strategy_id: r for r in found.jobs[RETURN]}
+    assert list(rows) == [good, untested, poor]
+    assert [rows[sid].strategy.sides["return"].test for sid in rows] == [(3.0, 0.05), (0.0, 0.0), (3.0, -0.06)]
+    assert rows[good].strategy.fall == 0.33 and rows[poor].expected.parts["test"] < 0 < rows[good].expected.parts["test"]
+    out = "\n".join(report(found))
+    assert "Final test: +5.0 a year beyond the fixed mix, over 3.0 years." in out
+    assert "Final test: -6.0 a year beyond the fixed mix, over 3.0 years." in out
+    assert out.count("Its swings beside the mix's are worth +0.0 (counted as 0 where an older record does not hold them).") == 3
+    apart = out.split("Passed on development, but not ranked:\n")[1]
+    assert apart.startswith(f"  {broken}: its final test was opened, but its older record does not hold the figure for this job")
+    assert "The final tests of 1 of the listed strategies are not opened." in out
+
+
+@pytest.mark.parametrize("claim", [c for c in CLAIMS if c != RETURN])
+def test_an_older_record_without_the_figure_of_the_job_is_listed_apart(world, claim):
+    sid = add(world, claim=claim)
+    older(world, sid, 0.05)
+    out = text(world, cards_only=True)
+    assert f"not ranked:\n  {sid}: its final test was opened, but its older record does not hold the figure for this job" in out
+    assert "   1.  " not in out
+
+
+def test_the_older_form_is_not_read_before_the_release_either(world, monkeypatch):
+    sid = add(world)
+    older(world, sid, release_it=False)
+    before = text(world, cards_only=True)
+    older(world, sid, SEALED, release_it=False)
+    assert text(world, cards_only=True) == before and "final test not opened" in before
+    real = Ledger.evaluations
+
+    def closed(self, strategy_id=None):
+        out = copy.deepcopy(real(self, strategy_id))
+        for e in out:
+            if "figures" not in e:
+                e["report"]["gates"][-1].update(checks=Sealed(), numbers=Sealed(), passed=Sealed())
+        return out
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Ledger, "evaluations", closed)
+        assert text(world, cards_only=True) == before
+    release(world, sid)
+    assert "Final test: +999.0 a year" in text(world, cards_only=True)
+
+
+def test_one_test_in_both_forms_gives_the_same_return(world):
+    """From the evaluator itself. The return, its noise and the worst fall are the same figures, so they agree but for rounding.
+    The list's figure is off by the price of the swings alone, which the older form does not hold."""
+    inputs, good = known_good(seed=0)
+    cap = len(inputs.market) - 756
+    settings = {"stress": {"missed_order_seeds": 1, "resampling_samples": 20}, "evidence": {"samples": 20, "threshold": 0.0, "min_position_changes": 0},
+                "screen": {"min_t": 0.0}, "steady_growth": {"plain_mix": {inputs.tradeable[0]: 0.6, inputs.tradeable[1]: 0.4}, "samples": 100}}
+    done = evaluate(good, cut_inputs(inputs, cap), release_holdout=release_once(lambda: inputs), settings=settings,
+                    constraints=CONSTRAINTS, starting_cash=100_000, holdout_bars=756)
+    spec = world.ledger.read_strategy(add(world))
+    release(world, spec["strategy_id"])
+    now = json.loads(json.dumps({"checksum": spec["checksum"], "report": done.as_dict(), "figures": done.figures, "thresholds": done.settings}))
+    then = {k: v for k, v in now.items() if k != "figures"}
+    both, falls = [], []
+    for form in (now, then):
+        side, test = development_side(form), strategy_evidence.final_test(world.ledger, spec, form)
+        s = read(spec, side, 2.0)
+        strategy_evidence.add_test(s, side, test, 2.0)
+        both.append(s), falls.append(test["figures"]["strategy"]["worst_fall"])
+    new, old = both
+    assert old.test == new.test == "opened" and old.sides["return"].test[0] == pytest.approx(3.0) and old.sides["return"].test[1] != 0
+    a, b = (np.hstack(dataclasses.astuple(s.sides["return"])) for s in both)
+    assert b == pytest.approx(a, rel=1e-9) and falls[1] == pytest.approx(falls[0], rel=1e-9) and falls[0] > 0
+    risk = expect(dataclasses.replace(new, sides={"risk": new.sides["risk"]}), Settings()).expected
+    assert expect(new, Settings()).expected - expect(old, Settings()).expected == pytest.approx(risk, abs=1e-9) and risk != 0
+    # how large that is: a fifth less or more in swings, beside a mix that earns 8% a year (strategy_evidence, the docs)
+    assert worth(-0.2, 0.08, 2.0) == pytest.approx(0.008, abs=5e-4) and worth(0.2, 0.08, 2.0) == pytest.approx(-0.008, abs=5e-4)
+
+
+def test_a_newer_record_gives_the_figures_it_gave(world):
+    """To the last digit, as the list was before it read the older form. The line on the test is the only new one."""
+    sid = add(world, near=(0.02, 0.03), sealed=0.05, dear=0.01)
+    release(world, sid)
+    rest = [line.strip() for line in text(world, cards_only=True).splitlines() if not line.strip().startswith("Final test:")]
+    place = next(i for i, line in enumerate(rest) if line.startswith("1.  "))
+    assert rest[place:place + 4] == [
+        "1.  +3.0 a year (range +1.3 to +4.7)  str-0001  | made up", "From development +1.4, picked -0.4, its signals +0.0, final test +2.0.",
+        "Years: 10.0 on development, final test 2.0 years, paper none.",
+        "Development: +3.0 a year as the average of 3 settings, +4.0 as submitted, +1.0 at twice the costs. Its swings beside the mix's are worth +0.8."]
+    row = strategy_list(world.inst, cards_only=True).jobs[RETURN][0]
+    assert (row.expected.expected, row.expected.error) == pytest.approx((0.02999674855150288, 0.010466827019111597), rel=1e-14)
+    assert "Final test: +5.0 a year beyond the fixed mix, over 2.0 years; its swings there were worth +5.5." in text(world, cards_only=True)
+
+
+class Sealed(dict):
+    """Breaks on any touch."""
+    def _touched(self, *args):
+        raise AssertionError("a sealed field was read")
+
+    __getattribute__ = __getitem__ = __iter__ = __len__ = __bool__ = __contains__ = __eq__ = __str__ = __repr__ = _touched
+
+
 def test_no_field_of_an_unopened_test_is_even_touched(world, monkeypatch):
     """Whatever is read of an evaluation before the release comes from its development side: the rest breaks on touch."""
-    class Sealed(dict):
-        def _touched(self, *args):
-            raise AssertionError("a sealed field was read")
-
-        __getattribute__ = __getitem__ = __iter__ = __len__ = __bool__ = __contains__ = __eq__ = __str__ = __repr__ = _touched
-
     sid = add(world, sealed=SEALED)
     before = text(world, cards_only=True)
     real = Ledger.evaluations

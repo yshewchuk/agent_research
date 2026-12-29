@@ -68,6 +68,9 @@ The days after a strategy's cap are held back for its final test. The list reads
 release of that strategy's own test:
 
 - One function reads a final test (`final_test` in `engine/ranking/strategy_evidence.py`), and it asks the ledger for the release first.
+- Older evaluations hold no block of figures: their test is read from its one check, which has the same return over the mix but not the
+  swings, so nothing is counted for the risk (about 0.8 points a year, for a mix that earns 8% and swings a fifth larger or smaller than its
+  own). For another job than return such a record lacks the figure, and the strategy is named apart with that reason.
 - Of an evaluation, only the first five checks and the development figures count. Its verdict does not, since a test decides it.
 - Strategies are run again only on their session's own copy of the data, which ends at the cap.
 - A strategy's signals are ranked beside those that were measured on no later day than its cap. Their [new days](ranking.md#new-days) count
