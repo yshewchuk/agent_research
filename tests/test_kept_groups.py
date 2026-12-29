@@ -411,8 +411,10 @@ def test_sessions_at_the_same_time_get_the_same_series_and_keep_to_the_limit(ins
     with session(inst) as a, session(inst) as b, ThreadPoolExecutor(5) as pool:
         want = a.read(*groups, fresh=True)
         watching = pool.submit(watch)
-        got = [f.result() for f in [pool.submit(s.read, *groups) for s in (a, b, a, b)]]
-        done.set()
+        try:
+            got = [f.result() for f in [pool.submit(s.read, *groups) for s in (a, b, a, b)]]
+        finally:
+            done.set()                            # else the watcher never ends, and a failed read hangs here
         watching.result()
     assert all(same(g, want) for g in got) and 0 < most[0] <= 3 * size and len(files(inst)) == 3
 
