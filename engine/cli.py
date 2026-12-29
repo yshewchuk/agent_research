@@ -1,6 +1,6 @@
 """Command-line entry point: `research`.
 
-Every command except init, check-repo, install-hook and setup-runner takes the instance from
+Every command except init, check-repo, install-hook, setup-runner and luck-trial takes the instance from
 --instance PATH or the RESEARCH_INSTANCE environment variable. There is no default.
 """
 from __future__ import annotations
@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -267,6 +268,10 @@ def build_parser() -> argparse.ArgumentParser:
     r = rsub.add_parser("list", help="list runs")
     _add_instance(r)
     r.set_defaults(func=cmd_run_list)
+    r = rsub.add_parser("looked", help="which funds, fields and outcomes a run's calls looked at, for the owner")
+    _add_instance(r)
+    r.add_argument("run")
+    r.set_defaults(func=cmd_run_looked)
 
     p = sub.add_parser("tool", help="call one of a run's tools; prints one JSON document")
     _add_instance(p)
@@ -301,13 +306,30 @@ def build_parser() -> argparse.ArgumentParser:
 
     for kind in ("strategies", "signals"):
         p = sub.add_parser(kind, help=f"compare {kind} on development data")
-        r = p.add_subparsers(required=True).add_parser("similar", help="group similar submissions for the owner")
+        of_kind = p.add_subparsers(required=True)
+        r = of_kind.add_parser("similar", help="group similar submissions for the owner")
         _add_instance(r)
         r.add_argument("--store", choices=[*STORE_ROOTS, "intraday"], help="one store only")
         if kind == "signals":
             r.add_argument("--since", required=True, type=date.fromisoformat, metavar="YYYY-MM-DD",
                            help="signals registered on or after this UTC date")
         r.set_defaults(func=cmd_similar, kind=kind)
+        if kind == "signals":
+            r = of_kind.add_parser("rank", help="list signals by the strength expected of them, with the chance that each is real, for the owner")
+            _add_instance(r)
+            r.add_argument("--store", required=True, choices=[*STORE_ROOTS, "intraday"])
+            r.add_argument("--top", type=int, metavar="N", help="show only the first N (default: all)")
+            r.add_argument("--kind", choices=["return", "relative return", "group return", "volatility", "downside volatility", "volume"],
+                           help="show only signals on this kind of outcome, each at its place among all")
+            r.add_argument("--cards-only", action="store_true",
+                           help="read the cards and no data: near-copies and what a signal adds are then mostly unknown")
+            r.add_argument("--parallel", type=int, default=3, metavar="N", help="signals recomputed at a time (default: 3)")
+            r.set_defaults(func=cmd_rank_signals)
+            r = of_kind.add_parser("new-days", help="measure every registered daily signal on days after it was registered and "
+                                                    "after new_days_from in config/data.yaml, for the owner")
+            _add_instance(r)
+            r.add_argument("--parallel", type=int, default=3, metavar="N", help="signals recomputed at a time (default: 3)")
+            r.set_defaults(func=cmd_new_days)
 
     p = sub.add_parser("recheck-signals", help="judge registered signals again by the confirmation rule in force; "
                                                "prints what would change")
@@ -317,6 +339,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--record", action="store_true",
                    help="also record the outcomes beside the cards: they then decide what a strategy may read")
     p.set_defaults(func=cmd_recheck_signals)
+
+    from .luck.checks import CHECKS
+
+    p = sub.add_parser("luck-trial", help="try checks on made-up signals and strategies whose truth is known; needs no instance")
+    p.add_argument("--part", choices=["checks", "sets"], help="only this part (default: both)")
+    p.add_argument("--check", action="append", choices=list(CHECKS), metavar="NAME", help="only this check (may be repeated)")
+    p.add_argument("--cases", type=int, default=600, metavar="N", help="lucky signals to find (default: 600)")
+    p.add_argument("--real", type=int, default=150, metavar="N", help="real ones of each kind (default: 150)")
+    p.add_argument("--sets", type=int, default=400, metavar="N", help="funds with several signals (default: 400)")
+    p.add_argument("--finder-bar", type=float, default=2.0, metavar="T", help="the t a finder registers from (default: 2)")
+    p.add_argument("--no-unseen", action="store_true", help="also keep signals the unseen years did not confirm")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--processes", type=int, default=4)
+    p.set_defaults(func=cmd_luck_trial)
 
     p = sub.add_parser("trace", help="trace a strategy or evaluation and check its links in the ledger")
     _add_instance(p)
@@ -725,6 +761,14 @@ def cmd_run_list(args) -> int:
     return 0
 
 
+def cmd_run_looked(args) -> int:
+    from .looked import report
+
+    for line in report(Ledger(resolve_instance(args.instance).ledger_dir), args.run):
+        print(line)
+    return 0
+
+
 def cmd_handoff(args) -> int:
     from .handoff import handoff
 
@@ -755,12 +799,63 @@ def cmd_similar(args) -> int:
     return 0
 
 
+def cmd_rank_signals(args) -> int:
+    from .ranking.listing import NAMES, ranking, report
+
+    if args.parallel < 1 or (args.top is not None and args.top < 1):
+        raise ValueError("--parallel and --top must be at least 1")
+    found = ranking(resolve_instance(args.instance), args.store, args.cards_only, args.parallel)
+    for line in report(found, args.top, next((k for k, name in NAMES.items() if name == args.kind), None)):
+        print(line)
+    return 0
+
+
+def cmd_new_days(args) -> int:
+    from .ranking.new_days import Refused, new_days, report
+
+    if args.parallel < 1:
+        raise ValueError("--parallel must be at least 1")
+    inst = resolve_instance(args.instance)
+    try:
+        found = new_days(inst, date.today(), args.parallel)
+    except Refused as e:
+        print(f"Not run: {e}.")
+        return 1
+    for line in report(found, {c["signal_id"]: c for c in Ledger(inst.ledger_dir).signals()}):
+        print(line)
+    return 0
+
+
 def cmd_recheck_signals(args) -> int:
     from .recheck import recheck, report
 
     rows = recheck(resolve_instance(args.instance), args.store, args.signal, args.record)
     for line in report(rows, args.store, args.record):
         print(line, flush=True)
+    return 0
+
+
+def cmd_luck_trial(args) -> int:
+    from .luck.checks import CHECKS
+    from .luck.markets import FINDER, Bars
+    from .luck.trial import report, run, run_sets
+
+    if min(args.cases, args.real, args.sets, args.processes) < 1 or args.finder_bar < 0 or args.seed < 0:
+        raise ValueError("--cases, --real, --sets and --processes must be at least 1, --finder-bar and --seed at least 0")
+    if args.finder_bar >= FINDER ** 0.5:
+        raise ValueError(f"--finder-bar must be below {FINDER ** 0.5:.1f}: no signal can reach more on {FINDER} days")
+    started, bars = time.monotonic(), Bars(args.finder_bar, not args.no_unseen)
+
+    def done(n, of):
+        if n == of or n % 10 == 0:
+            print(f"  {n} of {of} tasks, {time.monotonic() - started:.0f} s", file=sys.stderr, flush=True)
+
+    if args.part != "sets":
+        rows = run(args.cases, args.real, bars, args.seed, tuple(args.check or CHECKS), args.processes, done)
+        print("\n".join(report(rows, bars)), flush=True)
+    if args.part != "checks" and not (args.check and not args.part):
+        print("\n".join(["", *run_sets(args.sets, bars, args.seed, args.processes, done)]))
+    print(f"\nTook {time.monotonic() - started:.0f} s on {args.processes} processes.")
     return 0
 
 
