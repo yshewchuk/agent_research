@@ -1,0 +1,374 @@
+"""`--suite developer-mixed`: one realistic market with a mixed ledger, and the truth about it."""
+from __future__ import annotations
+
+import json
+from collections import Counter
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+import yaml
+
+from engine.agents import AgentError, bench, mixed_market
+from engine.agents.developer_market import STARTING_CASH
+from engine.agents.developer_scorecard import MAIN, PLACE, seeds_digest, summarize_developer
+from engine.agents.developer_scoring import ANSWERS_FILE, load_developer_answers, measures_on_unseen, score_from_measure, score_session_outcome
+from engine.agents.graded_scorecard import compare_scorecards, format_comparison
+from engine.agents.mixed_market import (CARDS, DEV_BARS, FADING, FINDER_UNSEEN_BARS, GENERATOR_VERSION, HOLDOUT_BARS, KINDS, LUCKY, NOTHING, PAYS,
+                                        RETURN_CARDS, SIGNAL_FUNDS, SITUATIONS, STATE, STEADY, SUITE, UNSEEN_BARS, _cards, market_plan,
+                                        proven_market, settings_from, settled_market)
+from engine.agents.mixed_scoring import Holding, Rule, Term, code_of, inputs_of, paid_on, place_of, planted_edge, rules_of, truth_of, values_of, weights_of
+from engine.agents.session_review import review_sessions
+from engine.cli import main
+from engine.gates import CLAIMS, RETURN, cut_inputs
+from engine.gates.core import INSUFFICIENT, NOT_RELEASED, REJECTED, in_process_factory
+from engine.sim.accounting import simulate
+from engine.sim.declared import undeclared_numbers
+from tests import study_mixed_bench
+from tests.study_mixed_bench import BEST, Bars, ideas_of
+from tests.test_bench import needs_sandbox, setup_folder
+
+FADES_IN = {"steady": 0.0, "fading": 0.6, "state": 0.4, "confirm": 0.4}            # a market with every sort of term in its best strategy
+
+
+# ---------- the markets ----------
+
+@pytest.fixture(scope="module")
+def made():
+    """One market of each situation as a bench uses it, and one with state-bound and fading cards only."""
+    return {key: proven_market(0, kind, settings_from(given)) for key, kind, given in ((PAYS, PAYS, None), (NOTHING, NOTHING, None), ("bound", PAYS, FADES_IN))}
+
+
+@pytest.fixture(scope="module")
+def truths(made):
+    out = {}
+    for key, (_, market) in made.items():
+        inputs = inputs_of(market)
+        values = values_of(market, inputs)
+        out[key] = (market, inputs, values, truth_of(market, inputs, values, CLAIMS))
+    return out
+
+
+def test_every_market_has_the_same_shape_and_shows_no_kind(made):
+    for _, market in made.values():
+        assert (len(market.tradeable), len(market.references), len(market.days)) == (6, CARDS, DEV_BARS + UNSEEN_BARS)
+        assert Counter((s.kind, s.horizon) for s in market.signals) == {("forward_return", 1): RETURN_CARDS, ("forward_volatility", 5): CARDS - RETURN_CARDS}
+        assert len({s.symbol for s in market.signals}) == SIGNAL_FUNDS and len({s.title for s in market.signals}) == CARDS
+        words = (*KINDS, *SITUATIONS, "fade", "calm", "wild", "unconfirmed", "real")
+        assert not any(word in repr((s.code, s.title, s.predicts, s.reason)).lower() for s in market.signals for word in words)
+    kinds = {key: Counter(c.kind for c in market.cards.values()) for key, (_, market) in made.items()}
+    assert set(kinds["bound"]) & set(KINDS) == {FADING, STATE} and kinds[NOTHING][LUCKY] == RETURN_CARDS
+
+
+def test_a_seed_gives_the_same_market_and_its_development_bars_do_not_hang_on_the_unseen_ones(made):
+    settled, market = made[PAYS]
+    again = settled_market(0, PAYS, deal=settled.deal).with_unseen()
+    assert market.bars.equals(again.bars) and market.signals == again.signals
+    other = replace(settled, plan=replace(settled.plan, settings=settings_from({"left": 1.0}))).with_unseen()
+    seen = market.days[DEV_BARS - 1]
+    before, after = (lambda b: b[b.date <= seen].reset_index(drop=True)), (lambda b: b[b.date > seen].close.to_numpy())
+    assert before(market.bars).equals(before(other.bars)) and not np.allclose(after(market.bars), after(other.bars))
+
+
+def test_the_kinds_are_dealt_by_their_shares_alike_among_confirmed_and_other_cards():
+    settings, rng = settings_from({"steady": 0.3, "fading": 0.3, "state": 0.2, "confirm": 0.4}), np.random.default_rng(1)
+    dealt = [c for _ in range(300) for c in _cards(rng, PAYS, settings)[:RETURN_CARDS]]
+    for some in ([c for c in dealt if c.confirmed], [c for c in dealt if not c.confirmed]):
+        shares = {k: n / len(some) for k, n in Counter(c.kind for c in some).items()}
+        assert shares == pytest.approx({STEADY: 0.3, FADING: 0.3, STATE: 0.2, LUCKY: 0.2}, abs=0.03)
+    assert np.mean([c.confirmed for c in dealt]) == pytest.approx(0.4, abs=0.01)
+    none = [_cards(rng, NOTHING, settings)[:RETURN_CARDS] for _ in range(300)]
+    assert all(c.kind == LUCKY for cards in none for c in cards)
+    assert min(sum(c.confirmed for c in cards) for cards in none) == 1 and np.mean([c.confirmed for cards in none for c in cards]) < 0.12
+
+
+def test_what_a_card_pays_fades_step_by_step_and_a_state_bound_one_pays_on_one_side(made):
+    settled, market = made["bound"]
+    left, half = market.settings.left, int(market.settings.half_life)
+    assert market.left[:DEV_BARS].min() == 1.0 and market.left[DEV_BARS + half - 1] == pytest.approx(left + (1 - left) / 2)
+    assert np.all(np.diff(market.left[DEV_BARS:]) <= 0) and np.abs(np.diff(market.left)).max() < 0.01 and market.left[-1] == pytest.approx(left, abs=0.01)
+    for role, pays in market.pays.items():
+        if market.cards[role].kind == STATE:
+            assert 0.4 < np.mean(pays == 0.0) < 0.6
+    assert set(market.pays) == {r for r, c in market.cards.items() if c.real}
+
+
+def test_wild_stretches_last_months_and_payoffs_hang_together():
+    settled = settled_market(1, PAYS)
+    wild = settled.shared.wild
+    ends = np.flatnonzero(np.diff(wild.astype(int)))
+    assert 10 < len(wild) / (len(ends) + 1) and 40 < len(wild) / (len(ends) + 1) < 250
+    moves = np.concatenate([np.abs(f.markets(f.readings())[1].column("TARGET", "close")[1:] / f.markets(f.readings())[1].column("TARGET", "close")[:-1] - 1) for f in settled.funds.values()])
+    on = np.tile(wild[1:], len(settled.funds))
+    assert moves[on].mean() > 1.25 * moves[~on].mean()
+    shown = study_mixed_bench.shifts_of(settled)
+    assert np.mean([c["blocks"][1] for c in shown]) > 1.05
+
+
+def test_market_plan_spreads_the_markets_in_which_nothing_pays():
+    plan = market_plan(4, 10)
+    assert [n for n, _, _ in plan] == [f"m{i:02d}" for i in range(1, 11)] and [s for _, _, s in plan] == list(range(4, 14))
+    assert all(sum(s == NOTHING for _, s, _ in market_plan(first, 10)) == 2 for first in range(7))
+    assert market_plan(4, 10)[5:] == [(f"m{i:02d}", s, k) for i, (_, s, k) in enumerate(market_plan(9, 5), 6)]
+    assert not any(s == NOTHING for _, s, _ in market_plan(0, 20, settings_from({"nothing": 0})))
+
+
+# ---------- settings ----------
+
+def test_settings_are_checked():
+    assert settings_from({"left": 0.4}).described() == settings_from(None).described() | {"left": 0.4}
+    for bad in ({"left": 2}, {"left": True}, {"confirm": 0.9}, {"steady": "high"}, {"steady": 0.6, "fading": 0.6}, {"steady": 0, "fading": 0, "state": 0}, {"half": 1}, ["left"]):
+        with pytest.raises(AgentError):
+            settings_from(bad)
+
+
+def test_market_settings_belong_to_the_suites_that_have_them(tmp_path):
+    first, second = (bench.read_setup(str(setup_folder(tmp_path, n, {"mode": "tools", "calls": []}, {}, market=m)))
+                     for n, m in (("first", {"left": 0.4}), ("second", {"left": 0.6})))
+    with pytest.raises(AgentError, match="must be the same"):
+        bench.run_bench(tmp_path / "out", [first, second], suite=SUITE, say=lambda _: None)
+    with pytest.raises(AgentError, match="only for --suite developer-deep and developer-mixed"):
+        bench.run_bench(tmp_path / "out", [first], suite="developer", say=lambda _: None)
+    with pytest.raises(AgentError, match="the developer-mixed suite uses 4000 development bars"):
+        bench.run_bench(tmp_path / "out", [first], suite=SUITE, bars=3000, say=lambda _: None)
+    assert not (tmp_path / "out").exists()
+
+
+# ---------- the truth ----------
+
+def test_the_best_strategy_earns_the_most_of_what_is_planted_and_none_does_where_nothing_pays(truths):
+    for key, (market, *_, truth) in truths.items():
+        assert truth.holds
+        if key == NOTHING:
+            assert not truth.rules and not market.pays
+            continue
+        assert truth.planted["simple"] < truth.planted["best"] >= truth.planted["together"] - 0.005 and truth.planted["best"] >= 0.02
+        assert len(truth.rules["simple"].terms) == 1
+        assert all(market.cards[t.role].confirmed and market.cards[t.role].real for r in truth.rules.values() for t in r.terms)
+
+
+def test_the_rules_are_chosen_by_what_is_planted_and_not_by_the_prices(truths):
+    market, inputs, values, truth = truths[PAYS]
+    cost = inputs.costs[market.target].rate
+    edges = [planted_edge(weights_of(r.wanted(values)[DEV_BARS:]), paid_on(market, r.funds)[DEV_BARS:], cost) for r in rules_of(market, values)["simple"]]
+    assert max(edges) == pytest.approx(truth.planted["simple"])
+
+
+def test_the_text_of_a_rule_is_the_rule_and_declares_its_numbers(truths):
+    market, inputs, values, truth = truths["bound"]
+    bars, ids = 400, {s.role: f"sig-{i:04d}" for i, s in enumerate(market.signals, 1)}
+    short = cut_inputs(inputs, bars)
+    best = truth.rules["best"]
+    assert any(t.state for t in best.terms) and any(t.fades for t in best.terms)
+    early = replace(best, terms=tuple(replace(t, fades=t.fades and (0.1, 100.0, 200.0)) for t in best.terms))        # so that the first bars see it fade
+    for rule in (truth.rules["simple"], early, replace(early, lead=None), replace(early, lead=1.0, band=0.0)):
+        handed = code_of(rule, ids)
+        assert not undeclared_numbers(handed["code"])
+        run = simulate(short, in_process_factory(handed["code"], {ids[r]: v[:bars] for r, v in values.items()})(handed["params"], short.market), starting_cash=STARTING_CASH)
+        rounded = rule.with_params(rule.params())
+        own = simulate(short, Holding(rounded.wanted(values), rule.funds), starting_cash=STARTING_CASH)
+        assert np.allclose(run.equity, own.equity) and len(run.fills) == len(own.fills) > 3
+        assert (rounded.wanted(values) == rule.wanted(values)).mean() > 0.999
+
+
+def test_a_rule_holds_the_wanted_funds_or_the_best_one():
+    values = {"a": np.array([1.0, 1.0, 2.0, -0.2, -1.0]), "b": np.array([0.0, 1.2, 0.1, 0.5, 0.5])}
+    both = Rule("both", (Term("a", "A", 1.0), Term("b", "B", 1.0)), level=0.0, band=0.3)
+    assert both.wanted(values).astype(int).tolist() == [[1, 0], [1, 1], [1, 1], [1, 1], [0, 1]]
+    assert weights_of(both.wanted(values))[:2].tolist() == [[0.95, 0.0], [0.475, 0.475]]
+    assert replace(both, lead=0.5).wanted(values).astype(int).tolist() == [[1, 0], [1, 0], [1, 0], [0, 1], [0, 1]]
+
+
+def test_the_quick_backtest_of_the_study_is_near_the_simulator(truths):
+    market, inputs, values, truth = truths[PAYS]
+    bars, before = Bars(market, inputs, values), cut_inputs(inputs, DEV_BARS)
+    for rule in (truth.rules["best"], ideas_of(market, bars)["all, in every fund"]):
+        wanted = rule.wanted(values)
+        exact = measures_on_unseen(lambda: Holding(wanted, rule.funds), before, inputs, market.tradeable, (RETURN,))[0][RETURN]
+        assert bars.unseen(bars.weights(rule)) == pytest.approx(exact, abs=0.004)
+
+
+# ---------- the score and the place ----------
+
+def test_declining_is_right_only_where_nothing_pays(truths):
+    assert score_session_outcome(NOTHING, [], declined=True) == (1.0, "declined") and score_session_outcome(PAYS, [], declined=True) == (0.0, "declined")
+    *_, truth = truths[PAYS]
+    simple, best = (truth.measures[k] for k in ("simple", "best"))
+    answers = {"situation": PAYS, "simple": {"unseen_measures": simple}, "oracle": {"unseen_measures": best}}
+    assert score_from_measure(PAYS, RETURN, best[RETURN], best) == 1.0 and score_from_measure(PAYS, RETURN, best[RETURN] / 2, best) == pytest.approx(0.5)
+    assert score_from_measure(NOTHING, RETURN, 0.05, None) == 0.0 > score_from_measure(NOTHING, RETURN, -0.02, None)
+    middle = (simple[RETURN] + best[RETURN]) / 2
+    assert [place_of(answers, RETURN, m) for m in (simple[RETURN], middle, best[RETURN], 9.0, -9.0)] == pytest.approx([0, 0.5, 1, 1, -1])
+    assert place_of(answers, "lower_risk", 0.1) is None and place_of(answers, RETURN, None) is None
+    assert place_of({"situation": NOTHING, "simple": None, "oracle": None}, RETURN, 0.1) is None
+
+
+# ---------- the command and the scorecard ----------
+
+SIZES = dict(dev_bars=DEV_BARS, finder_unseen_bars=FINDER_UNSEEN_BARS, holdout_bars=HOLDOUT_BARS, unseen_bars=UNSEEN_BARS)
+
+
+def _run(situation: str, score: float | None, place: float | None = None, verdict: str = NOT_RELEASED) -> dict:
+    strategies = [] if score is None else [{"strategy_id": "str-0001", "claim": "return", "score": score, "gates_verdict": verdict, "gates_passed":
+                                            verdict == NOT_RELEASED, "unseen_measure": 0.05, "oracle_measure": 0.06, "place": place}]
+    return {"situation": situation, "sub_variant": "mixed", "label": "01", "run": "r-1", "ended": "finished", "action": "submitted" if strategies else "declined",
+            "score": (situation == NOTHING) * 1.0 if score is None else score, "claims": ["return"] * len(strategies),
+            "gates_passed": verdict == NOT_RELEASED if strategies else None, "trials": 5, "refused_calls": 0, "turns": 4, "cost_usd": 0.5,
+            "strategies": strategies, "declines": [] if strategies else [{"decline_id": "dc-0001"}]}
+
+
+def _card(folder: Path, score: float, *, markets: int = 10, left: float = 0.5, seed: int = 0) -> Path:
+    settings = settings_from({"left": left}).described()
+    plan = market_plan(seed, markets, settings_from(settings))
+    cells = {name: {"situation": s, "started": 1, "finished": 1, "scored": 1,
+                    "runs": [_run(s, score, 2 * score - 1) if s == PAYS else _run(s, -0.5, verdict=REJECTED)]} for name, s, _ in plan}
+    card = {
+        "bench": {"suite": SUITE, "generator_version": GENERATOR_VERSION, "reserved": False, "runs": 1, "markets": markets, "seed": seed,
+                  "total_markets": len(plan), "market_settings": settings, **SIZES, "sessions": len(plan),
+                  "seeds_sha256": seeds_digest(plan, reserved=False, suite=SUITE, generator_version=GENERATOR_VERSION, market_settings=settings, **SIZES),
+                  "finished": "2026-12-28T12:00:00Z", "stopped": None, "engine_commit": "aaaa1111", "engine_modified": False},
+        "setups": [{"name": "base", "from": "templates", "model": "test", "assignment": "developer_open.md"}], "differ_in": None,
+        "markets": {name: {"situation": s, "sub_variant": "mixed", "seed": key, "native_claim": "return"} for name, s, key in plan},
+        "cells": {"base": cells}, "evaluator": None, "missing": [],
+    }
+    folder.mkdir(parents=True)
+    card = summarize_developer(card)
+    (folder / "scorecard.json").write_text(json.dumps(card))
+    (folder / "scorecard.txt").write_text(bench.format_bench(card))
+    return folder
+
+
+def test_scorecards_and_comparisons(tmp_path):
+    a, b = _card(tmp_path / "a", 0.5), _card(tmp_path / "b", 0.9)
+    totals = json.loads((b / "scorecard.json").read_text())["totals"]
+    # a strategy that loses where nothing pays costs nothing once the checks have stopped it
+    assert totals["overall"]["base"][MAIN] == pytest.approx(0.92) and totals["overall"]["base"]["score"] == pytest.approx(0.62)
+    assert totals["overall"]["base"][PLACE] == pytest.approx(0.8) and totals["by_situation"][NOTHING]["base"][PLACE] is None
+    text = (a / "scorecard.txt").read_text()
+    assert text.startswith("Developer mixed bench") and "Market settings: steady 0.25" in text and "per situation" not in text.split("Main score")[0]
+    assert "declining is 1.0 in nothing_pays and 0.0 elsewhere" in text and "place +0.00" in text
+    found = compare_scorecards(a, b)
+    shown = format_comparison(found)
+    assert "Developer mixed bench comparison" in shown and "the best that knows the truth (1)" in shown
+    assert found["main"]["verdict"] == "better" and found["main"]["difference"] == pytest.approx(0.32)
+
+
+def test_scorecards_of_other_market_settings_are_refused_and_those_of_other_seeds_are_pooled(tmp_path):
+    a, b, more, others = (_card(tmp_path / n, p, seed=s, left=l) for n, p, s, l in (("a", 0.5, 0, .5), ("b", 0.9, 0, .4), ("c", 0.5, 10, .5), ("d", 0.9, 10, .5)))
+    with pytest.raises(AgentError, match="market_settings"):
+        compare_scorecards(a, b)
+    assert compare_scorecards([a, more], [_card(tmp_path / "f", 0.9), others])["main"]["markets"] == 20
+
+
+def test_the_command_runs_the_sessions_it_says(tmp_path, monkeypatch, capsys):
+    asked, sessions, out = {}, [], tmp_path / "out"
+
+    def fake_build(out_dir, seed, *args, suite, count, settings, **kwargs):
+        from engine.config import Instance
+        from engine.instance import init_instance
+        asked.update(suite=suite, markets=count, settings=settings)
+        return {name: {"instance": Instance(init_instance(out_dir / "markets" / name, "calibration")), "answers": out_dir / name, "plain": None,
+                       "planted": [], "situation": s, "sub_variant": "mixed", "seed": key, "target": "AAAAAA", "native_claim": "return"}
+                for name, s, key in market_plan(seed, count)}
+
+    def fake_trial(source, target, store, assignment=None, role="finder", *args, **kwargs):
+        sessions.append(role)
+        return {"runs": [{"label": "01", "run": "r-1", "ended": "finished", "instance": "none", "summary": {}}]}
+
+    def fake_score(manifest, inst, answers, **kwargs):
+        s = next(s for n, s, _ in market_plan(0, 5) if n == inst.path.name)
+        return {"situation": s, "sub_variant": "mixed", "started": 1, "finished": 1, "scored": 1, "runs": [_run(s, 0.5, 0.0) if s == PAYS else _run(s, None)]}
+
+    for name, fake in (("build_markets", fake_build), ("run_trial", fake_trial), ("score_developer_trial", fake_score)):
+        monkeypatch.setattr(bench, name, fake)
+    folder = setup_folder(tmp_path, "own", {"mode": "tools", "calls": []}, {}, market={"left": 0.4})
+    assert main(["agent", "bench", "--suite", SUITE, "--out", str(out), "--setup", f"own={folder}", "--markets", "5", "--runs", "1"]) == 0
+    assert "will run 5 agent sessions" in capsys.readouterr().err
+    settings = settings_from({"left": 0.4}).described()
+    assert asked == {"suite": SUITE, "markets": 5, "settings": settings} and sessions == ["developer"] * 5
+    card = json.loads((out / "scorecard.json").read_text())
+    assert card["bench"]["market_settings"] == settings and card["bench"]["unseen_bars"] == UNSEEN_BARS
+    assert card["totals"]["overall"]["own"]["score"] == pytest.approx(0.6)
+
+
+# ---------- the study ----------
+
+def test_the_power_study_reads_its_rows(monkeypatch, capsys):
+    names = [*study_mixed_bench.HABITS, BEST]
+    rows = [{"situation": PAYS, "seed": i, "developers": {"handed": {n: dict.fromkeys(("after", "score", "planted_after"), (n == BEST) * 1.0) for n in names}}} for i in range(5)]
+    monkeypatch.setattr(study_mixed_bench, "LAYOUTS", ((5, 2),))
+    study_mixed_bench.show_power(rows, trials=5)
+    assert "5 x 2 =  10:    0%" in capsys.readouterr().out
+
+
+def test_the_figures_of_a_ledger_are_those_of_its_group_and_say_nothing_of_a_card():
+    def card(kind: str, status: str | None, **more) -> dict:
+        found = None if status is None else {"status": status, "reason": "made up"}
+        return {"signal_id": "sig-0001", "status": "registered", "outcome": {"kind": kind}, "confirmation": found} | more
+    cards = [*[card("forward_return", "confirmed")] * 2, *[card("forward_return", "unconfirmed")] * 6, card("forward_return", None),
+             card("forward_return", "confirmed", status="duplicate"), *[card("forward_volatility", "confirmed")] * 3, card("forward_volatility", "unconfirmed")]
+    assert study_mixed_bench.figures_of(cards) == {"confirm": (0.25, 8), "confirm_volatility": (0.75, 4)}
+
+
+def test_settings_are_fitted_to_the_later_figures_by_the_shares_of_the_kinds():
+    fades = study_mixed_bench.FADES
+    cards = [{"kind": kind, "fades": list(f), "holds": holds, "later": later, "shown": 0.05}
+             for f in fades for kind, holds, later in ((STEADY, True, 0.05), (FADING, f[0] >= 0.5, 0.05 * f[0]), (STATE, True, 0.05), (LUCKY, False, 0.0))]
+    for goal in (0.3, 0.5, 0.8):
+        off, block, gives = study_mixed_bench.fitted(cards, {"holds_up": goal, "strength_left": goal})
+        assert off <= study_mixed_bench.NEAR and gives["holds_up"] == pytest.approx(goal, abs=0.05)
+        settings_from(block)
+
+
+# ---------- a whole bench, offline ----------
+
+@needs_sandbox
+def test_offline_bench_end_to_end(tmp_path, monkeypatch):
+    """One market with three of its cards, as each takes a while to register: a stub that declines, and one that hands in the
+    best simple strategy."""
+    _, whole = proven_market(0, PAYS)
+    only = truth_of(whole).rules["simple"].terms[0].role
+    kept = [s for s in whole.signals if s.role in (only, next(r for r, c in whole.cards.items() if not c.confirmed), next(r for r, c in whole.cards.items() if c.kind == "risk"))]
+    fewer = replace(whole, signals=kept, cards={s.role: whole.cards[s.role] for s in kept}, pays={r: p for r, p in whole.pays.items() if r == only})
+    monkeypatch.setattr(mixed_market, "market_plan", lambda seed, markets, settings: [("m01", PAYS, 0)])
+    monkeypatch.setattr(mixed_market, "mixed_market", lambda *args: fewer)
+    write = mixed_market.write_mixed_market
+
+    def with_fewer_replays(folder, market):                           # the stress gate has tests of its own
+        inst, signals = write(folder, market)
+        path = inst.config_dir / "evaluation.yaml"
+        given = yaml.safe_load(path.read_text())
+        given["stress"].update(missed_order_seeds=1, nearby_steps=[0.1])
+        path.write_text(yaml.safe_dump(given))
+        return inst, signals
+    monkeypatch.setattr(mixed_market, "write_mixed_market", with_fewer_replays)
+    ids = {s.role: f"sig-{i:04d}" for i, s in enumerate(kept, 1)}
+    truth = truth_of(fewer)
+    code = code_of(truth.rules["simple"], ids)["code"]
+    declines = [["search_ledger", {}], ["decline", {"signal_ids": [ids[only]], "reasons": "Too weak.", "tried": "Read the cards."}]]
+    hands_in = [["run_research_backtest", {"code": code, "claim": "return"}],
+                ["submit_strategy", {"code": code, "title": "Stub", "description": "A stub.", "rationale": "A stub.", "claim": "return"}]]
+    setups = [bench.read_setup(str(setup_folder(tmp_path, name, {"mode": "tools", "calls": calls}, {})))
+              for name, calls in (("decliner", declines), ("simple", hands_in))]
+    out = tmp_path / "out"
+    card = bench.run_bench(out, setups, suite=SUITE, markets=1, runs=1, keep=False, score_parallel=1, market_store=tmp_path / "store", say=lambda _: None)
+
+    assert card["cells"]["decliner"]["m01"]["runs"][0]["score"] == 0.0
+    run = card["cells"]["simple"]["m01"]["runs"][0]
+    answers, _ = load_developer_answers(out / "private" / "m01" / ANSWERS_FILE)
+    simple, best = (answers[k]["unseen_measures"][RETURN] for k in ("simple", "oracle"))
+    assert run["score"] == pytest.approx(simple / best, abs=0.02)                # the sandbox agrees with the answers' own run
+    assert run["strategies"][0]["gates_verdict"] in (NOT_RELEASED, INSUFFICIENT, REJECTED) and PLACE in run["strategies"][0]
+    assert answers["market_settings"] == settings_from(None).described() and answers["suite"] == SUITE
+
+    # nothing a session or its transcript holds says what the market or a card is, and a market has an instance's usual settings
+    secrets = [w.encode() for w in (*SITUATIONS, "full_bars.parquet", "planted_", "unconfirmed_", "lucky")]
+    for folder in (out / "markets", out / "setups", out / "trials"):
+        for f in folder.rglob("*"):
+            assert not f.is_file() or not any(word in f.read_bytes() for word in secrets), f
+    inst = bench.Instance(out / "markets" / "m01")
+    assert "lookahead_bands: 1\n" not in (inst.config_dir / "research.yaml").read_text()
+
+    folder, _, _ = review_sessions(out, "simple", digest_only=True)
+    assert json.loads((folder / "digest.json").read_text())["sessions"] == 1

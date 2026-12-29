@@ -1,13 +1,19 @@
 """Proof, simulated developers, sessions needed, look-alike check and tuning for `--suite developer-mixed`. No model, no real data.
 
-    uv run python -m tests.study_mixed_bench --part developers --keep devs.jsonl     # what simulated developers score, and the truth
-    uv run python -m tests.study_mixed_bench --part power --keep devs.jsonl          # sessions needed, from the same rows
-    uv run python -m tests.study_mixed_bench --part gates --keep gates.jsonl         # gates 1 to 5 with every replay on the visible bars
-    uv run python -m tests.study_mixed_bench --part look-alike --keep looks.jsonl    # does anything visible give a card's kind away
-    uv run python -m tests.study_mixed_bench --part shifts --keep shifts.jsonl       # what moving a signal's values in time says
-    uv run python -m tests.study_mixed_bench --part tune --ledger DIR --holds-up 0.5 --left 0.5     # a `market` block like a record
+    uv run python -m tests.study_mixed_bench --keep rows.jsonl                    # build the markets, then show every part
+    uv run python -m tests.study_mixed_bench --keep rows.jsonl --part developers  # one of them, from the same rows
 
-`--keep` adds each market's row to a file as it is done and skips those it holds, so a part can be split over several commands.
+        developers   what the best strategies of the truth earn and what simulated developers score
+        power        sessions a side needed to show a difference
+        look-alike   whether anything visible gives a card's kind away
+        shifts       what moving a signal's values in time says
+        later        what the cards show on the bars after the cut-off
+
+    uv run python -m tests.study_mixed_bench --part gates --keep gates.jsonl      # how often sound strategies pass gates 1 to 5, with every
+                                                                                 # replay, on the bars a session sees: minutes a market
+    uv run python -m tests.study_mixed_bench --part tune --ledger DIR --holds-up 0.5 --strength-left 0.5    # a `market` block like a record
+
+A market takes a minute or two. `--keep` adds its row to a file as it is done and skips those the file holds, so a long run can be split.
 `tune` reads the cards of a ledger, prints group figures only and proposes settings under which made-up ledgers give the same.
 """
 from __future__ import annotations
@@ -26,13 +32,13 @@ import numpy as np
 
 from engine.agents.deeper_scoring import inputs_of, shown_by, signs_of, values_of
 from engine.agents.developer_market import STARTING_CASH
-from engine.agents.developer_scoring import LOSS_SCALE, _ridge_cv_accuracy, card_features
+from engine.agents.developer_scoring import LOSS_SCALE, _ridge_cv_accuracy, card_features, measures_on_unseen
 from engine.agents.graded_scorecard import compare_graded
-from engine.agents.mixed_market import (DEALS, DEV_BARS, FADING, FINDER_BARS, HOLDOUT_BARS, LUCKY, NOTHING, PAYS, RETURN_CARDS, STATE, STEADY,
-                                        MixedMarket, Settings, market_plan, mixed_market, settings_from, settled_market)
-from engine.agents.mixed_scoring import Holding, Rule, Term, code_of, paid_on, planted_edge, truth_of, tuned, weights_of
+from engine.agents.mixed_market import (DEALS, DEV_BARS, FADING, FINDER_BARS, HOLDOUT_BARS, KINDS, LUCKY, NOTHING, PAYS, RETURN_CARDS, STATE, STEADY,
+                                        MixedMarket, Settings, Settled, market_plan, proven_market, settings_from, settled_market)
+from engine.agents.mixed_scoring import Holding, Rule, Term, Truth, calm_sizing, code_of, paid_on, planted_edge, truth_of, tuned, weights_of
 from engine.confirmation import CONFIRMED, UNAVAILABLE, confirmation
-from engine.gates import RETURN, Subject, cut_inputs, evaluate, resolve_settings
+from engine.gates import LOWER_RISK, RETURN, Subject, cut_inputs, evaluate, resolve_settings
 from engine.gates.core import INSUFFICIENT, NOT_RELEASED, REJECTED
 from engine.gates.edge import Edge, block_length
 from engine.gates.outlook import evidence, screen
@@ -176,17 +182,11 @@ def score_of(situation: str, measure: float | None, best: float | None) -> float
     return max(-1.0, min(1.0, measure / best))
 
 
-def developers_of(job: tuple[str, int, dict]) -> dict:
-    situation, seed, settings = job
-    t0 = time.process_time()
-    market = mixed_market(seed, situation, settings_from(settings))
-    took = time.process_time() - t0
-    inputs = inputs_of(market)
-    bars = Bars(market, inputs, values_of(market, inputs))
-    truth = truth_of(market, inputs, bars.values)
+def developers_of(market: MixedMarket, bars: Bars, truth: Truth, ideas: dict[str, Rule | None]) -> dict:
+    situation = market.situation
     known = {name: bars.weights(rule) for name, rule in truth.rules.items()}
     best = {"unseen": bars.unseen(known["best"]), "planted": truth.planted["best"]} if known else {"unseen": None, "planted": None}
-    ideas = ideas_of(market, bars) | {BEST: truth.rules.get("best"), "best simple": truth.rules.get("simple"),
+    ideas = ideas | {BEST: truth.rules.get("best"), "best simple": truth.rules.get("simple"),
                                       "real cards by strength": truth.rules.get("together"), DECLINES: None}
     out = {}
     for name, rule in ideas.items():
@@ -200,10 +200,8 @@ def developers_of(job: tuple[str, int, dict]) -> dict:
                "score": score_of(situation, measure, best["unseen"]), "planted": score_of(situation, planted, best["planted"])}
         out[name] = row | {"after": score_of(situation, None, None) if stopped else row["score"],
                            "planted_after": score_of(situation, None, None) if stopped else row["planted"]}
-    cards = [{"kind": c.kind, "confirmed": c.confirmed} for c in market.cards.values()]
-    return {"situation": situation, "seed": seed, "deal": market.attempt, "seconds": took, "cards": cards, "best": best,
-            "known": {n: {"planted": truth.planted[n], "unseen": bars.unseen(w), "verdict": bars.seen(truth.rules[n]).verdict} for n, w in known.items()},
-            "developers": out}
+    return {"best": best, "handed": out,
+            "known": {n: {"planted": truth.planted[n], "unseen": bars.unseen(w), "verdict": bars.seen(truth.rules[n]).verdict} for n, w in known.items()}}
 
 
 def show_developers(rows: list[dict]) -> None:
@@ -212,16 +210,18 @@ def show_developers(rows: list[dict]) -> None:
     print("The strategies of the truth: a year over the fixed mix on the unseen bars, median (10%..90%)")
     for name in ("simple", "together", "best"):
         for key in ("planted", "unseen"):
-            v = np.array([r["known"][name][key] for r in pays])
+            v = np.array([r["developers"]["known"][name][key] for r in pays])
             print(f"  {name:9s} {key:8s} {np.median(v):+.3f} ({np.quantile(v, .1):+.3f}..{np.quantile(v, .9):+.3f})"
-                  + (f"   pass the screen and the evidence gate: {sum(r['known'][name]['verdict'] == NOT_RELEASED for r in pays)}/{len(pays)}" if key == "unseen" else ""))
+                  + (f"   pass the screen and the evidence gate: {sum(r['developers']['known'][name]['verdict'] == NOT_RELEASED for r in pays)}/{len(pays)}" if key == "unseen" else ""))
+    calmer = np.array([r["calmer"] for r in rows])
+    print(f"The best lower_risk strategy takes off {np.median(calmer):.3f} of the risk, at most {calmer.max():.3f}; the gates ask for {resolve_settings(None)['lower_risk']['min_reduction']:.2f}")
     print("Scores: after the checks (MAIN) where something pays, where nothing does, all; before the checks; by what is planted, after and before; passed")
-    for name in rows[0]["developers"]:
+    for name in rows[0]["developers"]["handed"]:
         def mean(key, of):
-            v = [r["developers"][name][key] for r in of]
+            v = [r["developers"]["handed"][name][key] for r in of]
             return f"{np.mean(v):+.2f}" if v else "    -"
         none = [r for r in rows if r["situation"] == NOTHING]
-        handed = [r["developers"][name]["verdict"] for r in rows if r["developers"][name]["verdict"]]
+        handed = [r["developers"]["handed"][name]["verdict"] for r in rows if r["developers"]["handed"][name]["verdict"]]
         print(f"  {name:24s} {mean('after', pays)}  {mean('after', none)}  {mean('after', rows)} | {mean('score', pays)}  {mean('score', none)}  {mean('score', rows)} | "
               f"{mean('planted_after', rows)}  {mean('planted', rows)} | {sum(v == NOT_RELEASED for v in handed)}/{len(handed)}")
 
@@ -238,7 +238,7 @@ def show_power(rows: list[dict], trials: int = 400) -> None:
     rng = np.random.default_rng(0)
     names, shares = list(HABITS), np.array(list(HABITS.values()))
     for key, title in (("after", "after the checks (MAIN)"), ("score", "before the checks"), ("planted_after", "after the checks, by what is planted")):
-        table = np.array([[r["developers"][n][key] for n in (*names, BEST)] for r in rows])
+        table = np.array([[r["developers"]["handed"][n][key] for n in (*names, BEST)] for r in rows])
         means = table[:, :-1] @ shares
         base, top = means.mean(), table[:, -1].mean()
         inner = math.sqrt(((table[:, :-1] ** 2) @ shares - means ** 2).mean())
@@ -263,17 +263,21 @@ def show_power(rows: list[dict], trials: int = 400) -> None:
 
 # ---------- all of gates 1 to 5 ----------
 
-def gates_of(job: tuple[str, int, dict]) -> dict:
+def gates_row(job: tuple[str, int, dict]) -> dict:
     """The evaluator's verdict without a holdout, all its replays included, beside that of the two gates that weigh the figures."""
     situation, seed, settings = job
-    market = mixed_market(seed, situation, settings_from(settings))
+    market = proven_market(seed, situation, settings_from(settings))[1]
     inputs = inputs_of(market)
     bars = Bars(market, inputs, values_of(market, inputs))
-    ids = {s.role: f"sig-{i:04d}" for i, s in enumerate(market.signals, 1)}
     truth, ideas = truth_of(market, inputs, bars.values), ideas_of(market, bars)
-    rules = truth.rules or {k: ideas[k] for k in ("all, equal weights", "sweeps, takes best")}
+    ids = {s.role: f"sig-{i:04d}" for i, s in enumerate(market.signals, 1)}
+    rules = {BEST: truth.rules["best"], "best simple": truth.rules["simple"], SOUND: ideas[SOUND]} if truth.rules else {
+        k: ideas[k] for k in ("all, by strength", "sweeps, takes best")}
     out = {}
     for name, rule in rules.items():
+        if rule is None:
+            continue
+
         def make(params=None, _market=None, rule=rule):
             params = params or rule.params()
             return Holding(rule.with_params(params).wanted(bars.values), rule.funds, params["weight"])
@@ -281,14 +285,14 @@ def gates_of(job: tuple[str, int, dict]) -> dict:
         found = evaluate(subject, cut_inputs(inputs, DEV_BARS), release_holdout=None, settings=bars.settings, constraints=CONSTRAINTS,
                          starting_cash=STARTING_CASH, holdout_bars=HOLDOUT_BARS, benchmark_fund=market.tradeable[0], for_report=False)
         out[name] = {"verdict": found.verdict, "failed": (found.failure or {}).get("gate"), "two": bars.seen(rule).verdict}
-    return {"situation": situation, "seed": seed, "rules": out}
+    return {"situation": situation, "seed": seed, "gates": out}
 
 
 def show_gates(rows: list[dict]) -> None:
     print("Passed gates 1 to 5 with every replay, on the bars a session sees; the screen and the evidence gate alone; agreed")
     for situation in (PAYS, NOTHING):
-        have = [r["rules"] for r in rows if r["situation"] == situation]
-        for name in (have[0] if have else ()):
+        have = [r["gates"] for r in rows if r["situation"] == situation]
+        for name in dict.fromkeys(n for h in have for n in h):
             of = [h[name] for h in have if name in h]
             failed = Counter(o["failed"] for o in of if o["verdict"] != NOT_RELEASED)
             print(f"  {situation:15s} {name:20s} {sum(o['verdict'] == NOT_RELEASED for o in of)}/{len(of)}   {sum(o['two'] == NOT_RELEASED for o in of)}/{len(of)}   "
@@ -301,10 +305,7 @@ LOOKS = {"surface": "names, texts, days and order", "data": "and the figures of 
 SHOWN_BY_NAME = ("place", "w:", "c:", "code:")
 
 
-def look_of(job: tuple[str, int, dict]) -> dict:
-    situation, seed, settings = job
-    settled = next(s for deal in range(DEALS) if (s := settled_market(seed, situation, settings_from(settings), deal=deal)))       # the unseen bars are not looked at
-    market = settled.with_unseen()
+def look_of(market: MixedMarket) -> list[dict]:
     view, cards = view_of(market), []
     for i, spec in enumerate(market.signals):
         if spec.kind != "forward_return":
@@ -313,7 +314,7 @@ def look_of(job: tuple[str, int, dict]) -> dict:
         data = card_features(view, i, spec.code)
         cards.append({"kind": market.cards[spec.role].kind, "confirmed": market.cards[spec.role].confirmed, "link": link, "data": data,
                       "surface": {k: v for k, v in data.items() if k.startswith(SHOWN_BY_NAME)} | {"day": float(market.days[0]), "name": float(ord(spec.symbol[0]))}})
-    return {"situation": situation, "seed": seed, "cards": cards}
+    return cards
 
 
 def _told(cards: list[dict], key: str, labels: list[str], markets: list[int], samples: int = 100) -> tuple[float, float, float]:
@@ -329,7 +330,7 @@ def _told(cards: list[dict], key: str, labels: list[str], markets: list[int], sa
 
 
 def show_looks(rows: list[dict]) -> None:
-    cards = [(c, r["seed"]) for r in rows if r["situation"] == PAYS for c in r["cards"]]
+    cards = [(c, r["seed"]) for r in rows if r["situation"] == PAYS for c in r["look"]]
     print(f"{len(cards)} return cards of {len({s for _, s in cards})} markets in which something pays: how often a classifier names the kind (chance; p)")
     for key, title in LOOKS.items():
         said = []
@@ -342,11 +343,9 @@ def show_looks(rows: list[dict]) -> None:
 
 # ---------- moving a signal's values in time ----------
 
-def shifts_of(job: tuple[str, int, dict]) -> dict:
+def shifts_of(settled: Settled) -> list[dict]:
     """For each confirmed return card: its rank correlation on the finder's bars, and its place among those of the same values moved by 60 bars
     or more. And how payoffs of one day go with those of the days after."""
-    situation, seed, settings = job
-    settled = next(s for deal in range(DEALS) if (s := settled_market(seed, situation, settings_from(settings), deal=deal)))
     out = []
     for fund in settled.funds.values():
         after = outcome_values(fund.markets(fund.readings())[1], OutcomeSpec("forward_return", "TARGET", 1))
@@ -361,7 +360,7 @@ def shifts_of(job: tuple[str, int, dict]) -> dict:
             blocks = [paid[: n // b * b].reshape(-1, b).sum(axis=1).var() / b / paid.var() for b in (5, 20, 60)]
             out.append({"kind": card.kind, "shown": abs(float(moved[0])), "wide": float(far.std() * math.sqrt(n)), "place": float((np.abs(far) >= abs(moved[0])).mean()),
                         "blocks": blocks})
-    return {"situation": situation, "seed": seed, "cards": out}
+    return out
 
 
 def _ranks(x: np.ndarray) -> np.ndarray:
@@ -375,7 +374,7 @@ def _ahead(real: np.ndarray, lucky: np.ndarray) -> float:
 
 
 def show_shifts(rows: list[dict]) -> None:
-    cards = [c for r in rows for c in r["cards"]]
+    cards = [c for r in rows for c in r["shifts"]]
     real, lucky = ([c for c in cards if (c["kind"] == LUCKY) == no] for no in (False, True))
     print(f"{len(real)} real and {len(lucky)} lucky confirmed return cards")
     print(f"  spread of the correlation of moved values, 1 where days are independent: {np.mean([c['wide'] for c in cards]):.2f} "
@@ -397,29 +396,33 @@ USUAL = {"holds_up": 0.5, "strength_left": 0.5}                    # published w
 NEAR = 0.05
 
 
-def later_of(job: tuple[str, int, dict]) -> dict:
-    """What a made-up ledger's confirmed return cards show on the first bars after the cut-off, for each way of fading under `fades`,
+def later_of(settled: Settled, fades: list | None = None, later: int = LATER) -> dict:
+    """What a made-up ledger's confirmed return cards show on the first bars after the cut-off, for each way of fading in `fades`,
     or as the settings have it. A card holds up when it would confirm on those bars as it did on the held-back ones."""
-    situation, seed, given = job
-    fades, settings = given.get("fades"), settings_from({k: v for k, v in given.items() if k not in ("fades", "later")})
-    later = given.get("later", LATER)
-    settled = next(s for deal in range(DEALS) if (s := settled_market(seed, situation, settings, deal=deal)))
-    out = []
-    for left, half in fades or [(settings.left, settings.half_life)]:
-        market = replace(settled, plan=replace(settled.plan, settings=replace(settings, left=left, half_life=half))).with_unseen()
+    usual, out = settled.plan.settings, []
+    for n, (left, half) in enumerate(fades or [(usual.left, usual.half_life)]):
+        market = replace(settled, plan=replace(settled.plan, settings=replace(usual, left=left, half_life=half))).with_unseen()
         inputs = inputs_of(market)
         whole, before, values, signs = cut_inputs(inputs, DEV_BARS + later).market, cut_inputs(inputs, FINDER_BARS).market, values_of(market, inputs), signs_of(market)
         for s in market.signals:
             card = market.cards[s.role]
-            if s.kind != "forward_return" or not card.confirmed or (out and card.kind != FADING and (left, half) != (fades or [()])[0]):
+            if s.kind != "forward_return" or not card.confirmed or (n and card.kind != FADING):
                 continue
             spec, x = OutcomeSpec(s.kind, s.symbol, s.horizon), values[s.role] * signs[s.role]
             seen, new = stretch(before, x[:FINDER_BARS], spec, 0), stretch(whole, x[:DEV_BARS + later], spec, DEV_BARS)
             found = spearman(new.values, new.outcomes)
-            out.append({"kind": card.kind, "fades": [left, half], "shown": shown_by(s), "later": found, "holds": judge(spec, seen, new, found)["range_90"][0] > 0})
+            out.append({"kind": card.kind, "fades": [left, half], "shown": shown_by(s), "later": found, "holds": bool(judge(spec, seen, new, found)["range_90"][0] > 0)})
     returns, risks = ([c for c in settled.plan.cards if (c.slot >= RETURN_CARDS) == is_risk] for is_risk in (False, True))
-    return {"situation": situation, "seed": seed, "cards": out, "confirm": float(np.mean([c.confirmed for c in returns])),
-            "confirm_volatility": float(np.mean([c.confirmed for c in risks]))}
+    return {"cards": out, "confirm": float(np.mean([c.confirmed for c in returns])), "confirm_volatility": float(np.mean([c.confirmed for c in risks]))}
+
+
+def ledger_of(job: tuple[str, int, dict]) -> dict:
+    """For tuning: a made-up ledger and what it shows later. Whether it would do as a market is not asked."""
+    situation, seed, given = job
+    more = {k: v for k, v in given.items() if k in ("fades", "later")}
+    settings = settings_from({k: v for k, v in given.items() if k not in more})
+    settled = next(s for deal in range(DEALS) if (s := settled_market(seed, situation, settings, deal=deal)))
+    return {"situation": situation, "seed": seed, "later": later_of(settled, **more)}
 
 
 def _range(share: float, count: int) -> tuple[float, float]:
@@ -477,8 +480,8 @@ def tune(goal: dict[str, float], markets: int, workers: int, later: int, keep: P
     for strength in STRENGTHS:
         asked = {"steady": 0.25, "fading": 0.25, "state": 0.25, "confirm": 0.5, "strength": strength}
         jobs = [(PAYS, seed, asked | {"fades": [list(f) for f in FADES], "later": later}) for seed in range(9000, 9000 + markets)]
-        rows = rows_of(later_of, jobs, workers, keep and keep.with_name(f"{keep.stem}-{strength:g}-{later}{keep.suffix}"))
-        off, block, gives = fitted([c for r in rows for c in r["cards"]], goal)
+        rows = rows_of(ledger_of, jobs, workers, keep and keep.with_name(f"{keep.stem}-{strength:g}-{later}{keep.suffix}"))
+        off, block, gives = fitted([c for r in rows for c in r["later"]["cards"]], goal)
         print(f"  strength {strength:g}: nearest gives {gives['holds_up']:.2f} that hold up and {gives['strength_left']:.2f} of their strength left ({off:.2f} off)", flush=True)
         if best is None or off < best[0] - 0.02:
             best = off, direct | block | {"strength": strength}
@@ -488,14 +491,19 @@ def tune(goal: dict[str, float], markets: int, workers: int, later: int, keep: P
 
 
 def show_later(rows: list[dict]) -> None:
-    """The figures of made-up ledgers, and how much one of them differs from the next."""
+    """The figures of made-up ledgers in which something pays, and how much one of them differs from the next."""
+    rows = [r["later"] for r in rows if r["situation"] == PAYS]
     each = {"confirm": [r["confirm"] for r in rows], "confirm_volatility": [r["confirm_volatility"] for r in rows],
             "holds_up": [np.mean([c["holds"] for c in r["cards"]]) for r in rows],
             "strength_left": [sum(c["later"] for c in r["cards"]) / sum(c["shown"] for c in r["cards"]) for r in rows]}
     cards = [c for r in rows for c in r["cards"]]
     pooled = {"holds_up": np.mean([c["holds"] for c in cards]), "strength_left": sum(c["later"] for c in cards) / sum(c["shown"] for c in cards)}
-    print(f"  {len(rows)} fresh made-up ledgers, {len(cards)} confirmed return cards: " + ", ".join(
-        f"{name} {pooled.get(name, np.mean(v)):.2f} (one ledger to the next +-{np.std(v):.2f})" for name, v in each.items()))
+    print(f"{len(rows)} made-up ledgers with {len(cards)} confirmed return cards; +- is from one ledger to the next")
+    for name, v in each.items():
+        print(f"  {name:20s} {pooled.get(name, np.mean(v)):.2f} +-{np.std(v):.2f}")
+    for kind in KINDS:
+        if of := [c for c in cards if c["kind"] == kind]:
+            print(f"  {kind:8s} {len(of):3d} cards: {np.mean([c['holds'] for c in of]):.0%} hold up, {sum(c['later'] for c in of) / sum(c['shown'] for c in of):.2f} of the strength left")
 
 
 def tune_part(a) -> None:
@@ -512,11 +520,25 @@ def tune_part(a) -> None:
     block = tune(goal, a.markets, a.workers, a.later_bars, a.keep)
     print("Proposed for the bench.yaml of both set-ups, kept private:\n\nmarket:\n" + "\n".join(f"  {k}: {v:g}" for k, v in block.items()) + "\n")
     if a.check:
-        show_later(rows_of(later_of, [(PAYS, seed, block | {"later": a.later_bars}) for seed in range(9500, 9500 + a.check)], a.workers, None))
+        show_later(rows_of(ledger_of, [(PAYS, seed, block | {"later": a.later_bars}) for seed in range(9500, 9500 + a.check)], a.workers, None))
 
 
-PARTS = {"developers": (developers_of, show_developers), "power": (developers_of, show_power), "gates": (gates_of, show_gates),
-         "look-alike": (look_of, show_looks), "shifts": (shifts_of, show_shifts), "later": (later_of, show_later)}
+PARTS = {"developers": show_developers, "power": show_power, "look-alike": show_looks, "shifts": show_shifts, "later": show_later}
+
+
+def row_of(job: tuple[str, int, dict]) -> dict:
+    """Everything the parts show of one market."""
+    situation, seed, settings = job
+    t0 = time.process_time()
+    settled, market = proven_market(seed, situation, settings_from(settings))
+    took = time.process_time() - t0
+    inputs = inputs_of(market)
+    bars = Bars(market, inputs, values_of(market, inputs))
+    truth, ideas = truth_of(market, inputs, bars.values), ideas_of(market, bars)
+    calm = calm_sizing(market, bars.values)
+    calmer = measures_on_unseen(lambda: calm, cut_inputs(inputs, DEV_BARS), inputs, market.tradeable, (LOWER_RISK,))[0][LOWER_RISK]
+    return {"situation": situation, "seed": seed, "deal": market.attempt, "seconds": took, "calmer": calmer, "developers": developers_of(market, bars, truth, ideas),
+            "look": look_of(market), "shifts": shifts_of(settled), "later": later_of(settled)}
 
 
 def rows_of(work, jobs: list[tuple], workers: int, keep: Path | None) -> list[dict]:
@@ -535,7 +557,7 @@ def rows_of(work, jobs: list[tuple], workers: int, keep: Path | None) -> list[di
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--part", choices=(*PARTS, "tune"), required=True)
+    p.add_argument("--part", choices=(*PARTS, "gates", "tune"), help="all but gates and tune by default")
     p.add_argument("--markets", type=int, default=20)
     p.add_argument("--first-seed", type=int, default=0)
     p.add_argument("--workers", type=int, default=2)
@@ -552,10 +574,15 @@ def main(argv: list[str] | None = None) -> int:
         tune_part(a)
         return 0
     settings = {k: float(v) for k, v in (one.split("=") for one in a.set)}
-    work, show = PARTS[a.part]
     t0 = time.perf_counter()
     jobs = [(s, seed, settings) for _, s, seed in market_plan(a.first_seed, a.markets, settings_from(settings))]
-    show(rows_of(work, jobs, a.workers, a.keep))
+    if a.part == "gates":
+        show_gates(rows_of(gates_row, jobs, a.workers, a.keep))
+    else:
+        rows = rows_of(row_of, jobs, a.workers, a.keep)
+        for part in [a.part] if a.part else PARTS:
+            print(f"\n== {part}", flush=True)
+            PARTS[part](rows)
     print(f"({time.perf_counter() - t0:.0f} s)")
     return 0
 

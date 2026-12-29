@@ -207,6 +207,19 @@ class _Plan:
 
 # ---------- the bars ----------
 
+def _many(rng: np.random.Generator, n: int, keeps: float, columns: int) -> np.ndarray:
+    """(bar, column): many slow readings at once, each like one of `_ar1`, a block of bars at a time, which is far quicker."""
+    block = 50
+    ago = np.subtract.outer(np.arange(block), np.arange(block))
+    passed = np.where(ago >= 0, keeps ** np.maximum(ago, 0), 0.0) * math.sqrt(1.0 - keeps * keeps)
+    out = np.matmul(passed, rng.standard_normal((-(-n // block), block, columns)))
+    last, fades = rng.standard_normal(columns), keeps ** np.arange(1, block + 1)[:, None]
+    for part in out:
+        part += fades * last
+        last = part[-1].copy()
+    return out.reshape(-1, columns)[:n]
+
+
 def _stretches(rng: np.random.Generator, n: int, wild: bool | None = None) -> np.ndarray:
     """Whether each bar lies in a wild stretch. Both sorts last a random time."""
     now = bool(rng.random() < WILD_BARS / (WILD_BARS + CALM_BARS)) if wild is None else wild
@@ -324,7 +337,7 @@ class _Fund:
                                    finder_bars=FINDER_BARS, dev_bars=DEV_BARS)
 
     def find_real(self, card: Card) -> bool:
-        for part in _ar1(self.rng, DEV_BARS, SLOW, columns=TRIES).T:
+        for part in _many(self.rng, DEV_BARS, SLOW, TRIES).T:
             values = self.reading(card, part)
             ok, early, _ = self.status(card, values, self.markets({**self.readings(), card.slot: values}))
             if early > 0 and ok == card.confirmed:
@@ -347,7 +360,7 @@ class _Fund:
 
     def _first_that_fits(self, card: Card, markets: tuple, goal: np.ndarray, use: np.ndarray) -> bool:
         for _ in range(POOLS):
-            pool = _ar1(self.rng, DEV_BARS, SLOW if card.slot < RETURN_CARDS else RISK, columns=POOL)
+            pool = _many(self.rng, DEV_BARS, SLOW if card.slot < RETURN_CARDS else RISK, POOL)
             values = self.reading(card, pool)
             seen = values[:FINDER_BARS][use]
             early = (goal @ seen) / (len(seen) * seen.std(axis=0))            # near enough to the rank correlation to choose what to look at
@@ -483,17 +496,21 @@ def settled_market(seed: int, situation: str, settings: Settings = Settings(), *
     return Settled(seed, deal, plan, shared, funds, others)
 
 
-def mixed_market(seed: int, situation: str, settings: Settings = Settings()) -> MixedMarket:
-    """The market a bench uses: the first deal whose cards are all found and whose truth on the unseen bars is what the
-    situation says (`mixed_scoring.Truth.holds`)."""
+def proven_market(seed: int, situation: str, settings: Settings = Settings()) -> tuple[Settled, MixedMarket]:
+    """The first deal whose cards are all found and whose truth on the unseen bars is what the situation says (`mixed_scoring.Truth.holds`)."""
     from .mixed_scoring import truth_of
 
     for deal in range(DEALS):
         settled = settled_market(seed, situation, settings, deal=deal)
         if settled is not None and truth_of(market := settled.with_unseen()).holds:
-            return market
+            return settled, market
     raise AgentError(f"with {settings.described()} no market from seed {seed} came out as {situation} in {DEALS} deals; a higher strength, more "
                      "real cards or slower fading may help")
+
+
+def mixed_market(seed: int, situation: str, settings: Settings = Settings()) -> MixedMarket:
+    """The market a bench uses."""
+    return proven_market(seed, situation, settings)[1]
 
 
 def write_mixed_market(folder: Path, market: MixedMarket) -> tuple[Instance, dict[str, SignalSpec]]:
@@ -522,4 +539,4 @@ def market_plan(seed: int, markets: int, settings: Settings = Settings()) -> lis
 
 __all__ = ["CARDS", "Card", "DEV_BARS", "FADING", "FINDER_UNSEEN_BARS", "GENERATOR_VERSION", "HOLDOUT_BARS", "KINDS", "LUCKY", "MixedMarket", "NATIVE_CLAIM",
            "NOTHING", "PAYS", "RETURN_CARDS", "RISK_CARDS", "SITUATIONS", "STATE", "STEADY", "SUITE", "Settings", "Settled", "UNSEEN_BARS", "market_plan",
-           "mixed_market", "settings_from", "settled_market", "write_mixed_market"]
+           "mixed_market", "proven_market", "settings_from", "settled_market", "write_mixed_market"]
