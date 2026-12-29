@@ -44,8 +44,9 @@ uv run research agent run --role finder --store curated --assignment finder_publ
 - `search_web` takes a `query` and `where`, `web` or `youtube`. It gives ten results of the web, or twenty videos, with title, address, date and a
   short excerpt. A video also has its channel, its length and whether it is listed with captions.
 - `read_page` takes an `address` and, for a long text, a `part` (30,000 characters each, at most 20). A video gives its title, its channel, the
-  day it was posted, its description and its transcript, each under its own heading. A video without a transcript says so plainly, so that
-  nobody takes its description for what is said in it.
+  day it was posted, its description and its transcript, each under its own heading. The reply says which service the transcript came from. A
+  video without one says so plainly, so that nobody takes its description for what is said in it. When the text comes in a form in which the two cannot
+  be told apart, the reply says that instead.
 
 Two services do the work. The machine connects to these two and never to an address that an agent gives.
 
@@ -111,7 +112,8 @@ A copy on a site that is not on the list (a mirror, a package index, a forum, a 
 does not name the site), and what other pages quote of it. With Claude Code's tools a search is held shut by the provider, not here; the summary
 lists any closed address that a result showed all the same (`closed_results`). With the engine's, a redirect that the service follows without
 saying so is not seen here. The marks and the warning make an instruction on a page easier to see through; they cannot
-make a model ignore it. And a channel can write a made-up transcript into the description of a video that has none.
+make a model ignore it. And a channel can write a made-up transcript into the description of a video that has none:
+the engine notices it only when lines that Tavily adds come after it.
 
 Submitted code gets no web access: its sandbox and network rules are unchanged. The tool server asks the two services when the session has the
 engine's tools, and nothing else.
@@ -140,7 +142,8 @@ source counts as if it had seen everything up to today:
 - the quoted words are in what the page tool returned, and were not in the session's own question to it
 - they show the year. A month that they do not show is not used.
 
-For a video the day it was posted is its date. A date that only the service estimates (`date_estimated_by_service`) is named as such in the
+For a video the day it was posted is its date: the one that Tavily gives with the answer, or else in its text of the page, or else from TranscriptAPI. For any
+other page a date that only the service estimates (`date_estimated_by_service`) is named as such in the
 reply and does not count: Tavily says itself that it can be later than the true one.
 
 A date counts to its end: `2015` means 31 December 2015. The date of an idea is the latest of its sources. A strategy takes the latest

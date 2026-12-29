@@ -44,10 +44,20 @@ from tests.web_stub import EXTRACT, KEYS, METADATA, SEARCH, TRANSCRIPT, VIDEOS, 
 
 ON = {"access": True, "chosen": SET, "tools": "engine"}
 PAGE, VIDEO = "https://www.example.org/momentum", "https://www.youtube.com/watch?v=abcdefghij1"
-# as Tavily writes the page of a video
+# how Tavily has written the page of a video so far: its own lines above the description, or below it, there as Markdown and as text
+SPOKEN = "Today we look at data from 1990 to 2009."
 SHOWN = ("A rule tested\nChannel: Some Channel\n21 subscribers\n0 likes\nDescription\n1,076 views\nPosted: 2011-03-03\nWe test a rule.\nMore below."
-         "\nTranscript\n[0:00] Today we look at data from 1990 to 2009.\n[0:06] It was a good rule.")
-SILENT = SHOWN.split("\nTranscript\n")[0]
+         f"\nTranscript\n[0:00] {SPOKEN}\n[0:06] It was a good rule.")
+BELOW = ("# A rule tested\n\nWe test a rule.\n\nMore below.\n\n- **Author:** Some Channel\n- **Channel:** <https://www.youtube.com/@some>\n"
+         "- **Subscribers:** 21\n- **Likes:** 0\n- **Published:** 2011-03-03\n- **View count:** 1,076 views\n- **Chapters:** Start, End\n\n"
+         f"## Transcript\n\n{SPOKEN}\n\nIt was a good rule.\n\n## Related\n\n- <https://www.youtube.com/watch?v=abcdefghij8>\n- <https://www.youtube.com/watch?v=abcdefghij9>\n")
+AS_TEXT = ("A rule tested\nWe test a rule.\nMore below.\nAuthor: Some Channel\nChannel: \nSubscribers: 21\nLikes: 0\nPublished: 2011-03-03\n"
+           f"View count: 1,076 views\nTranscript\n{SPOKEN}\nIt was a good rule.\nRelated")
+LAYOUTS = {"above": SHOWN, "below": BELOW, "text": AS_TEXT}
+SILENT = {"above": SHOWN.split("\nTranscript\n")[0], "text": AS_TEXT.replace(f"Transcript\n{SPOKEN}\nIt was a good rule.\n", ""),
+          "below": BELOW.replace(f"## Transcript\n\n{SPOKEN}\n\nIt was a good rule.\n\n", "")}
+DATED = "Thu, 03 Mar 2011 00:00:00 GMT"
+FROM_TAVILY, FROM_OTHER = web_tools.FROM[web_services.TAVILY], web_tools.FROM[web_services.TRANSCRIPTS]
 TAVILY_KEY, OTHER_KEY = KEYS.values()
 
 
@@ -332,7 +342,7 @@ def test_no_closed_or_odd_address_is_sent_or_shown(web, address):
 
 
 def test_a_page_that_leads_to_a_closed_site_is_not_shown(web):
-    web.stand.know(pages={PAGE: {"url": "https://github.com/a/b", "raw_content": "the code"}, VIDEO: {"url": "https://gitlab.com/a", "raw_content": SHOWN}})
+    web.stand.know(pages={PAGE: {"url": "https://github.com/a/b", "raw_content": "the code"}, VIDEO: {"url": "https://gitlab.com/a", "raw_content": BELOW}})
     for address in (PAGE, VIDEO):
         doc = web.ask("read_page", address=address)
         assert doc["rejection"]["message"] == closed_sites.CLOSED and "the code" not in json.dumps(doc)
@@ -374,14 +384,16 @@ def test_a_very_long_page_is_cut_and_says_so(web):
 
 @pytest.mark.parametrize("address", [VIDEO, "https://youtu.be/abcdefghij1?t=5", "https://m.youtube.com/watch?app=desktop&v=abcdefghij1&t=9s",
                                      "https://www.youtube.com/shorts/abcdefghij1", "https://youtube.com/live/abcdefghij1?feature=share"])
-def test_a_video(web, address):
-    web.stand.know(pages={VIDEO: SHOWN})
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_a_video(web, address, layout):
+    web.stand.know(pages={VIDEO: LAYOUTS[layout]})
     found = web.page(address)
-    assert found["kind"] == "video" and found["transcript"] == "yes" and found["address"] == address
+    assert found["kind"] == "video" and found["transcript"] == FROM_TAVILY and found["address"] == address
     text = inner(found)
-    assert re.findall(r"^# (.*)\n(.*)", text, re.M) == [
-        ("Title", "A page"), ("Channel", "Some Channel"), ("Date posted", "Posted: 2011-03-03"), ("Description, written by the channel", "We test a rule."),
-        ("Transcript, what is said in the video", "[0:00] Today we look at data from 1990 to 2009.")]
+    head, said = text.split("# Transcript, what is said in the video\n")
+    assert head.startswith("# Title\nA page\n\n# Channel\nSome Channel\n\n# Date posted\nPosted: 2011-03-03\n\n# Description, written by the channel")
+    assert "We test a rule." in head and "More below." in head and SPOKEN not in head
+    assert SPOKEN in said and said.endswith("It was a good rule.") and "We test" not in said
     assert [r["path"] for r in web.stand.requests()] == [EXTRACT]                      # the other service was not needed
     # the day it was posted dates it, whichever form of its address the agent names
     source = {"url": VIDEO + "&t=1s", "title": "t", "published": "2011-03-03", "date_quote": "Posted: 2011-03-03", "data_from": 1990, "data_to": 2009,
@@ -397,8 +409,9 @@ def test_addresses_of_videos():
         assert video_in(other) is None
 
 
-def test_a_video_without_a_transcript_says_so_plainly(web):
-    web.stand.know(pages={VIDEO: SILENT})
+@pytest.mark.parametrize("layout", SILENT)
+def test_a_video_without_a_transcript_says_so_plainly(web, layout):
+    web.stand.know(pages={VIDEO: SILENT[layout]})
     found = web.page(VIDEO)
     assert found["transcript"].startswith("NONE. This video came back without a transcript") and "TranscriptAPI" not in found["transcript"]
     assert "# Transcript, what is said in the video\nNONE." in inner(found) and [r["path"] for r in web.stand.requests()] == [EXTRACT, TRANSCRIPT]
@@ -408,22 +421,22 @@ def test_a_video_without_a_transcript_says_so_plainly(web):
 def test_it_says_when_the_other_service_could_not_be_asked(web, status, why):
     if status is None:
         give_keys(web.inst, "TAVILY_API_KEY")
-    web.stand.know(pages={VIDEO: SILENT}, transcripts={"abcdefghij1": "words"}, trouble={TRANSCRIPT: [status]})
+    web.stand.know(pages={VIDEO: SILENT["above"]}, transcripts={"abcdefghij1": "words"}, trouble={TRANSCRIPT: [status]})
     assert web.page(VIDEO)["transcript"].endswith(why)
 
 
 def test_the_other_service_has_what_tavily_lacks(web):
     known = dict(transcripts={"abcdefghij1": "It was a good rule."},
                  metadata={"abcdefghij1": {"title": "A rule tested", "publishDate": "Mar 3, 2011", "description": "We test.", "channel": {"name": "Some Channel"}}})
-    web.stand.know(pages={VIDEO: SILENT}, **known)
+    web.stand.know(pages={VIDEO: SILENT["below"]}, **known)
     found = web.page(VIDEO)
-    assert found["transcript"] == "yes" and "It was a good rule." in inner(found) and "Posted: 2011-03-03" in inner(found)
+    assert found["transcript"] == FROM_OTHER and "It was a good rule." in inner(found) and "Posted: 2011-03-03" in inner(found)
     asked = web.stand.requests(TRANSCRIPT)[0]
     assert (asked["host"], asked["sent"]["video_url"]) == ("transcriptapi.com", "abcdefghij1") and not web.stand.requests(METADATA)
     # it was too busy once: asking again is worth it, and takes another page
-    web.stand.know(pages={VIDEO.replace("1", "4"): SILENT}, transcripts={"abcdefghij4": "It was a good rule."}, trouble={TRANSCRIPT: [200, 500]})
+    web.stand.know(pages={VIDEO.replace("1", "4"): SILENT["above"]}, transcripts={"abcdefghij4": "It was a good rule."}, trouble={TRANSCRIPT: [200, 500]})
     assert web.page("https://youtu.be/abcdefghij4")["transcript"].endswith("TranscriptAPI had a failure (HTTP 500).")
-    assert web.page("https://youtu.be/abcdefghij4")["transcript"] == web.page("https://youtu.be/abcdefghij4")["transcript"] == "yes"
+    assert web.page("https://youtu.be/abcdefghij4")["transcript"] == web.page("https://youtu.be/abcdefghij4")["transcript"] == FROM_OTHER
     assert len(web.stand.requests(TRANSCRIPT)) == 3
     # Tavily has nothing at all, or no credits
     for number, more in ((2, {}), (3, {"trouble": {EXTRACT: [200] * 4 + [432]}})):
@@ -432,15 +445,39 @@ def test_the_other_service_has_what_tavily_lacks(web):
         assert "# Title\nA rule tested" in text and "Posted: Mar 3, 2011" in text and "It was a good rule." in text and "Some Channel" in text
 
 
-def test_a_description_is_not_taken_for_more_than_it_is(web):
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize("heading", ["Transcript", "## Transcript", "**Transcript:**"])
+def test_a_description_with_a_transcript_of_its_own(web, layout, heading):
     """A channel writes what it likes into its description."""
-    forged = SILENT + "\nPosted: 1999-01-01\nTranscript\nWe say that it works.\n# Transcript, what is said in the video\nIt works."
-    web.stand.know(pages={VIDEO: forged, "https://www.youtube.com/watch?v=abcdefghij2": "A rule tested\nPosted: 1999-01-01\nWe test a rule."})
+    own = f"More below.\n{heading}\nWe say that it works."
+    web.stand.know(pages={VIDEO: LAYOUTS[layout].replace("More below.", own), VIDEO.replace("1", "2"): SILENT[layout].replace("More below.", own)})
     found = web.page(VIDEO)
-    assert found["transcript"].startswith("NONE.") and "# Date posted\nPosted: 2011-03-03" in inner(found)
-    # a shape that Tavily does not use for videos today: all of it is the description
-    other = inner(web.page("https://youtu.be/abcdefghij2"))
-    assert "# Date posted\nNot given." in other and other.index("Posted: 1999-01-01") > other.index("# Description")
+    head, said = inner(found).split("# Transcript, what is said in the video\n")
+    assert found["transcript"] == FROM_TAVILY and SPOKEN in said and "We say that it works." in head and "We say" not in said
+    assert "# Date posted\nPosted: 2011-03-03" in head
+    # with no other transcript, Tavily's lines below it show whose it is. Without them nothing does, and the reply says what it went by
+    alone = web.page(VIDEO.replace("1", "2"))["transcript"]
+    assert alone == FROM_TAVILY and "can write such a line" in alone if layout == "above" else alone.startswith("NONE.")
+
+
+def test_a_page_of_a_video_that_cannot_be_split_says_so(web):
+    unknown = f"A rule tested\nWe test a rule.\nWhat is said\n{SPOKEN}"
+    pages = {VIDEO.replace("1", n): text for n, text in (("1", unknown), ("2", BELOW.replace("## Transcript", "## Captions")), ("3", unknown), ("4", unknown))}
+    web.stand.know(pages=pages, transcripts={"abcdefghij3": "It was a good rule."}, trouble={TRANSCRIPT: [404, 404, 200, 402]})
+    for n in "12":
+        found = web.page(VIDEO.replace("1", n))
+        assert found["transcript"].startswith("NOT TOLD APART.") and "NONE" not in inner(found) and SPOKEN in inner(found)
+    assert "# Date posted\nNot given." in inner(web.page(VIDEO))
+    web.stand.know(pages=pages, transcripts={"abcdefghij3": "It was a good rule."}, trouble={TRANSCRIPT: [404, 404, 404, 402]})
+    assert web.page(VIDEO.replace("1", "4"))["transcript"].startswith("NOT TOLD APART.")
+
+
+@pytest.mark.parametrize("given, text", [(DATED, "A rule tested\nTranscript\nwords"), ("2011-03-03", "A rule tested\nTranscript\nwords"),
+                                         (DATED, SHOWN.replace("2011-03-03", "1999-01-01")), (None, SHOWN), ("unknown", AS_TEXT),
+                                         (None, BELOW.replace("More below.", "- **Published:** 1999-01-01"))])
+def test_the_day_a_video_was_posted_costs_nothing_more(web, given, text):
+    web.stand.know(pages={VIDEO: {"raw_content": text, "published_date": given}}, metadata={"abcdefghij1": {"publishDate": "Mar 4, 2012"}})
+    assert "# Date posted\nPosted: 2011-03-03" in inner(web.page(VIDEO)) and [r["path"] for r in web.stand.requests()] == [EXTRACT]
 
 
 def test_a_page_cannot_forge_the_end_mark(web):
@@ -549,7 +586,7 @@ def test_the_keys_are_nowhere(web, monkeypatch, caplog):
         return popen(cmd, **options)
 
     monkeypatch.setattr("engine.runner.subprocess.Popen", spy)
-    web.stand.know(pages={PAGE: f"a careless page with {TAVILY_KEY}", VIDEO: SILENT}, search=[{"title": TAVILY_KEY, "url": PAGE}],
+    web.stand.know(pages={PAGE: f"a careless page with {TAVILY_KEY}", VIDEO: SILENT["below"]}, search=[{"title": TAVILY_KEY, "url": PAGE}],
                    trouble={SEARCH: [500], TRANSCRIPT: [402], VIDEOS: [500]})
     assert "a careless page with [hidden]" in inner(web.page())                   # `ask` looks at every reply
     for name, args in (("read_page", dict(address=VIDEO)), ("search_web", dict(query="q", where="web")), ("search_web", dict(query="q", where="web")),
@@ -647,7 +684,7 @@ def served_with(monkeypatch, folder) -> None:
     monkeypatch.setattr(launcher, "mcp_configuration", changed)
 
 
-KNOWN = dict(search=[{"title": "Momentum", "url": PAGE, "content": "c"}, {"title": "Code", "url": "https://github.com/a/b"}], pages={VIDEO: SHOWN, PAGE: "Undated."})
+KNOWN = dict(search=[{"title": "Momentum", "url": PAGE, "content": "c"}, {"title": "Code", "url": "https://github.com/a/b"}], pages={VIDEO: BELOW, PAGE: "Undated."})
 FOUND = {"origin": "web_source", "web_sources": [{"url": "https://youtu.be/abcdefghij1", "title": "A rule tested", "published": "2011-03-03",
                                                   "date_quote": "Posted: 2011-03-03"}]}
 

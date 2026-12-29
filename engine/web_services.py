@@ -12,6 +12,7 @@ import re
 import time
 from collections import Counter
 from collections.abc import Iterable, Mapping
+from email.utils import parsedate_to_datetime
 
 import httpx2
 
@@ -26,9 +27,13 @@ MAX_RESULTS = 10               # of a web search; videos come twenty at a time
 MAX_CLOSED = 150               # sites that one search of Tavily can leave out
 MAX_LINE, MAX_EXCERPT = 300, 500
 WATCH = "https://www.youtube.com/watch?v="
-# How Tavily writes a video: title, channel, "Description", views, date posted, the description, "Transcript", timed lines
-SPOKEN = re.compile(r"^Transcript\n(?=\[\d+:\d\d)", re.MULTILINE)
-ABOVE_DESCRIPTION = re.compile(r"(?:[^\n]* views?\n)?Posted: (\d{4}-\d\d-\d\d)(?:\n|$)")
+# Tavily changes how it writes a video from one hour to the next, with and without marks of Markdown. Only the first of
+# these has to be there. Its own lines about the video stand above the description or below it.
+SPOKEN = re.compile(r"^[ \t#*]*Transcript[ \t#*:]*$", re.MULTILINE)
+RELATED = re.compile(r"^[ \t#*]*Related[ \t#*:]*(?:\n\s*(?:- )?<?https?://\S+)*\s*\Z", re.MULTILINE)      # links after the end
+ABOVE = re.compile(r"^Description\n(?:[^\n]* views?\n)?Posted: (\d{4}-\d\d-\d\d)$", re.MULTILINE)
+BELOW = re.compile(r"^(?:- \*\*)?(?:Published|View count|Chapters):(?:\*\*)?[ \t]*(\d{4}-\d\d-\d\d)?.*$", re.MULTILINE)
+CHANNEL = re.compile(r"^(?:- \*\*Author:\*\*|Author:|Channel:)[ \t]+(\S.*)$", re.MULTILINE)
 TRANSPORT = None               # the tests put a stand-in here
 
 
@@ -116,12 +121,13 @@ class Services:
         return None
 
     def video(self, video: str) -> dict | None:
-        """{"read", "title", "channel", "posted", "description", "transcript"}, each empty when nobody has it, and
-        "trouble" when TranscriptAPI could not be asked for what was missing. None: there is no such video to be had."""
+        """{"read", "title", "channel", "posted", "description", "transcript", "transcript_from"}, each empty when nobody has
+        it, "unsplit" when a transcript may stand in the description, and "trouble" when TranscriptAPI could not be asked
+        for what was missing. None: there is no such video to be had."""
         about, trouble = {}, None
         try:
             if page := self.page(WATCH + video):
-                about = {"read": page["read"], **_parsed(page["text"], page["title"])}
+                about = {"read": page["read"], "transcript_from": TAVILY, **_parsed(page["text"], page["title"], _day(page["date"]))}
         except ServiceError as e:
             trouble = e
         try:
@@ -129,7 +135,7 @@ class Services:
                 said = self._ask(TRANSCRIPTS, "GET", "/youtube/transcript", nothing=(400, 404, 422),
                                  params={"video_url": video, "format": "text", "include_timestamp": False})
                 if said and said.get("video_id") == video:
-                    about["transcript"] = str(said.get("transcript") or "")
+                    about.update(transcript=str(said.get("transcript") or ""), transcript_from=TRANSCRIPTS)
             if not about.get("posted"):
                 more = self._ask(TRANSCRIPTS, "GET", "/youtube/video/metadata", nothing=(400, 404, 422), params={"video_url": video})
                 if more and more.get("videoId") == video:
@@ -145,14 +151,26 @@ class Services:
         return about
 
 
-def _parsed(text: str, title: str) -> dict:
-    """The parts of a video's page. Without the headings that Tavily writes, all that comes before the transcript counts as
-    its description, which is the careful reading: nobody takes it for what was said."""
-    spoken = list(SPOKEN.finditer(text))
-    before, said = (text[:spoken[-1].start()], text[spoken[-1].end():].strip()) if spoken else (text, "")
-    head, found, rest = before.partition("\nDescription\n")
-    if not found:
-        return {"title": title, "description": before.strip(), "transcript": said}
-    channel, above = re.search(r"^Channel: (.+)$", head, re.MULTILINE), ABOVE_DESCRIPTION.match(rest)
-    return {"title": title or _line(head.split("\n")[0]), "channel": _line(channel[1]) if channel else "", "posted": above[1] if above else "",
-            "description": (rest[above.end():] if above else rest).strip(), "transcript": said}
+def _day(value) -> str:
+    """A date that Tavily gives, such as "Mon, 26 Jan 2026 00:00:00 GMT", as 2026-01-26. Empty when it is none."""
+    try:
+        return parsedate_to_datetime(str(value)).date().isoformat()
+    except ValueError:
+        found = re.match(r"\d{4}-\d\d-\d\d", str(value or ""))
+        return found[0] if found else ""
+
+
+def _parsed(text: str, title: str, day: str) -> dict:
+    """The parts of a video's page: after its last heading "Transcript" stands what is said, and before it the description,
+    with Tavily's lines about the video. `day`: the date in Tavily's answer, which goes before one in the text, where a
+    channel can write what it likes. "unsplit": no transcript was found, and this is no layout that is known to do without."""
+    headings = list(SPOKEN.finditer(text))
+    before, said = (text[:headings[-1].start()], RELATED.sub("", text[headings[-1].end():]).strip()) if headings else (text, "")
+    if BELOW.search(said):                       # Tavily's lines come after the description, so that heading is the channel's own
+        before, said = text, ""
+    before = RELATED.sub("", before).strip()
+    above, below, channel = ABOVE.search(before), list(BELOW.finditer(before)), CHANNEL.findall(before)
+    ends = above or below and not before[below[-1].end():].strip()
+    return {"title": title, "channel": _line(channel[-1]) if channel else "", "description": before, "transcript": said,
+            "posted": day or (above[1] if above else next((m[1] for m in reversed(below) if m[1]), "")),
+            **({} if said or ends else {"unsplit": True})}
