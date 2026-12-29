@@ -42,8 +42,8 @@ which the effect halves after the finder's years.
   It is an average over the made-up mix: half of the real signals have their full effect on the related funds too, a quarter of them
   half of it, and a quarter of them a quarter.
 
-The second part, `--part sets`, asks which of several weak signals on one fund to combine: only the confirmed ones, the better half of
-[the ranked list](ranking.md), all of them, all weighted by their chance, or the truly real ones as the ceiling.
+The second part, `--part sets`, asks which of several weak signals on one fund to combine: only the confirmed ones, the half with the
+highest [chances of being real](ranking.md#the-chance-that-it-is-real), all of them, all weighted by their chance, or the truly real ones as the ceiling.
 
 ## What it said
 
@@ -77,7 +77,7 @@ it; half of the effect left.
 | `best_t` | 0.60 | 0.64 | 0.63 | 0.61 | 100% / 100% | nothing |
 | `average_t`: all settings averaged | 0.60 | 0.44 | 0.36 | 0.61 | 99% / 99% | nothing: -0.001 to +0.007 |
 | `best_stays`: best of one half in the other | 0.48 | 0.69 | 0.72 | 0.48 | 52% / 49% | nothing: -0.002 to +0.005 |
-| `sweep_luck`: the whole sweep shuffled | 0.56 | 0.59 | 0.60 | 0.55 | 91% / 95% | nothing |
+| `sweep_luck`: the whole sweep shuffled | 0.57 | 0.59 | 0.60 | 0.55 | 91% / 95% | nothing |
 | `walk_forward` | 0.53 | 0.61 | 0.62 | 0.55 | 80% / 81% | nothing |
 | `double_costs`, `late_fills`, `share_ahead`, `middle_t`, `few_days`, `steady`, `weaker_half` | 0.51 to 0.60 | 0.33 to 0.63 | 0.32 to 0.63 | 0.53 to 0.60 | 87 to 100% / 89 to 100% | nothing |
 
@@ -94,8 +94,9 @@ In short:
 - **The average of a sweep is safer to hold, not a better test.** Where all settings share the effect it earned as much later as the best
   one, more steadily (t 1.38 against 1.04). Where a quarter of them do, it earned 0.5% a year against 2.8%.
 - **Combining more than the confirmed signals paid.** On a fund with a dozen effects of 0.3, holding only the confirmed ones gave a yearly
-  Sharpe ratio of 0.07, since more than half the funds had none. The better half of the ranked list gave 0.21, all of them 0.21, and the truly
-  real ones 0.38. The ranked list was no better than holding everything registered.
+  Sharpe ratio of 0.07, since more than half the funds had none. The half with the highest chances gave 0.21, all of them 0.21, and the truly
+  real ones 0.38. Choosing by the chance was no better than holding everything registered. The order of the ranked list, which goes by
+  the expected strength, was not tried.
 
 A full run took 11 minutes on three processes of a busy machine; `--cases 300 --real 75` should take a little over half of
 that, with ranges about 1.4 times as wide.

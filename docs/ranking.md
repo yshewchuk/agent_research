@@ -149,7 +149,8 @@ funds are taken out, and for volatility and volume the baseline too. This is sho
 
 ## Are the figures honest?
 
-The command checks this each time and prints the check. In every part a signal is judged with its whole session left out.
+The command checks this each time and prints the check. In every part a signal is judged with its whole session left out,
+and near-copies from several sessions with all of these left out.
 
 **The expected strength**, in thirds from the least to the most expected:
 
@@ -258,10 +259,11 @@ signal that is only a better average of the same past still gets something. The 
 up over a year and a half in 24% of cases for volatility and 97% for volume. So "held up" for these kinds can still mean a better average of the past.
 
 **Read the groups.** They say whether the signals ranked high did better than those ranked low, and which kinds of outcome
-held up, with near-copies counted once. Signals move together, so a group's range comes from the days and not from the number
+held up, with near-copies counted once. A signal that has no rank, for want of a range on its card, is in the groups by kind. Signals move together, so a group's range comes from the days and not from the number
 of signals: 600 signals over six weeks are still six weeks. A single signal's row is for the record. After six weeks a real
 signal on returns, of the usual strength, is on the side it claimed in about 55% of cases, a lucky one in 50%.
 
 Each time the command runs it keeps one summary row a signal in the ledger (`new_days/`), and no daily values. The ranked list counts
-the last of these rows as unseen years. The groups on this page are ranked without any new day, since a place earned on those days would say
+the last of these rows as unseen years. A signal that the last run could not measure, or not for long enough, has none: what an earlier run
+said of it does not count any more, since the start may have moved. The groups on this page are ranked without any new day, since a place earned on those days would say
 nothing about them. Five-minute signals are not measured.
