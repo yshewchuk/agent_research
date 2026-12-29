@@ -7,7 +7,8 @@ import re
 import pytest
 
 from engine.agents import AgentError, ROLE_TOOLS
-from engine.agents.fresh_eyes import ASSIGNMENT, DRAWN, ENOUGH, NOTHING_EARLIER, SET, choose, report
+from engine.agents.drawn import DRAWN, ENOUGH, SET
+from engine.agents.fresh_eyes import ASSIGNMENT, NOTHING_EARLIER, choose, report
 from engine.agents.launcher import FRESH_EYES, SUMMARY_FILE, fill_signal, run_agent
 from engine.agents.settings import load_agents_config
 from engine.agents.toolserver import ToolSession
@@ -307,7 +308,7 @@ def test_without_a_draw_no_record_says_anything_of_it(tmp_path):
     agent.register(MOMENTUM, OUTCOME)
     ledger = Ledger(inst.ledger_dir)
     for record in (ledger.read_run(agent.run), *ledger.signals(), *ledger.trials(agent.run)):
-        assert not {"fresh_eyes", "told"} & set(record)
+        assert not {"fresh_eyes", "told", "web", "idea"} & set(record)
 
 
 # ---------- the draw ----------

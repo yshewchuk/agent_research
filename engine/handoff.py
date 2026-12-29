@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import shlex
 
-from . import confirmation, intraday
+from . import confirmation, intraday, sources
 from .config import ConfigError, Instance
 from .evaluation import EVALUATION_FILE, _config as _evaluation_config
 from .gates.claims import DESCRIBED, FALLING, LOWER_RISK, STEADY, claim_of, figure_lines
@@ -14,6 +14,7 @@ from .owner import MISSING, Page, display, quote_lines
 from .runs import research_settings
 from .tools.common import no_later
 
+WEB_PERIODS = {"holdout_seen": "the part of the holdout that its web source can have seen", "holdout_after": "the rest of the holdout"}
 IDEAS_NOTE = ("These come from a developer run, which saw the bars held back from finders. A signal found from one "
               "of them has therefore not been tested on bars nobody saw until the strategy test.")
 
@@ -271,8 +272,41 @@ def _run(page, inst, ledger, run):
     page.field("Effort", summary.get("effort") or "not recorded")
     if about := run.get("fresh_eyes"):
         page.field("Earlier work", f"{'seen' if about['sees_record'] else 'not seen'} ({about['chosen']})")
+    if about := run.get("web"):
+        page.field("Web access", f"{'yes' if about['access'] else 'no'} ({about['chosen']})")
     page.field("Turns", summary.get("turns"))
     page.field("Cost (USD)", summary.get("cost_usd"))
+    if sources.has_web(run):
+        _on_the_web(page, summary.get("web") or {})
+
+
+def _on_the_web(page, web):
+    """Every search and every page of a session with web access, as its transcript shows them."""
+    page.section("Searches and pages", level=4)
+    for search in web.get("searches") or []:
+        page.line(f"- {search['time']}: searched for {_one_line(search['query'], 300)} ({search['results']} results)")
+    for read in web.get("pages") or []:
+        page.line(f"- {read['time']}: {'opened' if read['opened'] else 'could not open'} {_one_line(read['url'], 300)}")
+    if not web.get("searches") and not web.get("pages"):
+        page.line("None.")
+    if web.get("closed_results"):
+        page.field("Closed addresses that a search showed all the same", ", ".join(_one_line(u, 300) for u in web["closed_results"]))
+
+
+def _origin(page, record):
+    """Where the idea of a signal or a strategy came from, by a session with web access: what it said, what the engine
+    found of it, and the pages it had opened, whatever it said."""
+    said = record.get("web") or {}
+    if "origin" not in said:
+        return
+    page.field("Idea from", said["origin"].replace("_", " ") + (f": {_one_line(said['known_work'], 300)}" if said.get("known_work") else ""))
+    for source in said.get("sources") or []:
+        stated = f"{source['source_years']:g} years of data" if source.get("source_years") else "years of data not stated"
+        date = f"dated {source['date']}" if source["dated"] else f"counts as seen up to {source['date']}: {source['undated_because']}"
+        page.line(f"- Source: {_one_line(source['title'], 200)}, {_one_line(source['url'], 300)}; {date}; {stated}")
+    if record.get("idea"):
+        page.field("The idea can have seen data up to", record["idea"]["date"])
+    page.field("Pages opened before it", ", ".join(f"{_one_line(p['url'], 300)} ({p['time']})" for p in said.get("pages") or []) or "none")
 
 
 def _code(page, ledger, folder):
@@ -367,6 +401,7 @@ def _finder(page, ledger, rid, cards, reports):
         found = confirmation.confirmation(card)
         if found is not None:
             page.field("Confirmation", confirmation.history_text(card))
+        _origin(page, card)
         page.field("Test", card.get("trial_id"))
         behind = ledger.trials_behind_signal(sid)
         page.field("Trials behind it", behind["trials"] if card.get("ancestry") is not None else None)
@@ -462,6 +497,7 @@ def _developer(page, ledger, rid, specs, declines):
         page.field("Claim", DESCRIBED.get(claim_of(spec), claim_of(spec)))
         if spec.get("max_risk") is not None:
             page.field("Maximum risk declared", spec["max_risk"])
+        _origin(page, spec)
         page.line("\nParameters")
         page.data(spec.get("params"))
         _code(page, ledger, f"strategies/{sid}")
@@ -519,8 +555,10 @@ def _evaluator(page, run, results):
         page.field("Failure category", ev.get("failure_category"))
         if ev.get("claim"):
             page.field("Claim", DESCRIBED.get(ev["claim"], ev["claim"]))
+        if ev.get("web_source"):
+            page.field("Web source", f"{_one_line(ev['web_source']['from'], 300)}. {ev['web_source']['why']}")
         for period, found in (ev.get("figures") or {}).items():
-            page.line(f"\nBeside the fixed mix, {period}\n")
+            page.line(f"\nBeside the fixed mix, {WEB_PERIODS.get(period, period)}\n")
             risk = (ev.get("maximum_risk") or {}).get(period)
             page.block("\n".join(line.strip() for line in (
                 *figure_lines(found), *(risk_lines(risk, ev.get("max_risk")) if risk else ()))))
