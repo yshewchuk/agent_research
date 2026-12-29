@@ -1,7 +1,9 @@
 {needs_web}
 Start from ideas that other people have published: trading videos on YouTube, articles, blogs, papers. Search for them, open them, and find out what each one really says. Then turn what can be computed from this store's data into signals and test it.
 
-Take a rule first as its source states it: what it looks at, when it acts, how long it holds, on which market. Then ask which part of it could predict something here: a fund's return, its return relative to another fund, its volatility or its volume, over 1 to 20 bars. A trading rule often holds several ideas at once, such as a condition, a trigger and a way out. Test them apart, and together where they seem to need each other.
+Before you change anything, rebuild a rule exactly as its source states it: what it looks at, when it acts, how long it holds, how it gets out, and on which market, or on the closest fund here. Work out what it would have done in the years you can see: how many trades, what share of them gained, and the average gain of a trade. Put this beside the source's own figures and name what differs, such as the years, the costs or a step you could not rebuild. This shows whether you have understood the rule. Other years can give another result, and that alone is no mark against it. Where a source gives no full rule or no figures, say so and test its main claim as it is stated. Give this comparison for every rule you take up, in the notes of its signals and in your final report.
+
+Then ask which part of it could predict something here: a fund's return, its return relative to another fund, its volatility or its volume, over 1 to 20 bars. A trading rule often holds several ideas at once, such as a condition, a trigger and a way out. Test them apart, and together where they seem to need each other.
 
 A video or an article is a lead, not a proof. Many show no test, or only their best examples. That says nothing against the idea: your own test decides. When a rule does not hold as stated, ask what it was trying to catch, and try that in nearby forms and on related funds.
 
