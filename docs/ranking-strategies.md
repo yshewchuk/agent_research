@@ -43,7 +43,8 @@ A strategy gets nothing for being old or for a good recent stretch, and no rule 
 The price is the evaluator's own: swings at *S* of the mix's are worth a share 1 - S^(1/2) of its yearly return, so return counts twice as
 much as risk (`return_weight`). Swings come back year after year and profits much less so, so this part needs less caution
 (`risk_caution`). The other two jobs already hold their risk in what they measure. Signals about returns support the return, and
-signals about volatility or volume support the risk.
+signals about volatility or volume support the risk. The strengths of the latter [may read too high](ranking.md). They reach the risk part only,
+where the start is worth one year.
 
 Beside the figure stand the result at twice the costs, the worst fall, the worst day, and how much the strategy trades. These do not
 move it. The worst day is that of development and paper, since a final test records none. You can set a limit on three of them in `config/data.yaml`. A strategy beyond a limit is listed apart, and so is one whose
@@ -64,8 +65,9 @@ release of that strategy's own test:
 - One function reads a final test (`final_test` in `engine/ranking/strategy_evidence.py`), and it asks the ledger for the release first.
 - Of an evaluation, only the first five checks and the development figures count. Its verdict does not, since a test decides it.
 - Strategies are run again only on their session's own copy of the data, which ends at the cap.
-- A strategy's signals are ranked beside those that were measured on no later day than its cap. Their [new days](ranking.md#new-days) count only if `holdout_last_day` in
-  `config/evaluation.yaml` is set and lies before all of them. Without it a coming test would run through those days. The list says so.
+- A strategy's signals are ranked beside those that were measured on no later day than its cap. Their [new days](ranking.md#new-days) count
+  only if `holdout_last_day` in `config/evaluation.yaml` is set and lies before all of them. Without it a coming test would run through
+  those days. The list says so.
 
 Paper days count as they are recorded, against the fixed mix. For steady growth that is one mix and not the harder of two, since a paper
 account follows no plain mix. [Paper trading](paper-trading.md) starts them after the sealed years, and leaves out a period that
@@ -102,6 +104,23 @@ says for each job:
 Ranges come from drawing whole markets again, since strategies of one market share its luck. With fewer than 12 strategies on 5 markets it says
 nothing of a job. The benchmark holds no final test and no paper account, so the check covers only the development side of the formula.
 Nothing in the folder is changed.
+
+**What it said on 120 made-up markets with simulated developers** (`tests/study_rank_strategies.py bench`, two seeds, no model): the list did
+not beat the simple orders. Rank correlation with what came later, 90% ranges in brackets:
+
+| | This list | Development alone | Evidence check alone |
+|---|---|---|---|
+| return, all 84 handed in | 0.78 (0.70 to 0.83) | **0.83** (0.76 to 0.87) | 0.81 (0.74 to 0.84) |
+| return, the 35 that passed | 0.41 (0.14 to 0.64) | 0.47 (0.24 to 0.67) | 0.28 (0.00 to 0.53) |
+| steady growth, all 24 | 0.60 (0.26 to 0.79) | 0.51 (0.20 to 0.73) | 0.62 (0.34 to 0.82) |
+| falling markets, all 16 | 0.69 (0.36 to 0.88) | 0.64 (0.28 to 0.85) | 0.02 (-0.37 to 0.43) |
+
+Over all return strategies the list is worse than the development result alone by 0.05 (0.02 to 0.09). Among those that passed, which is what the
+list holds, no difference can be told from luck. Without the start from the signals and without the price of the risk it is level (0.84). The
+start probably costs order here because some signals of these markets are real and too dear to trade, and the price of the risk because
+what came later is the return alone. Effects do not fade in these markets, development is long and few versions are tried, so the development result
+is about as good as it can be. The settings were left as they are: they are not to be fitted to the markets of one benchmark. If your
+own benchmark folders say the same, `support: 0` is the first thing to try.
 
 ## The settings
 
