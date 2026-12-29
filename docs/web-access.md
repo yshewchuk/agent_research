@@ -93,6 +93,8 @@ is never less than *s*. A source older than the test takes nothing off.
   the same, so that no test is spent on what cannot pass, and the developer's outlook shows it for the signals read. The owner's report gives
   *d* and the figures of the test before and after the source's date.
 
+The [expected strength](ranking.md#ideas-from-the-web) of a signal does not use *d*: there the years its source can have seen count as searched years.
+
 The deduction stays what it was at registration, so a later change of `source_discount` does not change the status of an old
 card. A strategy is judged by the setting in force at its evaluation.
 

@@ -145,3 +145,11 @@ def test_picks_of_a_source_that_saw_the_test_do_later_as_their_strength_says():
         assert abs(found["with"]["off"][0]) < near, found
         assert found["without"]["off"][2] < -0.07 and found["without"]["off"][0] < 2 * found["with"]["off"][0], found
         assert found["without"]["beside ours"][0] < found["with"]["beside ours"][0], found
+
+
+@pytest.mark.parametrize("ideas", [10, 93])
+def test_the_best_of_a_sources_many_ideas_is_not_read_too_high(ideas):
+    """The other way of making a record: a source that tries more ideas also finds more real ones. These may be read too low, and
+    even undated they did no worse than ours at the same strength (docs/ranking.md)."""
+    found = compared(40, 1.0, ideas, seed=1)
+    assert found["with"]["off"][0] > -0.06 and found["with"]["expected"] < found["without"]["expected"], found

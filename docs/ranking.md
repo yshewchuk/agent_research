@@ -101,6 +101,34 @@ One that fades loses its strength as its new years come in.
 Other parts of the engine get these figures from `expected_strengths(inst, signal_ids, store)` in `engine/ranking/listing.py`: for each id the
 expected strength, its range and the chance. Near-copies share one figure, so do not add them up as if they were two.
 
+### Ideas from the web
+
+A signal whose idea [came from the web](web-access.md#where-an-idea-came-from) is read like one of our own that has no held-back years, as far as its source can have
+seen them. The trading days of the held-back stretch on or before the date of the idea count as searched years, with the same share of what the stretch adds up
+to. The rest stays unseen. Results on new days follow the same date. A stretch whose days are not on the card counts as seen. `picked` is taken off once, as for every
+signal, and the [deduction](web-access.md#the-discount) of the confirmation is in no strength. The list says how many years this moved.
+
+A stretch that the source had seen in part teaches the store nothing. A card has one result for all of it, so some of the luck the source picked is still in the rest.
+
+**Whether this is the right size depends on how good web ideas are, which nobody knows.** From `uv run python -m tests.study_web_strength --records 200 --seed 7`: made-up records
+of 60 signals of our own and 30 from the web, with 3 held-back years. Each cell is without the date → with it, in t a year. The 90% ranges are within ±0.012.
+
+| Web ideas | Test seen | Came less expected | Came less what came of ours at the same expected strength |
+|---|---|---|---|
+| real as often as ours, picked as hard | all | -0.117 → -0.040 | -0.035 → -0.018 |
+| | half | -0.065 → -0.032 | -0.017 → -0.011 |
+| real as often as ours, picked harder | all | -0.403 → -0.091 | -0.170 → -0.065 |
+| | half | -0.226 → -0.085 | -0.111 → -0.066 |
+| best of 10 ideas, as in our sessions | all | -0.032 → +0.014 | +0.004 → +0.015 |
+| | half | -0.018 → +0.008 | +0.001 → +0.006 |
+| best of 93 ideas | all | -0.109 → +0.088 | +0.022 → +0.089 |
+| | half | -0.049 → +0.056 | +0.032 → +0.062 |
+
+- Where web ideas are real as often as ours, the date takes away most of what they were read too high, and not all of it. Of the -0.065 for a source that picked harder,
+  -0.054 is there even when it had seen none of the test: `picked` is one constant, set for how hard our own sessions pick.
+- Where a source that tries more ideas also finds more real ones, its signals did no worse than ours at the same strength even without the date, and with it
+  they are read too low.
+
 ## Choosing signals by strength
 
 A strategy may read confirmed signals only. With this in `config/research.yaml` it may also read any other whose expected strength is high enough:
