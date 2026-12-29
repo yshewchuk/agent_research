@@ -2194,17 +2194,18 @@ Made-up figures were given to it, and 30 fresh markets built under each proposal
 
 | Asked for: return and volatility signals that confirm, hold up, strength left | Proposed shares of steady, fading, state-bound and lucky cards | What 30 fresh markets gave |
 |---|---|---|
-| 0.20, 0.60, 0.20, 0.30 | 0, 0.30, 0.15, 0.55 | 0.20, 0.60, 0.27, 0.38 |
-| 0.35, 0.80, 0.35, 0.50 | 0.25, 0.30, 0.15, 0.30 | 0.35, 0.86, 0.38, 0.56 |
-| 0.50, 1.00, 0.60, 0.80 | 0.85, 0, 0.15, 0 | 0.50, 1.00, 0.57, 0.80 |
-| 0.15, 0.50, 0.05, 0.05 | 0, 0.85 (gone within months), 0.10, 0.05 | 0.15, 0.48, 0.22, 0.30 (9 of 10 markets) |
+| 0.20, 0.60, 0.20, 0.30 | 0, 0.55, 0, 0.45 | 0.20, 0.57, 0.21, 0.37 |
+| 0.35, 0.80, 0.35, 0.50 | 0.20, 0.30, 0.15, 0.35 | 0.35, 0.86, 0.32, 0.53 |
+| 0.50, 1.00, 0.60, 0.80 | 0.70, 0.15, 0.15, 0 | 0.50, 1.00, 0.60, 0.84 |
+| 0.15, 0.50, 0.05, 0.05 | 0, 0.60 (gone within months), 0.10, 0.30 | 0.15, 0.60, 0.27, 0.37 (10 markets) |
 
-The shares that confirm are met by design, 0.1 to 0.5 for return signals. The other two are met to about 0.08 on average. One ledger differs from
-the next by 0.15 to 0.19 in the share that holds up and by 0.19 to 0.23 in the strength left, as it has 4 to 10 confirmed return cards.
+The shares that confirm are met by design, 0.1 to 0.5 for return signals. The other two are met to 0.07 or better in the first three rows. One
+ledger differs from the next by 0.14 to 0.22 in the share that holds up and by 0.16 to 0.32 in the strength left, as it has 4 to 10 confirmed
+return cards.
 
 **The last row shows the lower limit.** A market is dealt until something in it pays, so where next to nothing does, the markets that count as
-paying show better figures than were asked for, and a few cannot be made. A record like that means that most markets hold nothing: raise
-`nothing`, which brings the figures down over all markets.
+paying show better figures than were asked for. A record like that means that most markets hold nothing: raise `nothing`, which brings the
+figures down over all markets.
 
 ### The proof
 
