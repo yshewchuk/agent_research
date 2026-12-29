@@ -11,7 +11,8 @@ What confines the agent:
   (this run's tool server, `--strict-mcp-config`), permission only for that server's tools
   (`--allowedTools`, `--permission-mode dontAsk`), the role text as the whole system prompt,
   no user settings, no memory, no CLAUDE.md files and no saved session. A session with web access
-  (web_access.py) has two built-in tools, WebSearch and WebFetch, each call of which a script allows or refuses.
+  (web_access.py) has two built-in tools, WebSearch and WebFetch, each call of which a script allows or refuses, or
+  instead of them two more tools of the tool server.
 - Its environment is built from nothing: PATH, HOME (the Claude Code login lives under it),
   LANG and two switches that turn memory and CLAUDE.md loading off. With `auth: api_key` it
   also gets ANTHROPIC_API_KEY from the instance's .env. Nothing else of the launcher's
@@ -20,7 +21,7 @@ What confines the agent:
   the repository. The MCP configuration and the prompt files live in a separate private
   folder, so the working directory stays empty.
 - The gate: the first thing the session reports is what it was given. The launcher requires
-  that to be exactly the role's tools (with web access those two as well), exactly the one tool server and connected, the working
+  that to be exactly the role's tools (with web access two more), exactly the one tool server and connected, the working
   directory, and the permission mode it asked for. Anything else, and the whole process group
   is killed before the model has taken a turn.
 
@@ -58,7 +59,7 @@ from ..config import Instance
 from ..ledger import Ledger, LedgerError, now_utc
 from ..own_work import copied_unseen
 from ..runs import ROLES, end_run, start_run
-from ..sources import TRANSCRIPT_FILE, WEB_TOOLS, has_web
+from ..sources import TRANSCRIPT_FILE, WEB_TOOLS, engine_web, has_web
 from ..storage import open_storage
 from . import SERVER_NAME, SUMMARY_FILE, AgentError, agent_tool_names, strength_texts, text_prefix, web_access
 from .settings import (AgentsConfig, BenchAPI, Budget, check_outside, instance_text, load_agents_config, load_budget,
@@ -143,7 +144,7 @@ def check_init(event: dict, role: str | None, work_dir: Path, record: dict | Non
     exactly what this run should have. Without a `role` that is no tool and no tool server."""
     problems = []
     expected = set(agent_tool_names(role, record)) if role else set()
-    if role and has_web(record or {}):
+    if role and has_web(record or {}) and not engine_web(record):       # the engine's own two are among the role's
         expected |= set(WEB_TOOLS)
     tools = event.get("tools")
     if not isinstance(tools, list) or not all(isinstance(t, str) for t in tools):
@@ -475,16 +476,20 @@ def resolve_assignment(inst: Instance, assignment: str | Path) -> tuple[Path, st
     raise AgentError(f"there is no assignment file {given}")
 
 
-NEEDS_RECORD = "{needs_record}"
+NEEDS_RECORD, NEEDS_WEB = "{needs_record}", "{needs_web}"
 # all that a session without earlier work is told of it, after its assignment. It must stay true, and say no more
 FRESH_EYES = ("Earlier sessions have worked on this store. You do not see their work, so that you look with fresh eyes: the "
               "tools show you only what you have registered yourself, and finding again what somebody else has found is no fault.")
 
 
-def without_mark(text: str) -> tuple[str, bool]:
-    """An assignment without its mark {needs_record}, and whether it had one: it asks for something that rests on
-    what earlier sessions registered, so its session must see the record (fresh_eyes.py)."""
-    return text.replace(NEEDS_RECORD + "\n", "").replace(NEEDS_RECORD, ""), NEEDS_RECORD in text
+def without_marks(text: str) -> tuple[str, set[str]]:
+    """An assignment without its marks, and those it had. {needs_record}: it asks for something that rests on what earlier
+    sessions registered, so its session must see the record (fresh_eyes.py). {needs_web}: its session must have web
+    access (web_access.py)."""
+    had = {mark for mark in (NEEDS_RECORD, NEEDS_WEB) if mark in text}
+    for mark in had:
+        text = text.replace(mark + "\n", "").replace(mark, "")
+    return text, had
 
 
 def fill_signal(inst: Instance, role: str, store: str, text: str, signal_id: str | None) -> str:
@@ -526,11 +531,15 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         raise AgentError("benchmark provider changed during setup")
     provider = bench_api.provider if bench_api else config.provider
     on_web = has_web({"web": web})
-    if on_web and provider != "claude":
-        raise AgentError("web access works with Claude Code only")
+    if on_web and provider != "claude" and not engine_web({"web": web}):
+        raise AgentError("web access works with Claude Code only, unless web_tools is engine in config/agents.yaml")
     prefix = text_prefix(role, store)
     assignment_source, assignment_text = resolve_assignment(inst, assignment)
-    assignment_text = fill_signal(inst, role, store, without_mark(assignment_text)[0], signal_id)
+    assignment_text, marks = without_marks(assignment_text)
+    if NEEDS_WEB in marks and not on_web:
+        raise AgentError("this assignment needs web access ({needs_web}), which only `research agent run` on your own store can give: "
+                         "a trial or a benchmark never has it")
+    assignment_text = fill_signal(inst, role, store, assignment_text, signal_id)
     budget = load_budget(inst)
     model = model_for(inst, role, model)
     effort = session_effort(bench_api, inst, role, effort)
@@ -551,7 +560,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
     if fresh_eyes and not fresh_eyes["sees_record"]:
         prompt += "\n" + FRESH_EYES + "\n"
     if on_web:
-        prompt += "\n" + web_access.WEB_ACCESS + "\n"
+        prompt += "\n" + web_access.told(web) + "\n"
     if not bench_api and prompt.startswith("-"):
         raise AgentError(f"the assignment in {assignment_source.name} begins with '-', which Claude Code would read as "
                          "an option on its command line; begin it with a word")
@@ -608,7 +617,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
             for f in (role_file, prompt_file, mcp_file):
                 os.chmod(f, 0o600)
             cmd = agent_command(executable, prompt, mcp_file, role_file, model, effort, turns, budget.max_usd,
-                                web_access.arguments(private, config.blocked_domains) if on_web else None)
+                                web_access.arguments(private, config.blocked_domains) if on_web and not engine_web(record) else None)
             ended, detail, exit_code = watch(
                 cmd, env, work, private, out_dir / TRANSCRIPT_FILE, session, lambda event: check_init(event, role, work, record),
                 startup_seconds=config.startup_seconds, max_minutes=budget.max_minutes, clock=clock, cancel=cancel, pictures=pictures,

@@ -24,8 +24,8 @@ def test_the_texts_exist():
                                        "developer_intraday_open.md", "developer_one.md", "developer_open.md",
                                        "evaluator_one.md", "evaluator_open.md", "finder_intraday_method_a.md",
                                        "finder_intraday_method_b.md", "finder_intraday_method_c.md",
-                                       "finder_intraday_open.md", "finder_method_a.md",
-                                       "finder_method_b.md", "finder_method_c.md", "finder_open.md"]
+                                       "finder_intraday_open.md", "finder_intraday_published_ideas.md", "finder_method_a.md",
+                                       "finder_method_b.md", "finder_method_c.md", "finder_open.md", "finder_published_ideas.md"]
 
 
 # the session reviewer does no research and is told what the markets are; no other agent gets its text
@@ -132,7 +132,8 @@ def test_init_gives_an_instance_its_texts_and_agent_settings(tmp_path):
     assert sorted(f.name for f in (inst.path / "assignments").iterdir()) == [
         "developer_intraday_open.md", "developer_one.md", "developer_open.md", "evaluator_one.md", "evaluator_open.md",
         "finder_intraday_method_a.md", "finder_intraday_method_b.md", "finder_intraday_method_c.md",
-        "finder_intraday_open.md", "finder_method_a.md", "finder_method_b.md", "finder_method_c.md", "finder_open.md"]
+        "finder_intraday_open.md", "finder_intraday_published_ideas.md", "finder_method_a.md", "finder_method_b.md", "finder_method_c.md",
+        "finder_open.md", "finder_published_ideas.md"]
     assert (inst.path / "roles" / "evaluator.md").read_text() == (TEMPLATES / "roles" / "evaluator.md").read_text()
     with pytest.raises(AgentError, match="models.strategy_evaluator"):
         model_for(inst, "evaluator")

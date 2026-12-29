@@ -257,7 +257,7 @@ def test_no_reply_of_any_tool_changes_with_what_agents_asked_for(tmp_path, reque
 
 def test_only_the_owner_can_read_or_answer_requests():
     names = [n for n in TOOLS if "request" in n]
-    assert names == ["request_tool"] == list(NOT_IN_THE_TRIAL_LOG)
+    assert names == ["request_tool"] == [n for n in NOT_IN_THE_TRIAL_LOG if n in TOOLS]
 
 
 # ---------- the owner's command ----------

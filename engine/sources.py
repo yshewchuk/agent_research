@@ -4,7 +4,8 @@ A page may have seen the very years that a signal or a strategy is tested on. Do
 result is discounted and not thrown away (docs/web-access.md). Four steps:
 
 - the session declares where an idea came from (`take_origin`), and names each page with its date and the page's words
-- the engine reads the session's own transcript (`read_web`) and checks that the page was opened and says so (`checked`)
+- the engine reads what the session did on the web (`read_web`), from its transcript or from the engine's own record of
+  search_web and read_page (tools/web.py), and checks that the page was opened and says so (`checked`)
 - the sources give the idea its date (`label`): the end of the period that they can have seen
 - the days of a test up to that date give the deduction (`discount`), in standard errors of the result
 
@@ -16,6 +17,7 @@ import calendar
 import json
 import math
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from datetime import date
 from pathlib import Path
@@ -24,7 +26,9 @@ from urllib.parse import urlsplit
 from .config import ConfigError, Instance
 
 SEARCH, FETCH = WEB_TOOLS = ("WebSearch", "WebFetch")       # Claude Code's own, and all that web access adds
+ENGINE, ENGINE_WEB_TOOLS = "engine", ("search_web", "read_page")     # ours, in their place where `web_tools` says so (tools/web.py)
 TRANSCRIPT_FILE = "transcript.jsonl"      # below reports/runs/<run>/, written by the launcher as the session goes
+WEB_FILE = "web.jsonl"                    # beside it, written by the engine: each call of ours, what was asked and what came back
 ORIGINS = ("own_idea", "web_source", "known_work")
 MAX_SOURCES = 10
 MAX_URL, MAX_TITLE, MAX_QUOTE = 2000, 300, 400
@@ -33,11 +37,18 @@ YEAR_OF_DAYS = 252
 UNSTATED_YEARS = 10.0                     # years of data taken for a source that states none
 DEFAULT_FACTOR = 2.0                      # `source_discount` in config/agents.yaml
 PUBLISHED = re.compile(r"(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?")
+VIDEO = re.compile(r"https?://(?:www\.|m\.|music\.)?(?:youtube\.com/(?:watch/?\?(?:[^#\s]*&)?v=|(?:shorts|live|embed)/)|youtu\.be/)([\w-]{11})(?![\w-])",
+                   re.IGNORECASE | re.ASCII)
 MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
 
 
 def has_web(run: Mapping) -> bool:
     return bool((run.get("web") or {}).get("access"))
+
+
+def engine_web(run: Mapping) -> bool:
+    """Whether a session with web access has the engine's own two tools and not Claude Code's."""
+    return has_web(run) and run["web"].get("tools") == ENGINE
 
 
 def real_store(inst: Instance, store: str) -> bool:
@@ -65,9 +76,45 @@ def _text(content) -> str:
     return "\n".join(b["text"] for b in content or () if isinstance(b, dict) and isinstance(b.get("text"), str))
 
 
+def read_calls(file: Path) -> list[dict]:
+    """The calls of search_web and read_page that the engine wrote down (tools/web.py), in order, each put together from its lines."""
+    calls: dict[int, dict] = {}
+    for line in file.read_text(encoding="utf-8").splitlines() if file.is_file() else ():
+        try:
+            step = json.loads(line)
+        except ValueError:                        # the line being written now, or cut off when a session was stopped
+            continue
+        calls.setdefault(step["call"], {}).update(step)
+    return list(calls.values())
+
+
+def _engine_calls(calls: list[dict]) -> dict:
+    texts = {c["call"]: c["parts"] for c in calls if "parts" in c}
+    searches, pages = [], []
+    for c in calls:
+        asked, parts = c["asked"], texts.get(c.get("copy_of", c["call"]), [])
+        if c["tool"] == "search_web":
+            searches.append({"query": asked["query"], "time": c["time"], "links": c.get("links", [])})
+        else:
+            opened = asked["part"] <= len(parts)
+            pages.append({"url": asked["url"], "time": c["time"], "opened": opened, "asked": "", "text": parts[asked["part"] - 1] if opened else ""})
+    return {"searches": searches, "pages": pages}
+
+
+def web_credits(path: Path) -> dict[str, int]:
+    """What the calls of search_web and read_page beside a transcript cost, by service, in its own credits."""
+    spent: Counter = Counter()
+    for call in read_calls(path.with_name(WEB_FILE)):
+        spent.update(call.get("credits") or {})
+    return dict(spent)
+
+
 def read_web(path: Path) -> dict:
-    """The searches and pages of a transcript, in order: {"searches": [{"query", "time", "links"}], "pages": [{"url",
-    "time", "opened", "asked", "text"}]}. A page is opened when its text, or a reading of it, came back."""
+    """The searches and pages of a session, in order: {"searches": [{"query", "time", "links"}], "pages": [{"url",
+    "time", "opened", "asked", "text"}]}. A page is opened when its text, or a reading of it, came back. `path` is the
+    session's transcript. With the engine's own tools their record beside it counts, which has the same words and does not wait for the launcher."""
+    if (own := path.with_name(WEB_FILE)).is_file():
+        return _engine_calls(read_calls(own))
     calls: dict[str, dict] = {}
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -175,8 +222,16 @@ def _plain(text: str) -> str:
     return " ".join(text.split())
 
 
-def _address(url: str) -> str:
+def video_in(url: str) -> str | None:
+    """The YouTube video that an address leads to, in any of the forms such addresses have."""
+    found = VIDEO.match(url if "//" in url else "https://" + url)
+    return found[1] if found else None
+
+
+def address_key(url: str) -> str:
     """An address without what does not change the page: how it is reached, `www.`, a last slash and a place on the page."""
+    if video := video_in(url):
+        return "youtube.com/watch?v=" + video
     parts = urlsplit(url if "//" in url else "//" + url)
     host = (parts.hostname or "").rstrip(".").removeprefix("www.")
     return host + parts.path.rstrip("/") + (f"?{parts.query}" if parts.query else "")
@@ -202,7 +257,7 @@ def checked(sources: Iterable[dict], web: Mapping, today: str) -> list[dict]:
     states, or None. Words count only when the page tool returned them and the session had not put them in its own question."""
     out = []
     for source in sources:
-        pages = [p for p in web["pages"] if p["opened"] and _address(p["url"]) == _address(source["url"])]
+        pages = [p for p in web["pages"] if p["opened"] and address_key(p["url"]) == address_key(source["url"])]
 
         def on_page(quote: str | None) -> str | None:
             plain = _plain(quote or "")

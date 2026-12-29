@@ -7,13 +7,14 @@ Each tool is a function of an open run and a JSON object, and gives back one JSO
      "run_totals": {"calls", "trials"}}
 
 `call_tool` is the one way in: it runs the tool and writes the call to the run's trial log,
-whatever its fate (`request_tool` alone is kept elsewhere, and its document has no `trial_id`).
+whatever its fate (`request_tool`, `search_web` and `read_page` are kept elsewhere, and their documents have no `trial_id`).
 A run is offered only its role's tools (ROLE_TOOLS); any other is refused.
 The same call is available as `research tool NAME --run RUN --json TEXT`.
 """
 from __future__ import annotations
 
 from ..ledger import Ledger
+from ..sources import ENGINE_WEB_TOOLS, engine_web
 from . import review
 from .common import MAX_FREE_FORM, Rejected, Reply, ToolError, call
 from .exploring import chart as _chart
@@ -30,6 +31,8 @@ from .strategies import decline as _decline
 from .strategies import run_research_backtest as _run_research_backtest
 from .strategies import submit_strategy as _submit_strategy
 from .universe import list_universe as _list_universe
+from .web import read_page as _read_page
+from .web import search_web as _search_web
 
 TOOLS = {
     "list_universe": _list_universe,
@@ -52,6 +55,8 @@ TOOLS = {
     "request_tool": _request_tool,
 }
 TOOL_NAMES = tuple(TOOLS)
+# those that only some runs of a role have: `tools_for` says which
+SOME_RUNS_ONLY = {"stock_group": _stock_group, "search_web": _search_web, "read_page": _read_page}
 
 # The tools each role is offered. A later role adds a line here.
 ROLE_TOOLS: dict[str, tuple[str, ...]] = {
@@ -67,18 +72,18 @@ ROLE_TOOLS: dict[str, tuple[str, ...]] = {
 def tools_for(role: str, record: dict | None = None) -> tuple[str, ...]:
     names = ROLE_TOOLS[role]
     if role == "finder" and record and record.get("stock_groups") and record["store"] == "curated":
-        return (*names, "stock_group")
-    return names
+        names = (*names, "stock_group")
+    return (*names, *ENGINE_WEB_TOOLS) if record and engine_web(record) else names
 
 
 def call_tool(inst, run_id: str, name: str, args: dict | None = None) -> dict:
     """Run tool `name` for run `run_id` with the input `args`; returns the tool's JSON document."""
     tools, roles = TOOLS, ROLE_TOOLS
-    if name == "stock_group":
+    if name in SOME_RUNS_ONLY:
         record = Ledger(inst.ledger_dir).read_run(run_id)
-        if name in tools_for(record["role"], record):
-            tools = dict(TOOLS, stock_group=_stock_group)
-            roles = dict(ROLE_TOOLS, finder=tools_for("finder", record))
+        if name in (offered := tools_for(record["role"], record)):
+            tools = {**TOOLS, name: SOME_RUNS_ONLY[name]}
+            roles = {**ROLE_TOOLS, record["role"]: offered}
     return call(inst, run_id, name, {} if args is None else args, tools, roles)
 
 
@@ -136,6 +141,6 @@ def request_tool(inst, run_id: str, args: dict) -> dict:
 
 test_signal.__test__ = False       # not a pytest test, whatever its name
 
-__all__ = ["TOOLS", "TOOL_NAMES", "ROLE_TOOLS", "MAX_FREE_FORM", "Rejected", "Reply", "ToolError", "call_tool", "list_universe",
+__all__ = ["TOOLS", "TOOL_NAMES", "SOME_RUNS_ONLY", "ROLE_TOOLS", "MAX_FREE_FORM", "Rejected", "Reply", "ToolError", "call_tool", "list_universe",
            "explore", "chart", "test_signal", "register_signal", "correct_signal", "search_ledger", "report_nothing_found",
            "check_constraints", "run_research_backtest", "submit_strategy", "decline", "request_tool"]

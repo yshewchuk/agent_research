@@ -60,9 +60,9 @@ from ..outcomes import (CLAIMS, ENTRIES, GROUP_KIND, INTRADAY_MAX_HORIZON, MAX_G
                         OUTCOME_KINDS, WINDOWS)
 from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
 from ..sandbox.study import MAX_PERIODS, MAX_TRIED, MAX_TRIED_INTRADAY
-from ..sources import MAX_QUOTE, MAX_TITLE, MAX_URL, ORIGINS, has_web
+from ..sources import ENGINE_WEB_TOOLS, MAX_QUOTE, MAX_TITLE, MAX_URL, ORIGINS, engine_web, has_web
 from ..sources import MAX_SOURCES as MAX_WEB_SOURCES
-from ..tools import MAX_FREE_FORM, call_tool, stock_groups, tools_for
+from ..tools import MAX_FREE_FORM, call_tool, stock_groups, tools_for, web
 from ..tools.common import MAX_CODE_BYTES, json_safe, submitted_code
 from ..tools.exploring import MAX_SIGNALS_READ
 from ..tools.records import GROUPS, MAX_REQUEST_LENGTH, MAX_REQUESTS, UNUSED
@@ -751,12 +751,16 @@ DEVELOPER_INTRADAY = {
 # what register_signal and submit_strategy ask as well in a session with web access (engine/sources.py)
 _ORIGIN = (
     " This session can read the web, so say where the idea came from, as `origin`: `own_idea`; `web_source` when a page you "
-    "opened gave you the idea or a part of it, such as its formula, a setting or the fund to try; or `known_work` for published work "
+    "opened gave you the idea or a part of it, such as its formula, a setting or the fund to try, also when you have changed or improved it since; or `known_work` for published work "
     "that you recognise from memory, named in `known_work`. For each page send an entry in `web_sources`: its `url` as you opened it, its `title`, "
     "`published`, the date the page gives (its latest update when it names one; leave it out when it gives none), and "
     "`date_quote`, the words that show it. When the page says which years of data its result rests on, send them as `data_from` and `data_to` "
     "with the words that show them as `data_quote`. Copy the words exactly as WebFetch returned them: they are looked up in its "
     "replies in this session.")
+# the same with the engine's own tools, and what the date of a video is
+_ENGINE_ORIGIN = _ORIGIN.replace(
+    "leave it out when it gives none)", "for a video the day it was posted; leave it out when it gives none)").replace(
+    "as WebFetch returned them: they are looked up in its replies", "as read_page returned them: they are looked up in its replies")
 _ORIGIN_FIELDS = {
     "origin": {"type": "string", "enum": list(ORIGINS), "description": "Where the idea came from."},
     "known_work": _text("For known_work: which published work.", MAX_TITLE),
@@ -773,6 +777,9 @@ _ORIGIN_FIELDS = {
 }
 
 
+_SOME_RUNS_ONLY = {"stock_group": (stock_groups.DESCRIPTION, stock_groups.SCHEMA), **web.SPECS}
+
+
 def _by_strength(schema, least: float):
     """The schema with its descriptions in the wording for signals chosen by strength."""
     if isinstance(schema, dict):
@@ -783,8 +790,9 @@ def _by_strength(schema, least: float):
 def tool_definitions(role: str, store: str | None = None, record: dict | None = None) -> list[types.Tool]:
     definitions, rule = [], (record or {}).get("signal_rule") if role == "developer" else None
     for name in tools_for(role, record):
-        if name == "stock_group":
-            definitions.append(types.Tool(name=name, description=stock_groups.DESCRIPTION, input_schema=stock_groups.SCHEMA, _meta=WHOLE_REPLIES))
+        if name in _SOME_RUNS_ONLY:
+            description, schema = _SOME_RUNS_ONLY[name]
+            definitions.append(types.Tool(name=name, description=description, input_schema=schema, _meta=WHOLE_REPLIES))
             continue
         description = ROLE_DESCRIPTIONS.get((role, name), TOOL_SPECS[name]["description"])
         schema = TOOL_SPECS[name]["schema"]
@@ -835,7 +843,7 @@ def tool_definitions(role: str, store: str | None = None, record: dict | None = 
             description = strength_texts.by_strength(description, rule["least_strength"])
             schema = _by_strength(schema, rule["least_strength"])
         if has_web(record or {}) and name in ("register_signal", "submit_strategy"):
-            description += _ORIGIN
+            description += _ENGINE_ORIGIN if engine_web(record) else _ORIGIN
             schema = deepcopy(schema)
             schema["properties"].update(_ORIGIN_FIELDS)
             schema["required"] = [*schema["required"], "origin"]
@@ -999,7 +1007,8 @@ class ToolSession:
                               {"tables": {name: _with_labels(t) for name, t in result["tables"].items()}})
         # public_reply has already cleaned successful evaluator replies. A
         # second pass can alter frozen code or an id the next call needs.
-        if self.role != "evaluator" or doc.get("status") != "ok":
+        # What a page says holds nothing of ours, and its words are looked up later as they stand.
+        if doc.get("status") != "ok" or self.role != "evaluator" and doc.get("tool") not in ENGINE_WEB_TOOLS:
             doc = self.scrubber.clean(doc)
         left = self.remaining()
         if left["calls_left"] == 0 or left["trials_left"] == 0:

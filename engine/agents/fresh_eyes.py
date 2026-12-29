@@ -15,7 +15,7 @@ from ..ledger import Ledger
 from ..own_work import sees_record
 from . import AgentError
 from .drawn import DRAWN, SET, Sides, compared, drawn_sessions
-from .launcher import resolve_assignment, without_mark
+from .launcher import NEEDS_RECORD, resolve_assignment, without_marks
 from .settings import load_agents_config
 
 ASSIGNMENT, NOTHING_EARLIER = "the assignment needs the record", "no earlier session"
@@ -32,7 +32,7 @@ def choose(inst: Instance, role: str, store: str, assignment, wanted: bool | Non
     share = load_agents_config(inst).fresh_eyes_share
     if wanted is None and not share:
         return None
-    needs_record = without_mark(resolve_assignment(inst, assignment)[1])[1]
+    needs_record = NEEDS_RECORD in without_marks(resolve_assignment(inst, assignment)[1])[1]
     nothing = not any(r.get("store") == store for r in Ledger(inst.ledger_dir).runs())
     if wanted and needs_record:
         raise AgentError("this assignment builds on what earlier sessions registered ({needs_record}), so its session must see "

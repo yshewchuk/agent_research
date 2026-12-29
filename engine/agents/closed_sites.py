@@ -36,6 +36,14 @@ def names_one(address: str, closed: list[str]) -> bool:
     return re.search(rf"(?<![a-z0-9-])({'|'.join(map(re.escape, closed)) or '(?!)'})(?![a-z0-9-])", text) is not None
 
 
+def refused(address: str, closed: list[str]) -> str | None:
+    """Why a page may not be opened, or None. The engine's own tools ask this too (tools/web.py)."""
+    found = ADDRESS.fullmatch(address)
+    if "\\" in address or not found or found[1].lower().rsplit(".", 1)[1] in PRIVATE:
+        return PLAIN
+    return CLOSED if names_one(address, closed) else None
+
+
 def answer(call: dict, closed: list[str]) -> dict:
     """What Claude Code is told about one call."""
     asked = dict(call["tool_input"])
@@ -52,12 +60,8 @@ def answer(call: dict, closed: list[str]) -> dict:
         return {"permissionDecision": "allow", "updatedInput": asked}
     if call["tool_name"] != "WebFetch":
         raise ValueError("not a web tool")
-    address = ADDRESS.fullmatch(asked["url"])
-    if "\\" in asked["url"] or not address or address[1].lower().rsplit(".", 1)[1] in PRIVATE:
-        return {"permissionDecision": "deny", "permissionDecisionReason": PLAIN}
-    if names_one(asked["url"], closed):
-        return {"permissionDecision": "deny", "permissionDecisionReason": CLOSED}
-    return {"permissionDecision": "allow"}
+    why = refused(asked["url"], closed)
+    return {"permissionDecision": "deny", "permissionDecisionReason": why} if why else {"permissionDecision": "allow"}
 
 
 if __name__ == "__main__":

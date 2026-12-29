@@ -11,6 +11,7 @@ from typing import Callable
 from .. import looked
 from ..runner import MAX_MESSAGE, RunnerError, StrategyError
 from ..runs import RunContext, open_run
+from ..sources import ENGINE_WEB_TOOLS
 from ..staticcheck import check_code, rejection_message
 from ..workingcopy import parse_cap
 
@@ -19,10 +20,10 @@ MAX_FREE_FORM = 20
 MAX_NAME = 40              # how much of an unknown field's name is quoted back
 # tools that stop working once the run's assignment has been closed
 ENDED_BY_CLOSING = ("stock_group", "explore", "chart", "test_signal", "register_signal", "correct_signal", "report_nothing_found",
-                    "check_constraints", "run_research_backtest", "submit_strategy", "decline")
-# kept in the ledger by the tool itself and left out of the trial log (engine/ledger.py says why),
-# so these calls use up no budget and change no other tool's reply
-NOT_IN_THE_TRIAL_LOG = ("request_tool",)
+                    "check_constraints", "run_research_backtest", "submit_strategy", "decline", *ENGINE_WEB_TOOLS)
+# kept by the tool itself, in the ledger (engine/ledger.py says why) or beside the transcript (tools/web.py), and left out
+# of the trial log, so these calls use up no budget and change no other tool's reply
+NOT_IN_THE_TRIAL_LOG = ("request_tool", *ENGINE_WEB_TOOLS)
 
 
 class ToolError(Exception):
@@ -226,7 +227,7 @@ def call(inst, run_id: str, name: str, args, tools: dict[str, Callable[[RunConte
          role_tools: dict[str, tuple[str, ...]] | None = None) -> dict:
     """Run one tool for a run, write the call to the trial log, and return the tool's one JSON
     document. Every call is logged, whatever its fate, and `trials_counted` says what it counts
-    (NOT_IN_THE_TRIAL_LOG names the exception, whose documents have no `trial_id`).
+    (NOT_IN_THE_TRIAL_LOG names the exceptions, whose documents have no `trial_id`).
     A tool that is not one of the run's role's tools is refused before anything is logged."""
     if name not in tools:
         raise ToolError(f"unknown tool {name!r}; the tools are: {', '.join(tools)}")

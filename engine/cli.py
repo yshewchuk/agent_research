@@ -45,7 +45,7 @@ from .runs import ROLES, RunError, end_run, list_runs, start_run
 from .series import SeriesError, catalogue as series_catalogue, series_settings
 from .sessions import EXCHANGE_TZ
 from .storage import OutsideLakeError, StorageError, open_storage
-from .tools import TOOL_NAMES, ToolError, call_tool
+from .tools import SOME_RUNS_ONLY, TOOL_NAMES, ToolError, call_tool
 from .upgrade import UpgradeError, apply_upgrade, format_report as format_upgrade_report, inspect_instance
 from .util import parse_date
 from .workingcopy import DEFAULT_DATASETS, STORE_ROOTS, parse_cap, working_copy
@@ -275,7 +275,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("tool", help="call one of a run's tools; prints one JSON document")
     _add_instance(p)
-    p.add_argument("name", choices=[*TOOL_NAMES, "stock_group"])
+    p.add_argument("name", choices=[*TOOL_NAMES, *SOME_RUNS_ONLY])
     p.add_argument("--run", required=True, metavar="RUN")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--json", dest="json_text", metavar="TEXT", help="the tool's input as a JSON object")
