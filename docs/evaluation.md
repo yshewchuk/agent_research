@@ -1,7 +1,8 @@
 # Strategy evaluation
 
 `engine.gates` decides whether a frozen strategy is rejected, has insufficient evidence,
-or passes to paper trading. The verdict comes from fixed code over the simulator in
+or earns a final test on years nobody has seen. That test is [evidence and no verdict on the
+strategy](#the-final-test-is-evidence). The verdict comes from fixed code over the simulator in
 `engine.sim` (see `docs/simulator.md`), never from an agent. Every threshold is read from
 one settings mapping; the defaults are in `templates/config/evaluation.yaml`.
 
@@ -111,7 +112,7 @@ was released cannot. Submitting a spec identical to one already frozen (same che
 and seen-through day) returns the existing strategy instead of a new id.
 
 The developer's `search_ledger` shows, for each strategy, only the verdict and failure
-category alongside its evaluation id. A failure category names the gate the strategy stopped
+category alongside its evaluation id. Of a final test it says `tested`, and never how it went. A failure category names the gate the strategy stopped
 at, or is one of `signal_used_later_data`, `code_review`, `unconfirmed_signal` (the strategy
 reads a signal that is not confirmed; no gate ran), `no_measured_bar` (some signal it reads never
 has a value on its development bars, and no stand-in covers it; no gate ran), `fund_outside_signals` (a simulation held
@@ -301,7 +302,7 @@ towards the call budget, except `request_tool`. They add zero trials.
 | `list_submissions` | Lists pending work in the assignment, oldest first, with earlier verdicts and failure categories. |
 | `read_submission` | Gives the frozen code, parameters, developer's explanation, the strategy's claim, trial counts, signal code and claims. The developer's results stay private. |
 | `review_code` | Saves a `clean` finding with optional notes, or a `reject` finding with a category and evidence. A later review can replace it until evaluation starts. |
-| `evaluate` | Takes only the strategy id. Requires a review from this run and allows one attempt per strategy in the run. Returns the verdict, failure category, the claim judged, the figures of both claims and the gate report. |
+| `evaluate` | Takes only the strategy id. Requires a review from this run and allows one attempt per strategy in the run. Returns the verdict, failure category, the claim judged, the figures of both claims and the gate report. Where a final test was run, it says only that, or which fault was found: no figure of the unseen years. |
 | `nothing_to_evaluate` | Closes an empty assignment. Otherwise the assignment finishes when every assigned strategy has an evaluation from this run. |
 | `request_tool` | Records something the evaluator would work better with, for the owner. Closes nothing. |
 
@@ -492,15 +493,45 @@ submitted with another claim is judged by that claim's own section from gate 3 o
    ["tests_left"]}` (failure category `no_tests_left`) and the check's numbers `used`,
    `limit` and `left`; this applies with or without a release. Otherwise, one run on the
    bars after the development cap, from cash, with the weekly order limit and with the
-   earlier history available to the strategy. It passes when the holdout edge's
-   t-statistic, with the development block length, reaches the holdout bar from gate 5.
-   With `alpha_holdout` at 0.10 and three tests, a family with no edge passes some test at
+   earlier history available to the strategy. Its result is [evidence](#the-final-test-is-evidence).
+   The number `clears_bar` says whether the holdout edge's t-statistic, with the development
+   block length, reaches the holdout bar from gate 5.
+   With `alpha_holdout` at 0.10 and three tests, a family with no edge clears the bar of some test at
    most 0.10 + 0.05 + 0.033 ≈ 18.3% of the time (the union bound; about 17.4% if the tests
    were independent).
 
 When the idea of a strategy, or of a signal it reads, came from a web page that can have seen part of the holdout, the bar of gates 5 and 6 is higher
 by `d` standard errors, whatever the claim ([web-access.md](web-access.md#the-discount)). The record has `web_source` then, and `figures` has the holdout before and after the page's date
 (`holdout_seen` and `holdout_after`), which decide nothing.
+
+### The final test is evidence
+
+An edge can fade for some years and come back, so one stretch of unseen years does not settle a strategy. A final test that was
+read to its end without a fault has the verdict `tested`, whatever its figures. They move the strategy's place in
+[`research strategies rank`](ranking-strategies.md), and it can be [followed on paper](paper-trading.md). Whether it gets real money
+is the owner's own decision; nothing here takes it, and approval for real money is not built yet.
+
+The holdout gate records, for every claim, how the result can be weighed:
+
+| Number | What it says |
+| --- | --- |
+| `yearly_result`, `yearly_result_range_90` | What the strategy earned a year beyond the fixed mix, and its 90% range. For `return` and `steady_growth` it is the mean daily edge over a year, for `lower_risk` the difference in yearly return, and for `falling_markets` the growth beyond the mix during the declines, spread over all years. |
+| `years` | How long the test was. |
+| `holdout_runs_including_this` | How many tests the strategy's signal families have had, with this one. |
+| `clears_bar` | Whether every check of strength reaches its bar. The bar of a t-statistic is what luck alone reaches 1 time in 10, 20 or 30, for the first, second or third test. It decides nothing. |
+
+Each check of strength has its own `clears_bar` as well, and its `passed` is empty. Where the claims below say what "passes" the
+holdout, they mean clearing its bar.
+
+**Faults are still `rejected`:** a signal that read later data, a fund outside the strategy's signals, a broken account rule, a run
+at dearer costs that broke off, or a broken maximum risk. Too few declines for `falling_markets` is still *insufficient evidence*.
+
+**Older records** (before 29 December 2026) say `passed` or `rejected`, and are never rewritten. `read_verdict` in
+`engine/gates/tested.py` says what they mean today, and whatever shows a verdict asks it: `passed` is `tested`, and so is
+`rejected` at the holdout where nothing but the strength of the result fell short.
+
+**Agents** learn that a strategy was tested, and how many tests a family has had. How a test went is for the owner only. They also see
+`tested` where the test had too few declines, because that the market seldom fell is news of the unseen years too.
 
 ## The lower-risk claim
 
@@ -1026,7 +1057,8 @@ that every other number matched the reports pinned before.
 - `insufficient_evidence`, with the same failure fields for the evidence check, or for the
   holdout gate's `tests_left` when the family has used its tests, or for `enough_declines` when the
   market fell too seldom to judge the claim `falling_markets` (in the holdout, the test is then used).
-- `passed`.
+- `tested`: the [final test](#the-final-test-is-evidence) was read to its end without a fault, whatever its figures.
+  Records from before 29 December 2026 say `passed` or `rejected` instead.
 - `holdout_not_released`: gates 1 to 5 passed but no release was given. Not a verdict on
   the strategy.
 
@@ -1097,7 +1129,8 @@ order is placed again at the next close).
 - **`run_calibration(inputs, development_cap, ...)`** runs n random strategies (default
   200), the three flaws and the known-good strategy through `evaluate`, in parallel, and
   reports the share of random strategies stopped at each gate and with each verdict, and
-  how many passed each gate and the whole chain (`passed_gate`). `research
+  how many passed each gate and the whole chain (`passed_gate`). A final test gives no pass or fail, so
+  for the holdout the calibration counts the results that clear the bar (`clears_bar`). `research
   calibrate-evaluator` prints those counts, the rates below and the known-good result.
   It takes any inputs. The known-good strategy runs on its own planted market. With
   `holdout_diagnostic=True` each random strategy that passes the audit is also run on the
@@ -1116,8 +1149,8 @@ For strategies with no edge:
 | Rate | Target (at most) | Where it comes from |
 |---|---|---|
 | Reaching the holdout (passing gates 1 to 5) | none | the screen and the evidence check are filters, with no bound of their own |
-| Passing overall | 10% | the holdout bar on a family's first test, `alpha_holdout` |
-| A family passing some test, over its tests | 18.3% (reported, not measured) | Σ alpha_holdout / k, k = 1 to `max_tests_per_family` (the union bound) |
+| Clearing the holdout's bar | 10% | the holdout bar on a family's first test, `alpha_holdout` |
+| A family clearing the bar of some test, over its tests | 18.3% (reported, not measured) | Σ alpha_holdout / k, k = 1 to `max_tests_per_family` (the union bound) |
 | Any single variant's t-statistic above z(0.95) | 5% | the t-statistic's own calibration, before selection |
 | Screen applied to every random strategy's chosen variant | none | reported |
 | Holdout t-statistic above z(0.90), for every random strategy | 10% | the holdout bar |
