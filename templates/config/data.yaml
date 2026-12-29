@@ -19,6 +19,25 @@ intraday:
   walk_forward_test_sessions: 252
   walk_forward_gap_sessions: 2
 cap_date: "2024-12-31"        # development data ends here; later data is the holdout
+# `research signals new-days` measures registered signals on days from here on. Set it to the day you decide to look,
+# never earlier: the days between cap_date and that day are held back for final tests. Empty: the command refuses to run.
+new_days_from:
+# `research signals rank`: what is believed before the store's own signals are read, which then move it (docs/ranking.md).
+# Each line but the last two is [where it starts, how unsure that is]: a standard deviation, and 0 for fixed.
+ranking:
+  # The expected strength of a signal, in t a year.
+  searched_year: [0.7, 0.4]   # how much a year the finder searched counts beside an unseen one: above 0, at most 1. Unsure by a factor: 0.7 is about two
+  caution: [12, 1.0]          # years without any strength that every signal starts with. Unsure by a factor too. Each kind finds its own, from here
+  caution_by_kind: {}         # where a kind has a belief of its own and is not to lean on the others, e.g. {volatility: [2, 0.7]}
+  picked: [1.0, 0]            # taken off the sum (t x root of the years) for having been chosen out of many. Unsure 0: set, not learned
+  picked_by_kind: {}          # the same where a kind has its own, e.g. {volatility: [0.5, 1.0], group return: [2.0, 1.0]}
+  weights:                    # of the two readings of the finder's days
+    finder_t: [0.5, 0.15]
+    shuffle: [0.5, 0.15]
+  # The chance that a signal is real. One step is one standard deviation of what the shuffle says beyond the finder's t;
+  # shuffle_adds is what it adds to the log-odds (0.7 doubles the odds), shuffle_spread how unsure that is. Both 0: it does not count.
+  shuffle_adds: 0.0
+  shuffle_spread: 0.5
 cache_limit_mb: 2048          # size limit for <instance>/cache
 massive:
   base_url: "https://api.massive.com"
