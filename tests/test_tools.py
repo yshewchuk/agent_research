@@ -31,6 +31,7 @@ from engine.tools import ToolError
 from engine.tools import exploring as exploring_module
 from engine.tools import signals as signals_module
 from engine.tools.common import Inputs, trials_counted
+from engine.tools.kept_values import FOLDER
 from tests import handcalc
 from tests.agentkit import ledger_rows
 from tests.stores import set_config, write_store
@@ -1051,7 +1052,8 @@ def test_report_nothing_found_closes_the_assignment_and_run_end_leaves_nothing_b
 
 def test_run_end_of_the_main_run_leaves_the_cache_empty(cal, run):
     end_run(cal, run)
-    assert list(cal.cache_dir.iterdir()) == []                        # no working copy, no jobs folder
+    # no working copy, no jobs folder; the kept values are there only if an earlier test compared a signal
+    assert {p.name for p in cal.cache_dir.iterdir()} <= {FOLDER}
     with pytest.raises(RunError):
         end_run(cal, "run-19990101T000000Z-ffffff")
 
@@ -1189,7 +1191,7 @@ def test_search_ledger_hides_measurements_of_work_seen_through_a_later_date(real
         assert later["compared"] == 2 and later["same_outcome_signals"] == ["sig-0001", "sig-0002"]
         assert later["most_similar"]["rank_correlation"] == pytest.approx(1.0)
         end_run(real, rid)
-    assert list(real.cache_dir.iterdir()) == []
+    assert [p.name for p in real.cache_dir.iterdir()] == [FOLDER]
 
 
 def test_a_noise_store_is_never_named_as_such_to_the_caller(tmp_path):

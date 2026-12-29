@@ -12,11 +12,14 @@ the usable bars over the horizon; one that speaks only on expiry days has a wind
 on a series a year or two shorter than the store usually does. 0 turns the floor off."""
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
 import tempfile
+import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from functools import partial
 from pathlib import Path
@@ -41,8 +44,8 @@ from ..series import SAME_DAY
 from ..sim.accounting import load_costs
 from ..sim.funds import inverse_in_store
 from ..sizes import move_and_cost, without_costs
-from ..stock_groups import GroupError
 from .common import MAX_FREE_FORM, Inputs, Rejected, Reply, json_safe, no_later, static_check
+from .kept_values import KeptValues
 from .stock_groups import definitions
 from .universe import store_names
 
@@ -57,6 +60,7 @@ MAX_CORRECTIONS, MAX_CORRECTION = 5, 1000       # on one card, and characters in
 #                         those; the card lists them under `not_compared_with`
 #   duplicate             too close to the signal named in `duplicate_of`, which predicts the same thing
 COMPARED_STATUSES = ("registered", "registered_unchecked")
+_FILLING = threading.Lock()      # one long list of values at a time: a session's calls run side by side in one process
 
 
 # ---------- values of signals already registered ----------
@@ -93,13 +97,37 @@ def _cache(ctx: RunContext, signal_id: str, values: np.ndarray | None) -> None:
         raise
 
 
-def _recompute(ctx, card, group):
-    try:
-        data = ctx.signal_data(card)
-    except GroupError:
-        return None
-    run = ctx.runner.run("signal", ctx.ledger.read_code(card["code_sha256"]), data, tag=ctx.run_id, group=group)
-    return run.arrays["signal"] if run.ok else None
+def _own_values(ctx: RunContext, cards: list[dict]) -> dict[str, np.ndarray | None]:
+    """{signal_id: what this card's code gives on the run's own data, or None where it fails}. The first call that asks
+    puts the values beside the working copy: those kept from earlier sessions (kept_values.py), and the others worked
+    out by running the stored code through the runner, `parallel_simulations` at once (config/runner.yaml). That
+    is code of an earlier, registered signal and not submitted in this call, so it goes to the runner directly and
+    does not mark the call as having run code."""
+    bars, found, missing = len(ctx.market), {}, []
+    for card in cards:
+        sid, group = card["signal_id"], group_of(card.get("outcome"))
+        shape = values_shape(bars, group)
+        found[sid] = _cached(ctx, sid, shape)
+        if found[sid] is None and not (ctx.registered_dir / f"{sid}.failed").exists():
+            # read here, not in the threads: this one may hold the ledger's lock, and they would wait for it for ever
+            missing.append((card, group, ctx.ledger.read_code(card["code_sha256"]), shape))
+    if not missing:
+        return found
+    kept, at_once = KeptValues(ctx), ctx.runner.config.parallel
+
+    def fill(item) -> tuple[str, np.ndarray | None]:
+        card, group, code, shape = item
+        sid = card["signal_id"]
+        values = _cached(ctx, sid, shape)            # another call of the run may have been here meanwhile
+        if values is None and not (ctx.registered_dir / f"{sid}.failed").exists():
+            values = kept.values(card, group, code, shape)
+            _cache(ctx, sid, values)
+        return sid, values
+
+    with _FILLING if len(missing) > at_once else contextlib.nullcontext():
+        with ThreadPoolExecutor(at_once) as pool:
+            found.update(pool.map(fill, missing))
+    return found
 
 
 def registered_values(ctx: RunContext, wanted: Callable[[dict], bool] | None = None,
@@ -109,30 +137,24 @@ def registered_values(ctx: RunContext, wanted: Callable[[dict], bool] | None = N
     Those of one fund or pair, or with `ranked` those that rank a group (each then also has
     `group`, its funds): a signal is compared with its own sort only.
 
-    The values are recomputed by running each card's stored code through the runner, once per
-    run (they are kept beside the working copy and deleted with it). Duplicates are left out,
+    The values are those of each card's stored code on the run's own data (`_own_values`). Duplicates are left out,
     and so is work seen through a later date than this run's cap: the same rule search_ledger
     applies, so that a run with an earlier cap learns nothing from being compared with it.
     `wanted` chooses the cards by another rule than their status.
     """
     wanted = wanted or (lambda card: card.get("status") in COMPARED_STATUSES)
-    bars = len(ctx.market)
-    found, failed = [], []
+    cards = []
     for card in ctx.ledger.signals():
         if card.get("store") != ctx.store or not wanted(card):
             continue
         if not no_later(card.get("seen_through"), ctx.cap):
             continue
-        group = group_of(card.get("outcome"))
-        if (group is not None) != ranked:
-            continue
-        sid = card["signal_id"]
-        values = _cached(ctx, sid, values_shape(bars, group))
-        if values is None and not (ctx.registered_dir / f"{sid}.failed").exists():
-            # stored code of an earlier, registered signal: not code submitted in this call, so it
-            # goes to the runner directly and does not mark the call as having run code
-            values = _recompute(ctx, card, group)
-            _cache(ctx, sid, values)
+        if (group_of(card.get("outcome")) is not None) == ranked:
+            cards.append(card)
+    values_of_card, found, failed = _own_values(ctx, cards), [], []
+    for card in cards:
+        sid, group = card["signal_id"], group_of(card.get("outcome"))
+        values = values_of_card[sid]
         if values is None:
             failed.append(sid)
         else:
@@ -202,7 +224,7 @@ def values_of(ctx: RunContext, ids: list[str]) -> dict:
     """The values of these registered signals on the run's own capped data, one per bar (for a
     signal that ranks a group, {fund: one per bar}), for code that reads them (a strategy,
     explore, chart). Each must be a signal of the run's store seen through no later than the
-    run's cap. The values are recomputed from the signal's stored code by the engine, once per run.
+    run's cap. The values are those of the signal's stored code (`_own_values`).
     Raises Rejected("signals") naming every problem; nothing
     submitted in the call has run at that point.
 
@@ -212,32 +234,31 @@ def values_of(ctx: RunContext, ids: list[str]) -> dict:
     if "signal_values" not in ctx.cache:
         ctx.cache["signal_values"] = {}
     known: dict = ctx.cache["signal_values"]
-    bars, problems = len(ctx.market), []
-    for sid in ids:
+    cards, problems = [], {}
+    for sid in dict.fromkeys(ids):
         if sid in known:
             continue
         try:
             card = ctx.ledger.read_signal(sid)
         except LedgerError:
-            problems.append(f"there is no registered signal {sid}")
+            problems[sid] = f"there is no registered signal {sid}"
             continue
         if card.get("store") != ctx.store:
-            problems.append(f"{sid} was registered on other data and cannot be used here")
+            problems[sid] = f"{sid} was registered on other data and cannot be used here"
             continue
         if not no_later(card.get("seen_through"), ctx.cap):
-            problems.append(f"{sid} was found on data seen through a later date than this run's cap")
+            problems[sid] = f"{sid} was found on data seen through a later date than this run's cap"
             continue
-        group = group_of(card.get("outcome"))
-        values = _cached(ctx, sid, values_shape(bars, group))
-        if values is None and not (ctx.registered_dir / f"{sid}.failed").exists():
-            values = _recompute(ctx, card, group)
-            _cache(ctx, sid, values)
-        if values is None:
-            problems.append(f"{sid} could not be recomputed on this data")
-            continue
-        known[sid] = groups.by_fund(values, group)
+        cards.append(card)
+    values_of_card = _own_values(ctx, cards)
+    for card in cards:
+        sid = card["signal_id"]
+        if values_of_card[sid] is None:
+            problems[sid] = f"{sid} could not be recomputed on this data"
+        else:
+            known[sid] = groups.by_fund(values_of_card[sid], group_of(card.get("outcome")))
     if problems:
-        raise Rejected("signals", "; ".join(problems))
+        raise Rejected("signals", "; ".join(problems[sid] for sid in ids if sid in problems))
     return {sid: known[sid] for sid in ids}
 
 
