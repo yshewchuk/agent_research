@@ -39,6 +39,9 @@ def add_parsers(sub, add_instance) -> None:
     r.add_argument("--fresh-eyes", action=argparse.BooleanOptionalAction, default=None,
                    help="a finder that does not see (or sees) earlier work, whatever fresh_eyes_share in config/agents.yaml "
                         "says; the record says that it was set and not drawn (docs/fresh-eyes.md)")
+    r.add_argument("--web-access", action=argparse.BooleanOptionalAction, default=None,
+                   help="a finder or developer that can (or cannot) search and read the web, whatever config/agents.yaml says; on "
+                        "the instance's own store and with provider claude only (docs/web-access.md)")
     r.set_defaults(func=cmd_agent_run)
 
     f = asub.add_parser("fresh-eyes", help="set the finder sessions drawn to work without earlier work beside those with it",
@@ -47,6 +50,13 @@ def add_parsers(sub, add_instance) -> None:
     add_instance(f)
     f.add_argument("--early", action="store_true", help="show the result before there are enough sessions on each side")
     f.set_defaults(func=cmd_agent_fresh_eyes)
+
+    w = asub.add_parser("web-access", help="set the finder sessions drawn to work with web access beside those without it",
+                        description="Compares what finder sessions registered that were drawn at random to work with or without "
+                                    "web access, by model. See docs/web-access.md.")
+    add_instance(w)
+    w.add_argument("--early", action="store_true", help="show the result before there are enough sessions on each side")
+    w.set_defaults(func=cmd_agent_web_access)
 
     s = asub.add_parser("score", help="compare what ended runs registered with the relationships known to be in a store")
     add_instance(s)
@@ -233,12 +243,22 @@ def cmd_agent_fresh_eyes(args) -> int:
     return 0
 
 
+def cmd_agent_web_access(args) -> int:
+    from .web_access import report
+
+    for line in report(resolve_instance(args.instance), args.early):
+        print(line)
+    return 0
+
+
 def cmd_agent_run(args) -> int:
+    from . import web_access
     from .fresh_eyes import choose
     from .launcher import run_agent, terminate_as_interrupt
 
     inst = resolve_instance(args.instance)
     fresh_eyes = choose(inst, args.role, args.store, args.assignment, args.fresh_eyes)
+    web = web_access.choose(inst, args.role, args.store, args.web_access, args.provider)
     try:
         with terminate_as_interrupt():
             api = None
@@ -248,7 +268,7 @@ def cmd_agent_run(args) -> int:
                                          say=lambda text: print(text, file=sys.stderr, flush=True))
             summary = run_agent(inst, args.role, args.store, args.assignment, args.variant, args.model, args.max_turns,
                                 effort=args.effort, strategy_id=args.strategy, signal_id=args.signal, bench_api=api,
-                                fresh_eyes=fresh_eyes)
+                                fresh_eyes=fresh_eyes, web=web)
     except KeyboardInterrupt:
         print("interrupted: the agent was stopped, its run ended and its folders removed", file=sys.stderr)
         return 130

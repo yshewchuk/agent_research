@@ -11,7 +11,8 @@ length from the store's calendar (`engine.evaluation.holdout_span`), never from 
 The numbers come from the evaluator's own code: the settings from the instance's
 config/evaluation.yaml through `evaluation_config`, the edge, the screen, the evidence check and
 the family's tests from `engine.gates.outlook` (which the gates call), and the earlier holdout
-runs as `prior_holdout_runs` counts them. No trial count enters. The screen and the evidence check
+runs as `prior_holdout_runs` counts them. The holdout's bar has the discount for the web sources of the signals in
+it; those of the strategy itself come with its submission. No trial count enters. The screen and the evidence check
 are those of the claim the backtest was asked for (engine/gates/claims.py); `figures` puts every
 claim's figures side by side whichever it is, and `maximum_risk` says what a terrible day would cost. A part that cannot be worked
 out is given as {"unavailable": reason}; the outlook never makes a backtest fail.
@@ -19,7 +20,7 @@ out is given as {"unavailable": reason}; the outlook never makes a backtest fail
 from __future__ import annotations
 
 from ..config import ConfigError
-from ..evaluation import EVALUATION_FILE, EvaluationError, evaluation_config, holdout_span, prior_holdout_runs
+from ..evaluation import EVALUATION_FILE, EvaluationError, evaluation_config, holdout_span, prior_holdout_runs, web_discount
 from ..gates import declines, steady
 from ..gates.claims import FALLING, LOWER_RISK, RETURN, SEARCH_PRECISION, SEARCH_SAMPLES, STEADY, compare
 from ..gates.core import TOO_FEW_DECLINES
@@ -31,6 +32,7 @@ from ..gates.risk import maximum_risk, within
 from ..gates.settings import in_store
 from ..ledger import LedgerError
 from ..runs import RunContext
+from ..sources import idea_behind
 from ..sim.accounting import Inputs, Simulation
 from ..storage import open_storage
 from .beside_mix import Measures
@@ -122,8 +124,9 @@ def _outlook(ctx, run, inputs, local, *, code, declared, ids, claim, max_risk) -
     checksum = code_checksum(code, declared, ids)
     prior = prior_holdout_runs(ctx.ledger, {"signals": ids, "checksum": checksum})
     tests = family_tests(prior, settings)
+    idea = idea_behind({}, [ctx.ledger.read_signal(sid) for sid in ids])
     gate5, shown = _evidence(ctx, run, inputs, dev, settings, last_setting, prior=prior,
-                             judge=judge, found=found)
+                             judge=judge, found=found, idea=idea)
     expected = _expected(claim, gate4, gate5, shown, tests)
     risk = _maximum_risk(run, inputs, settings, max_risk)
     if risk["within_declared"] is False:
@@ -160,20 +163,25 @@ def _claim_screen(judge, found) -> tuple[dict, dict]:
     return {"passed": passed, "t": shown["t"], "level": shown["level"], "rules": each}, shown
 
 
-def _evidence(ctx, run, inputs, dev, settings, last_setting, *, prior, judge, found=None) -> tuple[dict | None, dict]:
+def _evidence(ctx, run, inputs, dev, settings, last_setting, *, prior, judge, found=None, idea=None) -> tuple[dict | None, dict]:
     ev = settings["evidence"]
     try:
-        _last, holdout_bars = holdout_span(ctx.inst, open_storage(ctx.inst), ctx.store, ctx.cap, last_setting,
-                                           inputs.market)
+        last, holdout_bars = holdout_span(ctx.inst, open_storage(ctx.inst), ctx.store, ctx.cap, last_setting,
+                                          inputs.market)
+        taken = web_discount(ctx.inst, open_storage(ctx.inst), idea, ctx.cap, last, holdout_bars)
     except Exception as exc:  # noqa: BLE001
         return None, {"unavailable": "the holdout's length cannot be counted: "
                                      + _reason(exc, ctx, "the store's calendar could not be read")}
     if holdout_bars < 2:
         return None, {"unavailable": f"the holdout after this run's last day has {holdout_bars} bar(s), and the "
                                      "evaluator needs at least 2"}
+    d = taken["d"] if taken else 0.0
+    # in the bar already, and here so that the developer sees why it is higher
+    more = {"discount_in_holdout_bar": {k: v for k, v in taken.items() if k != "seen_bars"}} if taken else {}
     if found is not None:
-        return _claim_evidence(judge, found, run, holdout_bars, prior, settings)
-    gate5 = evidence(dev.edge, run, holdout_bars, prior, settings, quick_search=True)
+        gate5, shown = _claim_evidence(judge, found, run, holdout_bars, prior, settings, d)
+        return gate5, {**shown, **more}
+    gate5 = evidence(dev.edge, run, holdout_bars, prior, settings, quick_search=True, discount=d)
     shows, changes = gate5["edge_shows"], gate5["position_changes"]
     return gate5, {
         "holdout_bars": holdout_bars, "prior_holdout_runs": prior,
@@ -189,14 +197,14 @@ def _evidence(ctx, run, inputs, dev, settings, last_setting, *, prior, judge, fo
         "expected_position_changes": changes["expected"], "min_position_changes": ev["min_position_changes"],
         "development_fill_rate": changes["development_rate"],
         "holdout_bars_needed_for_position_changes": changes["holdout_bars_needed"],
-        "enough_position_changes": changes["passed"],
+        "enough_position_changes": changes["passed"], **more,
     }
 
 
-def _claim_evidence(judge, found, run, holdout_bars, prior, settings) -> tuple[dict, dict]:
+def _claim_evidence(judge, found, run, holdout_bars, prior, settings, discount) -> tuple[dict, dict]:
     ev = settings["evidence"]
-    bar, k = holdout_bar(prior, settings)
-    shows = judge.evidence(found, holdout_bars, bar)
+    bar, k = holdout_bar(prior, settings, discount)
+    shows = judge.evidence(found, holdout_bars, bar, discount)
     (part, of), search = judge.kept(), {LOWER_RISK: (SEARCH_SAMPLES, SEARCH_PRECISION), STEADY: (
         steady.SEARCH_SAMPLES, steady.SEARCH_PRECISION), FALLING: (declines.SEARCH_SAMPLES, declines.SEARCH_PRECISION)}[judge.claim]
     changes = position_changes(run, holdout_bars, settings)

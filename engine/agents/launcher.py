@@ -10,7 +10,8 @@ What confines the agent:
 - Claude Code is started with every built-in tool switched off (`--tools ""`), one MCP server
   (this run's tool server, `--strict-mcp-config`), permission only for that server's tools
   (`--allowedTools`, `--permission-mode dontAsk`), the role text as the whole system prompt,
-  no user settings, no memory, no CLAUDE.md files and no saved session.
+  no user settings, no memory, no CLAUDE.md files and no saved session. A session with web access
+  (web_access.py) has two built-in tools, WebSearch and WebFetch, each call of which a script allows or refuses.
 - Its environment is built from nothing: PATH, HOME (the Claude Code login lives under it),
   LANG and two switches that turn memory and CLAUDE.md loading off. With `auth: api_key` it
   also gets ANTHROPIC_API_KEY from the instance's .env. Nothing else of the launcher's
@@ -19,7 +20,7 @@ What confines the agent:
   the repository. The MCP configuration and the prompt files live in a separate private
   folder, so the working directory stays empty.
 - The gate: the first thing the session reports is what it was given. The launcher requires
-  that to be exactly the role's tools, exactly the one tool server and connected, the working
+  that to be exactly the role's tools (with web access those two as well), exactly the one tool server and connected, the working
   directory, and the permission mode it asked for. Anything else, and the whole process group
   is killed before the model has taken a turn.
 
@@ -57,14 +58,14 @@ from ..config import Instance
 from ..ledger import Ledger, LedgerError, now_utc
 from ..own_work import copied_unseen
 from ..runs import ROLES, end_run, start_run
+from ..sources import TRANSCRIPT_FILE, WEB_TOOLS, has_web
 from ..storage import open_storage
-from . import SERVER_NAME, AgentError, agent_tool_names, text_prefix
+from . import SERVER_NAME, SUMMARY_FILE, AgentError, agent_tool_names, text_prefix, web_access
 from .settings import (AgentsConfig, BenchAPI, Budget, check_outside, instance_text, load_agents_config, load_budget,
                        model_for, require_claude, session_effort)
 
 ALLOWED_EXTRA_TOOLS = ("EndConversation",)     # Claude Code may add it and it cannot be switched off
 ENDINGS = ("finished", "turn_limit", "time_limit", "budget", "gate_failure", "error")
-SUMMARY_FILE, TRANSCRIPT_FILE = "agent_summary.json", "transcript.jsonl"
 AFTER_RESULT_SECONDS = 30.0                     # how long the process may linger after its result event
 POLL_SECONDS = 0.25
 MAX_FINAL_TEXT = 60_000
@@ -117,11 +118,11 @@ def mcp_configuration(inst: Instance, run_id: str, env: dict[str, str]) -> dict:
 
 
 def agent_command(executable: str, prompt: str | None, mcp_file: Path, role_file: Path, model: str, effort: str,
-                  max_turns: int, max_usd: float | None) -> list[str]:
+                  max_turns: int, max_usd: float | None, web: list[str] | None = None) -> list[str]:
     """The command of one session. Without a `prompt` it is a session with no tools at all, which
-    reads its prompt from standard input."""
+    reads its prompt from standard input. `web`: for one with web access, what web_access.arguments gave."""
     cmd = [executable, "-p", *([] if prompt is None else [prompt]),
-           "--tools", "",
+           "--tools", ",".join(WEB_TOOLS) if web else "",
            "--mcp-config", str(mcp_file), "--strict-mcp-config",
            *([] if prompt is None else ["--allowedTools", f"mcp__{SERVER_NAME}__*"]),
            "--permission-mode", "dontAsk",
@@ -134,7 +135,7 @@ def agent_command(executable: str, prompt: str | None, mcp_file: Path, role_file
            "--no-session-persistence"]
     if max_usd:
         cmd += ["--max-budget-usd", f"{max_usd:g}"]
-    return cmd
+    return cmd + (web or [])
 
 
 def check_init(event: dict, role: str | None, work_dir: Path, record: dict | None = None) -> list[str]:
@@ -142,6 +143,8 @@ def check_init(event: dict, role: str | None, work_dir: Path, record: dict | Non
     exactly what this run should have. Without a `role` that is no tool and no tool server."""
     problems = []
     expected = set(agent_tool_names(role, record)) if role else set()
+    if role and has_web(record or {}):
+        expected |= set(WEB_TOOLS)
     tools = event.get("tools")
     if not isinstance(tools, list) or not all(isinstance(t, str) for t in tools):
         problems.append("the session did not list its tools")
@@ -363,11 +366,11 @@ def _ending(session: Session, exit_code: int | None) -> tuple[str, str]:
 
 def watch(cmd: list[str], env: dict[str, str], work: Path, private: Path, transcript_file: Path, session: Session, check, *,
           startup_seconds: float, max_minutes: float, clock: float, cancel: threading.Event | None = None,
-          pictures: list | None = None, stdin=None) -> tuple[str, str, int | None]:
+          pictures: list | None = None, stdin=None, timed: bool = False) -> tuple[str, str, int | None]:
     """Run one Claude Code process to its end, writing its events to the transcript and to
     `session`: how it ended, the detail and its exit status. `check` is the gate: it is given what
-    the session says it was given and returns what is wrong with it. Whatever happens, the process
-    group is gone afterwards."""
+    the session says it was given and returns what is wrong with it. `timed` notes when each event
+    came. Whatever happens, the process group is gone afterwards."""
     ended, detail = "error", ""
     proc: subprocess.Popen | None = None
     try:
@@ -427,6 +430,8 @@ def watch(cmd: list[str], env: dict[str, str], work: Path, private: Path, transc
                 # the stream repeats a tool's result beside the message; a picture counts once,
                 # where the model is sent it
                 kept = {k: without_pictures(v, pictures if k == "message" else None) for k, v in event.items()}
+                if timed:
+                    kept["received"] = now_utc()
                 transcript.write(json.dumps(kept, ensure_ascii=False) + "\n")
                 transcript.flush()
                 kind, subtype = event.get("type"), event.get("subtype")
@@ -504,11 +509,13 @@ def fill_signal(inst: Instance, role: str, store: str, text: str, signal_id: str
 def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, variant: str | None = None,
               model: str | None = None, max_turns: int | None = None, cancel: threading.Event | None = None,
               say=None, *, effort: str | None = None, strategy_id: str | None = None,
-              signal_id: str | None = None, bench_api: BenchAPI | None = None, fresh_eyes: dict | None = None) -> dict:
+              signal_id: str | None = None, bench_api: BenchAPI | None = None, fresh_eyes: dict | None = None,
+              web: dict | None = None) -> dict:
     """Run one agent for one new run and return its summary (also written beside the
     transcript). Raises AgentError when the run could not be set up at all. A session that
     started and then failed, the gate included, is reported in the summary's `ended`.
-    `fresh_eyes`: what `fresh_eyes.choose` said of this session. Trials and benchmarks never ask it."""
+    `fresh_eyes` and `web`: what `choose` in fresh_eyes.py and web_access.py said of this session. Trials and benchmarks
+    never ask them."""
     say = say or (lambda text: print(text, file=sys.stderr, flush=True))
     if role not in ROLES:
         raise AgentError(f"role must be one of: {', '.join(ROLES)}")
@@ -518,6 +525,9 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
     elif bench_api.provider != config.provider and not getattr(bench_api, "own_data", False):
         raise AgentError("benchmark provider changed during setup")
     provider = bench_api.provider if bench_api else config.provider
+    on_web = has_web({"web": web})
+    if on_web and provider != "claude":
+        raise AgentError("web access works with Claude Code only")
     prefix = text_prefix(role, store)
     assignment_source, assignment_text = resolve_assignment(inst, assignment)
     assignment_text = fill_signal(inst, role, store, without_mark(assignment_text)[0], signal_id)
@@ -539,6 +549,8 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
     prompt, method_source = assignment_text.strip() + "\n", None
     if fresh_eyes and not fresh_eyes["sees_record"]:
         prompt += "\n" + FRESH_EYES + "\n"
+    if on_web:
+        prompt += "\n" + web_access.WEB_ACCESS + "\n"
     if not bench_api and prompt.startswith("-"):
         raise AgentError(f"the assignment in {assignment_source.name} begins with '-', which Claude Code would read as "
                          "an option on its command line; begin it with a word")
@@ -561,14 +573,15 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
         prompt_file = private / (assignment_source.stem + (f"+{variant}" if variant else "") + assignment_source.suffix)
         prompt_file.write_text(prompt, encoding="utf-8")
         record = start_run(inst, open_storage(inst), role, store, prompt_file, strategy_id=strategy_id, max_turns=turns,
-                           model=model, effort=effort, fresh_eyes=fresh_eyes)
+                           model=model, effort=effort, fresh_eyes=fresh_eyes, web=web)
         run_id = record["id"]
         out_dir = inst.reports_dir / "runs" / run_id
         out_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(out_dir, 0o700)
         servers = mcp_configuration(inst, run_id, env)
         how = " ".join([*([f"via {provider}"] if bench_api else []), *([f"at {effort} effort"] if effort else []),
-                        *([f"{'with' if fresh_eyes['sees_record'] else 'without'} earlier work ({fresh_eyes['chosen']})"] if fresh_eyes else [])])
+                        *([f"{'with' if fresh_eyes['sees_record'] else 'without'} earlier work ({fresh_eyes['chosen']})"] if fresh_eyes else []),
+                        *([f"{'with' if on_web else 'without'} web access ({web['chosen']})"] if web else [])])
         say(f"{run_id}: starting the {role} on the {store} store with {model} {how}")
         codex = bench_api is not None and bench_api.provider == "codex"
         if codex:
@@ -592,10 +605,12 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
             mcp_file.write_text(json.dumps(servers))
             for f in (role_file, prompt_file, mcp_file):
                 os.chmod(f, 0o600)
-            cmd = agent_command(executable, prompt, mcp_file, role_file, model, effort, turns, budget.max_usd)
+            cmd = agent_command(executable, prompt, mcp_file, role_file, model, effort, turns, budget.max_usd,
+                                web_access.arguments(private, config.blocked_domains) if on_web else None)
             ended, detail, exit_code = watch(
                 cmd, env, work, private, out_dir / TRANSCRIPT_FILE, session, lambda event: check_init(event, role, work, record),
-                startup_seconds=config.startup_seconds, max_minutes=budget.max_minutes, clock=clock, cancel=cancel, pictures=pictures)
+                startup_seconds=config.startup_seconds, max_minutes=budget.max_minutes, clock=clock, cancel=cancel, pictures=pictures,
+                timed=on_web)
     except BaseException as e:
         interrupted = e
         ended = "error"
@@ -611,6 +626,8 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
             "ended": ended, "detail": detail, "started": started, "finished": now_utc(),
             "wall_seconds": round(time.monotonic() - clock, 1), "max_turns": turns, "exit_status": exit_code,
             "pictures_seen": len(pictures), **({"fresh_eyes": fresh_eyes} if fresh_eyes else {}),
+            **({"web": {**web, **(web_access.log(out_dir / TRANSCRIPT_FILE, config.blocked_domains) if on_web and out_dir else {})}}
+               if web else {}),
         }, budget)
     if interrupted is not None and not isinstance(interrupted, Exception):
         raise interrupted                       # Ctrl-C and the like: cleaned up, now pass it on

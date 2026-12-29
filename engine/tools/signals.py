@@ -18,6 +18,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
@@ -26,12 +27,12 @@ from pathlib import Path
 
 import numpy as np
 
-from .. import groups
+from .. import groups, sources as web_sources
 from ..config import ConfigError
 from ..confirmation import confirmation
 from ..heldback import judge, stretch
 from ..intraday import session_schedule
-from ..ledger import AlreadyRegistered, LedgerError
+from ..ledger import AlreadyRegistered, LedgerError, now_utc
 from ..lookahead import equal_bands, registration_bands, run_lookahead_test, same_bars, test_bands
 from ..measure import against_registered, independent_windows, measure_signal, spearman
 from ..outcomes import (FIRST_DEFINITION, RETURN_KINDS, GroupSpec, baseline_name, baseline_values, group_of, measured_by,
@@ -511,6 +512,13 @@ def held_back_block(ctx: RunContext, market, values: np.ndarray, longer: np.ndar
     return block
 
 
+def held_back_discount(ctx: RunContext, idea: dict) -> dict:
+    """What the date of an idea from the web takes off the result on the held-back bars (engine/sources.py)."""
+    market = ctx.unseen_data().market()
+    days = {market.label(i) if market.clock is None else market.session_label(i) for i in range(len(ctx.market), len(market))}
+    return web_sources.discount(idea, sum(day <= idea["date"] for day in days), len(days), web_sources.discount_factor(ctx.inst))
+
+
 def measure_unseen(ctx: RunContext, code: str, trial: dict, values: np.ndarray) -> tuple[dict, dict]:
     """The signal of a passing trial measured on the bars a finder run holds back: (the card's `unseen` block, what
     the trial log records of it, which holds no measurement).
@@ -581,6 +589,24 @@ def _sources(args: dict) -> list[str]:
     return [s.strip() for s in v]
 
 
+ORIGIN_FIELDS = ("origin", "known_work", "web_sources")      # of register_signal and submit_strategy, with web access only
+
+
+def declared_origin(ctx: RunContext, origin: dict | None) -> tuple[dict | None, dict | None]:
+    """What a card or a strategy's record keeps of where its idea came from, held against what the session's own
+    transcript shows, and the idea's date (None without a web source). (None, None) without web access."""
+    if origin is None:
+        return None, None
+    transcript = ctx.inst.reports_dir / "runs" / ctx.run_id / web_sources.TRANSCRIPT_FILE
+    for wait in (1.0, 0.0):                  # the launcher may still be writing down the page just read
+        seen = web_sources.read_web(transcript)
+        found = web_sources.checked(origin["sources"], seen, now_utc()[:10])
+        if all(source["opened"] for source in found):
+            break
+        time.sleep(wait)
+    return {**origin, "sources": found, "pages": web_sources.opened_before(seen)}, web_sources.label(found)
+
+
 SECOND_CLAIM = "a copy of a signal registered under the other claim: it is not measured a second time"
 
 
@@ -597,8 +623,8 @@ def _not_judged_again(fields: dict, record: dict, known: str) -> None:
 
 
 def _for_the_comparison(ctx: RunContext, trial: dict, values: np.ndarray) -> dict:
-    """What `research agent fresh-eyes` needs to know of a signal, the same way for sessions that see earlier work and
-    those that do not: what it copies, and is closest to, among the signals registered before its session began, those of
+    """What the owner's reports on drawn sessions (engine/agents/drawn.py) need to know of a signal, the same way for
+    both sides: what it copies, and is closest to, among the signals registered before its session began, those of
     them it could not be compared with, and whether it copies one of the session's own."""
     def earlier(card: dict) -> bool:             # times are kept to the second, so one in the same second counts
         return card.get("run") != ctx.run_id and (card.get("registered") or "") <= ctx.record["started"]
@@ -652,12 +678,18 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     A session that does not see earlier work (engine/own_work.py) is told of its own signals only. Its card has the
     comparison with the whole ledger all the same, and what the session was told under `told`. A signal registered
     by an earlier session under the other claim is then no reason to refuse it: see `_not_judged_again`.
+
+    A session with web access also says where the idea came from (`ORIGIN_FIELDS`, engine/sources.py). The card keeps
+    that under `web`, with the pages opened so far, and the date of an idea from the web under `idea`; the reply says
+    nothing of either.
     """
-    inp = Inputs(args, "trial_id", "title", "predicts", "reason", "sources", "notes")
+    web = web_sources.has_web(ctx.record)
+    inp = Inputs(args, "trial_id", "title", "predicts", "reason", "sources", "notes", *(ORIGIN_FIELDS if web else ()))
     trial_id = inp.text("trial_id", 120)
     title, predicts = inp.text("title", 120), inp.text("predicts", 500)
     reason, notes = inp.text("reason", 2000), inp.text("notes", 4000, required=False)
     sources = inp.take(_sources, args)
+    origin = web_sources.take_origin(inp, args) if web else None
     inp.check()
 
     trial = ctx.ledger.find_trial(trial_id)
@@ -707,6 +739,7 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
 
     # before anything is measured on the held-back bars
     unknown = refuse_second_claim(ctx, trial, values, code, record)
+    declared, idea = declared_origin(ctx, origin)
     unseen = None
     if ctx.unseen_through is not None:
         try:
@@ -714,6 +747,8 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
         except Rejected as r:
             r.record = dict(record, **r.record)
             raise
+        if idea and "unavailable" not in unseen:
+            unseen["discount"] = held_back_discount(ctx, idea)
     ancestry = [t["id"] for t in ctx.ledger.trials(ctx.run_id)]
     fields = {
         **compared_with(ctx, trial, values, unknown, ctx.whole_ledger),
@@ -746,15 +781,22 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
         fields["confirmation"] = confirmation(fields)
     if not ctx.sees_record:
         fields["told"] = {**compared_with(ctx, trial, values, unknown), "registered": trial["told"]["registered"]}
-    if ctx.record.get("fresh_eyes"):
-        fields["fresh_eyes"] = {**ctx.record["fresh_eyes"], **_for_the_comparison(ctx, trial, values)}
+    if drawn := [key for key in ("fresh_eyes", "web") if ctx.record.get(key)]:
+        compared = _for_the_comparison(ctx, trial, values)
+        fields.update({key: {**ctx.record[key], **compared} for key in drawn})
+    if declared:
+        fields["web"].update(declared)
+    if idea:
+        fields["idea"] = idea
 
     def last_check() -> None:
         refuse_second_claim(ctx, trial, values, code, record)
         if not ctx.sees_record and (known := other_claim(ctx, trial, values, ctx.whole_ledger)[0]):
             _not_judged_again(fields, record, known)
-        if "fresh_eyes" in fields:               # another call of the session may have registered one since
-            fields["fresh_eyes"]["copy_of_own"] = _copy_of_own(ctx, trial, values)
+        if drawn:                                # another call of the session may have registered one since
+            copied = _copy_of_own(ctx, trial, values)
+            for key in drawn:
+                fields[key]["copy_of_own"] = copied
 
     try:
         # and once more with the ledger's lock held: calls of one run, and other runs, may be
