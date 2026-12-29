@@ -58,9 +58,20 @@ class S3Storage(Storage):
                 raise FileNotFoundError(key) from e
             raise
 
-    def _head(self, key):
+    def _stored_sha256(self, key):
+        # S3 works this out itself when an object is written, and refuses the object when it is not what was announced
+        if not self.use_sha256:
+            return None
+        head = self._head(key, ChecksumMode="ENABLED") or {}
+        stored = head.get("ChecksumSHA256")
+        # an object uploaded in parts may have a checksum of the checksums of its parts, marked with their number
+        if not stored or "-" in stored or head.get("ChecksumType", "FULL_OBJECT") != "FULL_OBJECT":
+            return None
+        return base64.b64decode(stored).hex()
+
+    def _head(self, key, **asked):
         try:
-            return self.client.head_object(Bucket=self.bucket, Key=self._full(key))
+            return self.client.head_object(Bucket=self.bucket, Key=self._full(key), **asked)
         except ClientError as e:
             if e.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
                 return None
