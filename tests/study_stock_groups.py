@@ -44,7 +44,7 @@ def _timed(call):
 
 def read_many(inst, run, count=14):
     """An explore call with `count` groups, then the size of their files and of a thousand."""
-    refs = [tools.call_tool(inst, run, "stock_group", {"code": MANY.format(window=20 * n), "combine": "share_positive"})["result"]["ref"]
+    refs = [tools.call_tool(inst, run, "stock_group", {"code": MANY.format(window=18 * n), "combine": "share_positive"})["result"]["ref"]
             for n in range(1, count + 1)]
     names = ", ".join(f"'{r}': data.ref('{r}')" for r in refs)
     code = {"code": f"def explore(data):\n    return pd.DataFrame({{{names}}}).describe().T\n"}
