@@ -30,6 +30,12 @@ Calm follows calm. A signal that only repeats an outcome's recent past has a ver
 years and on the unseen ones, and its card is confirmed. The baseline is that recent past, so what counts here is what the signal
 says beyond it. For these kinds "held up" can therefore differ from the card's `confirmed`. The card's status stands beside each signal.
 
+**These three kinds may read too high.** The baseline is one mixture of a few averages. An average of the past over a length it does not
+hold still adds a little to it, on the finder's years and on the unseen ones alike. On made-up markets, 360 signals that only restated the past
+held up beyond the baseline 15% of the time (22% on volume), against 3% for 120 lucky ones. Among the 48 with a finder's t above 1.645 the mean
+chance was 48%, and the range of the strength lay above zero for 38%, although their true strength is zero. The head of the list says so. The honesty
+check cannot see it, because both sides share the fault. The remedy is a figure that takes averages over many lengths out of both the signal and the outcome.
+
 Some older cards lack that figure on one of the two stretches. They are never read by the plain one. The command works the figure
 out from the stored code, on the card's own days, and uses it if the plain result comes out as on the card. With `--cards-only`, or if
 that fails, the signal is listed apart as not measured beyond the baseline. A card from before the present baseline is measured

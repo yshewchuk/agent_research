@@ -77,8 +77,8 @@ class Expected:
 def expected_strengths(inst: Instance, signal_ids: Sequence[str], store: str = "curated", cards_only: bool = False,
                        parallel: int = 1) -> dict[str, Expected | None]:
     """{signal id: its Expected, or None where there is nothing to go by}, in the order asked for. All of the store's
-    signals are read, since they say what each kind of evidence has been worth. Near-copies share one figure. For the
-    owner's reports only: no agent may see it."""
+    signals are read, since they say what each kind of evidence has been worth. Near-copies share one figure. Those on
+    volatility and volume may read too high (docs/ranking.md, "What is read"). For the owner's reports only: no agent may see it."""
     r = ranking(inst, store, cards_only, parallel)
     found = {c["signal_id"]: Expected(e.strength.expected, e.strength.low, e.strength.high, None if r.against else e.chance)
              for e in r.entries for c in e.cards}
@@ -305,6 +305,9 @@ def report(r: Ranking, top: int | None = None, kind: str | None = None) -> Itera
     if apart or any(beyond_baseline(e.cards[0]) for _, e in entries):
         yield ("For volatility, downside volatility and volume \"held up\" means beyond the baseline, which is what the outcome's own "
                "recent past forecasts. It can differ from the card's status, which reads the plain correlation and stands beside each.")
+        yield ""
+        yield ("THESE THREE KINDS MAY READ TOO HIGH. A signal that only restates the past, as an average over a length the baseline does "
+               "not hold, can still add a little to it, on the finder's years and on the unseen ones alike. The checks below cannot see this.")
     if r.off:
         yield ""
         yield "DO NOT READ THE STRENGTHS AS SIZES, only the order, because " + "; and ".join(r.off) + "."
