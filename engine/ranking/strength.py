@@ -160,10 +160,11 @@ class _Kind:
         # each unseen year's result against its forecast: grid x pairs, 0 where there is none
         unseen = np.where(self.later, self.years, 1.0)
         spread = self.noise * (1 / self.below + 1 / unseen)
-        weight, rows, came = self.later / spread, self.above / self.below[..., None], self.sum / unseen
+        teaches = self.later & np.array([p.teaches for p in pairs])
+        weight, rows, came = teaches / spread, self.above / self.below[..., None], self.sum / unseen
         self.squares = rows[..., :, None] * rows[..., None, :] * weight[..., None, None]
         self.products = rows * (weight * came)[..., None]
-        self.apart = -0.5 * self.later * (np.log(spread) + came ** 2 / spread)
+        self.apart = -0.5 * teaches * (np.log(spread) + came ** 2 / spread)
         self.totals = tuple(part.sum(1) for part in (self.squares, self.products, self.apart))
 
     def solved(self, out: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
