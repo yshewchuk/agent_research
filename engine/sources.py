@@ -240,6 +240,11 @@ def label(sources: Iterable[dict]) -> dict | None:
     return latest({"date": s["date"], "dated": s["dated"], "source_years": s["source_years"], "from": s["url"]} for s in sources)
 
 
+def idea_behind(spec: Mapping, cards: Iterable[Mapping]) -> dict | None:
+    """The date of a strategy's idea: the latest of its own sources and of the signals it reads, so that none is lost."""
+    return latest([spec.get("idea"), *(card.get("idea") for card in cards)])
+
+
 def discount(idea: Mapping, seen_days: int, days: int, factor: float) -> dict:
     """What a label takes off the result of a test of `days` trading days, of which `seen_days` lie on or before its date:
     d = factor x s / sqrt(L x n) standard errors, all in years, L being at least s."""

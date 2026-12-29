@@ -193,6 +193,8 @@ def refusal(signal_id: str, found: Mapping) -> str:
     if found.get("reason") == LATER_CAP:
         return (f"{signal_id} cannot be read here: {LATER_CAP}, so whether it held is not known on this data, and "
                 "a strategy may read confirmed signals only")
+    if found.get("reason") == DISCOUNTED:
+        return f"{signal_id} is unconfirmed ({DISCOUNTED}), and a strategy may read confirmed signals only"
     return (f"{signal_id} is unconfirmed ({found.get('reason') or 'no reason recorded'}): it did not hold on the bars "
             "its finder never saw, and a strategy may read confirmed signals only")
 

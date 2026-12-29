@@ -1,0 +1,224 @@
+"""Where an idea came from: what counts as a date, and what it takes off a signal's result and a strategy's test."""
+import copy
+import dataclasses
+import json
+import math
+
+import pytest
+
+from engine.config import ConfigError
+from engine.confirmation import DISCOUNTED, RANGE_INCLUDES_ZERO, confirmation, refusal
+from engine.gates import INSUFFICIENT, NOT_RELEASED, PASSED, REJECTED, render
+from engine.heldback import STANDARD_ERRORS
+from engine.sources import checked, discount, discount_factor, idea_behind, label, read_web, take_origin
+from engine.tools.common import Inputs, Rejected
+from tests.stores import set_config
+from tests.test_evaluator_verdicts import FAST, check, good, run
+
+TODAY = "2026-12-28"
+PAGE = "https://www.example.org/momentum/"
+TEXT = "**By A. Writer** — March 3, 2011\n\nWe use data from 1990–2009 and find ..."
+SOURCE = {"url": "http://example.org/momentum", "title": "Momentum", "published": "2011-03-03", "date_quote": "march 3, 2011"}
+
+
+def web(text=TEXT, url=PAGE, opened=True, prompt="When was it published?"):
+    return {"searches": [], "pages": [{"url": url, "time": "t", "opened": opened, "asked": prompt, "text": text}]}
+
+
+def one(change=None, **seen) -> dict:
+    source, = checked([{**SOURCE, **(change or {})}], web(**seen), TODAY)
+    return source
+
+
+# ---------- what counts as a date ----------
+
+@pytest.mark.parametrize("change, date", [
+    ({}, "2011-03-03"), ({"published": "2011-03"}, "2011-03-31"), ({"published": "2011"}, "2011-12-31"),
+    ({"published": "2011-04-03"}, "2011-12-31"),                # the words show the year and not this month
+    ({"date_quote": "A. Writer - March 3, 2011"}, "2011-03-03")])
+def test_a_date_that_the_page_shows_counts_to_its_end(change, date):
+    found = one(change)
+    assert (found["date"], found["dated"], found["opened"]) == (date, True, True) and "undated_because" not in found
+
+
+@pytest.mark.parametrize("change, seen, why", [
+    ({}, dict(url="https://example.org/other"), "not opened"), ({}, dict(opened=False), "not opened"),
+    ({"published": None}, {}, "no date was given"), ({"date_quote": None}, {}, "not in what the page tool returned"),
+    ({"date_quote": "March 4, 2011"}, {}, "not in what the page tool returned"),
+    ({"published": "2010-03-03"}, {}, "do not hold its year"),
+    ({"date_quote": "By A. Writer"}, {}, "do not hold its year"),
+    ({"published": "2031", "date_quote": "2031"}, dict(text="see you in 2031"), "in the future"),
+    # words that the session put into its own question prove nothing when the tool repeats them
+    ({}, dict(prompt="Is it from March 3, 2011?"), "not in what the page tool returned")])
+def test_any_other_source_counts_as_seen_up_to_today(change, seen, why):
+    found = one(change, **seen)
+    assert found["date"] == TODAY and not found["dated"] and why in found["undated_because"]
+
+
+def test_the_years_of_data_count_only_when_the_page_shows_them():
+    years = {"data_from": 1990, "data_to": 2009, "data_quote": "data from 1990-2009"}
+    assert one(years)["source_years"] == 20
+    for change in ({"data_quote": None}, {"data_from": 1980}, {"data_from": None}, {"data_quote": "data from 1980-2009", "data_from": 1980}):
+        assert one({**years, **change})["source_years"] is None
+
+
+def test_the_transcript_is_read_as_it_is_written(tmp_path):
+    def call(i, name, asked):
+        return {"type": "assistant", "received": f"a{i}", "message": {"content": [{"type": "tool_use", "id": str(i), "name": name, "input": asked}]}}
+
+    def back(i, content, result=None, **more):
+        return {"type": "user", "received": f"b{i}", "message": {"content": [{"type": "tool_result", "tool_use_id": str(i), "content": content, **more}]},
+                "tool_use_result": result}
+
+    events = [call(1, "WebSearch", {"query": "q"}), back(1, "Links", {"results": [{"content": [{"title": "t", "url": PAGE}]}, "said"]}),
+              call(2, "WebFetch", {"url": PAGE, "prompt": "p"}), back(2, [{"type": "text", "text": TEXT}], {"code": 200}),
+              call(3, "WebFetch", {"url": "https://a.org/moved", "prompt": "p"}), back(3, "REDIRECT DETECTED", {"code": 301}),
+              call(4, "WebFetch", {"url": "https://a.org/closed", "prompt": "p"}), back(4, "denied", "Error: denied", is_error=True),
+              call(5, "mcp__research__test_signal", {"code": "WebFetch"}), back(5, "x", {"code": 200}),
+              call(6, "WebFetch", {"url": "https://a.org/late", "prompt": "p"})]
+    file = tmp_path / "transcript.jsonl"
+    file.write_text("\n".join(json.dumps(e) for e in events) + '\n{"type": "user", "mess')
+    found = read_web(file)
+    assert found["searches"] == [{"query": "q", "time": "b1", "links": [PAGE]}]
+    assert [(p["url"], p["opened"], p["time"]) for p in found["pages"]] == [
+        (PAGE, True, "b2"), ("https://a.org/moved", False, "b3"), ("https://a.org/closed", False, "b4"), ("https://a.org/late", False, "a6")]
+    assert found["pages"][0]["text"] == TEXT and read_web(tmp_path / "none") == {"searches": [], "pages": []}
+
+
+@pytest.mark.parametrize("args, said", [
+    ({}, "origin is required"), ({"origin": "mine"}, "origin is required"), ({"origin": "known_work"}, "known_work"),
+    ({"origin": "web_source"}, "web_sources is required"), ({"origin": "web_source", "web_sources": [{"url": PAGE}]}, "title is required"),
+    ({"origin": "own_idea", "web_sources": [{**SOURCE, "published": "March 2011"}]}, "YYYY-MM-DD"),
+    ({"origin": "own_idea", "web_sources": [{**SOURCE, "published": "2011-13"}]}, "YYYY-MM-DD"),
+    ({"origin": "own_idea", "web_sources": [{**SOURCE, "data_from": "1990"}]}, "must be a year"),
+    ({"origin": "own_idea", "web_sources": [{**SOURCE, "author": "x"}]}, "unknown field"), ({"origin": "own_idea", "web_sources": "x"}, "must be a list")])
+def test_a_wrong_answer_is_explained(args, said):
+    inp = Inputs(args, "origin", "known_work", "web_sources")
+    take_origin(inp, args)
+    with pytest.raises(Rejected, match=said):
+        inp.check()
+
+
+def test_a_known_work_or_an_own_idea_has_no_date():
+    for args in ({"origin": "own_idea"}, {"origin": "known_work", "known_work": "A paper"}):
+        inp = Inputs(args, "origin", "known_work", "web_sources")
+        origin = take_origin(inp, args)
+        inp.check()
+        assert label(checked(origin["sources"], web(), TODAY)) is None
+
+
+# ---------- the date of an idea ----------
+
+def test_the_latest_source_dates_an_idea_and_a_strategy_takes_the_latest_of_all():
+    old, late = one(), one({"published": "2011", "data_from": 1990, "data_to": 2009, "data_quote": "1990-2009"})
+    assert label([]) is None and label([old])["date"] == "2011-03-03"
+    assert label([old, late]) == {"date": "2011-12-31", "dated": True, "source_years": 20, "from": SOURCE["url"]}
+    # as late, and with fewer years behind it: the one that takes more off
+    assert label([late, {**late, "source_years": None}])["source_years"] is None
+    assert idea_behind({}, [{}, {}]) is None
+    assert idea_behind({"idea": label([old])}, [{}, {"idea": label([late])}])["date"] == "2011-12-31"
+    assert idea_behind({"idea": label([late])}, [{"idea": label([old])}, {}])["date"] == "2011-12-31"
+
+
+def test_the_deduction():
+    idea = {"date": "2011-12-31", "dated": True, "source_years": None}
+    assert discount(idea, 0, 504, 2)["d"] == 0
+    assert discount(idea, 504, 504, 2)["d"] == pytest.approx(2 * 2 / math.sqrt(10 * 2))
+    assert discount({**idea, "source_years": 20.0}, 252, 504, 2)["d"] == pytest.approx(2 * 1 / math.sqrt(20 * 2))
+    assert discount(idea, 504, 504, 1)["d"] == pytest.approx(2 / math.sqrt(10 * 2))
+    # a source that says it had less data than the years it saw had at least those
+    short = discount({**idea, "source_years": 1.0}, 756, 1512, 2)
+    assert short["source_years"] == 3 and short["d"] == pytest.approx(2 * 3 / math.sqrt(3 * 6))
+
+
+def test_the_factor_is_one_setting(calibration_instance):
+    assert discount_factor(calibration_instance) == 2
+    set_config(calibration_instance, "agents", source_discount=0)
+    assert discount_factor(calibration_instance) == 0
+    for bad in (-1, "2", True, float("inf"), float("nan")):
+        set_config(calibration_instance, "agents", source_discount=bad)
+        with pytest.raises(ConfigError, match="source_discount"):
+            discount_factor(calibration_instance)
+
+
+# ---------- signals ----------
+
+def card(centre: float, error: float, sign=1, d=None, claim="order", group=False, recheck=False, clip=False) -> dict:
+    span = sorted((sign * (centre - STANDARD_ERRORS * error), sign * (centre + STANDARD_ERRORS * error)))
+    if clip:
+        span = [max(-1.0, span[0]), min(1.0, span[1])]
+    judged = {"range_90": span, "result_less_lean": sign * centre}
+    outcome = {"kind": "forward_return", **({"claim": "payoff"} if claim == "payoff" else {}), **({"group": ["A", "B", "C"], "symbol": "group"} if group else {})}
+    own = {"high_low": {"mean_difference": sign * 0.1}, "rank_correlation": sign * 0.1}
+    unseen = {"judged": judged}
+    if recheck:
+        unseen = {"measurements": {"rank_correlation": sign * 0.1, "rank_correlation_range_90": [-1, 1]}}
+    if d is not None:
+        unseen["discount"] = {"d": d}
+    return {"outcome": outcome, "measurements": own, "unseen": unseen, **({"rechecks": [{"rule": 2, "judged": judged}]} if recheck else {})}
+
+
+@pytest.mark.parametrize("more", [{}, dict(claim="payoff"), dict(group=True), dict(recheck=True), dict(sign=-1), dict(clip=True)])
+def test_a_signal_is_confirmed_when_its_range_stays_clear_after_the_deduction(more):
+    """The rule in one place: t less d still beyond the end of the 90% range, for every claim and kind of signal."""
+    for t in (1.0, 1.7, 2.0, 2.5, 4.0):
+        c = 0.2 * t if not more.get("clip") else 0.9
+        error = c / t
+        plain = confirmation(card(c, error, **more))
+        assert (plain["status"] == "confirmed") == (t > STANDARD_ERRORS)
+        assert confirmation(card(c, error, d=0.0, **more)) == plain
+        for d in (0.2, 0.6, 1.0, 5.0):
+            found = confirmation(card(c, error, d=d, **more))
+            assert (found["status"] == "confirmed") == (t - d > STANDARD_ERRORS), (t, d)
+            assert found["reason"] == (None if t - d > STANDARD_ERRORS else DISCOUNTED if t > STANDARD_ERRORS else RANGE_INCLUDES_ZERO)
+
+
+def test_what_a_developer_is_told_of_it():
+    said = refusal("sig-0001", confirmation(card(0.2, 0.1, d=1.0)))
+    assert DISCOUNTED in said and "did not hold" not in said
+
+
+# ---------- the final test ----------
+
+@pytest.fixture(scope="module")
+def tested():
+    inputs, subject = good()
+    return inputs, subject, run(subject, inputs)[0]
+
+
+def test_the_strategy_test_is_judged_after_the_deduction(tested):
+    inputs, subject, plain = tested
+    numbers = check(plain, "holdout", "edge_t")["numbers"]
+    margin = numbers["t"] - numbers["bar"]
+    for d, seen, verdict in ((margin - 0.01, 252, PASSED), (margin + 0.01, 252, REJECTED), (0.1, 504, PASSED)):
+        # so low a floor lets the strategy reach the test
+        settings = {**FAST, "evidence": {**FAST["evidence"], "threshold": 0.0}}
+        found, _ = run(dataclasses.replace(subject, discount=d, seen_bars=seen), inputs, settings=settings)
+        assert found.verdict == verdict, render(found)
+        after = check(found, "holdout", "edge_t")
+        assert after["numbers"]["t"] == numbers["t"] and after["numbers"]["bar"] == pytest.approx(numbers["bar"] + d)
+        assert "its web source can have seen" in after["rule"]
+        assert set(found.figures) == {"development", "holdout", "holdout_seen"} | ({"holdout_after"} if seen < 504 else set())
+        whole, part = found.figures["holdout"]["difference"], found.figures["holdout_seen"]["difference"]
+        if seen == 504:
+            assert part["edge_t"] == pytest.approx(whole["edge_t"]) and part["yearly_return"] == pytest.approx(whole["yearly_return"])
+        else:
+            rest = found.figures["holdout_after"]["difference"]
+            # every year stays in the test, and the two parts make up the whole
+            assert (251 * part["annual_edge"] + 252 * rest["annual_edge"]) / 503 == pytest.approx(whole["annual_edge"])
+
+
+def test_the_evidence_check_asks_for_the_same_bar(tested):
+    inputs, subject, plain = tested
+    share = check(plain, "evidence", "edge_shows")["numbers"]["share"]
+    found, _ = run(dataclasses.replace(subject, discount=1.0, seen_bars=504), inputs, release=None)
+    numbers = check(found, "evidence", "edge_shows")["numbers"]
+    assert numbers["share"] < share and found.verdict in (NOT_RELEASED, INSUFFICIENT)
+    assert numbers["bar"] == pytest.approx(check(plain, "evidence", "edge_shows")["numbers"]["bar"] + 1)
+
+
+def test_without_a_deduction_the_report_is_the_same_to_the_letter(tested):
+    inputs, subject, plain = tested
+    again, _ = run(dataclasses.replace(subject, discount=0.0, seen_bars=0), inputs)
+    assert render(again) == render(plain) and copy.deepcopy(again.figures) == plain.figures
+    assert "web source" not in render(plain)

@@ -21,7 +21,7 @@ from collections.abc import Iterator, Mapping
 import numpy as np
 
 from .config import Instance
-from .confirmation import confirmation, status_text
+from .confirmation import confirmation, discount_of, status_text
 from .heldback import RULE, stretch
 from .ledger import Ledger, LedgerError
 from .measure import spearman
@@ -128,7 +128,7 @@ def recheck(inst: Instance, store: str, ids: list[str] | None = None, record: bo
 
     def row(card, **more):
         return {"signal_id": card["signal_id"], "title": card.get("title"), "duplicate_of": card.get("duplicate_of"),
-                "before": status_text(confirmation(card)), **more}
+                "before": status_text(confirmation(card)), "discount": discount_of(card), **more}
 
     for run_id, group in by_run.items():
         due = []
@@ -182,6 +182,8 @@ def report(rows: Iterator[dict], store: str, record: bool) -> Iterator[str]:
             low, high = j["range_90"]
             detail = (f"{j['statistic']} {j['result']:.4g} on the held-back bars, {j['result_less_lean']:.4g} without its lean, "
                       f"90% range {low:.4g} to {high:.4g}")
+            if r["discount"]:
+                detail += f", less {r['discount']['d']:.2f} standard errors for its web source"
         yield f"  {name}: {text}. {detail[:1].upper()}{detail[1:]}."
     yield f"{changed} changed, {same} as before, {left} left alone."
     yield ("The outcomes are recorded beside the cards and now decide which signals a strategy may read." if record
