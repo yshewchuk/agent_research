@@ -317,7 +317,7 @@ def test_settings_are_fitted_to_the_later_figures_by_the_shares_of_the_kinds():
     cards = [{"kind": kind, "fades": list(f), "holds": holds, "later": later, "shown": 0.05}
              for f in fades for kind, holds, later in ((STEADY, True, 0.05), (FADING, f[0] >= 0.5, 0.05 * f[0]), (STATE, True, 0.05), (LUCKY, False, 0.0))]
     for goal in (0.3, 0.5, 0.8):
-        off, block, gives = study_mixed_bench.fitted(cards, {"holds_up": goal, "strength_left": goal})
+        off, block, gives = study_mixed_bench.fitted(cards, {"holds_up": goal, "strength_left": goal, "confirm": 0.35})
         assert off <= study_mixed_bench.NEAR and gives["holds_up"] == pytest.approx(goal, abs=0.05)
         settings_from(block)
 
@@ -364,7 +364,7 @@ def test_offline_bench_end_to_end(tmp_path, monkeypatch):
     assert answers["market_settings"] == settings_from(None).described() and answers["suite"] == SUITE
 
     # nothing a session or its transcript holds says what the market or a card is, and a market has an instance's usual settings
-    secrets = [w.encode() for w in (*SITUATIONS, "full_bars.parquet", "planted_", "unconfirmed_", "lucky_")]
+    secrets = [w.encode() for w in (*SITUATIONS, "full_bars.parquet", "planted_", "lucky_", *(s.role for s in whole.signals))]
     for folder in (out / "markets", out / "setups", out / "trials"):
         for f in folder.rglob("*"):
             assert not f.is_file() or not any(word in f.read_bytes() for word in secrets), f

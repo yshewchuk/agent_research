@@ -398,6 +398,7 @@ FADES = ((0.0, 60), (0.0, 250), (0.25, 500), (0.5, 1000))          # (left, half
 STRENGTHS = (1.0, 1.5, 0.7)
 USUAL = {"holds_up": 0.5, "strength_left": 0.5}                    # published work, where the owner has no figure of his own
 NEAR = 0.05
+LEAST_PAYING = 0.3                         # confirmed cards a ledger that go on paying: with fewer, hardly any deal has something that pays
 
 
 def later_of(settled: Settled, fades: list | None = None, later: int = LATER) -> dict:
@@ -462,7 +463,7 @@ def figures_of(cards: list[dict]) -> dict[str, tuple[float, int]]:
 def fitted(cards: list[dict], goal: dict[str, float]) -> tuple[float, dict[str, float], dict[str, float]]:
     """(how far off, the shares and way of fading, what they give) nearest to the two later figures. A ledger's figures are those of its
     kinds, weighed by their shares, so nothing is built anew for each try."""
-    usual = Settings()
+    usual, confirmed = Settings(), RETURN_CARDS * goal["confirm"]
     of = {}
     for c in cards:
         of.setdefault((c["kind"], tuple(c["fades"]) if c["kind"] == FADING else None), []).append((c["holds"], c["later"], c["shown"]))
@@ -473,7 +474,7 @@ def fitted(cards: list[dict], goal: dict[str, float]) -> tuple[float, dict[str, 
         for state in (usual.state, 0.10, 0.05, 0.0):
             for steady in np.arange(0.0, 1.0 - state + 1e-9, 0.05):
                 for fading in np.arange(0.0, 1.0 - state - steady + 1e-9, 0.05):
-                    if steady + fading + state < 0.1:
+                    if steady + fading + state < 0.1 or confirmed * (steady + state + fading * fades[0]) < LEAST_PAYING:
                         continue
                     shares = np.array([steady, fading, state, 1.0 - state - steady - fading])
                     holds, later, shown = shares @ rates
@@ -543,6 +544,8 @@ def tune_part(a) -> None:
         print(f"Markets in which something pays: {len(have)} of {len(rows)} could be made, {sum(r['deal'] == 0 for r in have)} at the first deal")
         if have:
             show_later(have)
+        if sum(r["deal"] or 0 for r in rows) + len(rows) - len(have):
+            print("Where little of a ledger pays, a market is dealt until something does, and shows better figures than were asked for. A higher `nothing` lowers them over all markets.")
 
 
 PARTS = {"developers": show_developers, "power": show_power, "look-alike": show_looks, "shifts": show_shifts, "later": show_later}

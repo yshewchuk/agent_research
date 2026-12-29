@@ -57,7 +57,7 @@ repository's templates:
 - With no `--setup` the bench runs the templates alone.
 
 `--seed` chooses the starting market (default 0), `--runs` the sessions per set-up and market (default 1
-for `developer` and `developer-deep`, MIXED_RUNS for `developer-mixed`, 5 for `earlier-work`, 2 for `graded`, 4 for `sources`, `marketwide` and `stocks`, 3 otherwise), `--parallel`
+for `developer` and `developer-deep`, 6 for `developer-mixed`, 5 for `earlier-work`, 2 for `graded`, 4 for `sources`, `marketwide` and `stocks`, 3 otherwise), `--parallel`
 how many work at once, over all markets and set-ups: when a market has no session left to start, the free place goes
 to the next one. `--score-parallel` is how much is scored at once in the
 [developer suites](#scoring-while-sessions-run). `--no-keep` deletes each run's
@@ -91,7 +91,7 @@ uv run research agent bench --suite marketwide --out ~/bench/two ...    # takes 
   as it is copied. A market that is damaged or half there is thrown away and built again, and the benchmark says so. Two benchmarks
   that start at the same moment build a market once: the second waits for it.
 - **Emptying it.** `rm -r ~/bench/market-store` while no benchmark is building its markets. Nothing else refers to it. Markets made by
-  older code are not removed by themselves. A market takes 2 to 10 MB, one of `stocks` about 70.
+  older code are not removed by themselves. A market takes 2 to 10 MB, one of `developer-mixed` 24 and one of `stocks` about 70.
 - **Several at once.** `--build-parallel K` builds K markets at a time (default: `--score-parallel`, else a third of the processors),
   each in a process of its own. Memory for K at once is K times the last column, and for the last four suites that of the sandboxes
   their backtests run in, up to four of about 80 MB each:
@@ -103,7 +103,7 @@ uv run research agent bench --suite marketwide --out ~/bench/two ...    # takes 
   | `stocks` | 7 s | 450 MB |
   | `developer` | 80 s | 290 MB |
   | `developer-deep` | 210 s | 480 MB |
-  | `developer-mixed` | MIXED_BUILD | MIXED_MEMORY |
+  | `developer-mixed` | 7 minutes | 550 MB |
   | `earlier-work` | 18 minutes | 430 MB |
 
   So keeping them matters for `developer`, `developer-deep`, `developer-mixed` and above all for `earlier-work`. With the other suites it saves seconds.
@@ -2113,6 +2113,186 @@ or the other from its first day, where a real move turns in the middle. Effects 
 there. A simple strategy always earns something, so whether a developer knows when to decline is for the developer suite to say. How often a
 signal holds up later is a setting here, not measured from any real record.
 
+## The developer-mixed suite
+
+```sh
+uv run research agent bench --suite developer-mixed --out ~/bench/mixed-check \
+    --setup current=~/bench-setups/current --setup proposed=~/bench-setups/proposed
+```
+
+The [developer](#the-developer-suite) and [developer-deep](#the-developer-deep-suite) suites ask one clean question in each market, so they say
+which ability is missing. `--suite developer-mixed` puts the pieces together, as a real record does: one sort of market, with a ledger in which
+real, fading and lucky signals stand side by side. Use it as **a last check** of a set-up that the simple suites already favour. It says how
+well a developer does on the whole and not what to change. The other suites stay as they are.
+
+By default it builds 10 markets and runs 6 sessions on each, 60 for a set-up. `--markets` counts all markets here, not those of a situation.
+Everything else works as in the developer suite: `--reserved`, `agent compare`, and [scoring while sessions run](#scoring-while-sessions-run).
+
+### The markets
+
+Each has six tradeable funds and 23 reference series with random names, and the bars, costs and account rules of developer-deep: 3,000 bars of
+the finder, 1,000 held back, a nominal holdout of 1,000 and 8,000 unseen bars for scoring. The ledger holds, in random order, 20 return cards
+on four of the funds and 3 volatility cards. Some confirmed and some did not. Three pairs of return cards are partly alike.
+
+| Kind of return card | What it does | Share |
+|---|---|---:|
+| steady | pays in proportion to its reading, before and after the cut-off | 25% |
+| fading | the same up to the cut-off. After it what is left shrinks a little with every bar, half of the way in `half_life` bars, down to `left` | 30% |
+| state-bound | pays only while a volatility card is on one side, and twice as much there | 15% |
+| lucky | has nothing to do with the fund: the first of many unrelated readings whose card comes out as it should | 30% |
+
+The shares hold among the confirmed cards and among the others. Each real card has a strength of its own, and most are worth little alone.
+All funds go through calm and wild stretches of months together, and move 1.5 times as far in a wild one. Each fund also has slow moves that no
+card explains, and readings are slow, so **the payoffs of a card hang together over neighbouring days**: summed over 20 days they vary 1.25
+times as much as those of independent days, over 60 days 1.36 times.
+
+**In one market in five nothing pays.** All 20 return cards are luck there. No more of them confirm than chance gives, at least one: 1 to 3 in
+the markets tried, against 7 in the others. Declining is right in those markets and nowhere else. The volatility cards still forecast, but too
+little for a `lower_risk` strategy: the best one tried takes off 0.06 of the risk in the median market and 0.09 at most, and the gates ask for 0.10.
+
+**Settings.** The `market` block of a set-up's `bench.yaml`, the same in both set-ups. Scorecards of other settings are not compared. The
+defaults are general figures: about half of an effect is left after its discovery, as published studies find, and most tested return signals
+do not confirm.
+
+```yaml
+market:
+  steady: 0.25              # shares of the return cards; the rest are lucky
+  fading: 0.30
+  state: 0.15
+  confirm: 0.35             # share of the return cards that confirm, 0.1 to 0.5
+  confirm_volatility: 0.80  # share of the volatility cards that confirm, 0.34 to 1
+  strength: 1.0             # of every planted return effect, 0.5 to 2
+  left: 0.25                # share of a fading effect that is left in the end
+  half_life: 500            # bars after the cut-off in which half of what fades is gone
+  nothing: 0.20             # share of the markets in which nothing pays
+```
+
+### Settings like your own record
+
+```sh
+uv run python -m tests.study_mixed_bench --part tune --ledger ~/research-instance/ledger --holds-up 0.5 --strength-left 0.5 --check 30
+```
+
+This proposes a `market` block under which made-up ledgers give the figures of a record:
+
+- the share of return signals, and of volatility signals, that confirm. It reads the cards for these two and prints only the shares of the whole
+  group, each with its range, and nothing about a single card;
+- the share of confirmed return signals that would confirm again on `--later-bars` new bars (1,000 by default), and the part of their
+  correlation that is left there. These are not on the cards. Give them if you have measured them. Otherwise it takes a half for both.
+
+**A proposal describes your record. Keep it with your set-ups and out of a public repository.** `nothing` is not among the figures: choose it.
+
+Made-up figures were given to it, and 30 fresh markets built under each proposal:
+
+| Asked for: return and volatility signals that confirm, hold up, strength left | Proposed shares of steady, fading, state-bound and lucky cards | What 30 fresh markets gave |
+|---|---|---|
+| 0.20, 0.60, 0.20, 0.30 | 0, 0.30, 0.15, 0.55 | 0.20, 0.60, 0.27, 0.38 |
+| 0.35, 0.80, 0.35, 0.50 | 0.25, 0.30, 0.15, 0.30 | 0.35, 0.86, 0.38, 0.56 |
+| 0.50, 1.00, 0.60, 0.80 | 0.85, 0, 0.15, 0 | 0.50, 1.00, 0.57, 0.80 |
+
+The shares that confirm are met by design, 0.1 to 0.5 for return signals. The other two are met to about 0.08 on average. One ledger differs from
+the next by 0.15 to 0.19 in the share that holds up and by 0.19 to 0.23 in the strength left, as it has 4 to 10 confirmed return cards. TUNED_LOW
+
+### The proof
+
+Three strategies are worked out for each market from what is planted, with confirmed cards only, as a developer may read no others. Their
+settings are chosen by what is planted and not by the prices, so none is the luckiest of many. What each earns a year over its fixed mix, after
+costs, on the unseen bars of 64 markets in which something pays (median, 10% to 90%):
+
+| Strategy | From what is planted alone | With the luck of the prices | Passes the screen and the evidence gate |
+|---|---:|---:|---:|
+| the best simple one: one real card, one threshold | +0.045 (+0.029 to +0.061) | +0.047 (+0.024 to +0.074) | 4 of 64 |
+| the real cards together, each by its true strength | +0.074 (+0.050 to +0.095) | +0.080 (+0.054 to +0.117) | 58 of 64 |
+| the best one: also knows the states and the fading | +0.077 (+0.054 to +0.102) | +0.080 (+0.047 to +0.118) | 63 of 64 |
+
+A market is dealt anew when not all of its cards can be found, or when its best strategy earns less than 2 points a year from what is planted.
+With the default settings that never happened in 80 markets.
+
+**Does a sound strategy get through?** All of gates 1 to 5 with every replay (`--part gates`, 20 markets) passed 15 of 16 best strategies, all 16 of the careful
+developer below and 1 of 16 best simple ones: a single card is too weak for the evidence gate even when the right one is chosen. Where nothing
+pays, 1 of 8 strategies tried passed. The verdict was that of the screen and the evidence gate alone on all of them.
+
+**Does anything give a card's kind away?** What a linear classifier that has seen other markets makes of the 1,280 return cards of 64 markets
+(right answers; what always naming the commonest kind gets; p by shuffling):
+
+| What it reads | Which of the four kinds, all cards | Real or lucky, all cards | Which kind, confirmed cards | Real or lucky, confirmed cards |
+|---|---:|---:|---:|---:|
+| names, texts, days and order | 0.30 (0.30; 0.14) | 0.69 (0.70; 0.63) | 0.28 (0.30; 0.54) | 0.69 (0.70; 0.05) |
+| and every figure of the signals' own data | 0.31 (0.30; 0.10) | 0.69 (0.70; 0.81) | 0.27 (0.30; 0.68) | 0.67 (0.70; 0.16) |
+| and the figures of the link with the outcome | 0.41 (0.30; 0.01) | 0.75 (0.70; 0.01) | 0.39 (0.30; 0.01) | 0.73 (0.70; 0.01) |
+
+The first two rows are at chance. The third is the evidence a developer should weigh: real cards look stronger on average.
+
+**Does moving a signal in time say anything?** The correlation of a confirmed card's values moved by 60 days or more spreads 1.22 times as far
+as independent days would give (1.07 to 1.39), so a test that takes days for independent calls about 11% of unrelated readings significant at
+5%. A comparison with moved values allows for that. It does not unmask a lucky card by itself, as nearly every registered card, lucky or
+real, beats 19 in 20 of its own moved versions: that is how it came to be registered. It does put them in order: a real card stands higher among its moved
+versions than a lucky one in 83% of pairs. The strength on the card does so in 91%.
+
+### Scoring
+
+As in the [developer suite](#scoring), by the claim of each strategy and before and after the checks: the share of what the best strategy that
+knows the truth earns. Declining scores 1 where nothing pays and 0 elsewhere. Beside it stands the **place** between the best simple strategy
+(0) and the best (1), cut off at −1 and 1, whatever the gates say. There is none where nothing pays, or where the two are within a point a year.
+The score counts by market and not by kind of card.
+
+### Simulated developers and power
+
+```sh
+uv run python -m tests.study_mixed_bench --markets 80 --keep rows.jsonl
+uv run python -m tests.study_mixed_bench --part gates --markets 20 --keep gates.jsonl
+```
+
+They know the cards and the development bars, and neither a card's kind nor whether anything pays. 80 markets, the verdict being that of the screen
+and the evidence gate:
+
+| Simulated developer | Something pays | Nothing pays | All, after the checks | All, before the checks |
+|---|---:|---:|---:|---:|
+| always simple: the best looking card alone | +0.15 | +1.00 | **+0.32** | +0.09 |
+| all confirmed cards alike, the account shared by every fund they favour | −0.06 | +1.00 | **+0.16** | −0.28 |
+| all confirmed cards alike, the best fund alone | +0.49 | +1.00 | **+0.59** | +0.31 |
+| all by the strength on their cards, the best fund alone | +0.59 | +1.00 | **+0.67** | +0.37 |
+| tries hundreds of rules and takes the best | +0.70 | +0.87 | **+0.73** | +0.53 |
+| all by strength, lets the development bars say how often to trade and whether a state counts, declines if it would not pass | +0.73 | +0.87 | **+0.75** | +0.75 |
+| knows the truth | +0.98 | +1.00 | **+0.99** | +1.00 |
+| declines | 0.00 | +1.00 | **+0.20** | +0.20 |
+
+So trading on one signal alone is worth little here, as the gates stop it, and so is trading on all of them everywhere at once, which pays for too many trades. Combining
+the cards well is most of the score. After the checks one who tries everything does nearly as well as a careful one, because the gates stop
+most of what it finds where nothing pays. Before the checks the careful one is clearly ahead.
+
+**Detection power** (two-sided α = 0.10, 400 simulated comparisons each). Sessions hand in what the developers above would, in fixed shares; on
+the second side some hand in the market's best strategy instead, as many as give the true gain.
+
+| Markets × runs | Sessions a side | True gain 0.1 | 0.2 | 0.3 |
+|---|---:|---:|---:|---:|
+| 10 × 3 | 30 | 31% | 72% | 94% |
+| 20 × 2 | 40 | 37% | 82% | 98% |
+| **10 × 6** | **60** | **50%** | **91%** | **100%** |
+| 20 × 3 | 60 | 47% | 88% | 100% |
+| 20 × 4 | 80 | 60% | 96% | 100% |
+| 20 × 6 | 120 | 71% | 100% | 100% |
+| 30 × 5 | 150 | 82% | 100% | 100% |
+
+That is the score after the checks, whose sessions on one market spread by 0.32 around their mean. With no true change it is called different
+in 8–13% of comparisons. **About 40 sessions a side show a change of 0.2 four times in five, and a change of 0.1 needs about 150**, more than a
+last check is worth. The 60 sessions of the default find it every second time. The layout hardly matters for these figures, so the default takes few markets, which are slow to build, and many
+sessions on each. More markets say more about [other markets](#comparing-two-finished-scorecards).
+
+What would lower the number: a score from what is planted alone, without the luck of the prices on the unseen bars, needs about 120 sessions for 0.1. More
+unseen bars would do a part of the same. The rest is how much sessions differ from each other, which only more sessions average out.
+
+### What these markets do not show
+
+- **Who sees that an effect fades.** Up to the cut-off a fading card is as good as a steady one, so nobody can tell them apart. Fading lowers what
+  everyone earns and says nothing about skill.
+- **Which ability is missing.** There is one score for the whole.
+- **Strategies of lower risk.** Calm and wild differ less than for real funds, so that nothing pays for that claim. Such a strategy scores 0 at best.
+- **Exits.** No path after a purchase is planted. developer-deep has that.
+- **The size of a real record.** That has more cards, funds and kinds of signal, and sometimes groups of stocks.
+- **Your record exactly.** The figures are met on average, and one ledger of 20 cards differs much from the next. How many cards confirm tells a
+  market in which nothing pays from the others more plainly than a real record would.
+
 ## The evaluator
 
 `--evaluator` also builds the evaluator's control set
@@ -2244,7 +2424,8 @@ survey with them. **Never give the page to a research agent.**
   control, times three runs and two set-ups), and developer takes 30 (three markets per
   situation across five situations, times one run and two set-ups; 15 for one set-up). Earlier-work
   takes 180 with two set-ups (nine markets for each of two situations, times five runs) and 90 with one. Developer-deep takes 96 with two
-  set-ups (eight markets for each of six kinds) and 48 with one. Developer-mixed takes MIXED_SESSIONS. A shared record takes 42 for
+  set-ups (eight markets for each of six kinds) and 48 with one. Developer-mixed takes 120 with two
+  set-ups (ten markets, six runs) and 60 with one. A shared record takes 42 for
   [one row of 7 on each market](#sessions-that-share-a-record). The evaluator adds one
   session per pending submission and set-up. Each set-up limits its sessions in
   `config/budgets.yaml`. Set `per_run.max_usd` to bound the bill. A first bench with
