@@ -163,7 +163,7 @@ what a strategy may read, and `explore` and `chart` read only that.
 
 **Before switching it on**, run `research recheck-signals --record` on the store: a card of volatility or volume without a judgment [may read too high](#what-is-read) and
 would be offered for it. An instance with its own copy of the developer's role text may have to take today's wording first; the launcher refuses to start a developer
-whose role text still tells of confirmed signals only.
+whose role or method text still tells of confirmed signals only.
 
 ## The chance that it is real
 

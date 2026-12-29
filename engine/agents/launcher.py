@@ -557,6 +557,7 @@ def run_agent(inst: Instance, role: str, store: str, assignment: str | Path, var
                          "an option on its command line; begin it with a word")
     if variant:
         method_source, method = instance_text(inst, "assignments", f"{prefix}_method_{variant}.md")
+        method, _ = strength_texts.filled(inst, role, method, f"assignments/{method_source.name}")
         prompt = prompt + "\n" + method.strip() + "\n"
 
     private = Path(tempfile.mkdtemp(prefix="research-agent-"))
