@@ -180,6 +180,41 @@ def test_the_backtest_stands_whatever_happens_to_the_comparison(recorded, monkey
     assert list(section["left_out"]) == ["not run yet, and added by a later backtest"]
 
 
+def test_the_runs_made_before_one_fails_are_counted(recorded, monkeypatch):
+    calls = []
+
+    def second_fails(ctx, sid):
+        calls.append(sid)
+        if len(calls) == 2:
+            raise RunnerError("no sandbox")
+        return replay(ctx, sid)
+
+    shutil.rmtree(recorded.cache_dir / module.FOLDER, ignore_errors=True)
+    monkeypatch.setattr("engine.similar.replay", second_fails)
+    doc = backtest(recorded, TREND)
+    assert "unavailable" in doc["result"]["overlap"] and logged(recorded, doc)["overlap_simulations"] == 1
+
+
+def test_the_closest_are_chosen_before_rounding(monkeypatch):
+    """Two strategies that round to the same figure: the closer one comes first, and is the one kept at the last row."""
+    rng = np.random.default_rng(3)
+    mine, noise = rng.normal(size=(2, 400))
+    near = {"str-0001": (mine + .13 * noise, mine), "str-0002": (mine + .12 * noise, mine)}
+    exact = {sid: np.corrcoef(mine, returns)[0, 1] for sid, (returns, _) in near.items()}
+    assert exact["str-0002"] > exact["str-0001"] and len({round(v, 2) for v in exact.values()}) == 1
+    specs = [{"strategy_id": sid, "store": "disguised", "seen_through": 1} for sid in ("str-0002", "str-0001")]
+    ctx = SimpleNamespace(ledger=SimpleNamespace(strategies=lambda: specs), store="disguised", cap=1)
+    measures = SimpleNamespace(dev=SimpleNamespace(edge=SimpleNamespace(returns=mine)), settings={})
+    monkeypatch.setattr(module, "daily_returns", lambda run: mine)
+    monkeypatch.setattr(module, "CLOSEST", 1)
+    for order in (near, dict(reversed(near.items()))):
+        monkeypatch.setattr(module, "_days_of", lambda *args, order=order: order)
+        specs.sort(key=lambda s: list(order).index(s["strategy_id"]))
+        section, _ = module.overlap(ctx, None, None, {}, measures)
+        assert section["compared"] == 2 and list(rows(section)) == ["str-0002"]
+        assert rows(section)["str-0002"]["return_correlation"] == round(exact["str-0002"], 2)
+
+
 def test_no_figure_of_an_evaluation_a_holdout_or_a_paper_account(recorded):
     """The section is the same, to the last character, whether or not the ledger holds them."""
     ledger = Ledger(recorded.ledger_dir)
@@ -209,7 +244,7 @@ def test_work_of_another_store_or_on_later_data_stays_out(recorded):
     run = SimpleNamespace(equity=SimpleNamespace(to_numpy=lambda kind: np.ones(400)))
     measures = SimpleNamespace(dev=SimpleNamespace(edge=SimpleNamespace(returns=np.zeros(399))), settings={})
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(module, "_days_of", lambda ctx, specs, *rest: (looked.extend(s["strategy_id"] for s in specs), ({}, 0))[1])
+        patch.setattr(module, "_days_of", lambda ctx, specs, *rest: (looked.extend(s["strategy_id"] for s in specs), {})[1])
         assert module.overlap(seen, run, None, {}, measures)[0]["compared"] == 0
     assert looked == ["str-0003"]
 

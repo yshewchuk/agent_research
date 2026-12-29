@@ -59,17 +59,19 @@ def overlap(ctx: RunContext, run: Simulation, inputs: Inputs, local: Mapping, me
     Never raises: the backtest stands whatever happens here."""
     if measures is None:
         return {"unavailable": "the edge is measured as the outlook does, and the outlook is unavailable"}, 0
+    ran: list[str] = []                                                # also holds what was run before something failed
     try:
-        return _overlap(ctx, run, inputs, local, measures)
+        section = _overlap(ctx, run, inputs, local, measures, ran)
     except Exception as exc:  # noqa: BLE001 - the comparison must never make a backtest fail
-        return {"unavailable": f"the comparison could not be worked out ({type(exc).__name__})"}, 0
+        section = {"unavailable": f"the comparison could not be worked out ({type(exc).__name__})"}
+    return section, len(ran)
 
 
-def _overlap(ctx, run, inputs, local, measures) -> tuple[dict, int]:
+def _overlap(ctx, run, inputs, local, measures, ran: list[str]) -> dict:
     mine = daily_returns(run), measures.dev.edge.returns
     specs = [s for s in ctx.ledger.strategies()
              if s.get("store") == ctx.store and no_later(s.get("seen_through"), ctx.cap)]
-    days, ran = _days_of(ctx, specs, inputs, local, measures.settings)
+    days = _days_of(ctx, specs, inputs, local, measures.settings, ran)
     rows, short = [], 0
     for spec in specs:
         theirs = days.get(spec["strategy_id"])
@@ -82,28 +84,29 @@ def _overlap(ctx, run, inputs, local, measures) -> tuple[dict, int]:
         returns, edge = (_correlation(a[-shared:], b[-shared:]) for a, b in zip(mine, theirs))
         rows.append([spec["strategy_id"], spec.get("title"), spec.get("signals"), edge, returns, shared])
     rows.sort(key=lambda row: tuple(-2.0 if value is None else value for value in row[3:5]), reverse=True)
+    closest = [[*row[:3], *(value if value is None else round(value, 2) + 0.0 for value in row[3:5]), row[5]] for row in rows[:CLOSEST]]
     left_out = {"could not be run on this data": sum(d is not None and not len(d[0]) for d in days.values()),
                 f"share fewer than {LEAST_DAYS} days": short,
                 "not run yet, and added by a later backtest": sum(d is None for d in days.values())}
     left_out = {why: n for why, n in left_out.items() if n}
-    return {"compared": len(rows), "columns": COLUMNS, "rows": rows[:CLOSEST],
-            **({"left_out": left_out} if left_out else {}), "note": NOTE}, ran
+    return {"compared": len(rows), "columns": COLUMNS, "rows": closest,
+            **({"left_out": left_out} if left_out else {}), "note": NOTE}
 
 
 def _correlation(a: np.ndarray, b: np.ndarray) -> float | None:
     if min(a.std(), b.std()) < FLAT:
         return None
-    return round(float(np.corrcoef(a, b)[0, 1]), 2) + 0.0
+    return float(np.corrcoef(a, b)[0, 1])
 
 
 # ---------- the recorded strategies' days ----------
 
-def _days_of(ctx, specs, inputs, local, settings) -> tuple[dict[str, tuple | None], int]:
-    """({strategy: (daily returns, daily edge)}, how many were run now). The arrays are empty for a strategy that cannot
-    be run here, and it is None for one left for a later backtest."""
+def _days_of(ctx, specs, inputs, local, settings, ran: list[str]) -> dict[str, tuple | None]:
+    """{strategy: (daily returns, daily edge)}. The arrays are empty for a strategy that cannot be run here, and it is
+    None for one left for a later backtest. `ran` gets the ids of those run now."""
     folder = _folder(ctx, settings)
     found = {s["strategy_id"]: _read(folder / f"{s['checksum']}.npz") for s in specs}
-    until, ran = time.monotonic() + FILL_SECONDS, 0
+    until = time.monotonic() + FILL_SECONDS
     for spec in reversed(specs):                                       # the newest first
         sid, file = spec["strategy_id"], folder / f"{spec['checksum']}.npz"
         if found[sid] is not None:
@@ -113,9 +116,10 @@ def _days_of(ctx, specs, inputs, local, settings) -> tuple[dict[str, tuple | Non
                 break
             found[sid] = _read(file)
             if found[sid] is None:
-                found[sid], ran = _run(ctx, sid, inputs, local, settings), ran + 1
+                found[sid] = _run(ctx, sid, inputs, local, settings)
+                ran.append(sid)
                 _write(file, found[sid])
-    return found, ran
+    return found
 
 
 def _run(ctx, sid: str, inputs, local, settings) -> tuple[np.ndarray, np.ndarray]:
