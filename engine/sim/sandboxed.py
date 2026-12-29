@@ -146,6 +146,7 @@ class SandboxedSource:
         self._process: StrategyProcess | None = None
         self._next: int | None = None
         self._funds: list[str] | None = None
+        self._told = None               # what the child knows of the account's trades
         self._views: list[tuple[int, memoryview]] | None = None
         self._closed = False
 
@@ -180,6 +181,8 @@ class SandboxedSource:
             "cash": float(holdings.cash), "equity": float(holdings.equity),
             "weights": [float(holdings.weights[f]) for f in self._funds],
         }
+        if (trades := holdings._trades()) is not self._told:
+            request["trades"] = self._told = trades
         try:
             decision = interpret(bar, self._process.exchange(request, payload), len(m.symbols))
         except BaseException:
