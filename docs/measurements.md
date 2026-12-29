@@ -235,6 +235,7 @@ In a store that holds bars back from finders (`finder_unseen_bars` above 0), eve
 | | For a signal whose outcome claims a **payoff** the same three rules read `high_low.mean_difference` in place of the rank correlation, and nothing else. |
 | | For a signal of **volatility or volume** they read `baseline.partial_rank_correlation`: what it says beyond the engine's baseline, on both stretches (`unseen.judged.finder_result` is the finder's). |
 | `unconfirmed`, reason `range includes zero` | The range on the held-back bars includes zero. |
+| `unconfirmed`, reason `range includes zero once discounted for the years its web source had seen` | The range lies on the right side, but no longer once it is moved towards zero by the `d` standard errors of `unseen.discount`. Only a signal whose idea came from a web page has that ([web-access.md](web-access.md#the-discount)). |
 | `unconfirmed`, reason `opposite sign` | The range lies wholly on the other side of zero. |
 | `unconfirmed`, reason `measurement unavailable` | The block is `{"unavailable": ...}`, either stretch was too short for a range, the finder's result is null or zero, or (where bars are held back) the card was registered in a run that held nothing back and has no `unseen` block. |
 

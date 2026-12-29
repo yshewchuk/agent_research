@@ -57,7 +57,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 import pandas as pd
 
-from .confirmation import ADDED
+from .confirmation import ADDED, STANDARD_ERRORS
 from .measure import partial_spearman
 from .outcomes import DEFINITION, RETURN_KINDS, OutcomeSpec, baseline_values, outcome_ends, outcome_values, time_units
 from .payoff import MIN_BLOCK, high_and_low
@@ -65,7 +65,6 @@ from .sandbox.later import overlap_kept
 from .yardstick import MINIMUM_BARS, _usual
 
 RULE, ADDED_RULE = 2, 3
-STANDARD_ERRORS = 1.6449         # to each end of a 90% range
 LEVEL_BLOCKS = 8                 # blocks in the stretch for volatility and volume, at most
 PAST_SPANS = (2, 5, 10, 20, 40, 100)                 # bars: the averages of the past on daily bars, beside that of all of it
 PAST_BARS = tuple(2 ** k for k in range(1, 12))      # and on five-minute bars, to 26 sessions, beside today's

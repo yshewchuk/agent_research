@@ -31,6 +31,7 @@ from engine.sim.funds import FundRecord
 from engine.sim.measured import funds_from, may_hold
 from engine.sim.stats import stats
 from .claims import CLAIMS, FALLING, LOWER_RISK, RETURN, Comparison, compare
+from .claims import figures as claim_figures
 from .costs import break_even_cost, scale_costs
 from .edge import Edge, average_weights, daily_returns, edge_of, fair_benchmark, resampled_outcomes
 from .jobs import ASKED, Judge
@@ -84,6 +85,10 @@ class Subject:
     # the most the strategy says it will risk (engine/gates/risk.py), as a share of the account, or
     # None. A strategy that declares nothing is measured and never failed for it.
     max_risk: float | None = None
+    # for an idea from the web (engine/sources.py): the standard errors taken off the holdout's result, by raising
+    # the bar it is compared with, and how many of the holdout's first bars the source can have seen
+    discount: float = 0.0
+    seen_bars: int = 0
 
 
 @dataclass(frozen=True)
@@ -608,8 +613,24 @@ def _with_funds_check(r: _Run, gate: dict) -> dict:
 
 
 def _holdout_bar(r: _Run) -> tuple[float, int]:
-    return holdout_bar(r.subject.prior_holdout_runs, r.settings)
+    return holdout_bar(r.subject.prior_holdout_runs, r.settings, r.subject.discount)
 
+
+def _discounted(r: _Run) -> str:
+    """What the rules say of the discount in the bar; nothing without one."""
+    return f" + {r.subject.discount:.4g} for the bars its web source can have seen" if r.subject.discount else ""
+
+
+def _parts_figures(r: _Run, run: Simulation, comparison: Comparison) -> None:
+    """The holdout's figures before and after the date of an idea from the web, apart; they decide nothing."""
+    # a return needs two closes, and the holdout run can start after the holdout's first bar
+    cut = r.subject.seen_bars - (run.start - len(r.development.market)) - 1
+    if r.subject.seen_bars:
+        for name, part in (("holdout_seen", slice(None, max(0, cut))), ("holdout_after", slice(max(0, cut), None))):
+            c = dataclasses.replace(comparison, strategy=comparison.strategy[part], mix=comparison.mix[part], cash=comparison.cash[part],
+                                    fullest=None, mix_fullest=None)
+            if len(c.strategy) > 1:
+                r.figures[name] = claim_figures(c, r.block)
 
 def _evidence(r: _Run, holdout_bars: int) -> dict:
     ev = r.settings["evidence"]
@@ -620,16 +641,16 @@ def _evidence(r: _Run, holdout_bars: int) -> dict:
         changes = position_changes(r.base, holdout_bars, r.settings)
         return _gate("evidence", [
             _check("claim_shows", shows["passed"],
-                   f"share of resampled holdouts, with {part:g} of {of}, that pass every rule of the claim at a bar of z(1 - {ev['alpha_holdout']:g} / {k}) "
+                   f"share of resampled holdouts, with {part:g} of {of}, that pass every rule of the claim at a bar of z(1 - {ev['alpha_holdout']:g} / {k}){_discounted(r)} "
                    f"is at least {ev['threshold']:g}", holdout_runs_including_this=k, **_numbers(shows)),
             _check("position_changes", changes["passed"], "expected bars with a fill in the holdout at least "
                    f"{ev['min_position_changes']}", **_numbers(changes))])
-    found = evidence(r.edge, r.base, holdout_bars, r.subject.prior_holdout_runs, r.settings)
+    found = evidence(r.edge, r.base, holdout_bars, r.subject.prior_holdout_runs, r.settings, discount=r.subject.discount)
     shows, changes = found["edge_shows"], found["position_changes"]
     return _gate("evidence", [
         _check("edge_shows", shows["passed"],
                f"share of resampled holdouts, with {ev['edge_share']:g} of the edge, whose t-statistic reaches "
-               f"z(1 - {ev['alpha_holdout']:g} / {shows['holdout_runs_including_this']}) is at least "
+               f"z(1 - {ev['alpha_holdout']:g} / {shows['holdout_runs_including_this']}){_discounted(r)} is at least "
                f"{ev['threshold']:g}", **_numbers(shows)),
         _check("position_changes", changes["passed"],
                f"expected bars with a fill in the holdout at least {ev['min_position_changes']}", **_numbers(changes)),
@@ -666,10 +687,12 @@ def _holdout(r: _Run, full: Inputs) -> dict:
                                                 r.plain_rule["development"])
     if r.other_claim:
         return _claim_holdout(r, full, run, bar, k, summary)
-    r.figures["holdout"] = r.judge.figures(compare(run, mix, r.block, r.settings), run, mix, full, r.block)
+    comparison = compare(run, mix, r.block, r.settings)
+    r.figures["holdout"] = r.judge.figures(comparison, run, mix, full, r.block)
+    _parts_figures(r, run, comparison)
     return _gate("holdout", [_check("edge_t", t is not None and t >= bar,
                                     f"holdout edge t-statistic at least z(1 - "
-                                    f"{r.settings['evidence']['alpha_holdout']:g} / {k})",
+                                    f"{r.settings['evidence']['alpha_holdout']:g} / {k}){_discounted(r)}",
                                     bar=bar, fair_benchmark_weights=r.weights, **edge.numbers()),
                              *_risk_check(r, r.risks["holdout"]["highest"], "in the test")],
                  first_bar=start, bars=len(run.equity), orders=summary["orders"],
@@ -682,7 +705,9 @@ def _claim_holdout(r: _Run, full: Inputs, run: Simulation, bar: float, k: int, s
     the development ones: against those, a strategy that merely held less in the test would seem calmer
     (docs/evaluation.md)."""
     mix = r.mix_of(run, full)
-    r.figures["holdout"] = r.judge.figures(compare(run, mix, r.block, r.settings), run, mix, full, r.block)
+    comparison = compare(run, mix, r.block, r.settings)
+    r.figures["holdout"] = r.judge.figures(comparison, run, mix, full, r.block)
+    _parts_figures(r, run, comparison)
     checks = _rule_checks(r.judge.rules(r.measured(run, mix, full), bar, holdout=True))
     multiple = r.settings["stress"]["cost_pass_multiple"]
     dear = scale_costs(full, multiple)

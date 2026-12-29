@@ -18,6 +18,7 @@ from ..workingcopy import STORE_ROOTS
 STORES = sorted((*STORE_ROOTS, TRACK))
 
 SERVER_NAME = "research"           # the MCP server's name, so tools reach the agent as mcp__research__<tool>
+SUMMARY_FILE = "agent_summary.json"        # below reports/runs/<run>/
 
 # ROLE_TOOLS (engine/tools): the tools each role is offered
 
