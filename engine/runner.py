@@ -52,6 +52,7 @@ import numpy as np
 import yaml
 
 from .sandbox import lockdown, study
+from .sandbox.child import MAX_RESULT_BYTES
 from .sandbox.fills import DEFAULT_PLACEMENT_BARS
 from .sandbox.market import CLOCK_FIELDS, FIELDS, MarketData, day_keys, market_from_columns
 from .sandbox.strategy import HEADER, MAX_REPLY_BYTES, write_frame
@@ -84,7 +85,6 @@ BOOTSTRAP = (
     "sys.exit(importlib.import_module(sys.argv[2]).main(sys.argv[3], int(sys.argv[4])))"
 )
 
-MAX_RESULT_BYTES = 64 * 1024
 MAX_STATUS_BYTES = 16 * 1024
 MAX_MESSAGE = 300
 MAX_EXTRAS = 1000          # hard bound on what is parsed; tools apply their own, lower limit
@@ -620,7 +620,8 @@ def _check_names(given) -> list[str]:
 
 def _looked(given, symbols: list[str]) -> dict | None:
     """What a child says its code read, for the trial log: {"funds": {fund: [fields]}, "all_funds": [fields read of
-    every fund at once], "outcomes": [...]}. It decides nothing, so what is malformed is left out and never fails a job."""
+    every fund at once], "outcomes": [...]}, and "cut": true where there was too much for all of it. It decides nothing, so
+    what is malformed is left out and never fails a job."""
     if not isinstance(given, dict):
         return None
     known = set(symbols)
@@ -629,10 +630,11 @@ def _looked(given, symbols: list[str]) -> dict | None:
         return [f for f in FIELDS if f in names] if isinstance(names, list) else []
 
     funds, outcomes = given.get("funds"), given.get("outcomes")
+    outcomes = [o for o in outcomes if isinstance(o, str)] if isinstance(outcomes, list) else []
+    kept = [o for o in outcomes if len(o) <= MAX_OUTCOME][:MAX_OUTCOMES]
     return {"funds": {f: fields(names) for f, names in funds.items() if f in known} if isinstance(funds, dict) else {},
-            "all_funds": fields(given.get("all_funds")),
-            "outcomes": [o for o in outcomes if isinstance(o, str) and len(o) <= MAX_OUTCOME][:MAX_OUTCOMES]
-            if isinstance(outcomes, list) else []}
+            "all_funds": fields(given.get("all_funds")), "outcomes": kept,
+            **({"cut": True} if given.get("cut") is True or len(kept) < len(outcomes) else {})}
 
 
 def _validate(entry: str, doc, output: Path, bars: int, columns: int | None = None) -> JobResult:

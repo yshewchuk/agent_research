@@ -4,6 +4,8 @@ The trial log says so for every call whose code ran on data, under `looked`:
 
     {"funds": {fund: [fields]}, "all_funds": [fields read of every fund at once], "outcomes": [...]}
 
+and "cut": true where there was more than a job may send back, so that some of it is missing.
+
 That is the account of the process the code ran in: each read goes through `data` (engine/sandbox/market.py), and the
 outcomes are those `study` worked out. What `test_signal` measures is the line's own `outcome`. An outcome that code made
 itself, from later prices, shows as those prices. `data.frame()` without a list of funds hands over all of them, and which
@@ -32,6 +34,8 @@ def add(cache: dict, account: dict | None) -> None:
         whole["funds"][fund] = sorted({*whole["funds"].get(fund, ()), *fields})
     for part in ("all_funds", "outcomes"):
         whole[part] = sorted({*whole[part], *account[part]})
+    if account.get("cut"):
+        whole["cut"] = True
 
 
 def of_call(ctx, code: str | None) -> dict:
@@ -72,6 +76,8 @@ def report(ledger: Ledger, run_id: str) -> Iterator[str]:
         outcomes.update(measured)
     yield f"{run_id}: {len(ran)} calls ran code on data" + (
         f"; {len(ran) - len(lines)} were logged before this was kept" if len(lines) < len(ran) else "") + "."
+    if cut := sum(bool(t["looked"].get("cut")) for t in lines):
+        yield f"{cut} of them read more than is kept of one call, so some funds or outcomes are missing below."
     if funds:
         yield "Funds read, by the number of calls that did"
         yield from (f"  {fund:<8} {n:4d}   {', '.join(sorted(fields[fund]))}" for fund, n in funds.most_common())
