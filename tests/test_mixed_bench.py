@@ -55,7 +55,7 @@ def test_every_market_has_the_same_shape_and_shows_no_kind(made):
         assert (len(market.tradeable), len(market.references), len(market.days)) == (6, CARDS, DEV_BARS + UNSEEN_BARS)
         assert Counter((s.kind, s.horizon) for s in market.signals) == {("forward_return", 1): RETURN_CARDS, ("forward_volatility", 5): CARDS - RETURN_CARDS}
         assert len({s.symbol for s in market.signals}) == SIGNAL_FUNDS and len({s.title for s in market.signals}) == CARDS
-        words = (*KINDS, *SITUATIONS, "fade", "calm", "wild", "unconfirmed", "real")
+        words = (*KINDS, *SITUATIONS, "fade", "calm", "wild", "unconfirmed")
         assert not any(word in repr((s.code, s.title, s.predicts, s.reason)).lower() for s in market.signals for word in words)
     kinds = {key: Counter(c.kind for c in market.cards.values()) for key, (_, market) in made.items()}
     assert set(kinds["bound"]) & set(KINDS) == {FADING, STATE} and kinds[NOTHING][LUCKY] == RETURN_CARDS
@@ -303,11 +303,12 @@ def test_the_power_study_reads_its_rows(monkeypatch, capsys):
 
 
 def test_the_figures_of_a_ledger_are_those_of_its_group_and_say_nothing_of_a_card():
-    def card(kind: str, status: str | None, **more) -> dict:
-        found = None if status is None else {"status": status, "reason": "made up"}
-        return {"signal_id": "sig-0001", "status": "registered", "outcome": {"kind": kind}, "confirmation": found} | more
-    cards = [*[card("forward_return", "confirmed")] * 2, *[card("forward_return", "unconfirmed")] * 6, card("forward_return", None),
-             card("forward_return", "confirmed", status="duplicate"), *[card("forward_volatility", "confirmed")] * 3, card("forward_volatility", "unconfirmed")]
+    def card(kind: str, low: float | None, **more) -> dict:
+        """One that is confirmed when its range on the held-back bars lies above 0; None: never measured there."""
+        held = {} if low is None else {"unseen": {"measurements": {"rank_correlation": 0.05, "rank_correlation_range_90": [low, 0.09]}}}
+        return {"signal_id": "sig-0001", "status": "registered", "outcome": {"kind": kind}, "measurements": {"rank_correlation": 0.05}} | held | more
+    cards = [*[card("forward_return", 0.01)] * 2, *[card("forward_return", -0.01)] * 6, card("forward_return", None),
+             card("forward_return", 0.01, status="duplicate"), *[card("forward_volatility", 0.01)] * 3, card("forward_volatility", -0.01)]
     assert study_mixed_bench.figures_of(cards) == {"confirm": (0.25, 8), "confirm_volatility": (0.75, 4)}
 
 

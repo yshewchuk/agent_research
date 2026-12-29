@@ -95,12 +95,12 @@ def add_parsers(sub, add_instance) -> None:
                         "folder will do, and `templates` means the templates as they are. Give it once, or twice to "
                         "compare (default: templates)")
     b.add_argument("--runs", type=int, default=None, metavar="N",
-                   help="agent runs for each set-up on each market (default 1 for developer and developer-deep, 3 for developer-mixed, 5 for earlier-work, 2 for graded, 4 for sources, marketwide and stocks, 3 otherwise)")
+                   help="agent runs for each set-up on each market (default 1 for developer and developer-deep, 6 for developer-mixed, 5 for earlier-work, 2 for graded, 4 for sources, marketwide and stocks, 3 otherwise)")
     b.add_argument("--suite", choices=("basic", "hard", "questions", "graded", "sources", "marketwide", "stocks", "developer", "earlier-work",
                                         "developer-deep", "developer-mixed"), default="basic",
                    help="daily benchmark suite (default basic)")
     b.add_argument("--markets", type=int, metavar="N", help="planted markets on consecutive seeds (or markets per situation "
-                   "for developer, earlier-work and developer-deep; defaults: 20 developer-mixed, 9 earlier-work, 8 developer-deep, 5 graded/sources/marketwide/stocks, "
+                   "for developer, earlier-work and developer-deep, or in all for developer-mixed; defaults: 10 developer-mixed, 9 earlier-work, 8 developer-deep, 5 graded/sources/marketwide/stocks, "
                    "3 hard/questions/developer, 1 basic)")
     b.add_argument("--earlier", type=int, metavar="N",
                    help="earlier-work suite: earlier strategies each ledger holds beside the recorded one, 1 to 4 "
