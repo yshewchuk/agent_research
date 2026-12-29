@@ -96,7 +96,45 @@ is never less than *s*. A source older than the test takes nothing off.
 The deduction stays what it was at registration, so a later change of `source_discount` does not change the status of an old
 card. A strategy is judged by the setting in force at its evaluation.
 
-STUDY
+### What it does on made-up markets
+
+From `uv run python -m tests.study_source_discount signals --markets 4000` and `strategies --years 3 --markets 4000`: daily markets with nothing to
+find, fat tails and volatility that comes in spells. A source tries 10 or 93 rules on its years of data and names the best. The pick then takes
+this engine's own test. Each cell is the percentage that passes without the discount → with it, when the page states its years (when it does not).
+
+| Test | Rules tried | Years behind the source | All seen | Half seen | None seen |
+|---|---:|---:|---|---|---|
+| a signal, 2 years | 10 | 9 | 13 → 2 (2) | 8 → 3 (4) | 5 |
+| a signal, 2 years | 10 | 12 | 13 → 2 (2) | 8 → 4 (4) | 5 |
+| a signal, 2 years | 10 | 20 | 10 → 2 (1) | 7 → 4 (3) | 5 |
+| a signal, 2 years | 93 | 9 | 26 → 4 (4) | 14 → 5 (5) | 5 |
+| a signal, 2 years | 93 | 12 | 22 → 4 (4) | 12 → 5 (5) | 5 |
+| a signal, 2 years | 93 | 20 | 16 → 4 (2) | 10 → 5 (4) | 5 |
+| a strategy's first test, 3 years | 10 | 9 | 31 → 4 (4) | 20 → 7 (8) | 11 |
+| a strategy's first test, 3 years | 10 | 12 | 28 → 5 (4) | 18 → 8 (7) | 10 |
+| a strategy's first test, 3 years | 10 | 20 | 22 → 6 (3) | 15 → 8 (6) | 10 |
+| a strategy's first test, 3 years | 93 | 9 | 44 → 8 (9) | 24 → 10 (10) | 10 |
+| a strategy's first test, 3 years | 93 | 12 | 39 → 8 (7) | 22 → 10 (9) | 10 |
+| a strategy's first test, 3 years | 93 | 20 | 31 → 9 (5) | 19 → 10 (8) | 11 |
+| its second | 10 | 9 | 18 → 1 (2) | 11 → 3 (3) | 5 |
+| its second | 10 | 12 | 16 → 2 (2) | 10 → 3 (3) | 5 |
+| its second | 10 | 20 | 13 → 2 (1) | 8 → 4 (3) | 5 |
+| its second | 93 | 9 | 29 → 3 (4) | 13 → 4 (5) | 5 |
+| its second | 93 | 12 | 24 → 4 (3) | 13 → 5 (4) | 5 |
+| its second | 93 | 20 | 18 → 4 (2) | 11 → 5 (4) | 6 |
+
+A pick from noise passes two to eight times as often on years that chose it as on unseen ones. With the discount it passes about as often as
+on unseen years, or less. On the family's third test the picture is the same.
+
+**Where it falls short** (`--rules 1000`, `--behind 3 5` and `--real 0.08`, 1,000 to 2,000 markets).
+
+- *A source that tried many more rules.* With 1,000 rules on 9 years, all seen, a pick is confirmed in 39 → 7% (6% on unseen years), and passes the first strategy
+  test in 60 → 17% (10%).
+- *Few years of data that the page does not state.* 10 years are then assumed, which takes off too little. With 93 rules on 3 years, all seen: 38 → 9% as a signal (5%) and
+  88 → 32% as a strategy (10%). When the page states them: 1% and 4%.
+- *Real effects pay too.* An effect that is confirmed in 43 to 60% of markets on unseen years is confirmed in 19 to 34% when the source
+  had seen them all, and in 34 to 46% when it had seen half. The first strategy test is alike: 47 to 58% on unseen years, 17 to 31% and 34 to 45%.
+  A source that tried only ten rules pays more than it should.
 
 ## What cannot be known
 

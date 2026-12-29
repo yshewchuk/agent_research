@@ -13,6 +13,7 @@ from engine.heldback import STANDARD_ERRORS
 from engine.sources import checked, discount, discount_factor, idea_behind, label, read_web, take_origin
 from engine.tools.common import Inputs, Rejected
 from tests.stores import set_config
+from tests.study_source_discount import shares
 from tests.test_evaluator_verdicts import FAST, check, good, run
 
 TODAY = "2026-12-28"
@@ -222,3 +223,14 @@ def test_without_a_deduction_the_report_is_the_same_to_the_letter(tested):
     again, _ = run(dataclasses.replace(subject, discount=0.0, seen_bars=0), inputs)
     assert render(again) == render(plain) and copy.deepcopy(again.figures) == plain.figures
     assert "web source" not in render(plain)
+
+
+# ---------- on made-up markets with nothing to find (more in tests/study_source_discount.py) ----------
+
+@pytest.mark.parametrize("part, years, test, often", [("signals", 2, "confirmed", 0.15), ("strategies", 3, "bar 1", 0.30)])
+def test_what_a_source_picked_from_noise_passes_no_more_often_than_on_unseen_years(part, years, test, often):
+    found = shares(part, rules=(93,), behind=(9,), years=years, markets=200, workers=1)
+    without, with_ = found[93, 9, "all", True, test]
+    unseen, same = found[93, 9, "none", True, test]
+    assert without > often and unseen == same < 0.16 and with_ < unseen + 0.04
+    assert found[93, 9, "half", True, test][1] < unseen + 0.04

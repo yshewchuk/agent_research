@@ -512,13 +512,14 @@ def held_back_block(ctx: RunContext, market, values: np.ndarray, longer: np.ndar
     return block
 
 
-def held_back_discount(ctx: RunContext, market, start: int, idea: dict) -> dict:
-    """What the date of an idea from the web takes off a result on the bars from `start` on (engine/sources.py)."""
-    days = {market.label(i) if market.clock is None else market.session_label(i) for i in range(start, len(market))}
+def held_back_discount(ctx: RunContext, idea: dict) -> dict:
+    """What the date of an idea from the web takes off the result on the held-back bars (engine/sources.py)."""
+    market = ctx.unseen_data().market()
+    days = {market.label(i) if market.clock is None else market.session_label(i) for i in range(len(ctx.market), len(market))}
     return web_sources.discount(idea, sum(day <= idea["date"] for day in days), len(days), web_sources.discount_factor(ctx.inst))
 
 
-def measure_unseen(ctx: RunContext, code: str, trial: dict, values: np.ndarray, idea: dict | None = None) -> tuple[dict, dict]:
+def measure_unseen(ctx: RunContext, code: str, trial: dict, values: np.ndarray) -> tuple[dict, dict]:
     """The signal of a passing trial measured on the bars a finder run holds back: (the card's `unseen` block, what
     the trial log records of it, which holds no measurement).
 
@@ -531,8 +532,7 @@ def measure_unseen(ctx: RunContext, code: str, trial: dict, values: np.ndarray, 
     a longer history), or a value on the held-back bars changes when later bars are withheld.
     The measurements are the standard set, on the held-back bars only, with signal values and
     outcomes from the longer history, and with them what decides the confirmation (held_back_block).
-    When they cannot be made for any other reason, the block is {"unavailable": reason}.
-    `idea`: the date of an idea from the web, whose discount then stands in the block."""
+    When they cannot be made for any other reason, the block is {"unavailable": reason}."""
     def unavailable(reason: str, **more) -> tuple[dict, dict]:
         return {"unavailable": reason}, {"unavailable": reason, **more}
 
@@ -571,8 +571,6 @@ def measure_unseen(ctx: RunContext, code: str, trial: dict, values: np.ndarray, 
     try:
         spec = stored_outcome(trial, market.symbols, ctx.settings["max_horizon"], ctx.interval)
         block = held_back_block(ctx, market, values, longer, spec)
-        if idea:
-            block["discount"] = held_back_discount(ctx, market, n, idea)
     except Exception as e:  # noqa: BLE001
         return unavailable("the measurements could not be computed on the later bars", error=type(e).__name__)
     return block, {"bars": len(market) - n, "measured": True, "screen": screen}
@@ -742,10 +740,12 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     unseen = None
     if ctx.unseen_through is not None:
         try:
-            unseen, record["unseen"] = measure_unseen(ctx, code, trial, values, idea)
+            unseen, record["unseen"] = measure_unseen(ctx, code, trial, values)
         except Rejected as r:
             r.record = dict(record, **r.record)
             raise
+        if idea and "unavailable" not in unseen:
+            unseen["discount"] = held_back_discount(ctx, idea)
     ancestry = [t["id"] for t in ctx.ledger.trials(ctx.run_id)]
     fields = {
         **compared_with(ctx, trial, values, unknown, ctx.whole_ledger),
