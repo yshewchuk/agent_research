@@ -105,8 +105,9 @@ class InProcessSource:
         elif bar >= self._book.n:
             self._book.append_slice(m, self._book.n, end, self.signals)
         past = self._book.market()
+        trades = holdings._trades()
         state = State(holdings.shares.copy(), holdings.cash, holdings.equity, holdings.weights.copy(),
-                      past.index, dict(past.signals))
+                      past.index, dict(past.signals), past, _trades=lambda: trades)
         return self.function(past.view(), state, self.params.copy())
 
 
