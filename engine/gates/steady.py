@@ -21,7 +21,7 @@ from functools import cached_property
 
 import numpy as np
 
-from .edge import resample_rows, shortest_length
+from .edge import bar_by_length, resample_rows, shortest_length
 
 MONTH, YEAR = 21, 12             # bars in a month, months in a stretch
 ROUNDING = 1e-9
@@ -170,14 +170,15 @@ class Steady:
         found = with_t(found, [np.full(samples, found[name].std()) for name in ("over_mix", "over_plain")])
         return float(np.logical_and.reduce(list(passes(found, bar, self.settings["steady_growth"]).values())).mean())
 
-    def evidence(self, holdout_bars: int, bar: float) -> dict:
+    def evidence(self, holdout_bars: int, bar: float, discount: float = 0.0) -> dict:
         ev = self.settings["evidence"]
         share = self._share_passing((holdout_bars - 1) // MONTH, bar, ev["samples"])
         needed = None
         if share < ev["threshold"]:
             samples, limit = min(ev["samples"], SEARCH_SAMPLES), ev["max_holdout_bars"]
+            by_length = bar_by_length(bar, discount, holdout_bars)
             needed = shortest_length(
-                lambda bars: self._share_passing((bars - 1) // MONTH, bar, samples) >= ev["threshold"],
+                lambda bars: self._share_passing((bars - 1) // MONTH, by_length(bars), samples) >= ev["threshold"],
                 start=min(holdout_bars + 1, limit), limit=limit, precision=SEARCH_PRECISION)
         return {"passed": share >= ev["threshold"], "share": share, "holdout_bars": holdout_bars, "bar": bar,
                 "holdout_bars_needed": needed, "searched_up_to_bars": ev["max_holdout_bars"], "samples": ev["samples"],

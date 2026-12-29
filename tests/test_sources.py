@@ -3,12 +3,17 @@ import copy
 import dataclasses
 import json
 import math
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from engine.config import ConfigError
 from engine.confirmation import ADDED, DISCOUNTED, RANGE_INCLUDES_ZERO, confirmation, refusal
-from engine.gates import INSUFFICIENT, NOT_RELEASED, PASSED, REJECTED, render
+from engine.gates import INSUFFICIENT, NOT_RELEASED, PASSED, REJECTED, claims, declines, edge, evidence, render, steady
+from engine.gates.jobs import Judge
+from engine.gates.outlook import holdout_bar
+from engine.gates.settings import resolve_settings
 from engine.heldback import STANDARD_ERRORS
 from engine.recheck import report
 from engine.sources import checked, discount, discount_factor, idea_behind, label, read_web, take_origin
@@ -92,6 +97,8 @@ def test_the_transcript_is_read_as_it_is_written(tmp_path):
     ({"origin": "web_source"}, "web_sources is required"), ({"origin": "web_source", "web_sources": [{"url": PAGE}]}, "title is required"),
     ({"origin": "own_idea", "web_sources": [{**SOURCE, "published": "March 2011"}]}, "YYYY-MM-DD"),
     ({"origin": "own_idea", "web_sources": [{**SOURCE, "published": "2011-13"}]}, "YYYY-MM-DD"),
+    # a zero is no month and no day, and not the same as leaving them out
+    *(({"origin": "own_idea", "web_sources": [{**SOURCE, "published": zero}]}, "YYYY-MM-DD") for zero in ("2011-00", "2011-03-00", "2011-00-03")),
     ({"origin": "own_idea", "web_sources": [{**SOURCE, "data_from": "1990"}]}, "must be a year"),
     ({"origin": "own_idea", "web_sources": [{**SOURCE, "author": "x"}]}, "unknown field"), ({"origin": "own_idea", "web_sources": "x"}, "must be a list")])
 def test_a_wrong_answer_is_explained(args, said):
@@ -155,6 +162,8 @@ def card(centre: float, error: float, sign=1, d=None, claim="order", group=False
     outcome = {"kind": "forward_return", **({"claim": "payoff"} if claim == "payoff" else {}), **({"group": ["A", "B", "C"], "symbol": "group"} if group else {})}
     own = {"high_low": {"mean_difference": sign * 0.1}, "rank_correlation": sign * 0.1}
     unseen = {"judged": judged}
+    if group:                                    # judged on its own measurement: it has no `judged` block
+        unseen = {"measurements": {"rank_correlation": sign * centre, "rank_correlation_range_90": span}}
     if recheck:
         unseen = {"measurements": {"rank_correlation": sign * 0.1, "rank_correlation_range_90": [-1, 1]}}
     if d is not None:
@@ -162,7 +171,8 @@ def card(centre: float, error: float, sign=1, d=None, claim="order", group=False
     return {"outcome": outcome, "measurements": own, "unseen": unseen, **({"rechecks": [{"rule": 2, "judged": judged}]} if recheck else {})}
 
 
-@pytest.mark.parametrize("more", [{}, dict(claim="payoff"), dict(group=True), dict(recheck=True), dict(sign=-1), dict(clip=True), dict(beyond=True, sign=-1)])
+@pytest.mark.parametrize("more", [{}, dict(claim="payoff"), dict(group=True), dict(recheck=True), dict(sign=-1), dict(clip=True), dict(beyond=True, sign=-1),
+                                  dict(group=True, clip=True), dict(group=True, clip=True, sign=-1)])
 def test_a_signal_is_confirmed_when_its_range_stays_clear_after_the_deduction(more):
     """The rule in one place: t less d still beyond the end of the 90% range, for every claim and kind of signal."""
     for t in (1.0, 1.7, 2.0, 2.5, 4.0):
@@ -226,6 +236,47 @@ def test_the_evidence_check_asks_for_the_same_bar(tested):
     numbers = check(found, "evidence", "edge_shows")["numbers"]
     assert numbers["share"] < share and found.verdict in (NOT_RELEASED, INSUFFICIENT)
     assert numbers["bar"] == pytest.approx(check(plain, "evidence", "edge_shows")["numbers"]["bar"] + 1)
+
+
+@pytest.mark.parametrize("claim", ["return", "return, quick search", "lower_risk", "steady_growth", "falling_markets"])
+def test_the_length_that_would_be_enough_is_searched_with_the_deduction_of_each_length(monkeypatch, claim):
+    """A longer test holds the same seen bars, so less is taken off it (engine/sources.py)."""
+    settings, bars, seen, idea = resolve_settings({}), 504, 504, {"date": "2020-12-31", "dated": True, "source_years": 9.0}
+    looked = {}
+
+    def passing(length, bar):                    # a result that grows with the root of the length, without noise
+        looked[length] = bar
+        return 1.0 if 0.05 * math.sqrt(length) >= bar else 0.0
+
+    monkeypatch.setattr(edge, "evidence_share", lambda _edge, length, bar, **_: passing(length + 1, bar))
+    monkeypatch.setitem(evidence.__globals__, "evidence_share", edge.evidence_share)
+    monkeypatch.setattr(claims, "_shrunk", lambda *_: None)
+    monkeypatch.setattr(claims, "_share_passing", lambda _c, _shrunk, length, bar, *_: passing(length + 1, bar))
+    monkeypatch.setattr(declines.Declines, "_share_passing", lambda _self, length, bar, _samples: passing(length + 1, bar))
+    monkeypatch.setattr(steady.Steady, "_share_passing", lambda _self, months, bar, _samples: passing(months * steady.MONTH, bar))
+    kind = {"lower_risk": claims.Comparison, "steady_growth": steady.Steady, "falling_markets": declines.Declines}.get(claim)
+
+    def look(d):
+        looked.clear()
+        if kind is None:
+            some = edge.Edge(np.array([0.01, 0.0, 0.02]), 10, 252)
+            flat = SimpleNamespace(fills=[], equity=[1.0])
+            return evidence(some, flat, bars, 0, settings, quick_search="quick" in claim, discount=d)["edge_shows"]
+        found = object.__new__(kind)
+        for name, value in {"settings": settings, "block": 10, "months": SimpleNamespace(block=3)}.items():
+            object.__setattr__(found, name, value)
+        return Judge(claim, settings, "SPY", 1.0).evidence(found, bars, holdout_bar(0, settings, d)[0], d)
+
+    bar = holdout_bar(0, settings)[0]
+    plain, d = look(0.0), discount(idea, seen, bars, 2)["d"]
+    assert not plain["passed"] and set(looked.values()) == {bar} == {plain["bar"]}      # one bar for every length
+    found = look(d)
+    assert found["bar"] == pytest.approx(bar + d) and not found["passed"] and len(looked) > 5
+    needed = next(n for n in range(bars, 9999) if 0.05 * math.sqrt(n) >= bar + discount(idea, seen, n, 2)["d"])
+    fixed = math.ceil(((bar + d) / 0.05) ** 2)
+    assert needed <= found["holdout_bars_needed"] <= needed * 1.06 + steady.MONTH < 0.8 * fixed
+    if claim != "steady_growth":                 # whose lengths are whole months
+        assert all(asked_for == pytest.approx(bar + discount(idea, seen, n, 2)["d"]) for n, asked_for in looked.items())
 
 
 def test_without_a_deduction_the_report_is_the_same_to_the_letter(tested):

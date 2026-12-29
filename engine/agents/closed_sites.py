@@ -9,27 +9,43 @@ archived copy does. Only the standard library is used.
 import json
 import re
 import sys
+import unicodedata
 from urllib.parse import unquote
 
-# strict on purpose: what this pattern and the program that fetches the page could read differently is refused
-ADDRESS = re.compile(r"https?://([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:[a-z]{2,}|xn--[a-z0-9-]+))\.?(?::\d+)?(?:[/?#]\S*)?", re.IGNORECASE)
+# strict on purpose: what these patterns and the program that fetches or searches could read differently is refused. ASCII
+# alone: a letter such as the long s passes for an s when case is ignored, and a browser reads it as one
+LABEL = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
+SITE = rf"(?:{LABEL}\.)+(?:[a-z]{{2,}}|xn--[a-z0-9-]*[a-z0-9])"
+ADDRESS = re.compile(rf"https?://({SITE})\.?(?::\d+)?(?:[/?#]\S*)?", re.IGNORECASE | re.ASCII)
+ONLY = re.compile(rf"{SITE}(?:/\S*)?", re.IGNORECASE | re.ASCII)
 PRIVATE = ("local", "localhost", "internal", "lan", "home", "arpa", "test")
 CLOSED = "This site is closed to this session. Look for what you need on another one."
 PLAIN = "Give a public address in full, such as https://www.example.org/page: a site's name, not a number, with no user name."
+BARE = "Name each site to search as in example.org, with nothing before it."
 
 
 def below(site: str, other: str) -> bool:
     return site == other or site.endswith("." + other)
 
 
+def names_one(address: str, closed: list[str]) -> bool:
+    """Whether a closed site is named anywhere in an address. It is decoded twice, for an address that stands inside
+    another one, and signs that a browser takes for the usual letters and dots, or for nothing, are read as it does."""
+    text = unicodedata.normalize("NFKC", unquote(unquote(address))).lower().replace("\u3002", ".")
+    text = "".join(c for c in text if unicodedata.category(c) != "Cf")
+    return re.search(rf"(?<![a-z0-9-])({'|'.join(map(re.escape, closed)) or '(?!)'})(?![a-z0-9-])", text) is not None
+
+
 def answer(call: dict, closed: list[str]) -> dict:
     """What Claude Code is told about one call."""
     asked = dict(call["tool_input"])
     if call["tool_name"] == "WebSearch":
-        if only := [str(site).lower().strip(". ") for site in asked.get("allowed_domains") or []]:
+        if only := [str(site) for site in asked.get("allowed_domains") or []]:
             # a search takes either the sites to stay on or the sites to leave out, never both
-            if any(below(site.split("/")[0], c) or below(c, site.split("/")[0]) for site in only for c in closed):
+            if any(names_one(site, closed) or below(c, site.split("/")[0].lower()) for site in only for c in closed):
                 return {"permissionDecision": "deny", "permissionDecisionReason": CLOSED}
+            if not all(ONLY.fullmatch(site) for site in only):
+                return {"permissionDecision": "deny", "permissionDecisionReason": BARE}
         elif closed:
             asked.pop("allowed_domains", None)
             asked["blocked_domains"] = sorted({*closed, *(asked.get("blocked_domains") or [])})
@@ -39,8 +55,7 @@ def answer(call: dict, closed: list[str]) -> dict:
     address = ADDRESS.fullmatch(asked["url"])
     if "\\" in asked["url"] or not address or address[1].lower().rsplit(".", 1)[1] in PRIVATE:
         return {"permissionDecision": "deny", "permissionDecisionReason": PLAIN}
-    # decoded twice, for an address that stands inside another one
-    if re.search(rf"(?<![a-z0-9-])({'|'.join(map(re.escape, closed)) or '(?!)'})(?![a-z0-9-])", unquote(unquote(asked["url"])).lower()):
+    if names_one(asked["url"], closed):
         return {"permissionDecision": "deny", "permissionDecisionReason": CLOSED}
     return {"permissionDecision": "allow"}
 

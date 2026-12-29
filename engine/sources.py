@@ -159,9 +159,10 @@ def _end_of(published) -> date | None:
     found = PUBLISHED.fullmatch(published) if isinstance(published, str) else None
     if not found:
         return None
-    year, month, day = (int(v) if v else None for v in found.groups())
+    year, month, day = (None if v is None else int(v) for v in found.groups())
+    month = 12 if month is None else month       # a month or a day of 0 is no date
     try:
-        return date(year, month or 12, day or calendar.monthrange(year, month or 12)[1])
+        return date(year, month, calendar.monthrange(year, month)[1] if day is None else day)
     except (ValueError, calendar.IllegalMonthError):
         return None
 

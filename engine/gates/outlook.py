@@ -17,7 +17,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from engine.sim.accounting import Inputs, Simulation
-from .edge import (Edge, average_weights, block_length, edge_of, evidence_share, fair_benchmark, holding_period,
+from .edge import (Edge, average_weights, bar_by_length, block_length, edge_of, evidence_share, fair_benchmark, holding_period,
                    length_needed)
 
 # The developer's backtest searches for the holdout length that would be enough more coarsely
@@ -101,14 +101,14 @@ def evidence(edge: Edge, run: Simulation, holdout_bars: int, prior_holdout_runs:
     bar, k = holdout_bar(prior_holdout_runs, settings, discount)
     options = dict(share=ev["edge_share"], samples=ev["samples"], seed=ev["seed"])
     share = evidence_share(edge, holdout_bars - 1, bar, **options)
-    needed = None
+    needed, by_length = None, bar_by_length(bar, discount, holdout_bars)
     if share < ev["threshold"] and not quick_search:
-        needed = length_needed(edge, bar, threshold=ev["threshold"], start=holdout_bars,
+        needed = length_needed(edge, by_length, threshold=ev["threshold"], start=holdout_bars,
                                limit=ev["max_holdout_bars"], **options)
     elif share < ev["threshold"]:
         # the full search found the holdout's own length short, so the quick one starts after it
         options["samples"] = min(ev["samples"], QUICK_SEARCH["samples"])
-        needed = length_needed(edge, bar, threshold=ev["threshold"],
+        needed = length_needed(edge, by_length, threshold=ev["threshold"],
                                start=min(holdout_bars + 1, ev["max_holdout_bars"]), limit=ev["max_holdout_bars"],
                                precision=QUICK_SEARCH["precision"], **options)
     return {

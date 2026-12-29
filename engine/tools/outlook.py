@@ -204,7 +204,7 @@ def _evidence(ctx, run, inputs, dev, settings, last_setting, *, prior, judge, fo
 def _claim_evidence(judge, found, run, holdout_bars, prior, settings, discount) -> tuple[dict, dict]:
     ev = settings["evidence"]
     bar, k = holdout_bar(prior, settings, discount)
-    shows = judge.evidence(found, holdout_bars, bar)
+    shows = judge.evidence(found, holdout_bars, bar, discount)
     (part, of), search = judge.kept(), {LOWER_RISK: (SEARCH_SAMPLES, SEARCH_PRECISION), STEADY: (
         steady.SEARCH_SAMPLES, steady.SEARCH_PRECISION), FALLING: (declines.SEARCH_SAMPLES, declines.SEARCH_PRECISION)}[judge.claim]
     changes = position_changes(run, holdout_bars, settings)
