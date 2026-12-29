@@ -65,9 +65,9 @@ def test_the_role_text_covers_what_a_developer_has_to_know():
         assert f"`{name.split('__')[-1]}`" in text
     for phrase in ("You work alone", "nobody will answer", "counted as a trial", "fixed mix",
                    "Build only on confirmed signals", "only the funds named", "hand it back as an idea",
-                   "bars you never see", "three tests",
+                   "bars you never see", "three in all",
                    "invested, on average, as much as the strategy", "long only", "whole shares", "orders per week",
-                   "walk-forward", "moved a little either way", "Declining is a normal and useful result",
+                   "walk-forward", "moved a little either way", "Declining is a normal and useful result", "Submitting a strategy spends nothing",
                    "disguised", "final report", "how many backtests", "looked familiar", "data.signal(\"sig-0001\")"):
         assert phrase in text, phrase
     # nothing about how the system is built or how the agent is tested
@@ -182,7 +182,8 @@ def test_the_developer_is_told_what_the_outlook_means_and_what_to_do_with_it():
                    "checks the strategy's parameters, not the signal", "passes the screen in the outlook",
                    "carry different information can be combined", "signals that say the same thing add little",
                    "act on a signal's negative predictions", "Sizing positions down when volatility is high",
-                   "Holding for about the horizon the signal predicts", "trying many and keeping the best",
+                   "Holding for about the horizon the signal predicts", "Keeping the best one because it is the best does not",
+                   "The best of fifty looks good even when nothing is there",
                    "may be submitted even when the outlook says it would be parked"):
         assert phrase in text, phrase
     assert "worth a test" not in text       # it would tell a developer to hold back a sound strategy that is parked
