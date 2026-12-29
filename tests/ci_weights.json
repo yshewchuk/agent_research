@@ -9,6 +9,7 @@
   "tests/test_paper_sandboxed.py": 185.93,
   "tests/test_group_strategies.py": 139.15,
   "tests/test_question_bench.py": 133.33,
+  "tests/test_deeper_bench.py": 130.0,
   "tests/test_paper.py": 108.22,
   "tests/test_unseen.py": 107.23,
   "tests/test_claim_once.py": 102.2,

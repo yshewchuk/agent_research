@@ -77,13 +77,14 @@ from ..sandbox import build_market
 from ..storage import open_storage
 from ..util import pretty_json
 from ..workingcopy import STORE_ROOTS
-from . import AgentError, earlier_market
+from . import AgentError, deeper_market, earlier_market
 from .bench_market import (BARS, HELD_BACK, MATCH_THRESHOLD, NONE, PLANTED, BenchMarket, bench_market, plain_search,
                            relationships)
 from .developer_market import (DEV_BARS as DEV_BENCH_BARS, FINDER_UNSEEN_BARS as DEV_FINDER_UNSEEN,
                                GENERATOR_VERSION as DEVELOPER_GENERATOR_VERSION, HOLDOUT_BARS as DEV_HOLDOUT_BARS,
                                UNSEEN_BARS as DEV_UNSEEN_BARS, developer_market, market_plan, write_developer_market)
 from .developer_scorecard import (format_developer, seeds_digest as developer_seeds_digest, summarize_developer)
+from .deeper_scoring import write_deeper_answers
 from .developer_scoring import score_developer_trial, write_developer_answers
 from .earlier_scoring import write_earlier_answers
 from .endings import count_endings
@@ -98,6 +99,7 @@ from .launcher import resolve_assignment
 from .market_store import code_digest, held, make, open_store
 from .marketwide_market import marketwide_market
 from .places import run_parts
+from .pool import DEVELOPER_SUITES
 from .question_market import QuestionMarket, group_market, question_market
 from .question_scorecard import add_question_scores, format_questions, market_effects, summarize_questions
 from .scoring_jobs import ScoringJobs
@@ -121,12 +123,13 @@ STOCKS_RESERVED_START = 1_000_005  # Start on the first market of a balanced fiv
 DEVELOPER_RESERVED_START = 1_000_005  # Disjoint reserved seeds for `--suite developer`.
 EARLIER_RESERVED_START = 1_000_002  # Start on the first way of a balanced three-seed block (earlier_market.WAYS).
 EARLIER_MARKETS, EARLIER_RUNS = 9, 5  # The power of `--suite earlier-work` is worked out for these (docs/bench.md).
+DEEPER_MARKETS = 8  # Markets a situation of `--suite developer-deep`, one session on each: shows a change of 0.2 (docs/bench.md).
 STORE = "disguised"
 MARKET_TITLES = {"planted": "Market with planted effects", "none": "Market with no planted effect"}
 ANSWERS_FILE, HIDDEN_FILE = "answers.yaml", "hidden.npz"
 SCORECARD_JSON, SCORECARD_TEXT = "scorecard.json", "scorecard.txt"
 SETUP_FILE = "bench.yaml"
-SETUP_OPTIONS = ("assignment", "assignments", "variants", "provider", "model", "models", "effort", "max_turns", "research", "series")
+SETUP_OPTIONS = ("assignment", "assignments", "variants", "provider", "model", "models", "effort", "max_turns", "research", "series", "market")
 SETUP_CONFIG = ("budgets", "agents", "runner")     # settings files a set-up may bring
 TEMPLATES = "templates"
 DAYS_PER_PARTITION = 250
@@ -252,6 +255,11 @@ def _build_developer_market(about: dict, folder: Path, private: Path) -> dict:
         _, market, signals, strategies = earlier_market.write_earlier_market(folder, market)
         _, doc = write_earlier_answers(private, market, signals, strategies)
         sizes = earlier_market.DEV_BARS, earlier_market.FINDER_UNSEEN_BARS, earlier_market.UNSEEN_BARS
+    elif about["suite"] == deeper_market.SUITE:
+        market = deeper_market.proven_market(about["seed"], about["situation"], deeper_market.settings_from(about["settings"]))
+        _, signals = deeper_market.write_deeper_market(folder, market)
+        _, doc = write_deeper_answers(private, market, signals)
+        sizes = deeper_market.DEV_BARS, deeper_market.FINDER_UNSEEN_BARS, deeper_market.UNSEEN_BARS
     else:
         market = developer_market(about["seed"], about["situation"])
         _, signals = write_developer_market(folder, market)
@@ -302,12 +310,13 @@ def _build_market(about: dict, to: dict[str, Path]) -> dict:
     return {"plain": plain, "planted": effects, "seed": seed, "holds": holds, **facts}
 
 
-def _markets_of(suite: str, seeds: list[int], earlier: int, smoke: bool) -> list[tuple[str, dict]]:
+def _markets_of(suite: str, seeds: list[int], earlier: int, smoke: bool, settings: dict | None = None) -> list[tuple[str, dict]]:
     """[(name, what decides it)] of the markets of a suite, in their order."""
     seed, count = seeds[0], len(seeds)
-    if suite in ("developer", earlier_market.SUITE):
-        plan = earlier_market.market_plan(seed, count) if suite == earlier_market.SUITE else market_plan(seed, count)
-        more = {"earlier": earlier} if suite == earlier_market.SUITE else {}
+    if suite in DEVELOPER_SUITES:
+        plan = {earlier_market.SUITE: earlier_market.market_plan, deeper_market.SUITE: deeper_market.market_plan}.get(suite, market_plan)(seed, count)
+        more = ({"earlier": earlier} if suite == earlier_market.SUITE else
+                {"settings": deeper_market.settings_from(settings).described()} if suite == deeper_market.SUITE else {})
         return [(name, {"seed": key, "situation": situation, **more}) for name, situation, key in plan]
     first, none = ("planted", {"seed": seed, "kind": "planted"}), ("none", {"seed": seed, "kind": "none"})
     others = [(f"planted-{i + 1}", {"seed": key, "kind": "planted"}) for i, key in enumerate(seeds) if i]
@@ -319,14 +328,14 @@ def _markets_of(suite: str, seeds: list[int], earlier: int, smoke: bool) -> list
 def build_markets(out: Path, seed: int, bars: int = BARS, held_back: int = HELD_BACK, *, samples: int | None = None,
                   suite: str = "basic", count: int = 1, seeds: list[int] | None = None, earlier: int = earlier_market.DEFAULT_OTHERS,
                   series_choices: dict | None = None, store: Path | None = None, workers: int = 1, smoke: bool = False,
-                  say=print) -> dict:
+                  settings: dict | None = None, say=print) -> dict:
     """The markets of `count` seeds from `seed` on, or of `seeds`, under `out`, taken from `store` (market_store.py) or
     built, `workers` at a time.
     {name: {"instance", "answers", "planted", "plain", ...}}. `series_choices`: what each set-up of the suites with
     series offers, True, False or a tuple of names. For False a market also has "no-series", an instance without any,
     and for a tuple the set-up's own instance is written, under `out`/setups."""
     choices, with_series = series_choices or {}, suite in ("sources", "marketwide")
-    jobs, plan = [], _markets_of(suite, seeds or list(range(seed, seed + count)), earlier, smoke)
+    jobs, plan = [], _markets_of(suite, seeds or list(range(seed, seed + count)), earlier, smoke, settings)
     for name, about in plan:
         about = {"suite": suite, "held_back": held_back, "bars": bars, "samples": samples, **about}
         to = {"instance": out / "markets" / name, "private": out / "private" / name}
@@ -384,6 +393,7 @@ class Setup:
     # for sessions that share a record: assignments dealt out along a row in turn, and a model for each place in it
     assignments: tuple[str, ...] | None = None
     models: tuple[str, ...] | None = None
+    market: dict | None = None          # for developer-deep: settings of the made-up markets (deeper_market.Settings)
     options: dict = field(default_factory=dict, compare=False)      # all that its bench.yaml says
 
     def describe(self) -> str:
@@ -452,7 +462,21 @@ def read_setup(spec: str) -> Setup:
         series_val = None
     return Setup(name, path, assignment=options.get("assignment"), provider=options.get("provider"),
                  variants=None if variants is None else tuple(variants), model=options.get("model"),
-                 max_turns=turns, research=dict(research), effort=options.get("effort"), series=series_val, options=options, **several)
+                 max_turns=turns, research=dict(research), effort=options.get("effort"), series=series_val,
+                 market=options.get("market"), options=options, **several)
+
+
+def _market_settings(setups: list[Setup], deeper: bool) -> dict | None:
+    """The settings of the markets of a developer-deep benchmark. Two set-ups are tried on the same markets, so they must agree."""
+    if not deeper:
+        if bad := next((s.name for s in setups if s.market is not None), None):
+            raise AgentError(f"{bad}: bench.yaml option 'market' is only for --suite developer-deep")
+        return None
+    asked = {s.name: deeper_market.settings_from(s.market).described() for s in setups}
+    if len(asked) == 2 and len({tuple(a.items()) for a in asked.values()}) == 2:
+        raise AgentError("the two set-ups are tried on the same markets, so the 'market' settings in their bench.yaml must be the same: "
+                         + "; ".join(f"{n} has {a}" for n, a in asked.items()))
+    return next(iter(asked.values()))
 
 
 def apply_setup(inst: Instance, setup: Setup, provider: str | None = None) -> list[str]:
@@ -676,15 +700,17 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
         raise AgentError("the bench takes one set-up, or two to compare")
     if len({s.name for s in setups}) != len(setups):
         raise AgentError("the two set-ups need different names: give them as NAME=DIR")
-    if suite not in ("basic", "hard", "questions", "graded", "sources", "marketwide", "stocks", "developer", earlier_market.SUITE):
-        raise AgentError("--suite must be basic, hard, questions, graded, sources, marketwide, stocks, developer or earlier-work")
+    if suite not in ("basic", "hard", "questions", "graded", "sources", "marketwide", "stocks", *DEVELOPER_SUITES):
+        raise AgentError("--suite must be basic, hard, questions, graded, sources, marketwide, stocks, developer, earlier-work or developer-deep")
     earlier_suite = suite == earlier_market.SUITE
-    developer = earlier_suite or suite == "developer"      # the suites whose sessions are strategy developers
+    deeper = suite == deeper_market.SUITE
+    developer = suite in DEVELOPER_SUITES                  # the suites whose sessions are strategy developers
     if earlier is not None and not earlier_suite:
         raise AgentError("--earlier is only for --suite earlier-work")
     earlier = earlier_market.DEFAULT_OTHERS if earlier is None else earlier
     if isinstance(earlier, bool) or not isinstance(earlier, int) or not 1 <= earlier <= earlier_market.MAX_OTHERS:
         raise AgentError(f"--earlier must be 1 to {earlier_market.MAX_OTHERS}")
+    market_settings = _market_settings(setups, deeper)
     if shared_record:
         if suite not in SHARED_SUITES:
             raise AgentError(f"--shared-record is for --suite {' or '.join(SHARED_SUITES)}, not {suite}")
@@ -750,11 +776,11 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
     questions = suite == "questions"
     graded = suite == "graded"
     multi = hard or questions or graded or sources_suite or stocks_suite or developer
-    count = (EARLIER_MARKETS if earlier_suite else 5 if (graded or sources_suite or stocks_suite) else 3 if multi else 1) if markets is None else markets
+    count = (EARLIER_MARKETS if earlier_suite else DEEPER_MARKETS if deeper else 5 if (graded or sources_suite or stocks_suite) else 3 if multi else 1) if markets is None else markets
     if isinstance(count, bool) or not isinstance(count, int) or count < 1:
         raise AgentError("--markets must be at least 1")
     if not multi and (reserved or count != 1):
-        raise AgentError("--reserved and multiple markets require --suite hard, questions, graded, sources, marketwide, stocks, developer or earlier-work")
+        raise AgentError("--reserved and multiple markets require --suite hard, questions, graded, sources, marketwide, stocks, developer, earlier-work or developer-deep")
     if multi:
         if seed + count > SEED_LIMIT:
             raise AgentError(f"the entire --seed range must be below {SEED_LIMIT}, use --reserved for a final check")
@@ -766,6 +792,9 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
             if earlier_suite:
                 raise AgentError(f"the earlier-work suite uses {earlier_market.DEV_BARS} development bars "
                                  f"({earlier_market.FINDER_UNSEEN_BARS} held back) and {earlier_market.UNSEEN_BARS} unseen scoring bars")
+            if deeper:
+                raise AgentError(f"the developer-deep suite uses {deeper_market.DEV_BARS} development bars "
+                                 f"({deeper_market.FINDER_UNSEEN_BARS} held back) and {deeper_market.UNSEEN_BARS} unseen scoring bars")
             if developer:
                 raise AgentError(f"the developer suite uses {DEV_BENCH_BARS} development bars ({DEV_FINDER_UNSEEN} held back) "
                                  f"and {DEV_UNSEEN_BARS} unseen scoring bars")
@@ -806,7 +835,7 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
             seed = seeds[0]
         markets = build_markets(out, seed, bars, held_back, samples=samples, suite=suite, count=count, seeds=seeds, earlier=earlier,
                                 series_choices={s.name: s.series for s in setups} if sources_suite else None,
-                                store=kept, workers=build_parallel or score_parallel or 1, smoke=smoke, say=say)
+                                store=kept, workers=build_parallel or score_parallel or 1, smoke=smoke, settings=market_settings, say=say)
         sources: dict[str, dict[str, Instance]] = {}
         brought: dict[str, list[str]] = {}
         providers: dict[str, str] = {}
@@ -942,6 +971,16 @@ def run_bench(out: str | Path, setups: list[Setup], *, runs: int | None = None, 
                                                     generator_version=version, earlier=earlier, **sizes),
             )
             del card["bench"]["bars"], card["bench"]["held_back"]
+        elif deeper:
+            sizes = dict(dev_bars=deeper_market.DEV_BARS, finder_unseen_bars=deeper_market.FINDER_UNSEEN_BARS,
+                         holdout_bars=deeper_market.HOLDOUT_BARS, unseen_bars=deeper_market.UNSEEN_BARS)
+            version = deeper_market.GENERATOR_VERSION
+            card["bench"].update(
+                generator_version=version, total_markets=len(markets), market_settings=market_settings, **sizes,
+                seeds_sha256=developer_seeds_digest(deeper_market.market_plan(seed, count), reserved=reserved, suite=suite,
+                                                    generator_version=version, market_settings=market_settings, **sizes),
+            )
+            del card["bench"]["bars"], card["bench"]["held_back"]
         elif developer:
             plan = market_plan(seed, count)
             card["bench"].update(
@@ -1073,7 +1112,7 @@ def _write_scorecard(out: Path, card: dict, watch: CallWatch | None = None) -> d
     elif card["bench"].get("suite") in FAMILIES:
         card = summarize_sources(card)
         card = summarize_shared(card) if shared else card
-    elif card["bench"].get("suite") in ("developer", earlier_market.SUITE):
+    elif card["bench"].get("suite") in DEVELOPER_SUITES:
         card = summarize_developer(card)
     elif len(names) == 2:
         first, second = (cells[n] for n in names)
@@ -1131,7 +1170,7 @@ def _format_suite(card: dict) -> str:
     if card["bench"].get("suite") in FAMILIES:
         text = format_sources(card)
         return text + "\n".join(shared_lines(card)) + "\n" if card.get(SHARED_RECORD) else text
-    if card["bench"].get("suite") in ("developer", earlier_market.SUITE):
+    if card["bench"].get("suite") in DEVELOPER_SUITES:
         return format_developer(card)
     b, names = card["bench"], [s["name"] for s in card["setups"]]
     two = len(names) == 2

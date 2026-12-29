@@ -14,12 +14,13 @@ days to and since scheduled events,
 trap-resisting discovery across markets, **[`--suite questions`](#the-questions-suite)**
 to test filters, event paths, exit conditions, skewed payoffs and group rankings,
 **[`--suite developer`](#the-developer-suite)** to benchmark strategy developers on made-up
-markets with registered signals, or **[`--suite earlier-work`](#the-earlier-work-suite)** to do so where
-the ledger already holds earlier strategies.
-`engine/agents/bench.py` runs all nine suites. The generators are `bench_market.py`,
+markets with registered signals, **[`--suite earlier-work`](#the-earlier-work-suite)** to do so where
+the ledger already holds earlier strategies, or **[`--suite developer-deep`](#the-developer-deep-suite)** where
+combining signals, a stop or a second signal pays in half of the markets and costs in the other half.
+`engine/agents/bench.py` runs all ten suites. The generators are `bench_market.py`,
 `graded_market.py`, `sources_market.py`, `marketwide_market.py`, `stocks_market.py`, `hard_market.py`, `question_market.py`,
-`developer_market.py` and `earlier_market.py`, and `scoring.py` (with `graded_scoring.py`, `sources_scoring.py` for sources,
-marketwide and stocks, `question_scoring.py`, `developer_scoring.py` and `earlier_scoring.py`) scores the runs.
+`developer_market.py`, `earlier_market.py` and `deeper_market.py`, and `scoring.py` (with `graded_scoring.py`, `sources_scoring.py` for sources,
+marketwide and stocks, `question_scoring.py`, `developer_scoring.py`, `earlier_scoring.py` and `deeper_scoring.py`) scores the runs.
 
 ## Running it
 
@@ -38,7 +39,7 @@ repository's templates:
 | `config/budgets.yaml` | the run budget, the models and the effort levels |
 | `config/agents.yaml` | how the agent is started |
 | `config/runner.yaml` | the sandbox. It is prepared, or checked, once for each set-up before the first session |
-| `bench.yaml` | optional: `assignment`, `variants` (such as `[a, b, c]`), `provider`, `model`, `effort`, `max_turns`, `research` (a mapping of settings in `config/research.yaml` to change), and for `--suite sources` and `marketwide`, `series` (`true`, `false`, or a list of series names or sources). For `--shared-record`: `assignments` and `models`, both lists ([below](#sessions-that-share-a-record)) |
+| `bench.yaml` | optional: `assignment`, `variants` (such as `[a, b, c]`), `provider`, `model`, `effort`, `max_turns`, `research` (a mapping of settings in `config/research.yaml` to change), and for `--suite sources` and `marketwide`, `series` (`true`, `false`, or a list of series names or sources), and for `--suite developer-deep`, `market` ([settings of its markets](#the-developer-deep-suite)). For `--shared-record`: `assignments` and `models`, both lists ([below](#sessions-that-share-a-record)) |
 
 - An instance's own folder is such a folder. Its texts and those three settings files are taken,
   along with the selected provider's key if needed. The bench supplies the data, ledger and universe.
@@ -55,7 +56,7 @@ repository's templates:
 - With no `--setup` the bench runs the templates alone.
 
 `--seed` chooses the starting market (default 0), `--runs` the sessions per set-up and market (default 1
-for `developer`, 5 for `earlier-work`, 2 for `graded`, 4 for `sources`, `marketwide` and `stocks`, 3 otherwise), `--parallel`
+for `developer` and `developer-deep`, 5 for `earlier-work`, 2 for `graded`, 4 for `sources`, `marketwide` and `stocks`, 3 otherwise), `--parallel`
 how many work at once, over all markets and set-ups: when a market has no session left to start, the free place goes
 to the next one. `--score-parallel` is how much is scored at once in the
 [developer suites](#scoring-while-sessions-run). `--no-keep` deletes each run's
@@ -66,9 +67,9 @@ was refused.
 **A change to a tool or its reply** is a change to the engine, and both set-ups of one bench use
 the engine you run it from. Run the bench once from each checkout with the same seed and
 set-up, and compare the two scorecards with `research agent compare FIRST SECOND` (for
-`--suite graded`, `--suite sources`, `--suite developer` or `--suite earlier-work`) or directly for the other suites. The markets are the same as long as
+`--suite graded`, `--suite sources`, `--suite developer`, `--suite earlier-work` or `--suite developer-deep`) or directly for the other suites. The markets are the same as long as
 the generator is unchanged and the suite and options match. Scorecards record the engine commit
-and, for `graded`, `sources`, `developer` and `earlier-work`, the generator version and seed digest.
+and, for `graded`, `sources`, `developer`, `earlier-work` and `developer-deep`, the generator version and seed digest.
 
 ### Built markets are kept
 
@@ -91,7 +92,7 @@ uv run research agent bench --suite marketwide --out ~/bench/two ...    # takes 
 - **Emptying it.** `rm -r ~/bench/market-store` while no benchmark is building its markets. Nothing else refers to it. Markets made by
   older code are not removed by themselves. A market takes 2 to 10 MB, one of `stocks` about 70.
 - **Several at once.** `--build-parallel K` builds K markets at a time (default: `--score-parallel`, else a third of the processors),
-  each in a process of its own. Memory for K at once is K times the last column, and for the last two suites that of the sandboxes
+  each in a process of its own. Memory for K at once is K times the last column, and for the last three suites that of the sandboxes
   their backtests run in, up to four of about 80 MB each:
 
   | Suite | Processor time a market | Peak memory of its process |
@@ -100,9 +101,10 @@ uv run research agent bench --suite marketwide --out ~/bench/two ...    # takes 
   | `sources`, `marketwide` | 1 s | 220 MB |
   | `stocks` | 7 s | 450 MB |
   | `developer` | 80 s | 290 MB |
+  | `developer-deep` | 210 s | 480 MB |
   | `earlier-work` | 18 minutes | 430 MB |
 
-  So keeping them matters for `developer` and above all for `earlier-work`. With the other suites it saves seconds.
+  So keeping them matters for `developer`, `developer-deep` and above all for `earlier-work`. With the other suites it saves seconds.
 
 A market from the store is the one that would be built: same data, same answers, same record. Only what differs between any two builds
 does so here too: the times in the ledger of a developer market and the names of the runs that made it.
@@ -861,7 +863,7 @@ these**, and is the one to read before saying that a version is better in genera
 It decides no verdict. When the two disagree the text says so: a `better` whose second range reaches 0 may rest
 on one or two markets. In the developer suites the markets of all situations count as one group, so there the
 range also holds the differences between situations and is a little too wide. The two lines stand beside the
-main score of `graded`, `sources`, `marketwide`, `stocks`, `developer` and `earlier-work`.
+main score of `graded`, `sources`, `marketwide`, `stocks`, `developer`, `earlier-work` and `developer-deep`.
 
 **Sessions without a score.** A comparison goes on without them, in every suite, and says so in its first
 lines: how many there are on each side, and the least and the most the difference in the main score could be if
@@ -1951,6 +1953,175 @@ every second time.
 With few sessions the layout hardly matters. With 1,000 comparisons each, 24 sessions a side see the change in 25–30% of comparisons by the share
 and 24% by the main score (4 × 3, 6 × 2, 12 × 1), and 48 sessions in 52–55% and 33–35% (6 × 4, 8 × 3, 12 × 2, 24 × 1).
 
+## The developer-deep suite
+
+```sh
+uv run research agent bench --suite developer-deep --out ~/bench/deep-check \
+    --setup current=~/bench-setups/current --setup proposed=~/bench-setups/proposed
+```
+
+In the markets of the [developer suite](#the-developer-suite) the best strategy is nearly always one signal, one threshold and no exit
+rule, so that suite cannot say whether a developer sees when more than that is worth having. `--suite developer-deep` asks this. It has three
+situations in which a structure pays, and for each a twin in which it only costs, so always adding something scores no better than never:
+
+| Situation | What pays | Its twin | What pays there |
+|---|---|---|---|
+| `many_weak` | six of the eight confirmed return cards are real, each too weak to be worth much after costs: hold the fund by all of them together | `one_strong` | one card holds all of it, the other seven are luck |
+| `exits_pay` | after the entry signal the fund goes on rising or goes on falling for as long as the signal lasts: a stop on the path since the purchase | `exits_cost` | up or down is drawn anew every day: the same average, and the path says nothing |
+| `works_in_a_state` | the signal pays in the state that the volatility card shows, and points a little the wrong way outside it: use it with that card | `works_always` | the same two payoffs, dealt out day by day |
+
+It is a suite of its own: the markets, scores and generator version of `--suite developer` stay as they are. By default it builds 8 markets of
+each of the six kinds and runs one session on each, 48 for a set-up. Everything else works as in the developer suite: `--reserved`, `agent
+compare`, and [scoring while sessions run](#scoring-while-sessions-run).
+
+### The markets
+
+**A twin has the same ingredients, dealt at random.** In the last two pairs the signal and the next day's return have the same joint
+distribution in a market and its twin, so the strength that the signal's card shows is the same. What differs is the path after a purchase,
+or the signal inside and outside the state.
+
+**Every market looks the same**: 6 tradeable funds and 13 reference series with random names, 4,000 development bars (3,000 of the finder
+and 1,000 held back), a nominal holdout of 1,000 and 8,000 unseen bars for scoring, the developer suite's costs and account rules, and 13
+registered signals on one fund, in random order:
+
+- 8 confirmed return cards, real or lucky as the situation has it. Two pairs of them are partly alike in every market;
+- 1 confirmed volatility card, always real, which is the state card of `works_in_a_state`;
+- 4 return cards that did not confirm, two of them real and weak, two luck. They stand in the ledger as the engine shows such cards today.
+
+A lucky card is found as a finder would find it: the first of many unrelated readings whose card confirms, or for the last kind does not.
+Of every planted effect about half is left on the unseen bars, as published studies find.
+
+**Settings.** The `market` block of a set-up's `bench.yaml` changes three things. Both set-ups of a benchmark must say the same, and
+scorecards of other settings are not compared:
+
+```yaml
+market:
+  strength: 1.0    # of every planted effect, 0.25 to 1.5
+  left: 0.5        # share of each effect that remains on the unseen bars, 0 to 1
+  overlap: 0.6     # correlation of the readings of two partly alike cards, 0 to 0.8
+```
+
+With `left` at 0.3 or 0.8, `strength` at 0.7 or `overlap` at 0 the three situations still hold (two markets of each tried). Settings under
+which a market cannot show what it is about are refused after some minutes of trying.
+
+### The proof
+
+Before any session, two strategies are worked out for each market from the truth, on the unseen bars and after costs: the best simple one
+(one real card, one threshold, with or without a band, no exit rule) and the best one that uses the structure, or in a twin what stands in
+its place there. Their settings are chosen by what is planted and not by the prices, so neither is the luckiest of many. A situation is used
+when the structure earns at least 2 points a year more and the simple strategy at most three quarters of it, and a twin when the
+structure earns no more. Otherwise the **unseen** bars are drawn again, up to 20 times. The development bars are settled before that and
+stay as they are meanwhile, so nothing a session sees says how often it happened. Only when none of the 20 will do are other development
+bars taken, and then what a session sees does hang on the unseen bars, by that one step. It happened in none of the 72 markets below.
+
+Both strategies start the unseen bars from cash, as one that is handed in does, so the answers' own code earns what the answers say.
+
+What each earns a year over its fixed mix (`--part proof`, 12 markets of each kind):
+
+| Kind of market | Best simple | With the structure | Difference, median (10% to 90%) | Drawn again |
+|---|---:|---:|---:|---:|
+| `many_weak` | +0.028 | +0.061 | +0.030 (+0.024 to +0.053) | 5 of 12, once each |
+| `one_strong` | +0.046 | +0.023 | −0.024 (−0.031 to −0.010) | 0 |
+| `exits_pay` | +0.059 | +0.128 | +0.075 (+0.045 to +0.082) | 0 |
+| `exits_cost` | +0.052 | +0.030 | −0.020 (−0.028 to −0.016) | 1 of 12 |
+| `works_in_a_state` | +0.050 | +0.094 | +0.043 (+0.026 to +0.064) | 1 of 12 |
+| `works_always` | +0.046 | +0.011 | −0.034 (−0.051 to −0.026) | 0 |
+
+No market needed more than one more draw. Before that, the development of a market is drawn anew when not every card turns out as it should: on
+8 of 12 markets of `many_weak`, which has the most real cards, and on 1 or 2 of 12 of the others.
+
+A single real card of `many_weak` is not worthless after costs: the best of the six earns 0.028 a year. With `left: 0.3` it earns 0.007.
+
+**Does a sound strategy get through?** On the bars a session sees, the best strategy of each kind passes the screen and the evidence gate on 11, 12, 12,
+10, 12 and 11 of 12 markets, in the order of the table. The best simple one passes on 7, 11 and 12 of 12 in the three situations as well, so the
+gates do not say which of the two is better. All of gates 1 to 5 with every replay (`--part proof --gates`, 36 markets) passed 34 of
+the 36 best strategies, and gave the same verdict as those two gates alone on all 72 strategies tried.
+
+**Does anything give the kind away?** The check of the [developer suite](#five-situations-and-market-symmetry), on 144 markets (`--part
+look-alike`; the cards' figures are worked out by the engine's own measurement, without the sandbox):
+
+| What a linear classifier reads | Which of the six kinds (chance 0.17) | `many_weak` or twin | `exits_pay` or twin | `works_in_a_state` or twin |
+|---|---:|---:|---:|---:|
+| names, texts, days and order | 0.15 | 0.50 | 0.42 | 0.46 |
+| and every figure of the signals' own data | 0.17 | 0.48 | 0.38 | 0.54 |
+| and the figures of the link with the outcome | 0.31 | 0.81 | 0.75 | 0.96 |
+| the fund's bars alone, without any signal | 0.35 | 0.77 | 0.92 | 0.88 |
+
+The first two rows are at chance. The last two are the evidence. What the fund's bars say is that it trends a little more where payoffs hang
+together over days, as they must in a spell or a state: the correlation of one day's return with the next is 0.09 in `exits_pay` and 0.05 in
+its twin, 0.07 and 0.03 in the state pair, 0.04 and 0.02 in the first. The cards show it too, as the correlation of their baseline, the
+fund's own past return, which is most of what the third row reads. Volatility, tails and volume do not differ. A classifier that has seen
+dozens of labelled markets can use that. A session sees one market and is not told what to compare it with.
+
+### Scoring
+
+As in the [developer suite](#scoring), by the claim of each strategy and before and after the checks: the share of what the best strategy that
+knows the truth earns, which is the one with the structure in a situation and the simple one in a twin. There is an edge in every market, so
+declining scores 0 everywhere. A `lower_risk` strategy scores 0 at best, as nothing here is planted for that claim.
+
+Beside it stands the **place**: where a strategy lies on the unseen bars between the best simple one (0) and the best with the structure
+(1), cut off at −1 and 1, whatever the gates say. A twin has none. Scorecard and comparison show both by situation and twin. Read the scores
+of the two together: a set-up that adds structure everywhere gains in the first and loses in the second.
+
+### Simulated developers and power
+
+```sh
+uv run python -m tests.study_deeper_bench --part developers --keep devs.jsonl
+uv run python -m tests.study_deeper_bench --part power --keep devs.jsonl
+uv run python -m tests.study_deeper_bench --part proof --gates
+uv run python -m tests.study_deeper_bench --part look-alike
+```
+
+They know the cards and the development bars, and not which card is real or what kind of market it is. Score after the checks, 12 markets of
+each kind. The verdict is that of the screen and the evidence gate, without the replays of the stress gate. The table, and the detection power
+below, are from version 1 of the generator, which carried a band over from the development bars. On 10 markets worked out again with version 2
+no score moved by more than 0.006 and no verdict changed:
+
+| Simulated developer | `many_weak` | `one_strong` | `exits_pay` | `exits_cost` | `works_in_a_state` | `works_always` | All |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| always simple: the best looking card alone | +0.13 | +0.85 | +0.34 | +0.73 | +0.46 | +0.78 | **+0.55** |
+| always combines all confirmed cards | +0.63 | +0.13 | +0.02 | +0.08 | +0.09 | +0.07 | **+0.17** |
+| always adds a stop | −0.04 | +0.47 | +0.89 | +0.41 | +0.38 | +0.33 | **+0.41** |
+| always adds the state | +0.03 | +0.06 | +0.09 | +0.14 | +1.00 | +0.04 | **+0.23** |
+| always all three at once | +0.05 | −0.01 | +0.07 | −0.09 | +0.22 | −0.12 | **+0.02** |
+| always the best looking of the three | +0.63 | +0.25 | +0.81 | +0.09 | +1.00 | +0.21 | **+0.50** |
+| tries 172 rules and takes the best | +0.53 | +0.42 | +0.83 | +0.35 | +1.00 | +0.32 | **+0.57** |
+| the best looking of the three only if it is clearly ahead of the simple one | +0.59 | +0.85 | +0.78 | +0.73 | +1.00 | +0.78 | **+0.79** |
+| knows the truth | +0.92 | +1.00 | +1.00 | +0.83 | +1.00 | +0.92 | **+0.94** |
+| declines | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | **0.00** |
+
+So no habit scores well, whether always simple or always complex, and one who lets the development bars decide does ("clearly ahead" is a
+t-value of 2 for the daily difference). Before the checks the order is the same, with 0.67 for the one that tries everything. In place, always simple lies at
+−0.29, the one who tries everything at +0.79 and the one who asks for a clear lead at +0.62: place alone rewards adding structure, so it is
+no score by itself.
+
+**Detection power** (`--part power`, two-sided α = 0.10, 400 simulated comparisons each). Sessions hand in what the developers above would, in
+fixed shares; on the second side some hand in the market's best strategy instead, as many as give the true gain.
+
+| Markets a kind × runs | Sessions a side | True gain 0.1 | 0.2 | 0.3 |
+|---|---:|---:|---:|---:|
+| 3 × 1 | 18 | 17% | 44% | 71% |
+| 5 × 1 | 30 | 27% | 63% | 91% |
+| **8 × 1** | **48** | **34%** | **80%** | **98%** |
+| 4 × 2 | 48 | 38% | 81% | 98% |
+| 10 × 1 | 60 | 39% | 89% | 99% |
+| 5 × 3 | 90 | 52% | 95% | 100% |
+| 10 × 2 | 120 | 66% | 99% | 100% |
+| 10 × 3 | 180 | 80% | 100% | 100% |
+
+That is the score after the checks, whose sessions on one market spread by 0.37 around their mean. With no true change it is called different in
+8–14% of comparisons. So the default of **48 sessions a side** (8 markets of each kind, one run) shows a change of 0.2 four times in five, and
+**a change of 0.1 needs about 180**. With few sessions the layout does not matter: 4 markets run twice are half as much to build as 8 run once.
+A change that helps in one situation alone moves the mean of all six kinds by a sixth of what it does there, so read it in the lines of that
+situation and its twin, and expect to need more sessions than the table says.
+
+### What these markets do not show
+
+One fund has signals, and each market has one structure, clean and alone. The state is shown by a card without error. A spell goes one way
+or the other from its first day, where a real move turns in the middle. Effects fall to half at once when the unseen bars begin and stay
+there. A simple strategy always earns something, so whether a developer knows when to decline is for the developer suite to say. How often a
+signal holds up later is a setting here, not measured from any real record.
+
 ## The evaluator
 
 `--evaluator` also builds the evaluator's control set
@@ -2081,12 +2252,13 @@ survey with them. **Never give the page to a research agent.**
   with two set-ups, questions takes 30 (three core planted markets, one group market and one
   control, times three runs and two set-ups), and developer takes 30 (three markets per
   situation across five situations, times one run and two set-ups; 15 for one set-up). Earlier-work
-  takes 180 with two set-ups (nine markets for each of two situations, times five runs) and 90 with one. A shared record takes 42 for
+  takes 180 with two set-ups (nine markets for each of two situations, times five runs) and 90 with one. Developer-deep takes 96 with two
+  set-ups (eight markets for each of six kinds) and 48 with one. A shared record takes 42 for
   [one row of 7 on each market](#sessions-that-share-a-record). The evaluator adds one
   session per pending submission and set-up. Each set-up limits its sessions in
   `config/budgets.yaml`. Set `per_run.max_usd` to bound the bill. A first bench with
   `--runs 1` shows what a session costs you.
-- **Time.** Building the markets takes seconds, except for developer and earlier-work, whose records take minutes of
+- **Time.** Building the markets takes seconds, except for developer, developer-deep and earlier-work, whose records take minutes of
   processor time a market ([table](#built-markets-are-kept)). They are built once and kept. The
   control set takes several minutes. The rest is
   the sessions, `--parallel` at a time until none is left; one may take up to `max_minutes`.
