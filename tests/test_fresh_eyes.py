@@ -140,8 +140,9 @@ def looked(tmp_path_factory):
     folder = tmp_path_factory.mktemp("fresh")
     inst, empty = instance(folder / "inst"), instance(folder / "empty")
     before = earlier_work(inst)
-    # a signal of another store, so that no id of the session is one it asks for or the sig-0001 of the tools' own examples
-    write(empty, {"signals/sig-0800/card.json": {"signal_id": "sig-0800", "store": "noise", "run": "run-before"}})
+    # work on another store, so that no id of the session is one it asks for or the sig-0001 of the tools' own examples
+    write(empty, {"signals/sig-0800/card.json": {"signal_id": "sig-0800", "store": "noise", "run": "run-before"},
+                  "nothing_found/nf-0800.json": {"report_id": "nf-0800", "store": "noise", "run": "run-before"}})
     agents = [Agent(where, WITHOUT) for where in (inst, empty)]
     for agent in agents:
         whole_session(agent, before["copied"], before["runs"][0] + "-t0001", before["ref"])
@@ -154,8 +155,7 @@ def looked(tmp_path_factory):
 def test_no_reply_depends_on_earlier_work(looked):
     inst, before, agent, replies, with_nothing_there = looked
     assert agent.used == {*ROLE_TOOLS["finder"], "stock_group"} == set(agent.session.tool_names)
-    for reply, other in zip(replies, with_nothing_there, strict=True):
-        assert reply == other
+    assert [pair for pair in zip(replies, with_nothing_there, strict=True) if pair[0] != pair[1]] == []
     everything = "\n".join(replies)
     asked = before["copied"]                                        # which the session named itself
     forbidden = [WORD, f"sig-{EARLIER_IDS:04d}", before["other claim"], *before["runs"][1:], "dc-0701"]

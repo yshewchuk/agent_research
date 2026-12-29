@@ -600,7 +600,10 @@ def _for_the_comparison(ctx: RunContext, trial: dict, values: np.ndarray) -> dic
     """What `research agent fresh-eyes` needs to know of a signal, the same way for sessions that see earlier work and
     those that do not: what it copies, and is closest to, among the signals registered before its session began, and
     whether it copies one of the session's own."""
-    before = compared_with(ctx, trial, values, [], ctx.whole_ledger, lambda card: (card.get("registered") or "") < ctx.record["started"])
+    def earlier(card: dict) -> bool:             # times are kept to the second, so one in the same second counts
+        return card.get("run") != ctx.run_id and (card.get("registered") or "") <= ctx.record["started"]
+
+    before = compared_with(ctx, trial, values, [], ctx.whole_ledger, earlier)
     own = compared_with(ctx, trial, values, [], OwnWork(ctx.whole_ledger, ctx.run_id))
     return {"copy_of_earlier": before["duplicate_of"], "most_similar_earlier": before["most_similar"],
             "copy_of_own": own["duplicate_of"]}
