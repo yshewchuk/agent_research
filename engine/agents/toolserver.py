@@ -781,7 +781,7 @@ def tool_definitions(role: str, store: str | None = None, record: dict | None = 
             schema = deepcopy(schema)
             schema["properties"].update(versions_of=_text("A signal's id: what was backtested with it.", 40),
                                         not_used_in={"type": "string", "enum": list(UNUSED)})
-            if store != TRACK:                       # that track lists confirmed signals only
+            if store != TRACK:                       # that track lists only what a strategy may read
                 schema["properties"]["confirmation"] = {"type": "string", "enum": [CONFIRMED, UNCONFIRMED]}
             if rule:
                 schema["properties"]["order"] = {"type": "string", "enum": ["strength"]}

@@ -12,7 +12,8 @@ from engine import confirmation, evaluation, tools
 from engine.cli import main
 from engine.evaluation import EvaluationError, evaluate_strategy
 from engine.ledger import Ledger
-from engine.runs import end_run
+from engine.runs import end_run, start_run
+from engine.storage import open_storage
 from tests.agentkit import ledger_rows
 from tests.stores import set_config
 from tests.test_boundaries import ON_AAA, SIGNAL, developer, needs_sandbox, strategy
@@ -86,7 +87,12 @@ def test_what_changes_later_does_not_undo_it_and_the_owners_pages_say_so(inst, m
         file.write_text(json.dumps(card))
     set_config(inst, "research", strategy_signals="confirmed")                       # and the setting is off again
     text = page(inst, "handoff", "--run", spec["run"])
-    assert "Now: unconfirmed (opposite sign), expected strength" in text and "The strategy stands" in text
+    assert "Now: unconfirmed (opposite sign), expected strength" in text and "By that rule it could not be read today. The strategy stands" in text
+    # the evaluator is shown the status, as ever, and nothing of the strengths
+    reviewer = start_run(inst, open_storage(inst), "evaluator", "disguised", strategy_id=spec["strategy_id"])["id"]
+    shown = tools.call_tool(inst, reviewer, "read_submission", {"strategy_id": spec["strategy_id"]})
+    assert shown["result"]["signals"][0]["confirmation"]["status"] == "unconfirmed" and "strength" not in json.dumps(shown["result"])
+    end_run(inst, reviewer)
     record = evaluate_strategy(inst, spec["strategy_id"], release=False)
     assert record["failure_category"] != confirmation.UNCONFIRMED_SIGNAL and record["report"]["gates"], record.get("failure")
     text = page(inst, "trace", "--strategy", spec["strategy_id"])

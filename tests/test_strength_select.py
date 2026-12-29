@@ -207,7 +207,8 @@ def test_finders_and_evaluators_get_the_same_under_either_setting(inst):
         set_config(inst, "research", strategy_signals=setting)
         with asking(inst) as ask:
             docs = [ask("finder", whole=True, **sent) for sent in ({}, {"id": "sig-0002"}, {"order": "strength"})]
-        record = ledger.runs()[-1]
+            docs.insert(0, tools.list_universe(inst, docs[0]["run"]))
+        record = ledger.read_run(docs[0]["run"])
         assert "signal_rule" not in record and docs[-1]["rejection"]["message"].startswith("unknown input field(s): order")
         found.append(json.dumps([{k: v for k, v in d.items() if k not in ("run", "trial_id", "run_totals")} for d in docs]))
     assert found[0] == found[1]
