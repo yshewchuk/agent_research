@@ -19,6 +19,11 @@ walk_forward_train_bars: 756   # the first training window; each later one also 
 walk_forward_test_bars: 252    # each test block
 walk_forward_gap: 5            # bars left out between the end of training and the start of its test
 max_strategies_per_signal:     # strategies that may be submitted on one signal; empty: no limit
+# Which signals a strategy may read. confirmed, also when the line is absent: those whose result on the bars held back is
+# clearly on the finder's side. strength: those, and any other whose expected strength from all its years is at least
+# least_strength, in t a year; developers then choose by it (docs/ranking.md, "Choosing signals by strength").
+# strategy_signals: strength
+# least_strength: 0.25
 # A strategy may hold only the funds named in the outcomes of the signals it reads, their inverse
 # funds (inverse_of in config/universe.yaml) and cash; anything else is refused at backtest and at
 # submission and rejected in evaluation. true when the line is absent.
