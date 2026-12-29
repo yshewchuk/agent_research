@@ -605,12 +605,13 @@ def compare_scorecards(first: str | Path | Sequence[str | Path], second: str | P
 
 def _compare_suite(doc_a: dict, path_a: Path, doc_b: dict, path_b: Path, setup_a: str | None, setup_b: str | None,
                    deals: int, alpha: float) -> dict:
+    from .pool import DEVELOPER_SUITES
     ba, bb = doc_a["bench"], doc_b["bench"]
 
     suite_a, suite_b = ba.get("suite") or "basic", bb.get("suite") or "basic"
     if suite_a != suite_b:
         raise AgentError(f"cannot compare different suites: {suite_a!r} vs {suite_b!r}")
-    if suite_a in ("developer", "earlier-work"):
+    if suite_a in DEVELOPER_SUITES:
         from .developer_scorecard import compare_developer_scorecards
         return compare_developer_scorecards(doc_a, path_a, doc_b, path_b,
                                             setup_a=setup_a, setup_b=setup_b, deals=deals, alpha=alpha)
@@ -619,7 +620,7 @@ def _compare_suite(doc_a: dict, path_a: Path, doc_b: dict, path_b: Path, setup_a
         return compare_sources_scorecards(doc_a, path_a, doc_b, path_b,
                                           setup_a=setup_a, setup_b=setup_b, deals=deals, alpha=alpha)
     if suite_a != "graded":
-        raise AgentError(f"scorecard comparison requires --suite graded, sources, marketwide, stocks, developer or earlier-work scorecards, not {suite_a!r}")
+        raise AgentError(f"scorecard comparison requires --suite graded, sources, marketwide, stocks, developer, earlier-work or developer-deep scorecards, not {suite_a!r}")
 
     for label, doc in (("first", doc_a), ("second", doc_b)):
         why = _is_unfinished(doc)
@@ -765,7 +766,8 @@ def compared_scored(result: dict, *groups: str) -> dict[str, tuple[int, int]]:
 
 
 def _format_suite_comparison(result: dict) -> str:
-    if result.get("suite") in ("developer", "earlier-work"):
+    from .pool import DEVELOPER_SUITES
+    if result.get("suite") in DEVELOPER_SUITES:
         from .developer_scorecard import format_developer_comparison
         return format_developer_comparison(result)
     if result.get("suite") in ("sources", "marketwide", "stocks"):

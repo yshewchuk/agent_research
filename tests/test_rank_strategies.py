@@ -1,0 +1,650 @@
+"""The owner's ranking of strategies by what is expected of them from here (engine/ranking/strategies.py)."""
+import copy
+import dataclasses
+import json
+import math
+import re
+import shutil
+from datetime import timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from engine import cli, paper, runs, similar
+from engine.config import ConfigError
+from engine.gates import CLAIMS, FALLING, LOWER_RISK, RETURN, STEADY, evaluate
+from engine.gates.calibration import known_good
+from engine.gates.claims import Comparison
+from engine.gates.claims import figures as claim_figures
+from engine.gates.core import cut_inputs, release_once
+from engine.gates.edge import standard_errors
+from engine.ledger import Ledger
+from engine.ranking import strategies as listing
+from engine.ranking import strategy_check, strategy_evidence
+from engine.ranking.strategies import ENOUGH, Listing, expect, figures_count, listed, report, settings_of, strategy_list, trusted
+from engine.ranking.strategy_check import Case, NotReadable, check, check_text
+from engine.ranking.strategy_evidence import Side, Strategy, as_one, development_side, read
+from engine.ranking.strategy_model import RANGE, Settings, expected, lucky_best, together, worth
+from engine.sessions import next_session
+from engine.storage import open_storage
+from tests import study_rank_strategies as study
+from tests.paperkit import HOLD, HOLDOUT, SEEN, START, World, bars, closes_of
+from tests.stores import set_config
+from tests.test_ranking import card
+
+CONSTRAINTS = {"long_only": True, "allow_shorting": False, "allow_margin": False, "max_orders_per_week": 20}
+YEARS = 10.0
+SEALED = 9.99                    # in the years of a final test: any figure made of it would show
+
+
+# ---------- made-up records ----------
+
+def figures(edge=0.04, t=3.0, change=-0.2, fall=0.2):
+    return {"strategy": {"yearly_return": 0.08 + edge, "downside_swings": 0.1, "worst_fall": fall, "worst_months": -0.05, "most_invested": 0.9},
+            "fixed_mix": {"yearly_return": 0.08, "downside_swings": 0.1, "worst_fall": 0.3, "worst_months": -0.08, "most_invested": 0.6},
+            "difference": {"yearly_return": edge, "yearly_return_range_90": [edge - 0.03, edge + 0.03], "annual_edge": edge, "edge_t": t,
+                           "downside_swings": change, "downside_t": 4.0},
+            "steady": {"over_mix": 0.5, "over_mix_t": 3.0, "over_plain": 0.3, "over_plain_t": 2.5},
+            "declines": {"beyond_mix": 10 * edge, "beyond_mix_t": t, "days_in_declines": 0.2}}
+
+
+def evaluation(spec, *, near=(), dear=None, tries=20, passed=True, sealed=None, **found):
+    """As the evaluator records one that stopped before the final test. `sealed`: what a final test would leave in it."""
+    neighbours = [{"parameter": "a", "value": v, "permitted": True, "annual_edge": e, "t": 1.0} for v, e in enumerate(near)]
+    gates = [{"gate": i, "name": name, "passed": True, "checks": [], "numbers": {}}
+             for i, name in enumerate(("account_fit", "audit", "stress", "screen", "evidence"), 1)]
+    gates[1]["numbers"] = {"bars": int(YEARS * 252), "average_weights": {"BBB": 0.5}, "edge": {"annual_edge": 0.04, "t": 3.0, "returns": 2519}}
+    gates[2]["checks"] = [{"name": "costs", "passed": True, "numbers": {"runs": [
+        {"multiple": 1, "annual_edge": 0.04}, *([] if dear is None else [{"multiple": 2, "annual_edge": dear}])]}},
+        {"name": "nearby_parameters", "passed": True, "numbers": {"neighbours": [*neighbours, {"parameter": "a", "value": 99, "permitted": False}]}}]
+    gates[4]["passed"] = passed
+    out = {"strategy_id": spec["strategy_id"], "checksum": spec["checksum"], "claim": spec.get("claim", "return"),
+           "verdict": "holdout_not_released", "holdout_released": False, "failure_category": None,
+           "holdout": {"last_day": str(HOLDOUT), "bars": 504}, "subject": {"trials": {"total": tries}},
+           "figures": {"development": figures(**found)}, "maximum_risk": {"development": {"highest": 0.2}},
+           "thresholds": {"bars_per_year": 252, "edge": {"fixed_mix_every_bars": 21}, "evidence": {"edge_share": 0.5},
+                          "falling_markets": {"min_fall": 0.1, "rise_to_end": 0.2}},
+           "report": {"gates": [*gates, {"gate": 6, "name": "holdout", "passed": None, "checks": [], "numbers": {}}],
+                      "verdict": "holdout_not_released", "holdout_released": False}}
+    if sealed is not None:
+        out["figures"]["holdout"] = figures(edge=sealed, change=-0.9, fall=0.77)
+        out["maximum_risk"]["holdout"] = {"highest": sealed}
+        out["report"]["gates"][-1].update(passed=False, numbers={"bars": 504, "total_return": sealed, "max_drawdown": 0.77},
+                                          checks=[{"name": "edge_t", "passed": False, "numbers": {"annual_edge": sealed, "t": sealed}}])
+        out.update(verdict="rejected", failure={"gate": "holdout", "checks": ["edge_t"]})
+    return out
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    w = World(tmp_path / "ranked", monkeypatch)
+    monkeypatch.setattr(similar, "sandbox_factory", paper.sandbox_factory)
+    monkeypatch.setattr(runs, "Runner", lambda config: w.runner)
+    real = runs.build_working_copy
+
+    def capped(storage, cache, cap, *args, **kwargs):
+        assert cap == SEEN                                       # never a day of a final test in a working copy
+        return real(storage, cache, cap, *args, **kwargs)
+
+    monkeypatch.setattr(runs, "build_working_copy", capped)
+    run = runs.start_run(w.inst, open_storage(w.inst), "developer", "curated")
+    runs.end_run(w.inst, run["id"])
+    w.run = run["id"]
+    return w
+
+
+def add(world, code=HOLD, title="made up", claim="return", signals=(), **more):
+    """A strategy that passed the checks on development data."""
+    if signals:
+        code = f"SIGNALS = {list(signals)!r}\n" + code
+    sid = world.strategy(code, title=title, verdict=None, run=world.run, claim=claim, development={
+        "full_period": {"annualised_return": 0.12, "annualised_volatility": 0.1, "sharpe": 1.0, "max_drawdown": 0.2, "orders": 400, "turnover": 50.0}})
+    world.ledger.write_evaluation(evaluation(world.ledger.read_strategy(sid), **more))
+    return sid
+
+
+def release(world, sid):
+    spec = world.ledger.read_strategy(sid)
+    world.ledger.record_holdout_release({"checksum": spec["checksum"], "strategy_id": sid, "signals": spec["signals"]})
+
+
+def text(world, **options):
+    return "\n".join(report(strategy_list(world.inst, **options)))
+
+
+def made(sid="str-0001", claim=RETURN, edge=0.04, noise=0.1, years=YEARS, tries=1, unseen=(0.0, 0.0), strength=0.0, signals=(), **more):
+    return Strategy({"strategy_id": sid, "title": sid}, claim, {"return": Side(noise, (years, edge), paper=unseen)}, edge, 1, tries,
+                    strength={"return": strength}, signals=frozenset(signals), **more)
+
+
+# ---------- the sealed years ----------
+
+def test_a_final_test_counts_only_once_its_release_is_recorded(world):
+    one, two = add(world, title="one"), add(world, HOLD.replace("AAA", "BBB"), title="two")
+    before = text(world, cards_only=True)
+    # the same strategies, whose evaluations now also hold what their sealed years would have given
+    for sid in (one, two):
+        world.ledger.write_evaluation(evaluation(world.ledger.read_strategy(sid), sealed=SEALED))
+    assert text(world, cards_only=True) == before
+    assert "The final tests of 2 of the listed strategies are not opened. Nothing of those years was read." in before
+    release(world, one)
+    after = text(world, cards_only=True)
+    assert after != before and after.index("str-0001") < after.index("str-0002")
+    first, second = after.split("   1.  ")[1].split("   2.  ")
+    assert ", final test +" in first and "final test 2.0 years" in first and "Worst fall -77.0%" in first
+    assert ", final test +" not in second and "final test not opened" in second
+    assert "The final tests of 1 of the listed strategies are not opened." in after
+
+
+def test_no_field_of_an_unopened_test_is_even_touched(world, monkeypatch):
+    """Whatever is read of an evaluation before the release comes from its development side: the rest breaks on touch."""
+    class Sealed(dict):
+        def _touched(self, *args):
+            raise AssertionError("a sealed field was read")
+
+        __getattribute__ = __getitem__ = __iter__ = __len__ = __bool__ = __contains__ = __eq__ = __str__ = __repr__ = _touched
+
+    sid = add(world, sealed=SEALED)
+    before = text(world, cards_only=True)
+    real = Ledger.evaluations
+
+    def closed(self, strategy_id=None):
+        out = copy.deepcopy(real(self, strategy_id))
+        for e in out:
+            e["figures"]["holdout"] = e["maximum_risk"]["holdout"] = e["failure"] = Sealed()
+            e["report"]["gates"][-1].update(checks=Sealed(), numbers=Sealed(), passed=Sealed())
+        return out
+
+    monkeypatch.setattr(Ledger, "evaluations", closed)
+    assert text(world, cards_only=True) == before and "   1.  +" in before
+    release(world, sid)
+    with pytest.raises(AssertionError, match="sealed"):
+        strategy_list(world.inst, cards_only=True)
+
+
+def test_prices_after_the_cap_change_nothing(world):
+    add(world, title="one")
+    add(world, HOLD.replace("AAA", "BBB"), title="two", edge=0.03)
+    before = text(world)
+    assert re.search(r"worst day -\d\.\d%", before)
+    prices = closes_of(HOLDOUT)
+    kept = len(closes_of(SEEN)["AAA"])
+    world.store(HOLDOUT, bars(HOLDOUT, {fund: np.concatenate([p[:kept], p[kept:] * np.linspace(0.5, 0.01, len(p) - kept)])
+                                        for fund, p in prices.items()}))
+    assert text(world) == before
+
+
+def test_a_release_for_another_strategy_or_checksum_opens_nothing(world):
+    sid = add(world, sealed=SEALED)
+    before = text(world, cards_only=True)
+    world.ledger.record_holdout_release({"checksum": "a" * 64, "strategy_id": sid, "signals": []})
+    assert text(world, cards_only=True) == before
+    spec = world.ledger.read_strategy(sid)
+    world.ledger.record_holdout_release({"checksum": spec["checksum"], "strategy_id": "str-0099", "signals": []})
+    assert text(world, cards_only=True) == before
+
+
+def test_the_signals_new_days_count_only_where_no_final_test_can_reach_them(world, monkeypatch):
+    world.ledger.write_signal({k: v for k, v in card(1).items() if k != "signal_id"}, "def signal(data): return 1")
+    add(world, signals=["sig-0001"])
+    asked = []
+    monkeypatch.setattr(listing, "ranking", lambda inst, store, cards_only, parallel, new_days, through, real=listing.ranking: (
+        asked.append(new_days), real(inst, store, cards_only, parallel, new_days, through))[1])
+    first = next_session(HOLDOUT + timedelta(days=10))
+    world.ledger.add_new_days([{"signal_id": "sig-0001", "first_day": str(first), "average_day": 0.9, "range_90": [0.8, 1.0], "days": 250}])
+    without = text(world, cards_only=True)                       # no holdout_last_day: a test runs to the store's last day
+    set_config(world.inst, "evaluation", holdout_last_day=str(first))
+    assert text(world, cards_only=True) == without and "new days (research signals new-days) are left out" in without
+    set_config(world.inst, "evaluation", holdout_last_day=str(HOLDOUT))
+    counted = text(world, cards_only=True)
+    assert asked == [False, False, True] and counted != without and "left out" not in counted
+
+
+def test_a_signal_without_new_days_says_nothing_of_their_safety(world):
+    """`new-days` keeps a row for a signal that it could not measure, which has no days: the list is still made."""
+    world.ledger.write_signal({k: v for k, v in card(1).items() if k != "signal_id"}, "def signal(data): return 1")
+    add(world, signals=["sig-0001"])
+    without = {"signal_id": "sig-0001", "outcome": "forward_return", "days": 0}
+    world.ledger.add_new_days([without])
+    set_config(world.inst, "evaluation", holdout_last_day=str(HOLDOUT))
+    assert "str-0001" in text(world, cards_only=True)
+    safe = strategy_evidence.new_days_are_safe
+    early, late = ({**without, "first_day": str(d), "days": 5} for d in (HOLDOUT, HOLDOUT + timedelta(days=1)))
+    assert safe([without, late], HOLDOUT) and not safe([without, early], HOLDOUT) and not safe([early, without], HOLDOUT)
+    # without holdout_last_day nothing that was measured is safe, and there is nothing to leave out where nothing was
+    assert safe([without], None) and not safe([without, late], None)
+
+
+def test_a_signal_measured_after_the_cap_says_nothing_of_a_strategy(world):
+    """Once the owner moves the cap, a later signal is measured on days that an earlier strategy's test still seals."""
+    def signal(number, **more):
+        world.ledger.write_signal({k: v for k, v in card(number, 4.0, 2.0, run=f"run-{number}", **more).items() if k != "signal_id"},
+                                  f"def signal(data): return {number}")
+    signal(1)
+    add(world, signals=["sig-0001"])
+    before = text(world, cards_only=True)
+    later = {"last_day": "2026-01-20", "measurements": card(1)["unseen"]["measurements"], "judged": {"rule": 2, "result_less_lean": 0.05, "range_90": [0.049, 0.051]}}
+    signal(2, duplicate_of="sig-0001", unseen=later)
+    signal(3, symbol="BBB", unseen=later)
+    assert text(world, cards_only=True) == before
+    assert listing.ranking(world.inst, "curated", True).entries[0].strength.expected > 1          # and they would have changed it
+
+
+# ---------- the expected result ----------
+
+def test_the_formula_and_its_parts():
+    s = Settings(development_year=0.5, caution=10, picked=0.5, support=0.3)
+    e = expected((10, 0.06), (2, 0.04), (1, -0.02), 0.1, 20, 0.5, s, s.caution)
+    below = 0.5 * 10 + 2 + 1 + 10
+    assert e.parts == pytest.approx({"development": 0.5 * 10 * 0.06 / below, "test": 2 * 0.04 / below, "paper": -0.02 / below,
+                                     "picked": -0.5 * 0.5 * lucky_best(20) * math.sqrt(10) * 0.1 / below, "support": 10 * 0.3 * 0.5 * 0.1 / below})
+    assert e.expected == pytest.approx(sum(e.parts.values()))
+    assert e.high - e.expected == pytest.approx(RANGE * 0.1 / math.sqrt(below))
+    assert lucky_best(1) == 0 and lucky_best(5) < lucky_best(50) and lucky_best(100) == pytest.approx(2.5, abs=0.03)
+    assert together([0.3, 0.4, -5.0]) == pytest.approx(0.5) and together([]) == 0
+
+
+def test_more_tries_lower_it_and_unseen_years_weigh_more_than_development():
+    plain = expect(made(), Settings())
+    assert expect(made(tries=100), Settings()).expected < expect(made(tries=10), Settings()).expected < plain.expected
+    good, seen = expect(made(unseen=(5.0, 0.04)), Settings()), expect(made(years=YEARS + 5), Settings())
+    assert good.expected > seen.expected > plain.expected and good.error < seen.error
+    # a strategy that fades loses its place by itself, and age alone gives none
+    assert expect(made(unseen=(5.0, -0.02)), Settings()).expected < plain.expected
+    assert expect(made(edge=0.0, years=40), Settings()).expected == 0
+
+
+def test_smaller_swings_are_worth_what_the_evaluator_would_give_up_for_them():
+    from engine.gates.claims import may_be_given_up
+    assert worth(-0.2, 0.08, 2.0) == pytest.approx(float(may_be_given_up(0.08, -0.2, 2.0))) == pytest.approx(0.08 * (1 - math.sqrt(0.8)))
+    assert worth(0.2, 0.08, 2.0) < 0 == worth(-0.2, -0.05, 2.0)
+    assert worth(-0.2, 0.08, 4.0) < worth(-0.2, 0.08, 2.0)       # the more return counts, the less calm is worth
+
+
+def test_the_average_of_the_settings_counts_and_not_the_best(world):
+    add(world, title="alone")
+    add(world, HOLD.replace("AAA", "BBB"), title="spike", near=(0.0, 0.01, -0.01), dear=0.01)
+    out = text(world, cards_only=True)
+    assert out.index("| alone") < out.index("| spike")
+    assert "Development: +1.0 a year as the average of 4 settings, +4.0 as submitted, +1.0 at twice the costs" in out
+    assert "Development: +4.0 a year; only one setting is on record, not known at twice the costs" in out
+    assert "40 orders a year, 5.0 times the account traded" in out
+
+
+def test_strong_signals_raise_the_start_and_near_copies_among_them_count_once(world):
+    for number, (t, more) in enumerate(((4.0, {}), (4.0, {"duplicate_of": "sig-0001"}), (4.0, {"symbol": "BBB"}), (0.5, {"symbol": "CCC"})), 1):
+        world.ledger.write_signal({k: v for k, v in card(number, t, t / 2, run=f"run-{number}", **more).items() if k != "signal_id"},
+                                  f"def signal(data): return {number}")
+    names = {}
+    for name, signals in (("none", []), ("weak", ["sig-0004"]), ("strong", ["sig-0001"]), ("copies", ["sig-0001", "sig-0002"]),
+                          ("two", ["sig-0001", "sig-0003"])):
+        names[name] = add(world, HOLD + f"# {name}\n", signals=signals)
+    found = {row.strategy.strategy_id: row for row in strategy_list(world.inst, cards_only=True).jobs[RETURN]}
+    part = {name: found[sid].expected.parts["support"] for name, sid in names.items()}
+    assert part["none"] == 0 < part["weak"] < part["strong"] < part["two"]
+    assert len(found[names["copies"]].strategy.signals) == 1 and part["copies"] == pytest.approx(part["strong"])
+
+
+@pytest.mark.parametrize("claim", CLAIMS)
+def test_every_job_is_read_from_a_real_evaluation(claim):
+    """The figures come from the evaluator itself, a released test among them, so that the fields are the ones it writes."""
+    inputs, good = known_good(seed=0)
+    cap = len(inputs.market) - 756
+    settings = {"stress": {"missed_order_seeds": 1, "resampling_samples": 20}, "evidence": {"samples": 20, "threshold": 0.0, "min_position_changes": 0},
+                "screen": {"min_t": 0.0}, "steady_growth": {"plain_mix": {inputs.tradeable[0]: 0.6, inputs.tradeable[1]: 0.4}, "samples": 100}}
+    done = evaluate(dataclasses.replace(good, claim=claim), cut_inputs(inputs, cap), release_holdout=release_once(lambda: inputs),
+                    settings=settings, constraints=CONSTRAINTS, starting_cash=100_000, holdout_bars=756)
+    side = development_side({"report": done.as_dict(), "figures": done.figures, "thresholds": done.settings})
+    spec = {"strategy_id": "str-0001", "claim": claim, "checksum": "x", "development": {"full_period": {"annualised_volatility": 0.12}}}
+    s = read(spec, side, 2.0)
+    assert set(s.sides) == ({"return", "risk"} if claim in (RETURN, LOWER_RISK) else {"return"})
+    assert s.settings > 3 and s.dear is not None and s.dear < s.submitted and 0 < s.fall < 1
+    assert s.sides["return"].development[0] == pytest.approx(cap / 252) and s.sides["return"].noise > 0
+    assert "holdout" not in side["gates"] and "holdout" not in json.dumps(side["figures"])
+    if "holdout" in done.figures:
+        gate = next(g for g in done.as_dict()["gates"] if g["name"] == "holdout")
+        strategy_evidence.add_test(s, side, {"figures": done.figures["holdout"], "bars": gate["numbers"]["bars"]}, 2.0)
+        assert s.sides["return"].test[0] > 0 and s.test == "opened"
+    else:
+        assert claim != RETURN
+
+
+# ---------- the paper account ----------
+
+def test_every_recorded_day_on_paper_counts(world):
+    # a strategy that its final test approved, followed for some days, and one that was never followed
+    sid, other = add(world, sealed=0.01), add(world, HOLD.replace("AAA", "BBB"))
+    release(world, sid)
+    done = world.ledger.evaluations(sid)[-1]
+    done.pop("evaluation_id"), done.pop("recorded")
+    done["report"]["gates"][-1]["checks"][0]["numbers"]["fair_benchmark_weights"] = {"AAA": 0.2, "BBB": 0.2}
+    world.ledger.write_evaluation(dict(done, verdict="passed", failure=None))
+    without = {r.strategy.strategy_id: r for r in strategy_list(world.inst, cards_only=True).jobs[RETURN]}
+    day = START
+    for _ in range(6):
+        world.evening(day)
+        day = next_session(day)
+    days = world.record(sid).days
+    assert days
+    rows = {r.strategy.strategy_id: r for r in strategy_list(world.inst, cards_only=True).jobs[RETURN]}
+    own = np.array([d["equity"] for d in days]) / np.array([100_000, *(d["equity"] for d in days[:-1])]) - 1
+    mix = [d["comparisons"]["fair_mix"]["equity"] for d in days]
+    mix = np.array(mix) / np.array([100_000, *mix[:-1]]) - 1
+    years, result = rows[sid].strategy.sides["return"].paper
+    assert (years, result) == pytest.approx((len(days) / 252, (own - mix).sum() / (len(days) / 252)))
+    assert rows[sid].expected.parts["paper"] != 0 and rows[other].expected == without[other].expected
+
+
+def followed(own, mix, market=None, cash=0.0):
+    """A paper account with these daily returns, its fixed mix's and the benchmark fund's."""
+    def equity(returns):
+        return 1000 * np.cumprod(1 + np.asarray(returns, dtype=float))
+
+    sides = zip(equity(own), equity(mix), equity(mix if market is None else market))
+    days = [{"equity": a, "adjustment": 0.0, "cash_return": cash, "comparisons": {
+        "fair_mix": {"equity": b, "adjustment": 0.0}, "buy_and_hold": {"equity": c, "adjustment": 0.0}}} for a, b, c in sides]
+    return SimpleNamespace(record=SimpleNamespace(days=days, account={"simulator": {"starting_cash": 1000}}),
+                           evaluation={"thresholds": {"falling_markets": {"min_fall": 0.1, "rise_to_end": 0.2}}})
+
+
+def on_paper(claim, *accounts):
+    s = made(claim=claim, years=10)
+    if claim in (RETURN, LOWER_RISK):
+        s.sides["risk"] = Side(0.01, (10, 0.01))
+    for account in accounts:
+        strategy_evidence.add_paper(s, account, {"bars_per_year": 252, "figures": figures()}, 2.0)
+    return s
+
+
+def test_each_job_is_measured_on_paper_by_its_own_comparison():
+    rng = np.random.default_rng(1)
+    mix = rng.normal(0.0003, 0.01, 126)
+    # half the swings of the mix and the same return on average
+    calm = on_paper(LOWER_RISK, followed(mix.mean() + (mix - mix.mean()) / 2, mix))
+    assert calm.sides["risk"].paper == pytest.approx((0.5, 0.08 * (1 - math.sqrt(0.5))), abs=2e-3)
+    assert calm.sides["return"].paper == pytest.approx((0.5, 0.0), abs=0.02)
+    # steadier: the mix is brought to the strategy's own swings, so half of the mix gains nothing and a steady lead does
+    assert on_paper(STEADY, followed(mix / 2, mix)).sides["return"].paper == pytest.approx((0.5, 0.0), abs=1e-9)
+    assert on_paper(STEADY, followed(mix / 2 + 0.0004, mix)).sides["return"].paper == pytest.approx((0.5, 0.0004 * 252))
+    # a fall of a fifth in 20 of 120 days: only they count, as so many years as development had for them (a fifth of its days)
+    market = np.r_[np.full(50, 0.001), np.full(20, -0.011), np.full(50, 0.02)]
+    fell = on_paper(FALLING, followed(np.where(market < 0, 0.001, 0.005), np.zeros(120), market))
+    assert fell.sides["return"].paper == pytest.approx((20 / 252 / 0.2, 20 * math.log(1.001) / (20 / 252 / 0.2)))
+    assert on_paper(FALLING, followed(np.full(60, 0.001), np.zeros(60), np.full(60, 0.001))).unseen_years == 0
+    # two accounts, one after the other, are one running total
+    twice = on_paper(RETURN, followed(np.full(63, 0.001), np.zeros(63)), followed(np.full(63, 0.0), np.zeros(63)))
+    assert twice.sides["return"].paper == pytest.approx((0.5, 0.0005 * 252))
+
+
+def test_lower_risk_gives_the_same_days_the_same_figure_on_every_path():
+    rng = np.random.default_rng(2)
+    mix = rng.normal(0.0, 0.012, 504)
+    mix += 0.0004 - mix.mean()                                   # a mix that lost has no return to price the swings at
+    own = 0.7 * mix + rng.normal(0.0005, 0.002, 504)
+    found = claim_figures(Comparison(own, mix, np.zeros(504), 21, 252), 21)
+    side = {"gates": {"audit": {"numbers": {"bars": 504}}}, "figures": found, "bars_per_year": 252}
+    s = read({"strategy_id": "str-0001", "claim": LOWER_RISK}, side, 2.0)
+    strategy_evidence.add_test(s, side, {"figures": found, "bars": 504}, 2.0)
+    strategy_evidence.add_paper(s, followed(own, mix), side, 2.0)
+    for part in s.sides.values():
+        assert part.test == pytest.approx(part.development) and part.paper == pytest.approx(part.development) and part.development[1] != 0
+    # the error is that of the growth too: the one the evaluator worked its range out from
+    assert s.sides["return"].noise == pytest.approx(standard_errors((np.log1p(own) - np.log1p(mix))[None], 21)[0] * 252 * math.sqrt(2), rel=1e-4)
+    # what a stretch adds is the growth in it, also in the first days on paper, which a compounded year would blow up
+    first = made(claim=LOWER_RISK)
+    strategy_evidence.add_paper(first, followed([0.03], [0.01]), side, 2.0)
+    years, result = first.sides["return"].paper
+    assert years * result == pytest.approx(math.log(1.03 / 1.01))
+
+
+@pytest.mark.parametrize("where", ("development", "test"))
+@pytest.mark.parametrize("change, why", (({"strategy": {}}, "lacks the yearly return"), ({"fixed_mix": {"yearly_return": None}}, "lacks the yearly return"),
+                                         ({"strategy": {"yearly_return": -1.0, "worst_fall": 1.0}}, "-100%")))
+def test_lower_risk_without_a_growth_to_work_out_is_named_with_the_reason(world, where, change, why):
+    """An older evaluation without one of the two yearly returns, or an account that lost everything: no figure is guessed."""
+    sid = add(world, claim=LOWER_RISK, sealed=0.01)
+    release(world, sid)
+    assert "   1.  +" in text(world, cards_only=True)
+    done = world.ledger.evaluations(sid)[-1]
+    done.pop("evaluation_id"), done.pop("recorded")
+    done["figures"]["development" if where == "development" else "holdout"].update(change)
+    world.ledger.write_evaluation(done)
+    out = text(world, cards_only=True)
+    assert "Passed on development, but not ranked:\n  str-0001: " in out and why in out and "   1.  " not in out
+    assert ("in its final test" in out) == (where == "test")
+
+
+def test_lower_risk_on_paper_that_lost_everything_has_no_growth():
+    with pytest.raises(ValueError, match="-100%"):
+        on_paper(LOWER_RISK, followed([0.01, -1.0], [0.01, 0.01]))
+
+
+# ---------- near-copies, limits, shares ----------
+
+def test_near_copies_stand_together_and_count_once(world):
+    add(world, title="first", edge=0.06)
+    add(world, HOLD + "\n# a copy\n", title="copy", edge=0.02, tries=300)
+    add(world, HOLD.replace("AAA", "BBB"), title="other", edge=0.05)
+    found = strategy_list(world.inst)
+    rows = found.jobs[RETURN]
+    together_ = next(r for r in rows if r.strategy.copies)
+    assert len(rows) == 2 and [c.strategy_id for c in together_.strategy.copies] == ["str-0002"]
+    assert together_.strategy.sides["return"].development == pytest.approx((YEARS, 0.04)) and together_.strategy.tries == 300
+    assert sum(r.share for r in rows) == pytest.approx(1)
+    out = "\n".join(report(found))
+    assert "3 that passed the checks on development data, 2 with near-copies counted once" in out
+    assert "Counted once with its near-copies, by their average: str-0002." in out
+    assert re.search(r"Share of the money, were it split by expected result: \d+%", out) and "They are not advice" in out
+
+
+def test_near_copies_do_not_add_up_their_unseen_days():
+    one, two = made("str-0001", unseen=(1.0, 0.06)), made("str-0002", unseen=(1.0, 0.02))
+    assert as_one([one, two]).sides["return"].paper == pytest.approx((1.0, 0.04))
+    assert as_one([one, made("str-0003")]).sides["return"].paper == (1.0, 0.06)
+    assert as_one([one, two]).test == "not opened" and as_one([one, dataclasses.replace(two, test="opened")]).test == "opened for str-0002 only"
+
+
+def test_a_strategy_beyond_a_limit_of_the_owner_is_listed_apart(world):
+    add(world, title="wild", fall=0.4)
+    add(world, HOLD.replace("AAA", "BBB"), title="tame", fall=0.1)
+    assert "Beyond a limit" not in text(world, cards_only=True)                # the defaults hold no limit
+    set_config(world.inst, "data", strategy_ranking={"worst_fall": 0.25})
+    found = strategy_list(world.inst, cards_only=True)
+    assert [s.strategy_id for s, _ in found.apart] == ["str-0001"] and [r.strategy.strategy_id for r in found.jobs[RETURN]] == ["str-0002"]
+    assert "str-0001  worst fall -40.0%, limit -25.0%  | wild" in "\n".join(report(found))
+    # what is not known does not keep to a limit
+    set_config(world.inst, "data", strategy_ranking={"worst_day": 0.5})
+    assert len(strategy_list(world.inst, cards_only=True).apart) == 2 and strategy_list(world.inst).apart == []
+    set_config(world.inst, "data", strategy_ranking={"orders_a_year": 39})
+    assert "40 orders a year, limit 39" in text(world, cards_only=True)
+
+
+def test_settings_that_make_no_sense_are_refused(world):
+    assert settings_of(world.inst) == Settings()                 # the template and the code hold the same defaults
+    for wrong in ({"cautoin": 3}, {"caution": -1}, {"picked": "much"}, {"caution": None}, {"return_weight": 0}, [1]):
+        set_config(world.inst, "data", strategy_ranking=wrong)
+        with pytest.raises(ConfigError):
+            settings_of(world.inst)
+
+
+# ---------- how much may be believed ----------
+
+def test_only_the_order_is_to_be_trusted_until_unseen_years_bear_the_figures_out():
+    many = [made(f"str-{i:04d}", unseen=(4.0, 0.03), edge=0.06, signals=[i]) for i in range(40)]
+    right = [dataclasses.replace(s, sides={"return": dataclasses.replace(s.sides["return"], paper=(
+        4.0, expect(s, Settings(), unseen=False).expected))}) for s in many]
+    size, slope, low, high = trusted(right, Settings())
+    assert size > ENOUGH and slope == pytest.approx(1) and figures_count((size, slope, low, high))
+    assert not figures_count(trusted(right[:3], Settings())) and trusted([made()], Settings()) is None and not figures_count(None)
+    # all on one signal: one strategy's worth of evidence
+    same = [dataclasses.replace(s, signals=frozenset([7])) for s in right]
+    assert trusted(same, Settings())[0] == pytest.approx(size / 40) and not figures_count(trusted(same, Settings()))
+    # enough of them, and they came to nothing
+    empty = [dataclasses.replace(s, sides={"return": dataclasses.replace(s.sides["return"], paper=(4.0, 0.0))}) for s in many]
+    assert trusted(empty, Settings())[0] > ENOUGH and not figures_count(trusted(empty, Settings()))
+
+    def head(strategies):
+        more = dict(unranked={}, others=0, failed={}, replayed=True, paper_out={}, new_days=True)
+        return "\n".join(report(listed("curated", strategies, Settings(), {}, **more)))
+    assert "ONLY THE ORDER IS TO BE TRUSTED" in head([made()]) and "Nothing unseen has been counted yet" in head([made()])
+    assert "hold" in head(right[:3]) and "ONLY THE ORDER" in head(right[:3])
+    assert "ONLY THE ORDER" not in head(right) and "did 1.0 times what this list forecast" in head(right)
+    assert "does not bear the figures out" in head(empty)
+
+
+def test_what_is_not_listed_is_named(world):
+    add(world, passed=False)
+    assert text(world) == "No strategy of the curated store has passed the checks on development data; 1 did not."
+    add(world, HOLD.replace("AAA", "BBB"), t=None)
+    world.strategy(HOLD.replace("AAA", "CCC"), verdict=None)     # never evaluated
+    out = text(world, cards_only=True)
+    assert "str-0002: its record lacks the figures its job is measured by" in out or "str-0002: a figure of the evaluation is missing" in out
+    assert "Not listed: 2 more, which did not pass the checks on development data." in out
+
+
+def test_the_command_writes_nothing(world, capsys):
+    add(world)
+    before = world.ledger.commit_count()
+    assert cli.main(["strategies", "rank", "--instance", str(world.inst.path)]) == 0
+    out = capsys.readouterr().out
+    assert "ONLY THE ORDER IS TO BE TRUSTED" in out and "nothing unseen yet" in out and "Return: more than the fixed mix" in out
+    assert world.ledger.commit_count() == before and not list(world.inst.cache_dir.glob("workingcopy-*"))
+
+
+def test_nothing_an_agent_can_reach_names_the_list():
+    """No tool, role, assignment or session code knows of it, so no agent sees it or learns that tries count in it."""
+    root = Path(listing.__file__).resolve().parents[2]
+    words = re.compile(r"strategy_ranking|strategies rank|ranking\.strateg|strategy_(?:list|model|evidence|check)\b")
+    seen = [f for folder in ("engine/tools", "engine/agents", "engine/sandbox", "templates") for f in (root / folder).rglob("*")
+            if f.is_file() and f.suffix in (".py", ".md", ".yaml") and words.search(f.read_text())]
+    assert [f.relative_to(root).as_posix() for f in seen] == ["templates/config/data.yaml"]
+
+
+# ---------- the check on a benchmark ----------
+
+def benchmark(folder, markets=6, sessions=3, **bench):
+    """A finished developer benchmark as its files look: what came later follows the average of the settings."""
+    cells = {}
+    for m in range(markets):
+        rows = []
+        for i in range(1, sessions + 1):
+            place = folder / "trials" / "base" / f"m{m}" / "runs" / f"{i:02d}" / "ledger-copy"
+            place.mkdir(parents=True)
+            ledger, edge, near = Ledger(place), 0.02 + 0.01 * ((m + 2 * i) % 5), 0.004 * ((3 * m + i) % 7)
+            ledger.write_signal({k: v for k, v in card(1).items() if k != "signal_id"}, "def signal(data): return 1")
+            full = {"annualised_return": 0.1 + edge, "annualised_volatility": 0.1, "sharpe": 1.0, "max_drawdown": 0.2, "orders": 90, "turnover": 9.0}
+            sid = ledger.write_strategy({
+                "title": "made up", "status": "submitted", "store": "disguised", "seen_through": 2520, "params": {}, "signals": ["sig-0001"], "claim": "return",
+                "checksum": f"{m:032d}{i:032d}", "trials": {"run": {"trials": 5}, "signals": {"sig-0001": {"trials": 2}}},
+                "development": {"bars": 2520, "full_period": full, "outlook": {"figures": figures(edge), "evidence": {"share": 0.1 * i}},
+                                "nearby_parameters": [{"parameter": "a", "value": 1, "stats": {**full, "annualised_return": 0.1 + near}},
+                                                      {"parameter": "a", "value": 2, "breach": {}, "stats": {**full, "annualised_return": 9.0}}]}},
+                "PARAMS = {}")[0]["strategy_id"]
+            shutil.rmtree(place / ".git")
+            rows.append({"label": f"{i:02d}", "instance": "/gone/run-1", "scored": True, "strategies": [
+                {"strategy_id": sid, "gates_passed": i < 3, "unseen_measure": edge + near}]})
+        cells[f"m{m}"] = {"runs": rows}
+    cells["m0"]["runs"] += [{"label": "07", "scored": True, "strategies": []}, {"label": "08", "scored": False},
+                            {"label": "09", "scored": True, "strategies": [{"strategy_id": "str-0001", "unseen_measure": 1.0}]}]
+    (folder / "scorecard.json").write_text(json.dumps({"bench": {"suite": "developer", "reserved": False, "finished": "now", **bench}, "cells": {"base": cells}}))
+    return folder
+
+
+def test_the_check_ranks_what_the_sessions_knew_and_leaves_the_folder_alone(tmp_path):
+    folder = benchmark(tmp_path / "bench")
+    before = {f: f.read_bytes() for f in folder.rglob("*") if f.is_file()}
+    found = check(folder)
+    assert len(found.cases) == 18 and found.left_out == {"the records of the session are gone": 1}
+    one = next(c for c in found.cases if c.market == "m1" and c.passed and c.scores["the evidence check alone"] == 0.1)
+    s = Strategy({"strategy_id": "x"}, RETURN, {"return": Side(0.05 / 3 * math.sqrt(10), (10, (0.05 + 0.016) / 2)), "risk": Side(
+        0.08 * math.sqrt(0.8) / 2 * -math.log(0.8) / 4 * math.sqrt(10), (10, worth(-0.2, 0.08, 2)))}, 0.05, 2, 7)
+    s.strength = {"return": strategy_check.signal_strengths([card(1)])["sig-0001"][2]}
+    # the setting that broke a rule is no setting, and the signals of the market give the start
+    assert one.scores["this list"] == pytest.approx(expect(s, Settings()).expected) and one.scores["the development result alone"] == 0.05
+    out = "\n".join(check_text(found))
+    assert "18 strategies of 6 markets" in out and "All that were handed in: 18 strategies, 6 markets" in out
+    assert "Those that passed the checks on development data, as in the list: 12 strategies, 6 markets" in out
+    assert "This list is better than the evidence check alone" in out and "Lower risk" not in out
+    assert before == {f: f.read_bytes() for f in folder.rglob("*") if f.is_file()}
+
+
+def test_a_folder_that_cannot_tell_the_truth_is_refused(tmp_path, world, capsys):
+    for name, more, why in (("a", {"suite": "earlier-work"}, "suite earlier-work"), ("b", {"reserved": True}, "reserved"), ("c", {"finished": None}, "not finished")):
+        with pytest.raises(NotReadable, match=why):
+            check(benchmark(tmp_path / name, markets=1, sessions=1, **more))
+        assert cli.main(["strategies", "rank", "--instance", str(world.inst.path), "--check", str(tmp_path / name)]) == 1
+        assert why in capsys.readouterr().out
+    with pytest.raises(NotReadable, match="no scorecard"):
+        check(tmp_path)
+    good = {"suite": "developer", "finished": "now"}
+    for i, card_ in enumerate(({"bench": None}, [], {"bench": []}, {"bench": good, "cells": [1]}, {"bench": good, "cells": {"base": [1]}},
+                               {"bench": good, "cells": {"base": {"m0": None}}}, {"bench": good, "cells": {"base": {"m0": {"runs": [1]}}}},
+                               {"bench": good, "cells": {"base": {"m0": {"runs": [{"scored": True, "strategies": ["str-0001"]}]}}}},
+                               {"bench": good, "cells": {"base": {"m0": {"runs": [{"scored": True, "strategies": [{"strategy_id": "str-0001", "unseen_measure": "much"}]}]}}}})):
+        (tmp_path / f"torn{i}").mkdir()
+        (tmp_path / f"torn{i}" / "scorecard.json").write_text(json.dumps(card_))
+        assert cli.main(["strategies", "rank", "--instance", str(world.inst.path), "--check", str(tmp_path / f"torn{i}")]) == 1
+        assert "no scorecard.json of a finished benchmark" in capsys.readouterr().out
+    few = "\n".join(check_text(check(benchmark(tmp_path / "d", markets=2, sessions=1))))
+    assert "Too few to say anything" in few and "This list" not in few
+
+
+def test_an_order_is_called_better_only_when_its_range_says_so():
+    rng = np.random.default_rng(0)
+
+    def cases(noise, count=60):
+        truth = rng.normal(size=count)
+        return [Case(f"m{i // 3}", RETURN, True, {"this list": t + rng.normal() * noise, "the development result alone": t + rng.normal() * 3,
+                                                  "the evidence check alone": t + rng.normal() * noise}, t) for i, t in enumerate(truth)]
+    found = strategy_check.judged(cases(0.5))
+    value, low, high = found["this list"]["order"]
+    assert low < value < high and value > 0.7 and found["this list"]["thirds"][1] > 0
+    assert found["the development result alone"]["over"][1] > 0                # clearly better than this one
+    assert found["the evidence check alone"]["over"][1] < 0 < found["the evidence check alone"]["over"][2]
+    assert strategy_check.order_agrees(np.ones(5), np.arange(5.0)) == 0 and strategy_check.order_agrees(np.arange(5.0), np.arange(5.0)) == pytest.approx(1)
+
+
+# ---------- the study behind the defaults ----------
+
+def test_the_study_gives_equal_truths_equal_ranks():
+    truth = np.array([0.0, 0.0, 1.0])
+    r = {"years": np.ones(3), "unseen": np.zeros(3), "came": np.zeros(3), "tries": np.ones(3), "strength": np.zeros(3), "true": truth}
+    one, other = (study.judged([{**r, "average": np.array(x)}], Settings())["order"] for x in ([10, 20, 30], [20, 10, 30]))
+    assert one == pytest.approx(other) and 0 < one < 1           # which of two worthless ones stands first is no matter
+    # a record in which all came out the same has no order to find, and still says how far off the figures are
+    some = {**r, "average": np.array([10, 20, 30])}
+    both = study.judged([some, {**some, "true": np.zeros(3)}], Settings())
+    assert both["order"] == pytest.approx(one) and both["too_high"] > study.judged([some], Settings())["too_high"] > 0
+
+
+def test_a_market_of_the_study_is_taken_up_only_with_its_own_settings(tmp_path, monkeypatch):
+    built = []
+
+    def build(seed, situation):
+        built.append(seed)
+        return SimpleNamespace(signal_map={})
+
+    monkeypatch.setattr(study, "build_env", build)
+    monkeypatch.setattr(study, "_developer", lambda env, rng: None)
+    job = (tmp_path, "m01", "nothing", 7, 2)
+    rows = tmp_path / "trials" / "made-up" / "m01" / "rows.json"
+    study._market(job)
+    study._market(job)
+    assert built == [7] and len(json.loads(rows.read_text())["runs"]) == 2 and not list(rows.parent.glob("*.part"))
+    for other in ((tmp_path, "m01", "nothing", 7, 3), (tmp_path, "m01", "nothing", 8, 2), (tmp_path, "m01", "else", 7, 2)):
+        with pytest.raises(SystemExit, match="another folder"):
+            study._market(other)
+    rows.write_text(rows.read_text()[:20])                       # a write that was cut short
+    study._market(job)
+    assert built == [7, 7] and len(json.loads(rows.read_text())["runs"]) == 2
+
+
+def test_the_study_asks_the_evidence_check_as_it_is_now():
+    """Of a real made-up market, for a job whose evidence check is asked through Judge."""
+    env = study.build_env(*[(key, situation) for _, situation, key in study.market_plan(0, 1)][0])
+    signal = next(k for k, v in env.signal_map.items() if v.kind == "forward_return")
+    z = study._norm_dev(env.sig_arrays[signal])
+    found = study._backtest(env, lambda: study._BandSource(z, env.target, 1.0, enter=0.1, exit_=-0.1, weight=0.8), STEADY, shows=True)
+    assert 0 <= found["development"]["outlook"]["evidence"]["share"] <= 1

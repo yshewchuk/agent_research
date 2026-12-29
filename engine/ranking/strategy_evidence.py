@@ -1,0 +1,342 @@
+"""What the record says of each strategy: its development result over all settings on record, its final test where that was
+opened, and its paper account.
+
+THE SEALED YEARS. The days after a strategy's cap are held back for its final test. They are read here in one place only,
+`final_test`, and only once the ledger holds the release of that very strategy's test. Until then `development_side`
+gives what comes from the days up to the cap, and nothing else of an evaluation counts: not its verdict, which a test
+decides, and not its last gate. The strategies are run again only on their run's own capped copy (engine/similar.py).
+Their signals are ranked beside those that were measured on no later day than the strategy's cap, and their new days
+count only where `new_days_are_safe`.
+
+What is measured is what the evaluator compares for the job (engine/gates), as a yearly return, but for lower risk:
+
+    return            the return over the fixed mix at the strategy's own average holdings
+    lower risk        the yearly log growth over that mix's (`growth_over`), where the evaluator compares compounded
+                      yearly returns; what its smaller swings are worth is the risk's part
+    steady growth     how much steadier than the harder of the two mixes, times the strategy's own yearly volatility
+    falling markets   the growth over the fixed mix in the declines, spread over all years. Unseen days count by the
+                      declines in them: a stretch without one says nothing about it
+
+For return and lower risk, what the strategy's swings are worth beside the mix's comes on top (strategy_model.worth). The
+other two already hold their risk.
+"""
+from __future__ import annotations
+
+import math
+import statistics
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from ..gates import FALLING, GATES, LOWER_RISK, RETURN, STEADY, claim_of
+from ..gates.declines import decline_days
+from ..ledger import Ledger
+from ..paper import FAIR_MIX, Account
+from ..paper_page import growth
+from ..util import parse_date
+from .strategy_model import RANGE, worth
+
+YEAR = 252
+NONE = (0.0, 0.0)                # no years, no result
+RISK_APART = (RETURN, LOWER_RISK)                # jobs whose measure leaves the risk out
+
+
+@dataclass(frozen=True)
+class Side:
+    """The return or the risk of one strategy. Stretches are (years, yearly result)."""
+    noise: float                 # how far one year's result lies from the next
+    development: tuple[float, float]
+    test: tuple[float, float] = NONE
+    paper: tuple[float, float] = NONE
+
+    def __post_init__(self):
+        if not all(math.isfinite(x) for x in (self.noise, *self.development, *self.test, *self.paper)):
+            raise ValueError("a figure of the evaluation is missing")
+
+
+@dataclass
+class Strategy:
+    spec: dict
+    claim: str
+    sides: dict[str, Side]       # "return", and "risk" where it is judged apart
+    submitted: float             # the development result of the settings that were handed in
+    settings: int                # how many settings `development` is the average of
+    tries: float
+    dear: float | None = None    # the development result at twice the costs
+    fall: float | None = None    # the worst on every day that may be read
+    day: float | None = None
+    orders: float | None = None  # a year
+    turnover: float | None = None                # times the account, a year
+    test: str = "not opened"
+    strength: dict[str, float] = field(default_factory=dict)      # of its signals together, for each side
+    signals: frozenset = frozenset()             # their places among the ranked signals, near-copies as one
+    copies: list["Strategy"] = field(default_factory=list)
+
+    @property
+    def strategy_id(self) -> str:
+        return self.spec["strategy_id"]
+
+    @property
+    def unseen_years(self) -> float:
+        return max(s.test[0] + s.paper[0] for s in self.sides.values())
+
+
+# ---------- the sealed years ----------
+
+def development_side(evaluation: Mapping) -> dict:
+    """What an evaluation says of the days up to the cap. Whatever a final test left in it is not passed on."""
+    gates = [g for g in (evaluation.get("report") or {}).get("gates") or [] if g["name"] in GATES[:-1]]
+    return {"gates": {g["name"]: g for g in gates}, "figures": (evaluation.get("figures") or {}).get("development"),
+            "tries": ((evaluation.get("subject") or {}).get("trials") or {}).get("total"),
+            "bars_per_year": (evaluation.get("thresholds") or {}).get("bars_per_year", YEAR)}
+
+
+def final_test(ledger: Ledger, spec: Mapping, evaluation: Mapping) -> dict | None:
+    """What the final test said: None until the ledger records the release of this strategy's test."""
+    release = ledger.holdout_release(spec["checksum"])
+    if (release is None or release.get("strategy_id") != spec["strategy_id"]
+            or evaluation.get("checksum") != spec["checksum"]):
+        return None
+    gate = next((g for g in (evaluation.get("report") or {}).get("gates") or [] if g["name"] == GATES[-1]), {})
+    return {"figures": (evaluation.get("figures") or {}).get("holdout"), "bars": (gate.get("numbers") or {}).get("bars")}
+
+
+def new_days_are_safe(rows: Sequence[Mapping], last_day) -> bool:
+    """Whether what `research signals new-days` kept of the signals lies after every final test still to come. Without
+    `holdout_last_day` a test runs to the store's last day, those days among them. A row of a signal that could not be
+    measured holds no day and no result, so it says nothing against it and is passed over."""
+    first_days = [parse_date(row["first_day"]) for row in rows if row.get("first_day") is not None]
+    return not first_days or (last_day is not None and not isinstance(last_day, int) and min(first_days) > parse_date(last_day))
+
+
+# ---------- figures of an evaluation ----------
+
+def passed_development(side: Mapping) -> bool:
+    return all((side["gates"].get(name) or {}).get("passed") is True for name in GATES[:-1])
+
+
+def _over(value, t) -> float:
+    """The standard error behind a value and its t."""
+    return abs(value / t) if t else math.nan
+
+
+def growth_over(own: float | None, mix: float | None) -> float:
+    """The yearly log growth of a strategy over its mix's, from their compounded yearly returns: the sum of the daily ones
+    over the years. Lower risk is measured in it on every path. A compounded year is none for the paper account, whose
+    first days it would raise to a full year."""
+    if own is None or mix is None:
+        raise ValueError("its record lacks the yearly return of the strategy or of its mix, so its growth over the mix is not known")
+    if min(own, mix) <= -1:
+        raise ValueError("its account or the mix's lost everything (-100% or less), which leaves no growth to compare")
+    return math.log1p(own) - math.log1p(mix)
+
+
+def _main(claim: str, found: Mapping, years: float, volatility: float | None) -> tuple[float, float]:
+    """(yearly result, its standard error) of one stretch, by the job's own measure."""
+    d = found["difference"]
+    if claim == LOWER_RISK:
+        own, mix = ((found.get(k) or {}).get("yearly_return") for k in ("strategy", "fixed_mix"))
+        growth_ = growth_over(own, mix)
+        low, high = (growth_over(mix + end, mix) for end in d["yearly_return_range_90"])
+        return growth_, (high - low) / 2 / RANGE
+    if claim == STEADY:
+        gain, t = min((found["steady"][k], found["steady"][f"{k}_t"]) for k in ("over_mix", "over_plain"))
+        return gain * volatility, _over(gain, t) * volatility
+    if claim == FALLING:
+        gain, t = found["declines"]["beyond_mix"], found["declines"]["beyond_mix_t"]
+        return gain / years, _over(gain, t) / years
+    return d["annual_edge"], _over(d["annual_edge"], d["edge_t"])
+
+
+def _risk(found: Mapping, mix_return: float, weight: float) -> tuple[float, float]:
+    """(what the swings beside the mix's are worth a year, its standard error). Every stretch is priced at the mix's
+    yearly return on development, so that a good or bad year of the market does not pass for a calmer strategy."""
+    change, t = found["difference"]["downside_swings"], found["difference"]["downside_t"]
+    if change is None or not t or change <= -1 or mix_return <= 0:
+        return NONE
+    error = _over(math.log1p(change), t)
+    return worth(change, mix_return, weight), mix_return * (1 + change) ** (1 / weight) / weight * error
+
+
+def _at_settings(claim: str, rows: Sequence[Mapping], years: float, volatility: float | None,
+                 mix_return: float) -> list[tuple[float, float | None]]:
+    """(result, change of the swings or None) of each row of the stress checks that ran. For lower risk they record the
+    difference in yearly return alone, which is set on the mix of the submitted settings, whose own mix is much the same."""
+    out = []
+    for row in rows:
+        if claim == STEADY and row.get("over_mix") is not None and row.get("over_plain") is not None:
+            out.append((min(row["over_mix"], row["over_plain"]) * volatility, None))
+        elif claim == FALLING and row.get("beyond_mix") is not None:
+            out.append((row["beyond_mix"] / years, None))
+        elif claim == LOWER_RISK and row.get("return_difference") is not None:
+            out.append((growth_over(mix_return + row["return_difference"], mix_return), row.get("downside_change")))
+        elif claim == RETURN and row.get("annual_edge") is not None:
+            out.append((row["annual_edge"], None))
+    return out
+
+
+def _near_backtest(claim: str, development: Mapping, base: float) -> list[tuple[float, float | None]]:
+    """The settings of the developer's backtest, where no evaluation holds them. It keeps their plain returns only, so
+    each is set `base` and how far its return, or for steady growth its steadiness, lies from the submitted one's."""
+    full = development.get("full_period") or {}
+    name, times = ("sharpe", full.get("annualised_volatility")) if claim == STEADY else ("annualised_return", 1.0)
+    if claim == FALLING or full.get(name) is None or times is None:
+        return []
+    found = [row["stats"][name] for row in development.get("nearby_parameters") or []
+             if "breach" not in row and (row.get("stats") or {}).get(name) is not None]
+    return [(base + (growth_over(x, full[name]) if claim == LOWER_RISK else (x - full[name]) * times), None) for x in found]
+
+
+def _checks(side: Mapping, name: str, rows: str) -> list[dict]:
+    checks = (side["gates"].get("stress") or {}).get("checks") or []
+    return [r for c in checks if c["name"] == name for r in (c.get("numbers") or {}).get(rows) or []]
+
+
+def tries_of(spec: Mapping) -> int:
+    """What the spec says was tried: by its session, and by those that found its signals."""
+    trials = spec.get("trials") or {}
+    behind = [b.get("trials", 0) for b in (trials.get("signals") or {}).values() if b]
+    return max(1, int((trials.get("run") or {}).get("trials") or 0) + sum(behind))
+
+
+def read(spec: dict, side: Mapping, weight: float) -> Strategy:
+    """A strategy from its development side alone. Raises ValueError where a figure its job needs is not there."""
+    claim, found, development = claim_of(spec), side["figures"], spec.get("development") or {}
+    full = development.get("full_period") or {}
+    try:
+        numbers = (side["gates"].get("audit") or {}).get("numbers") or {}
+        edge = numbers.get("edge") or {}
+        years = (numbers.get("bars") or edge.get("returns") or development["bars"]) / side["bars_per_year"]
+        if found is None and claim == RETURN:                    # before evaluations held the figures of every job
+            found = {"difference": {"annual_edge": edge["annual_edge"], "edge_t": edge["t"], "downside_swings": None, "downside_t": None}}
+        volatility = full.get("annualised_volatility")
+        base, error = _main(claim, found, years, volatility)
+        mix_return = (found.get("fixed_mix") or {}).get("yearly_return") or 0.0
+        rows = [r for r in _checks(side, "nearby_parameters", "neighbours") if r.get("permitted")]
+        near = _at_settings(claim, rows, years, volatility, mix_return) if side["gates"] else _near_backtest(claim, development, base)
+        sides = {"return": Side(error * math.sqrt(years), (years, statistics.fmean([base, *(r for r, _ in near)])))}
+        if claim in RISK_APART:
+            calm, error = _risk(found, mix_return, weight)
+            others = [worth(change, mix_return, weight) for _, change in near if change is not None]
+            sides["risk"] = Side(error * math.sqrt(years), (years, statistics.fmean([calm, *others])))
+        dear = _at_settings(claim, [r for r in _checks(side, "costs", "runs") if r.get("multiple") == 2], years, volatility, mix_return)
+    except (KeyError, TypeError, IndexError, ZeroDivisionError) as e:
+        raise ValueError("its record lacks the figures its job is measured by") from e
+    return Strategy(spec, claim, sides, base, 1 + len(near), side.get("tries") or tries_of(spec), dear[0][0] if dear else None,
+                    (found.get("strategy") or {}).get("worst_fall", full.get("max_drawdown")),
+                    orders=None if full.get("orders") is None else full["orders"] / years,
+                    turnover=None if full.get("turnover") is None else full["turnover"] / years)
+
+
+def add_test(s: Strategy, side: Mapping, test: Mapping | None, weight: float) -> None:
+    """Count the final test, once it may be read (`final_test`)."""
+    if test is None:
+        return
+    s.test = "opened"
+    found, bars = test["figures"], test["bars"]
+    if not found or not bars:
+        s.test = "opened, without a result"
+        return
+    years, development = bars / side["bars_per_year"], side["figures"] or {}
+    if s.claim == FALLING:
+        # as many years as development had for so many days of decline
+        years *= (found["declines"]["days_in_declines"] or 0.0) / development["declines"]["days_in_declines"]
+    if years <= 0 or (s.claim == STEADY and found["steady"]["over_mix"] is None):
+        s.test = "opened, too short for this job to say anything"
+    else:
+        full = (s.spec.get("development") or {}).get("full_period") or {}
+        try:
+            result = _main(s.claim, found, years, full.get("annualised_volatility"))[0]
+        except ValueError as e:                                  # not left out: a test that lost everything must not go unseen
+            raise ValueError(f"in its final test, {e}") from e
+        s.sides["return"] = _with(s.sides["return"], test=(years, result))
+    if "risk" in s.sides and found["difference"]["downside_swings"] is not None:
+        mix_return = (development.get("fixed_mix") or {}).get("yearly_return") or 0.0
+        s.sides["risk"] = _with(s.sides["risk"], test=(years, worth(found["difference"]["downside_swings"], mix_return, weight)))
+    s.fall = max(s.fall or 0.0, found["strategy"]["worst_fall"] or 0.0)
+
+
+def _with(side: Side, **stretch) -> Side:
+    return Side(**{**side.__dict__, **stretch})
+
+
+# ---------- the paper account ----------
+
+def _swings(returns: np.ndarray) -> float:
+    return math.sqrt(float((np.minimum(returns, 0.0) ** 2).mean()))
+
+
+def add_paper(s: Strategy, account: Account, side: Mapping, weight: float) -> None:
+    """Count every recorded day of one paper account, against the fixed mix it is followed beside. A steady-growth
+    strategy is set against that mix only: the account follows no plain mix."""
+    days = account.record.days
+    if not days:
+        return
+    cash = account.record.account["simulator"]["starting_cash"]
+    entries = [d["comparisons"].get(FAIR_MIX) for d in days]
+    if any(e is None for e in entries):
+        raise ValueError("its paper record has no fixed mix beside it")
+    own, mix = (growth(e, cash)[0] - 1 for e in (days, entries))
+    if s.claim == LOWER_RISK:
+        growth_over(own.min(), mix.min())                        # raises where a day lost everything
+    years, development = len(days) / side["bars_per_year"], side["figures"] or {}
+    if s.claim == RETURN:
+        result = (own - mix).sum() / years
+    elif s.claim == STEADY:
+        rate = np.array([d["cash_return"] for d in days])
+        size = mix.std() and own.std() / mix.std()               # the mix at the strategy's own volatility
+        result = ((own - rate) - size * (mix - rate)).sum() / years
+    else:
+        ahead = np.log1p(own) - np.log1p(mix)
+        if s.claim == FALLING:
+            limits = account.evaluation["thresholds"][FALLING]
+            market = growth([d["comparisons"]["buy_and_hold"] for d in days], cash)[0] - 1
+            inside = decline_days(market[None], limits["min_fall"], limits["rise_to_end"])[0] > 0
+            years, ahead = years * inside.mean() / development["declines"]["days_in_declines"], ahead[inside]
+        result = ahead.sum() / years if years else 0.0
+    if years:
+        s.sides["return"] = _with(s.sides["return"], paper=_joined(s.sides["return"].paper, (years, float(result))))
+    if "risk" in s.sides and (beside := _swings(mix)) > 0:
+        mix_return = (development.get("fixed_mix") or {}).get("yearly_return") or 0.0
+        calm = worth(_swings(own) / beside - 1, mix_return, weight)
+        s.sides["risk"] = _with(s.sides["risk"], paper=_joined(s.sides["risk"].paper, (len(days) / side["bars_per_year"], calm)))
+    path = np.concatenate([[1.0], np.cumprod(1 + own)])
+    s.fall = max(s.fall or 0.0, float(np.max(1 - path / np.maximum.accumulate(path))))
+    if s.day is not None:
+        s.day = min(s.day, float(own.min()))
+
+
+def _joined(*stretches: tuple[float, float]) -> tuple[float, float]:
+    """Stretches as one: every year counts the same."""
+    years = sum(y for y, _ in stretches)
+    return (years, sum(y * r for y, r in stretches) / years) if years else NONE
+
+
+# ---------- near-copies ----------
+
+def as_one(members: Sequence[Strategy]) -> Strategy:
+    """Near-copies as one strategy under the name of the first: the average of what each shows, never the best, and the
+    largest number of tries. Their unseen days are much the same days, so those are averaged too and not added up."""
+    if len(members) == 1:
+        return members[0]
+
+    def middle(values):
+        known = [v for v in values if v is not None]
+        return statistics.fmean(known) if known else None
+
+    sides = {}
+    for name in members[0].sides:
+        some = [m.sides[name] for m in members]
+        sides[name] = Side(middle(x.noise for x in some), *(
+            (middle(y for y, _ in have), _joined(*have)[1]) if (have := [st for x in some if (st := getattr(x, part))[0] > 0]) else NONE
+            for part in ("development", "test", "paper")))
+    first, opened = members[0], [m for m in members if m.test != "not opened"]
+    return Strategy(first.spec, first.claim, sides, middle(m.submitted for m in members), sum(m.settings for m in members),
+                    max(m.tries for m in members), middle(m.dear for m in members),
+                    max((m.fall for m in members if m.fall is not None), default=None),
+                    min((m.day for m in members if m.day is not None), default=None),
+                    middle(m.orders for m in members), middle(m.turnover for m in members),
+                    f"{opened[0].test} for {', '.join(m.strategy_id for m in opened)} only" if opened else "not opened",
+                    {name: middle(m.strength.get(name) for m in members) for name in first.strength},
+                    frozenset().union(*(m.signals for m in members)), list(members[1:]))

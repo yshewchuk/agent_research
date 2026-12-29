@@ -449,6 +449,17 @@ def test_runs_with_other_look_ahead_bands_are_recomputed_apart(world):
         (4, ["sig-0001", "sig-0003"]), (8, ["sig-0002"])]
 
 
+def test_the_first_signal_on_a_group_has_nothing_above_it_to_take_out():
+    rng, on = np.random.default_rng(5), {"kind": "forward_group_return", "symbols": ["AAA", "BBB", "CCC", "DDD"], "horizon": 5}
+    y = rng.normal(size=(900, 4))
+    values = {f"sig-000{n}": Values(list(range(900)), 0.2 * y + rng.normal(size=y.shape), y) for n in (1, 2)}
+    ranked = [evidence.entry([card(n, 3.0, 1.1, outcome=on)]) for n in (1, 2)]
+    evidence.add_to_those_above(ranked, values)
+    first, second = (e.adds for e in ranked)
+    assert first["above"] == 0 and first["alone"] == first["beside"] > 0.1
+    assert second["above"] == 1 and 0 < second["beside"] < second["alone"]
+
+
 def test_a_signal_adds_what_those_above_it_do_not_hold():
     rng = np.random.default_rng(5)
     a, b = rng.normal(size=1500), rng.normal(size=1500)

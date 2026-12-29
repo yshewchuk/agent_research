@@ -518,7 +518,8 @@ def add_to_those_above(ranked: Sequence[Entry], values: dict[str, Values]) -> No
 def _adds(mine: Values, others: list[Values], way: float, group) -> dict:
     controls = [_on(mine, o) for o in others]
     if group is not None:
-        alone, left = groups.daily_correlations(mine.x, mine.y), groups.remainder(mine.x, mine.y, controls)
+        alone = groups.daily_correlations(mine.x, mine.y)
+        left = groups.remainder(mine.x, mine.y, controls) if controls else alone          # nothing above to take out
         return {"alone": way * float(alone.mean()) if len(alone) else None,
                 "beside": None if left is None or not len(left) else way * float(left.mean())}
     use = np.isfinite(mine.x) & np.isfinite(mine.y) & (True if mine.base is None else np.isfinite(mine.base))

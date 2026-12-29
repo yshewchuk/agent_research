@@ -20,7 +20,7 @@ from .failed_calls import KEY as FAILED_CALLS
 from .failed_calls import _mean as _mean_shares
 
 FINDER_SUITES = ("graded", "sources", "marketwide", "stocks")
-DEVELOPER_SUITES = ("developer", "earlier-work")
+DEVELOPER_SUITES = ("developer", "earlier-work", "developer-deep")
 COMPARABLE_SUITES = (*FINDER_SUITES, *DEVELOPER_SUITES)
 
 
@@ -88,8 +88,8 @@ def _check_fit(docs: list[dict], paths: list[Path], setup: str | None, label: st
             raise AgentError(f"cannot pool {label}: different suites ({suite!r} vs {other!r})")
     if suite not in COMPARABLE_SUITES:
         raise AgentError(
-            "scorecard comparison requires --suite graded, sources, marketwide, stocks, developer "
-            f"or earlier-work scorecards, not {suite!r}"
+            "scorecard comparison requires --suite graded, sources, marketwide, stocks, developer, "
+            f"earlier-work or developer-deep scorecards, not {suite!r}"
         )
 
     is_dev = suite in DEVELOPER_SUITES
@@ -116,7 +116,7 @@ def _check_fit(docs: list[dict], paths: list[Path], setup: str | None, label: st
         if other_gv != gv:
             raise AgentError(f"cannot pool {label}: different generator versions ({gv!r} vs {other_gv!r})")
 
-    geom = ("earlier", "dev_bars", "finder_unseen_bars", "holdout_bars", "unseen_bars", "runs") if is_dev else (
+    geom = ("earlier", "market_settings", "dev_bars", "finder_unseen_bars", "holdout_bars", "unseen_bars", "runs") if is_dev else (
         "bars", "held_back", "runs"
     )
     for doc in docs[1:]:
@@ -436,6 +436,7 @@ def _pool_finder(docs: list[dict], suite: str, name: str, ref_entry: dict, label
 def _pool_developer(docs: list[dict], suite: str, name: str, ref_entry: dict, label: str) -> dict:
     from .developer_market import market_plan as dev_market_plan
     from .developer_scorecard import _situations, seeds_digest as dev_seeds_digest, summarize_developer
+    from .deeper_market import SUITE as DEEPER_SUITE, market_plan as deeper_market_plan
     from .earlier_market import SUITE as EARLIER_SUITE, market_plan as earlier_market_plan
 
     seen: dict[tuple[str, int], tuple[int, int, str]] = {}
@@ -457,7 +458,7 @@ def _pool_developer(docs: list[dict], suite: str, name: str, ref_entry: dict, la
     per_sit = len(seen) // len(sits) if len(seen) % len(sits) == 0 else 0
     contiguous = per_sit > 0 and set(seen) == {(sit, s0 + off) for off in range(per_sit) for sit in sits}
     if contiguous:
-        plan = earlier_market_plan(s0, per_sit) if suite == EARLIER_SUITE else dev_market_plan(s0, per_sit)
+        plan = {EARLIER_SUITE: earlier_market_plan, DEEPER_SUITE: deeper_market_plan}.get(suite, dev_market_plan)(s0, per_sit)
     else:
         sit_rank = {sit: i for i, sit in enumerate(sits)}
         ordered = sorted(seen, key=lambda k: (k[1], sit_rank.get(k[0], len(sits)), k[0]))
@@ -477,7 +478,7 @@ def _pool_developer(docs: list[dict], suite: str, name: str, ref_entry: dict, la
     runs = int(ref_b["runs"])
     counts = Counter(sit for _, sit, _ in plan)
     markets_per_sit = counts[sits[0]] if len(counts) == len(sits) and len(set(counts.values())) == 1 else len(plan)
-    extra = {"earlier": ref_b["earlier"]} if suite == EARLIER_SUITE else {}
+    extra = {name: ref_b[name] for of, name in ((EARLIER_SUITE, "earlier"), (DEEPER_SUITE, "market_settings")) if suite == of}
     digest = dev_seeds_digest(
         plan, reserved=False,
         dev_bars=int(ref_b["dev_bars"]),
