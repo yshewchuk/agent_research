@@ -7,7 +7,8 @@
     uv run python -m tests.study_deeper_bench --part look-alike --keep looks.jsonl   # does anything visible give the kind away
 
 `--keep` adds each market's row to a file as it is done and skips those it holds, so a part can be split over several
-commands and goes on after an interruption. A strategy's verdict is that of the screen and the evidence gate; with `--gates` it is that
+commands and goes on after an interruption. A row is used again only for the market settings, gates and generator it was made
+with, and by a part that finds its results in it. A strategy's verdict is that of the screen and the evidence gate; with `--gates` it is that
 of the evaluator's gates 1 to 5 with all their replays, which takes about a hundred times as long.
 """
 from __future__ import annotations
@@ -22,7 +23,8 @@ from pathlib import Path
 
 import numpy as np
 
-from engine.agents.deeper_market import DEV_BARS, FINDER_BARS, HOLDOUT_BARS, SITUATIONS, TWIN, proven_market, settings_from, settled_market
+from engine.agents.deeper_market import (DEV_BARS, FINDER_BARS, GENERATOR_VERSION, HOLDOUT_BARS, SITUATIONS, TWIN, proven_market, settings_from,
+                                         settled_market)
 from engine.agents.deeper_scoring import (BANDS, LEVELS, RISK_ROLE, STOPS, Holding, Rule, code_of, inputs_of, place_of, return_cards,
                                           shown_by, signs_of, truth_of, values_of)
 from engine.agents.developer_market import MAX_ORDERS_PER_WEEK, STARTING_CASH
@@ -46,7 +48,7 @@ def source_of(rule: Rule, market, values, close):
     """The rule as the gates run it: from its declared numbers, which they change a little to see what hangs on them."""
     def make(params=None, _market=None):
         params = params or rule.params()
-        return Holding(rule.with_params(params).wanted(values, close), market.target, params["weight"])
+        return Holding(rule.with_params(params), values, close, market.target, params["weight"])
     return make
 
 
@@ -218,8 +220,9 @@ def show_power(rows: list[dict], trials: int = 400) -> None:
     """Two sides on the same markets. On the second a share of the sessions hands in the market's best strategy instead."""
     rng = np.random.default_rng(0)
     names, shares = list(HABITS), np.array(list(HABITS.values()))
+    kinds = [k for k in KINDS if any(r["situation"] == k for r in rows)]
     for key, title in (("after", "after the checks (MAIN)"), ("score", "before the checks")):
-        table = {k: np.array([[r["developers"][n][key] for n in (*names, BEST)] for r in rows if r["situation"] == k]) for k in KINDS}
+        table = {k: np.array([[r["developers"][n][key] for n in (*names, BEST)] for r in rows if r["situation"] == k]) for k in kinds}
         base = np.mean([t[:, :-1] @ shares for t in table.values()])
         top = np.mean([t[:, -1].mean() for t in table.values()])
         inner = math.sqrt(np.mean([((t[:, :-1] ** 2) @ shares - (t[:, :-1] @ shares) ** 2).mean() for t in table.values()]))
@@ -320,22 +323,35 @@ def show_looks(rows: list[dict]) -> None:
 
 # ---------- running it ----------
 
-PARTS = {"proof": (proof_of, show_proof), "developers": (developers_of, show_developers), "power": (developers_of, show_power),
-         "look-alike": (look_of, show_looks)}
+# what is worked out for a market, what is printed, and where its results stand in a row
+PARTS = {"proof": (proof_of, show_proof, "deep_verdict"), "developers": (developers_of, show_developers, "developers"),
+         "power": (developers_of, show_power, "developers"), "look-alike": (look_of, show_looks, "prices")}
 
 
-def rows_of(work, jobs: list[tuple], workers: int, keep: Path | None) -> list[dict]:
-    rows = [json.loads(line) for line in keep.read_text().splitlines()] if keep and keep.is_file() else []
-    have = {(r["situation"], r["seed"]) for r in rows}
-    left = [j for j in jobs if (j[0], j[1]) not in have]
+def made_with(job: tuple[str, int, dict, bool]) -> dict:
+    """What a row hangs on besides its kind of market and seed."""
+    return settings_from(job[2]).described() | {"gates": job[3], "generator_version": GENERATOR_VERSION}
+
+
+def rows_of(work, jobs: list[tuple], workers: int, keep: Path | None, results: str) -> list[dict]:
+    """The rows of `jobs`, from the file `keep` where it has them with `results`."""
+    asked, rows = {(j[0], j[1]): made_with(j) for j in jobs}, {}
+    for line in keep.read_text().splitlines() if keep and keep.is_file() else ():
+        row = json.loads(line)
+        key = row["situation"], row["seed"]
+        if results in row and key in asked and row.get("made_with") == asked[key]:
+            rows[key] = row
+    left = [j for j in jobs if (j[0], j[1]) not in rows]
     if left:
         with ProcessPoolExecutor(max_workers=workers) as pool:
             for done in as_completed([pool.submit(work, j) for j in left]):
-                rows.append(done.result())
+                row = done.result()
+                key = row["situation"], row["seed"]
+                rows[key] = row = row | {"made_with": asked[key]}
                 if keep:
                     with keep.open("a") as f:
-                        f.write(json.dumps(rows[-1]) + "\n")
-    return sorted(rows, key=lambda r: (KINDS.index(r["situation"]), r["seed"]))
+                        f.write(json.dumps(row) + "\n")
+    return [rows[key] for key in sorted(rows, key=lambda k: (KINDS.index(k[0]), k[1]))]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -351,10 +367,10 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument(f"--{name}", type=float)
     a = p.parse_args(argv)
     settings = {k: v for k in ("strength", "left", "overlap") if (v := getattr(a, k)) is not None}
-    work, show = PARTS[a.part]
+    work, show, results = PARTS[a.part]
     t0 = time.perf_counter()
     jobs = [(s, seed, settings, a.gates) for seed in range(a.first_seed, a.first_seed + a.seeds) for s in a.kinds.split(",")]
-    show(rows_of(work, jobs, a.workers, a.keep))
+    show(rows_of(work, jobs, a.workers, a.keep, results))
     print(f"({time.perf_counter() - t0:.0f} s)")
     return 0
 

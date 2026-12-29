@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
@@ -9,15 +10,16 @@ import numpy as np
 import pytest
 import yaml
 
-from engine.agents import AgentError, bench, deeper_market
+from engine.agents import AgentError, bench, deeper_market, deeper_scoring
 from engine.agents.deeper_market import (ALWAYS, CARDS, DEV_BARS, EXITS, FINDER_UNSEEN_BARS, GENERATOR_VERSION, HOLDOUT_BARS,
                                          MANY, NO_EXITS, ONE, SITUATIONS, STATE, SUITE, TWIN, UNSEEN_BARS, _ar1, _payoff, _Plan,
                                          _Stretch, market_plan, proven_market, settings_from, settled_market)
-from engine.agents.deeper_scoring import (CLEAR, Holding, code_of, held, inputs_of, place_of, planted_edge, rules_of, stopped, truth_of,
+from engine.agents.deeper_scoring import (CLEAR, Holding, Rule, code_of, held, inputs_of, place_of, planted_edge, rules_of, stopped, truth_of,
                                           values_of)
 from engine.agents.developer_market import STARTING_CASH
 from engine.agents.developer_scorecard import MAIN, PLACE, seeds_digest, summarize_developer
-from engine.agents.developer_scoring import ANSWERS_FILE, load_developer_answers, score_from_measure, score_session_outcome
+from engine.agents.developer_scoring import (ANSWERS_FILE, load_developer_answers, measures_on_unseen, score_from_measure,
+                                             score_session_outcome)
 from engine.agents.graded_scorecard import compare_scorecards, format_comparison
 from engine.agents.session_review import review_sessions
 from engine.cli import main
@@ -93,7 +95,7 @@ def test_the_structure_pays_in_a_situation_and_costs_in_its_twin(truths):
 
 def test_the_best_rules_are_chosen_by_what_is_planted_and_not_by_the_prices(truths):
     market, inputs, values, close, truth = truths[MANY]
-    edges = {r: planted_edge(rule.wanted(values, close)[DEV_BARS:], market.pays[DEV_BARS:], 0.001)
+    edges = {r: planted_edge(rule.wanted(values, close, DEV_BARS), market.pays[DEV_BARS:], 0.001)
              for r, rule in enumerate(rules_of(market, values)) if rule.simple}
     assert rules_of(market, values)[max(edges, key=edges.get)] == truth.simple
 
@@ -109,16 +111,36 @@ def test_the_text_of_a_rule_is_the_rule_and_declares_its_numbers(truths, kind):
         assert not undeclared_numbers(handed["code"])
         run = simulate(short, in_process_factory(handed["code"], {ids[r]: v[:bars] for r, v in values.items()})(handed["params"], short.market),
                        starting_cash=STARTING_CASH)
-        own = simulate(short, Holding(rule.wanted(values, close), market.target), starting_cash=STARTING_CASH)
+        own = simulate(short, Holding(rule, values, close, market.target), starting_cash=STARTING_CASH)
         assert np.allclose(run.equity, own.equity) and len(run.fills) == len(own.fills) > 5
         assert np.array_equal(rule.with_params(rule.params()).wanted(values, close), rule.wanted(values, close))
+
+
+@pytest.mark.parametrize("kind", [MANY, EXITS, STATE])
+def test_the_answers_measure_is_what_their_own_text_earns_from_cash(truths, monkeypatch, kind):
+    """The unseen bars are traded from cash. A rule whose band would have held the fund over their start is out of it there, as its text is."""
+    market, inputs, values, close, _ = truths[kind]
+    role = market.real[-1]
+    start = values[role][DEV_BARS]
+    sign = next(w for w in (1, -1) if held(w * values[role], w * start, 0.25)[DEV_BARS])                     # bought before, and between the ends of the band now
+    rule = Rule("over the start", True, {role: sign}, sign * start, 0.25)
+    monkeypatch.setattr(deeper_scoring, "rules_of", lambda *_: [rule, replace(rule, simple=False)])
+    handed = code_of(rule, market.target, {role: "sig-0001"})
+    own = measures_on_unseen(lambda: in_process_factory(handed["code"], {"sig-0001": values[role]})(handed["params"], inputs.market),
+                             cut_inputs(inputs, DEV_BARS), inputs, market.tradeable, (RETURN,))[0]
+    assert truth_of(market, inputs).simple_measures == pytest.approx(own, abs=1e-12)
 
 
 def test_a_stop_ends_a_spell_and_a_band_holds_on():
     on = np.array([0, 1, 1, 1, 1, 0, 1, 1], dtype=bool)
     close = np.array([10, 10, 9.9, 9.6, 10.5, 9, 8, 8.1])
     assert stopped(on, close, 0.03).astype(int).tolist() == [0, 1, 1, 0, 0, 0, 1, 1]
-    assert held(np.array([0.1, 0.3, 0.1, -0.2, -0.3, 0.2]), 0.0, 0.25).astype(int).tolist() == [0, 1, 1, 1, 0, 0]
+    score = np.array([0.1, 0.3, 0.1, -0.2, -0.3, 0.2])
+    assert held(score, 0.0, 0.25).astype(int).tolist() == [0, 1, 1, 1, 0, 0]
+    rule = Rule("a band", True, {"card": 1}, 0.0, 0.25)
+    assert [rule.wanted({"card": score}, close, start).astype(int).tolist() for start in (0, 1, 2)] == [[0, 1, 1, 1, 0, 0], [1, 1, 1, 0, 0], [0, 0, 0, 0]]
+    stop = Rule("a stop", False, {"card": 1}, 0.5, stop=0.03)                               # it knows the closes before the start
+    assert stop.wanted({"card": on.astype(float)}, close, 3).astype(int).tolist() == [0, 0, 0, 1, 1]
 
 
 def test_market_plan_is_balanced_and_its_names_say_nothing():
@@ -273,6 +295,34 @@ def test_the_power_study_reads_its_rows(monkeypatch, capsys):
     monkeypatch.setattr(study_deeper_bench, "LAYOUTS", ((3, 1),))
     study_deeper_bench.show_power(rows, trials=5)
     assert "3 x 1 =  18:    0%" in capsys.readouterr().out
+    study_deeper_bench.show_power([r for r in rows if r["situation"] in (MANY, ONE)], trials=5)
+    assert "3 x 1 =   6:    0%" in capsys.readouterr().out
+
+
+def test_the_study_uses_a_kept_row_only_where_it_answers_what_is_asked(tmp_path, monkeypatch):
+    made, shown, keep = [], [], tmp_path / "rows.jsonl"
+
+    def work(part):
+        def one(job):
+            made.append((part, *job[:2]))
+            return {"situation": job[0], "seed": job[1], "deep_verdict": "x", "left": job[2].get("left"), **({"developers": {}} if part == "developers" else {})}
+        return one
+
+    monkeypatch.setattr(study_deeper_bench, "ProcessPoolExecutor", ThreadPoolExecutor)
+    for part in ("proof", "developers"):
+        monkeypatch.setitem(study_deeper_bench.PARTS, part, (work(part), shown.append, *study_deeper_bench.PARTS[part][2:]))
+
+    def run(*more: str) -> list[tuple]:
+        made.clear()
+        study_deeper_bench.main(["--keep", str(keep), "--seeds", "1", "--kinds", f"{EXITS},{STATE}", *more])
+        assert [r["situation"] for r in shown[-1]] == [EXITS, STATE]
+        return sorted(made)
+    proof, developers = ([(part, kind, 0) for kind in (EXITS, STATE)] for part in ("proof", "developers"))
+    assert run("--part", "proof") == proof and run("--part", "proof") == []
+    assert run("--part", "developers") == developers and run("--part", "proof") == []          # a proof has no developers in it; they hold the proof
+    assert run("--part", "proof", "--gates") == proof
+    assert run("--part", "proof", "--left", "0.4") == proof and [r["left"] for r in shown[-1]] == [0.4, 0.4]
+    assert run("--part", "proof") == [] and [r["left"] for r in shown[-1]] == [None, None]
 
 
 @needs_sandbox

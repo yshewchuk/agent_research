@@ -2010,8 +2010,11 @@ Before any session, two strategies are worked out for each market from the truth
 (one real card, one threshold, with or without a band, no exit rule) and the best one that uses the structure, or in a twin what stands in
 its place there. Their settings are chosen by what is planted and not by the prices, so neither is the luckiest of many. A situation is used
 when the structure earns at least 2 points a year more and the simple strategy at most three quarters of it, and a twin when the
-structure earns no more. Otherwise the **unseen** bars are drawn again. The development bars are settled before that and never drawn
-again, so nothing a session sees can depend on how often it happened.
+structure earns no more. Otherwise the **unseen** bars are drawn again, up to 20 times. The development bars are settled before that and
+stay as they are meanwhile, so nothing a session sees says how often it happened. Only when none of the 20 will do are other development
+bars taken, and then what a session sees does hang on the unseen bars, by that one step. It happened in none of the 72 markets below.
+
+Both strategies start the unseen bars from cash, as one that is handed in does, so the answers' own code earns what the answers say.
 
 What each earns a year over its fixed mix (`--part developers`, 12 markets of each kind):
 

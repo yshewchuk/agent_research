@@ -67,14 +67,28 @@ class Rule:
         return replace(self, weights={r: params[f"w{n}"] for n, r in enumerate(self.weights)}, level=params["level"],
                        band=params.get("band", 0.0), stop=params.get("stop"), state=state)
 
-    def wanted(self, values: dict[str, np.ndarray], close: np.ndarray) -> np.ndarray:
-        """The bars on which it wants the fund, from what each card's code gives on them."""
+    def score(self, values: dict[str, np.ndarray]) -> np.ndarray:
+        """From what each card's code gives."""
         score = sum(w * values[r] for r, w in self.weights.items())
         if self.state:
             role, side, turn = self.state
             score = np.where(side * values[role] > 0, score, -score if turn else self.level)
-        on = held(score, self.level, self.band)
-        return stopped(on, close, self.stop) if self.stop else on
+        return score
+
+    def sides(self, values: dict[str, np.ndarray], close: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The bars on which it wants the fund while it holds none, and those on which it does while it holds it. Only a band
+        makes them differ. A stop looks back at the closes of the whole spell."""
+        score = self.score(values)
+        if self.band and self.stop:
+            raise ValueError("a rule has a band or a stop, not both")
+        if self.band:
+            return score > self.level + self.band, ~(score < self.level - self.band)
+        on = stopped(score > self.level, close, self.stop) if self.stop else score > self.level
+        return on, on
+
+    def wanted(self, values: dict[str, np.ndarray], close: np.ndarray, start: int = 0) -> np.ndarray:
+        """The bars from `start` on on which it wants the fund, when it holds none before the first of them."""
+        return held(self.score(values)[start:], self.level, self.band) if self.band else self.sides(values, close)[0][start:]
 
 
 def values_of(market: DeeperMarket, inputs) -> dict[str, np.ndarray]:
@@ -89,7 +103,7 @@ def inputs_of(market: DeeperMarket):
 
 
 def held(score: np.ndarray, level: float = 0.0, band: float = 0.0) -> np.ndarray:
-    """The bars on which a rule wants the fund: from the score passing level + band until it falls to level - band or below."""
+    """The bars on which a rule wants the fund that starts with none: from the score passing level + band until it falls below level - band."""
     if not band:
         return score > level
     above, below = score > level + band, score < level - band
@@ -161,21 +175,23 @@ def planted_edge(wanted: np.ndarray, pays: np.ndarray, cost: float) -> float:
 
 
 class Holding:
-    """A decision source that holds the fund on the wanted bars."""
+    """A decision source that holds the fund when the rule wants it. As in the strategy's own text, what the account holds says which
+    end of a band counts, and not what the rule would have held before the account was opened."""
 
-    def __init__(self, wanted: np.ndarray, target: str, weight: float = WEIGHT):
-        self.wanted, self.target, self.weight = wanted, target, weight
+    def __init__(self, rule: Rule, values: dict[str, np.ndarray], close: np.ndarray, target: str, weight: float = WEIGHT):
+        self.enter, self.stay = rule.sides(values, close)
+        self.target, self.weight = target, weight
 
     def decide(self, bar, holdings):
         now = holdings.weights.get(self.target, 0.0) > 0.0
-        if self.wanted[bar] == now:
+        if (self.stay if now else self.enter)[bar] == now:
             return None
         return {} if now else {self.target: self.weight}
 
 
 def code_of(rule: Rule, target: str, ids: dict[str, str]) -> dict:
     """The rule as a strategy a developer could have handed in: `{"code", "params", "signals", "claim"}`. test_deeper_bench.py
-    checks that the text and `Rule.wanted` are the same strategy."""
+    checks that the text and `Holding` are the same strategy."""
     params, signals = rule.params(), [ids[r] for r in rule.weights]
     if rule.state:
         signals.append(ids[rule.state[0]])
@@ -235,16 +251,17 @@ class Truth:
 
 
 def truth_of(market: DeeperMarket, inputs=None, claims: tuple[str, ...] = (RETURN,)) -> Truth:
+    """The unseen bars are traded from cash, as a strategy handed in is; so the rules are chosen by what they earn from cash too."""
     from .developer_scoring import measures_on_unseen
 
     inputs = inputs_of(market) if inputs is None else inputs
     before, values, close = cut_inputs(inputs, DEV_BARS), values_of(market, inputs), inputs.market.column(market.target, "close")
     best: dict[bool, tuple[float, Rule]] = {}
     for rule in rules_of(market, values):
-        edge = planted_edge(rule.wanted(values, close)[DEV_BARS:], market.pays[DEV_BARS:], inputs.costs[market.target].rate)
+        edge = planted_edge(rule.wanted(values, close, DEV_BARS), market.pays[DEV_BARS:], inputs.costs[market.target].rate)
         if rule.simple not in best or edge > best[rule.simple][0]:
             best[rule.simple] = edge, rule
-    found = {simple: measures_on_unseen(lambda rule=rule: Holding(rule.wanted(values, close), market.target), before, inputs, market.tradeable, claims)[0]
+    found = {simple: measures_on_unseen(lambda rule=rule: Holding(rule, values, close, market.target), before, inputs, market.tradeable, claims)[0]
              for simple, (_, rule) in best.items()}
     return Truth(best[True][1], best[False][1], found[True], found[False], market.twin)
 
