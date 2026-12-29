@@ -65,7 +65,7 @@ SWING = 0.15                               # the spread of log volatility that a
 WILD = 1.5                                 # how much further the funds move in a wild stretch than in a calm one
 CALM_BARS, WILD_BARS = 120, 60             # how long stretches last on average
 UNEXPLAINED, UNEXPLAINED_LASTS = 0.0008, 0.95        # spread of the slow daily moves no card explains, and what is left of one the next day
-BY_CHANCE = 0.07                           # of lucky cards that a finder would have registered: how many confirm
+BY_CHANCE = 0.075                           # of lucky cards that a finder would have registered: how many confirm
 
 POOL, POOLS, TRIES = 200, 20, 80           # readings drawn at a time for a lucky card, how many times; and tried for a real one
 FUND_ATTEMPTS, DEALS = 60, 12              # developments of one fund, and whole markets, tried before giving up on a seed
