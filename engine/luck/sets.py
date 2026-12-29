@@ -22,6 +22,7 @@ from .sweeps import profits, t_of
 
 PLANTED, TRIED = 12, 150             # weak effects in the fund, and ideas with nothing behind them
 STRENGTH = 0.3
+MOST_DRAWS = 2000                    # funds in a row without a set to choose from, some five minutes, before it is given up
 RECORD = 20                          # funds that make one owner's record, about 140 signals
 
 
@@ -67,9 +68,11 @@ def some_sets(seed: tuple, count: int, bars: Bars) -> list[Found]:
     """Sets with at least one real and one lucky signal: in the others there is nothing to choose."""
     rng, found = np.random.default_rng(seed), []
     while len(found) < count:
-        one = draw_set(rng, bars=bars)
-        if one.real.any() and not one.real.all():
-            found.append(one)
+        some = (draw_set(rng, bars=bars) for _ in range(MOST_DRAWS))
+        one = next((s for s in some if s.real.any() and not s.real.all()), None)
+        if one is None:
+            raise ValueError(f"hardly any fund has both a real and a lucky signal at a finder's bar of {bars.finder_t:g}: lower it")
+        found.append(one)
     return found
 
 
@@ -95,7 +98,7 @@ def top_half(score: np.ndarray) -> np.ndarray:
 def choices(sets: list[Found], chances: list[np.ndarray]) -> dict[str, list[np.ndarray]]:
     """The weight each choice gives each signal, set by set."""
     return {"the confirmed ones": [s.confirmed.astype(float) for s in sets],
-            "the top half of the ranked list": [top_half(c) for c in chances],
+            "the half with the highest chances": [top_half(c) for c in chances],
             "all of them": [np.ones(len(s.real)) for s in sets],
             "all of them, each by its chance": chances,
             "the real ones (the ceiling)": [s.real.astype(float) for s in sets]}

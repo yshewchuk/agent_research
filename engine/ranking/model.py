@@ -72,6 +72,11 @@ class Pair:
     later_years: float = 0.0
     shuffle: float | None = None                 # the strength of the shuffle on the finder's days, or None without one
     finder_years: float = 9.0
+    others: tuple[str, ...] = ()                 # more sessions whose near-copies are in these averages
+
+    @property
+    def sessions(self) -> frozenset[str]:
+        return frozenset((self.session, *self.others))
 
 
 @dataclass(frozen=True)
@@ -138,10 +143,17 @@ def steps(pairs: Sequence[Pair]) -> np.ndarray:
     return out
 
 
-def _real_before(pairs: Sequence[Pair], beyond: np.ndarray, adds: np.ndarray) -> np.ndarray:
-    """The chance of being real from the finder's side alone: pairs x adds x starts x slopes."""
+def held_out(sessions: Sequence[frozenset[str]], without: frozenset[str]) -> np.ndarray:
+    """Which pairs, by their sessions, hold a result of any of those left out."""
+    return np.array([not own.isdisjoint(without) for own in sessions], dtype=bool)
+
+
+def _before(pairs: Sequence[Pair], beyond: np.ndarray, adds: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The chance of being real and that of being lucky, from the finder's side alone: pairs x adds x starts x slopes.
+    Each is worked out by itself, since 1 less a chance very close to 1 comes out as 0."""
     t = np.array([p.finder_t for p in pairs]) - MIDDLE_T
-    return _share(adds[:, None, None] * beyond[:, None, None, None] + STARTS[:, None] + SLOPES * t[:, None, None, None])
+    odds = adds[:, None, None] * beyond[:, None, None, None] + STARTS[:, None] + SLOPES * t[:, None, None, None]
+    return _share(odds), _share(-odds)
 
 
 def _assumed(kind: str) -> np.ndarray:
@@ -153,7 +165,8 @@ def _assumed(kind: str) -> np.ndarray:
 
 
 class Fit:
-    """The model weighed by a store's pairs. Any whole session can be left out of the weighing."""
+    """The model weighed by a store's pairs. Any whole sessions can be left out of the weighing, and with them every pair
+    whose averages hold a result of theirs."""
 
     def __init__(self, pairs: Sequence[Pair], belief: Belief = Belief()):
         self.pairs = list(pairs)
@@ -165,12 +178,13 @@ class Fit:
         self._believed = _log_normal(open_to, 1.0)
         self.kinds = sorted({p.kind for p in pairs})
         self._assumed = {k: _assumed(k) for k in self.kinds}
-        self._before, self._times = _real_before(self.pairs, self.steps, self._adds), _times_likelier(self.pairs)
+        self._before, self._lucky = _before(self.pairs, self.steps, self._adds)
+        self._times = _times_likelier(self.pairs)
         # how well each point of the grid explains each pair; nothing to explain where there is no unseen result
-        likely = 1 + self._before[..., None] * (self._times - 1)[:, None, None, None, :]
+        likely = self._lucky[..., None] + self._before[..., None] * self._times[:, None, None, None, :]
         self._log_likely = np.log(likely).reshape(len(self.pairs), len(self._adds), math.prod(_shape))
         self._kind = np.array([p.kind for p in pairs], dtype=object)
-        self._session = np.array([p.session for p in pairs], dtype=object)
+        self._sessions = [p.sessions for p in pairs]
         self._sum = {k: self._log_likely[self._kind == k].sum(0) for k in self.kinds}
         self._level = {k: self._by_level(k, self._sum[k]) for k in self.kinds}
         self._known: dict = {}
@@ -180,12 +194,13 @@ class Fit:
         top = fitted.max(1, keepdims=True)
         return np.log(np.exp(fitted - top) @ self._assumed[kind].T) + top
 
-    def weights(self, kind: str, without: str | None = None) -> np.ndarray:
+    def weights(self, kind: str, without: frozenset[str] = frozenset()) -> np.ndarray:
         """How much each point of the grid (adds x starts x slopes x sizes) counts for this kind of outcome."""
         if (kind, without) not in self._known:
             fitted, by_level = dict(self._sum), dict(self._level)
-            for k in set(self._kind[self._session == without]):
-                fitted[k] = self._sum[k] - self._log_likely[(self._session == without) & (self._kind == k)].sum(0)
+            out = held_out(self._sessions, without)
+            for k in set(self._kind[out]):
+                fitted[k] = self._sum[k] - self._log_likely[out & (self._kind == k)].sum(0)
                 by_level[k] = self._by_level(k, fitted[k])
             shared = self._believed[:, None] + _log_normal(LEVELS - LEVEL, LEVEL_SPREAD) + sum(by_level.values())
             top = fitted[kind].max(1, keepdims=True)
@@ -195,14 +210,15 @@ class Fit:
         return self._known[kind, without]
 
     def chance(self, i: int, left_out: bool = False, later: bool = True, shuffle: bool = True) -> float:
-        """That the effect of pair `i` is real. left_out: fitted without its whole session. later False: from the
+        """That the effect of pair `i` is real. left_out: fitted without its whole sessions. later False: from the
         finder's side alone. shuffle False: as if its shuffle said nothing beyond its finder's t."""
         pair = self.pairs[i]
-        before = (self._before[i] if shuffle else _real_before([pair], np.zeros(1), self._adds)[0])[..., None]
-        weights = self.weights(pair.kind, pair.session if left_out else None)
+        sides = (self._before[i], self._lucky[i]) if shuffle else (side[0] for side in _before([pair], np.zeros(1), self._adds))
+        before, lucky = (side[..., None] for side in sides)
+        weights = self.weights(pair.kind, pair.sessions if left_out else frozenset())
         if not later:
             return float((weights * before).sum())
-        likely = 1 + before * (self._times[i] - 1)
+        likely = lucky + before * self._times[i]
         real = weights * before * self._times[i]
         # a pair in the fit has weighed the grid already; one left out does so now
         return float(real.sum() / (weights * likely).sum() if left_out else (real / likely).sum())
@@ -213,7 +229,7 @@ class Fit:
         spread = LUCKY_SPREAD[family(pair.kind)]
         real = _normal_share((np.outer(SIZES, PARTS) * math.sqrt(pair.later_years) - HELD_UP) / spread).mean(1)
         lucky = float(_normal_share(-HELD_UP / spread))
-        weights = self.weights(pair.kind, pair.session if left_out else None)
+        weights = self.weights(pair.kind, pair.sessions if left_out else frozenset())
         return float((weights * (before * real + (1 - before) * lucky)).sum())
 
     def start(self, kind: str) -> float:

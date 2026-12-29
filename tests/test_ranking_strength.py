@@ -217,11 +217,22 @@ def test_the_last_run_of_new_days_counts_as_unseen_years(world):  # noqa: F811
     world.ledger.add_new_days([dict(row, range_90=[-0.6, -0.2], average_day=-0.4)])
     world.ledger.add_new_days([dict(row, range_90=[0.1, 0.3]), {"signal_id": "sig-0002", "days": 12, "average_day": 0.9, "range_90": None}])
     assert new_results(world.ledger.new_days()) == {"sig-0001": Result(pytest.approx(0.2 / (0.1 / 1.6449)), 0.5)}
+    # a later run in which a signal has no range, or was not measured, takes away what the earlier one said
+    for last in ({"days": 12, "average_day": 0.2, "range_90": None}, {"days": 0}):
+        assert new_results([*world.ledger.new_days(), {"signal_id": "sig-0001", **last}]) == {}
     after = listing.expected_strengths(world.inst, ["sig-0001", "sig-0002"], cards_only=True)
     assert after["sig-0001"].expected > before["sig-0001"].expected + 0.05
     whole, without = (listing.ranking(world.inst, "curated", cards_only=True, new_days=way) for way in (True, False))
     assert {e.signal_id: round(e.later.years, 3) for e in whole.entries} == {"sig-0001": 3.5, "sig-0002": 3.0}
     assert {e.later.years for e in without.entries} == {3.0} and "unseen 3.5 years, 0.5 of them new days" in "\n".join(listing.report(whole))
+
+
+def test_the_runs_of_new_days_are_read_in_the_order_they_were_kept(world):  # noqa: F811
+    world.ledger.add_new_days([{"signal_id": "sig-0001", "days": 1}])
+    folder = world.ledger.path / "new_days"
+    (folder / "0001.jsonl").rename(folder / "9999.jsonl")
+    assert world.ledger.add_new_days([{"signal_id": "sig-0001", "days": 2}]) == "new_days/10000.jsonl"
+    assert [row["days"] for row in world.ledger.new_days()] == [1, 2]
 
 
 def test_the_settings():

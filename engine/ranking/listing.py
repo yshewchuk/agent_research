@@ -418,8 +418,8 @@ def report(r: Ranking, top: int | None = None, kind: str | None = None) -> Itera
             yield f"         Chance: {_why(r, e)}."
         yield f"         Adds: {_adds(e)}."
         if len(e.cards) > 1:
-            yield (f"         Counted once with its near-copies, by the average of their results: "
-                   f"{', '.join(f"{c['signal_id']} (its card: {_status(c)})" for c in e.cards[1:])}.")
+            copies = ", ".join(f"{c['signal_id']} (its card: {_status(c)})" for c in e.cards[1:])
+            yield f"         Counted once with its near-copies, by the average of their results: {copies}."
     if top is not None and len(entries) > top:
         yield f"  ... and {len(entries) - top} more."
     if apart:

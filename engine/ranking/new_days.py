@@ -52,7 +52,7 @@ from ..sandbox.yardstick import _log_returns
 from ..storage import open_storage
 from ..util import parse_date
 from ..yardstick import daily_volatility, daily_volume
-from .evidence import YEAR, Entry, claimed, direction, recomputed, spec_of
+from .evidence import YEAR, Entry, claimed, direction, near_copies, recomputed, spec_of
 from .listing import NAMES, about, ranking
 from .model import RETURN, SIZE_MIDDLE, family
 
@@ -212,11 +212,12 @@ def new_days(inst: Instance, today: date, parallel: int = 1) -> NewDays:
     found: dict[str, Measured] = {}
     failed: dict[str, str] = {}
     calendar = np.empty(0, dtype=np.int64)
-    order: Sequence[Entry] = []
+    order, computed = [], {}
     if cards and start <= today:
         # on development days only, like the claims it fills in: a place earned on the new days would say nothing about them
         ranked = ranking(inst, STORE, parallel=parallel, new_days=False)
-        order, whole = ranked.entries, [*ranked.unranked, *ranked.not_beyond, *(c for e in ranked.entries for c in e.cards)]
+        order, computed = ranked.entries, ranked.values
+        whole = [*ranked.unranked, *ranked.not_beyond, *(c for e in ranked.entries for c in e.cards)]
         whole = {c["signal_id"]: c for c in whole}
         cards = [whole.get(c["signal_id"], c) for c in cards]
         for card, market, values, why in recomputed(inst, ledger, cards, today, parallel):
@@ -235,13 +236,16 @@ def new_days(inst: Instance, today: date, parallel: int = 1) -> NewDays:
                 continue
             if one is not None:
                 found[sid] = one
-    out = NewDays(start, *_summed(cards, found, order, calendar), failed, len(cards) - len(found) - len(failed))
-    if out.rows:
-        out.kept = ledger.add_new_days(out.rows)
+    out = NewDays(start, *_summed(cards, found, order, near_copies(cards, computed), calendar), failed, len(cards) - len(found) - len(failed))
+    # a signal without a measurement is kept as such: what an earlier run said of it does not count any more
+    without = [{"signal_id": c["signal_id"], "outcome": c["outcome"]["kind"], "days": 0} for c in cards if c["signal_id"] not in found]
+    if out.rows or without and ledger.new_days():
+        out.kept = ledger.add_new_days([*out.rows, *without])
     return out
 
 
-def _summed(cards: Sequence[dict], found: dict[str, Measured], order: Sequence[Entry], calendar: np.ndarray):
+def _summed(cards: Sequence[dict], found: dict[str, Measured], order: Sequence[Entry], copies: Sequence[list[dict]], calendar: np.ndarray):
+    """`copies`: all cards, near-copies together. Those of `order` are the ranked ones alone."""
     band = {c["signal_id"]: BANDS[min(2, 3 * place // len(order))] for place, e in enumerate(order) for c in e.cards}
     rows = []
     for card in cards:
@@ -250,12 +254,16 @@ def _summed(cards: Sequence[dict], found: dict[str, Measured], order: Sequence[E
             rows.append({"signal_id": card["signal_id"], "outcome": card["outcome"]["kind"], "first_day": m.first.isoformat(),
                          "last_day": m.last.isoformat(), "days": len(m.days), "average_day": mean,
                          "range_90": None if half is None else [mean - half, mean + half], "ranked": band.get(card["signal_id"])})
-    once = [(e, _one([found[c["signal_id"]] for c in e.cards if c["signal_id"] in found]))
-            for e in order if any(c["signal_id"] in found for c in e.cards)]
-    sets = [(f"ranked {b}", [m for e, m in once if band[e.signal_id] == b]) for b in BANDS]
-    kinds = dict.fromkeys(e.pair.kind for e, _ in once)
-    sets += [(NAMES.get(k, k), [m for e, m in once if e.pair.kind == k]) for k in kinds]
-    sets.append(("all", [m for _, m in once]))
+
+    def once(groups):
+        return [(some[0], _one([found[c["signal_id"]] for c in some if c["signal_id"] in found]))
+                for some in groups if any(c["signal_id"] in found for c in some)]
+
+    ranks, every = once([e.cards for e in order]), once(copies)
+    sets = [(f"ranked {b}", [m for first, m in ranks if band[first["signal_id"]] == b]) for b in BANDS]
+    kinds = dict.fromkeys(first["outcome"]["kind"] for first, _ in every)
+    sets += [(NAMES.get(k, k), [m for first, m in every if first["outcome"]["kind"] == k]) for k in kinds]
+    sets.append(("all", [m for _, m in every]))
     return rows, [(name, len(some), sum(m.daily.mean() > 0 for m in some), *together(some, calendar)) for name, some in sets if some]
 
 
@@ -270,7 +278,8 @@ def report(r: NewDays, cards: Mapping[str, dict]) -> Iterator[str]:
     yield (f"Registered signals on new days: from {r.start} on, or from the day a signal was registered if that is later. No "
            "outcome of an earlier day is used.")
     if not r.rows:
-        yield f"No signal has {LEAST_DAYS} days with an outcome yet ({r.waiting} waiting). Nothing was kept."
+        yield (f"No signal has {LEAST_DAYS} days with an outcome yet ({r.waiting} waiting). "
+               + (f"Kept as {r.kept}: what earlier runs measured does not count any more." if r.kept else "Nothing was kept."))
     else:
         yield (f"{len(r.rows)} signals measured, {r.waiting} with fewer than {LEAST_DAYS} days so far. An average day is in units of "
                "the signal's own usual day: 0 is luck, above 0 the way it was claimed.")

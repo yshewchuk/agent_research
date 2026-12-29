@@ -13,6 +13,7 @@ from engine.measure import measure_signal
 from engine.outcomes import OutcomeSpec, baseline_values, outcome_values
 from engine.ranking.evidence import Values, near_copies, not_beyond, results
 from engine.ranking.model import Fit, Pair
+from engine.ranking.strength import Forecast
 from engine.sandbox import lockdown
 from engine.storage import open_storage
 from tests.paperkit import FUNDS, SEEN, World
@@ -281,10 +282,44 @@ def test_leaving_a_session_out_is_a_fit_without_it():
     for session in ("forward_return-2", "forward_volatility-0"):
         rest = Fit([p for p in pairs if p.session != session])
         for kind in (RETURN, VOLATILITY):
-            assert np.allclose(whole.weights(kind, session), rest.weights(kind))
+            assert np.allclose(whole.weights(kind, frozenset({session})), rest.weights(kind))
         i = next(i for i, p in enumerate(pairs) if p.session == session)
         alone = Fit([p for p in pairs if p.session != session] + [pairs[i]])
         assert whole.chance(i, left_out=True) == pytest.approx(alone.chance(len(alone.pairs) - 1))
+
+
+def test_a_session_left_out_leaves_nothing_behind_in_the_averages_of_near_copies():
+    """Signals 1 and 4 are near-copies from two sessions. What signal 4 showed may not reach the judging of the others of
+    its session, nor of the pair the two make."""
+    cards = [card(n, 2.5 + n / 10, (-1) ** n * n / 5) for n in range(1, 25)]
+    copies = [dict(c, duplicate_of="sig-0001") if c["signal_id"] == "sig-0004" else c for c in cards]
+    other = [dict(c, unseen=card(4, later_t=9.0)["unseen"]) if c["signal_id"] == "sig-0004" else c for c in copies]
+    one, two = ([evidence.entry(group).pair for group in near_copies(some, {})] for some in (copies, other))
+    i, both = next(i for i, p in enumerate(one) if p.session == "run-1"), next(i for i, p in enumerate(one) if p.later_t != two[i].later_t)
+    assert len(one) == 23 and one[both].session == "run-0" and one[both].others == ("run-1",)
+    for of in (Fit(one).chance, Fit(one).held_up):
+        assert of(i, left_out=True) == pytest.approx(getattr(Fit(two), of.__name__)(i, left_out=True), rel=1e-9)
+    strengths = [Forecast(pairs).strength(n, left_out=True, later=n == i) for pairs in (one, two) for n in (i, both)]
+    assert strengths[0].expected == pytest.approx(strengths[2].expected, rel=1e-5)
+    assert strengths[1].expected == pytest.approx(strengths[3].expected, rel=1e-5)
+    rest = [p for p in one if not {"run-0", "run-1"} & {p.session, *p.others}]                # the pair of two sessions: without either
+    assert Fit(one).chance(both, left_out=True) == pytest.approx(Fit([*rest, one[both]]).chance(len(rest)))
+    assert proof.made_up(np.random.default_rng(0), one)[0][both].others == ("run-1",)
+
+
+@pytest.mark.parametrize("finder_t", [30.0, 80.0, 300.0])
+def test_a_very_strong_result_on_the_finders_years_still_has_a_chance(finder_t):
+    pairs = made(np.random.default_rng(4), RETURN, 30, 6, True) + [Pair(RETURN, "a", finder_t, -4.0, 3.0), Pair(RETURN, "a", finder_t, 4.0, 3.0)]
+    for some in (pairs, pairs[-2:-1]):
+        fit = Fit(some)
+        for i in range(max(0, len(some) - 2), len(some)):
+            assert 0 <= fit.chance(i) <= 1 and 0 <= fit.chance(i, left_out=True) <= 1
+    assert Fit(pairs).chance(30) < Fit(pairs).chance(31)
+
+
+def test_a_band_in_which_all_of_one_session_come_true_has_a_range():
+    band = proof._band(np.full(5, 0.5), np.ones(5), np.array([0, 0, 0, 0, 1]))
+    assert band.came == 1.0 and 0 < band.low < band.high == 1.0
 
 
 def test_the_forecast_of_the_unseen_result_matches_draws():
@@ -389,6 +424,29 @@ def test_near_copies_share_their_luck_and_count_once():
                                                                     ["sig-0005", "sig-0006"]]
     together = evidence.entry(found[0])
     assert together.finder.t == pytest.approx(4.0) and together.later.t == pytest.approx(1.0, abs=1e-3)
+
+
+def test_signals_are_compared_by_the_days_they_share_and_not_by_where_these_lie_in_each():
+    """Two signals of 600 days with 60 in common, on which each stands at its highest: nothing else is alike."""
+    rng, high = np.random.default_rng(3), np.arange(540.0, 600.0)
+    first, second = np.full((2, 1140), np.nan)
+    first[:600], second[540:] = np.r_[rng.permutation(540), high], np.r_[np.roll(high, 13), rng.permutation(540)]
+    days, moves = list(range(1140)), rng.normal(size=1140)
+    values = {"sig-0001": Values(days, first, moves), "sig-0002": Values(days, second, moves), "sig-0003": Values(days, -second, moves),
+              "sig-0004": Values(days, np.where(np.isfinite(second), np.nan_to_num(second, nan=0.0) // 540, np.nan), moves)}
+    apart = evidence._together(evidence._places([(days, first), (days, second)]))[0, 1]
+    assert apart == pytest.approx(np.corrcoef(high, np.roll(high, 13))[0, 1], abs=1e-6) and abs(apart) < 0.05
+    assert [[c["signal_id"] for c in group] for group in near_copies([card(1), card(2), card(3)], values)] == [["sig-0001"], ["sig-0002", "sig-0003"]]
+    assert len(near_copies([card(1), card(4)], values)) == 2                     # one that stands still on the shared days is no copy
+
+
+def test_runs_with_other_look_ahead_bands_are_recomputed_apart(world):
+    for number, bands in enumerate((4, 8, 4)):
+        world.ledger.write_run({"id": f"run-{number}", "role": "finder", "store": "curated", "store_kind": "real", "cap": SEEN.isoformat(),
+                                "status": "ended", "measured_with": {"settings": {"lookahead_bands": bands}}})
+    groups, missing = evidence.same_data(world.ledger, [card(n + 1, run=f"run-{n}") for n in range(3)])
+    assert not missing and [(r["measured_with"]["settings"]["lookahead_bands"], [c["signal_id"] for c in some]) for r, some in groups] == [
+        (4, ["sig-0001", "sig-0003"]), (8, ["sig-0002"])]
 
 
 def test_a_signal_adds_what_those_above_it_do_not_hold():
