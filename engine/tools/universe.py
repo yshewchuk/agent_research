@@ -6,7 +6,7 @@ from collections import Counter
 
 import numpy as np
 
-from ..confirmation import holds_back
+from ..confirmation import holds_back, may_read
 from ..outcomes import MAX_GROUP, MIN_GROUP, fills_note, outcome_menu
 from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
 from ..runs import RunContext
@@ -15,6 +15,7 @@ from ..sandbox.market import FIELD_NOTES, FIELDS
 from ..staticcheck import ALLOWED_IMPORTS
 from .common import MAX_CODE_BYTES, MAX_FREE_FORM, Inputs, Reply
 from .library import study_section, ta_section
+from .records import signal_rule
 
 DISGUISE_NOTE = ("This store is disguised: symbols are made-up names, prices and volumes are scaled by hidden "
                  "constants, and days are numbers (one per trading day, no weekends or holidays) instead of "
@@ -295,7 +296,9 @@ def _developer_universe(ctx: RunContext) -> dict:
                      "walk_forward_test_bars": ctx.settings["walk_forward_test_bars"],
                      "walk_forward_gap": ctx.settings["walk_forward_gap"],
                      "max_strategies_per_signal": ctx.settings["max_strategies_per_signal"],
-                     "signals_a_strategy_may_read": ("confirmed signals only: see each card's confirmation in "
+                     "signals_a_strategy_may_read": (f"{may_read(rule)}: see `strength` and `confirmation` in search_ledger"
+                                                     if (rule := signal_rule(ctx)) and holds_back(ctx.settings) else
+                                                     "confirmed signals only: see each card's confirmation in "
                                                      "search_ledger" if holds_back(ctx.settings)
                                                      else "any registered signal of this store")},
         "limits": {
@@ -465,7 +468,8 @@ def _intraday_developer(ctx, bars, data):
     account["idle_cash"] += " (credited once per session at the open using the previous completed session)"
     interface = view["interface"]
     interface.update(data=data, ta=ta_section("5m"), study=study_section("5m", menu=False))
-    interface["state"]["signal(signal_id)"] = "declared confirmed signal as a Series through the current bar"
+    rule = signal_rule(ctx)
+    interface["state"]["signal(signal_id)"] = f"declared {'' if rule else 'confirmed '}signal as a Series through the current bar"
     interface["schedule"] = (
         'Declare DECISIONS = "every" or a literal list of up to 78 bar ends. Use "open+N" (1..78), '
         '"close-N" (0..77), "close" or "HH:MM" New York time. Absent times are skipped and collisions '
@@ -474,7 +478,8 @@ def _intraday_developer(ctx, bars, data):
     interface["signal_outcomes"] = ("on a signal's card, " + fills_note(ctx.placement_bars) + ". A card measured another way "
                                     "says so under measured_under")
     view["research"] = {**settings, "max_strategies_per_signal": ctx.settings["max_strategies_per_signal"],
-                        "signals_a_strategy_may_read": "only confirmed five-minute signals from search_ledger",
+                        "signals_a_strategy_may_read": f"{may_read(rule)}: those search_ledger lists" if rule else
+                                                       "only confirmed five-minute signals from search_ledger",
                         "walk_forward": "Expanding training includes the gap in its length but excludes it from "
                                         "fitting. Each test starts from cash. Returns are measured in sessions."}
     view["limits"].update(max_decisions_per_backtest=MAX_DECISIONS, parallel_simulations=ctx.runner.config.parallel,

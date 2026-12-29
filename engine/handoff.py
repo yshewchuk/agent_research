@@ -11,6 +11,7 @@ from .gates.claims import DESCRIBED, FALLING, LOWER_RISK, STEADY, claim_of, figu
 from .gates.risk import lines as risk_lines
 from .ledger import LedgerError, _check_id, _run_of_trial, read_ledger
 from .owner import MISSING, Page, display, quote_lines
+from .ranking.for_sessions import signal_rule, since_submitted
 from .runs import research_settings
 from .tools.common import no_later
 
@@ -443,17 +444,18 @@ def _usable(inst, ledger, ids, store):
     """The signals a developer may build on, by the instance's research settings now and the
     store's cap, and the others with their confirmation. As in the developer's own tools, a
     signal whose held-back measurement ends after that cap counts as unconfirmed without its
-    measurement being looked at."""
+    measurement being looked at. Third, the rule a developer's session starting now would work under,
+    or None where strategies read confirmed signals only."""
     try:
         settings = research_settings(inst)
     except ConfigError:
-        return ids, {}
-    cap = _store_cap(ledger, store)
-    cards = {sid: ledger.read_signal(sid) for sid in ids}
-    later = {sid: cap is not None and confirmation.measured_after(card, cap, no_later) for sid, card in cards.items()}
-    kept = [sid for sid in ids if confirmation.usable(cards[sid], settings, after_cap=later[sid])]
-    return kept, {sid: confirmation.required(cards[sid], settings, after_cap=later[sid])
-                  for sid in ids if sid not in kept}
+        return ids, {}, None
+    cap, five = _store_cap(ledger, store), store == intraday.TRACK
+    cards, rule = {sid: ledger.read_signal(sid) for sid in ids}, signal_rule(inst, ledger, store, cap, settings)
+    how = {sid: {"after_cap": cap is not None and confirmation.measured_after(card, cap, no_later), "always": five}
+           for sid, card in cards.items()}
+    kept = [sid for sid in ids if confirmation.usable(cards[sid], settings, rule=rule, **how[sid])]
+    return kept, {sid: confirmation.required(cards[sid], settings, **how[sid]) for sid in ids if sid not in kept}, rule
 
 
 def _measured_from(found) -> str | None:
@@ -485,7 +487,7 @@ def _development(page, results):
     page.line("</details>")
 
 
-def _developer(page, ledger, rid, specs, declines):
+def _developer(page, inst, ledger, rid, specs, declines):
     page.section("Strategies")
     if not specs:
         page.line("No strategies submitted.")
@@ -498,6 +500,9 @@ def _developer(page, ledger, rid, specs, declines):
         if spec.get("max_risk") is not None:
             page.field("Maximum risk declared", spec["max_risk"])
         _origin(page, spec)
+        if spec.get("signal_rule"):
+            for text in since_submitted(inst, ledger, spec, _store_cap(ledger, spec["store"])):
+                page.line(f"- {text}")
         page.line("\nParameters")
         page.data(spec.get("params"))
         _code(page, ledger, f"strategies/{sid}")
@@ -611,10 +616,15 @@ def _release_setting(page, inst):
                   "`holdout_not_released`. The owner can still release the holdout.")
 
 
-def _next(page, inst, run, ids, held=None):
+def _next(page, inst, run, ids, held=None, rule=None):
     page.section("What comes next")
+    refused = ", ".join(f"`{sid}` ({confirmation.status_text(found)}{f', {confirmation.strength_text(rule, sid)}' if rule else ''})"
+                        for sid, found in (held or {}).items())
     if run["store"] == intraday.TRACK:
-        if run["role"] == "finder":
+        if run["role"] == "finder" and rule:
+            page.line(f"With `developer_intraday_open.md` a developer may read {confirmation.may_read(rule)}."
+                      + (f" Of this run's signals not: {refused}." if refused else ""))
+        elif run["role"] == "finder":
             page.line("Developers can use confirmed five-minute signals with `developer_intraday_open.md`.")
         else:
             page.line(intraday.EVALUATOR_REFUSAL)
@@ -623,8 +633,7 @@ def _next(page, inst, run, ids, held=None):
                                        "--strategy", sid]), "sh")
         return
     if held:
-        page.line("Not offered to a developer, because a strategy may read confirmed signals only: "
-                  + ", ".join(f"`{sid}` ({confirmation.status_text(found)})" for sid, found in held.items()) + ".\n")
+        page.line(f"Not offered to a developer, because a strategy may read {confirmation.may_read(rule)}: {refused}.\n")
     instance = ["--instance", str(inst.path)]
     agent = ["uv", "run", "research", "agent", "run", *instance, "--store", run["store"]]
     commands = []
@@ -656,20 +665,18 @@ def handoff(inst: Instance, run_id: str | None, role: str | None) -> int:
             _store_confirmations(page, run["store"], [c for c in ledger.signals() if c.get("store") == run["store"]])
             _run(page, inst, ledger, run)
             ids = _finder(page, ledger, rid, cards, reports)
-            held = {}
-            if run["store"] != intraday.TRACK:
-                ids, held = _usable(inst, ledger, ids, run["store"])
+            ids, held, rule = _usable(inst, ledger, ids, run["store"])
         elif run["role"] == "developer":
             specs = [s for s in ledger.strategies() if s.get("run") == rid]
             declines = [d for d in ledger.declines() if d.get("run") == rid]
             _developer_summary(page, run, specs, declines, len(ledger.ideas(rid)))
             _run(page, inst, ledger, run)
-            ids = _developer(page, ledger, rid, specs, declines)
+            ids = _developer(page, inst, ledger, rid, specs, declines)
         else:
             results = {e["strategy_id"]: e for e in ledger.evaluations() if e.get("run") == rid}
             _evaluator_summary(page, run, results)
             _run(page, inst, ledger, run)
             ids = _evaluator(page, run, results)
-    _next(page, inst, run, ids, held if run["role"] == "finder" else {})
+    _next(page, inst, run, ids, *((held, rule) if run["role"] == "finder" else ()))
     page.publish(inst, "handoffs", rid)
     return 0
