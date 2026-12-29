@@ -8,18 +8,20 @@ import pytest
 from engine.agents import AgentError, agent_tool_names, closed_sites, launcher, web_access
 from engine.agents.drawn import DRAWN, SET
 from engine.agents.settings import CODE_SITES, load_agents_config
-from engine.agents.toolserver import tool_definitions
+from engine.agents.toolserver import ToolSession, tool_definitions
 from engine.agents.web_access import NOT_HERE, NOT_WITH_CODEX, SETTINGS, WEB_ACCESS, choose
 from engine.cli import main
 from engine.config import ConfigError, Instance
+from engine.evaluation import evaluate_strategy
 from engine.instance import init_instance
 from engine.ledger import Ledger
-from engine.runs import RunError, start_run
-from engine.sources import WEB_TOOLS
+from engine.runs import RunError, end_run, start_run
+from engine.sources import TRANSCRIPT_FILE, WEB_TOOLS
 from engine.storage import open_storage
 from tests import agent_stub
 from tests.agentkit import use_stub
 from tests.stores import set_config
+from tests.test_intraday_tools import PLANTED, TO_CLOSE, inst as five_minute_inst  # noqa: F401
 from tests.test_stock_group_tool import OUTCOME, instance
 from tests.test_stock_groups import needs_sandbox
 
@@ -205,3 +207,91 @@ def test_a_session_from_the_command_to_the_card(tmp_path, capsys):
     assert card["idea"]["date"] == "2011-03-03" and card["unseen"]["discount"]["date"] == "2011-03-03"
     said = (folder / launcher.TRANSCRIPT_FILE).read_text()
     assert "discount" not in said and "2011-03-03" not in said.split('"tool_use_id": "toolu_05"')[1]
+
+
+class Session:
+    """One session with web access whose transcript shows it opening pages, by the tool server's own code."""
+
+    def __init__(self, inst, role="finder", store="curated", pages=()):
+        self.inst, self.replies = inst, []
+        self.run = start_run(inst, open_storage(inst), role, store, web=ON)["id"]
+        self.tools = ToolSession(inst, self.run)
+        lines = []
+        for i, (url, text) in enumerate(pages):
+            lines += [{"type": "assistant", "received": "t", "message": {"content": [
+                          {"type": "tool_use", "id": str(i), "name": "WebFetch", "input": {"url": url, "prompt": "p"}}]}},
+                      {"type": "user", "received": "t", "message": {"content": [{"type": "tool_result", "tool_use_id": str(i), "content": text}]},
+                       "tool_use_result": {"code": 200}}]
+        file = inst.reports_dir / "runs" / self.run / TRANSCRIPT_FILE
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+    def call(self, name, **args) -> dict:
+        reply = self.tools.call(name, args)
+        self.replies.append(reply.text())
+        assert reply.document["status"] == "ok", reply.document
+        return reply.document["result"] | {k: v for k, v in reply.document.items() if k == "trial_id"}
+
+    def register(self, code, outcome, **origin) -> dict:
+        trial = self.call("test_signal", code=code, outcome=outcome)["trial_id"]
+        found = self.call("register_signal", trial_id=trial, title="t", predicts="p", reason="r", **origin)
+        return Ledger(self.inst.ledger_dir).read_signal(found["signal_id"])
+
+
+def dated(day: str) -> dict:
+    return {"origin": "web_source", "web_sources": [{"url": "https://example.org/" + day, "title": "A page", "published": day, "date_quote": day}]}
+
+
+def page(day: str) -> tuple[str, str]:
+    return "https://example.org/" + day, f"Published {day}."
+
+
+@needs_sandbox
+def test_a_five_minute_signal_counts_its_sessions(five_minute_inst):  # noqa: F811
+    inst = five_minute_inst
+    session = Session(inst, store="intraday", pages=[page("2020-01-31")])
+    first, _last = Ledger(inst.ledger_dir).read_run(session.run)["blocks"]["signal_test"]
+    card = session.register(PLANTED, TO_CLOSE, **dated("2020-01-31"))
+    end_run(inst, session.run)
+    found = card["unseen"]["discount"]
+    assert card["idea"]["date"] == "2020-01-31"
+    assert (first, round(found["seen_years"] * 252), round(found["years"] * 252)) == ("2020-01-01", 21, 253)
+    assert found["d"] == pytest.approx(2 * found["seen_years"] / (10 * found["years"]) ** 0.5)
+    assert not [reply for reply in session.replies if "discount" in reply or "web source" in reply]
+
+
+@needs_sandbox
+def test_a_strategy_takes_the_latest_date_into_its_test(tmp_path, capsys):
+    inst = instance(tmp_path / "inst", enabled=False, table=False)
+    finder = Session(inst, pages=[page("2021-11-12")])
+    card = finder.register(MOMENTUM, OUTCOME, **dated("2021-11-12"))
+    assert card["unseen"]["discount"]["seen_years"] == card["unseen"]["discount"]["years"]          # it had seen all of them
+    finder.call("search_ledger", id=card["signal_id"])
+    assert not [reply for reply in finder.replies if "discount" in reply or "2021-11-12" in reply]
+    end_run(inst, finder.run)
+
+    set_config(inst, "research", finder_unseen_bars=0)         # so that a developer may read a signal of pure noise
+    developer = Session(inst, "developer", pages=[page("2021-11-19")])
+    seen = developer.call("search_ledger", id=card["signal_id"])
+    assert "Doing well there proves less" in json.dumps(seen) and "example.org" not in json.dumps(seen)
+    code = (f'PARAMS = {{"weight": 0.5}}\nSIGNALS = ["{card["signal_id"]}"]\n\n\ndef decide(data, state, params):\n'
+            f'    s = state.signal("{card["signal_id"]}").iloc[-1]\n    return {{"SPY": params["weight"]}} if s > 0 else {{}}\n')
+    outlook = developer.call("run_research_backtest", code=code)["outlook"]["evidence"]
+    assert outlook["discount_in_holdout_bar"]["date"] == "2021-11-12"
+    assert outlook["holdout_bar"] == pytest.approx(1.2815515655446008 + outlook["discount_in_holdout_bar"]["d"])
+    sent = developer.call("submit_strategy", code=code, title="t", description="d", rationale="r", **dated("2021-11-19"))
+    end_run(inst, developer.run)
+    spec = Ledger(inst.ledger_dir).read_strategy(sent["strategy_id"])
+    assert spec["idea"]["date"] == "2021-11-19" and spec["web"]["pages"] and "web" not in sent and "idea" not in sent
+
+    record = evaluate_strategy(inst, sent["strategy_id"])
+    found = record["web_source"]
+    # the test's 25 days begin on 8 November
+    assert (found["date"], found["seen_bars"], round(found["years"] * 252)) == ("2021-11-19", 10, 25)
+    report = (inst.reports_dir / "evaluations" / f"{record['evaluation_id']}-{sent['strategy_id']}.txt").read_text()
+    assert "Web source: https://example.org/2021-11-19." in report
+    for run in (finder.run, developer.run):
+        capsys.readouterr()
+        assert main(["handoff", "--run", run, "--instance", str(inst.path)]) == 0
+        said = capsys.readouterr().out
+        assert "yes (set)" in said and "https://example.org/2021-11-1" in said and "The idea can have seen data up to" in said
