@@ -290,7 +290,7 @@ def test_without_a_draw_no_record_says_anything_of_it(tmp_path):
     agent.register(MOMENTUM, OUTCOME)
     ledger = Ledger(inst.ledger_dir)
     for record in (ledger.read_run(agent.run), *ledger.signals(), *ledger.trials(agent.run)):
-        assert not {"fresh_eyes", "told"} & set(record)
+        assert not {"fresh_eyes", "told", "web", "idea"} & set(record)
 
 
 # ---------- the draw ----------

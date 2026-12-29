@@ -10,6 +10,7 @@ from engine.config import ConfigError
 from engine.confirmation import DISCOUNTED, RANGE_INCLUDES_ZERO, confirmation, refusal
 from engine.gates import INSUFFICIENT, NOT_RELEASED, PASSED, REJECTED, render
 from engine.heldback import STANDARD_ERRORS
+from engine.recheck import report
 from engine.sources import checked, discount, discount_factor, idea_behind, label, read_web, take_origin
 from engine.tools.common import Inputs, Rejected
 from tests.stores import set_config
@@ -177,6 +178,13 @@ def test_a_signal_is_confirmed_when_its_range_stays_clear_after_the_deduction(mo
 def test_what_a_developer_is_told_of_it():
     said = refusal("sig-0001", confirmation(card(0.2, 0.1, d=1.0)))
     assert DISCOUNTED in said and "did not hold" not in said
+
+
+def test_the_recheck_says_what_was_taken_off():
+    judged = {"statistic": "rank_correlation", "result": 0.2, "result_less_lean": 0.2, "range_90": [0.05, 0.35]}
+    row = {"signal_id": "sig-0001", "title": "t", "duplicate_of": None, "before": "confirmed", "after": f"unconfirmed ({DISCOUNTED})", "judged": judged}
+    with_, without = (" ".join(report(iter([{**row, "discount": d}]), "curated", False)) for d in ({"d": 0.8}, None))
+    assert "0.05 to 0.35, less 0.80 standard errors for its web source" in with_ and "0.05 to 0.35." in without
 
 
 # ---------- the final test ----------

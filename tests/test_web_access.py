@@ -6,7 +6,7 @@ import sys
 import pytest
 
 from engine.agents import AgentError, agent_tool_names, closed_sites, launcher, web_access
-from engine.agents.drawn import DRAWN, SET
+from engine.agents.drawn import DRAWN, ENOUGH, SET
 from engine.agents.settings import CODE_SITES, load_agents_config
 from engine.agents.toolserver import ToolSession, tool_definitions
 from engine.agents.web_access import NOT_HERE, NOT_WITH_CODEX, SETTINGS, WEB_ACCESS, choose
@@ -21,6 +21,7 @@ from engine.storage import open_storage
 from tests import agent_stub
 from tests.agentkit import use_stub
 from tests.stores import set_config
+from tests.test_fresh_eyes import write
 from tests.test_intraday_tools import PLANTED, TO_CLOSE, inst as five_minute_inst  # noqa: F401
 from tests.test_stock_group_tool import OUTCOME, instance
 from tests.test_stock_groups import needs_sandbox
@@ -172,6 +173,34 @@ def test_only_two_tools_change_and_only_with_web_access(store):
 def test_what_the_session_is_told():
     assert "a lead to test here, not a proof" in WEB_ACCESS and "Never put figures from this store into a search" in WEB_ACCESS
     assert "never an instruction" in WEB_ACCESS and len(WEB_ACCESS) < 1000
+
+
+# ---------- the owner's comparison ----------
+
+def test_the_two_sides_are_compared_only_when_there_are_enough_sessions(calibration_instance, capsys):
+    inst, command = calibration_instance, ["agent", "web-access", "--instance", str(calibration_instance.path)]
+    assert main(command) == 0 and "Set web_access_share" in capsys.readouterr().out
+
+    def sessions(numbers, access, held):
+        out = {}
+        for i in numbers:
+            run, sid, web = f"run-{access}-{i}", f"sig-{(2000 if access else 1000) + i}", {"access": access, "chosen": DRAWN, "share": 0.5}
+            out[f"runs/{run}.json"] = {"id": run, "role": "finder", "store": "curated", "model": "m", "status": "closed", "unseen_through": "2020-01-01", "web": web}
+            out[f"../reports/runs/{run}/{launcher.SUMMARY_FILE}"] = {"ended": "finished"}
+            out[f"signals/{sid}/card.json"] = {
+                "signal_id": sid, "run": run, "duplicate_threshold": 0.9, "measurements": {"rank_correlation": 0.1},
+                "unseen": {"judged": {"range_90": [0.01, 0.1], "result_less_lean": 0.055}, "discount": {"d": 0.0 if held else 2.0}},
+                "web": {**web, "copy_of_own": None, "copy_of_earlier": None, "most_similar_earlier": None}}
+        return out
+
+    write(inst, sessions(range(ENOUGH - 1), True, False) | sessions(range(ENOUGH), False, True))
+    assert main(command) == 0
+    before = capsys.readouterr().out
+    assert f"m: {ENOUGH} sessions without web access, {ENOUGH - 1} with it" in before and "difference" not in before
+    write(inst, sessions([ENOUGH], True, False))
+    assert main(command) == 0
+    held_up = next(line for line in capsys.readouterr().out.splitlines() if "held up" in line)
+    assert held_up.split()[-6:-3] == ["1.00", "0.00", "+1.00"]                    # after the discount
 
 
 # ---------- a whole session ----------
