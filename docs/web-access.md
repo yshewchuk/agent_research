@@ -123,8 +123,8 @@ this engine's own test. Each cell is the percentage that passes without the disc
 | its second | 93 | 12 | 24 → 4 (3) | 13 → 5 (4) | 5 |
 | its second | 93 | 20 | 18 → 4 (2) | 11 → 5 (4) | 6 |
 
-A pick from noise passes two to eight times as often on years that chose it as on unseen ones. With the discount it passes about as often as
-on unseen years, or less. On the family's third test the picture is the same.
+When its source had seen the whole test, a pick from noise passes two to eight times as often as on unseen years. With the discount it passes about
+as often as on unseen years, or less. On the family's third test the picture is the same.
 
 **Where it falls short** (`--rules 1000`, `--behind 3 5` and `--real 0.08`, 1,000 to 2,000 markets).
 
