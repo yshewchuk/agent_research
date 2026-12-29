@@ -1,0 +1,128 @@
+# Which strategies deserve most from here
+
+`research strategies rank` lists the strategies of an instance by what is expected of them from here. It helps the owner choose
+which one gets a final test, and which has earned more trust on paper. It is for the owner only. No agent tool shows it, no gate
+reads it, and it decides nothing.
+
+    research strategies rank                    # the real store
+    research strategies rank --cards-only       # run nothing: near-copies and worst days are then not known
+    research strategies rank --check FOLDER     # does the order hold up where the truth is known? (below)
+
+Only strategies that passed the first five checks of the [evaluator](evaluation.md) are listed, in one list for each job they claim.
+The others are counted.
+
+## The expected result
+
+    expected = (w x development sum - picked + unseen sum + support) / (w x development years + unseen years + caution)
+
+A *sum* is a yearly result times its years. The formula is the one behind the expected strength of [a signal](ranking.md), with a
+strategy's own measures. Under each figure stand its parts, which add up to it.
+
+| Part | What it is |
+|---|---|
+| **development** | the result after costs, as the average over the settings on record: the submitted one and those of the evaluator's nearby-parameters check. The best one is never used alone. A year counts `w` |
+| **picked** | taken off, because the best of many tries looks good by luck. It is a share of what the best of so many lucky tries would show. The tries are those of the developer's session and those behind its signals |
+| **its signals** | the start a strategy has before its own years count. It is expected to reach a share of what its signals could earn together: the root of the sum of their squared [expected strengths](ranking.md). So strong signals start it higher, two independent ones higher than one, and near-copies count as one |
+| **final test, paper** | every unseen year at full weight, as one running total. The final test counts only where its release is recorded |
+
+`caution` is the number of years that the start is worth. It keeps a strategy with a short record close to its start.
+
+A strategy gets nothing for being old or for a good recent stretch, and no rule drops one. One that fades loses its place by itself.
+
+**What is measured** is what the evaluator compares for the job, as a yearly return:
+
+| Job | Result |
+|---|---|
+| return | the return over the fixed mix at the strategy's own average holdings |
+| lower risk | the difference in yearly return to that mix, mostly near 0. What counts is the worth of its smaller swings |
+| steady growth | how much steadier it is than the harder of the two mixes, times its own yearly volatility |
+| falling markets | the growth over the fixed mix during the declines, spread over all years. Unseen days count by the declines in them, so a stretch without one says nothing |
+
+**Risk.** For return and lower risk, what the strategy's swings are worth beside the mix's is worked out by the same formula and added.
+The price is the evaluator's own: swings at *S* of the mix's are worth a share 1 - S^(1/2) of its yearly return, so return counts twice as
+much as risk (`return_weight`). Swings come back year after year and profits much less so, so this part needs less caution
+(`risk_caution`). The other two jobs already hold their risk in what they measure. Signals about returns support the return, and
+signals about volatility or volume support the risk.
+
+Beside the figure stand the result at twice the costs, the worst fall, the worst day, and how much the strategy trades. These do not
+move it. You can set a limit on three of them in `config/data.yaml`. A strategy beyond a limit is listed apart, and so is one whose
+figure is not known. The defaults hold no limit.
+
+**Near-copies** stand together and count once, by their average, with the largest number of tries among them. They are found as
+`research strategies similar` finds them, inside one job.
+
+**The share of the money** is what each strategy would get if money were split by expected result inside its job. It only illustrates how
+far apart they stand. It knows nothing of how strategies move together, and it is not advice.
+
+## The years of the final test stay unread
+
+The days after a strategy's cap are held back for its final test. The list reads nothing that comes from them until the ledger records the
+release of that strategy's own test:
+
+- One function reads a final test (`final_test` in `engine/ranking/strategy_evidence.py`), and it asks the ledger for the release first.
+- Of an evaluation, only the first five checks and the development figures are looked at. Its verdict is not, since a test decides it.
+- Strategies are run again only on their session's own copy of the data, which ends at the cap.
+- Signals are ranked on the days up to the cap. Their [new days](ranking.md#new-days) count only if `holdout_last_day` in
+  `config/evaluation.yaml` is set and lies before all of them. Without it a coming test would run through those days. The list says so.
+
+Paper days count as they are recorded. [Paper trading](paper-trading.md) starts them after the sealed years, and leaves out a period that
+a later test overlaps.
+
+`tests/test_rank_strategies.py` holds the proof. An evaluation without a release gets sealed results that would change the list: the list
+stays the same to the letter, and it breaks if a sealed field is so much as touched. Prices after the cap are changed: again the same.
+Once the release is recorded, the same results count.
+
+## How far to believe it
+
+Very few strategies ever get a final test, so an instance's own record cannot teach the settings. At first **only the order is to be
+trusted**, and the head of the list says so.
+
+The figures may be read as sizes once two things hold:
+
+1. **There is enough to go by.** Each strategy with unseen years is forecast without them. The unseen years must be enough to show, in 8 of
+   10 cases, that forecasts are better than nothing, if they are right.
+2. **They came out right.** What came, set against what was forecast, has a 90% range that holds 1 and lies above 0.
+
+Strategies that share a signal count as one here, since they rise and fall together. With small expected results this takes many
+strategy-years, and the head says how much of it is there.
+
+## Checking the order
+
+`--check FOLDER` reads a finished developer benchmark (`research agent bench --suite developer`). Its strategies were made on made-up markets
+and measured on 5,000 later days, so what came later is known. The command ranks them from what their sessions knew, with your settings, and
+says for each job:
+
+- how well the order agrees with what came later (rank correlation), and what the best third did over the last third;
+- the same for two simple orders: the development result alone, and the evidence check's figure alone;
+- whether this list is better than each, worse, or cannot be told from it.
+
+Ranges come from drawing whole markets again, since strategies of one market share its luck. With fewer than 12 strategies on 5 markets it says
+nothing of a job. The benchmark holds no final test and no paper account, so the check covers only the development side of the formula.
+Nothing in the folder is changed.
+
+## The settings
+
+They are under `strategy_ranking` in `config/data.yaml`. The defaults come from made-up records (`tests/study_rank_strategies.py defaults`), in
+which finders keep the signals that look good, developers try versions of a strategy and hand in the best, and the true result is known. The
+records differ in how many signals are real, how strong they are and how much of an effect is left later. The defaults are round numbers
+from the middle of a flat stretch, not the best for one kind of record.
+
+719 records of up to 40 strategies in 12 kinds of world, one setting changed at a time. *Order* is the rank correlation with the true result.
+*Off* is the usual distance from it and *too high* the average one, both in units of how far a strategy's result varies from one year to the next.
+*In range* is how often the truth lies in the 90% range.
+
+| | Order | Off | Too high | In range |
+|---|---|---|---|---|
+| **the defaults** | 0.39 | 0.21 | +0.03 | 95% |
+| `development_year` 0.25 / 1 (default 0.5) | 0.39 / 0.38 | 0.21 / 0.23 | -0.03 / +0.10 | 95% / 88% |
+| `caution` 5 / 20 (default 10) | 0.38 / 0.41 | 0.23 / 0.21 | +0.09 / -0.03 | 97% / 90% |
+| `picked` 0 / 1 (default 0.5) | 0.40 / 0.37 | 0.23 / 0.21 | +0.12 / -0.06 | 94% / 93% |
+| `support` 0 / 0.5 (default 0.3) | 0.35 / 0.41 | 0.22 / 0.22 | -0.07 / +0.10 | 92% / 95% |
+| the development result alone | 0.34 | | | |
+| the signals alone | 0.33 | | | |
+
+- The order hardly depends on the settings. What helps it most is reading the development result and the signals together.
+- `picked` does not improve the order. It is there for the size: without it the figures come out too high.
+- The range is right on average and not in each kind of world: where the few real signals are strong and nothing fades, the figures are too low and
+  the range holds the truth in about 85% of cases. Where half of an effect is lost later, they are too high by up to 0.17.
+- `risk_caution` is 1 by judgement. These records hold no risk.
