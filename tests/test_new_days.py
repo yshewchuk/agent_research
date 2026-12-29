@@ -246,6 +246,30 @@ def test_the_ranks_it_judges_are_never_earned_on_the_new_days_themselves(world, 
     assert asked == [False] and [r["ranked"] for r in again.rows] == [r["ranked"] for r in first.rows]
 
 
+def test_a_later_run_that_measures_nothing_takes_the_earlier_result_away(world):
+    """The start was moved: the days of the first run may not be read any more."""
+    sid = register(world)
+    set_start(world, START)
+    new_days.new_days(world.inst, TODAY)
+    assert list(evidence.new_results(world.ledger.new_days())) == [sid]
+    set_start(world, TODAY - timedelta(days=5))
+    last = new_days.new_days(world.inst, TODAY)
+    assert not last.rows and last.kept == "new_days/0002.jsonl" and evidence.new_results(world.ledger.new_days()) == {}
+    assert "Kept as new_days/0002.jsonl: what earlier runs measured does not count any more." in "\n".join(report(last, {}))
+
+
+def test_a_measured_signal_without_a_rank_counts_in_the_groups_and_near_copies_count_once(world):
+    no_range = {"measurements": {**ORDER, "rank_correlation_range_90": None}}
+    other = OWN_DAY.replace("close", "high")
+    register(world, **no_range), register(world, other, horizon=5, **no_range)
+    set_start(world, START)
+    found = new_days.new_days(world.inst, TODAY)
+    assert [r["ranked"] for r in found.rows] == [None, None] and [g[:2] for g in found.groups] == [("return", 2), ("all", 2)]
+    register(world)                                                                          # a near-copy of the first, with a rank
+    found = new_days.new_days(world.inst, TODAY)
+    assert len(found.rows) == 3 and {g[0]: g[1] for g in found.groups} == {"ranked high": 1, "return": 2, "all": 2}
+
+
 def test_no_agent_tool_or_prompt_knows_of_it():
     engine = Path(new_days.__file__).parents[1]
     for file in [*(engine / "tools").rglob("*.py"), *(engine / "agents").rglob("*.py"), *(engine.parent / "templates" / "roles").rglob("*")]:

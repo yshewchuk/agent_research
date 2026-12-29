@@ -77,7 +77,8 @@ def _band(said: np.ndarray, came: np.ndarray, groups: np.ndarray, z: float = 1.6
     count = len(said)
     left = np.array([(came - said)[groups == g].sum() for g in np.unique(groups)])
     together = (left ** 2).sum() / max(((came - said) ** 2).sum(), 1e-12)          # 1 when they do not
-    low, high = share_range(came.sum() / max(together, 1.0), max(1, round(count / max(together, 1.0))), z)
+    worth = max(1, round(count / max(together, 1.0)))
+    low, high = share_range(came.mean() * worth, worth, z)
     return Band(count, float(said.mean()), float(came.mean()), low, high)
 
 
@@ -178,7 +179,8 @@ def made_up(rng, layout: Sequence[Pair], truths: dict[str, Truth] | None = None,
         if p.shuffle is not None:
             start, slope, spread = lines.get(family(p.kind), (0.0, 1.0, 0.0))
             moved = start + slope * finder_t + spread * (rng.choice(beyond[family(p.kind)]) + truth.shuffle * is_real)
-        pairs.append(Pair(p.kind, p.session, finder_t, None if p.later_t is None else later_t, p.later_years, moved, p.finder_years, p.teaches))
+        pairs.append(Pair(p.kind, p.session, finder_t, None if p.later_t is None else later_t, p.later_years, moved, p.finder_years,
+                          others=p.others, teaches=p.teaches))
         true.append(truth.left * strength * is_real)
     return pairs, np.array(true), truths
 

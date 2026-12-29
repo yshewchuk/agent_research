@@ -136,7 +136,7 @@ read its terms and turned it on. See [docs/series.md](docs/series.md).
 | `research run start --role finder\|developer\|evaluator --store curated\|disguised\|noise\|intraday [--assignment FILE]` | Create a run with one capped working copy. Prints the run id. `intraday`: five-minute bars for finders and developers. |
 | `research run end RUN` | Delete the run's working copy and close its record. |
 | `research run list` | List runs. |
-| `research run looked RUN` | Which funds, fields and outcomes the run's code read, call by call summed up. For the owner. |
+| `research run looked RUN` | Which funds, fields and outcomes the run's code read, call by call summed up. For the owner. For strategies it knows less: only the funds whose names stand written out in the code, no fields, and nothing of a name the code puts together while it runs. |
 | `research tool NAME --run RUN [--json TEXT \| --input FILE]` | Call one of the run's tools. Prints one JSON document. |
 | `research agent run --role finder\|developer\|evaluator --store S --assignment FILE [--signal ID] [--strategy ID] [--variant NAME] [--model M] [--effort E] [--max-turns N]` | Run one agent for one new run, with that run's tools and nothing else. Writes a transcript and a summary. |
 | `research agent fresh-eyes [--early]` | Set the finder sessions that were drawn to work [without the record of earlier work](docs/fresh-eyes.md) (`fresh_eyes_share` in `config/agents.yaml`) beside those with it: what each side registered, what held up and what was new. |

@@ -190,9 +190,11 @@ def results(card: Mapping) -> tuple[Result, Result | None] | None:
 
 def new_results(rows: Sequence[Mapping]) -> dict[str, Result]:
     """What `new-days` has kept for each signal, from the last time it was run: each run measures all days from the
-    signal's start on, so the earlier ones are in it. A row with too few days for a range says nothing yet."""
+    signal's start on, so the earlier ones are in it. A row without a range, or of a signal that could not be measured,
+    says nothing, and takes away what an earlier run said: that may rest on days which do not count any more."""
     out = {}
     for row in rows:
+        out.pop(row["signal_id"], None)
         t, years = _t(row.get("average_day"), row.get("range_90")), row.get("days", 0) / YEAR
         if t is not None and years > 0:
             out[row["signal_id"]] = Result(t, years, row.get("first_day"), row.get("last_day"))
@@ -247,8 +249,8 @@ def _last_day(card: Mapping):
 
 
 def same_data(ledger: Ledger, cards: Sequence[dict]) -> tuple[list[tuple[dict, list[dict]]], dict[str, str]]:
-    """The cards in groups whose runs had the same funds and series, each with one such run's record; and the cards
-    whose run has no record."""
+    """The cards in groups whose runs had the same funds, series and look-ahead bands (the days on which a stock group's
+    series is cut), each with one such run's record; and the cards whose run has no record."""
     found, missing, records = {}, {}, {}
     for card in cards:
         run = card.get("run")
@@ -262,7 +264,8 @@ def same_data(ledger: Ledger, cards: Sequence[dict]) -> tuple[list[tuple[dict, l
             missing[card["signal_id"]] = "the record of the run that registered it is missing"
             continue
         offered = tuple(e["name"] for e in (record.get("series") or {}).get("offered") or [])
-        key = tuple(record.get("tickers") or ()), offered, record["store"]
+        bands = ((record.get("measured_with") or {}).get("settings") or {}).get("lookahead_bands")
+        key = tuple(record.get("tickers") or ()), offered, record["store"], bands
         found.setdefault(key, (record, []))[1].append(card)
     return list(found.values()), missing
 
@@ -387,11 +390,13 @@ def _places(rows: list[tuple[list, np.ndarray]]) -> np.ndarray:
 def _together(places: np.ndarray) -> np.ndarray:
     """The correlation of each two rows over the days both have; 0 with too few of them."""
     have = np.isfinite(places).astype(float)
-    z = np.where(have > 0, places, 0.0)
-    squares = (z * z) @ have.T
+    z, days = np.where(have > 0, places, 0.0), have @ have.T
+    sums = z @ have.T                                      # of the first row, over the days it shares with the second
     with np.errstate(invalid="ignore", divide="ignore"):
-        r = (z @ z.T) / np.sqrt(squares * squares.T)
-    return np.where((have @ have.T >= LEAST_DAYS) & np.isfinite(r), r, 0.0)
+        squares = (z * z) @ have.T - sums ** 2 / days
+        squares = np.where(squares > 1e-9 * days, squares, np.nan)           # a row that stands still on those days
+        r = (z @ z.T - sums * sums.T / days) / np.sqrt(squares * squares.T)
+    return np.where((days >= LEAST_DAYS) & np.isfinite(r), r, 0.0)
 
 
 def _beyond(v: Values) -> tuple[np.ndarray, np.ndarray]:
@@ -480,8 +485,9 @@ def entry(cards: list[dict], values: Mapping[str, Values] | None = None, new: Ma
         return None
     finder = Result(*(float(np.mean(v)) for v in zip(*((r.t, r.years) for r in finders))))
     unseen = Result(*(float(np.mean(v)) for v in zip(*((r.t, r.years) for r in after)))) if after else None
-    pair = Pair(cards[0]["outcome"]["kind"], str(cards[0].get("run")), finder.t, unseen and unseen.t,
-                unseen.years if unseen else 0.0, float(np.mean(moved)) if moved else None, finder.years, teaches)
+    session, *others = dict.fromkeys(str(c.get("run")) for c in cards)
+    pair = Pair(cards[0]["outcome"]["kind"], session, finder.t, unseen and unseen.t, unseen.years if unseen else 0.0,
+                float(np.mean(moved)) if moved else None, finder.years, others=tuple(others), teaches=teaches)
     return Entry(cards, pair, finder, unseen, float(np.mean(since)), float(np.mean(by_source)))
 
 

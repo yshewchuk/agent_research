@@ -38,6 +38,7 @@ import traceback
 
 SUBMITTED = "<submitted>"
 MAX_MESSAGE = 300
+MAX_RESULT_BYTES = 64 * 1024             # what the parent reads of result.json (engine/runner.py)
 ENTRIES = ("signal", "explore", "chart", "probe", "strategy", "stock_group")
 READS_LATER = ("explore", "chart")       # the entries whose code is given `study`, which reads what came later
 
@@ -47,6 +48,19 @@ def _status(fd: int, report: dict) -> None:
         os.write(fd, (json.dumps(report) + "\n").encode())
     finally:
         os.close(fd)
+
+
+def _written(result: dict, account: dict | None) -> str:
+    """The result as the parent reads it, with as much of the account of what the code read as there is room for: the
+    account may never cost a result. `cut` says that some of it is missing."""
+    if account is None:
+        return json.dumps(result, allow_nan=False)
+    text, keep = json.dumps(dict(result, looked=account), allow_nan=False), max(len(account["funds"]), len(account["outcomes"]))
+    while len(text) > MAX_RESULT_BYTES and keep:
+        keep //= 2
+        part = dict(account, funds=dict(list(account["funds"].items())[:keep]), outcomes=account["outcomes"][:keep], cut=True)
+        text = json.dumps(dict(result, looked=part), allow_nan=False)
+    return text if len(text) <= MAX_RESULT_BYTES else json.dumps(result, allow_nan=False)
 
 
 def _runtime_dirs() -> list[str]:
@@ -364,6 +378,7 @@ def main(job_dir: str, status_fd: int) -> int:
         from .strategy import serve
 
         return serve(code, job, book, request_fd, reply_fd)
+    account = None
     if job["entry"] == "stock_group":
         import numpy as np
 
@@ -379,9 +394,9 @@ def main(job_dir: str, status_fd: int) -> int:
             result = _asked_for(market.asked)
         elif job["entry"] in READS_LATER:
             result["read"] = sorted(market.read)
-        result["looked"] = market.account()
+        account = market.account()
     try:
-        text = json.dumps(result, allow_nan=False)
+        text = _written(result, account)
     except (TypeError, ValueError) as e:
         text = json.dumps({"ok": False, "error": {"type": type(e).__name__, "message": str(e)[:MAX_MESSAGE], "line": None}})
     with open("result.json", "w") as fh:

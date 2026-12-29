@@ -169,9 +169,26 @@ def test_what_a_set_earns_follows_the_signals_chosen():
     chances = sets.by_chance(found)
     assert [len(c) for c in chances] == [len(s.real) for s in found] and all(((c > 0) & (c < 1)).all() for c in chances)
     picked = sets.choices(found, chances)
-    assert [w.sum() for w in picked["the top half of the ranked list"]] == [np.ceil(len(s.real) / 2) for s in found]
+    assert [w.sum() for w in picked["the half with the highest chances"]] == [np.ceil(len(s.real) / 2) for s in found]
     text = "\n".join(sets.report(found))
     assert "the real ones (the ceiling)" in text and "3 funds" in text and "came true" in text
+
+
+def test_the_shuffled_sweeps_are_measured_after_costs_like_the_sweep_itself(real):
+    for case in real[:3]:
+        x = sweeps.strategy(case)
+        moved = np.concatenate([x.returns[:1], np.roll(x.returns[1:], -100)])
+        by_hand = [sweeps.t_of(sweeps.profits(x.held, returns)).max() for returns in (x.returns, moved)]
+        assert checks.best_after_moves(x)[[0, 100]] == pytest.approx(by_hand, rel=1e-9) and by_hand[0] == x.t[x.best]
+
+
+def test_a_bar_that_no_signal_reaches_is_refused_and_one_that_hardly_any_does_is_given_up(monkeypatch, capsys):
+    monkeypatch.setattr("engine.luck.trial.run_sets", lambda *a: pytest.fail("a task was started"))
+    assert cli.main(["luck-trial", "--part", "sets", "--finder-bar", "41"]) != 0
+    assert "--finder-bar must be below 40.6" in capsys.readouterr().err
+    monkeypatch.setattr(sets, "MOST_DRAWS", 2)
+    with pytest.raises(ValueError, match="bar of 9: lower it"):
+        sets.some_sets((0,), 1, Bars(9.0))
 
 
 def test_the_command(capsys):
