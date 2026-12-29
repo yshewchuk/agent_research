@@ -22,6 +22,7 @@
   "tests/test_ranking.py": 85.0,
   "tests/test_ranking_shuffle.py": 45.0,
   "tests/test_ranking_strength.py": 30.0,
+  "tests/test_rank_strategies.py": 60.0,
   "tests/test_evaluator_verdicts.py": 82.55,
   "tests/test_full_run.py": 81.94,
   "tests/test_evaluator_calibration.py": 80.15,
