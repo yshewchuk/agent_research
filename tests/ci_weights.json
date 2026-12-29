@@ -7,6 +7,7 @@
   "tests/test_stocks_bench.py": 199.5,
   "tests/test_developer_outlook.py": 199.04,
   "tests/test_paper_sandboxed.py": 185.93,
+  "tests/test_mixed_bench.py": 160.0,
   "tests/test_group_strategies.py": 139.15,
   "tests/test_question_bench.py": 133.33,
   "tests/test_deeper_bench.py": 130.0,

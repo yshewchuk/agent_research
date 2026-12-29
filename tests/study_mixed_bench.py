@@ -30,6 +30,7 @@ from pathlib import Path
 
 import numpy as np
 
+from engine.agents import AgentError
 from engine.agents.deeper_scoring import inputs_of, shown_by, signs_of, values_of
 from engine.agents.developer_market import STARTING_CASH
 from engine.agents.developer_scoring import LOSS_SCALE, _ridge_cv_accuracy, card_features, measures_on_unseen
@@ -125,7 +126,7 @@ class Seen:
 
 # ---------- simulated developers ----------
 
-CLEARLY = 2.0            # t of the daily difference at which the careful developer leaves the plainer strategy
+CLEARLY = 3.0            # t of the daily difference at which the careful developer adds a state, one of some forty it tries
 BEST, DECLINES, SOUND = "knows the truth", "always declines", "decides from the data"
 
 
@@ -147,19 +148,22 @@ def ideas_of(market: MixedMarket, bars: Bars) -> dict[str, Rule | None]:
     def spread(r: Rule) -> float:
         return float(np.std(r.scores(bars.values)[:DEV_BARS]))
 
-    def best_fund(r: Rule, band: float = 0.0, lead: float = 0.5) -> Rule:
-        return replace(r, band=band * spread(r), lead=lead * spread(r) if len(r.funds) > 1 else None)
+    def best_fund(r: Rule) -> Rule:
+        return replace(r, lead=0.5 * spread(r) if len(r.funds) > 1 else None)
+
+    def best_seen(rules) -> Rule:
+        return max(rules, key=lambda r: bars.seen(r).yearly)
 
     def with_state(r: Rule, role: str, risk: str, side: float) -> Rule:
         return replace(r, terms=tuple(replace(t, state=(risk, side)) if t.role == role else t for t in r.terms))
 
-    # one step at a time, each kept only where the development bars clearly show that it helps
-    now = best_fund(weighed)
-    steps = [lambda r: best_fund(r, 0.25, 1.0), *(lambda r, a=(s.role, risk.role, side): with_state(r, *a) for s in cards for risk in risks for side in (1.0, -1.0))]
-    for step in steps:
-        ahead = bars.seen(step(now)).daily - bars.seen(now).daily
+    # all cards by strength, as often traded as the development bars favour, and a state only where these clearly show that it helps
+    now = best_seen(tuned(weighed, bars.values))
+    for s, risk, side in ((s, risk, side) for s in cards for risk in risks for side in (1.0, -1.0)):
+        tried = with_state(now, s.role, risk.role, side)
+        ahead = bars.seen(tried).daily - bars.seen(now).daily
         if ahead.mean() / (ahead.std() or 1.0) * math.sqrt(len(ahead)) >= CLEARLY:
-            now = step(now)
+            now = tried
     careful = now if bars.seen(now).verdict == NOT_RELEASED else None
 
     swept = [r for s in cards for r in tuned(rule("swept", [s], lambda s: 1.0), bars.values)]
@@ -170,7 +174,7 @@ def ideas_of(market: MixedMarket, bars: Bars) -> dict[str, Rule | None]:
             for side in (1.0, -1.0):
                 swept += tuned(Rule("swept", (Term(s.role, s.symbol, float(signs[s.role]), (risk.role, side)),)), bars.values)
     return {"always simple": simple, "all, in every fund": alike, "all, equal weights": best_fund(alike), "all, by strength": best_fund(weighed),
-            SOUND: careful, "sweeps, takes best": max(swept, key=lambda r: bars.seen(r).yearly)}
+            SOUND: careful, "sweeps, takes best": best_seen(swept)}
 
 
 def score_of(situation: str, measure: float | None, best: float | None) -> float:
@@ -425,6 +429,16 @@ def ledger_of(job: tuple[str, int, dict]) -> dict:
     return {"situation": situation, "seed": seed, "later": later_of(settled, **more)}
 
 
+def fresh_ledger(job: tuple[str, int, dict]) -> dict:
+    """The ledger of a market as a bench would build it, or none where these settings leave nothing that pays."""
+    situation, seed, given = job
+    try:
+        settled = proven_market(seed, situation, settings_from({k: v for k, v in given.items() if k != "later"}))[0]
+    except AgentError:
+        return {"situation": situation, "seed": seed, "deal": None, "later": None}
+    return {"situation": situation, "seed": seed, "deal": settled.deal, "later": later_of(settled, later=given["later"])}
+
+
 def _range(share: float, count: int) -> tuple[float, float]:
     """A 90% range of a share known from `count` cases (Wilson)."""
     z = 1.645
@@ -474,8 +488,10 @@ def fitted(cards: list[dict], goal: dict[str, float]) -> tuple[float, dict[str, 
 
 def tune(goal: dict[str, float], markets: int, workers: int, later: int, keep: Path | None) -> dict[str, float]:
     """The `market` block under which made-up ledgers come nearest to the figures."""
-    confirm = min(max(goal["confirm"], 0.1), 0.5)
-    direct = {"confirm": round(confirm, 2), "confirm_volatility": round(min(max(goal["confirm_volatility"], 0.34), 1.0), 2)}
+    direct = {name: round(min(max(goal[name], low), high), 2) for name, (low, high) in {"confirm": (0.1, 0.5), "confirm_volatility": (0.34, 1.0)}.items()}
+    for name, value in direct.items():
+        if abs(value - goal[name]) > 0.01:
+            print(f"  {name} can only be {value:g} in these markets")
     best = None
     for strength in STRENGTHS:
         asked = {"steady": 0.25, "fading": 0.25, "state": 0.25, "confirm": 0.5, "strength": strength}
@@ -487,6 +503,8 @@ def tune(goal: dict[str, float], markets: int, workers: int, later: int, keep: P
             best = off, direct | block | {"strength": strength}
         if off <= NEAR:
             break
+    if best[0] > NEAR:
+        print("  These figures are further apart than such markets can show; this is the nearest.")
     return best[1]
 
 
@@ -520,7 +538,11 @@ def tune_part(a) -> None:
     block = tune(goal, a.markets, a.workers, a.later_bars, a.keep)
     print("Proposed for the bench.yaml of both set-ups, kept private:\n\nmarket:\n" + "\n".join(f"  {k}: {v:g}" for k, v in block.items()) + "\n")
     if a.check:
-        show_later(rows_of(ledger_of, [(PAYS, seed, block | {"later": a.later_bars}) for seed in range(9500, 9500 + a.check)], a.workers, None))
+        rows = rows_of(fresh_ledger, [(PAYS, seed, block | {"later": a.later_bars}) for seed in range(9500, 9500 + a.check)], a.workers, None)
+        have = [r for r in rows if r["later"]]
+        print(f"Markets in which something pays: {len(have)} of {len(rows)} could be made, {sum(r['deal'] == 0 for r in have)} at the first deal")
+        if have:
+            show_later(have)
 
 
 PARTS = {"developers": show_developers, "power": show_power, "look-alike": show_looks, "shifts": show_shifts, "later": show_later}
@@ -558,7 +580,7 @@ def rows_of(work, jobs: list[tuple], workers: int, keep: Path | None) -> list[di
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--part", choices=(*PARTS, "gates", "tune"), help="all but gates and tune by default")
-    p.add_argument("--markets", type=int, default=20)
+    p.add_argument("--markets", type=int, default=40)
     p.add_argument("--first-seed", type=int, default=0)
     p.add_argument("--workers", type=int, default=2)
     p.add_argument("--keep", type=Path, metavar="FILE")
@@ -568,7 +590,7 @@ def main(argv: list[str] | None = None) -> int:
                        ("holds_up", "confirmed return signals that hold up on later bars"), ("strength_left", "their strength on the cards that is left there")):
         p.add_argument(f"--{name.replace('_', '-')}", type=float, metavar="X", help=f"tune: the share of {what}")
     p.add_argument("--later-bars", type=int, default=LATER, metavar="N", help="tune: the bars after the cut-off that count as later")
-    p.add_argument("--check", type=int, default=0, metavar="N", help="tune: build N fresh ledgers under the proposed settings and say what they give")
+    p.add_argument("--check", type=int, default=0, metavar="N", help="tune: build N fresh markets under the proposed settings and say what their ledgers give")
     a = p.parse_args(argv)
     if a.part == "tune":
         tune_part(a)

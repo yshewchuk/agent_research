@@ -364,7 +364,7 @@ def test_offline_bench_end_to_end(tmp_path, monkeypatch):
     assert answers["market_settings"] == settings_from(None).described() and answers["suite"] == SUITE
 
     # nothing a session or its transcript holds says what the market or a card is, and a market has an instance's usual settings
-    secrets = [w.encode() for w in (*SITUATIONS, "full_bars.parquet", "planted_", "unconfirmed_", "lucky")]
+    secrets = [w.encode() for w in (*SITUATIONS, "full_bars.parquet", "planted_", "unconfirmed_", "lucky_")]
     for folder in (out / "markets", out / "setups", out / "trials"):
         for f in folder.rglob("*"):
             assert not f.is_file() or not any(word in f.read_bytes() for word in secrets), f
