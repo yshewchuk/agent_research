@@ -115,7 +115,7 @@ The boundaries are instance settings. They map onto what is already built: the d
 
 - A finder searches the discovery block as freely as its budget allows. Its trials are recorded and raise no bar.
 - At registration the engine measures the signal on the signal-test block, as it does today on the held-back bars. The finder is not shown the result.
-- A signal is **confirmed** when the 90% range of its rank correlation on the signal-test block lies wholly on the side the finder claimed. Otherwise it stays registered and unconfirmed.
+- A signal is **confirmed** when the 90% range of its rank correlation on the signal-test block lies wholly on the side the finder claimed. For volatility and volume it is the rank correlation left beyond the engine's baseline. Otherwise it stays registered and unconfirmed.
 - A strategy may read confirmed signals only.
 - Confirmation is a filter, not the evidence. Of the signals with nothing behind them, about one in twenty is confirmed by chance (4.8% on made-up markets; 10% of order claims and 6% of payoff claims registered under the first rule and not re-checked), and the owner's pages state how many that is for the number registered. The strategy test uses different data, so a signal confirmed by chance gains nothing there.
 
@@ -271,7 +271,7 @@ Names may change during the build.
 
 The outcome menu for `test_signal` includes a fund's later return, its later volatility and volume, and the later return of one fund relative to another.
 
-Inside a strategy, `state.signal(id)` gives a registered signal's values up to the current bar. The strategy names the signals it reads in a `SIGNALS` list and its tunable values in a `PARAMS` dict. Both are read from the code without running it.
+Inside a strategy, `state.signal(id)` gives a registered signal's values up to the current bar, and `state.position(fund)` what the account paid for a fund it holds and how it has done since. The strategy names the signals it reads in a `SIGNALS` list and its tunable values in a `PARAMS` dict. Both are read from the code without running it.
 
 `explore` and `chart` are for forming ideas. Each call is logged and counts as one trial. An explicit way to report that nothing was found matters, because an agent with no such exit tends to force a result.
 

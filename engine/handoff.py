@@ -20,6 +20,7 @@ IDEAS_NOTE = ("These come from a developer run, which saw the bars held back fro
 CLAIMS = {"order": "order: higher values come before higher (or lower) outcomes; judged on the rank correlation",
           "payoff": "payoff: the mean outcome where the signal is high differs from the mean where it is low; judged on "
                     "that difference, high_low.mean_difference"}
+BEYOND = f"order: higher values come before higher (or lower) outcomes; judged on what is left beyond the baseline, {confirmation.ADDED}"
 # what leads the table for a signal that claims a payoff: the statistic it is judged on
 PAYOFF_HEADLINES = ("high_low.mean_difference", "high_low.mean_difference_range_90")
 # Lead with the same three measures as search_ledger, then the range and stability.
@@ -102,6 +103,10 @@ def _finder_summary(page, run, cards, reports):
         if confirmation.claim_of(card) == "payoff":
             key, name = "mean_difference", "claims a payoff, high minus low"
             own_m, unseen_m = (m and (m.get("high_low") or {key: None}) for m in (own_m, unseen_m))
+        elif confirmation.judged_beyond(card):
+            name, judged = "rank correlation beyond the baseline", confirmation.judged_by(card)
+            own_m, unseen_m = ({key: judged[k]} if k in judged else {} for k in ("finder_result", "result"))
+            unseen = judged
         own = ("null" if own_m[key] is None else display(own_m[key])) if key in own_m else MISSING
         if key in unseen_m:
             held_rho = "null" if unseen_m[key] is None else display(unseen_m[key])
@@ -358,7 +363,7 @@ def _finder(page, ledger, rid, cards, reports):
             page.field(key.capitalize(), card.get(key))
         for correction in card.get("corrections") or []:
             page.field(f"Correction of {correction['date'][:10]}", correction["text"])
-        page.field("Claim", CLAIMS[confirmation.claim_of(card)])
+        page.field("Claim", BEYOND if confirmation.judged_beyond(card) else CLAIMS[confirmation.claim_of(card)])
         found = confirmation.confirmation(card)
         if found is not None:
             page.field("Confirmation", confirmation.history_text(card))
