@@ -2016,11 +2016,11 @@ bars taken, and then what a session sees does hang on the unseen bars, by that o
 
 Both strategies start the unseen bars from cash, as one that is handed in does, so the answers' own code earns what the answers say.
 
-What each earns a year over its fixed mix (`--part developers`, 12 markets of each kind):
+What each earns a year over its fixed mix (`--part proof`, 12 markets of each kind):
 
 | Kind of market | Best simple | With the structure | Difference, median (10% to 90%) | Drawn again |
 |---|---:|---:|---:|---:|
-| `many_weak` | +0.028 | +0.061 | +0.029 (+0.024 to +0.053) | 5 of 12, once each |
+| `many_weak` | +0.028 | +0.061 | +0.030 (+0.024 to +0.053) | 5 of 12, once each |
 | `one_strong` | +0.046 | +0.023 | −0.024 (−0.031 to −0.010) | 0 |
 | `exits_pay` | +0.059 | +0.128 | +0.075 (+0.045 to +0.082) | 0 |
 | `exits_cost` | +0.052 | +0.030 | −0.020 (−0.028 to −0.016) | 1 of 12 |
@@ -2073,7 +2073,9 @@ uv run python -m tests.study_deeper_bench --part look-alike
 ```
 
 They know the cards and the development bars, and not which card is real or what kind of market it is. Score after the checks, 12 markets of
-each kind. The verdict is that of the screen and the evidence gate, without the replays of the stress gate:
+each kind. The verdict is that of the screen and the evidence gate, without the replays of the stress gate. The table, and the detection power
+below, are from version 1 of the generator, which carried a band over from the development bars. On 10 markets worked out again with version 2
+no score moved by more than 0.006 and no verdict changed:
 
 | Simulated developer | `many_weak` | `one_strong` | `exits_pay` | `exits_cost` | `works_in_a_state` | `works_always` | All |
 |---|---:|---:|---:|---:|---:|---:|---:|
