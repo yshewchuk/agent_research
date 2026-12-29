@@ -11,13 +11,14 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from engine import evaluation, lookahead, runtimes, tools
+from engine import evaluation, lookahead, recheck, runtimes, tools
 from engine.cache import dir_size
 from engine.config import Instance
 from engine.curated import load_index, save_index
@@ -319,7 +320,7 @@ def test_what_fails_or_may_differ_tomorrow_is_not_kept(inst):
         assert s.runner.ran == 6 and not files(inst)
 
 
-def test_an_evaluation_and_a_recheck_work_it_out_afresh(inst):
+def test_an_evaluation_works_it_out_afresh_and_an_evaluators_run_keeps_nothing(inst):
     with session(inst, "developer") as s:
         want = s.read(MEAN)
         code = f"def signal(data): return data.ref('{name_of(MEAN)}')"
@@ -335,6 +336,18 @@ def test_an_evaluation_and_a_recheck_work_it_out_afresh(inst):
         kept = KeptGroups(ctx, ctx.market.keys)
         kept.write(MEAN, want[0])
         assert kept.read(MEAN) is None and len(files(inst)) == 1
+
+
+def test_the_owners_recheck_works_it_out_afresh():
+    seen = []
+
+    def signal_data(card, data, fresh=False):
+        seen.append(fresh)
+        raise GroupError()
+
+    with pytest.raises(recheck.LeftAlone):
+        recheck._judged(SimpleNamespace(signal_data=signal_data, unseen_data=lambda: None), {})
+    assert seen == [True]
 
 
 # ---------- the files ----------

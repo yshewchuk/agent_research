@@ -17,9 +17,8 @@ The daily series of a stock group is kept in the same way, a file each, because 
 it out from the stock table again. Its name covers what it rests on (`KeptGroups._name`), and before one is used the
 year files behind it are read and compared with their checksums, as working it out does. The file holds one number a
 day and nothing about a single stock. A series is there only once `compute` in engine/stock_groups.py has worked it out,
-with its look-ahead check. The tool `stock_group` always does that itself, so no answer comes sooner because another
-session made the same number. Evaluations, paper accounts, the owner's re-check and the scoring of a benchmark never
-use a kept series.
+with its look-ahead check. The tool `stock_group` itself never uses one: each of its calls is a trial with a check of
+its own. Nor do evaluations, paper accounts, the owner's re-check and the scoring of a benchmark.
 
 Only root can enter the folders, no tool offers what is in them, and `research purge-data` empties them with the rest
 of the cache.
@@ -56,7 +55,9 @@ FOLDER = "signal_values"
 OTHERS = 3                # folders that stay beside a new one: finders and developers, on daily and on five-minute bars
 OTHERS_SHARE = 0.25       # of `cache_limit_mb`, what those may take together
 GROUPS_FOLDER = "stock_group_series"
-GROUPS_LIMIT = 200 * 1024 * 1024     # bytes of kept series, in all
+# bytes of kept series, in all: 2,500 to 5,000 of them. Each start of a run goes through the cache's files about a hundred
+# times (`Cache.check`), so many more would be felt there
+GROUPS_LIMIT = 100 * 1024 * 1024
 GROUPS_SHARE = 0.1        # and no more than this share of `cache_limit_mb`, where that is less
 SEAL = 32                 # bytes of the checksum a file begins with
 VARIES = {"now", "today", "utcnow", "random", "sample", "samples"}     # how allowed code reaches the clock or chance
@@ -211,8 +212,8 @@ class KeptGroups:
 
     @functools.cached_property
     def _files_hold(self) -> bool:
-        """Whether the year files are what the index says, which working a series out would find too. Looked at once in a
-        call, however many groups it reads."""
+        """Whether the year files are what the index says, which working a series out would find too. Looked at once for
+        all the groups that are read together."""
         try:
             return all(sha256_hex(self._storage.get(f["key"])) == f["sha256"] for f in self._files)
         except Exception:  # noqa: BLE001 - a file that cannot be read stops the working out too
