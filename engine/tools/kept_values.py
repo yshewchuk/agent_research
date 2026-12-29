@@ -180,12 +180,8 @@ class KeptGroups:
     def read(self, definition: dict) -> np.ndarray | None:
         """The group's number for each day, or None when it has to be worked out."""
         name = self._name(definition)
-        daily = None if name is None else _read_sealed(self._folder / name, (self._days,))
-        if daily is None or not self._files_hold:
-            return None
-        with contextlib.suppress(OSError):
-            os.utime(self._folder / name)         # last used now: see `_make_room`
-        return daily
+        daily = None if name is None else self._kept(name)
+        return daily if daily is not None and self._files_hold else None
 
     def write(self, definition: dict, daily: np.ndarray) -> None:
         """Keep what `compute` in engine/stock_groups.py gave: it has passed the look-ahead check, on files that matched
@@ -197,8 +193,15 @@ class KeptGroups:
             self._folder.mkdir(mode=0o700, parents=True, exist_ok=True)
             content = _sealed(self._folder / name, daily)
             with _held(self._folder):             # one at a time, so that all of them together never pass the limit
-                if self._make_room(len(content)):
+                if self._kept(name) is None and self._make_room(len(content)):
                     _write_sealed(self._folder / name, content)
+
+    def _kept(self, name: str) -> np.ndarray | None:
+        daily = _read_sealed(self._folder / name, (self._days,))
+        if daily is not None:
+            with contextlib.suppress(OSError):
+                os.utime(self._folder / name)     # last used now: see `_make_room`
+        return daily
 
     def _name(self, definition: dict) -> str | None:
         """The file of this group's series, or None when it may not be kept."""
