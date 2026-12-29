@@ -71,6 +71,8 @@ Each call that runs counts one trial. The reply gives a summary and a reference 
 
 `research daily` adds each day's stock prices ([new days](stock-table.md#new-days)) before it updates the paper accounts. Paper tracking waits if stock observations end before the newest fund bar. A day is added once 90% of the stocks priced the day before are there. The few that arrive the next morning can still change that day's value, which the account then notes as a revision.
 
+The daily series of a group is kept in the instance's `cache/stock_group_series/`, so that the calls that read it need not work it out from the table each time (`engine/tools/kept_values.py`). It is used again only for the same definition, role, cap and days, while the year files behind it are what the stock index says and the index, the engine's code, the sandbox and its limits, and the number of look-ahead bands are the same. The year files are compared with their checksums before a kept series is used, once for all the groups read together. S3 is asked for the checksums it keeps, so nothing is downloaded for this; where the storage keeps none, the files are read. Anything else, and a damaged file, has the series worked out again. New prices for a year after the cap change nothing. `stock_group` itself, evaluations, paper accounts and `research recheck-signals` always work a group out. A file holds one number a day, 20 to 40 KB, and nothing about a single stock. Together they take at most 100 MB (2,500 to 5,000 series), and no more than a tenth of `cache_limit_mb`. The ones unused for longest go first.
+
 Run `uv run python -m tests.study_stock_groups` on Linux to time complete calls on ten synthetic years.
 
 ## Histories of unequal length

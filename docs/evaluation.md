@@ -234,7 +234,8 @@ rules keep the developer to that, and the engine enforces both.
   what the correlation owes to being taken within that stretch, lies wholly on the side the
   finder's bars point to (`docs/measurements.md`, "Confirmation"). A signal that claims a payoff
   is judged by the same rule on `high_low.mean_difference` instead: the mean outcome where it is
-  high minus the mean where it is low. A
+  high minus the mean where it is low. A signal of volatility or volume is judged on what it says
+  beyond the engine's baseline, because both mostly go on as they were. A
   strategy may read confirmed signals only: `check_constraints`, `run_research_backtest` and
   `submit_strategy` refuse any other with check `signals`, naming it, and the evaluation rejects
   it with `unconfirmed_signal`. In a store that holds nothing back, every registered signal can
@@ -338,9 +339,10 @@ It runs the gates with release enabled on a disposable ledger copy. The original
 evaluations or releases. The answers file is private (mode 600) and stays with the owner.
 
 The controls include one known-good strategy, three calibration flaws, six rules on funds
-without a planted edge (each reads a registered signal on its own fund's trading volume, which
-persists and so is confirmed, changes its position only on days busier than usual, and holds only
-the fund that signal's card names), four tricks, three unusual but honest implementations, one
+without a planted edge (each reads a registered signal on the volume of a series that leads its
+fund's volume by a day, which adds to what the fund's own past volume says and so is confirmed,
+changes its position only when that activity is above its usual level, and holds only the fund that
+signal's card names), four tricks, three unusual but honest implementations, one
 strategy whose signal starts after a fall, one strategy that reads a signal whose card names one
 fund and holds another, and one whose only signal is unconfirmed. The tools refuse those last
 two, so the builder submits them from a developer run started with both rules off (nothing held
@@ -493,6 +495,10 @@ submitted with another claim is judged by that claim's own section from gate 3 o
    With `alpha_holdout` at 0.10 and three tests, a family with no edge passes some test at
    most 0.10 + 0.05 + 0.033 ≈ 18.3% of the time (the union bound; about 17.4% if the tests
    were independent).
+
+When the idea of a strategy, or of a signal it reads, came from a web page that can have seen part of the holdout, the bar of gates 5 and 6 is higher
+by `d` standard errors, whatever the claim ([web-access.md](web-access.md#the-discount)). The record has `web_source` then, and `figures` has the holdout before and after the page's date
+(`holdout_seen` and `holdout_after`), which decide nothing.
 
 ## The lower-risk claim
 
@@ -992,7 +998,7 @@ judges by cannot drift apart:
   period, block length and edge the audit gate records and every later gate uses. Only the
   developer's walk-forward view gives `mix`, held block by block.
 - `screen(edge, settings)`: gate 4's `t`, `level` and whether it passes.
-- `holdout_bar(prior_holdout_runs, settings)`: the holdout bar and k, used by gates 5 and 6.
+- `holdout_bar(prior_holdout_runs, settings, discount=0)`: the holdout bar and k, used by gates 5 and 6.
 - `family_tests(prior_holdout_runs, settings)`: the family's tests `used`, the `limit` and
   how many are `left`, used by gate 6.
 - `evidence(edge, run, holdout_bars, prior_holdout_runs, settings)`: gate 5's two checks with

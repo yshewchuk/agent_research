@@ -8,6 +8,7 @@ import traceback
 from dataclasses import dataclass, field
 from typing import Callable
 
+from .. import looked
 from ..runner import MAX_MESSAGE, RunnerError, StrategyError
 from ..runs import RunContext, open_run
 from ..staticcheck import check_code, rejection_message
@@ -273,6 +274,8 @@ def call(inst, run_id: str, name: str, args, tools: dict[str, Callable[[RunConte
         # which series the submitted code names, however the call ended after that was known
         entry.setdefault("series", ctx.cache["series_named"])
     code = reply.code if reply.code is not None else submitted_code(args)
+    if ctx.code_ran:
+        entry["looked"] = looked.of_call(ctx, code)
     doc = {"tool": name, "run": run_id}
     if name not in NOT_IN_THE_TRIAL_LOG:
         logged = ctx.ledger.append_trial(run_id, json_safe(entry), code,

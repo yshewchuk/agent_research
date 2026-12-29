@@ -60,6 +60,8 @@ from ..outcomes import (CLAIMS, ENTRIES, GROUP_KIND, INTRADAY_MAX_HORIZON, MAX_G
                         OUTCOME_KINDS, WINDOWS)
 from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
 from ..sandbox.study import MAX_PERIODS, MAX_TRIED, MAX_TRIED_INTRADAY
+from ..sources import MAX_QUOTE, MAX_TITLE, MAX_URL, ORIGINS, has_web
+from ..sources import MAX_SOURCES as MAX_WEB_SOURCES
 from ..tools import MAX_FREE_FORM, call_tool, stock_groups, tools_for
 from ..tools.common import MAX_CODE_BYTES, json_safe, submitted_code
 from ..tools.exploring import MAX_SIGNALS_READ
@@ -288,7 +290,9 @@ TOOL_SPECS: dict[str, dict] = {
             "`beyond_volatility` is what is left between high and low. A drop and a gain that both grow are a wider "
             "range and not a worse one. `smallest_effect` gives a rank correlation and a mean difference large enough "
             "for a test of this many windows to confirm about four times in five or more, on your bars and, from "
-            "their number alone, on the bars held back from you.\n\n"
+            "their number alone, on the bars held back from you. A signal of volatility or volume is confirmed on what it "
+            "adds: set its `partial_rank_correlation` against that figure, and expect one that size to be confirmed about half "
+            "the time.\n\n"
             "For a return, one fund, one pair or a group, `move_size` gives in basis points the average outcome and how far the "
             "mean outcome lies from it where the signal is high and where it is low.\n\n"
             "For a return outcome of one fund or one pair you may declare what you claim, as `claim` inside "
@@ -606,9 +610,11 @@ ROLE_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "measured there, each signal also has `confirmation`: `confirmed` when the 90% range of its result "
         "on that stretch lies wholly on the side its finder's data points to, otherwise `unconfirmed` with a reason. "
         "The result is the rank correlation or, when the outcome says `claim: payoff`, `high_low.mean_difference`, the "
-        "mean outcome where the signal is high minus the mean where it is low. `unseen.judged` gives the ordinary "
+        "mean outcome where the signal is high minus the mean where it is low. For volatility and volume it is what the signal "
+        "adds: the rank correlation left once the baseline is taken out. `unseen.judged` gives the ordinary "
         "`result`, `result_less_lean`, which places the values of that stretch among the finder's bars instead of "
-        "among themselves, the difference as `lean`, and the `range_90` that decides. Where a card has no "
+        "among themselves (and, for volatility and volume, takes out averages of the recent past of every length), the "
+        "difference as `lean`, and the `range_90` that decides. Where a card has no "
         "`judged` (an older one, or a signal that ranks a group), the range among its `unseen` measurements decides, "
         "or the latest of `unseen.rechecks` where it has them. "
         "Among the measurements of a return, `move_size` and `trading_cost` give the size of the move and the cost of a round "
@@ -687,8 +693,9 @@ INTRADAY_DESCRIPTIONS = {
         "result. Nothing is chosen among them. needs_fast_action is true when the effect is there at the very next open "
         "and gone by hand; it is kept on the card for the developer and refuses nothing. path gives the average worst drop and best gain beside what volatility known at the time "
         "implies. smallest_effect gives an effect large enough to be confirmed about four times in five or more, on "
-        "your sessions and on the number held back. For returns, move_size gives in basis points the average outcome and "
-        "how far the mean outcome lies from it where the signal is high and where it is low.\n\n"
+        "your sessions and on the number held back. A signal of volatility or volume is confirmed on what it adds: set "
+        "its partial_rank_correlation against that figure. For returns, move_size gives in basis points the average "
+        "outcome and how far the mean outcome lies from it where the signal is high and where it is low.\n\n"
         "A return outcome may carry claim: order (default, judged by rank_correlation) or payoff (judged by "
         "high_low.mean_difference). The signal-test block is judged on that statistic only. The claim is fixed at "
         "the test, and a test under the other claim is a new trial."),
@@ -741,6 +748,31 @@ DEVELOPER_INTRADAY = {
 }
 
 
+# what register_signal and submit_strategy ask as well in a session with web access (engine/sources.py)
+_ORIGIN = (
+    " This session can read the web, so say where the idea came from, as `origin`: `own_idea`; `web_source` when a page you "
+    "opened gave you the idea or a part of it, such as its formula, a setting or the fund to try; or `known_work` for published work "
+    "that you recognise from memory, named in `known_work`. For each page send an entry in `web_sources`: its `url` as you opened it, its `title`, "
+    "`published`, the date the page gives (its latest update when it names one; leave it out when it gives none), and "
+    "`date_quote`, the words that show it. When the page says which years of data its result rests on, send them as `data_from` and `data_to` "
+    "with the words that show them as `data_quote`. Copy the words exactly as WebFetch returned them: they are looked up in its "
+    "replies in this session.")
+_ORIGIN_FIELDS = {
+    "origin": {"type": "string", "enum": list(ORIGINS), "description": "Where the idea came from."},
+    "known_work": _text("For known_work: which published work.", MAX_TITLE),
+    "web_sources": {"type": "array", "maxItems": MAX_WEB_SOURCES, "description": "For web_source: the pages the idea came from.",
+                    "items": _object({
+                        "url": _text("The address you opened.", MAX_URL),
+                        "title": _text("The page's title.", MAX_TITLE),
+                        "published": {"type": "string", "description": "The date the page gives: YYYY-MM-DD, YYYY-MM or YYYY."},
+                        "date_quote": _text("The page's words that show this date.", MAX_QUOTE),
+                        "data_from": {"type": "integer", "description": "First year of the data behind its result."},
+                        "data_to": {"type": "integer", "description": "Last year of that data."},
+                        "data_quote": _text("The page's words that show these years.", MAX_QUOTE),
+                    }, ("url", "title"))},
+}
+
+
 def tool_definitions(role: str, store: str | None = None, record: dict | None = None) -> list[types.Tool]:
     definitions = []
     for name in tools_for(role, record):
@@ -790,6 +822,11 @@ def tool_definitions(role: str, store: str | None = None, record: dict | None = 
             elif name == "register_signal":
                 schema = deepcopy(schema)
                 schema["properties"]["predicts"] = _text("What it predicts and over which window.", 500)
+        if has_web(record or {}) and name in ("register_signal", "submit_strategy"):
+            description += _ORIGIN
+            schema = deepcopy(schema)
+            schema["properties"].update(_ORIGIN_FIELDS)
+            schema["required"] = [*schema["required"], "origin"]
         definitions.append(types.Tool(name=name, description=description, input_schema=schema, _meta=WHOLE_REPLIES))
     return definitions
 

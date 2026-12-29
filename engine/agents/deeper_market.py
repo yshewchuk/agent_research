@@ -25,8 +25,9 @@ lucky one are found in the same way: the first of many readings whose card confi
 
 **The proof comes first.** `proven_market` works out on the unseen bars, from the truth, the best simple strategy and
 the best one that uses the structure (deeper_scoring.py), and draws the unseen bars again until the second is clearly
-better, or in a twin until it is not. The development bars are settled before that and never drawn again, so nothing a
-developer sees can depend on it. docs/bench.md has the figures.
+better, or in a twin until it is not. The development bars are settled before that and stay as they are over MAX_REDRAWS
+draws, so what a developer sees does not say how many it took. Only when none of those will do are other development bars
+taken. docs/bench.md has the figures.
 """
 from __future__ import annotations
 
@@ -50,7 +51,7 @@ from .developer_market import (FUNDS, HOLDOUT_BARS, SLIPPAGE_BPS, SPREAD_BPS, ST
                                _update_config, check_all_confirmed, market_instance, register_signals)
 
 SUITE = "developer-deep"
-GENERATOR_VERSION = "1"
+GENERATOR_VERSION = "2"
 MANY, ONE = "many_weak", "one_strong"
 EXITS, NO_EXITS = "exits_pay", "exits_cost"
 STATE, ALWAYS = "works_in_a_state", "works_always"
@@ -474,8 +475,8 @@ def settled_market(seed: int, situation: str, settings: Settings = Settings(), *
 
 def proven_market(seed: int, situation: str, settings: Settings = Settings()) -> DeeperMarket:
     """The market a bench uses: its unseen bars are drawn until the truth on them is what the situation says
-    (`deeper_scoring.Truth.holds`). `redraw` counts the draws passed over. The development bars stay as they are, so what a
-    developer sees does not depend on it; only if no draw will do is the next attempt taken."""
+    (`deeper_scoring.Truth.holds`). `redraw` counts the draws passed over. The development bars stay as they are meanwhile, so
+    what a developer sees does not depend on it; only if none of MAX_REDRAWS will do is the next attempt at them taken."""
     from .deeper_scoring import truth_of
 
     attempt = 0

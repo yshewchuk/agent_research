@@ -18,6 +18,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
@@ -26,16 +27,17 @@ from pathlib import Path
 
 import numpy as np
 
-from .. import groups
+from .. import groups, sources as web_sources
 from ..config import ConfigError
 from ..confirmation import confirmation
 from ..heldback import judge, stretch
 from ..intraday import session_schedule
-from ..ledger import AlreadyRegistered, LedgerError
+from ..ledger import AlreadyRegistered, LedgerError, now_utc
 from ..lookahead import equal_bands, registration_bands, run_lookahead_test, same_bars, test_bands
-from ..measure import independent_windows, measure_signal, spearman
+from ..measure import against_registered, independent_windows, measure_signal, spearman
 from ..outcomes import (FIRST_DEFINITION, RETURN_KINDS, GroupSpec, baseline_name, baseline_values, group_of, measured_by,
                         outcome_values, parse_outcome, session_spans, stored_outcome, target_of)
+from ..own_work import OwnWork, as_told, copied_unseen
 from ..payoff import displayed, fuller_reply, group_delay
 from ..runner import RunnerError, series_named
 from ..runs import RunContext, UnseenUnavailable
@@ -131,7 +133,7 @@ def _own_values(ctx: RunContext, cards: list[dict]) -> dict[str, np.ndarray | No
 
 
 def registered_values(ctx: RunContext, wanted: Callable[[dict], bool] | None = None,
-                      ranked: bool = False) -> tuple[list[dict], list[str]]:
+                      ranked: bool = False, ledger=None) -> tuple[list[dict], list[str]]:
     """Registered signals of the run's store with their values on the run's own capped data:
     [{"signal_id", "title", "outcome_key", "values"}], and the ids that could not be recomputed.
     Those of one fund or pair, or with `ranked` those that rank a group (each then also has
@@ -140,11 +142,12 @@ def registered_values(ctx: RunContext, wanted: Callable[[dict], bool] | None = N
     The values are those of each card's stored code on the run's own data (`_own_values`). Duplicates are left out,
     and so is work seen through a later date than this run's cap: the same rule search_ledger
     applies, so that a run with an earlier cap learns nothing from being compared with it.
-    `wanted` chooses the cards by another rule than their status.
+    `wanted` chooses the cards by another rule than their status. The cards are those of `ledger`, by default what
+    this run is shown.
     """
     wanted = wanted or (lambda card: card.get("status") in COMPARED_STATUSES)
     cards = []
-    for card in ctx.ledger.signals():
+    for card in (ledger or ctx.ledger).signals():
         if card.get("store") != ctx.store or not wanted(card):
             continue
         if not no_later(card.get("seen_through"), ctx.cap):
@@ -175,7 +178,8 @@ def closest(values: np.ndarray, others: list[dict]) -> dict | None:
     return most
 
 
-def copy_of(ctx: RunContext, trial: dict, values: np.ndarray, registered: list[dict]) -> tuple[str | None, list[str]]:
+def copy_of(ctx: RunContext, trial: dict, values: np.ndarray, registered: list[dict], ledger=None,
+            among: Callable[[dict], bool] = lambda card: True) -> tuple[str | None, list[str]]:
     """The registered signal that predicts the same thing (kind, funds, horizon, window and entry) and
     whose values are closest to these, when they are closer than `duplicate_threshold`. The same
     formula asked about another fund or another outcome is another prediction, and no copy. For a
@@ -183,21 +187,53 @@ def copy_of(ctx: RunContext, trial: dict, values: np.ndarray, registered: list[d
     groups.compared draws its line: a fund added or dropped leaves most of the evidence as it was. A card
     marked a duplicate is looked at too, after the others: before this rule one could be a copy of a
     signal with another target, and be the only card for its own. Also the ids that could not be
-    recomputed."""
+    recomputed. `ledger` as in registered_values; `among` says which of its cards count."""
     target, group, horizon = target_of(trial.get("outcome_key")), group_of(trial["outcome"]), trial["outcome"].get("horizon")
 
     def same(record: dict) -> bool:
         key = record.get("outcome_key")
         return target_of(key) == target if group is None else bool(key) and json.loads(key)[-1] == horizon
 
-    marked, failed = registered_values(ctx, lambda card: card.get("status") not in COMPARED_STATUSES and same(card),
-                                       ranked=group is not None)
+    marked, failed = registered_values(ctx, lambda card: card.get("status") not in COMPARED_STATUSES and same(card) and among(card),
+                                       ranked=group is not None, ledger=ledger)
     for others in ([r for r in registered if same(r)], marked):
         most = (groups.most_similar(groups.compared(values, GroupSpec(group, trial["outcome"]["horizon"]), others))
                 if group else closest(values, others))
         if most is not None and abs(most["rank_correlation"]) > ctx.settings["duplicate_threshold"]:
             return most["signal_id"], failed
     return None, failed
+
+
+def compared_with(ctx: RunContext, trial: dict, values: np.ndarray, unknown: list[str], ledger=None,
+                  among: Callable[[dict], bool] = lambda card: True) -> dict:
+    """What a card says of the signals registered before it: `status`, `duplicate_of` (copy_of), `most_similar`, the
+    closest of all whatever it predicts, and `not_compared_with`, the ids that could not be recomputed, those already
+    `unknown` included. `ledger` and `among` as in copy_of."""
+    group = group_of(trial["outcome"])
+    registered, not_compared = registered_values(ctx, lambda card: card.get("status") in COMPARED_STATUSES and among(card),
+                                                 ranked=group is not None, ledger=ledger)
+    not_compared += [sid for sid in unknown if sid not in not_compared]
+    if group:
+        most = groups.most_similar(groups.compared(values, GroupSpec(group, trial["outcome"]["horizon"]), registered))
+    else:
+        most = closest(values, registered)
+    copied, unknown = copy_of(ctx, trial, values, registered, ledger, among)
+    not_compared += [sid for sid in unknown if sid not in not_compared]
+    # a signal that could not be compared with everything is not passed off as checked
+    status = "duplicate" if copied is not None else "registered_unchecked" if not_compared else "registered"
+    return {"status": status, "duplicate_of": copied, "most_similar": most, "not_compared_with": not_compared}
+
+
+def other_claim(ctx: RunContext, trial: dict, values: np.ndarray, ledger=None) -> tuple[str | None, list[str]]:
+    """The signal registered for the same target under another claim that these values duplicate, and the ids that
+    could not be recomputed. A card that only repeats another under its second claim (`_not_judged_again`) chose none."""
+    outcome_key = trial.get("outcome_key")
+    others, failed = registered_values(ctx, lambda card: card.get("outcome_key") != outcome_key
+                                       and target_of(card.get("outcome_key")) == target_of(outcome_key)
+                                       and not (card.get("fresh_eyes") or {}).get("second_claim"), ledger=ledger)
+    most = closest(values, others)
+    close = most is not None and abs(most["rank_correlation"]) > ctx.settings["duplicate_threshold"]
+    return most["signal_id"] if close else None, failed
 
 
 def refuse_second_claim(ctx: RunContext, trial: dict, values: np.ndarray, code: str, record: dict) -> list[str]:
@@ -208,12 +244,9 @@ def refuse_second_claim(ctx: RunContext, trial: dict, values: np.ndarray, code: 
     A signal that ranks a group can claim the order only, so it has no second claim."""
     if group_of(trial["outcome"]):
         return []
-    outcome_key = trial.get("outcome_key")
-    others, failed = registered_values(ctx, lambda card: card.get("outcome_key") != outcome_key
-                                       and target_of(card.get("outcome_key")) == target_of(outcome_key))
-    most = closest(values, others)
-    if most is not None and abs(most["rank_correlation"]) > ctx.settings["duplicate_threshold"]:
-        raise Rejected("claim", f"this signal, or one very close to it, is already registered as {most['signal_id']} "
+    known, failed = other_claim(ctx, trial, values)
+    if known is not None:
+        raise Rejected("claim", f"this signal, or one very close to it, is already registered as {known} "
                                 "for the same outcome under the other claim. The claim is chosen once, so it cannot "
                                 "be registered under this one as well. No card was written.",
                        outcome=trial["outcome"], record=record, code=code)
@@ -248,6 +281,9 @@ def values_of(ctx: RunContext, ids: list[str]) -> dict:
             continue
         if not no_later(card.get("seen_through"), ctx.cap):
             problems[sid] = f"{sid} was found on data seen through a later date than this run's cap"
+            continue
+        if ctx.role == "developer" and (first := copied_unseen(card)):
+            problems[sid] = f"{sid} is a copy of {first}: read {first}"
             continue
         cards.append(card)
     values_of_card = _own_values(ctx, cards)
@@ -304,6 +340,23 @@ def needs_fast_action(measurements: dict | None) -> bool | None:
     """Whether the effect is there at the next open and gone for an order placed by hand; None where
     the two are the same open (daily bars) or it was not measured."""
     return ((measurements or {}).get("delay") or {}).get("needs_fast_action")
+
+
+def beside_registered(ctx: RunContext, spec, ledger) -> tuple[list[dict], list[str]]:
+    """The registered signals a test is compared with, from this ledger, and the ids that could not be recomputed."""
+    registered, failed = registered_values(ctx, ranked=isinstance(spec, GroupSpec), ledger=ledger)
+    for r in registered:
+        r["same_outcome"] = target_of(r["outcome_key"]) == target_of(spec.key())
+    return registered, failed
+
+
+def told_of_registered(ctx: RunContext, market, values: np.ndarray, spec) -> dict:
+    """The `registered` block of the measurements, for a session that does not see earlier work: beside its own
+    signals alone (engine/own_work.py)."""
+    own, failed = beside_registered(ctx, spec, ctx.ledger)
+    found = (groups.against_registered(values, groups.group_outcomes(market, spec), spec, own) if isinstance(spec, GroupSpec)
+             else against_registered(values, outcome_values(market, spec), own))
+    return {**found, "could_not_recompute": failed}
 
 
 def held_back_units(ctx: RunContext) -> int | None:
@@ -391,15 +444,16 @@ def test_signal(ctx: RunContext, args: dict) -> Reply:
                        outcome=outcome, record=record)
 
     market = ctx.market
-    registered, failed = registered_values(ctx, ranked=group_of(outcome) is not None)
-    for r in registered:
-        r["same_outcome"] = target_of(r["outcome_key"]) == target_of(spec.key())
+    registered, failed = beside_registered(ctx, spec, ctx.whole_ledger)
     m = measure_on(ctx, market, test.full.arrays["signal"], spec, registered, held_back=held_back_units(ctx))
     m["registered"]["could_not_recompute"] = failed
+    if not ctx.sees_record:
+        record["told"] = {"registered": told_of_registered(ctx, market, test.full.arrays["signal"], spec)}
     counted = 1 + len(free_form)
     record["free_form"] = free_form
     result = {"outcome": outcome, "baseline": baseline_name(spec), "bars": len(market),
-              "measurements": displayed(without_costs(m)), "free_form": free_form, "trials_counted": counted}
+              "measurements": displayed(without_costs(as_told(dict(record, measurements=m))["measurements"])),
+              "free_form": free_form, "trials_counted": counted}
     if read:
         result["series_read"] = read
     floor = ctx.settings["min_independent_windows"]
@@ -456,6 +510,13 @@ def held_back_block(ctx: RunContext, market, values: np.ndarray, longer: np.ndar
         block["judged"] = json_safe(judge(spec, stretch(ctx.market, values, spec), stretch(market, longer, spec, n),
                                           result))
     return block
+
+
+def held_back_discount(ctx: RunContext, idea: dict) -> dict:
+    """What the date of an idea from the web takes off the result on the held-back bars (engine/sources.py)."""
+    market = ctx.unseen_data().market()
+    days = {market.label(i) if market.clock is None else market.session_label(i) for i in range(len(ctx.market), len(market))}
+    return web_sources.discount(idea, sum(day <= idea["date"] for day in days), len(days), web_sources.discount_factor(ctx.inst))
 
 
 def measure_unseen(ctx: RunContext, code: str, trial: dict, values: np.ndarray) -> tuple[dict, dict]:
@@ -528,6 +589,55 @@ def _sources(args: dict) -> list[str]:
     return [s.strip() for s in v]
 
 
+ORIGIN_FIELDS = ("origin", "known_work", "web_sources")      # of register_signal and submit_strategy, with web access only
+
+
+def declared_origin(ctx: RunContext, origin: dict | None) -> tuple[dict | None, dict | None]:
+    """What a card or a strategy's record keeps of where its idea came from, held against what the session's own
+    transcript shows, and the idea's date (None without a web source). (None, None) without web access."""
+    if origin is None:
+        return None, None
+    transcript = ctx.inst.reports_dir / "runs" / ctx.run_id / web_sources.TRANSCRIPT_FILE
+    for wait in (1.0, 0.0):                  # the launcher may still be writing down the page just read
+        seen = web_sources.read_web(transcript)
+        found = web_sources.checked(origin["sources"], seen, now_utc()[:10])
+        if all(source["opened"] for source in found):
+            break
+        time.sleep(wait)
+    return {**origin, "sources": found, "pages": web_sources.opened_before(seen)}, web_sources.label(found)
+
+
+SECOND_CLAIM = "a copy of a signal registered under the other claim: it is not measured a second time"
+
+
+def _not_judged_again(fields: dict, record: dict, known: str) -> None:
+    """Any other session would be refused this card: its signal is registered already, as `known`, under the other claim. One
+    that does not see earlier work is not told so. Its card is marked as a copy, and the measurement on the held-back
+    bars is not kept, so that no signal has a second chance to be confirmed there. Changes the card, and what the
+    trial log says of it, before they are written."""
+    fields.update(status="duplicate", duplicate_of=fields["duplicate_of"] or known)
+    fields["fresh_eyes"]["second_claim"] = True
+    if "unseen" in fields:
+        fields["unseen"] = record["unseen"] = {"unavailable": SECOND_CLAIM}
+        fields["confirmation"] = confirmation(fields)
+
+
+def _for_the_comparison(ctx: RunContext, trial: dict, values: np.ndarray) -> dict:
+    """What the owner's reports on drawn sessions (engine/agents/drawn.py) need to know of a signal, the same way for
+    both sides: what it copies, and is closest to, among the signals registered before its session began, those of
+    them it could not be compared with, and whether it copies one of the session's own."""
+    def earlier(card: dict) -> bool:             # times are kept to the second, so one in the same second counts
+        return card.get("run") != ctx.run_id and (card.get("registered") or "") <= ctx.record["started"]
+
+    before = compared_with(ctx, trial, values, [], ctx.whole_ledger, earlier)
+    return {"copy_of_earlier": before["duplicate_of"], "most_similar_earlier": before["most_similar"],
+            "not_compared_with_earlier": before["not_compared_with"], "copy_of_own": _copy_of_own(ctx, trial, values)}
+
+
+def _copy_of_own(ctx: RunContext, trial: dict, values: np.ndarray) -> str | None:
+    return compared_with(ctx, trial, values, [], OwnWork(ctx.whole_ledger, ctx.run_id))["duplicate_of"]
+
+
 def register_signal(ctx: RunContext, args: dict) -> Reply:
     """Input: {"trial_id": a passing test_signal trial of this run, "title", "predicts" (what it
     predicts), "reason" (the economic reason), "sources": optional list of texts, "notes":
@@ -564,12 +674,22 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
     If some registered signals could not be recomputed for the comparison, their ids are in
     "not_compared_with" and a signal that is not a duplicate of the others gets the status
     "registered_unchecked" instead: nothing says it is new with respect to those.
+
+    A session that does not see earlier work (engine/own_work.py) is told of its own signals only. Its card has the
+    comparison with the whole ledger all the same, and what the session was told under `told`. A signal registered
+    by an earlier session under the other claim is then no reason to refuse it: see `_not_judged_again`.
+
+    A session with web access also says where the idea came from (`ORIGIN_FIELDS`, engine/sources.py). The card keeps
+    that under `web`, with the pages opened so far, and the date of an idea from the web under `idea`; the reply says
+    nothing of either.
     """
-    inp = Inputs(args, "trial_id", "title", "predicts", "reason", "sources", "notes")
+    web = web_sources.has_web(ctx.record)
+    inp = Inputs(args, "trial_id", "title", "predicts", "reason", "sources", "notes", *(ORIGIN_FIELDS if web else ()))
     trial_id = inp.text("trial_id", 120)
     title, predicts = inp.text("title", 120), inp.text("predicts", 500)
     reason, notes = inp.text("reason", 2000), inp.text("notes", 4000, required=False)
     sources = inp.take(_sources, args)
+    origin = web_sources.take_origin(inp, args) if web else None
     inp.check()
 
     trial = ctx.ledger.find_trial(trial_id)
@@ -619,6 +739,7 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
 
     # before anything is measured on the held-back bars
     unknown = refuse_second_claim(ctx, trial, values, code, record)
+    declared, idea = declared_origin(ctx, origin)
     unseen = None
     if ctx.unseen_through is not None:
         try:
@@ -626,24 +747,12 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
         except Rejected as r:
             r.record = dict(record, **r.record)
             raise
-    registered, not_compared = registered_values(ctx, ranked=group is not None)
-    not_compared += [sid for sid in unknown if sid not in not_compared]
-    if group:
-        most = groups.most_similar(groups.compared(values, GroupSpec(group, trial["outcome"]["horizon"]), registered))
-    else:
-        most = closest(values, registered)
-    threshold = ctx.settings["duplicate_threshold"]
-    copied, unknown = copy_of(ctx, trial, values, registered)
-    not_compared += [sid for sid in unknown if sid not in not_compared]
-    duplicate = copied is not None
-
+        if idea and "unavailable" not in unseen:
+            unseen["discount"] = held_back_discount(ctx, idea)
     ancestry = [t["id"] for t in ctx.ledger.trials(ctx.run_id)]
-    # a signal that could not be compared with everything is not passed off as checked
-    status = "duplicate" if duplicate else "registered_unchecked" if not_compared else "registered"
     fields = {
-        "status": status,
-        "duplicate_of": copied,
-        "most_similar": most, "duplicate_threshold": threshold, "not_compared_with": not_compared,
+        **compared_with(ctx, trial, values, unknown, ctx.whole_ledger),
+        "duplicate_threshold": ctx.settings["duplicate_threshold"],
         "title": title, "predicts": predicts, "reason": reason, "sources": sources, "notes": notes,
         "outcome": trial["outcome"], "outcome_key": trial.get("outcome_key"),
         "store": ctx.store, "store_kind": ctx.store_kind, "seen_through": ctx.cap,
@@ -670,22 +779,41 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
         fields["unseen"] = unseen
         # recorded for the developer, the evaluator and the owner; the finder is never told it
         fields["confirmation"] = confirmation(fields)
+    if not ctx.sees_record:
+        fields["told"] = {**compared_with(ctx, trial, values, unknown), "registered": trial["told"]["registered"]}
+    if drawn := [key for key in ("fresh_eyes", "web") if ctx.record.get(key)]:
+        compared = _for_the_comparison(ctx, trial, values)
+        fields.update({key: {**ctx.record[key], **compared} for key in drawn})
+    if declared:
+        fields["web"].update(declared)
+    if idea:
+        fields["idea"] = idea
+
+    def last_check() -> None:
+        refuse_second_claim(ctx, trial, values, code, record)
+        if not ctx.sees_record and (known := other_claim(ctx, trial, values, ctx.whole_ledger)[0]):
+            _not_judged_again(fields, record, known)
+        if drawn:                                # another call of the session may have registered one since
+            copied = _copy_of_own(ctx, trial, values)
+            for key in drawn:
+                fields[key]["copy_of_own"] = copied
+
     try:
         # and once more with the ledger's lock held: calls of one run, and other runs, may be
         # registering at the same moment
-        card = ctx.ledger.write_signal(fields, code,
-                                       check=lambda: refuse_second_claim(ctx, trial, values, code, record))
+        card = ctx.ledger.write_signal(fields, code, check=last_check)
     except AlreadyRegistered as e:
         # another call registered this trial after the check above and before this write
         raise Rejected("trial", f"that trial is already registered as {e.signal_id}",
                        outcome=trial["outcome"], record=record, code=code) from None
-    if not duplicate:
+    told = as_told(card)
+    if told["status"] != "duplicate":
         _cache(ctx, card["signal_id"], values)       # later tests in this run are compared with it
     behind = ctx.ledger.trials_behind_signal(card["signal_id"])
-    result = {"signal_id": card["signal_id"], "status": card["status"], "duplicate_of": card["duplicate_of"],
-              "most_similar": most, "not_compared_with": not_compared, "seen_through": ctx.cap,
+    result = {"signal_id": card["signal_id"], "status": told["status"], "duplicate_of": told["duplicate_of"],
+              "most_similar": told["most_similar"], "not_compared_with": told["not_compared_with"], "seen_through": ctx.cap,
               "trials_behind": {"trial_ids": len(behind["trial_ids"]), "trials": behind["trials"]},
-              "outcome": trial["outcome"], "measurements": displayed(without_costs(trial["measurements"]))}
+              "outcome": trial["outcome"], "measurements": displayed(without_costs(told["measurements"]))}
     if fast is not None:
         result["needs_fast_action"] = fast
     if unseen is not None:

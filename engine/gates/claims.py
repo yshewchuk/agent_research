@@ -27,7 +27,7 @@ from functools import cached_property
 import numpy as np
 
 from engine.sim.accounting import Simulation
-from .edge import daily_returns, max_drawdowns, resample_rows, shortest_length, standard_errors, t_statistic, t_statistics
+from .edge import bar_by_length, daily_returns, max_drawdowns, resample_rows, shortest_length, standard_errors, t_statistic, t_statistics
 
 RETURN, LOWER_RISK, STEADY, FALLING = "return", "lower_risk", "steady_growth", "falling_markets"
 CLAIMS = (RETURN, LOWER_RISK, STEADY, FALLING)
@@ -233,17 +233,19 @@ def _share_passing(c: Comparison, shrunk: np.ndarray, length: int, bar: float, s
     return hits / samples
 
 
-def lower_risk_evidence(c: Comparison, holdout_bars: int, bar: float, settings: Mapping) -> dict:
+def lower_risk_evidence(c: Comparison, holdout_bars: int, bar: float, settings: Mapping, discount: float = 0.0) -> dict:
     """The claim's part of gate 5: the share of resampled holdouts, each as long as the real one
-    and with only part of the development result kept, that pass every rule of the claim together."""
+    and with only part of the development result kept, that pass every rule of the claim together.
+    `discount`: the part of `bar` that a web source takes off, which is less for a longer holdout."""
     ev = settings["evidence"]
     shrunk = _shrunk(c, settings)
     share = _share_passing(c, shrunk, holdout_bars - 1, bar, settings, ev["samples"])
     needed = None
     if share < ev["threshold"]:
         samples, limit = min(ev["samples"], SEARCH_SAMPLES), ev["max_holdout_bars"]
+        by_length = bar_by_length(bar, discount, holdout_bars)
         needed = shortest_length(
-            lambda bars: _share_passing(c, shrunk, bars - 1, bar, settings, samples) >= ev["threshold"],
+            lambda bars: _share_passing(c, shrunk, bars - 1, by_length(bars), settings, samples) >= ev["threshold"],
             start=min(holdout_bars + 1, limit), limit=limit, precision=SEARCH_PRECISION)
     return {"passed": share >= ev["threshold"], "share": share, "holdout_bars": holdout_bars, "bar": bar,
             "holdout_bars_needed": needed, "searched_up_to_bars": ev["max_holdout_bars"], "samples": ev["samples"],

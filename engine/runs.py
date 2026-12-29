@@ -52,7 +52,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import yaml
 
-from . import __version__, intraday, measure, runtimes, stock_groups
+from . import __version__, intraday, looked, measure, runtimes, stock_groups
 from .cache import Cache
 from .config import ConfigError, Instance
 from .curated import schema_for
@@ -60,9 +60,11 @@ from .ingest.market_days import MANIFEST_KEY as MARKET_DAYS_KEY
 from .ledger import Ledger, now_utc
 from .lookahead import DEFAULT_BANDS, DEFAULT_REGISTRATION_BANDS
 from .outcomes import DEFAULT_MAX_HORIZON
+from .own_work import OwnWork, sees_record
 from .runner import JobData, Runner, RunnerConfig, runner_for
 from .sandbox.fills import DEFAULT_PLACEMENT_BARS
 from .sandbox.market import MarketData, day_keys
+from .sources import has_web, real_store
 from .storage import Storage, open_storage
 from .util import parse_date
 from . import series as series_rules
@@ -393,7 +395,7 @@ def _finder_settings(inst: Instance) -> dict:
 
 
 def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file, max_turns: int | None = None,
-                    model: str | None = None, effort: str | None = None) -> dict:
+                    model: str | None = None, effort: str | None = None, fresh_eyes: dict | None = None, web: dict | None = None) -> dict:
     """Physically cut both ends of the visible blocks before opening a run."""
     b = intraday.blocks(inst)
     frozen = measured_with(inst)
@@ -434,6 +436,10 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
             record["model"] = model
         if effort:
             record["effort"] = effort
+        if fresh_eyes:
+            record["fresh_eyes"] = fresh_eyes
+        if web:
+            record["web"] = web
         runtimes.keep_for(record, inst, sandbox)
         Ledger(inst.ledger_dir).write_run(record, f"run {record['id']}: started ({role}, {intraday.TRACK})")
     except BaseException:
@@ -445,17 +451,24 @@ def _start_intraday(inst: Instance, storage: Storage, role: str, assignment_file
 
 def start_run(inst: Instance, storage: Storage, role: str, store: str, assignment_file: str | Path | None = None,
               *, strategy_id: str | None = None, max_turns: int | None = None,
-              model: str | None = None, effort: str | None = None) -> dict:
+              model: str | None = None, effort: str | None = None, fresh_eyes: dict | None = None, web: dict | None = None) -> dict:
     """`max_turns`: how many turns the launcher gives the agent, for list_universe to say.
-    `model` and `effort`: what the launcher starts the agent with; a run started by hand has neither."""
+    `model` and `effort`: what the launcher starts the agent with; a run started by hand has neither.
+    `fresh_eyes`: whether a finder sees earlier work, and how that was decided (engine/agents/fresh_eyes.py). Without
+    it the run sees the record, and its own record says nothing of it.
+    `web`: whether the session can search and read the web, and how that was decided (engine/agents/web_access.py)."""
     if role not in ROLES:
         raise RunError(f"role must be one of: {', '.join(ROLES)}")
+    if fresh_eyes and role != "finder":
+        raise RunError("only a finder may be started without earlier work")
+    if has_web({"web": web}) and (role == "evaluator" or not real_store(inst, store)):
+        raise RunError("web access is for finders and developers on the owner's own store")
     if store == intraday.TRACK:
         if role == "evaluator":
             raise RunError(intraday.EVALUATOR_REFUSAL)
         if strategy_id is not None:
             raise RunError("a strategy assignment is only for the evaluator")
-        return _start_intraday(inst, storage, role, assignment_file, max_turns, model, effort)
+        return _start_intraday(inst, storage, role, assignment_file, max_turns, model, effort, fresh_eyes, web)
     cap, day_range = store_cap(inst, storage, store)
     frozen = measured_with(inst)             # checks config/research.yaml before anything is built
     held = frozen["settings"]["finder_unseen_bars"] if role == "finder" else 0
@@ -520,6 +533,10 @@ def start_run(inst: Instance, storage: Storage, role: str, store: str, assignmen
             record["model"] = model
         if effort:
             record["effort"] = effort
+        if fresh_eyes:
+            record["fresh_eyes"] = fresh_eyes
+        if web:
+            record["web"] = web
         if (role == "finder" and store == "curated" and frozen["settings"]["stock_groups"]
                 and stock_groups.available(load_index(storage), record["cap"])):
             record["stock_groups"] = True
@@ -596,6 +613,7 @@ class SubmittedRunner:
         # the runner returns only once the child has locked itself down and begun the code;
         # if the sandbox did not start it raises RunnerError, and nothing is noted
         self._ctx.code_ran = True
+        looked.add(self._ctx.cache, result.looked)
         return result
 
     def stock_group(self, *args):
@@ -609,8 +627,12 @@ class RunContext:
     made for each tool call."""
 
     def __init__(self, inst: Instance, record: dict, ledger: Ledger):
-        self.inst, self.record, self.ledger = inst, record, ledger
+        self.inst, self.record = inst, record
         self.run_id: str = record["id"]
+        # `ledger` is what the tools show from. `whole_ledger` is for the engine's own comparisons, never for a reply
+        self.whole_ledger = ledger
+        self.sees_record = sees_record(record)
+        self.ledger = ledger if self.sees_record else OwnWork(ledger, self.run_id)
         self.role: str = record["role"]
         self.store: str = record["store"]
         self.store_kind: str = record["store_kind"]
@@ -703,16 +725,20 @@ class RunContext:
     def closed(self) -> bool:
         return bool(self.record.get("assignment_closed"))
 
-    def signal_data(self, card: dict, data: JobData | None = None) -> JobData:
-        """Recompute the stock series frozen on a trial or card at this history's own cap. Nothing else on a
-        card changes the data: if something ever does, it must be in the names of tools/kept_values.py too."""
+    def signal_data(self, card: dict, data: JobData | None = None, fresh: bool = False) -> JobData:
+        """The data with the stock series frozen on a trial or card, at this history's own cap: worked out again, or as
+        kept from exactly the same table, days and code unless `fresh`. Nothing else on a card changes the data:
+        if something ever does, it must be in the names of tools/kept_values.py too."""
         data = self.data if data is None else data
         definitions = card.get("stock_groups")
         if not definitions:
             return data
+        from .tools.kept_values import KeptGroups          # here: the tools import this module
+
         index = self.record["measured_with"]["store_index_sha256"]
         return stock_groups.with_groups(data, definitions, open_storage(self.inst), index, self.runner,
-                                        self.run_id, self.settings["lookahead_bands"])[0]
+                                        self.run_id, self.settings["lookahead_bands"],
+                                        None if fresh else KeptGroups(self, data.market().keys))[0]
 
     def unseen_data(self) -> JobData:
         """For the engine, never for a tool's reply: the store's tables through `unseen_through`,

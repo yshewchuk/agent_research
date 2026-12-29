@@ -15,6 +15,9 @@ Scenario keys:
     calls        (tools) [[tool, input], ...]; an input value "{last_trial_id}" is replaced by the
                  trial id of the latest reply that had one, so a script can register what it tested.
                  Use "$last_test" for the previous test_signal trial_id.
+                 WebSearch and WebFetch are answered without the network: a third item gives the answer as
+                 {"text", "links", "code"}. Like Claude Code, the stub asks the script named in
+                 --settings first, and refuses the call unless that script allows it.
     calls_by_strategy  (tools) choose a list of calls by the strategy id in the assignment
     init         fields that replace parts of the init event (e.g. {"permissionMode": "default"})
     extra_events (fake) events, or raw lines, written after the init event
@@ -27,6 +30,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -80,6 +84,20 @@ def result_event(scenario: dict, turns: int, text: str) -> dict:
     return event
 
 
+def web_call(argv: list[str], tool: str, tool_input: dict, given: dict) -> dict:
+    """The event that answers a web call, once the script named in --settings has allowed it."""
+    hook, = json.loads(Path(option(argv, "--settings")).read_text())["hooks"]["PreToolUse"][0]["hooks"]
+    asked = subprocess.run([hook["command"], *hook["args"]], input=json.dumps({"tool_name": tool, "tool_input": tool_input}),
+                           capture_output=True, text=True)
+    said = json.loads(asked.stdout)["hookSpecificOutput"] if asked.returncode == 0 else {}
+    if said.get("permissionDecision") != "allow":
+        return {"text": said.get("permissionDecisionReason", "denied"), "is_error": True}
+    closed = said.get("updatedInput", {}).get("blocked_domains", [])
+    links = [{"title": "t", "url": u} for u in given.get("links", []) if not any(c in u for c in closed)]
+    result = {"results": [{"content": links}]} if tool == "WebSearch" else {"code": given.get("code", 200)}
+    return {"text": given.get("text", ""), "is_error": False, "result": result}
+
+
 async def play_with_server(argv: list[str], scenario: dict) -> None:
     from mcp import Client, StdioServerParameters
 
@@ -87,17 +105,26 @@ async def play_with_server(argv: list[str], scenario: dict) -> None:
     params = StdioServerParameters(command=config["command"], args=config["args"], env=config.get("env"))
     async with Client(params) as client:
         names = [f"mcp__{SERVER}__{t.name}" for t in (await client.list_tools()).tools]
+        names += [name for name in (option(argv, "--tools") or "").split(",") if name]
         emit(init_event(argv, names + list(scenario.get("extra_tools") or []), scenario))
         turns = 0
         calls = scenario.get("calls") or []
         if "calls_by_strategy" in scenario:
             calls, = [steps for sid, steps in scenario["calls_by_strategy"].items() if sid in option(argv, "-p")]
         last_trial = last_test = None
-        for number, (tool, tool_input) in enumerate(calls, 1):
+        for number, (tool, tool_input, *given) in enumerate(calls, 1):
             if tool_input.get("trial_id") == "$last_test":
                 tool_input = dict(tool_input, trial_id=last_test)
             turns += 1
             use_id = f"toolu_{number:02d}"
+            if tool in ("WebSearch", "WebFetch"):
+                emit({"type": "assistant", "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": use_id, "name": tool, "input": tool_input}]}})
+                answer = web_call(argv, tool, tool_input, *given or [{}])
+                emit({"type": "user", "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": use_id, "is_error": answer["is_error"], "content": answer["text"]}]},
+                    "tool_use_result": answer.get("result") or "Error: " + answer["text"]})
+                continue
             tool_input = {k: last_trial if v == "{last_trial_id}" else v for k, v in tool_input.items()}
             emit({"type": "assistant", "session_id": "stub-session", "message": {
                 "role": "assistant", "content": [{"type": "text", "text": f"Calling {tool}."},

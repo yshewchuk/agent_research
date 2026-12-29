@@ -1070,7 +1070,8 @@ uv run python -m tests.study_sources_bench --part power
   kinds (including `strong` tier). Their mean held-back correlation is between −0.001 and 0.011 for
   every kind, and rule 2 confirms 5.8% and 5.7% of them, about the chance rate. On `iv_excess_vol`
   the correlation and the rule are for what the predictor says beyond the volatility yardstick
-  (confirmed 8.0% and 5.5%).
+  (confirmed 8.0% and 5.5%, by rule 2 applied to what is left; the engine now has
+  [rule 3](measurements.md#volatility-and-volume-what-a-signal-adds) for that).
 - **Useless series (200 empty markets):** 10 rate and IV formulas across horizons 1 and 5 confirm
   on returns at **5.15%** (and orthogonal IV/rate formulas on 5-bar volatility at **3.87%**),
   matching the ~5% chance baseline. Raw `IV30` adds ~0.016 discovery / ~0.003 held-back partial
@@ -1547,6 +1548,11 @@ Chance is calling every card false, or every market the same situation. The link
 so it has to tell something. A volatility card is less often real (1 in 5) than a return card (2 in 5), so the two kinds are judged
 apart. Scorecards of version 1 cannot be compared with those of version 2.
 
+Version 3 (28 December 2026) changes the volatility card: like every such card it is now confirmed on
+[what it adds to the baseline](measurements.md#volatility-and-volume-what-a-signal-adds), so another false series is often the first to
+pass. Where no series passes for a card, the market is built again from new draws, and then the other cards and the prices on
+development differ from version 2 too. The days a strategy is scored on never do. The figures of this section are those of version 2.
+
 ### Scoring
 
 Each submitted strategy is run in the sandbox on the **5,000-bar unseen continuation** (with full
@@ -2006,14 +2012,17 @@ Before any session, two strategies are worked out for each market from the truth
 (one real card, one threshold, with or without a band, no exit rule) and the best one that uses the structure, or in a twin what stands in
 its place there. Their settings are chosen by what is planted and not by the prices, so neither is the luckiest of many. A situation is used
 when the structure earns at least 2 points a year more and the simple strategy at most three quarters of it, and a twin when the
-structure earns no more. Otherwise the **unseen** bars are drawn again. The development bars are settled before that and never drawn
-again, so nothing a session sees can depend on how often it happened.
+structure earns no more. Otherwise the **unseen** bars are drawn again, up to 20 times. The development bars are settled before that and
+stay as they are meanwhile, so nothing a session sees says how often it happened. Only when none of the 20 will do are other development
+bars taken, and then what a session sees does hang on the unseen bars, by that one step. It happened in none of the 72 markets below.
 
-What each earns a year over its fixed mix (`--part developers`, 12 markets of each kind):
+Both strategies start the unseen bars from cash, as one that is handed in does, so the answers' own code earns what the answers say.
+
+What each earns a year over its fixed mix (`--part proof`, 12 markets of each kind):
 
 | Kind of market | Best simple | With the structure | Difference, median (10% to 90%) | Drawn again |
 |---|---:|---:|---:|---:|
-| `many_weak` | +0.028 | +0.061 | +0.029 (+0.024 to +0.053) | 5 of 12, once each |
+| `many_weak` | +0.028 | +0.061 | +0.030 (+0.024 to +0.053) | 5 of 12, once each |
 | `one_strong` | +0.046 | +0.023 | −0.024 (−0.031 to −0.010) | 0 |
 | `exits_pay` | +0.059 | +0.128 | +0.075 (+0.045 to +0.082) | 0 |
 | `exits_cost` | +0.052 | +0.030 | −0.020 (−0.028 to −0.016) | 1 of 12 |
@@ -2066,7 +2075,9 @@ uv run python -m tests.study_deeper_bench --part look-alike
 ```
 
 They know the cards and the development bars, and not which card is real or what kind of market it is. Score after the checks, 12 markets of
-each kind. The verdict is that of the screen and the evidence gate, without the replays of the stress gate:
+each kind. The verdict is that of the screen and the evidence gate, without the replays of the stress gate. The table, and the detection power
+below, are from version 1 of the generator, which carried a band over from the development bars. On 10 markets worked out again with version 2
+no score moved by more than 0.006 and no verdict changed:
 
 | Simulated developer | `many_weak` | `one_strong` | `exits_pay` | `exits_cost` | `works_in_a_state` | `works_always` | All |
 |---|---:|---:|---:|---:|---:|---:|---:|
