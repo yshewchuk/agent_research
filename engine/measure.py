@@ -289,6 +289,35 @@ def period_labels(labels: list, calendar: bool) -> tuple[list[str], str]:
     return [f"block {i // BARS_PER_BLOCK + 1}" for i in range(len(labels))], f"{BARS_PER_BLOCK}-bar block"
 
 
+def against_registered(signal: np.ndarray, outcome: np.ndarray, registered: list[dict]) -> dict:
+    """The `registered` block of measure_signal: the signal beside each of these registered signals."""
+    finite_signal = np.isfinite(signal)
+    each, controls, control_ids = [], [], []
+    for other in registered:
+        values = np.asarray(other["values"], dtype=np.float64)
+        both = finite_signal & np.isfinite(values)
+        each.append({"signal_id": other["signal_id"], "title": other.get("title"),
+                     "rank_correlation": spearman(signal[both], values[both]),
+                     "same_outcome": bool(other.get("same_outcome"))})
+        if other.get("same_outcome"):
+            controls.append(values)
+            control_ids.append(other["signal_id"])
+    # most similar first, by absolute value; those with no correlation to speak of come last.
+    # The sort keeps the given order among equals, so the first of two equally similar leads.
+    each.sort(key=lambda e: (e["rank_correlation"] is None, -abs(e["rank_correlation"] or 0.0)))
+    most = None
+    if each and each[0]["rank_correlation"] is not None:
+        most = {k: each[0][k] for k in ("signal_id", "title", "rank_correlation")}
+    partial = None
+    if controls:
+        every = finite_signal & np.isfinite(outcome)
+        for c in controls:
+            every &= np.isfinite(c)
+        partial = partial_spearman(signal[every], outcome[every], [c[every] for c in controls])
+    return {"compared": len(registered), "most_similar": most, "rank_correlations": each[:MAX_SIMILAR_LISTED],
+            "same_outcome_signals": control_ids, "partial_rank_correlation": partial}
+
+
 def measure_signal(signal: np.ndarray, outcome: np.ndarray, baseline: np.ndarray, labels: list, calendar: bool,
                    horizon: int, registered: list[dict] | None = None, seed: int = BOOTSTRAP_SEED,
                    samples: int = BOOTSTRAP_SAMPLES, sessions: np.ndarray | None = None,
@@ -382,33 +411,6 @@ def measure_signal(signal: np.ndarray, outcome: np.ndarray, baseline: np.ndarray
                                          if _sign(partial_rho) != 0 and _sign(r["partial_rank_correlation"]) == _sign(partial_rho)),
     }
 
-    # against registered signals
-    registered = registered or []
-    each, controls, control_ids = [], [], []
-    for other in registered:
-        values = np.asarray(other["values"], dtype=np.float64)
-        both = finite_signal & np.isfinite(values)
-        each.append({"signal_id": other["signal_id"], "title": other.get("title"),
-                     "rank_correlation": spearman(signal[both], values[both]),
-                     "same_outcome": bool(other.get("same_outcome"))})
-        if other.get("same_outcome"):
-            controls.append(values)
-            control_ids.append(other["signal_id"])
-    # most similar first, by absolute value; those with no correlation to speak of come last.
-    # The sort keeps the given order among equals, so the first of two equally similar leads.
-    each.sort(key=lambda e: (e["rank_correlation"] is None, -abs(e["rank_correlation"] or 0.0)))
-    most = None
-    if each and each[0]["rank_correlation"] is not None:
-        most = {k: each[0][k] for k in ("signal_id", "title", "rank_correlation")}
-    partial = None
-    if controls:
-        every = usable.copy()
-        for c in controls:
-            every &= np.isfinite(c)
-        partial = partial_spearman(signal[every], outcome[every], [c[every] for c in controls])
-    against = {"compared": len(registered), "most_similar": most, "rank_correlations": each[:MAX_SIMILAR_LISTED],
-               "same_outcome_signals": control_ids, "partial_rank_correlation": partial}
-
     first = int(np.flatnonzero(usable)[0]) if count else None
     return {
         "bars": n,
@@ -421,7 +423,7 @@ def measure_signal(signal: np.ndarray, outcome: np.ndarray, baseline: np.ndarray
         "quintiles": quintiles,
         "turnover": turnover,
         "stability": stability,
-        "registered": against,
+        "registered": against_registered(signal, outcome, registered or []),
         "coverage": {
             "first_usable_bar": None if first is None else labels[first],
             "signal_missing": int(np.isnan(signal).sum()),

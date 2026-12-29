@@ -1,3 +1,5 @@
+import hashlib
+
 import boto3
 import pytest
 from moto import mock_aws
@@ -90,6 +92,41 @@ def test_s3_checksum_mismatch_detected():
         with pytest.raises(ChecksumMismatch):
             s.put("a", b"data")
         s._put = orig
+
+
+def test_holds_compares_the_content(store):
+    sha = store.put("a", b"data")
+    assert store.holds("a", sha) and not store.holds("a", hashlib.sha256(b"other").hexdigest())
+    store.put("a", b"later")                                 # written over
+    assert not store.holds("a", sha)
+    with pytest.raises(FileNotFoundError):
+        store.holds("b", sha)
+    with pytest.raises(OutsideLakeError):
+        store.holds("../a", sha)
+
+
+def test_s3_is_asked_for_its_checksum_and_the_content_read_only_without_one():
+    with mock_aws():
+        client = boto3.client("s3", region_name="us-east-1")
+        client.create_bucket(Bucket="test-bucket")
+        s, read = S3Storage(client, "test-bucket", "lake"), []
+        get = s._get
+        s._get = lambda key: read.append(key) or get(key)
+        sha = s.put("a", b"data")
+        assert s.holds("a", sha) and not read
+        client.put_object(Bucket="test-bucket", Key="lake/a", Body=b"data!", ChecksumAlgorithm="SHA256")   # not by this engine
+        assert not s.holds("a", sha) and not read
+        client.put_object(Bucket="test-bucket", Key="lake/a", Body=b"data", ChecksumAlgorithm="CRC32")
+        assert s.holds("a", sha) and read == ["a"]
+        # a checksum over the parts of an upload says nothing about the whole, in either way of marking it
+        head = client.head_object
+        for of_parts in ({"ChecksumSHA256": s._b64(sha) + "-2"}, {"ChecksumSHA256": s._b64("0" * 64), "ChecksumType": "COMPOSITE"}):
+            client.head_object = lambda **k: {**head(**k), **of_parts}
+            read.clear()
+            assert s.holds("a", sha) and read == ["a"]
+        client.head_object = head
+        plain = S3Storage(client, "test-bucket", "lake", use_sha256_checksum=False)
+        assert plain.holds("a", sha)
 
 
 def test_s3_without_sha256_uses_etag():
