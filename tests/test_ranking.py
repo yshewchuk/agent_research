@@ -261,9 +261,9 @@ def test_too_few_pairs_give_an_order_and_no_chances():
     found = listing.ranked("curated", cards, {}, {})
     text = "\n".join(listing.report(found))
     assert [e.signal_id for e in found.entries] == ["sig-0001", "sig-0003", "sig-0002"]
-    assert "NOT SHOWN AS CHANCES" in text and "only 2 signals from 1 sessions" in text
+    assert "THE CHANCES ARE NOT SHOWN" in text and "only 2 signals from 1 sessions" in text
     rows = [line for line in text.splitlines() if "| signal" in line]
-    assert len(rows) == 3 and not any("%" in row for row in rows)
+    assert len(rows) == 3 and not any("%" in row for row in rows) and all(" a year (" in row for row in rows)
     assert "makes it" not in text
 
 
@@ -279,10 +279,10 @@ def test_one_kind_can_be_listed_and_the_head_counts_each_kind():
     text = "\n".join(listing.report(found))
     assert "volume: 2 signals, 2 in the top half" in text and "  return: 3 signals, 1 in the top half" in text
     assert "means beyond the baseline" in text and "2 held up beyond the baseline (2 confirmed on their cards)" in text
-    assert text.count("Its card: confirmed") == 2
+    assert text.count("Its card: confirmed") == 2 and text.count("Its card: ") == 5
     returns = "\n".join(listing.report(found, kind=RETURN))
     assert "sig-0001" not in returns and "top half" not in returns and "beyond the baseline" not in returns
-    assert "   3.  sig-0003" in returns and "5 signals" in returns                   # its place among all, and the fit of all
+    assert "   3.  +0.02 a year" in returns and "sig-0003" in returns and "5 signals" in returns                   # its place among all, and the fit of all
     assert "and 1 more" in "\n".join(listing.report(found, top=1, kind=VOLUME))
 
 
@@ -407,8 +407,8 @@ def test_the_command_works_out_what_an_older_card_lacks_and_shows_one_kind(world
     monkeypatch.setattr(evidence, "SAME_RESULT", 2.0)
     out = said("--kind", "volatility")
     assert "Not measured beyond" not in out and "sig-0002" not in out
-    row = next(line for line in out.splitlines() if "beyond the baseline on" in line)
-    assert "unseen t" in row and "Its card: confirmed" in row
+    row = next(line for line in out.splitlines() if line.startswith("         Searched"))
+    assert "beyond the baseline" in row and "; unseen " in row and "Its card: confirmed" in row
     assert world.ledger.read_signal("sig-0001") == before
 
 

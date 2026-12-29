@@ -111,19 +111,30 @@ def _times_likelier(pairs: Sequence[Pair]) -> np.ndarray:
     return np.exp(np.minimum((t[..., None] * middles - middles ** 2 / 2) / spread[..., None] ** 2, 500)).mean(-1)
 
 
-def steps(pairs: Sequence[Pair]) -> np.ndarray:
-    """What each pair's shuffle says beyond its finder's t (see the module text), 0 without one. It reads the finder's
-    days only, so no unseen result has a part in it."""
-    out = np.zeros(len(pairs))
+def foretold(pairs: Sequence[Pair]) -> dict[str, tuple[float, float, float]]:
+    """{family: (start, slope, spread)} of the line that gives the shuffle a finder's t foretells, and how widely the
+    signals lie around it. Only families with enough of them, and where the shuffle says anything of its own. It reads
+    the finder's days only, so no unseen result has a part in it."""
+    out = {}
     for name in {family(p.kind) for p in pairs}:
-        some = [i for i, p in enumerate(pairs) if family(p.kind) == name and p.shuffle is not None]
-        if len(some) < LEAST_FOR_LINE:
-            continue
-        t, strength = np.array([(pairs[i].finder_t, pairs[i].shuffle) for i in some]).T
-        line = np.column_stack((np.ones(len(t)), t))
-        left = strength - line @ np.linalg.lstsq(line, strength, rcond=None)[0]
-        if left.std() > 1e-9:
-            out[some] = np.clip(left / left.std(), -MOST_STEPS, MOST_STEPS)
+        some = [(p.finder_t, p.shuffle) for p in pairs if family(p.kind) == name and p.shuffle is not None]
+        if len(some) >= LEAST_FOR_LINE:
+            t, strength = np.array(some).T
+            line = np.column_stack((np.ones(len(t)), t))
+            start, slope = np.linalg.lstsq(line, strength, rcond=None)[0]
+            spread = (strength - start - slope * t).std()
+            if spread > 1e-9:
+                out[name] = float(start), float(slope), float(spread)
+    return out
+
+
+def steps(pairs: Sequence[Pair]) -> np.ndarray:
+    """What each pair's shuffle says beyond its finder's t (see the module text), 0 without one."""
+    lines, out = foretold(pairs), np.zeros(len(pairs))
+    for i, p in enumerate(pairs):
+        if p.shuffle is not None and family(p.kind) in lines:
+            start, slope, spread = lines[family(p.kind)]
+            out[i] = np.clip((p.shuffle - start - slope * p.finder_t) / spread, -MOST_STEPS, MOST_STEPS)
     return out
 
 

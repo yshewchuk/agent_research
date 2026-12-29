@@ -19,7 +19,8 @@ A few weeks say next to nothing about one signal. What can be read is a group: w
 better than those ranked low, and which kinds of outcome held up. Near-copies count once in it.
 
 One summary row a signal is kept for each time the command is run (`new_days/` in the ledger), and no daily values.
-No tool reads them, and no confirmation, card or rank changes.
+No tool reads them, and no confirmation or card changes. The owner's ranked list counts the last of them as unseen years
+from then on. The groups here are ranked without it: a place earned on the new days would say nothing about them.
 
 Volatility, downside volatility and volume are judged beyond a baseline, as in the ranking: a signal gets nothing for
 repeating the recent past. The card's baseline learns the weights of its averages from all earlier outcomes
@@ -274,7 +275,7 @@ def report(r: NewDays, cards: Mapping[str, dict]) -> Iterator[str]:
         yield (f"{len(r.rows)} signals measured, {r.waiting} with fewer than {LEAST_DAYS} days so far. An average day is in units of "
                "the signal's own usual day: 0 is luck, above 0 the way it was claimed.")
         yield ""
-        yield "By group, near-copies counted once"
+        yield "By group, near-copies counted once. The ranks are those without any new day"
         for name, count, ahead, mean, half in r.groups:
             said = (f"average day {mean:+.3f}, 90% range {mean - half:+.3f} to {mean + half:+.3f}: "
                     + ("held up" if mean > half else "went the other way" if mean < -half else "cannot be told from luck yet")
@@ -291,7 +292,7 @@ def report(r: NewDays, cards: Mapping[str, dict]) -> Iterator[str]:
             side = "the claimed side" if row["average_day"] > 0 else "the other side"
             yield (f"  {row['signal_id']}  {about(cards[row['signal_id']])}: {row['days']} days, {side}. A real signal of the usual "
                    f"strength is on its side in {_claimed_side(row['outcome'], row['days']):.0%} of such stretches, a lucky one in 50%.")
-        yield f"Kept as {r.kept} in the ledger, one row a signal, for the owner only. No confirmation or rank changes."
+        yield f"Kept as {r.kept} in the ledger, one row a signal, for the owner only. No confirmation changes; `signals rank` counts it as unseen years."
     if r.failed:
         yield "Not measured:"
         yield from (f"  {sid}: {why}" for sid, why in sorted(r.failed.items()))

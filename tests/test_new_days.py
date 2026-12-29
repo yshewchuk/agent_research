@@ -232,11 +232,26 @@ def test_one_summary_row_a_signal_for_each_run_and_no_daily_values(world, capsys
     assert [world.ledger.read_signal(i) for i in ids] == cards                               # no card has changed
 
 
+def test_the_ranks_it_judges_are_never_earned_on_the_new_days_themselves(world, monkeypatch):
+    """The ranked list counts what was kept; the groups here must not, or the high ranks would do well by selection."""
+    ids = [register(world, horizon=h) for h in (1, 5, 10)]
+    set_start(world, START)
+    first = new_days.new_days(world.inst, TODAY)
+    world.ledger.add_new_days([{**row, "average_day": s, "range_90": [s - 0.01, s + 0.01]} for row, s in zip(first.rows, (-0.9, 0.0, 0.9))])
+    asked, right = [], new_days.ranking
+    monkeypatch.setattr(new_days, "ranking", lambda *a, **k: asked.append(k["new_days"]) or right(*a, **k))
+    again = new_days.new_days(world.inst, TODAY)
+    assert asked == [False] and [r["ranked"] for r in again.rows] == [r["ranked"] for r in first.rows]
+    counted = right(world.inst, "curated")
+    assert ids[2] in [c["signal_id"] for c in counted.entries[0].cards] and counted.entries[0].new_years > 0
+
+
 def test_no_agent_tool_or_prompt_knows_of_it():
     engine = Path(new_days.__file__).parents[1]
     for file in [*(engine / "tools").rglob("*.py"), *(engine / "agents").rglob("*.py"), *(engine.parent / "templates" / "roles").rglob("*")]:
         if file.is_file():
-            assert "new_days" not in file.read_text(errors="ignore") and "new-days" not in file.read_text(errors="ignore"), file
+            text = file.read_text(errors="ignore")
+            assert not [word for word in ("new_days", "new-days", "expected_strengths", "ranking.") if word in text], file
 
 
 def test_the_command(world, capsys, monkeypatch):

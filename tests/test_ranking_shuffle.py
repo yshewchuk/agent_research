@@ -14,6 +14,7 @@ from engine.ranking import evidence, listing, proof, shuffle
 from engine.ranking.evidence import Values, shuffled
 from engine.ranking.model import LEAST_FOR_LINE, Belief, Fit, Pair, steps
 from engine.ranking.shuffle import LEAST_MOVE, strength
+from engine.ranking.strength import Settings
 from tests.study_confirmation import slow
 from tests.test_ranking import RETURN, VOLATILITY, card, layout, span
 
@@ -213,9 +214,9 @@ def test_the_page_says_what_it_adds_and_each_signal_shows_its_own(monkeypatch):
     text = "\n".join(listing.report(found))
     assert "40 signals have one" in text and "nothing that can be told from luck. Before them it was believed to be 1.0 times (0.4 to 2.3)" in text
     assert text.count("the shuffle of +") + text.count("the shuffle of -") == 40
-    assert text.count("what that t foretells) makes it") == 40
+    assert text.count("what that t foretells), so ") == 40 and text.count("%, the shuffle ") == 40       # and what it does to the chance
     found.against = ["made up"]
-    assert "% " not in "".join(line for line in listing.report(found) if "what that t foretells), unseen t" in line)
+    assert "chance " not in "".join(line for line in listing.report(found) if "| signal" in line)
     off = "\n".join(listing.report(listing.ranked("curated", cards, values, {}, belief=Belief(0.0, 0.0))))
     assert "the setting leaves it out" in off and "the shuffle of +" in off and "steps" not in off
     few = "\n".join(listing.report(listing.ranked("curated", cards[:5], values, {})))
@@ -226,10 +227,10 @@ def test_the_page_says_what_it_adds_and_each_signal_shows_its_own(monkeypatch):
 
 def test_the_setting():
     def believed(**raw):
-        return listing.believed(SimpleNamespace(data_settings=raw))
+        return listing.believed(SimpleNamespace(data_settings=raw))[0]
 
     assert believed() == believed(ranking=None) == Belief(0.0, 0.5) and believed(ranking={"shuffle_adds": 1}) == Belief(1.0, 0.5)
-    for wrong in ({"shuffle_adds": "much"}, {"shuffle_spread": -1}, {"shuffle_add": 1}, {"shuffle_adds": math.inf}, 3):
+    for wrong in ({"shuffle_adds": "much"}, {"shuffle_spread": -1}, {"shuffle_add": 1}, {"shuffle_adds": math.inf}, [3]):
         with pytest.raises(ConfigError, match="shuffle_adds"):
             believed(ranking=wrong)
 
@@ -239,4 +240,5 @@ def test_the_template_holds_the_setting():
 
     import yaml
     raw = yaml.safe_load((Path(__file__).parents[1] / "templates" / "config" / "data.yaml").read_text())
-    assert listing.believed(SimpleNamespace(data_settings=raw)) == Belief()
+    assert set(raw["ranking"]) >= {"shuffle_adds", "searched_year", "caution", "picked", "weights"}
+    assert listing.believed(SimpleNamespace(data_settings=raw)) == (Belief(), Settings())
