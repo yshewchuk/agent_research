@@ -36,7 +36,17 @@ def add_parsers(sub, add_instance) -> None:
     r.add_argument("--provider", choices=("claude", "codex"), default="claude",
                    help="codex: OpenAI's Codex CLI on a ChatGPT plan, only where codex.own_data in config/agents.yaml is true: "
                         "what the agent sees of your data then goes to OpenAI (docs/bench.md)")
+    r.add_argument("--fresh-eyes", action=argparse.BooleanOptionalAction, default=None,
+                   help="a finder that does not see (or sees) earlier work, whatever fresh_eyes_share in config/agents.yaml "
+                        "says; the record says that it was set and not drawn (docs/fresh-eyes.md)")
     r.set_defaults(func=cmd_agent_run)
+
+    f = asub.add_parser("fresh-eyes", help="set the finder sessions drawn to work without earlier work beside those with it",
+                        description="Compares what finder sessions registered that were drawn at random to work with or without "
+                                    "the record of earlier work, by model. See docs/fresh-eyes.md.")
+    add_instance(f)
+    f.add_argument("--early", action="store_true", help="show the result before there are enough sessions on each side")
+    f.set_defaults(func=cmd_agent_fresh_eyes)
 
     s = asub.add_parser("score", help="compare what ended runs registered with the relationships known to be in a store")
     add_instance(s)
@@ -215,10 +225,20 @@ def cmd_tool_server(args) -> int:
     return run_server(args.instance, args.run)
 
 
+def cmd_agent_fresh_eyes(args) -> int:
+    from .fresh_eyes import report
+
+    for line in report(resolve_instance(args.instance), args.early):
+        print(line)
+    return 0
+
+
 def cmd_agent_run(args) -> int:
+    from .fresh_eyes import choose
     from .launcher import run_agent, terminate_as_interrupt
 
     inst = resolve_instance(args.instance)
+    fresh_eyes = choose(inst, args.role, args.store, args.assignment, args.fresh_eyes)
     try:
         with terminate_as_interrupt():
             api = None
@@ -227,7 +247,8 @@ def cmd_agent_run(args) -> int:
                 api = Codex.for_own_data(inst, args.role, args.store, args.assignment, args.model, args.effort, signal_id=args.signal,
                                          say=lambda text: print(text, file=sys.stderr, flush=True))
             summary = run_agent(inst, args.role, args.store, args.assignment, args.variant, args.model, args.max_turns,
-                                effort=args.effort, strategy_id=args.strategy, signal_id=args.signal, bench_api=api)
+                                effort=args.effort, strategy_id=args.strategy, signal_id=args.signal, bench_api=api,
+                                fresh_eyes=fresh_eyes)
     except KeyboardInterrupt:
         print("interrupted: the agent was stopped, its run ended and its folders removed", file=sys.stderr)
         return 130

@@ -125,6 +125,7 @@ class AgentsConfig:
     startup_seconds: float = 120.0               # how long the session may take to report what it was given
     parallel: int = 3                            # agents a trial runs at once
     provider: str = "claude"
+    fresh_eyes_share: float = 0.0                # share of finder sessions that do not see earlier work (fresh_eyes.py)
 
 
 def check_provider(value: str) -> str:
@@ -209,9 +210,12 @@ def load_agents_config(inst: Instance) -> AgentsConfig:
     if auth not in AUTH_MODES:
         raise ConfigError(f"{where}: auth must be one of: {', '.join(AUTH_MODES)}")
     command = str(m.get("command") or d.command).strip()
+    share = _number(m, "fresh_eyes_share", d.fresh_eyes_share, float, 0, where)
+    if not share <= 1:                           # NaN too
+        raise ConfigError(f"{where}: fresh_eyes_share must be a number from 0 to 1")
     return AgentsConfig(provider=check_provider(m.get("provider", d.provider)), work_dir=work, auth=auth, command=command,
                         startup_seconds=_number(m, "startup_seconds", d.startup_seconds, float, 1, where),
-                        parallel=_number(m, "parallel", d.parallel, int, 1, where))
+                        parallel=_number(m, "parallel", d.parallel, int, 1, where), fresh_eyes_share=share)
 
 
 def inside(path: Path, parent: Path) -> bool:
