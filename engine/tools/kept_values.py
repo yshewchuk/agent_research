@@ -15,7 +15,7 @@ random numbers (`_repeats`): another day may give it other values.
 
 The daily series of a stock group is kept in the same way, a file each, because every call that reads one would work
 it out from the stock table again. Its name covers what it rests on (`KeptGroups._name`), and before one is used the
-year files behind it are read and compared with their checksums, as working it out does. The file holds one number a
+year files behind it are compared with their checksums (`Storage.holds`), as working it out does. The file holds one number a
 day and nothing about a single stock. A series is there only once `compute` in engine/stock_groups.py has worked it out,
 with its look-ahead check. The tool `stock_group` itself never uses one: each of its calls is a trial with a check of
 its own. Nor do evaluations, paper accounts, the owner's re-check and the scoring of a benchmark.
@@ -220,7 +220,7 @@ class KeptGroups:
         """Whether the year files are what the index says, which working a series out would find too. Looked at once for
         all the groups that are read together."""
         try:
-            return all(sha256_hex(self._storage.get(f["key"])) == f["sha256"] for f in self._files)
+            return all(self._storage.holds(f["key"], f["sha256"]) for f in self._files)
         except Exception:  # noqa: BLE001 - a file that cannot be read stops the working out too
             return False
 

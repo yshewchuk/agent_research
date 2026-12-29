@@ -1,5 +1,6 @@
 """Sessions that can search and read the web: which ones, what they are given, and what holds closed sites shut."""
 import json
+import re
 import subprocess
 import sys
 
@@ -120,7 +121,10 @@ def asked(tool, **tool_input):
 @pytest.mark.parametrize("url", [
     "https://github.com/a/b", "http://github.com", "https://GitHub.com./a", "https://raw.gitlab.com:443/x", "https://github.com?x",
     "https://web.archive.org/web/2020/https://github.com/a/b", "https://proxy.example.org/?u=https%3A%2F%2Fgithub.com%2Fa",
-    "https://proxy.example.org/?u=https%253A%252F%252Fgith%2575b.com%252Fa"])
+    "https://proxy.example.org/?u=https%253A%252F%252Fgith%2575b.com%252Fa",
+    # look-alikes that a program reading the inner address takes for the usual letters and dots
+    "https://web.archive.org/web/https://\uff47ithub.com/a", "https://web.archive.org/web/https://github%E3%80%82com/a",
+    "https://web.archive.org/web/https://git%C2%ADhub.com/a"])
 def test_a_closed_site_is_not_opened(url):
     assert asked("WebFetch", url=url, prompt="p") == {"permissionDecision": "deny", "permissionDecisionReason": closed_sites.CLOSED}
 
@@ -128,13 +132,18 @@ def test_a_closed_site_is_not_opened(url):
 @pytest.mark.parametrize("url", [
     "https://140.82.112.3/a", "https://2354081795/", "https://0x7f.1/", "https://[::1]/", "https://localhost:8000/", "https://router.lan/",
     "https://user:pw@github.com/", "https://github.com\\@example.org/", "https:github.com/a", "https:///github.com/a", "https://%67ithub.com/a",
-    "https://ｇithub.com/a", "https://git\thub.com/a", "file:///etc/passwd", "https://example.org/a b", "", "example.org"])
+    "https://ｇithub.com/a", "https://git\thub.com/a", "file:///etc/passwd", "https://example.org/a b", "", "example.org",
+    # a browser reads the first two as sourceforge.net and kernel.org, and the next ones as github.com
+    "https://\u017fourceforge.net/a", "https://\u212aernel.org/a", "https://github\uff0ecom/a", "https://github\u3002com/a", "https://git\u00adhub.com/a",
+    "https://github%2ecom/a", "https://example.org@github.com/a", "https://example.org:80@github.com/a", "https://github.com../a", " https://github.com/a",
+    "https://xn--github-.com/a", "https://example.org:\u0668\u0660/a"])
 def test_an_address_that_can_be_read_in_two_ways_or_is_not_public_is_not_opened(url):
     assert asked("WebFetch", url=url, prompt="p") == {"permissionDecision": "deny", "permissionDecisionReason": closed_sites.PLAIN}
 
 
 def test_other_pages_are_opened():
-    for url in ("https://example.org", "http://www.example.co.uk/a/b?c=d#e", "https://notgithub.com/a", "https://example.org/github"):
+    for url in ("https://example.org", "http://www.example.co.uk/a/b?c=d#e", "https://notgithub.com/a", "https://example.org/github",
+                "https://xn--brse-5qa.example.org/a", "https://example.org/wiki/B\u00f6rse", "https://example.org:8443/%C3%A9"):
         assert asked("WebFetch", url=url, prompt="p") == {"permissionDecision": "allow"}
 
 
@@ -146,6 +155,13 @@ def test_a_search_leaves_the_closed_sites_out():
                                                                          "updatedInput": {"query": "q", "allowed_domains": ["a.org"]}}
     for only in (["GitHub.com"], ["a.org", "gist.github.com"], ["github.com/a"], ["com"]):
         assert asked("WebSearch", query="q", allowed_domains=only)["permissionDecision"] == "deny"
+    for only in ("https://github.com", "github.com:443", "a@github.com", "github%2ecom", "gith\uff55b.com", "\u017fourceforge.net",
+                 "web.archive.org/web/github.com", "*.org"):
+        assert asked("WebSearch", query="q", allowed_domains=["a.org", only])["permissionDecision"] == "deny", only
+    assert asked("WebSearch", query="q", allowed_domains=["www.a-b.co.uk/papers/*"])["permissionDecision"] == "allow"
+    # a site with a closed one below it
+    parent = {"tool_name": "WebSearch", "tool_input": {"query": "q", "allowed_domains": ["Example.org"]}}
+    assert closed_sites.answer(parent, ["code.example.org"])["permissionDecisionReason"] == closed_sites.CLOSED
 
 
 @pytest.mark.parametrize("call", ["", "[]", '{"tool_name": "Bash", "tool_input": {}}', '{"tool_name": "WebFetch", "tool_input": {}}',
@@ -181,7 +197,7 @@ def test_the_two_sides_are_compared_only_when_there_are_enough_sessions(calibrat
     inst, command = calibration_instance, ["agent", "web-access", "--instance", str(calibration_instance.path)]
     assert main(command) == 0 and "Set web_access_share" in capsys.readouterr().out
 
-    def sessions(numbers, access, held):
+    def sessions(numbers, access, held, unknown=()):
         out = {}
         for i in numbers:
             run, sid, web = f"run-{access}-{i}", f"sig-{(2000 if access else 1000) + i}", {"access": access, "chosen": DRAWN, "share": 0.5}
@@ -190,7 +206,7 @@ def test_the_two_sides_are_compared_only_when_there_are_enough_sessions(calibrat
             out[f"signals/{sid}/card.json"] = {
                 "signal_id": sid, "run": run, "duplicate_threshold": 0.9, "measurements": {"rank_correlation": 0.1},
                 "unseen": {"judged": {"range_90": [0.01, 0.1], "result_less_lean": 0.055}, "discount": {"d": 0.0 if held else 2.0}},
-                "web": {**web, "copy_of_own": None, "copy_of_earlier": None, "most_similar_earlier": None}}
+                "web": {**web, "copy_of_own": None, "copy_of_earlier": None, "most_similar_earlier": None, "not_compared_with_earlier": list(unknown)}}
         return out
 
     write(inst, sessions(range(ENOUGH - 1), True, False) | sessions(range(ENOUGH), False, True))
@@ -199,8 +215,16 @@ def test_the_two_sides_are_compared_only_when_there_are_enough_sessions(calibrat
     assert f"m: {ENOUGH} sessions without web access, {ENOUGH - 1} with it" in before and "difference" not in before
     write(inst, sessions([ENOUGH], True, False))
     assert main(command) == 0
-    held_up = next(line for line in capsys.readouterr().out.splitlines() if "held up" in line)
-    assert held_up.split()[-6:-3] == ["1.00", "0.00", "+1.00"]                    # after the discount
+
+    def rows() -> list:
+        return [line.split()[-6:-3] for line in capsys.readouterr().out.splitlines() if re.search(r"\d to [+-]", line)]
+
+    # registered, held up after the discount, new, unlike any
+    assert rows() == [["1.00", "1.00", "+0.00"]] + [["1.00", "0.00", "+1.00"]] * 3
+    # not compared with every earlier signal: held up, and not counted as new
+    write(inst, sessions(range(ENOUGH), False, True, unknown=["sig-0002"]))
+    assert main(command) == 0
+    assert rows() == [["1.00", "1.00", "+0.00"], ["1.00", "0.00", "+1.00"], *[["0.00", "0.00", "+0.00"]] * 2, ["1.00", "0.00", "+1.00"]]
 
 
 # ---------- a whole session ----------

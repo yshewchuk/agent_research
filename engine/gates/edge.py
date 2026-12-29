@@ -6,7 +6,7 @@ strategy's average closing weights, on the same inputs and costs.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 import numpy as np
@@ -187,13 +187,20 @@ def evidence_share(edge: Edge, length: int, bar: float, *, share: float, samples
     return hits / samples
 
 
-def length_needed(edge: Edge, bar: float, *, share: float, threshold: float, samples: int, seed: int,
+def bar_by_length(bar: float, discount: float, holdout_bars: int) -> Callable[[int], float]:
+    """The bar for holdouts of other lengths. `discount` is the part of `bar` that a web source takes off a result of
+    `holdout_bars` bars. A longer holdout holds the same seen bars, and by the formula in engine/sources.py the discount
+    then falls with the root of the length. Without one the bar is the same for all."""
+    return lambda bars: bar - discount * (1 - math.sqrt(holdout_bars / bars))
+
+
+def length_needed(edge: Edge, bar: float | Callable[[int], float], *, share: float, threshold: float, samples: int, seed: int,
                   start: int, limit: int, precision: int = 100) -> int | None:
     """The shortest holdout, in bars, whose evidence share reaches the threshold, or None
-    beyond `limit`. Each length uses the same random stream, so the search is repeatable. The
+    beyond `limit`. `bar`: one for every length, or the bar by length. Each length uses the same random stream, so the search is repeatable. The
     search stops once the answer is known to within 1/precision of itself (or one bar)."""
     def enough(bars):
-        return evidence_share(edge, bars - 1, bar, share=share, samples=samples, seed=seed) >= threshold
+        return evidence_share(edge, bars - 1, bar(bars) if callable(bar) else bar, share=share, samples=samples, seed=seed) >= threshold
 
     return shortest_length(enough, start=start, limit=limit, precision=precision) if edge.mean > 0 else None
 

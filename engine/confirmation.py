@@ -146,7 +146,8 @@ def confirmation(card: Mapping) -> dict | None:
     low, high = sorted(float(v) for v in span)
     if (found > 0 and low > 0) or (found < 0 and high < 0):
         if taken := discount_of(card):
-            low, high = _discounted(low, high, _number((judged or {}).get("result_less_lean")), float(taken["d"]))
+            centre = later.get(statistic) if judged is None else judged.get("result_less_lean")
+            low, high = _discounted(low, high, _number(centre), float(taken["d"]))
             if low <= 0 <= high:
                 return {"status": UNCONFIRMED, "reason": DISCOUNTED}
         return {"status": CONFIRMED, "reason": None}

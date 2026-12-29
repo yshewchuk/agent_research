@@ -636,7 +636,7 @@ def _evidence(r: _Run, holdout_bars: int) -> dict:
     ev = r.settings["evidence"]
     if r.other_claim:
         bar, k = _holdout_bar(r)
-        shows = r.judge.evidence(r.found, holdout_bars, bar)
+        shows = r.judge.evidence(r.found, holdout_bars, bar, r.subject.discount)
         part, of = r.judge.kept()
         changes = position_changes(r.base, holdout_bars, r.settings)
         return _gate("evidence", [

@@ -115,10 +115,11 @@ class Judge:
     def too_few_declines(self, found, holdout: bool = False) -> bool:
         return self.claim == FALLING and not found.enough(holdout)
 
-    def evidence(self, found, holdout_bars: int, bar: float) -> dict:
+    def evidence(self, found, holdout_bars: int, bar: float, discount: float) -> dict:
+        """The claim's part of gate 5. `discount`: the part of `bar` that a web source takes off."""
         if isinstance(found, Comparison):
-            return claims.lower_risk_evidence(found, holdout_bars, bar, self.settings)
-        return found.evidence(holdout_bars, bar)
+            return claims.lower_risk_evidence(found, holdout_bars, bar, self.settings, discount)
+        return found.evidence(holdout_bars, bar, discount)
 
     def kept(self) -> tuple[float, str]:
         """The part of the development result assumed to carry into the test, and what it is a part of."""

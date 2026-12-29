@@ -624,15 +624,18 @@ def _not_judged_again(fields: dict, record: dict, known: str) -> None:
 
 def _for_the_comparison(ctx: RunContext, trial: dict, values: np.ndarray) -> dict:
     """What the owner's reports on drawn sessions (engine/agents/drawn.py) need to know of a signal, the same way for
-    both sides: what it copies, and is closest to, among the signals registered before its session began, and
-    whether it copies one of the session's own."""
+    both sides: what it copies, and is closest to, among the signals registered before its session began, those of
+    them it could not be compared with, and whether it copies one of the session's own."""
     def earlier(card: dict) -> bool:             # times are kept to the second, so one in the same second counts
         return card.get("run") != ctx.run_id and (card.get("registered") or "") <= ctx.record["started"]
 
     before = compared_with(ctx, trial, values, [], ctx.whole_ledger, earlier)
-    own = compared_with(ctx, trial, values, [], OwnWork(ctx.whole_ledger, ctx.run_id))
     return {"copy_of_earlier": before["duplicate_of"], "most_similar_earlier": before["most_similar"],
-            "copy_of_own": own["duplicate_of"]}
+            "not_compared_with_earlier": before["not_compared_with"], "copy_of_own": _copy_of_own(ctx, trial, values)}
+
+
+def _copy_of_own(ctx: RunContext, trial: dict, values: np.ndarray) -> str | None:
+    return compared_with(ctx, trial, values, [], OwnWork(ctx.whole_ledger, ctx.run_id))["duplicate_of"]
 
 
 def register_signal(ctx: RunContext, args: dict) -> Reply:
@@ -790,6 +793,10 @@ def register_signal(ctx: RunContext, args: dict) -> Reply:
         refuse_second_claim(ctx, trial, values, code, record)
         if not ctx.sees_record and (known := other_claim(ctx, trial, values, ctx.whole_ledger)[0]):
             _not_judged_again(fields, record, known)
+        if drawn:                                # another call of the session may have registered one since
+            copied = _copy_of_own(ctx, trial, values)
+            for key in drawn:
+                fields[key]["copy_of_own"] = copied
 
     try:
         # and once more with the ledger's lock held: calls of one run, and other runs, may be

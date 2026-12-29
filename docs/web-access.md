@@ -37,7 +37,7 @@ The command line does not permit the two tools. Only a small script does (`engin
 call, from a copy in the session's private folder. When it fails or is missing, the call is refused.
 
 - **A search** goes out with the closed sites named as `blocked_domains`, and the provider leaves them out of the results. A search
-  limited to certain sites is refused when one of them is closed.
+  limited to certain sites is refused when one of them is closed, has a closed one below it, or is not a plain name such as `example.org`.
 - **A page** is refused when its address leads to a closed site or names one anywhere, as the address of an archived
   copy does. So is an address that is a number, a name without a public ending, or written so that two programs could read it differently.
   Claude Code's own rules deny the closed sites as well. A redirect to another site is not followed: the agent has to ask for the new address.
@@ -90,7 +90,8 @@ is never less than *s*. A source older than the test takes nothing off.
   five-minute bars and in `recheck-signals`. The card keeps *d*, *s*, *n*, *L*, the date and the factor in `unseen.discount`. Developers
   see them with the reason. A finder is told nothing.
 - **A strategy** has to reach the bar of the final test plus *d* ([evaluation.md](evaluation.md#the-gates)). The evidence check before it asks for
-  the same, so that no test is spent on what cannot pass, and the developer's outlook shows it for the signals read. The owner's report gives
+  the same, so that no test is spent on what cannot pass, and the developer's outlook shows it for the signals read. The length of
+  test that would be enough is searched with the *d* of each length: *n* grows and *s* does not, so a longer test loses less. The owner's report gives
   *d* and the figures of the test before and after the source's date.
 
 The [expected strength](ranking.md#ideas-from-the-web) of a signal does not use *d*: there the years its source can have seen count as searched years.
