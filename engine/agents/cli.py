@@ -41,7 +41,7 @@ def add_parsers(sub, add_instance) -> None:
                         "says; the record says that it was set and not drawn (docs/fresh-eyes.md)")
     r.add_argument("--web-access", action=argparse.BooleanOptionalAction, default=None,
                    help="a finder or developer that can (or cannot) search and read the web, whatever config/agents.yaml says; on "
-                        "the instance's own store and with provider claude only (docs/web-access.md)")
+                        "the instance's own store only, and with provider codex only where web_tools there is engine (docs/web-access.md)")
     r.set_defaults(func=cmd_agent_run)
 
     f = asub.add_parser("fresh-eyes", help="set the finder sessions drawn to work without earlier work beside those with it",
@@ -258,13 +258,13 @@ def cmd_agent_run(args) -> int:
 
     inst = resolve_instance(args.instance)
     fresh_eyes = choose(inst, args.role, args.store, args.assignment, args.fresh_eyes)
-    web = web_access.choose(inst, args.role, args.store, args.web_access, args.provider)
+    web = web_access.choose(inst, args.role, args.store, args.web_access, args.provider, args.assignment)
     try:
         with terminate_as_interrupt():
             api = None
             if args.provider == "codex":
                 from .codex import Codex
-                api = Codex.for_own_data(inst, args.role, args.store, args.assignment, args.model, args.effort, signal_id=args.signal,
+                api = Codex.for_own_data(inst, args.role, args.store, args.assignment, args.model, args.effort, signal_id=args.signal, web=web,
                                          say=lambda text: print(text, file=sys.stderr, flush=True))
             summary = run_agent(inst, args.role, args.store, args.assignment, args.variant, args.model, args.max_turns,
                                 effort=args.effort, strategy_id=args.strategy, signal_id=args.signal, bench_api=api,

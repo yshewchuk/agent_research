@@ -118,25 +118,29 @@ def asked(tool, **tool_input):
     return closed_sites.answer({"tool_name": tool, "tool_input": tool_input}, CLOSED)
 
 
-@pytest.mark.parametrize("url", [
+CLOSED_ADDRESSES = [
     "https://github.com/a/b", "http://github.com", "https://GitHub.com./a", "https://raw.gitlab.com:443/x", "https://github.com?x",
     "https://web.archive.org/web/2020/https://github.com/a/b", "https://proxy.example.org/?u=https%3A%2F%2Fgithub.com%2Fa",
     "https://proxy.example.org/?u=https%253A%252F%252Fgith%2575b.com%252Fa",
     # look-alikes that a program reading the inner address takes for the usual letters and dots
     "https://web.archive.org/web/https://\uff47ithub.com/a", "https://web.archive.org/web/https://github%E3%80%82com/a",
-    "https://web.archive.org/web/https://git%C2%ADhub.com/a"])
-def test_a_closed_site_is_not_opened(url):
-    assert asked("WebFetch", url=url, prompt="p") == {"permissionDecision": "deny", "permissionDecisionReason": closed_sites.CLOSED}
-
-
-@pytest.mark.parametrize("url", [
+    "https://web.archive.org/web/https://git%C2%ADhub.com/a"]
+ODD_ADDRESSES = [
     "https://140.82.112.3/a", "https://2354081795/", "https://0x7f.1/", "https://[::1]/", "https://localhost:8000/", "https://router.lan/",
     "https://user:pw@github.com/", "https://github.com\\@example.org/", "https:github.com/a", "https:///github.com/a", "https://%67ithub.com/a",
     "https://ｇithub.com/a", "https://git\thub.com/a", "file:///etc/passwd", "https://example.org/a b", "", "example.org",
     # a browser reads the first two as sourceforge.net and kernel.org, and the next ones as github.com
     "https://\u017fourceforge.net/a", "https://\u212aernel.org/a", "https://github\uff0ecom/a", "https://github\u3002com/a", "https://git\u00adhub.com/a",
     "https://github%2ecom/a", "https://example.org@github.com/a", "https://example.org:80@github.com/a", "https://github.com../a", " https://github.com/a",
-    "https://xn--github-.com/a", "https://example.org:\u0668\u0660/a"])
+    "https://xn--github-.com/a", "https://example.org:\u0668\u0660/a"]
+
+
+@pytest.mark.parametrize("url", CLOSED_ADDRESSES)
+def test_a_closed_site_is_not_opened(url):
+    assert asked("WebFetch", url=url, prompt="p") == {"permissionDecision": "deny", "permissionDecisionReason": closed_sites.CLOSED}
+
+
+@pytest.mark.parametrize("url", ODD_ADDRESSES)
 def test_an_address_that_can_be_read_in_two_ways_or_is_not_public_is_not_opened(url):
     assert asked("WebFetch", url=url, prompt="p") == {"permissionDecision": "deny", "permissionDecisionReason": closed_sites.PLAIN}
 
@@ -182,7 +186,7 @@ def test_only_two_tools_change_and_only_with_web_access(store):
         plain, without, with_ = all_of({}), all_of({"web": {"access": False, "chosen": SET}}), all_of({"web": ON})
         assert plain == without
         assert [n for n in plain if plain[n] != with_[n]] == [name]
-        assert set(with_[name][1]["properties"]) - set(plain[name][1]["properties"]) == {"origin", "known_work", "web_sources"}
+        assert set(with_[name][1]["properties"]) - set(plain[name][1]["properties"]) == {"origin", "known_work", "web_sources", "no_page_about_it"}
         assert with_[name][1]["required"] == [*plain[name][1]["required"], "origin"]
 
 
@@ -265,9 +269,9 @@ def test_a_session_from_the_command_to_the_card(tmp_path, capsys):
 class Session:
     """One session with web access whose transcript shows it opening pages, by the tool server's own code."""
 
-    def __init__(self, inst, role="finder", store="curated", pages=()):
+    def __init__(self, inst, role="finder", store="curated", pages=(), web=ON):
         self.inst, self.replies = inst, []
-        self.run = start_run(inst, open_storage(inst), role, store, web=ON)["id"]
+        self.run = start_run(inst, open_storage(inst), role, store, web=web)["id"]
         self.tools = ToolSession(inst, self.run)
         lines = []
         for i, (url, text) in enumerate(pages):

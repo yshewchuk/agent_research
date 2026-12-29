@@ -13,6 +13,7 @@ import yaml
 
 from ..config import ConfigError, Instance
 from ..instance import REPO_ROOT, TEMPLATES
+from ..sources import ENGINE
 from . import AgentError
 
 PLACEHOLDER = "REPLACE_WITH"
@@ -21,6 +22,7 @@ MODEL_KEYS = {"finder": "signal_finder", "developer": "strategy_developer", "eva
 PROVIDERS = ("claude", "openrouter", "openai-compatible", "codex")
 HOST = re.compile(r"[a-z0-9][a-z0-9.-]*(/[a-z0-9][a-z0-9._-]*)?")      # a provider slug of OpenRouter, or one endpoint of it
 AUTH_MODES = ("login", "api_key")
+WEB_TOOLS_FROM = ("claude", ENGINE)       # whose tools a session with web access gets
 EFFORTS = ("low", "medium", "high", "xhigh", "max")     # what `claude --effort` takes
 DEFAULT_EFFORT = "medium"
 DEFAULT_WORK_DIR = "/var/tmp/agent-work"
@@ -133,6 +135,9 @@ class AgentsConfig:
     fresh_eyes_share: float = 0.0                # share of finder sessions that do not see earlier work (fresh_eyes.py)
     web_access_share: float = 0.0                # share of finder sessions that can read the web (web_access.py)
     web_access_developers: bool = False          # whether every developer session can
+    web_tools: str = "claude"                    # claude: Claude Code's own two; engine: search_web and read_page (tools/web.py)
+    web_searches: int = 20                       # how many searches a session has with the engine's own tools,
+    web_pages: int = 30                          # and how many pages
     blocked_domains: tuple[str, ...] = CODE_SITES       # sites that no session can read or find, with all below them
 
 
@@ -225,6 +230,9 @@ def load_agents_config(inst: Instance) -> AgentsConfig:
     developers = m.get("web_access_developers")
     if developers is not None and not isinstance(developers, bool):
         raise ConfigError(f"{where}: web_access_developers must be true or false")
+    web_tools = d.web_tools if m.get("web_tools") is None else m["web_tools"]
+    if web_tools not in WEB_TOOLS_FROM:
+        raise ConfigError(f"{where}: web_tools must be one of: {', '.join(WEB_TOOLS_FROM)}")
     blocked = d.blocked_domains if m.get("blocked_domains") is None else m["blocked_domains"]
     if not isinstance(blocked, (list, tuple)) or not all(isinstance(s, str) and SITE.fullmatch(s) for s in blocked):
         raise ConfigError(f"{where}: blocked_domains must be a list of site names in small letters, such as [github.com, gitlab.com]; "
@@ -232,6 +240,8 @@ def load_agents_config(inst: Instance) -> AgentsConfig:
     return AgentsConfig(provider=check_provider(m.get("provider", d.provider)), work_dir=work, auth=auth, command=command,
                         startup_seconds=_number(m, "startup_seconds", d.startup_seconds, float, 1, where),
                         parallel=_number(m, "parallel", d.parallel, int, 1, where), web_access_developers=bool(developers),
+                        web_tools=web_tools, web_searches=_number(m, "web_searches", d.web_searches, int, 1, where),
+                        web_pages=_number(m, "web_pages", d.web_pages, int, 1, where),
                         blocked_domains=tuple(dict.fromkeys(blocked)), **shares)
 
 

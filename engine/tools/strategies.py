@@ -69,7 +69,7 @@ from .beside_mix import beside_mix
 from .common import Inputs, Rejected, Reply, no_later, static_check
 from .overlap import overlap
 from .records import _confirmation, may_read, signal_rule
-from .signals import ORIGIN_FIELDS, declared_origin, values_of
+from .signals import ORIGIN_FIELDS, ask_about_pages, declared_origin, values_of
 from .sweep import whole_sweep
 from .universe import store_names
 
@@ -752,6 +752,7 @@ def submit_strategy(ctx: RunContext, args: dict) -> Reply:
         raise Rejected("submit", "cannot submit yet: " + "; ".join(problems) + ". Required: "
                        + ", ".join(CHECK_NAMES[k] for k in missing),
                        [{"missing": k} for k in missing])
+    ask_about_pages(ctx, origin)
 
     backtest = trial.get("backtest") or {}
     timing = execution(ctx, _schedule(ctx, code))

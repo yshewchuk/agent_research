@@ -12,6 +12,7 @@ from ..runner import MAX_CELLS, MAX_SERIES, MAX_TEXT
 from ..runs import RunContext
 from ..sandbox import study
 from ..sandbox.market import FIELD_NOTES, FIELDS
+from ..sources import engine_web
 from ..staticcheck import ALLOWED_IMPORTS
 from .common import MAX_CODE_BYTES, MAX_FREE_FORM, Inputs, Reply
 from .library import study_section, ta_section
@@ -104,11 +105,14 @@ FREE_REFUSAL = ("A call refused for how it was written, before anything ran (che
 
 def _session_limits(ctx: RunContext) -> dict:
     """What the whole session may use, from the settings the tool server and the launcher enforce."""
-    from ..agents.settings import load_budget
+    from ..agents.settings import load_agents_config, load_budget
     budget = load_budget(ctx.inst)
-    usd = {} if budget.max_usd is None else {"usd": budget.max_usd}
+    more = {} if budget.max_usd is None else {"usd": budget.max_usd}
+    if engine_web(ctx.record):
+        agents = load_agents_config(ctx.inst)
+        more.update(web_searches=agents.web_searches, web_pages=agents.web_pages)
     return {"tool_calls": budget.max_tool_calls, "trials": budget.max_trials, "minutes": budget.max_minutes,
-            "turns": ctx.record.get("max_turns") or budget.max_turns, **usd,
+            "turns": ctx.record.get("max_turns") or budget.max_turns, **more,
             "note": "for the whole session; each reply's `budget` says how many calls and trials are left"}
 
 

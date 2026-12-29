@@ -331,7 +331,7 @@ class Codex:
 
     @classmethod
     def for_own_data(cls, inst: Instance, role: str, store: str, assignment: str, model: str | None, effort: str | None, *,
-                     signal_id: str | None = None, say=print) -> Codex:
+                     signal_id: str | None = None, web: dict | None = None, say=print) -> Codex:
         """For one run on this instance's own data, after the dry run. Raises unless the owner allows it here."""
         from .launcher import fill_signal, resolve_assignment
 
@@ -348,7 +348,7 @@ class Codex:
             # the dry run's own ledger is empty, so the signal is looked up here
             filled = Path(folder) / source.name
             filled.write_text(fill_signal(inst, role, store, text, signal_id), encoding="utf-8")
-            api.prepare(inst, role, store, filled, [model], effort, folder=Path(folder) / "dry-run", parallel=1, say=say)
+            api.prepare(inst, role, store, filled, [model], effort, folder=Path(folder) / "dry-run", parallel=1, web=web, say=say)
         return api
 
     def _executable(self) -> str:
@@ -397,8 +397,9 @@ class Codex:
             _logins[home] = fd
 
     def prepare(self, source: Instance, role: str, store: str, assignment: str | Path, models: list[str | None], effort: str | None, *,
-                folder: Path, parallel: int | None, seed: Instance | None = None, say=print) -> None:
-        """The dry run of a set-up's sessions, one for each model. Raises AgentError, and then nothing starts."""
+                folder: Path, parallel: int | None, seed: Instance | None = None, web: dict | None = None, say=print) -> None:
+        """The dry run of a set-up's sessions, one for each model. Raises AgentError, and then nothing starts. `web`: as the
+        session itself will have it, so that the same tools are checked. The stand-in calls none of them."""
         from .launcher import run_agent
         from .trial import make_trial_instance
 
@@ -411,7 +412,7 @@ class Codex:
             try:
                 with StandIn() as stand_in:
                     summary = run_agent(make_trial_instance(source, folder / secrets.token_hex(4), seed), role, store, assignment,
-                                        model=model, effort=effort, say=lambda text: None, bench_api=replace(self, stand_in=stand_in))
+                                        model=model, effort=effort, say=lambda text: None, bench_api=replace(self, stand_in=stand_in), web=web)
             finally:
                 shutil.rmtree(folder, ignore_errors=True)
             if summary["ended"] != "finished":
