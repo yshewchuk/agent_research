@@ -80,6 +80,19 @@ def _same(expected, actual, path="report") -> list[str]:
     return [] if type(expected) is type(actual) and expected == actual else [f"{path}: {expected!r} != {actual!r}"]
 
 
+def as_pinned(report: dict, pinned: dict) -> dict:
+    """The report in the form of the pinned ones, from when the final test still passed or failed a strategy: each
+    check of its strength with whether it clears its bar as its answer, and the gate's numbers of then."""
+    if report["verdict"] != "tested":
+        return report
+    last = report["gates"][-1]
+    clear = [c["numbers"].pop("clears_bar", c["passed"]) for c in last["checks"]]
+    assert last["passed"] and last["numbers"]["clears_bar"] == all(clear)
+    checks = [dict(c, passed=ok) for c, ok in zip(last["checks"], clear)]
+    then = {**last, "checks": checks, "numbers": {k: last["numbers"][k] for k in pinned["gates"][-1]["numbers"]}}
+    return {**report, "verdict": "passed" if all(clear) else "rejected", "gates": [*report["gates"][:-1], then]}
+
+
 def _assert_same(expected, actual, path):
     differences = _same(expected, actual, path)
     assert not differences, "\n".join(differences[:20])
@@ -100,7 +113,8 @@ def test_the_evaluation_reports_are_the_same_as_before_the_shared_function():
         assert [edges["1"], edges["2"]] == [row["annual_edge"] for row in numbers["runs"][:2]]
         numbers.pop("breaks_even_at_cost_multiple")
         assert numbers.pop("break_even_note")
-        differences = _same(pinned[name], report, name)
+        assert report["verdict"] == ("tested" if name == "passed" else pinned[name]["verdict"])
+        differences = _same(pinned[name], as_pinned(report, pinned[name]), name)
         assert not differences, "\n".join(differences[:20])
     verdicts = {name: report["verdict"] for name, report in pinned.items()}
     assert verdicts == {"passed": "passed", "insufficient_short_holdout": "insufficient_evidence",

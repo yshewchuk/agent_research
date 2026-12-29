@@ -261,7 +261,7 @@ def test_insufficient_evidence_leaves_the_holdout_untouched_and_a_pass_spends_it
     assert main(["evaluate", "--instance", str(inst.path), "--strategy", ids["good"]]) == 0
     printed = capsys.readouterr().out
     record = ledger.evaluations(ids["good"])[-1]
-    assert record["verdict"] == "passed" and record["failure_category"] is None and record["holdout_released"]
+    assert record["verdict"] == "tested" and record["failure_category"] is None and record["holdout_released"]
     assert gate_names(record) == ["account_fit", "audit", "stress", "screen", "evidence", "holdout"]
     holdout = record["report"]["gates"][-1]
     assert holdout["passed"] and holdout["numbers"]["first_bar"] == DEV and holdout["numbers"]["bars"] == BARS - DEV
@@ -299,7 +299,7 @@ def test_the_developer_sees_verdicts_and_failure_categories_but_no_holdout_numbe
     end_run(inst, rid)
     expected = [{"evaluation_id": e["evaluation_id"], "verdict": e["verdict"], "failure_category": e["failure_category"]}
                 for e in ledger.evaluations(ids["good"])]
-    assert [e["verdict"] for e in expected] == ["insufficient_evidence", "passed"]
+    assert [e["verdict"] for e in expected] == ["insufficient_evidence", "tested"]
     assert item["evaluations"] == expected
     assert shown[ids["good"]]["evaluations"] == [
         f"{e['evaluation_id']} {e['verdict']}" + (f" ({e['failure_category']})" if e["failure_category"] else "")
@@ -307,6 +307,7 @@ def test_the_developer_sees_verdicts_and_failure_categories_but_no_holdout_numbe
     assert [e.partition("(")[2] for e in shown[ids["flip"]]["evaluations"]] == ["stress)", "stress)"]
     holdout = ledger.evaluations(ids["good"])[-1]["report"]["gates"][-1]
     text = json.dumps(item)
+    assert "clears_bar" not in text and "yearly_result" not in text
     for number in (holdout["checks"][0]["numbers"]["t"], holdout["numbers"]["total_return"],
                    holdout["checks"][0]["numbers"]["annual_edge"]):
         assert repr(number) not in text and f"{number:.6g}" not in text

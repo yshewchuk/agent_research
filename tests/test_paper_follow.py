@@ -63,7 +63,7 @@ def test_owner_decisions_are_append_only_and_restart_from_cash(world, monkeypatc
 
 
 @pytest.mark.parametrize("change,reason", [
-    ("rejected", "rejected"), ("failed", "rejected at the holdout"), ("passed", "already passed"),
+    ("rejected", "rejected"), ("fault", "rejected at the holdout test, for a fault"), ("passed", "already passed"),
     ("evidence", "five gates"), ("missing", "five gates"), ("released", "already released"),
     ("checksum", "checksum"), ("weights", "development weights"), ("date", "holdout end"),
     ("ran", "unused holdout"), ("error", "without running"),
@@ -74,8 +74,9 @@ def test_only_the_latest_evaluation_and_an_unused_test_qualify(world, change, re
     report = ev["report"]
     if change == "released":
         world.ledger.record_holdout_release({"strategy_id": "str-0099", "checksum": ev["checksum"]})
-    elif change == "failed":
+    elif change == "fault":
         ev.update(verdict="rejected", holdout_released=True, failure={"gate": "holdout"})
+        report["gates"][-1].update(passed=False, checks=[{"name": "edge_t", "passed": False}, {"name": "maximum_risk", "passed": False}])
     elif change == "evidence":
         ev["verdict"] = report["verdict"] = "insufficient_evidence"
         report["gates"][4]["passed"] = False
@@ -206,7 +207,7 @@ def test_mixed_page_and_promotion_keep_separate_histories(world):
     assert first["day"] == str(d[4]) and first["cash"] == 100_000 and not first["shares"]
     active, forward = world.page().split("## Forward tracking")
     assert f"## {sid}: slow" in active and "| BBB | buy |" in active
-    assert sid in forward and "new evaluation (passed)" in forward and "| Sessions | 3 |" in forward
+    assert sid in forward and "new evaluation (tested)" in forward and "| Sessions | 3 |" in forward
 
 
 @pytest.mark.parametrize("damage", ["follow.json", "account.json", f"days/{START}.json", "notes/0001.json"])

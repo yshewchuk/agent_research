@@ -222,7 +222,7 @@ def test_a_group_signal_goes_from_the_developer_to_the_holdout(inst, developer):
     assert [s["signal_id"] for s in read["signals"]] == ["sig-0001"]
     end_run(inst, reviewer)
     record = evaluate_strategy(inst, done["strategy_id"])
-    assert record["holdout_released"] and record["verdict"] == "passed", record.get("failure") or record["verdict"]
+    assert record["holdout_released"] and record["verdict"] == "tested", record.get("failure") or record["verdict"]
     assert record["measured_from"]["bar"] == LATE
 
 

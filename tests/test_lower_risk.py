@@ -231,10 +231,11 @@ def sized():
 def test_sizing_by_risk_passes_the_claim_it_makes_and_not_the_other(sized):
     subject, inputs, cap = sized
     done = evaluated(subject, inputs, cap, FAST)
-    assert done.verdict == "passed" and done.claim == LOWER_RISK and done.settings["lower_risk"]
+    assert done.verdict == "tested" and done.claim == LOWER_RISK and done.settings["lower_risk"]
     gates = {g["name"]: g for g in done.gates}
     five = {"downside_size", "downside_t", "yearly_return", "worst_fall", "holding_less"}
     assert set(checks(gates["screen"])) == five and set(checks(gates["holdout"])) == five | {"costs"}
+    assert gates["holdout"]["numbers"]["clears_bar"] and set(checks(gates["holdout"]).values()) == {None}
     assert set(checks(gates["evidence"])) == {"claim_shows", "position_changes"}
     assert set(done.figures) == {"development", "holdout"}
     # the test's bar follows alpha_holdout and the family's earlier tests, as for the return claim
@@ -259,8 +260,12 @@ def test_merely_holding_less_in_the_test_is_not_lower_risk(sized):
     # sized by risk up to the cap, then a steady small holding: far calmer than the mix at the
     # development weights, and no calmer than the mix at its own
     done = evaluated(*simulated("less", 1), FAST)
-    assert done.failure["gate"] == "holdout" and "downside_size" in done.failure["checks"]
+    last = done.gates[-1]
+    assert done.verdict == "tested" and done.failure is None and last["numbers"]["clears_bar"] is False
+    assert next(c for c in last["checks"] if c["name"] == "downside_size")["numbers"]["clears_bar"] is False
     found = done.figures["holdout"]
+    assert last["numbers"]["yearly_result"] == found["difference"]["yearly_return"]
+    assert last["numbers"]["yearly_result_range_90"] == found["difference"]["yearly_return_range_90"]
     assert abs(found["difference"]["downside_swings"]) < 0.05
     assert found["strategy"]["downside_swings"] < 0.6 * done.figures["development"]["fixed_mix"]["downside_swings"]
 

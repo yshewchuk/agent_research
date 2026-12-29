@@ -306,7 +306,7 @@ def leaning():
 
 def test_steady_skill_passes_the_claim_it_makes(leaning):
     done = evaluated(*leaning, FAST)
-    assert done.verdict == "passed" and done.claim == STEADY, done.failure
+    assert done.verdict == "tested" and done.gates[-1]["numbers"]["clears_bar"] and done.claim == STEADY, done.failure
     gates = {g["name"]: g for g in done.gates}
     four = {"beats_cash", "steadier", "steadier_t", "worst_stretch"}
     assert set(checks(gates["screen"])) == four and set(checks(gates["holdout"])) == four | {"costs"}
@@ -363,7 +363,7 @@ def timed_account(seed=0, falls=(6, 4), noise=0.004, claim=FALLING, **subject):
 
 def test_earning_in_every_decline_passes_the_falling_markets_claim():
     done = evaluated(*timed_account(), FAST)
-    assert done.verdict == "passed" and done.claim == FALLING, done.failure
+    assert done.verdict == "tested" and done.gates[-1]["numbers"]["clears_bar"] and done.claim == FALLING, done.failure
     gates = {g["name"]: g for g in done.gates}
     six = {"enough_declines", "beats_cash", "above_cash_t", "own_choice", "beyond_mix_t", "given_back"}
     assert set(checks(gates["screen"])) == six and set(checks(gates["holdout"])) == six | {"costs"}
@@ -381,7 +381,7 @@ def test_too_few_declines_are_insufficient_evidence_in_either_period():
     low = {**FAST, "evidence": {"samples": 300, "threshold": 0.0, "min_position_changes": 1}}
     done = evaluated(*timed_account(falls=(6, 1)), low)
     assert done.verdict == "insufficient_evidence" and done.holdout_released
-    assert done.failure["gate"] == "holdout" and "enough_declines" in done.failure["checks"]
+    assert done.failure == {"gate": "holdout", "checks": ["enough_declines"]}
 
 
 # ---------- a small part of the study ----------

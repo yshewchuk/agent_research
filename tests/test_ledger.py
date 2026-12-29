@@ -120,7 +120,7 @@ def test_latest_verdict_after_four_digit_evaluation_ids(ledger):
     latest = ledger.write_evaluation(dict(strategy_id=sid, verdict="passed"))
     assert latest["evaluation_id"] == "ev-10000"
     assert ledger.evaluations() == ledger.evaluations(sid) == [older, latest]
-    assert ledger.index()[0]["latest_verdict"] == "passed"
+    assert ledger.index()[0]["latest_verdict"] == "tested"
 
 
 def test_every_write_is_one_commit_by_the_engine_identity(ledger, monkeypatch):

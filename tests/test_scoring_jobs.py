@@ -25,7 +25,7 @@ from tests.agentkit import MODEL
 from tests.study_lower_risk import simulated as by_risk
 from tests.study_strategy_jobs import FUNDS, simulated
 from tests.test_evaluation_nearby import market as nearby_market, subject as nearby_subject
-from tests.test_evaluator_outlook import _same
+from tests.test_evaluator_outlook import _same, as_pinned
 from tests.test_strategy_jobs import timed_account
 
 FAST = {"stress": {"missed_order_seeds": 4, "resampling_samples": 100}, "evidence": {"samples": 300}}
@@ -101,6 +101,8 @@ def test_evaluations_of_the_other_claims_are_what_they_were():
     found = pins()
     assert {name: e["report"]["verdict"] for name, e in pinned.items()} == dict.fromkeys(found, "passed")
     for name in found:
+        assert found[name]["report"]["verdict"] == "tested"
+        found[name]["report"] = as_pinned(found[name]["report"], pinned[name]["report"])
         differences = _same(pinned[name], found[name], name)
         assert not differences, "\n".join(differences[:20])
 

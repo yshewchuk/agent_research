@@ -3,7 +3,7 @@ from functools import lru_cache, partial
 import numpy as np
 import pytest
 
-from engine.gates import GATES, PASSED, REJECTED, cut_inputs, evaluate, render
+from engine.gates import GATES, REJECTED, TESTED, cut_inputs, evaluate, render
 from engine.gates.calibration import (FAMILIES, TargetSource, default_known_good, false_pass_report, planted_flaws,
                                       random_strategy, run_calibration)
 from engine.gates.market import FUNDS, REFERENCE, Planted, synthetic_market
@@ -103,8 +103,13 @@ def test_planted_flaws_are_rejected_at_the_gate_meant_to_catch_them(name, gate, 
     assert expected == gate
     evaluation = evaluate(subject, cut_inputs(inputs, 2016), release_holdout=lambda: inputs, settings=FAST,
                           constraints=CONSTRAINTS, starting_cash=100_000, holdout_bars=504)
-    assert evaluation.verdict == REJECTED, render(evaluation)
-    assert evaluation.failure["gate"] == gate and check in evaluation.failure["checks"], render(evaluation)
+    if gate == "holdout":                 # it is no fault that the final test can name: its result falls short of the bar
+        last = evaluation.gates[-1]
+        assert evaluation.verdict == TESTED and last["name"] == gate and not last["numbers"]["clears_bar"], render(evaluation)
+        assert [c["name"] for c in last["checks"] if c["numbers"].get("clears_bar") is False] == [check]
+    else:
+        assert evaluation.verdict == REJECTED, render(evaluation)
+        assert evaluation.failure["gate"] == gate and check in evaluation.failure["checks"], render(evaluation)
     # Each looks excellent in development.
     audit = next(g for g in evaluation.gates if g["name"] == "audit")
     assert audit["numbers"]["edge"]["t"] > 5
@@ -114,7 +119,7 @@ def test_known_good_strategy_passes_every_gate_on_its_planted_market():
     inputs, cap, subject = default_known_good(seed=0)
     evaluation = evaluate(subject, cut_inputs(inputs, cap), release_holdout=lambda: inputs, settings=FAST,
                           constraints=CONSTRAINTS, starting_cash=100_000, holdout_bars=len(inputs.market) - cap)
-    assert evaluation.verdict == PASSED, render(evaluation)
+    assert evaluation.verdict == TESTED and evaluation.gates[-1]["numbers"]["clears_bar"], render(evaluation)
 
 
 def _small_good(seed):
@@ -135,7 +140,7 @@ def test_run_calibration_reports_shares_by_gate_and_verdict():
     assert sum(summary["random"]["verdicts"].values()) == pytest.approx(1)
     assert set(summary["flaws"]) == {"lookahead", "exact_parameter", "short_lived"}
     assert all(f["caught_where_expected"] for f in summary["flaws"].values()), summary["flaws"]
-    assert summary["known_good"]["verdict"] == PASSED
+    assert summary["known_good"]["verdict"] == TESTED and summary["known_good"]["stopped_at"] is None
     passed = summary["random"]["passed_gate"]
     assert set(passed) == {*GATES, "whole_chain", "n"} and passed["n"] == 4
     counts = [passed[g] for g in GATES]
@@ -157,4 +162,4 @@ def test_calibration_runs_the_same_in_one_process():
                           workers=1, known_good_market=partial(_small_good, 0))
     assert [r["kind"] for r in one["rows"]] == ["known_good", "flaw", "flaw", "flaw", "random", "random"]
     for row in one["rows"]:
-        assert row["verdict"] in ("rejected", "insufficient_evidence", "passed", "holdout_not_released")
+        assert row["verdict"] in ("rejected", "insufficient_evidence", "tested", "holdout_not_released")

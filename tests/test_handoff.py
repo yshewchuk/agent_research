@@ -234,7 +234,7 @@ def test_top_summary_before_the_run(calibration_instance, capsys):
     ledger.write_evaluation(dict(run="e1", strategy_id="str-0002", verdict="rejected",
                                  failure_category="code_review", holdout_released=False))
     top = page(inst, capsys, "e1").split("## The run", 1)[0]
-    for part in ("`str-0001`: review clean, verdict passed, holdout released",
+    for part in ("`str-0001`: review clean, verdict tested, holdout released",
                  "`str-0002`: review reject (history), verdict rejected (code_review), holdout not released",
                  "`str-0003`: review not recorded, verdict not recorded, holdout release not recorded"):
         assert part in top

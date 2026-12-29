@@ -85,14 +85,14 @@ def risk_checks(done) -> dict:
 
 def test_a_strategy_that_declares_nothing_is_reported_and_judged_as_before(leaning):
     plain = verdict(leaning, None)
-    assert plain.verdict == "passed" and risk_checks(plain) == {}
+    assert plain.verdict == "tested" and risk_checks(plain) == {}
     assert set(plain.maximum_risk) == {"development", "holdout"}
     # neither fund has an entry, so both count at the cautious 35% whatever they are
     assert 0.27 < plain.maximum_risk["development"]["usual"] < plain.maximum_risk["development"]["highest"] < 0.35
     assert "maximum_risk" not in json.dumps(plain.as_dict())
     # a limit it keeps to adds a check to three gates and changes nothing else
     kept = verdict(leaning, 0.35)
-    assert kept.verdict == "passed" and risk_checks(kept) == {"audit": True, "stress": True, "holdout": True}
+    assert kept.verdict == "tested" and risk_checks(kept) == {"audit": True, "stress": True, "holdout": True}
     for gate, same in zip(kept.gates, plain.gates):
         assert [c for c in gate["checks"] if c["name"] != RISK_CHECK] == same["checks"] and gate["numbers"] == same["numbers"]
 
@@ -109,7 +109,7 @@ def test_going_past_the_declared_risk_fails_in_development_and_in_the_test(leani
             arrays[name][cap + 900:, 0] *= 0.5
     crashed = dataclasses.replace(inputs, market=type(m)(m.keys, m.calendar, m.symbols, arrays, m.store_kind))
     done = evaluated(dataclasses.replace(subject, max_risk=0.35), crashed, cap, FAST)
-    assert done.failure["gate"] == "holdout" and RISK_CHECK in done.failure["checks"] and done.holdout_released
+    assert done.verdict == "rejected" and done.failure == {"gate": "holdout", "checks": [RISK_CHECK]} and done.holdout_released
     assert risk_checks(done) == {"audit": True, "stress": True, "holdout": False}
 
 

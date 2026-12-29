@@ -4,7 +4,7 @@ from functools import lru_cache
 import numpy as np
 import pytest
 
-from engine.gates import (INSUFFICIENT, NOT_RELEASED, PASSED, REJECTED, HoldoutAlreadyReleased, Subject, cut_inputs,
+from engine.gates import (INSUFFICIENT, NOT_RELEASED, REJECTED, TESTED, HoldoutAlreadyReleased, Subject, cut_inputs,
                           evaluate, in_process_factory, release_once, render, resolve_settings)
 from engine.gates.calibration import Context, TargetSource, factory, known_good
 from engine.gates.market import Planted, synthetic_market
@@ -73,7 +73,7 @@ def test_cut_inputs_ends_at_the_cap_and_shares_no_memory():
 def test_known_good_strategy_passes_and_the_holdout_is_released_exactly_once():
     inputs, subject = good()
     evaluation, release = run(subject, inputs)
-    assert evaluation.verdict == PASSED, render(evaluation)
+    assert evaluation.verdict == TESTED, render(evaluation)
     assert release.calls == 1 and evaluation.holdout_released
     assert [g["name"] for g in evaluation.gates] == ["account_fit", "audit", "stress", "screen",
                                                      "evidence", "holdout"]
@@ -166,7 +166,7 @@ def test_the_screen_is_a_fixed_level_and_the_trial_count_decides_nothing():
     inputs, subject = good()
     many = Subject(subject.make_source, subject.declared, trials=10 ** 40)
     evaluation, release = run(many, inputs)
-    assert evaluation.verdict == PASSED and release.calls == 1
+    assert evaluation.verdict == TESTED and release.calls == 1
     screen = gate(evaluation, "screen")
     assert screen["numbers"] == {"trials": 10 ** 40}                     # reported, for information
     numbers = check(evaluation, "screen", "edge_t")["numbers"]
@@ -179,7 +179,7 @@ def test_the_screen_is_a_fixed_level_and_the_trial_count_decides_nothing():
 def test_a_family_with_its_tests_used_gets_no_more_and_is_parked():
     inputs, subject = good()
     half = {**FAST, "evidence": {**FAST["evidence"], "edge_share": 0.5}}        # so that a second test's bar is within reach
-    for prior, verdict in ((2, PASSED), (3, INSUFFICIENT), (7, INSUFFICIENT)):
+    for prior, verdict in ((2, TESTED), (3, INSUFFICIENT), (7, INSUFFICIENT)):
         family = Subject(subject.make_source, subject.declared, prior_holdout_runs=prior)
         evaluation, release = run(family, inputs, settings=half)
         assert evaluation.verdict == verdict, render(evaluation)
@@ -193,7 +193,7 @@ def test_a_family_with_its_tests_used_gets_no_more_and_is_parked():
     # the limit is a setting; with none given, a family gets 3
     family = Subject(subject.make_source, subject.declared, prior_holdout_runs=3)
     evaluation, release = run(family, inputs, settings={**half, "holdout": {"max_tests_per_family": 4}})
-    assert evaluation.verdict == PASSED and release.calls == 1
+    assert evaluation.verdict == TESTED and release.calls == 1
     # without a release given, a family with no tests left is parked all the same
     evaluation, _ = run(Subject(subject.make_source, subject.declared, prior_holdout_runs=3), inputs, release=None,
                         settings=half)
@@ -285,8 +285,8 @@ def test_report_is_plain_data_with_thresholds_and_renders_as_text():
     assert report["settings"]["evidence"]["threshold"] == 0.2
     assert report["settings"]["stress"]["missed_order_seeds"] == 5
     text = render(evaluation)
-    for words in ("Verdict: passed", "Gate 3: stress: passed", "late_fills", "nearby_parameters",
-                  "Gate 6: holdout: passed", "Thresholds in force"):
+    for words in ("Verdict: tested", "edge_t: clears its bar", "Gate 3: stress: passed", "late_fills", "nearby_parameters",
+                  "Gate 6: holdout: tested", "Thresholds in force"):
         assert words in text
     stress = gate(evaluation, "stress")
     assert [c["name"] for c in stress["checks"]] == ["costs", "late_fills", "missed_orders", "resampling",
