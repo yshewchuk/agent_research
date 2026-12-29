@@ -105,7 +105,8 @@ def _finder_summary(page, run, cards, reports):
             own_m, unseen_m = (m and (m.get("high_low") or {key: None}) for m in (own_m, unseen_m))
         elif confirmation.judged_beyond(card):
             name, judged = "rank correlation beyond the baseline", confirmation.judged_by(card)
-            own_m, unseen_m = ({key: judged.get(k)} for k in ("finder_result", "result"))
+            own_m, unseen_m = ({key: judged[k]} if k in judged else {} for k in ("finder_result", "result"))
+            unseen = judged
         own = ("null" if own_m[key] is None else display(own_m[key])) if key in own_m else MISSING
         if key in unseen_m:
             held_rho = "null" if unseen_m[key] is None else display(unseen_m[key])

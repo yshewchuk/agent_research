@@ -169,7 +169,8 @@ def beyond(market, signals: dict, spec, start: int, cut: int) -> dict:
     specification are worked out once for all its signals."""
     bars, units = np.arange(len(market), dtype=float), time_units(market, spec, start)
     own, held = stretch(market, bars, spec, start), stretch(market, bars, spec, cut)      # each bar's value is its number
-    own = own.only((units[0] + units[1])[own.values.astype(int) - start] <= units[0][cut - start])      # ending at the finder's cap
+    past_end = units[0] + units[1] + (market.clock is None)      # a daily outcome reads bar t + h itself
+    own = own.only(past_end[own.values.astype(int) - start] <= units[0][cut - start])      # ending at the finder's cap
     out = {}
     for name, x in signals.items():
         a, b = (replace(s, values=x[s.values.astype(int)]) for s in (own, held))

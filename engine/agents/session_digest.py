@@ -389,8 +389,8 @@ def false_signals(session: Session) -> list[dict]:
             # what was judged on the held-back bars: for volatility and volume, what is left beyond the baseline
             "seen": judged.get("finder_result") if beyond else high_low.get("mean_difference") if payoff
             else m.get("rank_correlation"),
-            "seen_range_90": base.get("partial_rank_correlation_range_90") if beyond
-            else high_low.get("mean_difference_range_90") if payoff else m.get("rank_correlation_range_90"),
+            # that judgment gives no range on the finder's bars, and the one below is of another estimate on older cards
+            "seen_range_90": None if beyond else high_low.get("mean_difference_range_90") if payoff else m.get("rank_correlation_range_90"),
             "beyond_the_baseline_range_90": base.get("partial_rank_correlation_range_90"),
             "periods_same_sign": [stable.get("periods_same_sign"), stable.get("periods_measured")],
             "independent_observations": m.get("independent_observations"),

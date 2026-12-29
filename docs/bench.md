@@ -1544,9 +1544,10 @@ Chance is calling every card false, or every market the same situation. The link
 so it has to tell something. A volatility card is less often real (1 in 5) than a return card (2 in 5), so the two kinds are judged
 apart. Scorecards of version 1 cannot be compared with those of version 2.
 
-Version 3 (28 December 2026) differs in the volatility card alone: like every such card it is now confirmed on
+Version 3 (28 December 2026) changes the volatility card: like every such card it is now confirmed on
 [what it adds to the baseline](measurements.md#volatility-and-volume-what-a-signal-adds), so another false series is often the first to
-pass. The figures of this section are those of version 2.
+pass. Where no series passes for a card, the market is built again from new draws, and then the other cards and the prices on
+development differ from version 2 too. The days a strategy is scored on never do. The figures of this section are those of version 2.
 
 ### Scoring
 
