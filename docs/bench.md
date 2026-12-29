@@ -2220,7 +2220,7 @@ figures down over all markets.
 
 ### The proof
 
-**The figures here, in the tuning table above and under [simulated developers](#simulated-developers-and-power) are from version 2 of the
+**The figures here, in the tuning table above and under [simulated developers](#simulated-developers-and-power-2) are from version 2 of the
 generator.** Its answers took a band, a lead and the fund held over from the development bars. Those of version 3 start the unseen bars from
 cash, as a strategy handed in does. The markets are the same. On 40 of them worked out both ways, 32 of which pay, the best strategy's result
 changed on 10, by 0.7 points a year at most, and every market was accepted at the same deal. The scores of the simulated developers rose by
