@@ -46,6 +46,9 @@ repository's templates:
   along with the selected provider's key if needed. The bench supplies the data, ledger and universe.
 - `templates` in place of a folder means the templates as they are. They name no model, so give
   `--model`, and they carry the template's sandbox settings (`runtime_dir: auto`, which needs root).
+- To compare choosing signals by strength with confirmed signals only, give one set-up
+  `research: {strategy_signals: strength}` ([ranking.md](ranking.md#choosing-signals-by-strength)).
+  The strengths come from the market's made-up record, by the same code.
 - What `bench.yaml` says goes before the matching option of the command. `variants: []` means no method
   paragraphs, whatever the command says.
 - Effort is Claude Code's `--effort`: `low`, `medium`, `high`, `xhigh` or `max`. For each set-up,
