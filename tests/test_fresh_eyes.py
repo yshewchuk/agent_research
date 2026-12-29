@@ -21,9 +21,12 @@ from engine.tools.records import OWN_WORK_RULE, VISIBILITY_RULE
 from tests import agent_stub
 from tests.agentkit import MODEL, ledger_rows, use_stub
 from tests.stores import set_config
+from tests.test_groups import GROUP, SOUND, STORE as FUNDS, inst as groups_inst, names  # noqa: F401
+from tests.test_intraday_tools import PLANTED, TO_CLOSE, inst as five_minute_inst  # noqa: F401
 from tests.test_stock_group_tool import CODE as STOCKS, OUTCOME, instance
 from tests.test_stock_groups import needs_sandbox
 
+pytestmark = pytest.mark.heavy
 STORE = "curated"
 WITHOUT = {"sees_record": False, "chosen": DRAWN, "share": 0.5}
 WITH = {"sees_record": True, "chosen": DRAWN, "share": 0.5}
@@ -137,6 +140,8 @@ def looked(tmp_path_factory):
     folder = tmp_path_factory.mktemp("fresh")
     inst, empty = instance(folder / "inst"), instance(folder / "empty")
     before = earlier_work(inst)
+    # a signal of another store, so that no id of the session is one it asks for or the sig-0001 of the tools' own examples
+    write(empty, {"signals/sig-0800/card.json": {"signal_id": "sig-0800", "store": "noise", "run": "run-before"}})
     agents = [Agent(where, WITHOUT) for where in (inst, empty)]
     for agent in agents:
         whole_session(agent, before["copied"], before["runs"][0] + "-t0001", before["ref"])
@@ -177,7 +182,28 @@ def test_it_is_told_of_its_own_work(looked):
     assert second_claim["rejection"]["check"] == "claim" and copy["id"] in second_claim["rejection"]["message"]
 
 
-def test_whatever_else_the_ledger_offers_is_refused(tmp_path, calibration_instance):
+@needs_sandbox
+@pytest.mark.parametrize("market, store, code, outcome", [("five_minute_inst", "intraday", PLANTED, TO_CLOSE),
+                                                          ("groups_inst", "disguised", SOUND % names(FUNDS[:6]), GROUP)])
+def test_the_same_on_five_minute_bars_and_for_a_group(request, market, store, code, outcome):
+    inst = request.getfixturevalue(market)
+    earlier = Agent(inst, store=store)
+    original = earlier.register(code, outcome, f"{WORD} first")["result"]["signal_id"]
+    end_run(inst, earlier.run)
+    agent = Agent(inst, WITHOUT, store=store)
+    agent.call("search_ledger")
+    copy = agent.register(code, outcome)["result"]
+    agent.call("search_ledger")
+    agent.call("search_ledger", id=copy["signal_id"])
+    assert not [word for word in (WORD, original, earlier.run) if any(word in reply for reply in agent.replies)]
+    assert copy["status"] == "registered" and copy["measurements"]["registered"]["compared"] == 0
+    card = Ledger(inst.ledger_dir).read_signal(copy["signal_id"])
+    assert (card["status"], card["duplicate_of"], card["fresh_eyes"]["copy_of_earlier"]) == ("duplicate", original, original)
+    assert card["measurements"]["registered"]["compared"] == 1
+    end_run(inst, agent.run)
+
+
+def test_whatever_else_the_ledger_offers_is_refused(calibration_instance):
     """A tool that comes to read more of the ledger fails for such a session, and does not show it."""
     view = OwnWork(Ledger(calibration_instance.ledger_dir), "run-1")
     offered = {n for n, _ in inspect.getmembers(Ledger, inspect.isfunction) if not n.startswith("_")}
@@ -307,7 +333,8 @@ def test_the_draw(calibration_instance, monkeypatch):
 @pytest.mark.parametrize("options, seen", [((), None), (("--fresh-eyes",), False), (("--no-fresh-eyes",), True)])
 def test_the_command_tells_the_agent_and_writes_it_down(tmp_path, capsys, options, seen):
     inst = instance(tmp_path / "inst", enabled=False, table=False)
-    end_run(inst, new_run(inst))
+    earlier = new_run(inst)
+    end_run(inst, earlier)
     (inst.path / "assignments" / "mine.md").write_text("Look around.\n" if seen is False else "{needs_record}\nLook around.\n")
     stub = use_stub(inst, tmp_path / "stub", {"mode": "tools", "calls": [
         ["test_signal", {"code": MOMENTUM, "outcome": OUTCOME}],
@@ -319,7 +346,7 @@ def test_the_command_tells_the_agent_and_writes_it_down(tmp_path, capsys, option
     told = [FRESH_EYES] if seen is False else []
     assert prompt.strip() == "\n\n".join(["Look around.", *told, method])
     ledger = Ledger(inst.ledger_dir)
-    run, card = ledger.runs()[-1], ledger.signals()[-1]
+    (run,), (card,) = [r for r in ledger.runs() if r["id"] != earlier], ledger.signals()
     summary = json.loads((inst.reports_dir / "runs" / run["id"] / SUMMARY_FILE).read_text())
     if seen is None:
         assert not any("fresh_eyes" in record for record in (run, card, summary))
@@ -327,7 +354,7 @@ def test_the_command_tells_the_agent_and_writes_it_down(tmp_path, capsys, option
         assert run["fresh_eyes"] == summary["fresh_eyes"] == {"sees_record": seen, "chosen": SET}
         assert card["fresh_eyes"].items() >= run["fresh_eyes"].items()
     capsys.readouterr()
-    assert main(["handoff", run["id"], "--instance", str(inst.path)]) == 0
+    assert main(["handoff", "--run", run["id"], "--instance", str(inst.path)]) == 0
     assert ("not seen (set)" in capsys.readouterr().out) == (seen is False)
 
 
