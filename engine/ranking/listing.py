@@ -16,10 +16,11 @@ from ..ledger import Ledger
 from ..runs import store_cap
 from ..storage import open_storage
 from ..toolrequests import printable
-from .evidence import (Entry, Values, add_to_those_above, beyond_baseline, development_values, entry, near_copies, not_beyond,
-                       results, target)
+from .evidence import (Entry, Result, Values, add_to_those_above, beyond_baseline, development_values, entry, near_copies,
+                       new_results, not_beyond, results, target)
 from .model import HELD_UP, Belief, Fit
 from .proof import LEAST_IN_BAND, band_line, on_made_up, on_the_store, why_not
+from .strength import Forecast, Settings
 
 NAMES = {"forward_return": "return", "forward_relative_return": "relative return", "forward_volatility": "volatility",
          "forward_downside_volatility": "downside volatility", "forward_volume": "volume",
@@ -44,7 +45,8 @@ class Ranking:
     belief: Belief = Belief()    # about the shuffle, before this store's signals are read
 
 
-def ranking(inst: Instance, store: str, cards_only: bool = False, parallel: int = 1) -> Ranking:
+def ranking(inst: Instance, store: str, cards_only: bool = False, parallel: int = 1, new_days: bool = True) -> Ranking:
+    """new_days: count what `research signals new-days` has kept of them as well."""
     ledger = Ledger(inst.ledger_dir)
     cards = [c for c in ledger.signals() if c.get("store") == store]
     values, failed = {}, {}
@@ -52,7 +54,29 @@ def ranking(inst: Instance, store: str, cards_only: bool = False, parallel: int 
         cap, _ = store_cap(inst, open_storage(inst), store)
         values, filled, failed = development_values(inst, ledger, cards, cap, parallel)
         cards = [filled.get(c["signal_id"], c) for c in cards]
-    return ranked(store, cards, values, failed, belief=believed(inst))
+    new = new_results(ledger.new_days()) if new_days else {}
+    return ranked(store, cards, values, failed, belief=believed(inst), new=new)
+
+
+@dataclass(frozen=True)
+class Expected:
+    """What is expected of one signal, in t a year the way it claims, with the ends of a 90% range, and the chance that its
+    effect is real: None where this store's numbers may not be called chances."""
+    expected: float
+    low: float
+    high: float
+    chance: float | None
+
+
+def expected_strengths(inst: Instance, signal_ids: Sequence[str], store: str = "curated", cards_only: bool = False,
+                       parallel: int = 1) -> dict[str, Expected | None]:
+    """{signal id: its Expected, or None where there is nothing to go by}, in the order asked for. All of the store's
+    signals are read, since they say what each kind of evidence has been worth. Near-copies share one figure. For the
+    owner's reports only: no agent may see it."""
+    r = ranking(inst, store, cards_only, parallel)
+    found = {c["signal_id"]: Expected(e.strength.expected, e.strength.low, e.strength.high, None if r.against else e.chance)
+             for e in r.entries for c in e.cards}
+    return {sid: found.get(sid) for sid in signal_ids}
 
 
 def believed(inst: Instance) -> Belief:
@@ -68,18 +92,19 @@ def believed(inst: Instance) -> Belief:
 
 
 def ranked(store: str, cards: Sequence[dict], values: dict[str, Values], failed: dict[str, str], seed: int = 0,
-           belief: Belief = Belief()) -> Ranking:
+           belief: Belief = Belief(), settings: Settings = Settings(), new: dict[str, Result] | None = None) -> Ranking:
     apart = [c for c in cards if not_beyond(c)]
     rest = [c for c in cards if not not_beyond(c)]
     have = [c for c in rest if results(c) is not None]
-    entries = [entry(group, values) for group in near_copies(have, values)]
+    entries = [entry(group, values, new) for group in near_copies(have, values)]
     fit = Fit([e.pair for e in entries], belief)
+    forecast = Forecast([e.pair for e in entries], settings)
     for i, e in enumerate(entries):
-        e.chance = fit.chance(i)
+        e.chance, e.strength = fit.chance(i), forecast.strength(i)
     own = on_the_store(fit)
     made = on_made_up(fit.pairs, seed, belief=belief) if entries else {"bands": [], "records": 0, "corners": []}
     against = why_not(fit, on_the_store(fit, THREE_LOOKS), made)
-    order = sorted(entries, key=lambda e: (-e.chance, e.signal_id))
+    order = sorted(entries, key=lambda e: (-e.strength.expected, e.signal_id))
     add_to_those_above(order, values)
     return Ranking(store, order, fit, own, made, against, [c for c in rest if results(c) is None], apart, failed, values, belief)
 

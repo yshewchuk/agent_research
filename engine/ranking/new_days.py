@@ -213,7 +213,8 @@ def new_days(inst: Instance, today: date, parallel: int = 1) -> NewDays:
     calendar = np.empty(0, dtype=np.int64)
     order: Sequence[Entry] = []
     if cards and start <= today:
-        ranked = ranking(inst, STORE, parallel=parallel)               # on development days only, like the claims it fills in
+        # on development days only, like the claims it fills in: a place earned on the new days would say nothing about them
+        ranked = ranking(inst, STORE, parallel=parallel, new_days=False)
         order, whole = ranked.entries, [*ranked.unranked, *ranked.not_beyond, *(c for e in ranked.entries for c in e.cards)]
         whole = {c["signal_id"]: c for c in whole}
         cards = [whole.get(c["signal_id"], c) for c in cards]

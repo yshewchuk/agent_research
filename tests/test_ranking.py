@@ -438,3 +438,15 @@ def test_values_a_session_on_the_same_data_has_kept_are_not_worked_out_again(wor
     for sid, values in first.items():
         assert np.array_equal(values.x, again[sid].x, equal_nan=True)
     runs.end_run(world.inst, session)
+
+
+def test_the_strengths_for_a_list_of_ids(world):
+    cards = [card(1, 4.0, 2.5), card(2, 2.5, -1.0), card(3, 3.0, 1.0, horizon=6, duplicate_of="sig-0002"), card(4)]
+    cards[3]["measurements"]["rank_correlation_range_90"] = None
+    for fields in cards:
+        world.ledger.write_signal({k: v for k, v in fields.items() if k != "signal_id"}, "def signal(data):\n    return 1\n")
+    found = listing.expected_strengths(world.inst, ["sig-0002", "sig-0001", "sig-0003", "sig-0004", "sig-0099"], cards_only=True)
+    assert list(found) == ["sig-0002", "sig-0001", "sig-0003", "sig-0004", "sig-0099"] and found["sig-0004"] is found["sig-0099"] is None
+    one, two = found["sig-0001"], found["sig-0002"]
+    assert one.expected > two.expected and one.low < one.expected < one.high and one.chance is None       # three signals are too few for a chance
+    assert two == found["sig-0003"]                                                                       # near-copies share one figure

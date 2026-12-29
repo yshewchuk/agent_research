@@ -790,6 +790,11 @@ class Ledger:
                                              for row in rows))
         return f"new_days/{name}"
 
+    def new_days(self) -> list[dict]:
+        """Every row kept by `add_new_days`, the oldest first."""
+        with self._reading():
+            return [json.loads(line) for f in sorted((self.path / "new_days").glob("*.jsonl")) for line in f.read_text().splitlines()]
+
     def nothing_found(self) -> list[dict]:
         with self._reading():
             d = self.path / "nothing_found"

@@ -43,6 +43,7 @@ from ..tools.kept_values import KeptValues
 from ..util import parse_date
 from .model import RETURN, Pair, family
 from .shuffle import strength
+from .strength import Strength
 
 YEAR = 252
 SAME_LUCK = 0.7
@@ -77,7 +78,9 @@ class Entry:
     cards: list[dict]
     pair: Pair
     finder: Result
-    later: Result | None
+    later: Result | None         # all it has shown on days the finder never saw
+    new_years: float = 0.0       # of those, the part on new days
+    strength: Strength | None = None
     chance: float = math.nan
     adds: dict = field(default_factory=dict)
 
@@ -147,6 +150,26 @@ def results(card: Mapping) -> tuple[Result, Result | None] | None:
         if t is not None and _years(measured) > 0:
             after = Result(math.copysign(1.0, finder) * t, _years(measured))
     return Result(abs(finder), _years(own)), after
+
+
+def new_results(rows: Sequence[Mapping]) -> dict[str, Result]:
+    """What `new-days` has kept for each signal, from the last time it was run: each run measures all days from the
+    signal's start on, so the earlier ones are in it. A row with too few days for a range says nothing yet."""
+    out = {}
+    for row in rows:
+        t, years = _t(row.get("average_day"), row.get("range_90")), row.get("days", 0) / YEAR
+        if t is not None and years > 0:
+            out[row["signal_id"]] = Result(t, years)
+    return out
+
+
+def running_total(*parts: Result | None) -> Result | None:
+    """Stretches of days as one: what each adds up to (t x root of its years), over all their years."""
+    parts = [p for p in parts if p is not None]
+    if not parts:
+        return None
+    years = sum(p.years for p in parts)
+    return Result(sum(p.t * math.sqrt(p.years) for p in parts) / math.sqrt(years), years)
 
 
 def claimed(card: Mapping) -> bool:
@@ -382,19 +405,20 @@ def near_copies(cards: Sequence[dict], values: dict[str, Values]) -> list[list[d
     return list(out.values())
 
 
-def entry(cards: list[dict], values: Mapping[str, Values] | None = None) -> Entry | None:
+def entry(cards: list[dict], values: Mapping[str, Values] | None = None, new: Mapping[str, Result] | None = None) -> Entry | None:
     """Near-copies as one piece of evidence: the average of their results, so that none is picked. None when no card
-    has a result with a range."""
-    known = [r for r in map(results, cards) if r is not None]
+    has a result with a range. `new`: what they have shown on new days."""
+    new = new or {}
+    known = [(*r, new.get(c["signal_id"])) for c in cards if (r := results(c)) is not None]
     if not known:
         return None
-    finder = Result(*(float(np.mean(v)) for v in zip(*((r.t, r.years) for r, _ in known))))
-    after = [r for _, r in known if r is not None]
+    finder = Result(*(float(np.mean(v)) for v in zip(*((r.t, r.years) for r, *_ in known))))
+    after = [total for _, held, since in known if (total := running_total(held, since)) is not None]
     unseen = Result(*(float(np.mean(v)) for v in zip(*((r.t, r.years) for r in after)))) if after else None
     moved = [v.shuffle for c in cards if (v := (values or {}).get(c["signal_id"])) is not None and v.shuffle is not None]
     pair = Pair(cards[0]["outcome"]["kind"], str(cards[0].get("run")), finder.t, unseen and unseen.t,
-                unseen.years if unseen else 0.0, float(np.mean(moved)) if moved else None)
-    return Entry(cards, pair, finder, unseen)
+                unseen.years if unseen else 0.0, float(np.mean(moved)) if moved else None, finder.years)
+    return Entry(cards, pair, finder, unseen, float(np.mean([since.years if since else 0.0 for *_, since in known])))
 
 
 # ---------- what a signal adds ----------

@@ -71,6 +71,7 @@ class Pair:
     later_t: float | None = None
     later_years: float = 0.0
     shuffle: float | None = None                 # the strength of the shuffle on the finder's days, or None without one
+    finder_years: float = 9.0
 
 
 @dataclass(frozen=True)
