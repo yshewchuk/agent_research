@@ -28,7 +28,7 @@ SAMPLES, SEED = 10_000, 0     # of the 90% range
 FAILED = ("error", "gate_failure")        # sessions that say nothing of either side
 SIDES = (("without", False), ("with", True))
 ROWS = ("signals registered", "of them held up on their unseen years", "of those new: no near-copy of an earlier one",
-        "of those unlike any earlier one, whatever it predicts")
+        "of those unlike any earlier one, whatever it predicts", "held up, unknown if new: some earlier one did not run")
 
 
 def choose(inst: Instance, role: str, store: str, assignment, wanted: bool | None = None) -> dict | None:
@@ -59,12 +59,15 @@ def choose(inst: Instance, role: str, store: str, assignment, wanted: bool | Non
 # ---------- the two sides ----------
 
 def _signals(cards: list[dict]) -> list[int]:
-    """One session's counts, in the order of ROWS. A near-copy of another signal of the same session counts once."""
+    """One session's counts, in the order of ROWS. A near-copy of another signal of the same session counts once. One that
+    could not be compared with every earlier signal, and copies none of the others, is not counted as new."""
     cards = [c for c in cards if c["fresh_eyes"]["copy_of_own"] is None]
     held = [c for c in cards if (confirmation(c) or {}).get("status") == CONFIRMED]
-    new = [c for c in held if c["fresh_eyes"]["copy_of_earlier"] is None]
+    no_copy = [c for c in held if c["fresh_eyes"]["copy_of_earlier"] is None]
+    new = [c for c in no_copy if not c["fresh_eyes"].get("not_compared_with_earlier")]
     nearest = [(c["fresh_eyes"]["most_similar_earlier"] or {}).get("rank_correlation") or 0.0 for c in new]
-    return [len(cards), len(held), len(new), sum(abs(r) <= c["duplicate_threshold"] for r, c in zip(nearest, new))]
+    return [len(cards), len(held), len(new), sum(abs(r) <= c["duplicate_threshold"] for r, c in zip(nearest, new)),
+            len(no_copy) - len(new)]
 
 
 def _ended(inst: Instance, run_id: str) -> str | None:
@@ -142,4 +145,6 @@ def report(inst: Instance, early: bool = False) -> Iterator[str]:
             yield "  LOOKED AT EARLY: a lucky start looks just like this. Do not stop or change anything on it."
         yield f"  {'for each session':<58}{'without':>9}{'with':>9}{'difference':>12}   90% range"
         for name, (a, b, gap, low, high) in zip(ROWS, difference(sides["without"], sides["with"])):
+            if name == ROWS[-1] and not a and not b:
+                continue
             yield f"  {name:<58}{a:>9.2f}{b:>9.2f}{gap:>+12.2f}   {low:+.2f} to {high:+.2f}"

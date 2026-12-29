@@ -36,7 +36,8 @@ the record and how that was decided. No agent is shown it. The card is compared 
 the signals registered, those confirmed on the bars held back, those of them that are new, and those of the new ones
 that are unlike every earlier signal. New means no near-copy, by `duplicate_threshold`, of a signal registered before
 the session began. As for duplicates, the same formula asked about another fund or horizon is new, which a session
-that sees the record may avoid; the last row leaves those out. A near-copy of the session's own signal counts once. The
-90% range comes from drawing the sessions of each side again. Until there are 50 sessions on each side only their
-numbers are shown, so that nobody stops on a lucky start. `--early` shows the result anyway and says so. Sessions that
-failed are left out and counted.
+that sees the record may avoid; the fourth row leaves those out. A signal that could not be compared with every earlier
+one, because the code of one no longer runs, is not counted as new; a last row then says how many there are. A near-copy
+of the session's own signal counts once. The 90% range comes from drawing the sessions of each side again. Until there
+are 50 sessions on each side only their numbers are shown, so that nobody stops on a lucky start. `--early` shows the
+result anyway and says so. Sessions that failed are left out and counted.

@@ -233,7 +233,7 @@ def test_the_cards_say_what_they_copy_and_a_copy_is_no_second_chance(looked):
     assert copy["measurements"]["registered"]["compared"] == 2 and copy["told"]["registered"]["compared"] == 0
     assert copy["confirmation"] == original["confirmation"] and "measurements" in copy["unseen"]      # measured as now
     assert copy["fresh_eyes"] == {**WITHOUT, "copy_of_earlier": before["copied"], "copy_of_own": None,
-                                  "most_similar_earlier": copy["most_similar"]}
+                                  "most_similar_earlier": copy["most_similar"], "not_compared_with_earlier": [failing]}
     assert near["fresh_eyes"]["copy_of_own"] == copy["signal_id"] and near["duplicate_of"] == before["copied"]
     # under the claim that was not chosen: kept, and not measured on the held-back bars again
     assert (other_claim["status"], other_claim["duplicate_of"]) == ("duplicate", before["other claim"])
@@ -280,6 +280,24 @@ def test_a_session_with_the_record_is_told_as_before_and_no_agent_reads_the_draw
     card = Ledger(inst.ledger_dir).read_signal(copy["result"]["signal_id"])
     assert card["fresh_eyes"]["sees_record"] is True and card["fresh_eyes"]["copy_of_earlier"] == before["copied"] and "told" not in card
     assert not [w for w in ("fresh_eyes", "sees_record", "told", "drawn", "second_claim") if any(w in r for r in usual.replies)]
+
+
+@needs_sandbox
+def test_of_two_registered_at_the_same_time_one_is_marked_as_the_copy(tmp_path, monkeypatch):
+    agent = Agent(instance(tmp_path / "inst", enabled=False, table=False), WITHOUT)
+    first, second = (agent.call("test_signal", code=MOMENTUM, outcome=OUTCOME)["trial_id"] for _ in range(2))
+    register, write_signal, waiting = dict(title="t", predicts="p", reason="r"), Ledger.write_signal, [second]
+
+    def the_other_call_is_faster(*args, **kwargs):          # it is written once this one has compared itself
+        if waiting:
+            assert agent.call("register_signal", trial_id=waiting.pop(), **register)["status"] == "ok"
+        return write_signal(*args, **kwargs)
+
+    monkeypatch.setattr(Ledger, "write_signal", the_other_call_is_faster)
+    assert agent.call("register_signal", trial_id=first, **register)["status"] == "ok"
+    before, after = Ledger(agent.session.inst.ledger_dir).signals()
+    assert (before["trial_id"], after["trial_id"]) == (second, first)
+    assert [c["fresh_eyes"]["copy_of_own"] for c in (before, after)] == [None, before["signal_id"]]
 
 
 @needs_sandbox
@@ -417,3 +435,17 @@ def test_no_result_before_there_are_enough_sessions(calibration_instance, capsys
     assert [row[:3] for row in rows] == [["1.96", "0.50", "+1.46"], ["1.48", "0.50", "+0.98"], ["1.00", "0.50", "+0.50"], ["0.48", "0.50", "-0.02"]]
     for _, _, gap, low, high in rows:
         assert float(low) < float(gap) < float(high)
+
+
+def test_a_signal_not_compared_with_every_earlier_one_is_not_counted_as_new(calibration_instance):
+    records = {}
+    for i in range(ENOUGH):
+        unchecked = session_records(i, WITHOUT, [(True, False, 0.2), (True, True, 0.95)])
+        for name, record in unchecked.items():
+            if name.startswith("signals/"):
+                record["fresh_eyes"]["not_compared_with_earlier"] = ["sig-0002"]
+        records |= unchecked | session_records(i, WITH, [(True, False, 0.2)])
+    write(calibration_instance, records)
+    rows = [re.findall(r"[+-]?\d+\.\d\d", line)[:2] for line in report(calibration_instance) if re.search(r"\d to [+-]", line)]
+    # registered, held up, new, unlike any, and those of which it is not known: the one that copies an earlier signal is known
+    assert rows == [["2.00", "1.00"], ["2.00", "1.00"], ["0.00", "1.00"], ["0.00", "1.00"], ["1.00", "0.00"]]
