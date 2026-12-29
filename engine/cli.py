@@ -325,7 +325,7 @@ def build_parser() -> argparse.ArgumentParser:
                            help="instead of the list, test its order on a finished developer benchmark, where what came later is known")
             r.set_defaults(func=cmd_rank_strategies)
         if kind == "signals":
-            r = of_kind.add_parser("rank", help="list signals by the chance that their effect is real, for the owner")
+            r = of_kind.add_parser("rank", help="list signals by the strength expected of them, with the chance that each is real, for the owner")
             _add_instance(r)
             r.add_argument("--store", required=True, choices=[*STORE_ROOTS, "intraday"])
             r.add_argument("--top", type=int, metavar="N", help="show only the first N (default: all)")

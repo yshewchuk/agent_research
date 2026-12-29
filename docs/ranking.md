@@ -1,7 +1,7 @@
-# Which signals are most likely real
+# Which signals to expect most of
 
-`research signals rank --store S` lists an instance's registered signals by the chance that their effect is real, in the
-direction that was claimed. `research signals new-days` measures the same signals on days that came after them. Both are
+`research signals rank --store S` lists an instance's registered signals by the strength to be expected of them from here on, each
+with the chance that its effect is real. `research signals new-days` measures the same signals on days that came after them. Both are
 for the owner: no agent tool shows them, and they change no card, confirmation or test.
 
 `--kind volume` lists one kind alone, each signal at its place among all. The whole list says how many of each kind stand in its top
@@ -9,13 +9,14 @@ half, since one kind can fill it.
 
 ## What the list asks, and what it does not
 
-It asks one question: is the effect there? A weak signal is not marked down. No cost, turnover or possible profit is read,
-since a weak signal can still add to others in a strategy.
+It asks whether an effect is there and how strong it is, as evidence. **Strength is in *t* a year**: at +0.50, four more years are expected to
+show a t of 1. Figures of different kinds compare as evidence and not as money: +1.00 on volatility need not earn more than +0.20 on returns.
 
-It also reads evidence about signals only. A backtest, a sweep or a failed strategy says something about a strategy, and
-nothing here counts it for or against the signals in it.
+No cost, turnover or possible profit is read, and a signal too weak to trade alone is not marked down for it, since it can still add to
+others in a strategy. The list reads evidence about signals only: a backtest, a sweep or a failed strategy says something about a
+strategy, and nothing here counts it for or against the signals in it.
 
-## How a chance is made
+## What is read
 
 Two numbers are read from each card: the result on the finder's years and the result on the unseen years, each divided by
 its standard error (its *t*). Both measure the same thing:
@@ -27,19 +28,52 @@ its standard error (its *t*). Both measure the same thing:
 
 Calm follows calm. A signal that only repeats an outcome's recent past has a very high plain correlation with it, on the finder's
 years and on the unseen ones, and its card is confirmed. The baseline is that recent past, so what counts here is what the signal
-says beyond it. For these kinds "held up" can therefore differ from the card's `confirmed`, and the card's status stands beside
-each of them.
+says beyond it. For these kinds "held up" can therefore differ from the card's `confirmed`. The card's status stands beside each signal.
 
 Some older cards lack that figure on one of the two stretches. They are never read by the plain one. The command works the figure
 out from the stored code, on the card's own days, and uses it if the plain result comes out as on the card. With `--cards-only`, or if
 that fails, the signal is listed apart as not measured beyond the baseline. A card from before the present baseline is measured
 beyond the simpler one of its time.
 
+Two more come from the days themselves: the [shuffle](#the-shuffle) of the finder's years, and what `new-days` has kept.
+
+## The expected strength
+
+A t over *n* years is t / √n a year, and t × √n is what those years add up to. With that:
+
+                 searched year × searched sum − picked + unseen sum
+    expected = ------------------------------------------------------
+               searched year × searched years + unseen years + caution
+
+| | |
+|---|---|
+| searched sum | from the finder's own days: a weighted sum of the finder's t and the shuffle, times √years. Without a shuffle the finder's t stands in |
+| searched year | how much a year the finder searched counts beside one it never saw: at most as much |
+| picked | what is taken off because the signal was chosen out of many, for each kind of outcome |
+| unseen sum, unseen years | everything the finder never saw, each year at full weight: the years held back at registration, and the last run of `new-days`. The years kept for strategy tests are not in it |
+| caution | years without any strength that every signal starts with, so a young one counts as weak until it has shown more |
+
+This is the usual forecast of a strength that is drawn at random and seen through noise, so it comes with a range. The settings start
+from beliefs in `config/data.yaml` under `ranking`, each with how unsure it is, and the instance's own unseen years move them. The head
+of the list shows where each started and where it stands. The defaults are, rounded, the beliefs under which 65 made-up records are most
+probable. One caution serves all kinds; one for each would explain those records only slightly better.
+
+Age earns nothing, and neither does a good recent stretch: only the sums count, in whatever order the years came. No rule drops a signal.
+One that fades loses its strength as its new years come in.
+
+**To add a piece of evidence** (results at nearby settings, or on related funds): a number in t's of the finder's days on `Pair`, a line in
+`PIECES` (`engine/ranking/strength.py`), and a belief about its weight. The weight is then learned like the others.
+
+Other parts of the engine get these figures from `expected_strengths(inst, signal_ids, store)` in `engine/ranking/listing.py`: for each id the
+expected strength, its range and the chance. Near-copies share one figure, so do not add them up as if they were two.
+
+## The chance that it is real
+
 - **The kind of outcome** gives the start: how often signals of this kind have been real in this instance.
 - **The finder's t** was picked for being high, so it is never taken at its word. The model learns from the instance's own
   signals how much a higher one has been worth, and may find that it is worth nothing.
-- **The shuffle**, below, looks at the same years as the finder's t in another way. It counts only for what it says beyond it.
-- **The unseen t** was not picked. It counts by how much likelier it is for a real signal than for a lucky one.
+- **The shuffle** looks at the same years as the finder's t in another way. It counts only for what it says beyond it.
+- **The unseen t**, new days included, was not picked. It counts by how much likelier it is for a real signal than for a lucky one.
 
 The kinds lean on each other where one has few signals. No single best fit is used: a chance is the average over every
 combination on a coarse grid, weighed by how well it explains the instance's signals (`engine/ranking/model.py`). With few
@@ -53,16 +87,13 @@ far luck alone gets with such a signal and such outcomes. The *strength* of the 
 of the moved ones, in units of how widely those spread. It uses the statistic of the table above, has the scale of a t, and goes on
 rising for a strong signal, where a share of the moves would stop at all of them. Nothing of the unseen years is read.
 
-It mostly says what the finder's t says (their correlation is 0.7 to 0.98 on made-up signals), so the two are not added up. A line through the
+It mostly says what the finder's t says (their correlation is 0.7 to 0.98 on made-up signals), so the two are not added up as if they were
+two findings. In the **expected strength** they share the searched years: each has a weight in one sum. In the **chance** a line through the
 instance's own signals gives the strength that a finder's t foretells. What counts is how far a signal lies from that line, in *steps*:
 one step is one standard deviation of those distances, taken for returns and for volatility and volume apart, with at least ten signals each.
 
 What a step adds to the log-odds of being real is one number for all kinds. It is learned from the instance's unseen results together
-with the rest, starting from the belief set in `config/data.yaml`:
-
-    ranking:
-      shuffle_adds: 0.0       # the middle of the belief: 0 for nothing, 0.7 for twice the odds with each step
-      shuffle_spread: 0.5     # how unsure it is; both 0 leave the shuffle out
+with the rest, starting from `shuffle_adds` and `shuffle_spread` in `config/data.yaml`.
 
 The head of the list says what has been found, with its range, and each signal shows its own shuffle among its reasons.
 
@@ -83,18 +114,41 @@ like B and B like C, the three count once.
 Beside the chance stands what is left of a signal's correlation once the signals ranked above it on the same outcome and
 funds are taken out, and for volatility and volume the baseline too. This is shown and not used: it does not move a signal up or down.
 
-## Are the chances honest?
+## Are the figures honest?
 
-The command checks this each time and prints the check. In both parts a signal is judged with its whole session left out.
+The command checks this each time and prints the check. In every part a signal is judged with its whole session left out.
+
+**The expected strength**, in thirds from the least to the most expected:
+
+1. On the instance's own signals, the unseen yearly result is forecast from the finder's side alone and set against what came.
+2. On made-up records laid out like the instance's, the final figure is set against the true strength.
+
+If a third misses by more than chance explains, or by more than 0.1 a year on the made-up records, the head says not to read the strengths
+as sizes. On 13,800 made-up signals, in records of 60 to 300, the thirds came out like this (expected → true, in t a year):
+
+| | Lowest third | Middle | Highest | Range held the truth |
+|---|---|---|---|---|
+| the shuffle says nothing beyond the finder's t | +0.04 → +0.07 | +0.18 → +0.14 | +0.54 → +0.53 | 91% |
+| it says something | +0.04 → +0.07 | +0.17 → +0.14 | +0.43 → +0.40 | 92% |
+
+Where few signals are real and all of those weakly, the highest third is told too much: +0.22 → +0.12 in records of 60 signals, +0.15 →
++0.09 in records of 300.
+
+**The strength does not put signals in a better order than the chance does.** Within a kind its rank correlation with the truth was 0.39,
+against 0.41 for the chance (0.017 ±0.006 lower), on those same records. On another set, where all signals had the same number of finder's
+years, the two were level (0.41 to 0.43 against 0.39 to 0.43). What it adds is a size with a range, which the chance does not give. The shuffle did help the order where it says something (0.387 against 0.352 without it), and cost next to nothing where it does
+not (0.395 against 0.397).
+
+**The chances:**
 
 1. On the instance's own signals the truth is unknown, so only the forecast from the finder's side is checked: of the signals
    given a 30% chance to hold up on the unseen years, did about 30%?
 2. On made-up records laid out like the instance's the truth is known, so the final chance is checked. In half of them the
    shuffle says nothing beyond the finder's t, in the others something, and the check gives the two apart.
 
-The numbers are shown as chances only if there are at least 30 signals from 10 sessions with an unseen result, the first
-check finds no error beyond chance, and no band in the second is off by more than 10 points. Otherwise only the order is
-shown, with the reason.
+Chances are shown only if there are at least 30 signals from 10 sessions with an unseen result, the first
+check finds no error beyond chance, and no band in the second is off by more than 10 points. Otherwise they are left out, with
+the reason.
 
 **A chance is right on average, not in every case.** Some hundred signals cannot tell weak effects from none. The second
 check averages over records with few and many real signals, weak and strong ones. If in truth few of an instance's signals
@@ -129,7 +183,8 @@ days from its start on. The start is the later of the day it was registered and 
 - The prices are cut at the start before any outcome is worked out. Earlier prices and volumes reach a signal's own formula and
   the baseline below, nothing else. When something fails, the output does not repeat the code's message, which could quote a price.
 - If `holdout_last_day` is empty, a later final test may read the new days as well. That test stays valid for a strategy that
-  was fixed before you looked.
+  was fixed before you looked. The ranked list counts new days, so a strategy chosen with its help afterwards has seen them too.
+  Set `holdout_last_day` before the first run, and the two can never overlap.
 
 The measurement is the one on the card, with one difference. For a return on one fund the card compares each outcome with
 those of the finder's years. Here no earlier outcome may be used, so it is compared with zero.
@@ -148,5 +203,6 @@ held up, with near-copies counted once. Signals move together, so a group's rang
 of signals: 600 signals over six weeks are still six weeks. A single signal's row is for the record. After six weeks a real
 signal on returns, of the usual strength, is on the side it claimed in about 55% of cases, a lucky one in 50%.
 
-Each time the command runs it keeps one summary row a signal in the ledger (`new_days/`), and no daily values. Five-minute
-signals are not measured.
+Each time the command runs it keeps one summary row a signal in the ledger (`new_days/`), and no daily values. The ranked list counts
+the last of these rows as unseen years. The groups on this page are ranked without any new day, since a place earned on those days would say
+nothing about them. Five-minute signals are not measured.
