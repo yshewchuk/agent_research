@@ -10,7 +10,9 @@ all, and whether the shuffle says anything beyond it: in half of the records it 
 
 The expected strength is checked in the same two places: its forecast of the unseen yearly result from the finder's side
 alone against what came, and on the made-up records the final figure against the true strength (`strengths_on_the_store`,
-`on_made_up`). There it is also asked which of the two figures puts the signals in the better order.
+`on_made_up`). There it is also asked which of the two figures puts the signals in the better order. Both are asked of each
+kind by itself too, since one kind that reads too high and one that reads too low make a store that looks right. For the
+same reason the kinds lie several-fold apart in every other made-up record.
 
 A chance may be shown as one only when both hold (`why_not`).
 
@@ -23,7 +25,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -33,7 +35,9 @@ from .strength import Forecast, Settings
 
 BANDS = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
 MOST_OFF = 0.10                  # how far a band of made-up signals may be from what was said
-MOST_OFF_A_YEAR = 0.1            # how far a third of them may be from their true strength, on average
+MOST_OFF_A_YEAR = 0.1            # how far a third of them may be from their true strength, on average,
+MOST_OFF_SHARE = 0.15            # or this share of it, where that is more
+THIRDS, HALVES = 24, 12          # signals of one kind, for them to be checked in thirds, or in halves
 LEAST_IN_BAND = 40               # made-up signals, for a band to be judged
 LEAST_PAIRS, LEAST_SESSIONS = 30, 10
 SIGNALS, LEAST_RECORDS, MOST_RECORDS = 15_000, 60, 200        # made-up signals to aim for, and the records they make
@@ -42,6 +46,9 @@ REAL_SHARES = (0.1, 0.3, 0.5, 0.7)
 FEW_REAL = 0.4
 STRENGTHS = {RETURN: (0.3, 0.5, 0.8), "activity": (0.5, 1.0, 2.0)}       # t after one year
 SHUFFLE_TELLS = (0.0, 0.0, 0.5, 1.0)     # how many steps higher the shuffle of a real signal lies than that of a lucky one
+# in every other record the kinds lie several-fold apart: {mean true strength of a kind's signals: (share real, their strength)}
+APART = {0.1: (0.3, 0.33), 0.3: (0.5, 0.6), 1.5: (0.9, 1.67)}
+KINDS_APART = {RETURN: (0.1, 0.3), "activity": (0.3, 1.5, 1.5)}
 SESSION_SPREAD = 0.7             # sessions differ in how much of what they find is real (log-odds)
 FINDER_BAR = 2.0
 
@@ -82,9 +89,9 @@ def _part(said: np.ndarray, came: np.ndarray, years: np.ndarray, groups: np.ndar
     return Band(len(said), float((said * years).sum() / years.sum()), middle, middle - half, middle + half)
 
 
-def thirds(said: np.ndarray, came: np.ndarray, years: np.ndarray, groups: np.ndarray, z: float = 1.6449) -> list[Band]:
+def thirds(said: np.ndarray, came: np.ndarray, years: np.ndarray, groups: np.ndarray, z: float = 1.6449, parts: int = 3) -> list[Band]:
     """Three equal parts, from those least to those most expected."""
-    return [_part(said[part], came[part], years[part], groups[part], z) for part in np.array_split(np.argsort(said, kind="stable"), 3)]
+    return [_part(said[part], came[part], years[part], groups[part], z) for part in np.array_split(np.argsort(said, kind="stable"), parts)]
 
 
 def in_bands(said: np.ndarray, came: np.ndarray, groups: np.ndarray) -> list[Band]:
@@ -112,27 +119,27 @@ def on_the_store(fit: Fit, z: float = 1.6449) -> list[Band]:
     return [_band(said[part], came[part], sessions[part], z) for part in np.array_split(np.argsort(said, kind="stable"), 3)]
 
 
-def strengths_on_the_store(forecast: Forecast, z: float = 1.6449) -> list[Band]:
-    """The unseen yearly result, forecast from the finder's side alone, in thirds."""
-    use = [i for i, p in enumerate(forecast.pairs) if p.later_t is not None]
-    if len(use) < 6:
+def strengths_on_the_store(forecast: Forecast, z: float = 1.6449, kind: str | None = None) -> list[Band]:
+    """The unseen yearly result, forecast from the finder's side alone, in thirds. kind: of these signals alone, in halves
+    where they are few, and not at all where they are fewer."""
+    use = [i for i, p in enumerate(forecast.pairs) if p.later_t is not None and kind in (None, p.kind)]
+    if len(use) < (6 if kind is None else HALVES):
         return []
     pairs = [forecast.pairs[i] for i in use]
     said = np.array([forecast.strength(i, left_out=True, later=False).expected for i in use])
     came, years = np.array([p.later_t / math.sqrt(p.later_years) for p in pairs]), np.array([p.later_years for p in pairs])
-    return thirds(said, came, years, np.array([p.session for p in pairs]), z)
+    return thirds(said, came, years, np.array([p.session for p in pairs]), z, 2 if kind and len(use) < THIRDS else 3)
 
 
-def _in_order(figure: np.ndarray, true: np.ndarray, kinds: np.ndarray) -> list[float]:
-    """How well a figure puts the signals of each kind in the order of their true strength: a rank correlation for each
-    kind that has at least ten signals, not all of them alike."""
-    use = [kinds == k for k in np.unique(kinds)]
-    return [float(np.corrcoef(rank(figure[u]), rank(true[u]))[0, 1]) for u in use if u.sum() >= 10 and np.ptp(true[u]) > 0]
+def _in_order(figure: np.ndarray, true: np.ndarray) -> float | None:
+    """How well a figure puts the signals of one kind in the order of their true strength: a rank correlation, where there
+    are at least ten and not all of them alike."""
+    return float(np.corrcoef(rank(figure), rank(true))[0, 1]) if len(true) >= 10 and np.ptp(true) > 0 else None
 
 
 @dataclass(frozen=True)
 class Truth:
-    """What lies behind one made-up record, for one family of outcomes."""
+    """What lies behind one made-up record, for one family of outcomes, or for one kind where the kinds lie apart."""
     share: float
     strength: float
     left: float                  # of the effect on the unseen years
@@ -140,17 +147,25 @@ class Truth:
     shuffle: float = 0.0         # how many steps higher the shuffle of a real signal lies, at the same finder's t
 
 
-def made_up(rng, layout: Sequence[Pair], truths: dict[str, Truth] | None = None) -> tuple[list[Pair], np.ndarray, dict]:
+def kinds_apart(rng, kinds: Sequence[str], truths: dict[str, Truth]) -> dict[str, Truth]:
+    """For each kind a mean true strength of its own, which may be several-fold that of another; the rest as in `truths`."""
+    return {k: replace(truths[family(k)], share=share, strength=strength, left=1.0)
+            for k in kinds for share, strength in [APART[rng.choice(KINDS_APART[family(k)])]]}
+
+
+def made_up(rng, layout: Sequence[Pair], truths: dict[str, Truth] | None = None, apart: bool = False) -> tuple[list[Pair], np.ndarray, dict]:
     """A record laid out like the store's: (its pairs, the true strength of each in t a year from the unseen years on, 0
-    for a lucky one, what lies behind it)."""
+    for a lucky one, what lies behind each kind). apart: the kinds differ several-fold."""
     lines, beyond = foretold(layout), steps(layout)        # what this store's shuffles say, handed out again at random
     beyond = {f: beyond[[p.shuffle is not None and family(p.kind) == f for p in layout]] for f in STRENGTHS}
     truths = truths or {f: Truth(rng.choice(REAL_SHARES), rng.choice(s), rng.choice((1.0, 0.5)), rng.random() < 0.6,
                                  rng.choice(SHUFFLE_TELLS) if beyond[f].any() else 0.0) for f, s in STRENGTHS.items()}
+    kinds = sorted({p.kind for p in layout})
+    truths = kinds_apart(rng, kinds, truths) if apart else {k: truths[family(k)] for k in kinds}
     tilt = {s: rng.normal(0, SESSION_SPREAD) for s in dict.fromkeys(p.session for p in layout)}
     pairs, true = [], []
     for p in layout:
-        truth = truths[family(p.kind)]
+        truth = truths[p.kind]
         is_real = rng.random() < 1 / (1 + math.exp(-math.log(truth.share / (1 - truth.share)) - tilt[p.session]))
         strength = truth.strength * rng.uniform(0.5, 1.5)
         middle = strength * math.sqrt(p.finder_years) if is_real or not truth.telling else 0.0
@@ -172,46 +187,72 @@ def on_made_up(layout: Sequence[Pair], seed: int = 0, records: int | None = None
                settings: Settings = Settings()) -> dict:
     """{"bands": the final chance against the truth, "records": how many, "corners": [(what lay behind these records,
     their bands)]}, the corners being those where a chance is most off, and where the shuffle tells nothing or something.
-    Of the expected strength: "strengths", its thirds against the truth, "strength_corners", "inside", how often its range
-    holds the truth, and "order", how well the strength and the chance order the signals of a kind"""
+    Of the expected strength: "strengths", its thirds against the truth, "strength_corners", "by_kind", the thirds of each
+    kind, "inside", how often its range holds the truth, and "order", how well the strength and the chance order the
+    signals of a kind. In every other record the kinds lie several-fold apart; "apart" has of these [(mean true strength of
+    the kind, its thirds, the share inside, the two orders)]."""
     records = records or max(LEAST_RECORDS, min(MOST_RECORDS, SIGNALS // max(1, len(layout))))
-    rng, said, came, record, weak, few, tells = np.random.default_rng(seed), [], [], [], [], [], []
-    strong, truly, inside, order = [], [], [], ([], [])
+    rng, kinds, rows, order = np.random.default_rng(seed), np.array([p.kind for p in layout]), [], []
     for r in range(records):
-        pairs, true, truths = made_up(rng, layout)
+        apart = r % 2 == 1
+        pairs, true, truths = made_up(rng, layout, apart=apart)
         fit, forecast = Fit(pairs, belief), Forecast(pairs, settings)
-        chances = [fit.chance(i, left_out=True) for i in range(len(pairs))]
+        chances = np.array([fit.chance(i, left_out=True) for i in range(len(pairs))])
         expected = [forecast.strength(i, left_out=True) for i in range(len(pairs))]
-        said += chances
-        strong += [s.expected for s in expected]
-        truly += list(true)
-        inside += [s.low <= t <= s.high for s, t in zip(expected, true)]
-        for found, figure in zip(order, ([s.expected for s in expected], chances)):
-            found += _in_order(np.array(figure), true, np.array([p.kind for p in pairs]))
-        came += list(1.0 * (true > 0))
-        record += [r] * len(pairs)
-        weak += [truths[family(p.kind)].strength == STRENGTHS[family(p.kind)][0] for p in pairs]
-        few += [truths[family(p.kind)].share < FEW_REAL for p in pairs]
-        tells += [truths[family(p.kind)].shuffle > 0 for p in pairs]
-    said, came, record, weak, few, tells, strong, truly = map(np.array, (said, came, record, weak, few, tells, strong, truly))
+        strengths = np.array([s.expected for s in expected])
+        lies = {k: next(m for m, one in APART.items() if one == (t.share, t.strength)) if apart else 0.0 for k, t in truths.items()}
+        for i, p in enumerate(pairs):
+            truth = truths[p.kind]
+            rows.append((r, chances[i], strengths[i], true[i], expected[i].low <= true[i] <= expected[i].high, lies[p.kind],
+                         not apart and truth.strength == STRENGTHS[family(p.kind)][0], truth.share < FEW_REAL, truth.shuffle > 0))
+        for k, mean in lies.items():
+            both = [_in_order(figure[kinds == k], true[kinds == k]) for figure in (strengths, chances)]
+            if both[0] is not None:
+                order.append((mean, *both))
+    record, chance, strength, true, inside, lies, weak, few, tells = np.array(rows, dtype=float).T
+    weak, few, tells, order = weak > 0, few > 0, tells > 0, np.array(order).reshape(-1, 3)
+
+    def bands(use):
+        return in_bands(chance[use], 1.0 * (true[use] > 0), record[use])
+
+    def parts(use):
+        return thirds(strength[use], true[use], np.ones(int(use.sum())), record[use])
+
+    def orders(use):
+        return tuple(map(float, order[use, 1:].mean(0))) if use.any() else (math.nan, math.nan)
+
+    every, all_kinds = np.ones(len(true), dtype=bool), np.tile(kinds, records)
     corners = [("few signals are real and those weakly", weak & few), ("many signals are real but weakly", weak & ~few)]
     if tells.any():
         corners += [("the shuffle says nothing beyond the finder's t", ~tells), ("the shuffle says something beyond it", tells)]
-    corners, even = [(name, use) for name, use in corners if use.sum() >= 3], np.ones(len(said))
-    return {"bands": in_bands(said, came, record), "records": records,
-            "corners": [(name, in_bands(said[use], came[use], record[use])) for name, use in corners],
-            "strengths": thirds(strong, truly, even, record), "inside": float(np.mean(inside)),
-            "strength_corners": [(name, thirds(strong[use], truly[use], even[use], record[use])) for name, use in corners],
-            "order": tuple(float(np.mean(found)) if found else math.nan for found in order)}
+    corners = [(name, use) for name, use in corners if use.sum() >= 3]
+    return {"bands": bands(every), "records": records, "corners": [(name, bands(use)) for name, use in corners],
+            "strengths": parts(every), "inside": float(inside.mean()), "strength_corners": [(name, parts(use)) for name, use in corners],
+            "by_kind": {k: parts(all_kinds == k) for k in np.unique(kinds)}, "order": orders(np.ones(len(order), dtype=bool)),
+            "apart": [(mean, parts(lies == mean), float(inside[lies == mean].mean()), orders(order[:, 0] == mean))
+                      for mean in APART if (lies == mean).sum() >= 3]}
 
 
-def why_off(own: list[Band], made: dict) -> list[str]:
-    """What speaks against reading the expected strengths as sizes, in plain words. `own` as in `why_not`."""
-    reasons = []
+def about_as_strong(made: dict, strengths: Sequence[float]) -> tuple[float, list[Band]] | None:
+    """Of the made-up kinds that lie several-fold apart, those nearest to a kind with these expected strengths: (their mean
+    true strength, their thirds)."""
+    mean = max(float(np.mean(strengths)), min(APART))
+    return min(((m, parts) for m, parts, *_ in made["apart"]), key=lambda one: abs(math.log(one[0] / mean)), default=None)
+
+
+def why_off(own: list[Band], made: list[Band], alike: tuple[float, list[Band]] | None = None) -> list[str]:
+    """What speaks against reading the expected strengths as sizes, in plain words: those of the whole store or of one kind.
+    `own` as in `why_not`, `made`: the thirds on the made-up records, `alike`: of those kinds about as strong as this one."""
+    def off(bands):
+        return any(abs(b.said - b.came) > max(MOST_OFF_A_YEAR, MOST_OFF_SHARE * abs(b.came)) for b in bands)
+
+    reasons, by = [], f"by more than {MOST_OFF_A_YEAR:g} a year and {MOST_OFF_SHARE:.0%}"
     if any(not b.low <= b.said <= b.high for b in own):
         reasons.append("on this store's own signals the forecast of the unseen yearly result was off by more than chance explains")
-    if any(abs(b.said - b.came) > MOST_OFF_A_YEAR for b in made["strengths"]):
-        reasons.append(f"on made-up records of this size it was off by more than {MOST_OFF_A_YEAR:g} a year")
+    if off(made):
+        reasons.append(f"on made-up records of this size it was off {by}")
+    if alike and off(alike[1]):
+        reasons.append(f"in made-up kinds about as strong as this one ({alike[0]:g} a year) it was off {by}")
     return reasons
 
 

@@ -57,12 +57,24 @@ A t over *n* years is t / √n a year, and t × √n is what those years add up 
 | searched year | how much a year the finder searched counts beside one it never saw: at most as much |
 | picked | what is taken off because the signal was chosen out of many, for each kind of outcome |
 | unseen sum, unseen years | everything the finder never saw, each year at full weight: the years held back at registration, and the last run of `new-days`. The years kept for strategy tests are not in it |
-| caution | years without any strength that every signal starts with, so a young one counts as weak until it has shown more |
+| caution | years without any strength that every signal starts with, so a young one counts as weak until it has shown more. Each kind has its own |
 
 This is the usual forecast of a strength that is drawn at random and seen through noise, so it comes with a range. The settings start
 from beliefs in `config/data.yaml` under `ranking`, each with how unsure it is, and the instance's own unseen years move them. The head
 of the list shows where each started and where it stands. The defaults are, rounded, the beliefs under which 65 made-up records are most
-probable. One caution serves all kinds; one for each would explain those records only slightly better.
+probable.
+
+**Each kind finds its own caution**, since kinds can differ several-fold in true strength. Where they do, one caution for all reads the weak kinds
+too high and the strong ones too low. The kinds lean on a common level that is found with them, so a kind with few signals stays near it. To
+start a kind elsewhere, and keep it from leaning on the others, name it under `caution_by_kind`. The weights are found for each kind as well. The searched year
+is shared.
+
+**`picked` is set and not learned.** Within one kind, picked and caution both make a strength smaller, and signals tell little about the first: after 100
+signals of a kind 82% of its starting uncertainty was left, against 49% for caution. Learning it changed the error on made-up records by 1% or less in either
+direction. An instance can still have it learned, by giving it an uncertainty above 0.
+
+Searched year and caution are tried on a grid. Where the last value tried still counts, the grid reaches further. If it still counts at the furthest value,
+the list says that the setting is not known, and prints no range.
 
 Age earns nothing, and neither does a good recent stretch: only the sums count, in whatever order the years came. No rule drops a signal.
 One that fades loses its strength as its new years come in.
