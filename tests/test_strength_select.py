@@ -12,7 +12,7 @@ from datetime import date
 import pytest
 
 from engine import confirmation, tools
-from engine.agents import AgentError, strength_texts
+from engine.agents import AgentError, launcher, strength_texts
 from engine.agents.bench import Setup, apply_setup
 from engine.agents.toolserver import tool_definitions
 from engine.config import ConfigError
@@ -21,9 +21,11 @@ from engine.instance import TEMPLATES
 from engine.intraday_market import Fund, make_market, write_market
 from engine.ledger import Ledger
 from engine.ranking.evidence import new_results
+from engine.ranking.for_sessions import since_submitted
 from engine.runs import RunError, check_settings, end_run, open_run, research_settings, start_run
 from engine.storage import open_storage
-from tests.agentkit import ledger_rows
+from engine.trace import trace
+from tests.agentkit import MODEL, ledger_rows, use_stub
 from tests.stores import set_config
 from tests.test_ledger_search import CAP, FINDER_CAP, HELD, KINDS, MadeUp, asking, ids, inst, pages  # noqa: F401  (inst: fixture)
 
@@ -256,6 +258,28 @@ def test_a_role_text_that_still_tells_the_other_rule_starts_no_session(inst):
         strength_texts.filled(inst, "developer", "Read only our confirmed signals.", "roles/developer.md", "a")
 
 
+def test_a_method_text_follows_the_rule_like_the_role_text(inst, tmp_path, monkeypatch):
+    """An instance's own developer method, which is appended to the assignment (`--variant`)."""
+    prompts = []
+
+    def stop(inst, storage, role, store, assignment, **_):
+        prompts.append(assignment.read_text())
+        raise RunError("far enough")
+
+    use_stub(inst, tmp_path / "stub", {}, tmp_path / "work")
+    monkeypatch.setattr(launcher, "start_run", stop)
+    set_config(inst, "research", **ON)
+    method = inst.path / "assignments/developer_method_a.md"
+    method.write_text("Most confirmed signals will not make a strategy worth trading, so combine.\n")
+    with pytest.raises(AgentError, match="far enough"):
+        launcher.run_agent(inst, "developer", "disguised", "developer_open.md", variant="a", model=MODEL)
+    assert prompts[0].rstrip().endswith("\nMost signals will not make a strategy worth trading by themselves, so combine.")
+    method.write_text("Begin with our three best confirmed signals.\n")
+    with pytest.raises(AgentError, match="assignments/developer_method_a.md still tells the developer to use 'confirmed signals'"):
+        launcher.run_agent(inst, "developer", "disguised", "developer_open.md", variant="a", model=MODEL)
+    assert len(prompts) == 1
+
+
 # ---------- the other places ----------
 
 def test_a_named_signal_starts_a_run_only_if_a_strategy_may_read_it(inst):
@@ -272,6 +296,52 @@ def test_a_named_signal_starts_a_run_only_if_a_strategy_may_read_it(inst):
     unconfirmed = [sid for sid in known if confirmation.confirmation(made.ledger.read_signal(sid))["status"] != "confirmed"]
     best = max(unconfirmed, key=lambda sid: rule[sid]["strength"])
     assert rule[best]["strength"] >= 0.25 and developer(inst, signal_id=best)
+
+
+def test_a_named_signal_from_after_the_cap_is_refused_for_that_alone(inst):
+    """Whatever its held-back block holds. A block without measurements names no last day."""
+    made = MadeUp(inst)
+    set_config(inst, "research", **ON)
+    beyond = made.add(signal(made, 0, 3.0, 3.0, seen_through=CAP + 1, last_day=CAP + 9), signal(made, 0, 3.0, -4.0, seen_through=CAP + 1, last_day=CAP + 9),
+                      made.signal(0, seen_through=CAP + 1, unseen={"unavailable": "the code did not run"}), made.signal(0, seen_through=CAP + 1))
+    said = set()
+    for sid in beyond:
+        with pytest.raises(RunError) as refused:
+            developer(inst, signal_id=sid)
+        said.add(str(refused.value).replace(sid, "it"))
+    assert len(said) == 1 and confirmation.LATER_CAP in said.pop()
+    known, = made.add(made.signal(0, unseen={"unavailable": "the code did not run"}))
+    with pytest.raises(RunError, match="measurement unavailable"):
+        developer(inst, signal_id=known)
+
+
+def by_strength(made, *signals) -> dict:
+    """A submitted strategy that reads these, each confirmed and strong enough when it was submitted."""
+    mine = {"strength": 0.5, "range_90": [0.1, 0.9], "confirmation": {"status": "confirmed", "reason": None}}
+    sid, = made.add(made.strategy(1, signals=signals, signal_rule={"rule": "strength", "least_strength": 0.25, "signals": dict.fromkeys(signals, mine)}))
+    return made.ledger.read_strategy(sid)
+
+
+def test_the_owners_page_judges_today_by_what_a_session_of_today_could_know(inst):
+    made = MadeUp(inst)
+    sid, = made.add(signal(made, 0, 3.0, 3.0, last_day=CAP + 9))
+    spec = by_strength(made, sid)
+    _, text = since_submitted(inst, made.ledger, spec, CAP)
+    assert f"Now: unconfirmed ({confirmation.LATER_CAP}), no expected strength. By that rule it could not be read today." in text
+    _, text = since_submitted(inst, made.ledger, spec, CAP + 9)
+    assert "Now: confirmed, expected strength" in text and "could not be read today" not in text
+
+
+def test_a_signal_that_is_gone_does_not_stop_the_trace(inst):
+    made = MadeUp(inst)
+    gone, sid = made.add(signal(made, 0, 3.0, 3.0), signal(made, 1, 3.0, 3.0))
+    ident = by_strength(made, gone, sid)["strategy_id"]
+    with made.ledger._writing("made up"):
+        shutil.rmtree(made.ledger.path / f"signals/{gone}")
+    assert trace(inst, None, ident, None) == 1
+    page = (inst.reports_dir / f"traces/{ident}.md").read_text()
+    assert f"- `{gone}`: its card could not be read." in page and f"- `{sid}` when submitted: confirmed" in page
+    assert f"Signal {gone} exists" in page and "The trial count" in page
 
 
 def test_the_evaluation_accepts_what_the_strategys_own_rule_allowed_and_nothing_else(inst):

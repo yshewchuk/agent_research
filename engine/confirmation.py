@@ -194,8 +194,8 @@ def required(card: Mapping, settings: Mapping, *, after_cap: bool = False, alway
     `always`: the five-minute track, which has a signal test whatever `finder_unseen_bars` says.
     `rule`: a submitted strategy's `signal_rule`, which holds the status each signal had then: that one decides.
 
-    With `after_cap` (the card's held-back measurement ends after the cap of the run or
-    strategy asking), the measurement is not looked at: the signal counts as unconfirmed with
+    With `after_cap` (something on the card was measured after the cap of the run or
+    strategy asking, `measured_after`), no measurement is looked at: the signal counts as unconfirmed with
     the reason LATER_CAP, whatever it showed, so that neither the decision nor its reason can
     tell anything about bars after that cap."""
     if "confirmation" in (mine := _under(rule, card.get("signal_id"))):
@@ -208,11 +208,12 @@ def required(card: Mapping, settings: Mapping, *, after_cap: bool = False, alway
 
 
 def measured_after(card: Mapping, cap, no_later) -> bool:
-    """Whether the card's held-back measurement ends after `cap`, by `no_later(day, cap)` (the
-    engine's comparison of a store's days, passed in to keep this module free of the tools)."""
+    """Whether the card's own measurements or its held-back one end after `cap`, by `no_later(day, cap)` (the engine's
+    comparison of a store's days, passed in to keep this module free of the tools). A held-back block without measurements
+    names no last day, and there the finder's own last day decides."""
     unseen = card.get("unseen")
     last = unseen.get("last_day") if isinstance(unseen, Mapping) else None
-    return last is not None and not no_later(last, cap)
+    return any(day is not None and not no_later(day, cap) for day in (card.get("seen_through"), last))
 
 
 def usable(card: Mapping, settings: Mapping, *, after_cap: bool = False, always: bool = False,

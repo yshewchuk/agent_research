@@ -15,7 +15,7 @@ from collections.abc import Iterable, Iterator, Mapping
 
 from ..config import Instance
 from ..confirmation import STRENGTH, by_strength, may_read, measured_after, required, status_text, strength_text, usable
-from ..ledger import Ledger
+from ..ledger import Ledger, LedgerError
 from ..tools.common import no_later
 from .evidence import entry, near_copies, not_beyond, results
 from .listing import believed
@@ -53,19 +53,24 @@ def signal_rule(inst: Instance, ledger: Ledger, store: str, cap, research: Mappi
 
 def since_submitted(inst: Instance, ledger: Ledger, spec: Mapping, cap) -> Iterator[str]:
     """For the owner's pages, of a strategy that holds a `signal_rule`: what allowed each of its signals when it was
-    submitted, and what the same rule finds today. `cap`: the last day a session of today would have, or None where that
+    submitted, and what the same rule finds today. A signal whose card is gone is named, and the rest go on. `cap`: the last day a session of today would have, or None where that
     is not known, when the strategy's own is used."""
     rule, cap = spec["signal_rule"], spec["seen_through"] if cap is None else cap
     today = {**rule, "signals": strengths(known_by(ledger.signals(), spec["store"], cap), believed(inst)[1])}
     yield f"Its session chose signals by strength: a strategy could read {may_read(rule)}."
     for sid in spec["signals"]:
-        card = ledger.read_signal(sid)
+        try:
+            card = ledger.read_signal(sid)
+        except LedgerError:
+            yield f"`{sid}`: its card could not be read."
+            continue
         first = required(card, {}, always=True, rule=rule)
         held_back = first is not None                       # else every signal could be read, whatever it had shown
-        now = required(card, {}, always=held_back)
+        how = {"always": held_back, "after_cap": measured_after(card, cap, no_later)}
+        now = required(card, {}, **how)
         then, since = (f"{status_text(found) or 'nothing was held back'}, {strength_text(of, sid)}"
                        for found, of in ((first, rule), (now, today)))
         text = f"`{sid}` when submitted: {then}. " + ("The same now." if since == then else f"Now: {since}.")
-        if not usable(card, {}, always=held_back, rule=today):
+        if not usable(card, {}, rule=today, **how):
             text += " By that rule it could not be read today. The strategy stands: it is judged by what held when it was submitted."
         yield text

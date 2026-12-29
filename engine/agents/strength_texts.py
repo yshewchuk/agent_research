@@ -4,7 +4,7 @@ The role texts, the assignment and the tool descriptions are written for the def
 confirmed signals only. Where the other rule is in force, `by_strength` puts each passage of PASSAGES that a text holds
 into its other wording. Under the default nothing is touched, so those texts stay as they are to the letter.
 
-A role text of the instance's own may have worded such a passage in its own way. If it still speaks of confirmed signals as
+A role or method text of the instance's own may have worded such a passage in its own way. If it still speaks of confirmed signals as
 the ones to use once this is done, the session is not started: it would be told a rule that does not hold.
 """
 from __future__ import annotations
@@ -79,19 +79,19 @@ def by_strength(text: str, least: float) -> str:
     return text
 
 
-def filled(inst: Instance, role: str, role_text: str, where: str, assignment: str) -> tuple[str, str]:
-    """The role text (from the file `where`) and the assignment as this instance's setting has them read. A mistake in the
-    settings file is left for the start of the run to report."""
+def filled(inst: Instance, role: str, text: str, where: str, assignment: str = "") -> tuple[str, str]:
+    """A role or method text (from the file `where`) and the assignment as this instance's setting has them read. A mistake
+    in the settings file is left for the start of the run to report."""
     settings: dict = {}
     with contextlib.suppress(ConfigError):
         settings = research_settings(inst)
     if role != "developer" or not chosen_by_strength(settings):
-        return role_text, assignment
-    role_text, assignment = (by_strength(text, settings["least_strength"]) for text in (role_text, assignment))
-    if wrong := still_the_default(role_text):
+        return text, assignment
+    text, assignment = (by_strength(t, settings["least_strength"]) for t in (text, assignment))
+    if wrong := still_the_default(text):
         raise AgentError(f"{where} still tells the developer to use {wrong!r}, and strategy_signals in config/research.yaml is "
                          "strength. Take today's template of that text (`research upgrade-instance`), or reword the passage")
-    return role_text, assignment
+    return text, assignment
 
 
 def still_the_default(text: str) -> str | None:
