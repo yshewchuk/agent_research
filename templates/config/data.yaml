@@ -28,6 +28,18 @@ new_days_from:
 ranking:
   shuffle_adds: 0.0
   shuffle_spread: 0.5
+# `research strategies rank` (docs/ranking-strategies.md). The defaults come from made-up records.
+strategy_ranking:
+  development_year: 0.5       # how much a year on development counts beside an unseen one
+  caution: 10                 # years that count towards the start a strategy's signals give it, before its own do
+  risk_caution: 1             # the same for its swings, which come back year after year more than its profits do
+  picked: 0.5                 # share taken off of what the best of as many lucky tries would show
+  support: 0.3                # share of what its signals could earn together that a strategy is expected to reach
+  return_weight: 2            # return counts this many times as much as risk
+  # Your own limits; a strategy beyond one is listed apart. Empty: no limit.
+  worst_day:                  # most it may have lost in a day, as a share of the account: 0.1 is 10%
+  worst_fall:                 # most it may have been below its high, as a share
+  orders_a_year:
 cache_limit_mb: 2048          # size limit for <instance>/cache
 massive:
   base_url: "https://api.massive.com"

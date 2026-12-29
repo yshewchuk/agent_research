@@ -37,6 +37,10 @@ class Settings:
     picked: float = 0.5
     support: float = 0.3
     return_weight: float = 2.0
+    # the owner's limits: a strategy beyond one is listed apart. None: no limit
+    worst_day: float | None = None
+    worst_fall: float | None = None
+    orders_a_year: float | None = None
 
 
 PARTS = ("development", "picked", "support", "test", "paper")
